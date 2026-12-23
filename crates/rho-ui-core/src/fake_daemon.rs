@@ -858,8 +858,8 @@ pub struct Script {
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
     pub agents: AgentMethods,
-    /// Which global instructions and prompt templates the user has, or
-    /// whether the daemon is from before it served them.
+    /// Which global instructions, prompt templates and per-model prompts the
+    /// user has, or whether the daemon is from before it served them.
     pub global_files: GlobalFiles,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
@@ -1003,6 +1003,7 @@ impl FakeDaemon {
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
+            crashed: tokio::sync::watch::Sender::new(()),
         });
         let serving = Arc::clone(&service);
         runtime.spawn(async move {
@@ -1028,13 +1029,17 @@ impl FakeDaemon {
                         pid: std::process::id(),
                         build,
                     };
-                    // Runs until the client leaves, or the daemon restarts
-                    // or stops.
+                    // Runs until the client leaves, or the daemon restarts,
+                    // stops or crashes.
                     let mut closed = service.closed.subscribe();
                     let close = async move {
                         let _ = closed.changed().await;
                     };
-                    let _ = serve_connection(stream, &info, service, close).await;
+                    let mut crashed = service.crashed.subscribe();
+                    tokio::select! {
+                        _ = serve_connection(stream, &info, service, close) => {}
+                        _ = crashed.changed() => {}
+                    }
                 });
             }
         });
@@ -4370,7 +4375,7 @@ struct State {
     config_files: FakeConfigFiles,
     /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
-    /// The global instructions and prompt templates.
+    /// The global instructions, prompt templates and per-model prompts.
     global_files: global_files::FakeGlobalFiles,
     /// The live sync recipients, `[mcp.servers]` and how each was last
     /// seen started, and the sync journal.

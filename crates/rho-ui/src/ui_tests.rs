@@ -133,6 +133,7 @@ mod mcp_sign_in;
 mod message_enter;
 mod message_times;
 mod model_groups;
+mod model_prompts;
 mod models;
 mod motion;
 mod narrow_window;

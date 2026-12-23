@@ -1,6 +1,7 @@
 //! The Prompts page: the user's global instructions on the chosen machine,
-//! `~/.rho/AGENTS.md`, and the prompt templates its sessions expand with
-//! `/prompt:<name>`, the files of `~/.rho/prompts/` and `config.toml`'s (see
+//! `~/.rho/AGENTS.md`, the prompt templates its sessions expand with
+//! `/prompt:<name>`, the files of `~/.rho/prompts/` and `config.toml`'s, and
+//! the per-model prompts of `~/.rho/model-prompts/` ([`models`]; see
 //! [`crate::configured`]). Each file is written, edited and, once the user
 //! confirms, deleted here ([`dialogs`], [`row`]); `config.toml`'s templates
 //! are only shown. A template another one overrides says which, and the files
@@ -9,10 +10,12 @@
 //! The machine and project shown are MCP & hooks', from the same read. The
 //! project decides only which templates its own override.
 //!
-//! Its element IDs are `instructions/{part}` and `prompt/{file}/{part}`, by
-//! the file's name in the folder, and `prompt-config/{name}/{part}`.
+//! Its element IDs are `instructions/{part}`, `prompt/{file}/{part}` and
+//! `model-prompt/{file}/{part}`, by the file's name in the folder, and
+//! `prompt-config/{name}/{part}`.
 
 mod dialogs;
+mod models;
 mod row;
 
 use std::rc::Rc;
@@ -38,6 +41,7 @@ use crate::{
     configured::{Answer, ChangeState, Configured, GlobalFile, Outcome},
     machines::MachineId,
     repo::folder_name,
+    rho_settings::RhoSettings,
     workspaces::tilde,
 };
 use dialogs::Template;
@@ -67,17 +71,23 @@ impl SettingsView {
             entity: &self.configured.configured,
             shown: &shown,
             project: project.as_deref(),
+            rho_settings: &self.rho.settings,
         };
         let instructions = Section::named("Global instructions")
             .item(rows.instructions(&head.reading.instructions));
-        let templates = match &head.reading.prompts {
+        let (templates, skipped) = match &head.reading.prompts {
             Answer::Listed(listed) => rows.templates(listed),
             unread => {
                 let status = unlisted(unread, "prompt templates", &shown);
-                vec![Section::named("Prompt templates").items(status)]
+                (Section::named("Prompt templates").items(status), None)
             }
         };
-        head.page(std::iter::once(instructions).chain(templates))
+        let models = Section::named("Per-model prompts");
+        let models = match &head.reading.model_prompts {
+            Answer::Listed(listed) => models.items(rows.model_prompts(listed)),
+            unread => models.items(unlisted(unread, "per-model prompts", &shown)),
+        };
+        head.page([instructions, templates, models].into_iter().chain(skipped))
     }
 }
 
@@ -88,6 +98,8 @@ struct Rows<'a> {
     shown: &'a Shown<'a>,
     /// The name of the project whose templates may override these.
     project: Option<&'a str>,
+    /// The models its Rho lists, which a per-model prompt can be for.
+    rho_settings: &'a Entity<RhoSettings>,
 }
 
 impl Rows<'_> {
@@ -167,20 +179,20 @@ impl Rows<'_> {
         .item()
     }
 
-    /// The templates, under how many there are, and the files rho skipped.
-    fn templates(&self, listed: &PromptTemplatesListResponse) -> Vec<Section> {
+    /// The templates, under how many there are, and the files rho skipped, if
+    /// any.
+    fn templates(&self, listed: &PromptTemplatesListResponse) -> (Section, Option<Section>) {
         let skipped = |template: &&PromptTemplate| {
             matches!(template.status, PromptTemplateStatus::Skipped { .. })
         };
         let row = |template: &PromptTemplate| self.template(template);
         let (skipped, templates): (Vec<_>, Vec<_>) = listed.templates.iter().partition(skipped);
-        let mut sections = vec![Section::named("Prompt templates")
+        let templates = Section::named("Prompt templates")
             .item(self.add(templates.len()))
-            .items(templates.into_iter().map(row))];
-        if !skipped.is_empty() {
-            sections.push(Section::named("Skipped files").items(skipped.into_iter().map(row)));
-        }
-        sections
+            .items(templates.into_iter().map(row));
+        let skipped = (!skipped.is_empty())
+            .then(|| Section::named("Skipped files").items(skipped.into_iter().map(row)));
+        (templates, skipped)
     }
 
     /// How many templates there are, with Add template….

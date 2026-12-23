@@ -23,7 +23,7 @@ def walk(page, name):
     if "from" in view:
         walk(page, view["from"])
     else:
-        width, height = view.get("window", [1200, 1200])  # As the desktop's, TALL.
+        width, height = view.get("window", [1200, 1600])  # As the desktop's, TALL.
         page.tab.set_viewport_size({"width": width, "height": height})
         page.wait(f"{name} at its size", lambda: (page.find("sidebar") or {"box": [0] * 4})["box"][3] == height)
 

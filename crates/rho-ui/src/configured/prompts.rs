@@ -1,11 +1,12 @@
-//! The user's global instructions and prompt templates on a machine, for
-//! Settings → Prompts: reading and writing each file whole, for its dialog,
+//! The user's global instructions, prompt templates and per-model prompts on
+//! a machine, for Settings → Prompts: reading and writing each file whole, for its dialog,
 //! and deleting one, kept as [`super::changes`] keeps each kind's change.
 
 use gpui_kit::{Context, Task};
 use rho_ui_core::{
-    agent_settings::ConfigRevision, Daemon, DaemonError, InstructionsFileGetResponse,
-    PromptTemplate, PromptTemplateFile, PromptTemplateSource,
+    agent_settings::ConfigRevision, Daemon, DaemonError, InstructionsFileGetResponse, ModelPrompt,
+    ModelPromptFile, ModelPromptMode, ModelPromptStatus, ModelRef, PromptTemplate,
+    PromptTemplateFile, PromptTemplateSource,
 };
 
 use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
@@ -18,6 +19,24 @@ pub(crate) enum GlobalFile {
     Instructions,
     /// A file of `~/.rho/prompts/`, by its name there.
     Template(String),
+    /// A file of `~/.rho/model-prompts/`, by its name there.
+    ModelPrompt(String),
+}
+
+/// What a write of a per-model prompt puts in its file.
+#[derive(Clone, Debug)]
+pub(crate) struct ModelPromptDraft {
+    pub(crate) model: ModelRef,
+    pub(crate) mode: ModelPromptMode,
+    pub(crate) text: String,
+}
+
+/// The model `prompt`'s file names. One that names none stops no session.
+pub(crate) fn named_model(prompt: &ModelPrompt) -> Option<ModelRef> {
+    Some(ModelRef::new(
+        prompt.provider.clone()?,
+        prompt.model.clone()?,
+    ))
 }
 
 impl Configured {
@@ -93,7 +112,7 @@ impl Configured {
                 replaces.as_ref().is_some_and(|it| it.file == *file)
                     || file.rsplit_once('.').is_some_and(|(it, _)| it == name)
             }
-            GlobalFile::Instructions => false,
+            GlobalFile::Instructions | GlobalFile::ModelPrompt(_) => false,
         });
         let daemon = entry.daemon.clone();
         let saved = async move {
@@ -106,6 +125,66 @@ impl Configured {
                 Ok(Some(listed)) if holds(&listed.templates, old.as_deref(), &name, &text) => {
                     Ok(())
                 }
+                _ => Err(error),
+            }
+        };
+        Some(Self::save_file(machine, None, saved, cx))
+    }
+
+    /// Reads the per-model prompts of `machine`, for the dialog of `file`,
+    /// or of a new one. When `file` isn't there any more, reads it all again,
+    /// as [`Self::read_template`].
+    pub(crate) fn read_model_prompts(
+        &self,
+        machine: &MachineId,
+        file: Option<String>,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<Vec<ModelPrompt>, DaemonError>>> {
+        let daemon = self.entry(machine)?.daemon.clone();
+        let machine = machine.clone();
+        Some(cx.spawn(async move |this, cx| {
+            let prompts = daemon.model_prompts().await?.ok_or_else(too_old)?.prompts;
+            if file.is_some_and(|file| prompts.iter().all(|it| it.file != file)) {
+                let _ = this.update(cx, |this, cx| this.read_again(&machine, None, cx));
+            }
+            Ok(prompts)
+        }))
+    }
+
+    /// Writes `draft` as a per-model prompt on `machine`, over the file
+    /// `replaces` or as a new one ([`Configured::save_file`]). As with
+    /// [`Self::save_template`], one refused since it landed before is saved.
+    pub(crate) fn save_model_prompt(
+        &mut self,
+        machine: &MachineId,
+        replaces: Option<ModelPromptFile>,
+        draft: ModelPromptDraft,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<(), Unsaved>>> {
+        let entry = self.entry_mut(machine)?;
+        // The file it replaces, or any, as the daemon names a new one.
+        entry.deletions.forget(|deleted| match deleted {
+            GlobalFile::ModelPrompt(file) => replaces.as_ref().is_none_or(|it| it.file == *file),
+            GlobalFile::Instructions | GlobalFile::Template(_) => false,
+        });
+        let daemon = entry.daemon.clone();
+        let saved = async move {
+            let old = replaces.as_ref().map(|it| it.file.clone());
+            let ModelPromptDraft { model, mode, text } = draft;
+            let written = daemon.set_model_prompt(replaces, &model, mode, text.clone());
+            let Err(error) = written.await else {
+                return Ok(());
+            };
+            // A broken file may say all of it and still need the write.
+            let landed = |prompt: &ModelPrompt| {
+                matches!(prompt.status, ModelPromptStatus::Used)
+                    && old.as_ref().is_none_or(|old| prompt.file == *old)
+                    && named_model(prompt).as_ref() == Some(&model)
+                    && prompt.mode == Some(mode)
+                    && prompt.text.as_ref() == Some(&text)
+            };
+            match daemon.model_prompts().await {
+                Ok(Some(listed)) if listed.prompts.iter().any(landed) => Ok(()),
                 _ => Err(error),
             }
         };
@@ -142,13 +221,17 @@ impl Configured {
                     let file = PromptTemplateFile::new(file, revision);
                     daemon.delete_prompt_template(file).await
                 }
+                GlobalFile::ModelPrompt(file) => {
+                    let file = ModelPromptFile::new(file, revision);
+                    daemon.delete_model_prompt(file).await
+                }
             };
-            match deleted.map_err(Unsaved::from) {
+            match deleted {
                 Ok(()) => Outcome::Done(None),
-                Err(Unsaved::Changed) => Outcome::Failed(
+                Err(DaemonError::Conflict(_)) => Outcome::Failed(
                     "Not deleted: the file changed since, or another Rho is editing it.".into(),
                 ),
-                Err(Unsaved::Refused(why)) => Outcome::Failed(format!("Not deleted: {why}").into()),
+                Err(error) => Outcome::Failed(format!("Not deleted: {error}").into()),
             }
         };
         if let Some(task) = self.track(machine, deletions, (file, (), None), cx, run) {

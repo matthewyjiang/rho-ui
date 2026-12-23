@@ -19,7 +19,7 @@ use crate::{app::LaunchDir, settings::Settings};
 /// The window's size unless a view says another, as the page's half has it:
 /// tall enough for all of each settings page, which draws only what is in
 /// view.
-const TALL: (f32, f32) = (1200., 1200.);
+const TALL: (f32, f32) = (1200., 1600.);
 
 /// A view both halves open, the same way.
 #[derive(Deserialize)]

@@ -102,6 +102,9 @@ pub(super) struct Fake {
     /// Changes at each restart and stop; every connection ends then, as
     /// a daemon restarting or stopping closes them.
     pub(super) closed: tokio::sync::watch::Sender<()>,
+    /// Changes at each crash, which drops every connection as it is, with
+    /// the calls it has yet to answer.
+    pub(super) crashed: tokio::sync::watch::Sender<()>,
     /// The job list, published again whenever a change to the state
     /// changes it, for the clients that follow it.
     pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
@@ -146,10 +149,13 @@ impl Fake {
         self.closed.send_replace(());
     }
 
-    /// Closes every connection without a word.
+    /// Drops every connection without a word, nor an answer to what it was
+    /// asked; no client follows a session any more.
     pub(super) fn crash(&self) {
-        self.lock().ending = None;
-        self.closed.send_replace(());
+        self.crashed.send_replace(());
+        for session in self.lock().sessions.values_mut() {
+            session.publishers.clear();
+        }
     }
 
     /// Stops, as `rho/daemon/stop` asks.
@@ -2911,6 +2917,29 @@ impl SettingsService for Fake {
     ) -> Result<rho_protocol::PromptTemplatesFileDeleteResponse, RpcError> {
         self.global_file_write().await?;
         self.lock().global_files.delete_template(&params)
+    }
+
+    async fn list_model_prompts(
+        &self,
+        _: rho_protocol::ModelPromptsListParams,
+    ) -> Result<rho_protocol::ModelPromptsListResponse, RpcError> {
+        self.lock().global_files.list_model_prompts()
+    }
+
+    async fn write_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileSetParams,
+    ) -> Result<rho_protocol::ModelPromptsFileSetResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.set_model_prompt(params)
+    }
+
+    async fn delete_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileDeleteParams,
+    ) -> Result<rho_protocol::ModelPromptsFileDeleteResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.delete_model_prompt(&params)
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {
