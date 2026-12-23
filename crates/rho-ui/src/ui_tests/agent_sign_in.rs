@@ -15,7 +15,7 @@ use super::*;
 
 const CLAUDE: &str = "onboarding-agent-claude-code";
 const ANTIGRAVITY: &str = "onboarding-agent-antigravity";
-const PICKER: &str = "runtime-sign-in-claude-code";
+pub(super) const PICKER: &str = "runtime-sign-in-claude-code";
 
 /// A rho no one has set up, with both agents, which are as `claude_code`
 /// and `antigravity` say.
@@ -36,7 +36,7 @@ fn open(name: &'static str, daemon: FakeDaemon) -> Harness {
 }
 
 /// Waits for the sign-in's page to open.
-fn wait_for_page(ui: &mut Harness) {
+pub(super) fn wait_for_page(ui: &mut Harness) {
     ui.wait_until("the sign-in's page", |window, _, _| {
         is_usable(window, "agent-sign-in-open")
             && is_visible(window, "agent-sign-in-command")
@@ -47,7 +47,7 @@ fn wait_for_page(ui: &mut Harness) {
 }
 
 /// Pastes `code` and presses Enter in its box.
-fn paste_code(ui: &mut Harness, code: &str) {
+pub(super) fn paste_code(ui: &mut Harness, code: &str) {
     ui.click("agent-sign-in-code");
     ui.act(|window, cx| window.input(code, cx));
     ui.act(|window, cx| window.press("enter", cx));

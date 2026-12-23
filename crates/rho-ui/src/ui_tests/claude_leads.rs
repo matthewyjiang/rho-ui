@@ -3,9 +3,13 @@
 //! lost its conversation. `runtimes.rs` and `setup_agents.rs` keep a lead on
 //! a Rho that runs leads on its own loop alone.
 
-use rho_ui_core::fake_daemon::{runtimes::LOST_PROMPT, ClaudeCode, FakeInstall, RuntimeMethods};
-use rho_ui_core::{Runtime, LEAD_AGENT};
+use rho_ui_core::fake_daemon::{
+    runtime_logins::AGENT_CODE, runtimes::LOST_PROMPT, ClaudeCode, FakeInstall, RuntimeMethods,
+};
+use rho_ui_core::{Runtime, RuntimeSignInState, LEAD_AGENT};
 
+use super::agent_sign_in::{paste_code, wait_for_page, PICKER};
+use super::configured::wait_gone;
 use super::onboarding::{next, unset};
 use super::setup_agents::{open_in, wait_for_draft, wait_for_row, with_agents, Row};
 use super::*;
@@ -433,6 +437,66 @@ fn a_lost_lead_starts_fresh_in_its_folder() {
         permission_mode(&ui.session()),
         Some(PermissionMode::Supervised)
     );
+}
+
+/// Where Claude Code is signed out, a lead's draft offers its sign-in, and so
+/// does the lead once a turn fails for it. Both go on after it as they were:
+/// the draft with its project, and the lead in its session and folder.
+#[test]
+fn a_lead_signs_claude_code_in() {
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let code = tempfile::tempdir().expect("a projects folder");
+    let project = code.path().join("parser");
+    std::fs::create_dir(&project).expect("a project");
+    let machines = Machines {
+        projects: Projects::of([&project]),
+        ..Machines::default()
+    };
+    let daemon = FakeDaemon::start(on_claude_code());
+    daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
+    let mut ui = open_at("claude-lead-sign-in", daemon, rho_home.path(), machines);
+    new_lead(&mut ui);
+    let row = format!("project-local:{}", project.display());
+    ui.click(row.leak());
+    close_project_window(&mut ui);
+    ui.click("config-panel");
+    ui.wait_until("the draft's offer", |window, _, _| {
+        is_usable(window, PICKER)
+    });
+    ui.cx.advance_clock(Duration::from_millis(200));
+    shots(&mut ui, "draft");
+    ui.click(PICKER);
+    wait_for_page(&mut ui);
+    paste_code(&mut ui, AGENT_CODE);
+    wait_gone(&mut ui, "agent-sign-in");
+    pick_opus(&mut ui, &MachineId::local());
+
+    ui.fake()
+        .set_agent_sign_in(Runtime::ClaudeCode, RuntimeSignInState::SignedOut);
+    ui.send("Fix the parser!");
+    ui.wait_until("the lead's offer", |window, _, _| {
+        is_usable(window, "turn-sign-in")
+    });
+    shots(&mut ui, "failed");
+    let failed = ui.session().id().clone();
+    ui.click("turn-sign-in");
+    wait_for_page(&mut ui);
+    paste_code(&mut ui, AGENT_CODE);
+    wait_gone(&mut ui, "agent-sign-in");
+    ui.click("turn-retry");
+    // The scripted turn runs as far as its approval.
+    ui.wait_for_session("the turn under way", |session| {
+        session.state() == &RunState::NeedsAction
+    });
+    let session = ui.session();
+    assert_eq!(session.id(), &failed);
+    assert_eq!(session.agent(), Some(LEAD_AGENT));
+    let id = failed.to_string();
+    let folder = platform::canonicalize(&rho_home.path().join("leads/fix-the-parser"))
+        .expect("the lead's folder");
+    assert_eq!(ui.fake().engine(&id), Some(Runtime::ClaudeCode));
+    assert_eq!(ui.fake().cwd(&id), Some(folder));
+    assert_eq!(ui.fake().added_dirs(&id), Some(vec![project]));
 }
 
 /// Child Sessions set back to Default in a lead's draft on Claude Code stays
