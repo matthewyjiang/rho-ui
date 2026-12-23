@@ -294,6 +294,10 @@ impl BrowserSurface {
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
         }
+        let followed = followed(&self.view, cx);
+        if let Some((daemon, _)) = &followed {
+            self.drop_held(daemon);
+        }
         let wanted = tab
             .filter(|_| self.visibility == Visibility::Shown)
             .zip(
@@ -301,7 +305,7 @@ impl BrowserSurface {
                     .get()
                     .filter(|&(width, height)| width > 0 && height > 0),
             )
-            .zip(followed(&self.view, cx));
+            .zip(followed);
         let Some(((tab, area), (daemon, session))) = wanted else {
             self.stop();
             cx.notify();

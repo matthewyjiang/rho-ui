@@ -684,10 +684,13 @@ impl BrowserSurface {
         }
     }
 
-    /// Sends `input` to the tab on screen at once, if the page is live: only
-    /// once the pointer's waiting move has gone, which [`Self::send`] sees to.
+    /// Sends `input` to the tab on screen at once: only once the pointer's
+    /// waiting move has gone, which [`Self::send`] sees to. A page that isn't
+    /// live gets releases alone, of what was pressed while it was, or it
+    /// would think that held from then on. A stalled connection holds them,
+    /// and brings them before any later input once it moves again.
     fn send_now(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
-        if !self.is_live(cx) {
+        if !self.is_live(cx) && !is_release(&input) {
             return;
         }
         let Some(tab) = self
@@ -709,8 +712,11 @@ impl BrowserSurface {
                 while let Some(error) = refusals.next_refusal().await {
                     let why = SharedString::from(error.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        this.driving.refused = Some(why);
-                        cx.notify();
+                        // A connection that is down says so itself.
+                        if this.down(cx).is_none() {
+                            this.driving.refused = Some(why);
+                            cx.notify();
+                        }
                     });
                 }
             });
@@ -723,6 +729,20 @@ impl BrowserSurface {
         }
         if let Some(inputs) = &self.driving.inputs {
             inputs.sent.send(input);
+        }
+    }
+
+    /// Forgets what is held in the page once `daemon` is on another
+    /// connection than the presses went on: rho hands the browser back as
+    /// that one ends, so no release can follow on this one.
+    pub(super) fn drop_held(&mut self, daemon: &Daemon) {
+        let sent_on_another = (self.driving.inputs.as_ref())
+            .is_some_and(|sent| !sent.daemon.is_same_connection(daemon));
+        if sent_on_another {
+            self.driving.inputs = None;
+            self.driving.held.clear();
+            self.driving.keys_down.clear();
+            self.driving.moved = None;
         }
     }
 
@@ -780,7 +800,7 @@ impl BrowserSurface {
         cx: &mut Context<'_, Self>,
     ) {
         window.focus(&self.driving.focus, cx);
-        if !self.driving(cx) {
+        if !self.driving(cx) || !self.is_live(cx) {
             return;
         }
         let (Some((x, y)), Some(button)) =
@@ -837,7 +857,7 @@ impl BrowserSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.driving(cx) {
+        if !self.driving(cx) || !self.is_live(cx) {
             return;
         }
         let point = self.page_point(event.position, cx);
@@ -904,6 +924,11 @@ impl BrowserSurface {
             cx.stop_propagation();
             return;
         }
+        // What is typed for the page isn't for the app either.
+        if !self.is_live(cx) {
+            cx.stop_propagation();
+            return;
+        }
         if event.keystroke.key_char.is_some() {
             self.driving.marked = None;
         }
@@ -960,6 +985,20 @@ fn key_down(keystroke: &Keystroke) -> BrowserInput {
         keystroke.modifiers.alt = false;
     }
     key(BrowserKeyAction::Down, &keystroke, typed)
+}
+
+/// Whether `input` lets go of a mouse button or key.
+fn is_release(input: &BrowserInput) -> bool {
+    matches!(
+        input,
+        BrowserInput::Mouse {
+            action: BrowserMouseAction::Released,
+            ..
+        } | BrowserInput::Key {
+            action: BrowserKeyAction::Up,
+            ..
+        }
+    )
 }
 
 /// The page's name for a mouse button; none for one it has no name for.

@@ -139,6 +139,13 @@ fn move_pointer(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     );
 }
 
+/// Presses the left mouse button on the middle of the frame, to be let go
+/// later.
+fn press_frame(ui: &mut Harness) {
+    let position = ui.bounds_of("browser-frame").center();
+    ui.act(|window, cx| window.pointer_down(position, MouseButton::Left, cx));
+}
+
 /// Moves the pointer off the window, so no hover shows in a screenshot.
 fn park_pointer(ui: &mut Harness) {
     ui.act(|window, cx| move_pointer(window, point(px(-50.), px(-50.)), cx));
@@ -478,24 +485,28 @@ fn a_page_that_cannot_show_offers_retry() {
 
 /// A page drawn earlier stays when the daemon refuses its next watch, as
 /// for a resized panel, and says it stopped until Retry. It takes no input
-/// meanwhile, as the person can't see what it does.
+/// meanwhile, as the person can't see what it does, but the release of what
+/// was pressed before, or the page would think it held.
 #[test]
 fn a_page_that_stops_updating_stays_and_offers_retry() {
-    let (mut ui, key) = browse("browser-stopped");
+    let (mut ui, _) = browse("browser-stopped");
+    take_over(&mut ui);
     ui.fake().refuse_browser_watches(Some("no picture"));
     drag_panel_wide(&mut ui);
+    let (_, wide) = frame_box(&mut ui);
+    wait_for_page_at(&mut ui, wide);
+    press_frame(&mut ui);
+    ui.wait_for_daemon("the press", |fake| inputs(fake).len() == 1);
+    // The page keeps its size now, so larger frames are asked for.
+    ui.settle();
     ui.wait_until("the page stopped", |window, _, _| {
         is_visible(window, "browser-stopped") && is_visible(window, "browser-frame")
     });
-    // Another client's person takes the browser over.
-    let mut driven = running(&["tab-1"], "tab-1");
-    driven.driver = BrowserDriver::User;
-    ui.fake().set_browser(&key.id, driven);
-    ui.wait_until("Hand back", |window, _, _| {
-        is_usable(window, "browser-hand-back") && is_visible(window, "browser-frame")
-    });
     ui.shot("stopped");
+    // The first click's release is the press's, and its own press is none.
     ui.act(|window, cx| window.click("browser-frame", cx));
+    ui.act(|window, cx| window.click("browser-frame", cx));
+    ui.act(|window, cx| window.press("a", cx));
     ui.fake().refuse_browser_watches(None);
     ui.click("browser-stopped-retry");
     wait_for_watch(&mut ui, "tab-1");
@@ -508,7 +519,11 @@ fn a_page_that_stops_updating_stays_and_offers_retry() {
         keys(&inputs(fake)).last().map(String::as_str) == Some("up z")
     });
     let sent = inputs(ui.fake());
-    assert_eq!(sent.len(), 4, "the last click and z alone: {sent:?}");
+    assert_eq!(
+        sent.len(),
+        6,
+        "the held button's release, the last click and z alone: {sent:?}"
+    );
 }
 
 /// While the connection waits, the person's page stays under a notice and
@@ -524,7 +539,8 @@ fn a_page_whose_connection_waits_takes_no_input() {
         is_usable(window, "browser-new-tab") && is_visible(window, "browser-frame")
     });
     ui.click("browser-frame");
-    ui.wait_for_daemon("the click", |fake| inputs(fake).len() == 2);
+    press_frame(&mut ui);
+    ui.wait_for_daemon("a click and a press", |fake| inputs(fake).len() == 3);
     assert!(page_focused(&mut ui));
     let controls = [
         "browser-reload",
@@ -584,7 +600,11 @@ fn a_page_whose_connection_waits_takes_no_input() {
         keys(&inputs(fake)).last().map(String::as_str) == Some("up z")
     });
     let sent = inputs(ui.fake());
-    assert_eq!(sent.len(), 6, "two clicks and z alone: {sent:?}");
+    assert_eq!(
+        sent.len(),
+        8,
+        "a click, the press and its release, a click and z alone: {sent:?}"
+    );
     assert_eq!(actions(ui.fake()), []);
 }
 
