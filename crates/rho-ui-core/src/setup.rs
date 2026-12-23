@@ -312,9 +312,13 @@ mod tests {
             assert_eq!(output.status.code(), Some(2), "rho {rho:?}");
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert_eq!(
-                stderr.trim(),
-                format!("ran {}", ran.display()),
+                stderr.lines().next(),
+                Some(format!("ran {}", ran.display()).as_str()),
                 "rho {rho:?}"
+            );
+            assert_eq!(
+                failed("box", &stderr).to_string(),
+                "Rho update required on box"
             );
         }
 
