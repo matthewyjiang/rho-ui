@@ -69,13 +69,30 @@ fn scroll(
     ui.frame();
 }
 
+/// The first message on screen in the open session, and where it starts
+/// ([`older::places`]). The number of the list's item at the top won't do: it
+/// grows with each page of older history, and those come in their own time.
+fn read_from(ui: &mut Harness) -> (usize, Pixels) {
+    let first = older::places(ui).pop_last();
+    first.expect("a message is on screen")
+}
+
+/// Waits for the session opened again to be where it was left, paging back to
+/// there if it has to.
+fn wait_for_place(ui: &mut Harness) {
+    ui.wait_until("back where it was left", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).seeks_older())
+    });
+    ui.settle();
+}
+
 /// Going through many sessions keeps the views of the last few, and of one
 /// with a message typed in it. A session whose view went opens again where
 /// it was scrolled.
 #[test]
 fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
-        // Opens whole, so no page of older history moves its rows along.
         replay_turns: 4,
         // Too short to scroll there until these are parsed, late.
         long_replies: LongReplies::Answers,
@@ -88,13 +105,7 @@ fn only_the_sessions_shown_last_keep_their_view() {
         scroller.scroll_to_item(4, cx);
     });
     let app = ui.app.clone();
-    let top = |ui: &mut Harness| {
-        ui.cx.update(|cx| {
-            let view = app.read(cx).active_session().expect("a session is open");
-            view.read(cx).scroll_top(cx)
-        })
-    };
-    let reading = top(&mut ui);
+    let reading = read_from(&mut ui);
     let old = ui.cx.update(|cx| {
         let view = app.read(cx).active_session();
         view.expect("a session is open").downgrade()
@@ -116,8 +127,8 @@ fn only_the_sessions_shown_last_keep_their_view() {
     assert!(kept.len() <= KEPT + 2, "kept: {kept:?}");
 
     open_saved(&mut ui, "old", "b");
-    ui.settle();
-    assert_eq!(top(&mut ui), reading, "back where it was scrolled");
+    wait_for_place(&mut ui);
+    assert_eq!(read_from(&mut ui), reading, "back where it was scrolled");
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");
 }
@@ -146,14 +157,9 @@ fn a_session_opens_again_part_way_through_a_long_reply() {
         scroller.scroll_to_offset(place, cx);
     });
     ui.settle();
+    let reading = read_from(&mut ui);
+    assert_eq!(reading.1, px(-300.), "part way through a reply");
     let app = ui.app.clone();
-    let top = |ui: &mut Harness| {
-        ui.cx.update(|cx| {
-            let view = app.read(cx).active_session().expect("a session is open");
-            view.read(cx).scroll_top(cx)
-        })
-    };
-    assert_eq!(top(&mut ui), (6, 300.));
     let old = ui.cx.update(|cx| {
         let view = app.read(cx).active_session();
         view.expect("a session is open").downgrade()
@@ -166,12 +172,8 @@ fn a_session_opens_again_part_way_through_a_long_reply() {
     });
 
     open_saved(&mut ui, "old", "b");
-    ui.wait_until("back where it was left", |_, cx, app| {
-        app.active_session()
-            .is_some_and(|view| !view.read(cx).seeks_older())
-    });
-    ui.settle();
-    assert_eq!(top(&mut ui), (6, 300.));
+    wait_for_place(&mut ui);
+    assert_eq!(read_from(&mut ui), reading);
 }
 
 /// A session left part way through a turn's steps, which are folded as it
