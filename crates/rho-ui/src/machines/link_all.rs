@@ -10,7 +10,7 @@
 //! ([`JoinToast`]), but for the first of the Set up step, which its own
 //! page shows.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use gpui_kit::{App, AsyncApp, Context, Task};
 use rho_ui_core::{
@@ -32,9 +32,9 @@ pub(crate) struct Links {
     /// Whether that link was read, so its going is the person's unlinking.
     seen: bool,
     pub(crate) peers: Vec<Peer>,
-    /// Whether the last round got nowhere, as `via` didn't answer.
-    #[serde(skip)]
-    pub(crate) via_silent: bool,
+    /// The machines that didn't listen for others as they were asked to, and
+    /// haven't said since that they do: one may, though its answer was lost.
+    unheard: BTreeSet<DaemonId>,
     /// The request on its way: it ends with these links, so its answer is
     /// never taken for that of others.
     #[serde(skip)]
@@ -66,6 +66,9 @@ pub(crate) struct Peer {
     /// this machine, were online as it was last asked for, this run.
     #[serde(skip)]
     asked: Option<(u64, Option<u64>)>,
+    /// Whether that got nowhere, as the vouching machine didn't answer.
+    #[serde(skip)]
+    pub(crate) via_silent: bool,
 }
 
 /// How a machine is linked with. It stays as offered: one the vouching
@@ -87,6 +90,7 @@ impl Peer {
             step: Step::Waiting,
             route: Route::Through,
             asked: None,
+            via_silent: false,
         }
     }
 
@@ -250,18 +254,23 @@ fn start_of(link: &MachineLink, via: &str) -> Step {
     }
 }
 
+/// The daemon `daemon` is.
+fn id_of(daemon: &Daemon) -> Option<DaemonId> {
+    daemon.info().identity().map(|known| known.id.clone())
+}
+
 /// What linking came to: `None` when a connection closed meanwhile.
 type Came = Option<Step>;
 
 /// Links `other` with `newcomer`, called `names`, unless `other` restricts
 /// `via`, the machine that vouches for `newcomer`, by its daemon and name.
-/// Each that listens for others is given to `listens` as it says so, by
-/// its name: it goes on listening whatever becomes of the link.
+/// Each that listens for others is given to `listens` as it says so: it
+/// goes on listening whatever becomes of the link.
 async fn link(
     [other, newcomer]: [Daemon; 2],
     names: [String; 2],
     via: Option<(DaemonId, String)>,
-    mut listens: impl FnMut(&str, &MeshListenResponse),
+    mut listens: impl FnMut(LinkSide, MeshListenResponse),
 ) -> Came {
     if let Some((via, whom)) = via {
         match other.links().await {
@@ -279,15 +288,9 @@ async fn link(
     let [other_name, newcomer_name] = &names;
     let mut refusal = None;
     let linked = other
-        .link_with_listen(&newcomer, |side, reply| {
-            let name = match side {
-                LinkSide::From => other_name,
-                LinkSide::To | LinkSide::Either => newcomer_name,
-            };
-            match reply {
-                Ok(on) => listens(name, &on),
-                Err(why) => refusal = Some(why),
-            }
+        .link_with_listen(&newcomer, |side, reply| match reply {
+            Ok(on) => listens(side, on),
+            Err(why) => refusal = Some(why),
         })
         .await;
     let Err(error) = linked else {
@@ -296,12 +299,11 @@ async fn link(
     match error.error {
         MeshError::Daemon(DaemonError::Closed) => return None,
         MeshError::AlreadyLinked => {
-            let id = |daemon: &Daemon| daemon.info().identity().map(|known| known.id.clone());
             let lists = async |daemon: &Daemon, id: Option<DaemonId>| {
                 let links = daemon.links().await.unwrap_or_default();
                 id.is_some_and(|id| live(&links, &id).is_some())
             };
-            if lists(&other, id(&newcomer)).await && lists(&newcomer, id(&other)).await {
+            if lists(&other, id_of(&newcomer)).await && lists(&newcomer, id_of(&other)).await {
                 return Some(Step::Linked);
             }
             let words = format!("Unlink {other_name} and {newcomer_name} on both machines first.");
@@ -378,7 +380,7 @@ impl Setups {
             step,
             seen: false,
             peers,
-            via_silent: false,
+            unheard: BTreeSet::new(),
             running: None,
             closed: Vec::new(),
             tell: Tell::Nothing,
@@ -406,7 +408,7 @@ impl Setups {
                 step: Step::Linked,
                 seen: false,
                 peers,
-                via_silent: false,
+                unheard: BTreeSet::new(),
                 running: None,
                 closed: Vec::new(),
                 tell: Tell::First,
@@ -567,22 +569,53 @@ impl Setups {
                 Some((links.via.daemon.clone(), via_name)),
             ),
         };
+        let ids = ends.each_ref().map(id_of);
         let machine = newcomer.clone();
+        let names = [name, label];
         links.running = Some(cx.spawn(async move |this, cx: &mut AsyncApp| {
-            let listens = |name: &str, on: &MeshListenResponse| {
-                let _ = this.update(cx, |this, cx| this.listens(name, on, cx));
+            // Read now: one may listen since a link just made.
+            for (daemon, id) in ends.iter().zip(&ids) {
+                let silent = daemon.mesh().await.is_ok_and(|mesh| mesh.url.is_none());
+                if let (true, Some(id)) = (silent, id) {
+                    let _ = this.update(cx, |this, cx| {
+                        let setup = this.get_mut(&machine);
+                        if let Some(links) = setup.and_then(|setup| setup.links.as_mut()) {
+                            links.unheard.insert(id.clone());
+                        }
+                        this.changed(cx);
+                    });
+                }
+            }
+            let listens = |side, on| {
+                let at = usize::from(side != LinkSide::From);
+                let _ = this.update(cx, |this, cx| {
+                    this.listens(&machine, ids[at].as_ref(), &names[at], on, cx);
+                });
             };
-            let came = link(ends.clone(), [name, label], via, listens).await;
+            let came = link(ends.clone(), names.clone(), via, listens).await;
             let _ = this.update(cx, |this, cx| {
                 this.came(&machine, &end, &ends, came, cx);
             });
         }));
     }
 
-    /// Says that Rho on the machine called `name` listens for others now,
-    /// and what else is new of it.
-    fn listens(&mut self, name: &str, on: &MeshListenResponse, cx: &mut Context<'_, Self>) {
-        let notes = untold(&mut self.listening_told, name, on);
+    /// Says that the machine called `name`, whose daemon is `id`, listens
+    /// for others now that `newcomer` is linked with it, or is it, and what
+    /// else is new of that.
+    fn listens(
+        &mut self,
+        newcomer: &MachineId,
+        id: Option<&DaemonId>,
+        name: &str,
+        mut on: MeshListenResponse,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let links = (self.get_mut(newcomer)).and_then(|setup| setup.links.as_mut());
+        if let (Some(links), Some(id)) = (links, id) {
+            on.started |= links.unheard.remove(id);
+        }
+        let notes = untold(&mut self.listening_told, name, &on);
+        self.changed(cx);
         if !notes.is_empty() {
             let toast = JoinToast::listening(name, notes);
             self.machines.update(cx, |_, cx| cx.emit(toast));
@@ -668,10 +701,10 @@ impl Setups {
         else {
             return;
         };
-        links.via_silent = false;
         for (id, since) in &due {
             if let Some(peer) = links.peer_mut(id) {
                 peer.asked = Some((via_since, *since));
+                peer.via_silent = false;
             }
         }
         let due: Vec<DaemonId> = due.into_iter().map(|(id, _)| id).collect();
@@ -719,7 +752,11 @@ impl Setups {
             Err(MeshError::Refused {
                 refusal: VouchRefusal::Unavailable { .. } | VouchRefusal::NoAnswer,
                 ..
-            }) => links.via_silent = true,
+            }) => {
+                for peer in &mut links.peers {
+                    peer.via_silent |= due.contains(&peer.id);
+                }
+            }
             Err(why) => {
                 // The new machine itself lets the vouching one do less.
                 let step = match &why {

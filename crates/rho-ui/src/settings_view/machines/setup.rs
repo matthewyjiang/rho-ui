@@ -803,7 +803,8 @@ fn link_lines(
                     Some((mark, why)) => Line::new(id, mark, format!("Link to {name} pending"))
                         .detail(format!("{why}. Links automatically.")),
                     None if asked && !links.is_busy() => {
-                        let silent = if links.via_silent { &via_name } else { &name };
+                        let via_silent = peer.is_some_and(|peer| peer.via_silent);
+                        let silent = if via_silent { &via_name } else { &name };
                         Line::new(id, Mark::Problem, not_linked)
                             .detail(format!("{silent} didn't answer"))
                             .control(retry())

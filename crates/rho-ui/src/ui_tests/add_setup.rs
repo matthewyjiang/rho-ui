@@ -262,10 +262,15 @@ fn a_machine_unlinked_while_awaited_stays_unlinked() {
         node0.grant_to(&nas).is_some()
             && says(window, &mac_row).is_some_and(|row| row.starts_with("Link to mac pending"))
     });
+    // Once each, though node0 was linked with two of them.
     ui.wait_until("who listens now", |window, _, _| {
-        ["workstation", "node0", "nas"]
-            .iter()
-            .all(|machine| listening(window, machine) == now_listening(machine))
+        ["workstation", "node0", "nas"].iter().all(|machine| {
+            let said = labels(window);
+            said.iter()
+                .filter(|said| Some(*said) == now_listening(machine).as_ref())
+                .count()
+                == 1
+        })
     });
     local.unlink_from(&mac);
     ui.cx.advance_clock(crate::app::LINKS_POLL);
@@ -353,7 +358,8 @@ fn a_provider_the_copy_brings_is_signed_in_to() {
 
 /// A machine on no network the others reach links with none of them: one
 /// line says so for all, and what it needs. The machine that listens for
-/// others since says so until closed, though nothing was linked.
+/// others since says so until closed, though nothing was linked; node0 too,
+/// once linking finds it does.
 #[test]
 fn a_machine_out_of_reach_says_what_it_needs_once() {
     let (local, node0) = (machine("workstation"), machine("node0"));
@@ -390,5 +396,14 @@ fn a_machine_out_of_reach_says_what_it_needs_once() {
             now_listening("workstation")
         );
         assert_eq!(listening(window, "node0"), None, "it can't");
+    });
+
+    // It does since, and the daemon says it did already.
+    node0.listen_unheard();
+    ui.click("setup-retry-link-via");
+    ui.wait_until("node0 linked, and listening", |window, _, _| {
+        node0.grant_to(&local).is_some()
+            && listening(window, "node0").as_deref()
+                == Some("Machine connections Rho is now listening on node0.")
     });
 }

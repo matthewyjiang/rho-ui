@@ -407,13 +407,20 @@ impl Setups {
     /// Reads what `machine` can sign in to again, as what was copied may
     /// have brought providers, then drops the sign-ins it needn't make.
     fn read_sign_ins(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        let read = (self.auths).update(cx, |auths, cx| auths.read_again(machine, cx));
+        let auths = self.auths.clone();
         let Some(setup) = self.get_mut(machine) else {
             return;
         };
         let id = machine.clone();
         setup.reading = Some(cx.spawn(async move |this, cx| {
-            read.await;
+            // A change of its credential store meanwhile has it read again;
+            // a new connection reads them itself.
+            loop {
+                let read = auths.update(cx, |auths, cx| auths.read_again(&id, cx));
+                if read.await || auths.read_with(cx, |auths, _| auths.profiles(&id).is_none()) {
+                    break;
+                }
+            }
             let _ = this.update(cx, |this, cx| {
                 if let Some(setup) = this.get_mut(&id) {
                     setup.reading = None;

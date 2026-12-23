@@ -548,14 +548,15 @@ impl Auths {
         self.read_again(machine, cx).detach();
     }
 
-    /// [`Self::refresh`], for whoever waits on what it finds.
+    /// [`Self::refresh`], for whoever waits on what it finds: whether it was
+    /// taken in.
     pub(crate) fn read_again(
         &mut self,
         machine: &MachineId,
         cx: &mut Context<'_, Self>,
-    ) -> Task<()> {
+    ) -> Task<bool> {
         let Some(entry) = self.entry(machine) else {
-            return Task::ready(());
+            return Task::ready(false);
         };
         let daemon = entry.daemon.clone();
         let choices = entry.store_choices;
@@ -563,12 +564,12 @@ impl Auths {
         cx.spawn(async move |this, cx| {
             let profiles = daemon.auths().await;
             let store = daemon.credential_store().await;
-            let _ = this.update(cx, |this, cx| {
+            this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_on(&id, &daemon) else {
-                    return;
+                    return false;
                 };
                 if entry.store_choices != choices {
-                    return;
+                    return false;
                 }
                 let profiles = Profiles::of(profiles);
                 if !matches!(entry.profiles, Profiles::Reading)
@@ -584,7 +585,9 @@ impl Auths {
                     entry.store = Some(store);
                 }
                 cx.notify();
-            });
+                true
+            })
+            .unwrap_or(false)
         })
     }
 

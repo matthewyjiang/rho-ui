@@ -885,6 +885,15 @@ impl FakeDaemon {
         link(&a, &b, &online());
     }
 
+    /// Listens for others from now on, as when its bridge came up without
+    /// the call that asked for it hearing so.
+    pub fn listen_unheard(&self) {
+        let machine = self.mesh_machine();
+        let mut machine = lock(&machine);
+        machine.refusal = None;
+        machine.url = Some(format!("http://{}.fake:7777", machine.identity.name));
+    }
+
     /// Unlinks this daemon's machine and `other`'s on both sides, as if a
     /// person had.
     pub fn unlink_from(&self, other: &Self) {
