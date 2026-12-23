@@ -926,7 +926,7 @@ mod tests {
         let unreached = || vec!["blocked by the firewall".to_owned()];
         let already = MeshListenResponse::already("http://mac:7777").with_notes(unreached());
         assert_eq!(tell("mac", &already), ["mac: blocked by the firewall"]);
-        assert!(tell("mac", &already).is_empty());
+        assert_eq!(tell("mac", &already), Vec::<String>::new());
         assert_eq!(tell("nas", &already), ["nas: blocked by the firewall"]);
         let started = MeshListenResponse::started("http://mac:7777").with_notes(unreached());
         for _ in 0..2 {

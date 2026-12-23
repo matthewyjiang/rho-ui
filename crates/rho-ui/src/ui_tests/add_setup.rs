@@ -100,11 +100,11 @@ fn listening(window: &Window, machine: &str) -> Option<String> {
 }
 
 /// All of that notice.
-fn now_listening(machine: &str) -> Option<String> {
-    Some(format!(
+fn now_listening(machine: &str) -> String {
+    format!(
         "Machine connections Rho is now listening on {machine}. \
          {machine}: turned on systemd linger for this user"
-    ))
+    )
 }
 
 fn link_row(id: &DaemonId) -> SharedString {
@@ -267,7 +267,7 @@ fn a_machine_unlinked_while_awaited_stays_unlinked() {
         ["workstation", "node0", "nas"].iter().all(|machine| {
             let said = labels(window);
             said.iter()
-                .filter(|said| Some(*said) == now_listening(machine).as_ref())
+                .filter(|said| **said == now_listening(machine))
                 .count()
                 == 1
         })
@@ -393,7 +393,7 @@ fn a_machine_out_of_reach_says_what_it_needs_once() {
     ui.act(|window, _| {
         assert_eq!(
             listening(window, "workstation"),
-            now_listening("workstation")
+            Some(now_listening("workstation"))
         );
         assert_eq!(listening(window, "node0"), None, "it can't");
     });
