@@ -39,7 +39,7 @@ use gpui_kit::{
     canvas, div, img, rems, size, transparent_black, AnyElement, App, AppContext as _, AsyncApp,
     Bounds, Context, DevicePixels, DispatchPhase, Div, ElementInputHandler, Entity, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement as _,
+    ParentElement as _, Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement,
     Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
@@ -616,7 +616,10 @@ impl BrowserSurface {
             .id("browser-view")
             .test_support()
             .role(Role::Document)
-            .when_some(self.title_of(tab, cx), |page, title| page.aria_label(title))
+            .when_some(
+                self.title_of(tab, cx),
+                StatefulInteractiveElement::aria_label,
+            )
             .when(takes_keys, |page| page.key_context(drive::KEY_CONTEXT))
             .track_focus(&focus)
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
