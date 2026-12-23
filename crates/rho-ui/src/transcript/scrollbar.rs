@@ -154,6 +154,10 @@ impl ScrollbarHandle for Scroll {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a scrollbar tells its places in pixels"
+)]
 mod tests {
     use gpui_kit::px;
 

@@ -151,6 +151,10 @@ impl Scrolls {
     }
 }
 
+/// The item read, how far into it, and how the user scrolls before and after
+/// so many pages land.
+type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
+
 /// As pages of older history land, what is on screen moves by as much as the
 /// user scrolls between two frames and no more, wherever they read: on the row
 /// that stands for the rest, on the work the page joins, which folds once its
@@ -190,9 +194,7 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
     });
     ui.fake().history_pages(HistoryPages::Served);
 
-    // The item read, how far into it, and how the user scrolls before and
-    // after so many pages land.
-    let cases: [(usize, f32, &[Scrolls], usize, &[Scrolls]); 7] = [
+    let cases: [Case; 7] = [
         (0, 4., &[], 1, &[Wheel(30.)]),
         (1, 10., &[], 1, &[Wheel(30.)]),
         (6, 30., &[], 1, &[Wheel(30.)]),

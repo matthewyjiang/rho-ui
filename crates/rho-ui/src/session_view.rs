@@ -121,7 +121,7 @@ use crate::{
         Opens, OpensOutput, Sources, StopHandler,
     },
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
-    design::{self, space, CONTENT_WIDTH, TOOL},
+    design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
