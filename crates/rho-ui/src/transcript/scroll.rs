@@ -9,13 +9,14 @@ use gpui_kit::base::OngoingScrollExt as _;
 use gpui_kit::component::{
     message_scroller::{MessageScroller, MessageScrollerState},
     scroll::ScrollableElement as _,
+    text::TextViewState,
     ActiveTheme as _, ElementExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity, HitboxBehavior,
     IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point, ScrollEvent,
-    SharedString, StyleRefinement, Styled, TouchPhase, Window,
+    SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
@@ -72,6 +73,18 @@ pub(super) struct Spot {
     pub(super) down: Pixels,
 }
 
+/// What the user reads, which stays as texts are parsed late.
+#[derive(Clone, Copy)]
+enum Reading {
+    /// The item read as older history last landed, until the user goes
+    /// elsewhere.
+    Item(usize),
+    /// Where the list is scrolled while some of its texts are still empty,
+    /// until all are parsed or the user scrolls. With them empty the list may
+    /// be too short to scroll there, and then follows its end.
+    Place(ListOffset),
+}
+
 /// What decides where the list's texts wrap, and so how tall its items are.
 #[derive(PartialEq)]
 struct Wrap {
@@ -101,9 +114,12 @@ pub(super) struct Scroll {
     /// start above an item by a distance: until [`Self::place`] measures those
     /// before it, it is at the one before.
     put: Rc<Cell<Option<Spot>>>,
-    /// The item read as older history last landed, until the user goes
-    /// elsewhere.
-    kept: Rc<Cell<Option<usize>>>,
+    /// What stays where it is as texts are parsed.
+    reading: Rc<Cell<Option<Reading>>>,
+    /// Whether the user scrolled since the list was laid out.
+    scrolled: Rc<Cell<bool>>,
+    /// The texts being parsed in the background, empty until then.
+    empty: Rc<RefCell<Vec<WeakEntity<TextViewState>>>>,
     wheel: Rc<Cell<Wheel>>,
     /// The axis of the gesture that turns it, told as Kit tells it.
     axis: Rc<RefCell<OngoingScroll>>,
@@ -127,7 +143,9 @@ impl Scroll {
             drawn: Rc::default(),
             view: Rc::default(),
             put: Rc::default(),
-            kept: Rc::default(),
+            reading: Rc::default(),
+            scrolled: Rc::default(),
+            empty: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
             wrap: Rc::default(),
@@ -274,27 +292,96 @@ impl Scroll {
         }
     }
 
-    /// `item` was empty until its text was parsed. If it came with a page of
-    /// older history, what was read as that landed stays.
+    /// `text`, an item's, is empty until it is parsed in the background:
+    /// [`Self::filled`] then.
+    pub(super) fn parses(&self, text: &Entity<TextViewState>) {
+        self.empty.borrow_mut().push(text.downgrade());
+    }
+
+    fn has_empty(&self, cx: &App) -> bool {
+        let mut empty = self.empty.borrow_mut();
+        empty.retain(|text| {
+            text.upgrade()
+                .is_some_and(|text| text.read(cx).is_parsing())
+        });
+        !empty.is_empty()
+    }
+
+    /// With texts still empty, notes where the list is scrolled to for when
+    /// they are parsed. The place noted before stays while the list can't go
+    /// there: it follows its end, or stops at the end of the item, too short
+    /// yet.
+    fn hold_place(&self, cx: &App) {
+        if matches!(self.reading.get(), Some(Reading::Item(_))) {
+            return;
+        }
+        if !self.has_empty(cx) {
+            self.reading.set(None);
+        } else if !self.scroller.read(cx).is_following_tail() {
+            let listed = self.listed(cx);
+            let stops_short = matches!(
+                self.reading.get(),
+                Some(Reading::Place(place)) if place.item_ix == listed.item_ix
+                    && self.heights.borrow().of(place.item_ix)
+                        .is_some_and(|height| place.offset_in_item > height)
+            );
+            if !stops_short {
+                self.reading.set(Some(Reading::Place(listed)));
+            }
+        }
+    }
+
+    /// The items from some on are about to be built anew: their texts are
+    /// parsed late from here on, not those of a page of older history.
+    pub(super) fn rebuilds(&self) {
+        if matches!(self.reading.get(), Some(Reading::Item(_))) {
+            self.reading.set(None);
+        }
+    }
+
+    /// The user scrolls from the place that was held.
+    fn leaves_place(&self) {
+        self.scrolled.set(true);
+        if matches!(self.reading.get(), Some(Reading::Place(_))) {
+            self.reading.set(None);
+        }
+    }
+
+    /// `item` was empty until its text was parsed: what is read stays.
     pub(super) fn filled(&self, item: usize, cx: &mut App) {
         self.settle_wheel(cx);
         // An item on its way to its place goes there.
-        let kept = self.kept.get().filter(|_| self.put.get().is_none());
-        let kept = kept
-            .filter(|&kept| item < kept && self.is_scrolled_up(cx))
-            .map(|kept| (kept, self.down(kept, cx)))
-            .filter(|(_, down)| *down >= Pixels::ZERO && *down < self.view().size.height);
-        self.remeasure(item..item + 1, cx);
-        if let Some((kept, down)) = kept {
-            self.put(kept, down, cx);
+        let reading = self.reading.get().filter(|_| self.put.get().is_none());
+        match reading {
+            None => self.remeasure(item..item + 1, cx),
+            Some(Reading::Place(place)) => {
+                self.remeasure(item..item + 1, cx);
+                self.list_at(place, cx);
+            }
+            Some(Reading::Item(kept)) => {
+                let down = self.down(kept, cx);
+                let in_view = down >= Pixels::ZERO && down < self.view().size.height;
+                let pushed = item < kept && in_view && self.is_scrolled_up(cx);
+                self.remeasure(item..item + 1, cx);
+                if pushed {
+                    self.put(kept, down, cx);
+                }
+            }
         }
     }
 
     /// Puts `item`, which is read as a page of older history lands, `down`
     /// below the view's top.
     pub(super) fn keep(&self, item: usize, down: Pixels, cx: &mut App) {
-        self.put(item, down, cx);
-        self.kept.set(Some(item));
+        match self.reading.get() {
+            // Into a text still empty, which `down` is past the end of.
+            Some(Reading::Place(place)) if place.item_ix == item => {
+                self.list_at(place, cx);
+                return;
+            }
+            _ => self.put(item, down, cx),
+        }
+        self.reading.set(Some(Reading::Item(item)));
     }
 
     /// A page of older history is about to go before the items.
@@ -305,6 +392,9 @@ impl Scroll {
 
     /// The list was laid out.
     pub(super) fn laid_out(&self, cx: &App) {
+        self.scrolled.set(false);
+        // The list scrolls to a match found by itself.
+        self.hold_place(cx);
         self.at.set(self.scrolled(cx));
         self.rests(cx);
     }
@@ -337,7 +427,8 @@ impl Scroll {
     /// Scrolls to `place`, for the user to read what is there; whether there
     /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
-        self.kept.set(None);
+        self.reading.set(None);
+        self.scrolled.set(false);
         self.list_at(place, cx)
     }
 
@@ -353,8 +444,14 @@ impl Scroll {
     /// The list's items changed as `edit` says.
     pub(super) fn spliced(&self, edit: &Edit) {
         self.heights.borrow_mut().splice(edit);
-        self.kept
-            .set(self.kept.get().and_then(|kept| edit.moved(kept)));
+        self.reading.set(self.reading.get().and_then(|reading| {
+            match reading {
+                Reading::Item(item) => edit.moved(item).map(Reading::Item),
+                Reading::Place(at) => edit
+                    .moved(at.item_ix)
+                    .map(|item_ix| Reading::Place(ListOffset { item_ix, ..at })),
+            }
+        }));
         self.put.set(self.put.get().and_then(|put| {
             let item = edit.moved(put.item)?;
             Some(Spot { item, ..put })
@@ -421,7 +518,7 @@ impl Scroll {
     }
 
     pub(super) fn to_end(&self, cx: &mut App) {
-        self.kept.set(None);
+        self.reading.set(None);
         self.put.set(None);
         self.scroller
             .update(cx, MessageScrollerState::scroll_to_end);
@@ -431,6 +528,7 @@ impl Scroll {
     /// Scrolls so that item `item` starts `down` below the view's top, or
     /// above it if that is negative.
     pub(super) fn put(&self, item: usize, down: Pixels, cx: &mut App) {
+        self.leaves_place();
         if let Some(before) = item.checked_sub(1).filter(|_| down > Pixels::ZERO) {
             let before = ListOffset {
                 item_ix: before,
@@ -471,6 +569,9 @@ impl Scroll {
         self.axis.borrow_mut().lock_axis(&mut delta, phase);
         let ends = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
         if ends || delta.y.abs() >= delta.x.abs() {
+            if delta.y != Pixels::ZERO {
+                self.leaves_place();
+            }
             let mut wheel = self.wheel.get();
             wheel.count_last(self.listed(cx));
             wheel.last.0 = delta.y;
@@ -618,8 +719,14 @@ impl Transcript {
         let wheeled = self.scroll.clone();
         canvas(
             move |bounds, window, cx| {
+                // At another width the list is put where it was.
+                let scrolled = scroll.scrolled.get();
                 scroll.lays_out(bounds.size.width, window, cx);
                 scroll.place(&build, window, cx);
+                // The user may scroll to the end, to follow it.
+                if !scrolled {
+                    scroll.hold_place(cx);
+                }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
             move |_, hitbox, window, _| {

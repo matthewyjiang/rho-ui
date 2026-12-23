@@ -246,8 +246,8 @@ impl Transcript {
             return;
         }
         window.request_animation_frame();
-        // Unknown where anything is, as older history went before it, the
-        // next frame checks.
+        // With nothing on screen to go by, as before the first draw, the next
+        // frame checks.
         if self.scroll.last().is_some() {
             self.bring_item(entries, cx);
         }

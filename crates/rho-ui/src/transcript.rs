@@ -1062,6 +1062,12 @@ impl Transcript {
                 .any(|(_, railed)| railed.explains_wake())
     }
 
+    /// Drops the rows from entry `from` on, for a replay to build them again.
+    pub(crate) fn rebuild_from(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
+        self.scroll.rebuilds();
+        self.truncate(from, entries, cx);
+    }
+
     /// Forgets what it built for entries from `from` on, which went or
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
@@ -1201,6 +1207,9 @@ impl Transcript {
         let at = Rc::clone(&row);
         // One over 4 KiB is parsed in the background, and empty until then.
         let mut empty = text.read(cx).is_parsing();
+        if empty {
+            scroll.parses(&text);
+        }
         let relayout = cx.observe(&text, move |text, cx| {
             let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;

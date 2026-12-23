@@ -39,8 +39,8 @@
 //! instead of what came since keeps the rows on screen until the replay is
 //! all there, then builds them again from the first entry that changed, or
 //! after a whole replay, from the first that holds a `ui` surface, whose
-//! panel the replay made again ([`Loading::Replaying`]): only a change
-//! above it moves the scroll. A prompt whose try reached a
+//! panel the replay made again ([`Loading::Replaying`]), and goes back
+//! to where it was scrolled. A prompt whose try reached a
 //! daemon that was stopping, or a connection that ended, goes again under
 //! its key once the session is followed again, so it runs once.
 //!
@@ -1824,8 +1824,8 @@ impl SessionView {
 
     /// The replay caught up: a saved session's rows can be built. Rows kept
     /// through a replay of the whole conversation are built again from the
-    /// first entry that changed, so where the transcript was scrolled to,
-    /// and what was unfolded, stay above it.
+    /// first entry that changed, so what was unfolded stays above it, and
+    /// the transcript goes back to where it was scrolled.
     fn caught_up(&mut self, cx: &mut Context<'_, Self>) {
         // The daemon has the session loaded now, so it can say how its MCP
         // servers are doing.
@@ -1855,9 +1855,16 @@ impl SessionView {
                 } else {
                     differs
                 };
+                // A cancelled edit lands where it says instead.
+                if !self.history.lands() {
+                    self.history.left =
+                        self.transcript
+                            .place_over_replay(&shown, self.session.entries(), from, cx);
+                }
                 // `from`, not the start that the replay itself reports.
                 self.session.take_removed();
-                self.transcript.truncate(from, self.session.entries(), cx);
+                self.transcript
+                    .rebuild_from(from, self.session.entries(), cx);
             }
             failed @ Loading::Failed(_) => self.loading = failed,
         }

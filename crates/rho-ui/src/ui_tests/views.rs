@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::{component::message_scroller::MessageScrollerState, ListOffset};
 
 use rho_ui_core::surface::Target;
 
@@ -77,6 +77,8 @@ fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
         // Opens whole, so no page of older history moves its rows along.
         replay_turns: 4,
+        // Too short to scroll there until these are parsed, late.
+        long_replies: LongReplies::Answers,
         ..Script::default()
     });
     let visits = save_visits(&daemon, KEPT + 4);
@@ -114,9 +116,118 @@ fn only_the_sessions_shown_last_keep_their_view() {
     assert!(kept.len() <= KEPT + 2, "kept: {kept:?}");
 
     open_saved(&mut ui, "old", "b");
+    ui.settle();
     assert_eq!(top(&mut ui), reading, "back where it was scrolled");
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");
+}
+
+/// A session left part way through a long reply opens there again. Until its
+/// reply is parsed, late, that is past the reply's end.
+#[test]
+fn a_session_opens_again_part_way_through_a_long_reply() {
+    let daemon = FakeDaemon::start(Script {
+        // Tall enough not to go to its end at first.
+        replay_turns: 9,
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    });
+    let visits = save_visits(&daemon, KEPT + 4);
+    let mut ui = open("views-long", daemon);
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    ui.load_whole_history();
+    ui.settle();
+    scroll(&mut ui, |scroller, cx| {
+        let place = ListOffset {
+            item_ix: 6,
+            offset_in_item: px(300.),
+        };
+        scroller.scroll_to_offset(place, cx);
+    });
+    ui.settle();
+    let app = ui.app.clone();
+    let top = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    assert_eq!(top(&mut ui), (6, 300.));
+    let old = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session();
+        view.expect("a session is open").downgrade()
+    });
+    for id in &visits {
+        open_saved(&mut ui, id, id);
+    }
+    ui.wait_until("the first view to go", move |_, _, _| {
+        old.upgrade().is_none()
+    });
+
+    open_saved(&mut ui, "old", "b");
+    ui.wait_until("back where it was left", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).seeks_older())
+    });
+    ui.settle();
+    assert_eq!(top(&mut ui), (6, 300.));
+}
+
+/// A session left part way through a turn's steps, which are folded as it
+/// opens again, opens at that turn's reply, not as far into it.
+#[test]
+fn a_session_left_in_steps_opens_again_at_their_turn() {
+    let daemon = FakeDaemon::start(Script {
+        // Opens whole, so no page of older history moves its rows along.
+        replay_turns: 4,
+        ..Script::default()
+    });
+    let visits = save_visits(&daemon, KEPT + 4);
+    let mut ui = open("views-steps", daemon);
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    let asks = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u1");
+    let prompt = ui.session().entries().iter().position(asks);
+    let work = prompt.expect("turn 1 is loaded") + 1;
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            view.transcript().scroll_to_entry(work - 1, cx);
+        });
+    });
+    ui.settle();
+    ui.toggle_turn("worked-1");
+    let row = SharedString::from(format!("work-{work}"));
+    ui.act(|window, cx| window.within(row.clone()).click("work-summary", cx));
+    ui.settle();
+    let below_top = |ui: &mut Harness, id: SharedString| {
+        let top = ui.bounds_of("transcript").top();
+        ui.bounds_of(id).top() - top
+    };
+    let into = below_top(&mut ui, row.clone()) + px(100.);
+    ui.act(|window, cx| {
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -into));
+        window.scroll("session-view", delta, cx);
+    });
+    ui.settle();
+    assert_eq!(below_top(&mut ui, row), px(-100.), "its steps are read");
+    let old = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session();
+        view.expect("a session is open").downgrade()
+    });
+    for id in &visits {
+        open_saved(&mut ui, id, id);
+    }
+    ui.wait_until("the first view to go", move |_, _, _| {
+        old.upgrade().is_none()
+    });
+
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    let reply = SharedString::from(format!("reply-{}", work + 6));
+    assert_eq!(below_top(&mut ui, reply), Pixels::ZERO);
 }
 
 /// A form keeps its session's view while it holds something the session
