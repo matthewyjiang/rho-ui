@@ -242,7 +242,7 @@ impl LinkDialog {
         let join = also::Join::of(view.read(cx), &from, &to, cx);
         let (machines, unticked) = (view.read(cx).machine_list.clone(), self.unticked.clone());
         let links = &view.read(cx).machines.links;
-        let labels = (list::label(&from, cx), list::label(&to, cx));
+        let labels = (list::spoken_label(&from, cx), list::spoken_label(&to, cx));
         let daemons = (links.daemon(&from, cx), links.daemon(&to, cx));
         let (Some(from_daemon), Some(to_daemon)) = daemons else {
             let words = match daemons {
@@ -346,10 +346,13 @@ fn problem(
         }
         MeshError::NeedsUpdate(_) => (format!("Update Rho on {side} to link machines."), None),
         MeshError::LinkFailed(why) => (format!("{to} couldn't reach {from}."), Some(why.clone())),
-        MeshError::CannotListen(_)
+        MeshError::CannotListen(why)
             if matches!(refusal, Some(ListenRefusal::NoOverlayAddress { .. })) =>
         {
-            (format!("{side} needs Tailscale or NetBird."), None)
+            (
+                format!("{side} needs Tailscale or NetBird."),
+                Some(why.clone()),
+            )
         }
         MeshError::CannotListen(why) => (
             format!("{side} can't listen for other machines."),
@@ -401,7 +404,7 @@ impl Render for LinkDialog {
                     |half| {
                         format!(
                             "Unlink on {} before linking again.",
-                            list::label(&half.keeper, cx)
+                            list::spoken_label(&half.keeper, cx)
                         )
                     },
                 );

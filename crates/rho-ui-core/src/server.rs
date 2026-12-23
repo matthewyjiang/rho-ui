@@ -133,6 +133,10 @@ impl ServerLink {
             .unwrap_or(&self.target.address)
     }
 
+    pub(crate) fn over_ssh(&self) -> bool {
+        self.target.machine.is_some()
+    }
+
     /// How long the server had been silent when the daemon connection
     /// stalled, now and as it changes; see [`Link::stalls`].
     pub(crate) fn stalls(&self) -> Option<watch::Receiver<Option<Duration>>> {

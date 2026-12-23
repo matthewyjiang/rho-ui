@@ -113,9 +113,10 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
             {
                 Shown::Required
             }
-            (Some(Offer::Update { latest }), Some(MachineStatus::Ready { .. })) if !updates => {
-                Shown::Available { latest }
-            }
+            (
+                Some(Offer::Update { latest }),
+                Some(MachineStatus::Ready { .. } | MachineStatus::OlderDaemon { .. }),
+            ) if !updates => Shown::Available { latest },
             (
                 _,
                 Some(MachineStatus::Ready {

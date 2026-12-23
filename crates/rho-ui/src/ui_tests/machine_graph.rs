@@ -844,17 +844,24 @@ fn toolbar_panels_open_in_view() {
     });
     ui.settle();
     shots(&mut ui, "pair");
-    let qr = ui.bounds_of("pairing-qr-local");
+    let in_view = |ui: &mut Harness, id: &'static str| {
+        let panel = ui.bounds_of(id);
+        let view = ui.bounds_of("machine-graph-view");
+        assert!(
+            panel.top() >= view.top()
+                && panel.bottom() <= view.bottom()
+                && panel.left() >= view.left()
+                && panel.right() <= view.right(),
+            "{id} at {panel:?} outside {view:?}"
+        );
+    };
+    in_view(&mut ui, "pairing-qr-local");
     ui.click("machines-sync");
     ui.wait_until("sync", |window, _, _| {
         window.try_find("machine-picker-from").is_some()
     });
     ui.settle();
     shots(&mut ui, "sync");
-    let sync = ui.bounds_of("machine-picker-to");
-    let dialog = ui.bounds_of("settings-view");
-    assert!(
-        qr.bottom() < dialog.bottom() && sync.bottom() < dialog.bottom(),
-        "{qr:?}, {sync:?} in {dialog:?}"
-    );
+    in_view(&mut ui, "machine-picker-from");
+    in_view(&mut ui, "machine-picker-to");
 }

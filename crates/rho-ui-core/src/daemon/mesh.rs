@@ -484,7 +484,7 @@ impl Daemon {
 async fn link(
     from: &Daemon,
     to: &Daemon,
-    mut listen: impl FnMut(LinkSide, Result<MeshListenResponse, ListenRefusal>),
+    mut report: impl FnMut(LinkSide, Result<MeshListenResponse, ListenRefusal>),
 ) -> Result<MachineLink, LinkError> {
     let on = |side| move |error| LinkError { side, error };
     // A Rho that links machines names its daemon in its hello.
@@ -513,12 +513,12 @@ async fn link(
         let reply = daemon.listen_reply().await.map_err(|error| {
             if let ClientError::Rpc { error: rpc, .. } = &error {
                 if let Some(refusal) = ListenRefusal::of(rpc) {
-                    listen(side, Err(refusal));
+                    report(side, Err(refusal));
                 }
             }
             on(side)(error.into())
         })?;
-        listen(side, Ok(reply));
+        report(side, Ok(reply));
     }
     let code = from
         .client

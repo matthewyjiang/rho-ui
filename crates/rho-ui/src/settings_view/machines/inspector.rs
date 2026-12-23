@@ -170,41 +170,43 @@ impl SettingsView {
         match (status, ssh) {
             (
                 _,
-                Some(SshFailure::KeyRejected {
-                    host,
-                    detail,
-                    offered,
-                }),
+                Some(
+                    failure @ SshFailure::KeyRejected {
+                        host,
+                        detail,
+                        offered,
+                    },
+                ),
             ) => {
                 let key = offered.then(|| {
                     let command = format!("ssh-copy-id '{}'", host.replace('\'', r"'\''"));
-                    v_flex()
-                        .gap_1()
-                        .child(format!("Copy your key to {host}"))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .font_family(cx.theme().mono_font_family.clone())
-                                        .child(command.clone()),
-                                )
-                                .child(
-                                    Clipboard::new("copy-ssh-key")
-                                        .value(command)
-                                        .accessibility_label("Copy command"),
-                                ),
+                    let prompt = if cfg!(target_family = "wasm") {
+                        format!(
+                            "Copy your key to {host}. Run on {}",
+                            machines::local_label(cx)
                         )
+                    } else {
+                        format!("Copy your key to {host}")
+                    };
+                    v_flex().gap_1().child(prompt).child(
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .child(command.clone()),
+                            )
+                            .child(
+                                Clipboard::new("copy-ssh-key")
+                                    .value(command)
+                                    .accessibility_label("Copy command"),
+                            ),
+                    )
                 });
-                let title = if *offered {
-                    format!("{host} rejected your SSH key")
-                } else {
-                    format!("No SSH key available for {host}")
-                };
                 Some(self.retry(
                     id,
-                    title,
+                    failure.to_string(),
                     detail.clone().into(),
                     key.map(IntoElement::into_any_element),
                     cx,
@@ -219,16 +221,18 @@ impl SettingsView {
             (_, Some(SshFailure::Missing(_))) => {
                 render_install(&self.installs, id, Some(&label), &Offer::Install, TOOL, cx)
             }
-            (MachineStatus::OlderDaemon { .. }, _) if machines.restarts_older(id) => {
+            (MachineStatus::OlderDaemon { .. }, _)
+                if machines.restarts_older(id) && offer.is_none() =>
+            {
                 Some(self.restart(id, machines::OLDER_DAEMON, cx))
             }
             (MachineStatus::NewerDaemon, _) => Some(
                 problem_line("machine-newer", machines::NEWER_DAEMON.into(), cx).into_any_element(),
             ),
-            (MachineStatus::Ready { version, .. }, _)
-                if installs.restart_runs(id, version).is_some() && offer.is_none() =>
-            {
-                Some(self.restart(id, machines::OLDER_DAEMON, cx))
+            (MachineStatus::Ready { version, .. }, _) if offer.is_none() => {
+                let installed = installs.restart_runs(id, version)?;
+                let text = format!("Running Rho {version}; Rho {installed} is installed.");
+                Some(self.restart(id, &text, cx))
             }
             _ => rho::ssh_update(id, machines, &self.installs, cx)
                 .or_else(|| unreached(id, &self.machine_list, cx)),

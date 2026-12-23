@@ -549,7 +549,7 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
         assert_eq!(
             window.find("link-problem").label(),
             Some(
-                "box needs Tailscale or NetBird. Rho is now listening on workstation.\n\
+                "box needs Tailscale or NetBird. no Tailscale or NetBird address on box: connect one, or run `rho daemon bridge setup --http`\nRho is now listening on workstation.\n\
                  workstation: turned on systemd linger for this user"
             )
         );

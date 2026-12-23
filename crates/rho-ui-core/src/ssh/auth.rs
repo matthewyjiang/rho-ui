@@ -373,8 +373,7 @@ pub(super) async fn sign_in(
             return Err(DaemonError::Ssh(crate::SshFailure::KeyRejected {
                 host: host.to_owned(),
                 detail: tried.failure(host, user, identities),
-                offered: (!tried.files.is_empty() || tried.agent_offered > 0)
-                    && tried.unsigned.is_empty(),
+                offered: !tried.files.is_empty() || tried.agent_offered > tried.unsigned.len(),
             }))
         }
     };
