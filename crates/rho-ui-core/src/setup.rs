@@ -172,12 +172,8 @@ fn failed(host: &str, why: &str) -> DaemonError {
     for line in why.lines() {
         match serde_json::from_str(line) {
             Ok(StartReport::Refused { mismatch }) => refusal = Some(mismatch),
-            Ok(StartReport::Missing) => {
-                return setup_failure(crate::SshFailure::Missing(host.to_owned()))
-            }
-            Ok(StartReport::Update) => {
-                return setup_failure(crate::SshFailure::Update(host.to_owned()))
-            }
+            Ok(StartReport::Missing) => return crate::SshFailure::Missing(host.to_owned()).into(),
+            Ok(StartReport::Update) => return crate::SshFailure::Update(host.to_owned()).into(),
             Err(_) => words.push(line),
         }
     }
@@ -196,11 +192,13 @@ fn failed(host: &str, why: &str) -> DaemonError {
     }
 }
 
-fn setup_failure(failure: crate::SshFailure) -> DaemonError {
-    #[cfg(feature = "ssh")]
-    return DaemonError::Ssh(failure);
-    #[cfg(not(feature = "ssh"))]
-    DaemonError::Unreachable(failure.to_string())
+impl From<crate::SshFailure> for DaemonError {
+    fn from(failure: crate::SshFailure) -> Self {
+        #[cfg(feature = "ssh")]
+        return Self::Ssh(failure);
+        #[cfg(not(feature = "ssh"))]
+        Self::Unreachable(failure.to_string())
+    }
 }
 
 /// Reads [`setup_script`]'s output.
