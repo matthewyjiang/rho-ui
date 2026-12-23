@@ -86,6 +86,7 @@ impl Transcript {
         let (replaced, front) = self.front_rows(&timeline, added);
         let turns_before = self.timeline.turns().len();
         self.timeline = timeline;
+        self.rail.turns_changed();
         let new_turns = self.timeline.turns().len() - turns_before;
 
         // A work row the page joined stays open or folded as it was.

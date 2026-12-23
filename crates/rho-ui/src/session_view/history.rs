@@ -73,6 +73,8 @@ pub(super) struct History {
     /// replay replaced its rows, until the session's rows are there
     /// ([`SessionView::take_place`]).
     pub(super) left: Option<Viewport>,
+    /// The tree during a turn, for the transcript's rail.
+    mid_turn: MidTurn,
     /// What the last move left to say, above the composer.
     notice: Option<Notice>,
     /// What each prompt's message on the current path can do, by the
@@ -118,6 +120,20 @@ impl Tree {
     }
 }
 
+/// The session's tree as a turn runs. A view that attaches to a session at
+/// work asks once: rho from 3.31 answers, and an older one is busy. Only the
+/// transcript's rail shows it, as the turn goes on to change it.
+enum MidTurn {
+    /// Asked for once the session has caught up, if a turn runs then.
+    Wanted,
+    Reading {
+        _read: Task<()>,
+    },
+    Had(Rc<SessionTree>),
+    /// The daemon gave none, or the tree was read since at rest.
+    None,
+}
+
 /// What the view is waiting on the daemon for.
 enum Phase {
     /// Nothing: a stale tree is read once the session rests, and again at
@@ -138,6 +154,7 @@ impl Default for History {
             phase: Phase::Idle,
             land: None,
             left: None,
+            mid_turn: MidTurn::Wanted,
             notice: None,
             marks: Rc::default(),
         }
@@ -439,7 +456,35 @@ impl SessionView {
         if matches!(self.history.tree, Tree::Unserved | Tree::Refused(_)) {
             self.history.tree = Tree::Unread;
         }
+        self.history.mid_turn = MidTurn::Wanted;
         self.history_stale(cx);
+    }
+
+    /// The tree the transcript's rail shows: the one read last.
+    pub(super) fn rail_tree(&self) -> Option<&Rc<SessionTree>> {
+        match (&self.history.mid_turn, &self.history.tree) {
+            (MidTurn::Had(tree), _) | (_, Tree::Read(tree)) => Some(tree),
+            _ => None,
+        }
+    }
+
+    /// Reads the tree for the rail while a turn runs ([`MidTurn`]).
+    fn read_mid_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let caught_up = matches!(self.loading, Loading::Ready) && !self.session.is_replaying();
+        let wanted = matches!(self.history.mid_turn, MidTurn::Wanted);
+        if !wanted || !caught_up || !self.is_busy() {
+            return;
+        }
+        let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
+        let read = cx.spawn(async move |this, cx| {
+            let tree = daemon.session_tree(&id).await;
+            let _ = this.update(cx, |this, cx| {
+                this.history.mid_turn =
+                    tree.map_or(MidTurn::None, |tree| MidTurn::Had(Rc::new(tree)));
+                cx.notify();
+            });
+        });
+        self.history.mid_turn = MidTurn::Reading { _read: read };
     }
 
     /// Reads the session's tree if it may have changed and the session
@@ -455,7 +500,11 @@ impl SessionView {
         }
         let idle = matches!(self.history.phase, Phase::Idle);
         let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
-        if self.is_subagent() || unserved || !self.history.stale || !idle || !self.rests() {
+        if self.is_subagent() || unserved {
+            return;
+        }
+        self.read_mid_turn(cx);
+        if !self.history.stale || !idle || !self.rests() {
             return;
         }
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
@@ -467,6 +516,7 @@ impl SessionView {
                 match tree {
                     Ok(tree) => {
                         history.stale = false;
+                        history.mid_turn = MidTurn::None;
                         history.tree = Tree::Read(Rc::new(tree));
                     }
                     Err(TreeError::Unserved) => {
@@ -651,6 +701,7 @@ impl SessionView {
     fn begin_move(&mut self, cx: &mut Context<'_, Self>) {
         self.history.phase = Phase::Moving;
         self.history.notice = None;
+        self.transcript.call_off_jump();
         self.show_marks(cx);
         cx.notify();
     }

@@ -3,7 +3,12 @@
 //! [`Scroll`] notes how tall the items are, and finds the place that far
 //! away.
 
-use std::{cell::Cell, cell::RefCell, collections::BTreeMap, ops::Range, rc::Rc};
+use std::{
+    cell::{Cell, Ref, RefCell},
+    collections::BTreeMap,
+    ops::Range,
+    rc::Rc,
+};
 
 use gpui_kit::base::OngoingScrollExt as _;
 use gpui_kit::component::{
@@ -407,6 +412,23 @@ impl Scroll {
     /// Whether some of item `item` was on screen as last drawn.
     pub(super) fn on_screen(&self, item: usize) -> bool {
         self.drawn.borrow().contains_key(&item)
+    }
+
+    /// The items on screen as last drawn, and where.
+    pub(super) fn drawn(&self) -> Ref<'_, BTreeMap<usize, Bounds<Pixels>>> {
+        self.drawn.borrow()
+    }
+
+    /// How far below the view's top item `item` was last drawn, if it was on
+    /// screen.
+    pub(super) fn drawn_at(&self, item: usize) -> Option<Pixels> {
+        let at = self.drawn.borrow().get(&item)?.top();
+        Some(at - self.view.get().top())
+    }
+
+    /// Whether the list scrolls by itself to stay at its end.
+    pub(super) fn follows(&self, cx: &App) -> bool {
+        self.scroller.read(cx).is_following_tail()
     }
 
     /// The last item on screen.

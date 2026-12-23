@@ -67,6 +67,7 @@ mod share;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
+mod turns;
 mod unsent;
 mod uploads;
 mod waiting;
@@ -105,7 +106,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
+    surface::SurfaceAction, Answer, Answered, Attached, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
     ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
@@ -157,15 +158,16 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
+        find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
+        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
+        Transcript,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
-    CycleStreaming, FindInTranscript, StopTurn,
+    CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
 /// How often a running turn's header redraws: it counts whole seconds.
@@ -3481,10 +3483,17 @@ impl SessionView {
             });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
+        self.transcript.step_jump(
+            self.loading.drawn(&self.session).unwrap_or_default(),
+            window,
+            cx,
+        );
         let list = self
             .transcript
             .render_list(id, build, on_wheel, near_top, cx);
+        let rail = self.render_turn_rail(window, cx);
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             // A subagent's session has no composer to quote into.
@@ -3526,6 +3535,7 @@ impl SessionView {
                     cx,
                 ),
             )
+            .children(rail)
             .into_any_element()
     }
 
@@ -4337,10 +4347,12 @@ impl Render for SessionView {
                     cx,
                 );
             }))
-            // Escape closes the find bar first, then leaves the card, then
+            // Escape calls off a jump first, then closes the find bar, then leaves the card, then
             // cancels an untouched edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.find.is_some() {
+                if this.transcript.call_off_jump() {
+                    cx.notify();
+                } else if this.find.is_some() {
                     this.close_find(window, cx);
                 } else if this.leave_card(window, cx) {
                     // The card keeps what the user filled in.
@@ -4357,6 +4369,12 @@ impl Render for SessionView {
             }))
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
                 this.open_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
+                this.step_turn(Beside::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
+                this.step_turn(Beside::Next, window, cx);
             }))
             .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
                 this.scroll_key(*key, window, cx);
@@ -4417,25 +4435,11 @@ fn listed_background(work: &[BackgroundWork]) -> impl Iterator<Item = &Backgroun
 /// A held or steered message on one line: its text, and what is attached
 /// to it, such as "look · 1 image, 2 files".
 fn message_summary(message: &Prompt) -> String {
-    let attachments = message.attachments();
-    let images = attachments
-        .iter()
-        .filter(|attachment| matches!(attachment, Attachment::Image(_)))
-        .count();
-    let count = |count: usize, one: &str| match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        count => Some(format!("{count} {one}s")),
-    };
-    let attached = [
-        count(images, "image"),
-        count(attachments.len() - images, "file"),
-    ];
-    let attached: Vec<_> = attached.into_iter().flatten().collect();
-    match (message.text().is_empty(), attached.is_empty()) {
-        (_, true) => message.text().to_owned(),
-        (true, false) => attached.join(", "),
-        (false, false) => format!("{} · {}", message.text(), attached.join(", ")),
+    let attached = crate::words::attached(message.attachments());
+    match (message.text(), attached) {
+        (text, None) => text.to_owned(),
+        ("", Some(attached)) => attached,
+        (text, Some(attached)) => format!("{text} · {attached}"),
     }
 }
 

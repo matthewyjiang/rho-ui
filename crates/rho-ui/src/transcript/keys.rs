@@ -322,9 +322,10 @@ impl Transcript {
         self.reveal_line(Reveal::Until(end), entries, cx);
     }
 
-    /// The user scrolls: nothing scrolls back.
+    /// The user scrolls: nothing scrolls back, or on to a turn.
     pub(crate) fn let_scroll(&self) {
         self.keys.reveal.set(Reveal::No);
+        self.call_off_jump();
     }
 
     /// Scrolls the highlighted line into view: to its item first, if that

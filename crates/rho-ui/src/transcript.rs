@@ -34,6 +34,7 @@ mod outputs;
 mod scroll;
 mod scrollbar;
 pub(crate) mod streaming;
+pub(crate) mod turn_rail;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
@@ -44,6 +45,7 @@ mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
+pub(crate) use turn_rail::{Beside, RailSource};
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -395,6 +397,7 @@ struct Markdown {
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
     scroll: Scroll,
+    rail: turn_rail::TurnRail,
     /// The keyboard's place in what folds.
     keys: Keys,
     timeline: Timeline,
@@ -512,6 +515,7 @@ impl Transcript {
             sessions: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
+            rail: turn_rail::TurnRail::new(cx),
             scroller,
             timeline: Timeline::default(),
             release: None,
@@ -952,6 +956,9 @@ impl Transcript {
         self.splice(added, cx);
         let known = self.clock.turns();
         let turns = self.timeline.turns().len();
+        if turns > known {
+            self.rail.turns_changed();
+        }
         let seen = self.attachments.len();
         self.attachments
             .extend(entries.iter().skip(seen).map(previews));
@@ -1076,6 +1083,7 @@ impl Transcript {
         self.leave_videos(cx);
         self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
+        self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
         let turns = self.timeline.turns().len();
@@ -1263,6 +1271,7 @@ impl Transcript {
     /// Changes the scroller's items as [`Items`] changed.
     fn splice(&self, edit: Edit, cx: &mut App) {
         self.scroll.spliced(&edit);
+        self.rail.spliced(&edit);
         let Edit { old, count } = edit;
         if !old.is_empty() || count > 0 {
             self.scroller
@@ -1307,6 +1316,7 @@ impl Transcript {
     /// prompt. The turns before it stay folded.
     pub(crate) fn expect_turn(&mut self, since: TurnInstant) {
         self.clock.expect(since);
+        self.call_off_jump();
     }
 
     /// The session was attached at `now`, with a turn that had run for
