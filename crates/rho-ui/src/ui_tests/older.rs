@@ -282,10 +282,20 @@ fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
     });
     ui.settle();
     let prompt = SharedString::from(format!("user-{prompt}"));
-    let top =
-        |ui: &mut Harness| ui.bounds_of(prompt.clone()).top() - ui.bounds_of("transcript").top();
+    // Where the prompt starts, while it is in view.
+    let top = |ui: &mut Harness| {
+        let mut top = None;
+        ui.act(|window, _| {
+            let view = window.find("transcript").bounds().top();
+            top = window
+                .try_find(prompt.clone())
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .map(|prompt| prompt.bounds().top() - view);
+        });
+        top
+    };
     let read = top(&mut ui);
-    assert!(read > Pixels::ZERO, "the prompt starts in view");
+    assert!(read > Some(Pixels::ZERO), "the prompt starts in view");
     for width in [900., 760., 1100.] {
         super::scale_window(&mut ui, 100, (width, 800.));
         assert_eq!(top(&mut ui), read, "{width} px wide");
