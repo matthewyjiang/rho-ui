@@ -245,8 +245,9 @@
 //! - A session keeps the mode and model a client chose for the sessions it
 //!   starts, and sends them after its agent in every reset replay and
 //!   again whenever they change. It refuses `unknown` as a mode and a model
-//!   it doesn't offer, but not `auto` without a permission-classifier
-//!   model. [`FakeDaemon::save_unreadable_started_choice`] gives a session
+//!   it doesn't offer, and `auto` without a permission-classifier model
+//!   where [`Script::permission_classifier`] lists that setting.
+//!   [`FakeDaemon::save_unreadable_started_choice`] gives a session
 //!   a saved choice the daemon can't read, under which any model is
 //!   refused until a mode replaces it;
 //!   [`FakeDaemon::save_unknown_started_mode`] one whose mode it doesn't
@@ -261,10 +262,13 @@
 //!   `general.title_model` (a model). "Tools" holds `tools.shell_timeout`
 //!   (seconds, 1 to 3600) and `tools.shell` (text). "Agent" holds
 //!   `behavior.agent_concurrency`, a number that also takes no cap, unless
-//!   [`Script::agent_cap`] makes it rho 3.28's. Revisions count the
+//!   [`Script::agent_cap`] makes it rho 3.28's, and, where
+//!   [`Script::permission_classifier`] lists it, [`PERMISSION_CLASSIFIER`]
+//!   (a model), unset at first. Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
 //!   as a conflict, unless only its own writer wrote since.
-//!   [`FakeDaemon::edit_agent_setting`] changes one as a hand edit does.
+//!   [`FakeDaemon::edit_agent_setting`] changes one as a hand edit does,
+//!   and [`FakeDaemon::clear_agent_setting`] takes one out.
 //! - `rho/model/list` lists the models a session offers, "fake/small",
 //!   "fake/large" and "fake/huge", and no Claude Code models.
 //!   [`FakeDaemon::set_models`] changes that list, and sends it to each
@@ -483,8 +487,8 @@ pub use auth::{
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS};
-pub use config::AgentCap;
 use config::FakeConfig;
+pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
 pub use configured::{
@@ -825,6 +829,9 @@ pub struct Script {
     /// Whether rho's cap on concurrent agents can be turned off, or the
     /// daemon is from before that.
     pub agent_cap: AgentCap,
+    /// Whether rho's settings list the permission classifier's model, which
+    /// Auto then needs.
+    pub permission_classifier: PermissionClassifier,
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,
@@ -1845,6 +1852,11 @@ impl FakeDaemon {
     /// of it.
     pub fn edit_agent_setting(&self, key: &str, value: SettingValue) {
         self.service.lock().config.edit(key, value);
+    }
+
+    /// Takes agent setting `key` out of `config.toml` as a hand edit does.
+    pub fn clear_agent_setting(&self, key: &str) {
+        self.service.lock().config.clear(key);
     }
 
     /// Has `config.toml` not load, for a setting and why, as after a hand
@@ -4562,7 +4574,11 @@ impl State {
             steers: steers::FakeSteers::default(),
             uploads: None,
             extra_jobs: Vec::new(),
-            config: FakeConfig::new(script.conversation_model, script.agent_cap),
+            config: FakeConfig::new(
+                script.conversation_model,
+                script.agent_cap,
+                script.permission_classifier,
+            ),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
             failed_job_reads: script.failed_job_reads,

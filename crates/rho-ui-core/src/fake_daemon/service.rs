@@ -1788,6 +1788,17 @@ impl Service for Fake {
                     return Err(RpcError::new(ErrorCode::InvalidParams, "not that mode"));
                 }
             }
+            if let SessionChange::StartedSessionPermissionMode {
+                mode: Some(PermissionMode::Auto),
+            } = &params.change
+            {
+                if !state.config.runs_auto() {
+                    return Err(RpcError::new(
+                        ErrorCode::InvalidParams,
+                        "permission mode auto requires a configured permission-classifier model",
+                    ));
+                }
+            }
             if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
                 state.check_started_runtime(*runtime, model.as_ref())?;
             }
