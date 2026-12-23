@@ -121,6 +121,7 @@ fn a_gif_plays_only_while_it_can_be_seen() {
         },
         |_| "the red one".to_owned(),
     );
+    shots(&mut ui, "second-frame");
     ui.cx.update(|cx| cx.set_reduce_motion(true));
     assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
     assert!(is_red(&mut ui, at));
@@ -148,6 +149,7 @@ fn a_gif_plays_only_while_it_can_be_seen() {
         },
         |_| "the same frame".to_owned(),
     );
+    shots(&mut ui, "enlarged");
     ui.act(|window, cx| window.press("escape", cx));
     pass(&mut ui, 1000);
 
