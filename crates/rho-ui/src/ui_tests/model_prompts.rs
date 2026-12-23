@@ -327,6 +327,24 @@ fn a_broken_model_prompt_says_whose_sessions_it_stops() {
     shot_dialog(&mut ui, "Delete", "delete");
     let there = |ui: &Harness| ui.fake().model_prompt_file("google_gemini-3-pro.md");
     assert!(there(&ui).is_some(), "asks first");
+    ui.fake().set_other_writer(OtherWriter::Editing);
+    ui.click("confirm-ok");
+    let shown = |window: &Window, ix: usize| {
+        let id = format!("model-prompt/google_gemini-3-pro.md/details-shown-{ix}");
+        let line = window.try_find(id)?;
+        line.label().map(str::to_owned)
+    };
+    ui.wait_until("the refusal", |window, _, _| {
+        shown(window, 0).is_some_and(|line| line.starts_with("Not deleted"))
+    });
+    ui.act(|window, _| {
+        let effect = shown(window, 1).expect("what it stops");
+        assert!(effect.starts_with("Sessions on"), "{effect}");
+    });
+    ui.fake().set_other_writer(OtherWriter::None);
+    reveal(&mut ui, "model-prompt/google_gemini-3-pro.md/menu");
+    ui.click("model-prompt/google_gemini-3-pro.md/menu");
+    click_menu_item(&mut ui, "Delete…");
     ui.click("confirm-ok");
     ui.wait_until("its row gone", |window, _, _| {
         window

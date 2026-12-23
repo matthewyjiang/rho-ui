@@ -7,7 +7,7 @@
 mod dialog;
 mod offers;
 
-use std::rc::Rc;
+use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -33,9 +33,7 @@ use crate::{
 impl Rows<'_> {
     /// The per-model prompts, under how many models they name.
     pub(super) fn model_prompts(&self, listed: &ModelPromptsListResponse) -> Vec<SettingItem> {
-        let mut models: Vec<ModelRef> = listed.prompts.iter().filter_map(named_model).collect();
-        models.sort_unstable_by_key(ToString::to_string);
-        models.dedup();
+        let models: HashSet<ModelRef> = listed.prompts.iter().filter_map(named_model).collect();
         std::iter::once(self.add_model_prompt(models.len()))
             .chain(
                 listed
@@ -126,22 +124,17 @@ impl Rows<'_> {
             }),
             deleting,
         };
-        let is_broken = broken.is_some();
         let warnings = failed.into_iter().chain(broken.into_iter().flatten());
-        let row = DetailedRow::new(
+        DetailedRow::new(
             details,
             title,
             warnings,
             mode,
             move |options, window, cx| controls.render(options, window, cx),
         )
-        .keyword("Per-model prompt");
-        // What the broken file does ends its line, so a cut would hide it.
-        let row = if is_broken {
-            row.wrap_last_warning()
-        } else {
-            row
-        };
-        row.item()
+        .keyword("Per-model prompt")
+        // What a broken file does ends its line, so a cut would hide it.
+        .wrap_last_warning()
+        .item()
     }
 }
