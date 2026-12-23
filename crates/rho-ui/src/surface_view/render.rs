@@ -36,10 +36,6 @@ use super::{
 };
 use crate::{design::space, web_link};
 
-/// The widest a card grows, in rems: a form reads badly stretched over
-/// the transcript's whole measure.
-const CARD_MAX_REMS: f32 = 36.;
-
 impl SurfacePanel {
     pub(super) fn render_node(&self, node: &Node, panel: &Handle, cx: &App) -> AnyElement {
         match node {
@@ -105,7 +101,6 @@ impl SurfacePanel {
         GroupBox::new()
             .id(self.id(Part::Control(&card.target)))
             .outline()
-            .max_w(rems(CARD_MAX_REMS))
             .child(self.render_node(&card.child, panel, cx))
             .into_any_element()
     }

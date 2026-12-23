@@ -21,7 +21,7 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{
-    div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
     Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
     Window,
 };
@@ -213,6 +213,9 @@ impl SurfacePanel {
     }
 }
 
+/// Keep forms readable on wide transcripts, with or without a card.
+const SURFACE_WIDTH: Rems = Rems(36.);
+
 impl Render for SurfacePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let panel = cx.entity().downgrade();
@@ -245,6 +248,8 @@ impl Render for SurfacePanel {
             .test_support()
             .aria_label(self.surface.clone())
             .w_full()
+            .max_w(SURFACE_WIDTH)
+            .mx_auto()
             .gap_2()
             .children(root)
             .children(refused)
