@@ -56,6 +56,9 @@ const WHEEL_LINE: f64 = 40.;
 pub(super) struct Driving {
     /// The frame's, which takes the keyboard while the person drives.
     pub(super) focus: FocusHandle,
+    /// Where Esc on the frame leaves the keyboard: beside it, for Tab and
+    /// Shift+Tab to go on from.
+    pub(super) released: FocusHandle,
     /// Where the person's input goes.
     inputs: Option<Inputs>,
     /// What an input method is composing, shown nowhere: the page shows
@@ -160,6 +163,7 @@ impl Driving {
     pub(super) fn new(cx: &mut Context<'_, BrowserSurface>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            released: cx.focus_handle(),
             inputs: None,
             marked: None,
             held: Vec::new(),
@@ -844,7 +848,7 @@ impl BrowserSurface {
             return;
         }
         if hands_keyboard_back(&event.keystroke) {
-            window.blur(cx);
+            window.focus(&self.driving.released, cx);
             cx.stop_propagation();
             return;
         }

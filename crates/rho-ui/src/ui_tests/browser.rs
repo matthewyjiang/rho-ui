@@ -612,12 +612,24 @@ fn the_page_shows_its_cursor_under_the_persons_pointer() {
     wait_for_cursor(&mut ui, None);
 }
 
-/// While the agent drives, a click on the page sends nothing. Take over
+/// Whether the tab's page has the keyboard.
+fn page_focused(ui: &mut Harness) -> bool {
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            window.find("browser-view").focused() == Some(true)
+        })
+        .expect("window is open")
+}
+
+/// While the agent drives, a click on the page sends nothing, and Tab
+/// leaves the page. Take over
 /// hands the page to the person: the pointer's moves go no faster than the
 /// page takes them, the latest only, and before any other input; their
 /// clicks land on the point of the page under the pointer, a touchpad scrolls it as far as the person saw
 /// it move, keys (Tab and Enter too), an input method's text and the
-/// user's clipboard type into it, and Esc gives the keyboard back. The agent's browser call meanwhile says it waits for
+/// user's clipboard type into it, and Esc gives the keyboard back, beside
+/// the page: Shift+Tab goes on to the toolbar, and Tab from there into the
+/// page. The agent's browser call meanwhile says it waits for
 /// them, through an unload too. Hand back returns the browser to the
 /// agent.
 #[test]
@@ -630,6 +642,9 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
         ui.fake().browser_calls().is_empty(),
         "the agent drives: a click is no input"
     );
+    assert!(page_focused(&mut ui), "the click focuses the page");
+    ui.act(|window, cx| window.press("tab", cx));
+    assert!(!page_focused(&mut ui), "Tab leaves the agent's page");
 
     let page = take_over(&mut ui);
     assert_eq!(
@@ -664,8 +679,13 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     ui.act(|window, cx| window.press("secondary-v", cx));
     ui.act(|window, cx| window.press("escape", cx));
     ui.act(|window, cx| window.press("b", cx));
-    // Focused again, the frame takes keys again.
-    ui.click("browser-frame");
+    ui.act(|window, cx| window.press("shift-tab", cx));
+    assert!(!page_focused(&mut ui), "back to the toolbar, past the page");
+    ui.act(|window, cx| window.press("tab", cx));
+    assert!(
+        page_focused(&mut ui),
+        "Tab from the toolbar reaches the page"
+    );
     ui.act(|window, cx| window.press("c", cx));
     ui.wait_for_daemon("the key after Esc", |fake| {
         keys(&inputs(fake)).last().map(String::as_str) == Some("up c")
@@ -914,8 +934,9 @@ fn near(a: Point<Pixels>, b: Point<Pixels>) -> bool {
 
 /// The newest browser call marks where it acted: a click by coordinate
 /// pings its point on the page as soon as it runs, a finished click by
-/// ref outlines the element in the box rho measured, and the next browser
-/// call clears the mark.
+/// ref outlines the element in the box rho measured, its ref on one line
+/// inside the page however small and near a corner the element is, and the
+/// next browser call clears the mark.
 #[test]
 fn the_agents_newest_browser_call_marks_where_it_acted() {
     let (mut ui, key) = browse("browser-marks");
@@ -959,9 +980,26 @@ fn the_agents_newest_browser_call_marks_where_it_acted() {
     park_pointer(&mut ui);
     ui.shot("outline");
 
+    let rect = BrowserRect::new(1270, 0, 8, 8);
+    let element = BrowserElement::new("tab-1", "ref_12", rect, BrowserViewport::new(1280, 800));
+    let finished = Some(("tab-1", Some(element)));
+    ui.fake()
+        .call_browser(&key.id, "click-3", "left_click", &input, finished);
+    ui.wait_until("the outline in the corner", |window, _, _| {
+        is_visible(window, "browser-outline")
+            && window.find("browser-outline").bounds().size.width < outline.size.width
+    });
+    let label = ui.bounds_of("browser-outline-label");
+    assert!(
+        label.size.height < label.size.width
+            && label.top() >= frame.top()
+            && label.right() <= frame.right() + px(0.5),
+        "the ref on one line of the page: {label:?} in {frame:?}"
+    );
+
     let input = serde_json::json!({ "filter": "interactive" });
     ui.fake()
-        .call_browser(&key.id, "read-3", "read_page", &input, None);
+        .call_browser(&key.id, "read-4", "read_page", &input, None);
     ui.wait_until("no mark", |window, _, _| {
         !is_visible(window, "browser-outline") && !is_visible(window, "browser-ping")
     });
