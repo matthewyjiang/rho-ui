@@ -434,6 +434,10 @@ impl BodyView {
         &self.state
     }
 
+    pub(crate) fn row(&self) -> usize {
+        self.row.get()
+    }
+
     /// The view's text as it parsed it, if it has parsed what it was last
     /// given: until then find's matches in it may index older text, and a
     /// code body's can't map onto it ([`Self::marked_range`]).

@@ -123,7 +123,7 @@ pub(super) fn places(ui: &mut Harness) -> BTreeMap<usize, Pixels> {
 
 /// How the user scrolls as pages of older history land.
 #[derive(Clone, Copy, Debug)]
-enum Scrolls {
+pub(super) enum Scrolls {
     /// Turns the wheel, up if positive.
     Wheel(f32),
     PageUp,
@@ -161,11 +161,11 @@ impl Scrolls {
 
 /// The item read, how far into it, and how the user scrolls before and after
 /// so many pages land.
-type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
+pub(super) type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
 
 /// Opens "old", of 60 turns, some way up with no page of older history on its
 /// way: they land as [`check_landing`] says.
-fn open_paused(name: &'static str, script: Script) -> Harness {
+pub(super) fn open_paused(name: &'static str, script: Script) -> Harness {
     let mut ui = Harness::start(
         name,
         Script {
@@ -196,7 +196,7 @@ fn open_paused(name: &'static str, script: Script) -> Harness {
 
 /// Checks that what is on screen moves by as much as the user scrolls in
 /// `case`, and no more.
-fn check_landing(ui: &mut Harness, case: Case) {
+pub(super) fn check_landing(ui: &mut Harness, case: Case) {
     let (item_ix, into, before, pages, after) = case;
     let app = ui.app.clone();
     let view = ui

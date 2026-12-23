@@ -169,6 +169,7 @@ mod runtimes;
 #[cfg(target_os = "linux")]
 mod same_controls;
 mod secret_ask;
+mod select_past_view;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
