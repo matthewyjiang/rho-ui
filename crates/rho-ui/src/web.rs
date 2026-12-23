@@ -35,7 +35,10 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::{App, AsyncApp};
 use js_sys::Uint8Array;
 use rho_ui_core::{
-    server::{wire::StateWrite, SharedNews},
+    server::{
+        wire::{self, StateWrite},
+        SharedNews,
+    },
     DaemonTarget, RhoInstall, ServerTarget,
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
@@ -296,11 +299,24 @@ const TOKEN_KEY: &str = "rho-ui-token";
 /// The server's token: from the address's `#token=`, as `rho-ui serve`
 /// prints it, which this then keeps for the tab and takes out of the
 /// address, so a reload still has it and the address bar doesn't show it;
-/// else the one the tab kept. Empty if neither, which the server refuses,
-/// and the page says it can't reach the machine.
+/// else the one the tab kept; else, as when a proxy's sign-in dropped the
+/// fragment, the one the person pastes when asked, kept the same way. Empty
+/// if none, which the server refuses, and the page says it can't reach the
+/// machine.
 fn token(window: &web_sys::Window) -> String {
     let storage = window.session_storage().ok().flatten();
-    if let Some(token) = token_in_address(window) {
+    let kept = storage
+        .as_ref()
+        .and_then(|storage| storage.get_item(TOKEN_KEY).ok().flatten());
+    let pasted = || {
+        let text = window
+            .prompt_with_message("Paste the URL rho-ui serve printed")
+            .ok()
+            .flatten()?;
+        wire::pasted_token(&text).map(str::to_owned)
+    };
+    if let Some(token) = token_in_address(window).or_else(|| kept.is_none().then(pasted).flatten())
+    {
         if let Some(storage) = &storage {
             let _ = storage.set_item(TOKEN_KEY, &token);
         }
@@ -309,18 +325,16 @@ fn token(window: &web_sys::Window) -> String {
         }
         return token;
     }
-    storage
-        .and_then(|storage| storage.get_item(TOKEN_KEY).ok().flatten())
-        .unwrap_or_else(|| {
-            log::error!("rho-ui: no token: open the URL `rho-ui serve` printed");
-            String::new()
-        })
+    kept.unwrap_or_else(|| {
+        log::error!("rho-ui: no token: open the URL `rho-ui serve` printed");
+        String::new()
+    })
 }
 
 /// The token in the address's `#token=`, if it has one.
 fn token_in_address(window: &web_sys::Window) -> Option<String> {
     let fragment = window.location().hash().ok()?;
-    let token = fragment.strip_prefix("#token=")?;
+    let token = fragment.strip_prefix(wire::TOKEN_FRAGMENT)?;
     (!token.is_empty()).then(|| token.to_owned())
 }
 

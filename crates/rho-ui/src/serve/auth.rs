@@ -11,7 +11,10 @@
 //! A WebSocket must also come from a page this server served, as its
 //! `Origin` says: with the token alone, a page another server on this
 //! machine serves, which can't read this page's storage, couldn't connect
-//! anyway, but this keeps it so even if the token leaked to one.
+//! anyway, but this keeps it so even if the token leaked to one. A proxy
+//! that passes on a `Host` of its own, not the browser's, makes its page's
+//! `Origin` differ from it: `--allow-origin` names that page's origin
+//! ([`AllowedOrigin`]), which then needs the token all the same.
 
 use std::{fmt::Write as _, sync::Arc};
 
@@ -74,20 +77,90 @@ impl Default for Token {
     }
 }
 
+/// What lets a WebSocket through: the token, from a page this server
+/// served or from one at an origin `--allow-origin` names.
+#[derive(Debug, Default)]
+pub(crate) struct Gate {
+    pub(crate) token: Token,
+    pub(crate) origins: Vec<AllowedOrigin>,
+}
+
+impl Gate {
+    /// Whether `headers`' `Origin` may open a WebSocket.
+    fn admits(&self, headers: &HeaderMap) -> bool {
+        same_origin(headers)
+            || headers
+                .get(header::ORIGIN)
+                .and_then(|origin| origin.to_str().ok())
+                .and_then(AllowedOrigin::parse_origin)
+                .is_some_and(|origin| self.origins.contains(&origin))
+    }
+}
+
+/// An origin whose pages may open a WebSocket whatever `Host` the request
+/// carries, as `--allow-origin` names it: https, or http on a loopback
+/// address, as from a proxy that `ssh -L` reaches. It is kept as a browser
+/// sends it, lowercase and without the scheme's own port, and must match
+/// exactly.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct AllowedOrigin(String);
+
+impl AllowedOrigin {
+    /// Parses `entry`, such as `https://rho.example`.
+    ///
+    /// # Errors
+    ///
+    /// Why `entry` isn't one, for the command line.
+    pub(crate) fn parse(entry: &str) -> Result<Self, String> {
+        let url = url::Url::parse(entry).ok().filter(is_origin);
+        let loopback = |url: &url::Url| match url.host() {
+            Some(url::Host::Domain(name)) => name == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        };
+        url.filter(|url| url.scheme() == "https" || loopback(url))
+            .map(|url| Self(url.origin().ascii_serialization()))
+            .ok_or_else(|| {
+                format!(
+                    "--allow-origin {entry}: not an https origin, such as https://rho.example, \
+                     or http on localhost"
+                )
+            })
+    }
+
+    /// The origin a request's `Origin` header names, if it is http or https.
+    fn parse_origin(origin: &str) -> Option<Self> {
+        url::Url::parse(origin)
+            .ok()
+            .filter(is_origin)
+            .map(|url| Self(url.origin().ascii_serialization()))
+    }
+}
+
+/// Whether `url` is an origin alone: http or https, a host, and no user,
+/// path, query or fragment.
+fn is_origin(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
 /// Lets a WebSocket through if it offers the token and comes from a page
-/// of this server's. Any other request is for the page's files, or for the
-/// fixed page a sign-in comes back to (`oauth_return.rs`), but one to
-/// `wire::PULSE`: a page asks there whether its token is still the
-/// server's, as a browser doesn't say why a WebSocket failed.
+/// of this server's, or of an allowed origin. Any other request is for the
+/// page's files, or for the fixed page a sign-in comes back to
+/// (`oauth_return.rs`), but one to `wire::PULSE`: a page asks there whether
+/// its token is still the server's, as a browser doesn't say why a
+/// WebSocket failed.
 ///
 /// # Panics
 ///
 /// Never: an offer that matched the token is a header value already.
-pub(crate) async fn check(
-    State(token): State<Arc<Token>>,
-    request: Request,
-    next: Next,
-) -> Response {
+pub(crate) async fn check(State(gate): State<Arc<Gate>>, request: Request, next: Next) -> Response {
     let headers = request.headers();
     let refused = (
         StatusCode::UNAUTHORIZED,
@@ -95,15 +168,16 @@ pub(crate) async fn check(
     );
     if !is_websocket(headers) {
         let asks = request.uri().path() == wire::PULSE;
-        if asks && !bearer(headers).is_some_and(|offered| token.matches(&offered)) {
+        if asks && !bearer(headers).is_some_and(|offered| gate.token.matches(&offered)) {
             return refused.into_response();
         }
         return next.run(request).await;
     }
-    let Some(offered) = offered_protocols(headers).find(|offered| token.matches(offered)) else {
+    let Some(offered) = offered_protocols(headers).find(|offered| gate.token.matches(offered))
+    else {
         return refused.into_response();
     };
-    if !same_origin(headers) {
+    if !gate.admits(headers) {
         return (
             StatusCode::FORBIDDEN,
             "rho-ui serve: a WebSocket from another site",
@@ -165,7 +239,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 mod tests {
     use axum::http::{header, HeaderMap, HeaderValue};
 
-    use super::same_origin;
+    use super::{same_origin, AllowedOrigin, Gate};
 
     /// Only the page this server served may open a WebSocket, straight from
     /// it or through an https proxy that passes its `Host` on, as Tailscale
@@ -206,6 +280,63 @@ mod tests {
             assert_eq!(same_origin(&headers), ours, "{origin:?} to {host:?}");
             headers.remove(header::ORIGIN);
             assert!(!same_origin(&headers), "no origin to {host:?}");
+        }
+    }
+
+    /// `--allow-origin` takes an https origin, or http on loopback, and lets
+    /// through only a page of exactly that origin, whatever `Host` a proxy
+    /// passes on.
+    #[test]
+    fn an_allowed_origin_is_https_and_matches_exactly() {
+        let entries = [
+            ("https://rho.example", Some("https://rho.example")),
+            ("HTTPS://Rho.Example:443/", Some("https://rho.example")),
+            ("https://rho.example:8443", Some("https://rho.example:8443")),
+            ("http://localhost:8080", Some("http://localhost:8080")),
+            ("http://127.0.0.1:8080", Some("http://127.0.0.1:8080")),
+            ("http://[::1]:8080", Some("http://[::1]:8080")),
+            ("http://rho.example", None),
+            ("http://10.0.0.1:8080", None),
+            ("https://rho.example/app", None),
+            ("https://rho.example/?q", None),
+            ("https://me@rho.example", None),
+            ("ws://localhost", None),
+            ("rho.example", None),
+            ("", None),
+        ];
+        for (entry, kept) in entries {
+            let parsed = AllowedOrigin::parse(entry).ok();
+            assert_eq!(
+                parsed.map(|origin| origin.0),
+                kept.map(str::to_owned),
+                "{entry:?}"
+            );
+        }
+
+        let gate = Gate {
+            origins: vec![AllowedOrigin::parse("https://rho.example").expect("an origin")],
+            ..Gate::default()
+        };
+        let cases = [
+            (Some("https://rho.example"), true),
+            (Some("https://rho.example:443"), true),
+            (Some("https://RHO.example"), true),
+            (Some("http://rho.example"), false),
+            (Some("https://rho.example:8443"), false),
+            (Some("https://sub.rho.example"), false),
+            (Some("https://rho.example.evil.example"), false),
+            (Some("null"), false),
+            (None, false),
+        ];
+        for (origin, admitted) in cases {
+            let mut headers = HeaderMap::new();
+            // The proxy's own name, as one that rewrites `Host` passes on.
+            headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:8765"));
+            if let Some(origin) = origin {
+                headers.insert(header::ORIGIN, HeaderValue::from_static(origin));
+            }
+            assert_eq!(gate.admits(&headers), admitted, "{origin:?}");
+            assert!(!Gate::default().admits(&headers), "{origin:?} unlisted");
         }
     }
 }

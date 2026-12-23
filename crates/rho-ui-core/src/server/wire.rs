@@ -21,6 +21,21 @@ pub fn token_protocol(token: &str) -> String {
     format!("rho-ui-token.{token}")
 }
 
+/// What starts the token in the URL `rho-ui serve` prints, `/#token=...`:
+/// a fragment, which a browser sends nowhere.
+pub const TOKEN_FRAGMENT: &str = "#token=";
+
+/// The token in what a person pasted when the page asked for it: the URL
+/// `rho-ui serve` printed, or the token alone. `None` if it holds neither.
+#[must_use]
+pub fn pasted_token(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let token = text
+        .rsplit_once(TOKEN_FRAGMENT)
+        .map_or(text, |(_, token)| token);
+    (!token.is_empty() && token.bytes().all(|byte| byte.is_ascii_alphanumeric())).then_some(token)
+}
+
 /// The query key that names a remote machine: on [`SCRIPT`] and
 /// [`SOCKET`], `machine=HOST` does the work on ssh host `HOST` instead,
 /// which the server reaches as the desktop app on its machine would.
@@ -44,6 +59,11 @@ pub const SOCKET: &str = "/socket";
 /// says why a WebSocket failed: a plain request here, with the token as its
 /// `Authorization: Bearer`, is answered 401 if the server refuses it.
 pub const PULSE: &str = "/pulse";
+
+/// What a page asks on [`PULSE`]. Some WebSocket relays close a WebSocket
+/// once they carry an empty message, so the ask has a byte, and the server
+/// answers an empty one, a page's from before this, with this.
+pub const PULSE_ASK: &str = "?";
 
 /// How a [`SCRIPT`] ended, and what it wrote to stderr.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -256,4 +276,29 @@ pub enum StateNews {
     /// Something a newer server says, which this version passes over.
     #[serde(other)]
     Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pasted_token;
+
+    /// A person pastes the printed URL, its token alone, or something else,
+    /// with the spaces a copy picks up.
+    #[test]
+    fn a_pasted_url_or_token_gives_the_token() {
+        let cases = [
+            ("http://127.0.0.1:8765/#token=ab12", Some("ab12")),
+            ("  https://box.example/#token=ab12\n", Some("ab12")),
+            ("#token=ab12", Some("ab12")),
+            ("ab12", Some("ab12")),
+            ("http://127.0.0.1:8765/", None),
+            ("http://127.0.0.1:8765/#token=", None),
+            ("ab 12", None),
+            ("", None),
+            ("   ", None),
+        ];
+        for (pasted, token) in cases {
+            assert_eq!(pasted_token(pasted), token, "{pasted:?}");
+        }
+    }
 }

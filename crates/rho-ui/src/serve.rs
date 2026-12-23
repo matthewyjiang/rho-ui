@@ -40,9 +40,13 @@ use axum::{extract::Query, routing::get, Router};
 use rho_ui_core::{server::wire, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH};
 use serde::Deserialize;
 
-use self::{auth::Token, files::Web};
+use self::{
+    auth::{AllowedOrigin, Gate},
+    files::Web,
+};
 
 const USAGE: &str = "usage: rho-ui serve [--port PORT] [--bind ADDRESS] [--web DIR]
+                      [--allow-origin ORIGIN]...
 
 Serves Rho UI in a browser at http://ADDRESS:PORT (127.0.0.1:8765 unless
 told). Whoever reaches it with the token it prints can run commands as you,
@@ -51,19 +55,26 @@ token. Keep it on 127.0.0.1, or bind it to a Tailscale address, and reach
 it from elsewhere through `ssh -L` or an https proxy.
 
 --web DIR serves the web build in DIR, as `cargo xtask web` makes it in
-target/web, in place of the one built in.";
+target/web, in place of the one built in.
+
+--allow-origin ORIGIN lets the page at ORIGIN, such as https://rho.example,
+connect through a proxy that passes on a Host header of its own. It must be
+https, or http on localhost, and match exactly; the page still needs the
+token. Repeat it for each.";
 
 /// What `rho-ui serve` is asked.
 #[derive(Debug)]
 struct Options {
     address: SocketAddr,
     web: Web,
+    origins: Vec<AllowedOrigin>,
 }
 
 /// Parses the arguments after `serve`. Returns the usage text on bad input.
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut address = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), wire::DEFAULT_PORT);
     let mut dir = None;
+    let mut origins = Vec::new();
     while let Some(arg) = args.next() {
         let mut value = || {
             args.next()
@@ -85,6 +96,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
                 address.set_ip(ip);
             }
             "--web" => dir = Some(Web::dir(PathBuf::from(value()?))?),
+            "--allow-origin" => origins.push(AllowedOrigin::parse(&value()?)?),
             "-h" | "--help" => return Err(USAGE.to_owned()),
             other => return Err(format!("unknown argument {other}\n\n{USAGE}")),
         }
@@ -93,7 +105,11 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Options, String>
         Some(web) => web,
         None => Web::built_in()?,
     };
-    Ok(Options { address, web })
+    Ok(Options {
+        address,
+        web,
+        origins,
+    })
 }
 
 /// The machine an endpoint works on, from its query: `machine=HOST` for
@@ -113,7 +129,7 @@ async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
 /// The routes: the page's files and the one a sign-in's browser comes back
 /// to, open to anyone, and the endpoints the page uses, behind the token,
 /// `shared` among them.
-fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) -> Router {
+fn router(gate: Arc<Gate>, web: Web, shared: Result<state::Shared, String>) -> Router {
     let shared = shared.map(Arc::new);
     Router::new()
         .route(wire::SCRIPT, get(script::open))
@@ -129,7 +145,7 @@ fn router(token: Arc<Token>, web: Web, shared: Result<state::Shared, String>) ->
         .route(MCP_CALLBACK_PATH, get(oauth_return::page))
         .route(oauth_return::SCRIPT_PATH, get(oauth_return::script))
         .fallback_service(files::serve(web))
-        .layer(axum::middleware::from_fn_with_state(token, auth::check))
+        .layer(axum::middleware::from_fn_with_state(gate, auth::check))
 }
 
 /// Runs `rho-ui serve` with `args`, those after `serve`, until Ctrl-C.
@@ -150,7 +166,10 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         .build()
         .expect("the OS lets this process start threads and an I/O driver");
     runtime.block_on(async {
-        let token = Arc::new(Token::new());
+        let gate = Arc::new(Gate {
+            origins: options.origins,
+            ..Gate::default()
+        });
         let listener = match tokio::net::TcpListener::bind(options.address).await {
             Ok(listener) => listener,
             Err(error) => {
@@ -160,7 +179,11 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         };
         // The port the OS picked, for `--port 0`.
         let address = listener.local_addr().unwrap_or(options.address);
-        let url = format!("http://{address}/#token={}", token.as_str());
+        let url = format!(
+            "http://{address}/{}{}",
+            wire::TOKEN_FRAGMENT,
+            gate.token.as_str()
+        );
         eprintln!("rho-ui serve: open {url}");
         // For a phone to open it. Only for an address another device can
         // reach: not loopback, and not 0.0.0.0 or ::, which only name
@@ -181,7 +204,7 @@ pub(crate) fn main(args: impl Iterator<Item = String>) -> ExitCode {
         if let Err(why) = &shared {
             eprintln!("rho-ui serve: {why}; the page won't share the desktop app's state");
         }
-        let served = axum::serve(listener, router(token, options.web, shared))
+        let served = axum::serve(listener, router(gate, options.web, shared))
             .with_graceful_shutdown(async {
                 let _ = tokio::signal::ctrl_c().await;
             })

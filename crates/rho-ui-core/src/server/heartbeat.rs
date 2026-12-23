@@ -99,7 +99,7 @@ async fn beat(mut send: ws::Send, mut receive: ws::Receive, pulse: &Weak<Pulse>)
             _ if pulse.quiet() < PROBE_AFTER => None,
             _ => {
                 // One that can't be sent finds the WebSocket closed above.
-                let _ = send.send_text("").await;
+                let _ = send.send_text(wire::PULSE_ASK).await;
                 Some(Asked { heard, looks: 0 })
             }
         };
