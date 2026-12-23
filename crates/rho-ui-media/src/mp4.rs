@@ -437,13 +437,24 @@ fn rejects_bad_audio_and_inconsistent_silent_timing() {
 #[test]
 fn only_one_tick_shorter_is_rounding() {
     let mut bytes = crate::test_decoder::BARS.to_vec();
-    let edit = bytes.windows(4).rposition(|name| name == b"elst").unwrap() + 12;
-    for (length, expected) in [
-        (999_u32, Ok(48_000)),
-        (998, Err(LengthMismatch)),
-        (1001, Err(LengthMismatch)),
+    let first = |name: &[u8]| bytes.windows(4).position(|tag| tag == name).unwrap();
+    let last = |name: &[u8]| bytes.windows(4).rposition(|tag| tag == name).unwrap();
+    let scale = first(b"mvhd") + 16;
+    let video = first(b"elst") + 12;
+    let audio = last(b"elst") + 12;
+    let delta = last(b"stts") + 24;
+    // At 2,000 ticks per second, a tick covers 24 samples, not 48.
+    bytes[scale..scale + 4].copy_from_slice(&2_000_u32.to_be_bytes());
+    bytes[video..video + 4].copy_from_slice(&2_000_u32.to_be_bytes());
+    for (length, samples, expected) in [
+        (1999_u32, 896_u32, Ok(48_000)),
+        (1998, 896, Err(LengthMismatch)),
+        (2001, 896, Err(LengthMismatch)),
+        (1999, 872, Ok(47_976)),
+        (1999, 871, Err(LengthMismatch)),
     ] {
-        bytes[edit..edit + 4].copy_from_slice(&length.to_be_bytes());
+        bytes[audio..audio + 4].copy_from_slice(&length.to_be_bytes());
+        bytes[delta..delta + 4].copy_from_slice(&samples.to_be_bytes());
         let movie = Movie::parse(&bytes, &AtomicBool::new(false));
         assert_eq!(movie.map(|m| m.audio.unwrap().playable), expected);
     }
