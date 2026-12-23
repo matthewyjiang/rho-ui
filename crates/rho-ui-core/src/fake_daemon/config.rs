@@ -89,10 +89,26 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
     )
 }
 
+/// [`PERMISSION_CLASSIFIER`], a model of rho's own, unset at first.
+fn permission_classifier() -> SettingSpec {
+    spec(
+        PERMISSION_CLASSIFIER,
+        SettingKind::Model {
+            runtimes: vec![ModelRuntime::Rho],
+        },
+        None,
+        ("agent", Some("Permissions")),
+        (
+            "Permission classifier model",
+            "Model Auto permission mode uses to review writes.",
+        ),
+        Applies::NextSession,
+    )
+}
+
 /// rho's own settings as the fake describes them: three pages, with every
-/// kind of setting a page shows, and [`PERMISSION_CLASSIFIER`] where
-/// `classifier` lists it.
-fn agent_schema(cap: AgentCap, classifier: PermissionClassifier) -> ConfigSchema {
+/// kind of setting a page shows.
+fn agent_schema(cap: AgentCap) -> ConfigSchema {
     let choice = |value: &str, label: &str| SettingChoice {
         value: value.to_owned(),
         label: label.to_owned(),
@@ -100,21 +116,6 @@ fn agent_schema(cap: AgentCap, classifier: PermissionClassifier) -> ConfigSchema
     };
     let general = ("general", None);
     let tools = ("tools", None);
-    let classifier = (classifier == PermissionClassifier::Listed).then(|| {
-        spec(
-            PERMISSION_CLASSIFIER,
-            SettingKind::Model {
-                runtimes: vec![ModelRuntime::Rho],
-            },
-            None,
-            ("agent", Some("Permissions")),
-            (
-                "Permission classifier model",
-                "Model Auto permission mode uses to review writes.",
-            ),
-            Applies::NextSession,
-        )
-    });
     ConfigSchema {
         categories: vec![
             ConfigCategory {
@@ -201,10 +202,7 @@ fn agent_schema(cap: AgentCap, classifier: PermissionClassifier) -> ConfigSchema
                 Applies::Restart,
             ),
             agent_cap(cap),
-        ]
-        .into_iter()
-        .chain(classifier)
-        .collect(),
+        ],
         file_only: Vec::new(),
     }
 }
@@ -234,7 +232,11 @@ impl FakeConfig {
             AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
             AgentCap::Numbers => Vec::new(),
         };
-        let schema = ConfigSchemaAnswer::new(agent_schema(cap, classifier), unlimited);
+        let mut schema = agent_schema(cap);
+        if classifier == PermissionClassifier::Listed {
+            schema.settings.push(permission_classifier());
+        }
+        let schema = ConfigSchemaAnswer::new(schema, unlimited);
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
             .schema
             .settings

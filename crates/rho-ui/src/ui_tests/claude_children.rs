@@ -158,16 +158,24 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
 }
 
 /// Child sessions on rho's loop are offered Auto only while rho has a
-/// permission classifier model, which rho refuses it without. Auto chosen
-/// before the model went stays, and says what it needs.
+/// permission classifier model, which rho refuses it without, whichever of
+/// the two runs the session that starts them. Auto chosen before the model
+/// went stays, and says what it needs.
 #[test]
 fn child_sessions_on_rho_are_offered_auto_only_with_a_classifier() {
+    offers_auto_with_a_classifier("claude-child-auto", Runtime::ClaudeCode);
+    offers_auto_with_a_classifier("rho-child-auto", Runtime::Rho);
+}
+
+fn offers_auto_with_a_classifier(name: &'static str, starter: Runtime) {
     let script = Script {
         permission_classifier: PermissionClassifier::Listed,
         ..delegating()
     };
-    let mut ui = Harness::start("claude-child-auto", script);
-    ui.fake().run_on_claude("old");
+    let mut ui = Harness::start(name, script);
+    if starter == Runtime::ClaudeCode {
+        ui.fake().run_on_claude("old");
+    }
     let model = |model: &str| {
         SettingValue::Model(ModelSelection::Rho {
             provider: "fake".to_owned(),

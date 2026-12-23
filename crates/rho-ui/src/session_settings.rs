@@ -957,15 +957,16 @@ impl SessionSettings {
     }
 
     /// The modes the sessions it starts can be chosen to open in: those
-    /// their runtime takes. On the session's own runtime these are the
-    /// session's, which leave out a mode the config can't run, and so they
-    /// are where the daemon doesn't say.
+    /// their runtime takes, as the daemon lists them. On the session's own
+    /// runtime, unless that is rho's loop, these are the session's, and so
+    /// they are where the daemon doesn't say. A session on rho's loop goes
+    /// on leaving Auto out if it opened with no classifier model.
     fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
         let own = (self.shown.as_ref())
             .and_then(SessionOptions::permission_mode)
             .map_or(&[][..], Choices::available);
         (started.runtime())
-            .filter(|runtime| *runtime != self.runtime())
+            .filter(|runtime| *runtime == Runtime::Rho || *runtime != self.runtime())
             .and_then(|runtime| self.runtime_info(runtime)?.permission_modes())
             .unwrap_or(own)
             .to_vec()
