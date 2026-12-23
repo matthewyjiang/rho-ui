@@ -314,15 +314,21 @@ fn the_panel_follows_the_agents_tab() {
 
     for (on, ix) in [("tab-10", 9_usize), ("tab-1", 0)] {
         fake(&ui, full(on));
-        ui.wait_until("the agent's chip in the row", |window, _, _| {
-            let row = window.find("browser-tabs").bounds();
-            window
-                .within("browser-tabs")
-                .try_find(ix)
-                .is_some_and(|chip| {
-                    let chip = chip.bounds();
-                    chip.left() >= row.left() && chip.right() <= row.right()
+        let in_row = |ui: &mut Harness| {
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    let row = window.find("browser-tabs").bounds();
+                    let chip = window.within("browser-tabs").try_find(ix);
+                    chip.is_some_and(|chip| {
+                        let chip = chip.bounds();
+                        chip.left() >= row.left() && chip.right() <= row.right()
+                    })
                 })
+                .expect("window is open")
+        };
+        ui.poll(WAIT, "the agent's chip in the row", in_row, |_| {
+            on.to_owned()
         });
     }
 }
