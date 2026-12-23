@@ -444,6 +444,11 @@ fn the_page_keeps_its_size_in_every_state() {
     ui.click("browser-new-tab");
     check(&mut ui, two, "browser-blank");
     ui.fake().release(Answers::BrowserActions);
+    ui.wait_for_session("the new tab", |session| {
+        session
+            .browser()
+            .is_some_and(|browser| browser.tabs.len() == 3)
+    });
     set(&ui, driven(full("tab-1")));
     click_chip(&mut ui, 0, 10);
     ui.click("browser-new-tab");

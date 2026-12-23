@@ -257,15 +257,17 @@ impl BrowserSurface {
             .map(|tab| SharedString::from(title(tab).to_owned()))
             .collect();
         let agent_on = browser.current.as_deref();
-        let marks = |ix: usize| {
-            self.loads(listed[ix])
-                || !driving && selected != Some(ix) && agent_on == Some(listed[ix].tab.as_str())
+        // Marked as the agent's: told apart from the tab the person looks at.
+        let is_agents = |ix: usize, tab: &BrowserTab| {
+            !driving && selected != Some(ix) && agent_on == Some(tab.tab.as_str())
         };
         // What each tab needs, `closes` saying which have a close button.
         let needs = |closes: &dyn Fn(usize) -> bool| -> Vec<Pixels> {
             let part = |has: bool, width: Rems| if has { width } else { Rems::ZERO };
-            let listed = titles.iter().enumerate().map(|(ix, title)| {
-                let around = TAB_PADDING + part(marks(ix), TAB_MARK) + part(closes(ix), TAB_CLOSE);
+            let listed = listed.iter().zip(&titles).enumerate();
+            let listed = listed.map(|(ix, (tab, title))| {
+                let marked = is_agents(ix, tab) || self.loads(tab);
+                let around = TAB_PADDING + part(marked, TAB_MARK) + part(closes(ix), TAB_CLOSE);
                 text_width(title.clone(), window) + around.to_pixels(rem)
             });
             let opening = new_tab.then(|| {
@@ -283,7 +285,7 @@ impl BrowserSurface {
         let spinner = || Spinner::new().xsmall().into_any_element();
         let tabs = listed.iter().enumerate().map(|(ix, tab)| {
             let is_selected = selected == Some(ix);
-            let agents = !driving && !is_selected && agent_on == Some(tab.tab.as_str());
+            let agents = is_agents(ix, tab);
             let mark = if agents {
                 Some(
                     div()
