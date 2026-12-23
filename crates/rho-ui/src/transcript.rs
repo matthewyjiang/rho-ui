@@ -22,15 +22,19 @@
 //! each of its parts ([`crate::parts`]), so the scroller draws only the
 //! parts near the window.
 
+mod ahead;
 mod child_card;
 pub(crate) mod find;
 mod handoff;
+mod heights;
 mod keys;
 pub(crate) mod moves;
 mod older;
 mod outputs;
 mod scroll;
+mod scrollbar;
 pub(crate) mod streaming;
+pub(crate) mod turn_rail;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
@@ -41,6 +45,7 @@ mod web_icons;
 
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
+pub(crate) use turn_rail::{Beside, RailSource};
 pub(crate) use viewport::Viewport;
 
 use std::{
@@ -109,7 +114,7 @@ pub(crate) use child_card::{Linked, LinkedPr};
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
-pub(crate) use older::{Older, RetryHandler};
+pub(crate) use older::{Older, Reader, RetryHandler};
 
 /// [`figures::extensions`] and the plugins for images by path and links
 /// to files, for a `TextView` showing message `entry` of a session whose
@@ -392,6 +397,7 @@ struct Markdown {
 pub(crate) struct Transcript {
     scroller: Entity<MessageScrollerState>,
     scroll: Scroll,
+    rail: turn_rail::TurnRail,
     /// The keyboard's place in what folds.
     keys: Keys,
     timeline: Timeline,
@@ -509,6 +515,7 @@ impl Transcript {
             sessions: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
+            rail: turn_rail::TurnRail::new(cx),
             scroller,
             timeline: Timeline::default(),
             release: None,
@@ -734,10 +741,10 @@ impl Transcript {
 
     /// Scrolls to entry `ix`'s row.
     pub(crate) fn scroll_to_entry(&self, ix: usize, cx: &mut App) {
+        self.let_scroll();
         if let Some(row) = self.timeline.row_of(ix) {
             let item = self.items.borrow().of(row..row + 1).start;
-            self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+            self.scroll.to_item(item, cx);
         }
     }
 
@@ -904,7 +911,8 @@ impl Transcript {
     /// changes the message's height.
     pub(crate) fn picture_read(&self, read: &PictureRead, cx: &mut App) {
         if let Some(row) = self.timeline.row_of(read.entry) {
-            self.remeasure(row..row + 1, cx);
+            let items = self.items.borrow().of(row..row + 1);
+            self.scroll.picture_read(items, cx);
         }
     }
 
@@ -949,6 +957,9 @@ impl Transcript {
         self.splice(added, cx);
         let known = self.clock.turns();
         let turns = self.timeline.turns().len();
+        if turns > known {
+            self.rail.turns_changed();
+        }
         let seen = self.attachments.len();
         self.attachments
             .extend(entries.iter().skip(seen).map(previews));
@@ -1059,6 +1070,12 @@ impl Transcript {
                 .any(|(_, railed)| railed.explains_wake())
     }
 
+    /// Drops the rows from entry `from` on, for a replay to build them again.
+    pub(crate) fn rebuild_from(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
+        self.scroll.rebuilds();
+        self.truncate(from, entries, cx);
+    }
+
     /// Forgets what it built for entries from `from` on, which went or
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
@@ -1067,6 +1084,7 @@ impl Transcript {
         self.leave_videos(cx);
         self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
+        self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
         let turns = self.timeline.turns().len();
@@ -1164,11 +1182,11 @@ impl Transcript {
         if self.bodies.iter().any(|body| body.entry == ix) {
             return;
         }
-        let scroller = self.scroller.clone();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let relayout = move |row: usize, cx: &mut App| {
             let items = items.borrow().of(row..row + 1);
-            scroller.update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
+            scroll.remeasure(items, cx);
         };
         if let Some(body) = BodyView::new((ix, row), step, relayout, cx) {
             self.bodies.push(body);
@@ -1192,16 +1210,24 @@ impl Transcript {
     /// now.
     fn part(&self, row: usize, part: usize, source: String, cx: &mut App) -> Markdown {
         let text = cx.new(|cx| TextViewState::markdown(&source, cx));
-        let scroller = self.scroller.clone();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let row = Rc::new(Cell::new(row));
         let at = Rc::clone(&row);
-        let relayout = cx.observe(&text, move |_, cx| {
+        // One over 4 KiB is parsed in the background, and empty until then.
+        let mut empty = text.read(cx).is_parsing();
+        if empty {
+            scroll.parses(&text);
+        }
+        let relayout = cx.observe(&text, move |text, cx| {
             let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;
-            scroller.update(cx, |scroller, cx| {
-                scroller.remeasure_items(item..item + 1, cx)
-            });
+            if empty && !text.read(cx).is_parsing() {
+                empty = false;
+                scroll.filled(item, cx);
+            } else {
+                scroll.remeasure(item..item + 1, cx);
+            }
         });
         Markdown {
             text,
@@ -1245,6 +1271,8 @@ impl Transcript {
 
     /// Changes the scroller's items as [`Items`] changed.
     fn splice(&self, edit: Edit, cx: &mut App) {
+        self.scroll.spliced(&edit);
+        self.rail.spliced(&edit);
         let Edit { old, count } = edit;
         if !old.is_empty() || count > 0 {
             self.scroller
@@ -1444,8 +1472,7 @@ impl Transcript {
     /// Measures `rows` again.
     fn remeasure(&self, rows: Range<usize>, cx: &mut App) {
         let items = self.items.borrow().of(rows);
-        self.scroller
-            .update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
+        self.scroll.remeasure(items, cx);
     }
 
     /// The scroller's item `item`: a row, or a part of a long reply's, at a

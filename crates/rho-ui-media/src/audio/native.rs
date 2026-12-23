@@ -20,6 +20,17 @@ unsafe extern "C" {
         presented: *mut usize,
     ) -> bool;
     fn rho_audio_close(output: *mut c_void) -> bool;
+    #[cfg(target_os = "linux")]
+    fn rho_audio_library() -> bool;
+}
+
+/// Whether the system has the library that sound plays through.
+fn library() -> bool {
+    #[cfg(target_os = "linux")]
+    // SAFETY: no arguments. It loads the system's library and retains nothing.
+    return unsafe { rho_audio_library() };
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 pub(super) struct Output {
@@ -37,13 +48,17 @@ impl Output {
                 handle,
                 started: false,
             })
-            .ok_or(if budget.requested > budget.limit {
-                AudioError::Latency {
-                    requested: budget.requested,
-                    limit: budget.limit,
+            .ok_or_else(|| {
+                if budget.requested > budget.limit {
+                    AudioError::Latency {
+                        requested: budget.requested,
+                        limit: budget.limit,
+                    }
+                } else if library() {
+                    AudioError::Unavailable
+                } else {
+                    AudioError::Library
                 }
-            } else {
-                AudioError::Unavailable
             })
     }
 }
@@ -112,8 +127,7 @@ fn native_pcm_format_matches_the_mono_timeline() {
     unsafe extern "C" {
         fn rho_audio_check_pcm() -> bool;
     }
-    #[cfg(target_os = "linux")]
-    if !std::fs::exists("/usr/lib/x86_64-linux-gnu/libpulse.so.0").unwrap() {
+    if !library() {
         writeln!(
             std::io::stderr(),
             "Native PCM NOT CHECKED: libpulse unavailable"

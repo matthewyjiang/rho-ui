@@ -1,16 +1,21 @@
 //! A long session opens at its newest turns: older history pages in as
 //! the user scrolls up, and for find.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
-use gpui_kit::{component::IndexPath, px, test::TestWindowExt as _, ListOffset, SharedString};
-
-use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, HistoryPages, Script, Started},
-    Entry,
+use gpui_kit::{
+    component::IndexPath, point, px, test::TestWindowExt as _, App, InputEvent as _, KeyDownEvent,
+    Keystroke, ListOffset, Pixels, ScrollDelta, ScrollEvent, SharedString, Window,
 };
 
-use super::{is_visible, keep, Harness, Projects};
+use rho_ui_core::{
+    fake_daemon::{Answers, FakeDaemon, HistoryPages, LongReplies, Script, Started},
+    Entry, SessionId,
+};
+
+use crate::scroll_keys::ScrollKey;
+
+use super::{is_visible, keep, Harness, Projects, Settings, SmoothScroll};
 
 /// Opens the saved session "old", of 20 turns, which opens at its newest
 /// ones; the pages of older history wait for [`FakeDaemon::release`].
@@ -54,11 +59,10 @@ fn all_questions() -> Vec<String> {
 
 /// Scrolled to the top of what is loaded, the transcript shows a spinner
 /// while older history is on its way, Retry if it failed, and then the
-/// turns before, above the one being read, until the first.
+/// turns before, until the first.
 #[test]
 fn a_long_session_pages_in_its_older_history_as_it_scrolls_up() {
     let mut ui = open_long_session("paging");
-    let first = questions(&mut ui)[0].clone();
     let app = ui.app.clone();
     let scroller = ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
@@ -88,44 +92,400 @@ fn a_long_session_pages_in_its_older_history_as_it_scrolls_up() {
     ui.wait_for_daemon("the page asked for again", |fake| {
         fake.waiting(Answers::HistoryPages) == 1
     });
-    // Meanwhile the user reads a little way into the first row, a turn's
-    // work the window began in the middle of, which the page joins.
-    let lead = ui.cx.update(|cx| {
-        let view = app.read(cx).active_session().expect("a session is open");
-        view.read(cx).transcript().lead()
-    });
-    let into = ListOffset {
-        item_ix: lead,
-        offset_in_item: px(10.),
-    };
-    ui.cx
-        .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(into, cx)));
-    ui.frame();
     ui.fake().release(Answers::HistoryPages);
     ui.wait_for_session("a page", |session| session.entries().len() > opened);
-    ui.frame();
-    let top = ui.cx.update(|cx| scroller.read(cx).logical_scroll_top());
-    assert!(
-        top.item_ix > lead && top.offset_in_item == px(10.),
-        "the joined row stays where it was read, not the page's first: {top:?}"
-    );
-    let read = ui
-        .session()
-        .entries()
-        .iter()
-        .position(|entry| matches!(entry, Entry::User(message) if message.text() == first))
-        .expect("the question read before stays");
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, SharedString::from(format!("user-{read}"))),
-            "the row being read stays in view"
-        );
-    });
     ui.load_whole_history();
     ui.wait_until("no spinner", |window, _, _| {
         !is_visible(window, "older-history")
     });
     assert_eq!(questions(&mut ui), all_questions());
+}
+
+/// How far below the transcript's top the prompts, replies and steps on
+/// screen start, each by how many entries the session holds from it on, which
+/// older history doesn't change.
+pub(super) fn places(ui: &mut Harness) -> BTreeMap<usize, Pixels> {
+    let entries = ui.session().entries().len();
+    let mut places = BTreeMap::new();
+    ui.act(|window, _| {
+        let top = window.find("transcript").bounds().top();
+        for ix in 0..entries {
+            for id in ["user", "reply", "step"].map(|kind| format!("{kind}-{ix}")) {
+                let row = window.try_find(SharedString::from(id));
+                if let Some(row) = row.filter(gpui_kit::test::ElementSnapshot::visible) {
+                    places.insert(entries - ix, row.bounds().top() - top);
+                }
+            }
+        }
+    });
+    places
+}
+
+/// How the user scrolls as pages of older history land.
+#[derive(Clone, Copy, Debug)]
+enum Scrolls {
+    /// Turns the wheel, up if positive.
+    Wheel(f32),
+    PageUp,
+    /// Not at all: a frame is drawn.
+    Frame,
+}
+
+impl Scrolls {
+    /// Does so; how far up that scrolls.
+    fn go(self, window: &mut Window, cx: &mut App) -> Pixels {
+        let view = window.find("transcript").bounds();
+        match self {
+            Self::Wheel(up) => {
+                let turn = ScrollEvent {
+                    position: view.center(),
+                    delta: ScrollDelta::Pixels(point(px(0.), px(up))),
+                    ..ScrollEvent::default()
+                };
+                window.dispatch_event(turn.to_platform_input(), cx);
+                px(up)
+            }
+            Self::PageUp => {
+                // Kit's `press` would draw a frame.
+                let key = Keystroke::parse("pageup").expect("a key");
+                window.dispatch_keystroke(key, cx);
+                -ScrollKey::PageUp.distance(view.size.height, window)
+            }
+            Self::Frame => {
+                window.render_frame(cx);
+                Pixels::ZERO
+            }
+        }
+    }
+}
+
+/// The item read, how far into it, and how the user scrolls before and after
+/// so many pages land.
+type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
+
+/// Opens "old", of 60 turns, some way up with no page of older history on its
+/// way: they land as [`check_landing`] says.
+fn open_paused(name: &'static str, script: Script) -> Harness {
+    let mut ui = Harness::start(
+        name,
+        Script {
+            replay_turns: 60,
+            ..script
+        },
+    );
+    // A glide would go on by the clock.
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.smooth_scroll = SmoothScroll::Off;
+        settings.apply(cx);
+    });
+    ui.fake().history_pages(HistoryPages::Refused);
+    ui.open_old_session();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx));
+    });
+    ui.wait_until("Retry", |window, _, _| {
+        is_visible(window, "older-history-retry")
+    });
+    ui.fake().history_pages(HistoryPages::Served);
+    ui
+}
+
+/// Checks that what is on screen moves by as much as the user scrolls in
+/// `case`, and no more.
+fn check_landing(ui: &mut Harness, case: Case) {
+    let (item_ix, into, before, pages, after) = case;
+    let app = ui.app.clone();
+    let view = ui
+        .cx
+        .update(|cx| app.read(cx).active_session().expect("a session is open"));
+    ui.cx.update(|cx| {
+        let scroller = view.read(cx).transcript().scroller().clone();
+        let read = ListOffset {
+            item_ix,
+            offset_in_item: px(into),
+        };
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(read, cx));
+    });
+    ui.frame();
+    let was = places(ui);
+    let mut up = Pixels::ZERO;
+    ui.act(|window, cx| {
+        for scrolls in before {
+            up += scrolls.go(window, cx);
+        }
+        view.update(cx, |view, cx| view.land_pages(pages, window, cx));
+        for scrolls in after {
+            up += scrolls.go(window, cx);
+        }
+    });
+    let is = places(ui);
+    let moved: Vec<Pixels> = was
+        .iter()
+        .filter_map(|(row, was)| Some(*is.get(row)? - *was))
+        .collect();
+    assert!(!moved.is_empty(), "{case:?}: nothing stayed on screen");
+    assert!(
+        moved.iter().all(|moved| (*moved - up).abs() < px(0.5)),
+        "{case:?}: the rows moved by {moved:?}, not {up:?}"
+    );
+}
+
+/// As pages of older history land, what is on screen moves by as much as the
+/// user scrolls between two frames and no more, wherever they read: on the row
+/// that stands for the rest, on the work the page joins, which folds once its
+/// turn's prompt is there, or below. So it does past rows never laid out, as
+/// after a slow frame.
+#[test]
+fn a_page_of_older_history_moves_nothing_on_screen() {
+    use Scrolls::{Frame, PageUp, Wheel};
+
+    let mut ui = open_paused("paging-still", Script::default());
+    let cases: [Case; 9] = [
+        (0, 0., &[], 1, &[Wheel(-60.)]),
+        (0, 4., &[], 1, &[Wheel(30.)]),
+        (1, 10., &[], 1, &[Wheel(30.)]),
+        (6, 30., &[], 1, &[Wheel(30.)]),
+        (6, 30., &[Wheel(500.)], 1, &[Wheel(-400.)]),
+        (6, 30., &[PageUp], 1, &[Wheel(-400.)]),
+        (6, 30., &[PageUp, Frame], 1, &[Wheel(-400.)]),
+        (1, 10., &[], 2, &[Wheel(30.)]),
+        (40, 0., &[Wheel(900.)], 0, &[Wheel(-600.)]),
+    ];
+    for case in cases {
+        check_landing(&mut ui, case);
+    }
+}
+
+/// A reply over 4 KiB is empty until it is parsed in the background, after
+/// its page landed and was drawn: what is under it stays as it fills.
+#[test]
+fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
+    use Scrolls::Wheel;
+
+    let script = Script {
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-long", script);
+    // Where a page ends in its turn varies: some end with a reply.
+    for _ in 0..6 {
+        check_landing(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+    }
+}
+
+/// A jump to a prompt as its page lands reads that prompt: it stays as the
+/// long reply under it is parsed.
+#[test]
+fn a_jump_as_a_page_lands_stays_as_what_is_under_it_fills() {
+    let script = Script {
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-jump", script);
+    let app = ui.app.clone();
+    let jump = |cx: &mut App| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            let sent = |entry: &Entry| matches!(entry, Entry::User(_));
+            let prompt = view.session().entries().iter().position(sent);
+            let prompt = prompt.expect("a prompt landed");
+            view.transcript().scroll_to_entry(prompt, cx);
+        });
+    };
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.land_pages(1, window, cx));
+        jump(cx);
+    });
+    ui.settle();
+    let landed = places(&mut ui);
+    // To the same prompt, with all under it parsed.
+    ui.act(|_, cx| jump(cx));
+    let again = places(&mut ui);
+    let prompt = again.last_key_value();
+    assert!(prompt.is_some(), "the prompt is in view");
+    assert_eq!(landed.last_key_value(), prompt);
+}
+
+/// After a replay of the newest turns alone, over a session read further
+/// back, the transcript pages back to the part of a long reply that was read.
+#[test]
+fn a_replay_from_later_on_goes_back_to_what_was_read() {
+    let mut ui = Harness::start(
+        "paging-replayed",
+        Script {
+            replay_turns: 20,
+            long_replies: LongReplies::Answers,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
+    ui.load_whole_history();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            let next = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u4");
+            let next = view.session().entries().iter().position(next);
+            let reply = next.expect("turn 4's prompt is loaded") - 1;
+            view.transcript().scroll_to_entry(reply, cx);
+        });
+    });
+    ui.settle();
+    ui.act(|window, cx| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-300.)));
+        window.scroll("session-view", delta, cx);
+    });
+    ui.settle();
+    let first = |ui: &mut Harness| places(ui).pop_last();
+    let read = first(&mut ui);
+    let into = read.expect("the reply is read").1;
+    assert!(into < px(-200.), "read from {into} on");
+
+    ui.fake().fall_behind_for_good(&SessionId::from("old"));
+    ui.wait_for_daemon("old attached again", |fake| fake.attaches("old") == 2);
+    ui.wait_until("back at the reply", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.session().is_replaying() && !view.seeks_older()
+        })
+    });
+    ui.settle();
+    assert_eq!(first(&mut ui), read);
+}
+
+/// Find's next match, far down a long reply, stays in view as the replies
+/// of a page that landed are parsed.
+#[test]
+fn a_match_found_stays_as_a_page_fills() {
+    let script = Script {
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-match", script);
+    // Find pages no history in by itself.
+    ui.fake().history_pages(HistoryPages::Refused);
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("Sentence 55 of", cx));
+    ui.settle();
+    ui.fake().history_pages(HistoryPages::Served);
+
+    let app = ui.app.clone();
+    let top = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    let window = ui.window;
+    // Each draws one frame, before the page's replies are parsed.
+    ui.cx
+        .update_window(window, |_, window, cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.update(cx, |view, cx| view.land_pages(1, window, cx));
+        })
+        .expect("window is open");
+    ui.cx
+        .update_window(window, |_, window, cx| {
+            let enter = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").expect("a key"),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(enter.to_platform_input(), cx);
+        })
+        .expect("window is open");
+    ui.fake().history_pages(HistoryPages::Refused);
+    let found = top(&mut ui);
+    assert!(found.1 > 0., "the match is down its reply: {found:?}");
+
+    ui.settle();
+    assert_eq!(top(&mut ui), found);
+}
+
+/// Older history loads only as far as the user reads, not all of it.
+#[test]
+fn reading_on_leaves_the_rest_of_older_history() {
+    let script = Script {
+        replay_turns: 60,
+        ..Script::default()
+    };
+    let mut ui = Harness::start("paging-some", script);
+    ui.open_old_session();
+    let opened = ui.session().entries().len();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx));
+    });
+    ui.wait_for_session("a page of older history", move |session| {
+        session.entries().len() > opened
+    });
+    for _ in 0..20 {
+        ui.settle();
+    }
+    assert!(ui.session().earlier().is_some(), "all of it was loaded");
+}
+
+/// As the window's width changes, a long reply the view starts in wraps to
+/// another height, and the prompt under it stays where it is read.
+#[test]
+fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
+    let mut ui = Harness::start(
+        "narrower",
+        Script {
+            replay_turns: 4,
+            long_replies: LongReplies::Last,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
+    ui.send("list the files");
+    ui.wait_until("the turn waits", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    let sent = |entry: &Entry| matches!(entry, Entry::User(_));
+    let prompt = ui.session().entries().iter().rposition(sent);
+    let prompt = prompt.expect("the prompt sent");
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.smooth_scroll = SmoothScroll::Off;
+        settings.apply(cx);
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            view.transcript().scroll_to_entry(prompt, cx);
+        });
+    });
+    ui.frame();
+    ui.act(|window, cx| {
+        Scrolls::Wheel(60.).go(window, cx);
+    });
+    ui.settle();
+    let prompt = SharedString::from(format!("user-{prompt}"));
+    // Where the prompt starts, while it is in view.
+    let top = |ui: &mut Harness| {
+        let mut top = None;
+        ui.act(|window, _| {
+            let view = window.find("transcript").bounds().top();
+            top = window
+                .try_find(prompt.clone())
+                .filter(gpui_kit::test::ElementSnapshot::visible)
+                .map(|prompt| prompt.bounds().top() - view);
+        });
+        top
+    };
+    let read = top(&mut ui);
+    assert!(read > Some(Pixels::ZERO), "the prompt starts in view");
+    for width in [900., 760., 1100.] {
+        super::scale_window(&mut ui, 100, (width, 800.));
+        assert_eq!(top(&mut ui), read, "{width} px wide");
+    }
 }
 
 /// Find searches the whole session: it pages in the rest of its history,
@@ -248,14 +608,9 @@ fn a_search_hit_pages_back_to_its_message() {
 #[test]
 fn scrolling_away_calls_off_a_jump_to_older_history() {
     let mut ui = open_long_session("paging-away");
-    let app = ui.app.clone();
-    let scroller = ui.cx.update(|cx| {
-        let view = app.read(cx).active_session().expect("a session is open");
-        view.read(cx).transcript().scroller().clone()
-    });
     let wheel = |ui: &mut Harness, by: f32| {
         ui.act(|window, cx| {
-            let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(by)));
+            let delta = ScrollDelta::Pixels(point(px(0.), px(by)));
             window.scroll("session-view", delta, cx);
         });
         ui.settle();
@@ -279,27 +634,18 @@ fn scrolling_away_calls_off_a_jump_to_older_history() {
         fake.waiting(Answers::HistoryPages) == 1
     });
     ui.settle();
-    // Where the transcript is: the rows from there to the end, which older
-    // history comes before, and how far into the first.
-    let place = |ui: &mut Harness| {
-        ui.cx.update(|cx| {
-            let scroller = scroller.read(cx);
-            let top = scroller.logical_scroll_top();
-            (scroller.item_count() - top.item_ix, top.offset_in_item)
-        })
-    };
-    let waiting = place(&mut ui);
+    let waiting = places(&mut ui);
     wheel(&mut ui, -20.);
-    let away = place(&mut ui);
+    let away = places(&mut ui);
     assert_ne!(away, waiting, "scrolled away");
 
     ui.fake().release(Answers::HistoryPages);
     ui.wait_for_session("the whole history", |session| session.earlier().is_none());
     ui.settle();
-    // Scrolled into the row that said older history was left, which goes
-    // with the last page: the next row is then at the top.
-    let after = place(&mut ui);
-    assert_eq!(after, (away.0 - 1, px(0.)), "the transcript stays");
+    let after = places(&mut ui);
+    for (row, at) in &away {
+        assert_eq!(after.get(row), Some(at), "the transcript stays");
+    }
 }
 
 /// A turn so long that the session opens in the middle of its work, its

@@ -20,6 +20,8 @@ pub enum AudioError {
     Worker,
     /// No compatible system output is available.
     Unavailable,
+    /// Linux: the `PulseAudio` client library, which `PipeWire` takes too, is missing.
+    Library,
     /// The reported route latency exceeds the available playout window.
     Latency {
         /// Reported downstream latency in 48 kHz samples (rounded up).
@@ -44,6 +46,7 @@ impl std::fmt::Display for AudioError {
             Self::Busy => f.write_str("another player is active"),
             Self::Worker => f.write_str("audio thread failed"),
             Self::Unavailable => f.write_str("sound output unavailable"),
+            Self::Library => f.write_str("libpulse unavailable"),
             Self::Latency { requested, limit } => write!(
                 f,
                 "output latency: {requested} samples, limit {limit} at 48 kHz"

@@ -467,11 +467,7 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     ui.wait_until("its question", |window, _, _| {
         is_visible(window, "question-lang-rust")
     });
-    assert_eq!(
-        ui.label("session-local-w1-asking"),
-        Some(asking),
-        "still asking the starter"
-    );
+    ui.wait_for_label("session-local-w1-asking", &asking);
     // The starter's turn ended without answering it.
     ui.fake().move_question("w1", None);
     ui.wait_until("the question now needs the user", |window, _, _| {

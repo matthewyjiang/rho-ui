@@ -146,8 +146,7 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
         ..Script::default()
     };
     let mut ui = Harness::start("page-keys", script);
-    ui.open_old_session();
-    ui.settle();
+    ui.open_whole_old_session();
     let scrolled = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {

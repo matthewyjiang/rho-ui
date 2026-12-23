@@ -217,7 +217,7 @@ impl Transcript {
     pub(crate) fn follow_keyboard(&mut self, entries: &[Entry], window: &Window, cx: &mut App) {
         let arrived = self.keys.cursor.follow_keyboard(None, window);
         if !self.keys.cursor.has_keyboard() {
-            self.let_scroll();
+            self.keys.reveal.set(Reveal::No);
             return;
         }
         if let Some(&at) = self.keys.cursor.at() {
@@ -242,12 +242,12 @@ impl Transcript {
             return;
         };
         if cx.background_executor().now() >= end {
-            self.let_scroll();
+            self.keys.reveal.set(Reveal::No);
             return;
         }
         window.request_animation_frame();
-        // Unknown where anything is, as older history went before it, the
-        // next frame checks.
+        // With nothing on screen to go by, as before the first draw, the next
+        // frame checks.
         if self.scroll.last().is_some() {
             self.bring_item(entries, cx);
         }
@@ -322,15 +322,17 @@ impl Transcript {
         self.reveal_line(Reveal::Until(end), entries, cx);
     }
 
-    /// The user scrolls: nothing scrolls back.
+    /// The user scrolls: nothing scrolls back, or on to a turn.
     pub(crate) fn let_scroll(&self) {
         self.keys.reveal.set(Reveal::No);
+        self.forget_jump();
     }
 
     /// Scrolls the highlighted line into view: to its item first, if that
     /// isn't drawn.
     fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
         if self.keys.cursor.at().is_some() {
+            self.forget_jump();
             self.keys.reveal.set(reveal);
             self.bring_item(entries, cx);
         }

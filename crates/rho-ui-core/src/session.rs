@@ -1431,7 +1431,7 @@ impl Session {
             ReplayStart::Tail => None,
             ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
             ReplayStart::Reset { earlier } => {
-                self.earlier = earlier.cloned().map(Earlier);
+                self.earlier = earlier.cloned().map(Earlier::new);
                 Some(Mark::start())
             }
         };

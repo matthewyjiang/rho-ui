@@ -123,6 +123,34 @@ fn preserves_nv12_chroma_order() {
     writeln!(std::io::stderr(), "NV12: 8 red/blue chroma markers").unwrap();
 }
 
+/// A 134×104 picture in a 144×112 coded frame. The four quadrants meet at
+/// (64, 64): Y changes across both axes, U across rows and V across columns.
+#[test]
+fn packs_visible_rows_of_both_nv12_planes() {
+    let _serial = started();
+    let clip = match decode(include_bytes!("aperture.mp4")) {
+        Err(error @ Error::Unavailable(_)) => {
+            writeln!(std::io::stderr(), "Aperture NOT DECODED: {error:?}").unwrap();
+            return;
+        }
+        result => result.unwrap(),
+    };
+    assert_eq!(clip.dimensions(), (134, 104));
+    for frame in 0..3 {
+        let (luma, chroma) = clip.at(frame * 2000).unwrap().nv12.split_at(134 * 104);
+        for (y, row) in luma.as_chunks::<134>().0.iter().enumerate() {
+            for (x, &value) in row.iter().enumerate() {
+                assert_eq!(value > 128, (x >= 64) != (y >= 64), "Y at {x},{y}");
+            }
+        }
+        for (y, row) in chroma.as_chunks::<134>().0.iter().enumerate() {
+            for (x, &[u, v]) in row.as_chunks::<2>().0.iter().enumerate() {
+                assert_eq!((u > 128, v > 128), (y >= 32, x >= 32), "UV at {x},{y}");
+            }
+        }
+    }
+}
+
 fn assert_timeline(clip: &Clip) {
     assert_eq!(clip.dimensions(), (128, 96), "coded frame size");
     for k in (0..8).chain([4, 2, 0]) {

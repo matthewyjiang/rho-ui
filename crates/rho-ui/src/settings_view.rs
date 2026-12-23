@@ -896,7 +896,7 @@ impl SettingsView {
             .group({
                 let scrolling = SmoothScroll::applies(cx).then(scrolling_item);
                 let items = [streaming_item(cx)].into_iter().chain(scrolling);
-                front.group(page, items.chain([send_key_item()]))
+                front.group(page, items.chain([send_key_item(), turn_ticks_item()]))
             })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
@@ -905,6 +905,18 @@ impl SettingsView {
                     .variant(GroupBoxVariant::Normal),
             )
     }
+}
+
+/// The switch for the transcript's rail of turns.
+fn turn_ticks_item() -> SettingItem {
+    SettingItem::new(
+        "Turn ticks",
+        SettingField::switch(
+            |cx: &App| cx.global::<Settings>().turn_ticks,
+            |shown: bool, cx: &mut App| update(cx, |settings| settings.turn_ticks = shown),
+        )
+        .default_value(true),
+    )
 }
 
 fn streaming_item(cx: &App) -> SettingItem {

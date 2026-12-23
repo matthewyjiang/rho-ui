@@ -325,6 +325,17 @@ pub(crate) struct Edit {
     pub(crate) count: usize,
 }
 
+impl Edit {
+    /// Where item `item` is now, unless it went.
+    pub(crate) fn moved(&self, item: usize) -> Option<usize> {
+        if item < self.old.start {
+            Some(item)
+        } else {
+            (item >= self.old.end).then(|| item - self.old.len() + self.count)
+        }
+    }
+}
+
 /// Which of the scroller's items each transcript row takes: one, but a
 /// long reply's row one for each of its parts. Items may lead the rows':
 /// the row that stands for older history yet to load.

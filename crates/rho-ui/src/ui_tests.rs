@@ -30,11 +30,12 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{ModelSelection, SettingValue},
     fake_daemon::{
-        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists, Pose,
-        ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob, COMPACTED,
-        FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY, QUESTION_REASON,
-        QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS, SUBAGENT_AGENT,
-        SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD, WORKFLOW_ERROR,
+        report, write_program, Acted, Answers, FakeDaemon, FakeUpdate, HostMethods, JobLists,
+        LongReplies, Pose, ProjectHooks, PullRequestMethods, Script, SessionLists, Started, TuiJob,
+        COMPACTED, FIVE_LEVELS, KEY_AUTH, LOGIN_AUTH, OLDER_RHO, PULL_REQUEST_BODY,
+        QUESTION_REASON, QUESTION_REASON_AT_LENGTH, REFUSED_KEY, RHO_WITHOUT_SHELL, SEVEN_LEVELS,
+        SUBAGENT_AGENT, SUBAGENT_MODEL, SUBAGENT_TASK, TUI_SESSION, UNCHECKED_KEY, WIDGETS_HEAD,
+        WORKFLOW_ERROR,
     },
     platform, Attachment, BackgroundKind, BackgroundStatus, BranchLookup, Checkout, Choices,
     Compaction, ContextSize, Daemon, DaemonTarget, Delay, Entry, ForgeKind, ForgePullRequestAction,
@@ -189,9 +190,11 @@ mod title_bar;
 mod tool_steps;
 mod transcript_keys;
 mod turn_endings;
+mod turn_rail;
 mod unsent;
 mod updates;
 mod uploads;
+mod versions;
 mod views;
 mod waiting;
 mod worked_for;
@@ -870,6 +873,23 @@ impl Harness {
         self.wait_for_session("the replayed history", |session| {
             !session.is_replaying() && session.entries().len() > 20
         });
+    }
+
+    /// Opens "old" with all its history, at its end: no page comes later to
+    /// number its rows anew.
+    fn open_whole_old_session(&mut self) {
+        self.open_old_session();
+        self.load_whole_history();
+        let app = self.app.clone();
+        self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            let scroller = view.read(cx).transcript().scroller().clone();
+            scroller.update(
+                cx,
+                gpui_kit::component::message_scroller::MessageScrollerState::scroll_to_end,
+            );
+        });
+        self.settle();
     }
 
     /// Clicks New session, closes its project window, keeping the project
@@ -1820,7 +1840,8 @@ fn reading_behind_a_minimized_questionnaire() {
     let mut ui = Harness::start(
         "minimize",
         Script {
-            replay_turns: 20,
+            // Opens whole, so no page of older history moves its rows along.
+            replay_turns: 4,
             ..Script::default()
         },
     );
@@ -4803,7 +4824,7 @@ fn a_replayed_session_builds_its_transcript_once() {
 fn a_long_reply_scrolled_back_keeps_its_height() {
     let script = Script {
         replay_turns: 20,
-        long_reply: true,
+        long_replies: LongReplies::Last,
         ..Script::default()
     };
     let mut ui = Harness::start("long-reply", script);
@@ -4839,8 +4860,7 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
     // The session opened at its newest turns, so at the top a page of older
-    // history comes in, on CI sometimes only later. Wait for it: the page
-    // keeps the top row in place, so none follows.
+    // history comes in, on CI sometimes only later. Wait for it.
     ui.wait_for_session("a page of older history", |session| {
         session.entries().len() > opened
     });
@@ -4952,7 +4972,7 @@ fn a_wheel_notch_glides() {
         ..Script::default()
     };
     let mut ui = Harness::start("glide", script);
-    ui.open_old_session();
+    ui.open_whole_old_session();
     let top = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
@@ -5425,9 +5445,7 @@ fn a_left_session_is_let_go_and_shown_again_at_once() {
 /// A daemon that needs a restart offers one, which asks first: one too old
 /// for rho-ui's protocol restarts with `rho daemon restart`, and rho-ui
 /// connects once the Rho installed there is new enough, and until then says
-/// to update it rather than offer the restart again; one of another build
-/// warns until hidden, restarts through the protocol, and comes back as
-/// rho-ui's own.
+/// to update it rather than offer the restart again.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
@@ -5474,11 +5492,10 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.shot("older-rho");
 
     // Rho is updated there; Retry finds the old daemon again, and a
-    // restart now runs the new Rho, another build still.
+    // restart now runs the new Rho.
     std::fs::remove_file(dir.path().join("restarted")).expect("the marker");
     ui.fake()
         .speak_older_protocol(cost, &dir.path().join("restarted"));
-    ui.fake().run_another_build(cost);
     ui.click("update-connect-local");
     ui.wait_until("the restart offered again", |window, _, _| {
         is_visible(window, "update-restart-older-local")
@@ -5489,10 +5506,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.wait_until("connected after the restart", |_, cx, app| {
         matches!(
             app.machine_status(&local, cx),
-            Some(MachineStatus::Ready {
-                another_build: true,
-                ..
-            })
+            Some(MachineStatus::Ready { .. })
         )
     });
     assert_eq!(
@@ -5500,41 +5514,6 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
         3,
         "the restarted daemon took the hello"
     );
-    close_dialogs(&mut ui);
-
-    ui.wait_until("the other build's restart offered", |window, _, _| {
-        is_visible(window, "restart-daemon-local")
-    });
-    ui.shot("another-build");
-    // The warning's X drops it, with its restart, until the setting is
-    // back.
-    ui.act(|window, cx| window.within("skew-local").click("close", cx));
-    ui.wait_until("the warning hidden", |window, cx, _| {
-        !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
-    });
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.warn_other_builds = true;
-        settings.apply(cx);
-    });
-    ui.wait_until("the warning back", |window, _, _| {
-        is_visible(window, "skew-local") && is_visible(window, "restart-daemon-local")
-    });
-    ui.click("restart-daemon-local");
-    shot_dialog(&mut ui, "Restart", "another-build-confirm");
-    click_label(&mut ui, "Restart");
-    ui.wait_for_daemon("the restart in place", |daemon| daemon.restarts() == 1);
-    ui.wait_until("back as rho-ui's build", |window, cx, app| {
-        !is_visible(window, "restart-daemon-local")
-            && matches!(
-                app.machine_status(&local, cx),
-                Some(MachineStatus::Ready {
-                    another_build: false,
-                    ..
-                })
-            )
-    });
-    ui.shot("restarted");
 }
 
 /// A daemon that refused rho-ui for its older protocol offers Rho's update,

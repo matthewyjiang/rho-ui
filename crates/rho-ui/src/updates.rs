@@ -34,7 +34,7 @@ use crate::design::{space, IconLine, TOOL};
 use crate::{
     app_update::AppUpdate,
     design::{OnIconLine as _, Pill as _},
-    machines::{MachineId, MachineStatus, Machines},
+    machines::{fit, Fit, MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
 
@@ -117,6 +117,10 @@ pub(crate) enum RowState {
     Older { fix: OlderFix },
     /// Rho: its daemon is newer than rho-ui, so it doesn't connect.
     Newer,
+    /// Rho: connected, but older than this rho-ui needs ([`Fit::Older`]),
+    /// with no update known to be out. `installed` is the Rho a restart
+    /// would run instead, if that is new enough.
+    Behind { installed: Option<SharedString> },
     /// Rho: the machine can't be reached.
     Unreachable,
 }
@@ -172,6 +176,13 @@ pub(crate) enum Entry {
     RestartToFinish,
     /// `count` updates are out.
     Available { count: usize },
+    /// Rho on `count` machines is older than rho-ui needs, `one` of them if
+    /// one, where a restart is enough if `restart`.
+    Behind {
+        count: usize,
+        one: SharedString,
+        restart: bool,
+    },
     /// Rho on `count` machines restarts into its update once their tasks
     /// end: `tasks` of them on `one`, if one.
     Waiting {
@@ -201,6 +212,13 @@ impl Entry {
             Self::NeedYou { count, .. } => format!("{count} updates need you"),
             Self::RestartToFinish => "Restart Rho UI to finish".to_owned(),
             Self::Available { .. } => "Updates available".to_owned(),
+            Self::Behind {
+                count: 1,
+                one,
+                restart: true,
+            } => format!("{one} needs a restart"),
+            Self::Behind { count: 1, one, .. } => format!("{one} needs an update"),
+            Self::Behind { count, .. } => format!("Rho is behind on {count} machines"),
             Self::Waiting {
                 count: 1,
                 one,
@@ -222,7 +240,7 @@ impl Entry {
             Self::Restarting { .. } | Self::Updating { .. } => None,
             Self::NeedYou { .. } => Some(Lucide::TriangleAlert),
             Self::RestartToFinish => Some(Lucide::RotateCw),
-            Self::Available { .. } => Some(Lucide::CircleArrowUp),
+            Self::Available { .. } | Self::Behind { .. } => Some(Lucide::CircleArrowUp),
             Self::Waiting { .. } | Self::Held(_) => Some(Lucide::Clock),
             Self::UpToDate => Some(Lucide::CircleCheck),
         }
@@ -452,8 +470,9 @@ impl Updates {
     }
 
     /// rho-ui's own update, then each machine's Rho that has one, or had
-    /// one in the last run, or doesn't connect for its version; machines
-    /// that can't be reached come last, when there is anything else.
+    /// one in the last run, or doesn't connect for its version, or connects
+    /// but is older than rho-ui needs; machines that can't be reached come
+    /// last, when there is anything else.
     pub(crate) fn rows(&self, cx: &App) -> Vec<Row> {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
@@ -479,19 +498,6 @@ impl Updates {
             });
             let offer = installs.offer(id, cx);
             let status = machines.status(id);
-            // An older daemon over a bridge updates rho itself.
-            let update_out = matches!(offer, Some(Offer::Update { .. }))
-                || installs.offers_daemon_update(id, cx);
-            let older = |restarts: bool| {
-                let fix = if update_out {
-                    OlderFix::Update
-                } else if restarts {
-                    OlderFix::Restart
-                } else {
-                    OlderFix::ByHand
-                };
-                RowState::Older { fix }
-            };
             let state = match (offer, status) {
                 (Some(Offer::Changing(Change::Update)), _) => RowState::Installing,
                 (
@@ -502,8 +508,9 @@ impl Updates {
                     _,
                 ) => RowState::Failed { why },
                 (_, Some(MachineStatus::NotBack(why))) => RowState::NotBack { why: why.clone() },
-                (_, Some(MachineStatus::OlderDaemon { .. })) => older(machines.restarts_older(id)),
-                (_, Some(MachineStatus::OlderRho)) => older(false),
+                (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) => {
+                    self.older(id, cx)
+                }
                 // Updated with rho-ui, whose own restart connects them.
                 (_, Some(MachineStatus::NewerDaemon)) if app_installed && ran.is_some() => {
                     RowState::Done
@@ -536,6 +543,17 @@ impl Updates {
                 (_, Some(MachineStatus::Connecting)) if running && ran.is_some() => {
                     RowState::Restarting
                 }
+                (
+                    _,
+                    Some(MachineStatus::Ready {
+                        version,
+                        fit: Fit::Older,
+                        ..
+                    }),
+                ) if !self.settling(id, cx) => {
+                    rows.extend(self.behind(id, version, cx));
+                    continue;
+                }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
                 (_, Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))) => {
                     unreachable.push(Row {
@@ -561,6 +579,55 @@ impl Updates {
         rows
     }
 
+    /// What `machine`'s row says while its daemon doesn't connect for being
+    /// older than rho-ui.
+    fn older(&self, machine: &MachineId, cx: &App) -> RowState {
+        let installs = self.installs.read(cx);
+        // An older daemon over a bridge updates rho itself.
+        let update_out = matches!(installs.offer(machine, cx), Some(Offer::Update { .. }))
+            || installs.offers_daemon_update(machine, cx);
+        let fix = if update_out {
+            OlderFix::Update
+        } else if self.machines.read(cx).restarts_older(machine) {
+            OlderFix::Restart
+        } else {
+            OlderFix::ByHand
+        };
+        RowState::Older { fix }
+    }
+
+    /// Whether `machine`'s Rho is in a run under way, or one that ended just
+    /// now: it may yet restart into its update, though the old one still runs.
+    fn settling(&self, machine: &MachineId, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.run.as_ref().is_some_and(|run| {
+            run.rho.contains_key(machine)
+                && match run.stage {
+                    Stage::Done(until) => now < until,
+                    _ => run.open(),
+                }
+        })
+    }
+
+    /// The row of `machine`'s Rho `running`, older than rho-ui needs, for
+    /// which no update is offered ([`RowState::Behind`]). `None` while the
+    /// first check of it is under way, or once one found that the newest out
+    /// there isn't new enough either: then nothing can be done about it.
+    fn behind(&self, machine: &MachineId, running: &SharedString, cx: &App) -> Option<Row> {
+        let installs = self.installs.read(cx);
+        let installed = installs
+            .restart_runs(machine, running)
+            .filter(|installed| fit::is_enough(installed))
+            .map(|installed| SharedString::from(installed.to_owned()));
+        let stuck = installed.is_none() && installs.newest(machine).is_some();
+        (!stuck && !installs.checking_first(machine)).then(|| Row {
+            item: Item::Rho(machine.clone()),
+            from: Some(running.clone()),
+            to: installed.clone(),
+            state: RowState::Behind { installed },
+        })
+    }
+
     /// What updates Rho on `machine`: the dialog where its row offers an
     /// update or follows one, its daemon where that updates Rho but can't
     /// tell whether a newer one is out, else a command there.
@@ -578,7 +645,8 @@ impl Updates {
                 | RowState::NotBack { .. }
                 | RowState::Older {
                     fix: OlderFix::Update | OlderFix::Restart,
-                },
+                }
+                | RowState::Behind { installed: Some(_) },
             ) => Remedy::Dialog,
             Some(RowState::Done | RowState::Newer) => Remedy::Nothing,
             Some(
@@ -586,6 +654,7 @@ impl Updates {
                 | RowState::Older {
                     fix: OlderFix::ByHand,
                 }
+                | RowState::Behind { installed: None }
                 | RowState::Unreachable,
             )
             | None => {
@@ -692,7 +761,8 @@ impl Updates {
 
     /// What the footer's entry says, if anything: the countdown to rho-ui's
     /// restart, then the run under way, then what needs the user, then a
-    /// restart of rho-ui put off, updates out, Rho waiting for its tasks,
+    /// restart of rho-ui put off, updates out, Rho older than rho-ui needs,
+    /// Rho waiting for its tasks,
     /// and for a moment after a run, that it ended.
     pub(crate) fn entry(&self, cx: &App) -> Option<Entry> {
         let rows = self.rows(cx);
@@ -734,6 +804,20 @@ impl Updates {
             .count();
         if available > 0 {
             return Some(Entry::Available { count: available });
+        }
+        let behind: Vec<(&Row, bool)> = rows
+            .iter()
+            .filter_map(|row| match &row.state {
+                RowState::Behind { installed } => Some((row, installed.is_some())),
+                _ => None,
+            })
+            .collect();
+        if let Some((first, restart)) = behind.first() {
+            return Some(Entry::Behind {
+                count: behind.len(),
+                one: self.name(&first.item, cx),
+                restart: *restart,
+            });
         }
         let waiting: Vec<(&Row, u64)> = rows
             .iter()

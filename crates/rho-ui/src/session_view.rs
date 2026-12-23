@@ -39,8 +39,8 @@
 //! instead of what came since keeps the rows on screen until the replay is
 //! all there, then builds them again from the first entry that changed, or
 //! after a whole replay, from the first that holds a `ui` surface, whose
-//! panel the replay made again ([`Loading::Replaying`]): only a change
-//! above it moves the scroll. A prompt whose try reached a
+//! panel the replay made again ([`Loading::Replaying`]), and goes back
+//! to where it was scrolled. A prompt whose try reached a
 //! daemon that was stopping, or a connection that ended, goes again under
 //! its key once the session is followed again, so it runs once.
 //!
@@ -67,6 +67,7 @@ mod share;
 pub(crate) use share::GuestOrigins;
 mod side_chat;
 mod subagent;
+mod turns;
 mod unsent;
 mod uploads;
 mod waiting;
@@ -91,7 +92,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
     menu::PopupMenu,
-    message_scroller::{MessageScroller, MessageScrollerState},
+    message_scroller::MessageScrollerState,
     notification::Notification,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
@@ -102,11 +103,10 @@ use gpui_kit::{
     deferred, div, point, px, rems, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context,
     Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
     MouseButton, MouseUpEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
+    surface::SurfaceAction, Answer, Answered, Attached, BackgroundId, BackgroundKind,
     BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
     DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
     ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
@@ -128,7 +128,7 @@ use crate::{
         Opens, OpensOutput, Sources, StopHandler,
     },
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
-    design::{self, space, CONTENT_WIDTH, TOOL},
+    design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
@@ -158,15 +158,16 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
+        find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
+        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
+        Transcript,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
-    CycleStreaming, FindInTranscript, StopTurn,
+    CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
 /// How often a running turn's header redraws: it counts whole seconds.
@@ -1825,8 +1826,8 @@ impl SessionView {
 
     /// The replay caught up: a saved session's rows can be built. Rows kept
     /// through a replay of the whole conversation are built again from the
-    /// first entry that changed, so where the transcript was scrolled to,
-    /// and what was unfolded, stay above it.
+    /// first entry that changed, so what was unfolded stays above it, and
+    /// the transcript goes back to where it was scrolled.
     fn caught_up(&mut self, cx: &mut Context<'_, Self>) {
         // The daemon has the session loaded now, so it can say how its MCP
         // servers are doing.
@@ -1856,9 +1857,16 @@ impl SessionView {
                 } else {
                     differs
                 };
+                // A cancelled edit lands where it says instead.
+                if !self.history.lands() {
+                    self.history.left =
+                        self.transcript
+                            .place_over_replay(&shown, self.session.entries(), from, cx);
+                }
                 // `from`, not the start that the replay itself reports.
                 self.session.take_removed();
-                self.transcript.truncate(from, self.session.entries(), cx);
+                self.transcript
+                    .rebuild_from(from, self.session.entries(), cx);
             }
             failed @ Loading::Failed(_) => self.loading = failed,
         }
@@ -2272,6 +2280,8 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
+        // The user is on to something else.
+        self.transcript.call_off_jump();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -3408,18 +3418,11 @@ impl SessionView {
         .into_any_element()
     }
 
-    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        // A replaying session may have entries already, but no rows yet.
-        if self
-            .loading
-            .drawn(&self.session)
-            .is_none_or(<[Entry]>::is_empty)
-        {
-            return self.render_placeholder(cx);
-        }
-
-        let view = cx.entity().downgrade();
-        let handlers = Rc::new(Self::transcript_handlers(&view));
+    /// What builds the transcript's items.
+    fn item_builder(
+        view: &WeakEntity<Self>,
+    ) -> impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static {
+        let handlers = Rc::new(Self::transcript_handlers(view));
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
@@ -3436,40 +3439,63 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
-        self.transcript.redraws();
-        let scroller = MessageScroller::new(
-            SharedString::from(format!("transcript-{}", self.session.id())),
-            self.transcript.scroller().clone(),
-            move |ix, window, cx| match view.upgrade() {
-                Some(view) => {
-                    if ix < view.read(cx).transcript.lead() {
-                        let view = view.downgrade();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| this.older_drawn(window, cx));
-                        });
-                    }
-                    let this = view.read(cx);
-                    let row = this.transcript.render_item(
-                        ix,
-                        this.loading.drawn(&this.session).unwrap_or_default(),
-                        &this.surfaces,
-                        &handlers,
-                        &content,
-                        cx,
-                    );
-                    this.transcript.note_item(row, ix).into_any_element()
-                }
-                None => div().into_any_element(),
-            },
-        )
-        .with_list_style(StyleRefinement::default().px_4())
-        // Kit pads every row but the last by 32px. The transcript
-        // spaces its own rows, so a folded row can take no space.
-        .with_row_style(StyleRefinement::default().pb_0())
-        .with_bottom_fade(cx.theme().background)
-        .with_jump_button_style(design::floating_button(cx))
-        .size_full();
+        let view = view.clone();
+        move |ix, _, cx| match view.upgrade() {
+            Some(view) => {
+                let this = view.read(cx);
+                this.transcript.render_item(
+                    ix,
+                    this.loading.drawn(&this.session).unwrap_or_default(),
+                    &this.surfaces,
+                    &handlers,
+                    &content,
+                    cx,
+                )
+            }
+            None => div().into_any_element(),
+        }
+    }
+
+    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        // A replaying session may have entries already, but no rows yet.
+        if self
+            .loading
+            .drawn(&self.session)
+            .is_none_or(<[Entry]>::is_empty)
+        {
+            return self.render_placeholder(cx);
+        }
+
+        let view = cx.entity().downgrade();
+        let build = Self::item_builder(&view);
+        let near_top = {
+            let view = view.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = view.update(cx, |this, cx| this.fetch_older(window, cx));
+                });
+            }
+        };
+        // Following a streaming reply turns no wheel, and leaves the button.
+        let on_wheel = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                this.transcript.let_scroll();
+                this.dismiss_quote(cx);
+            });
+        };
+        let id = SharedString::from(format!("transcript-{}", self.session.id()));
+        self.transcript.step_jump(
+            self.loading.drawn(&self.session).unwrap_or_default(),
+            window,
+            cx,
+        );
+        let list = self
+            .transcript
+            .render_list(id, build, on_wheel, near_top, cx);
+        let rail = self.render_turn_rail(window, cx);
         div()
+            .relative()
             .flex_1()
             .min_h_0()
             // A subagent's session has no composer to quote into.
@@ -3479,12 +3505,7 @@ impl SessionView {
                         this.offer_quote(event, window, cx);
                     }
                 }))
-                // The list doesn't stop a scroll's propagation, so this
-                // sees each the user makes; following a streaming reply
-                // makes no scroll event, and leaves the button.
-                .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
-            .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             // The scrollbar and the jump button scroll too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
@@ -3508,7 +3529,7 @@ impl SessionView {
                                         window.focus(this.focus.quiet(), cx);
                                     }
                                 }))
-                                .child(scroller),
+                                .child(list),
                         ),
                     Self::row_key,
                     self.loading.drawn(&self.session).unwrap_or_default(),
@@ -3516,6 +3537,7 @@ impl SessionView {
                     cx,
                 ),
             )
+            .children(rail)
             .into_any_element()
     }
 
@@ -4327,10 +4349,12 @@ impl Render for SessionView {
                     cx,
                 );
             }))
-            // Escape closes the find bar first, then leaves the card, then
+            // Escape calls off a jump first, then closes the find bar, then leaves the card, then
             // cancels an untouched edit or stops the turn.
             .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.find.is_some() {
+                if this.transcript.call_off_jump() {
+                    cx.notify();
+                } else if this.find.is_some() {
                     this.close_find(window, cx);
                 } else if this.leave_card(window, cx) {
                     // The card keeps what the user filled in.
@@ -4347,6 +4371,12 @@ impl Render for SessionView {
             }))
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
                 this.open_find(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
+                this.step_turn(Beside::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
+                this.step_turn(Beside::Next, window, cx);
             }))
             .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
                 this.scroll_key(*key, window, cx);
@@ -4366,7 +4396,7 @@ impl Render for SessionView {
                 this.child(self.render_title_bar(cx))
             })
             .children(self.find.as_ref().map(|bar| {
-                let progress = self.find_progress();
+                let progress = self.find_progress(cx);
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
@@ -4407,25 +4437,11 @@ fn listed_background(work: &[BackgroundWork]) -> impl Iterator<Item = &Backgroun
 /// A held or steered message on one line: its text, and what is attached
 /// to it, such as "look · 1 image, 2 files".
 fn message_summary(message: &Prompt) -> String {
-    let attachments = message.attachments();
-    let images = attachments
-        .iter()
-        .filter(|attachment| matches!(attachment, Attachment::Image(_)))
-        .count();
-    let count = |count: usize, one: &str| match count {
-        0 => None,
-        1 => Some(format!("1 {one}")),
-        count => Some(format!("{count} {one}s")),
-    };
-    let attached = [
-        count(images, "image"),
-        count(attachments.len() - images, "file"),
-    ];
-    let attached: Vec<_> = attached.into_iter().flatten().collect();
-    match (message.text().is_empty(), attached.is_empty()) {
-        (_, true) => message.text().to_owned(),
-        (true, false) => attached.join(", "),
-        (false, false) => format!("{} · {}", message.text(), attached.join(", ")),
+    let attached = crate::words::attached(message.attachments());
+    match (message.text(), attached) {
+        (text, None) => text.to_owned(),
+        ("", Some(attached)) => attached,
+        (text, Some(attached)) => format!("{text} · {attached}"),
     }
 }
 
