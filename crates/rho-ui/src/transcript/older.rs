@@ -78,16 +78,14 @@ impl Transcript {
         cx: &mut App,
     ) {
         self.scroll.page_lands(cx);
-        if let Some(hold) = &mut self.release {
-            hold.entry += added;
-        }
         let mut timeline = Timeline::default();
         let _ = timeline.sync(entries);
         let (replaced, front) = self.front_rows(&timeline, added);
+        let joined = (replaced == 1).then(|| self.first_run_shows());
         let new_turns = self.replace_timeline(timeline);
+        self.names.prepend(added, new_turns);
+        self.entries_moved(added, cx);
 
-        // A work row the page joined stays open or folded as it was.
-        let joined = self.steps.first().copied().filter(|_| replaced == 1);
         let fresh = front - usize::from(joined.is_some());
         self.steps.splice(
             0..replaced,
@@ -99,30 +97,14 @@ impl Transcript {
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
         self.clock.prepend(new_turns);
         self.line_moved(added, front - replaced, new_turns);
-        self.unfolded = self.unfolded.iter().map(|first| first + added).collect();
         self.placed.get_mut().clear();
         self.excerpts.get_mut().clear();
-        for diff in &mut self.diffs {
-            diff.entry += added;
-        }
         // The latest handoff stays the latest; with none before, the page
         // may hold one.
-        self.latest_handoff = match self.latest_handoff {
-            Some(ix) => Some(ix + added),
-            None => super::handoff::latest(entries).map(|(ix, _)| ix),
-        };
-        if let Some((ix, _)) = &mut self.retry {
-            *ix += added;
-        }
-        for body in &mut self.bodies {
-            let entry = body.entry + added;
-            body.moved(entry, self.timeline.row_of(entry));
-        }
+        self.latest_handoff =
+            (self.latest_handoff).or_else(|| super::handoff::latest(entries).map(|(ix, _)| ix));
         self.attachments
             .splice(0..0, entries[..added].iter().map(previews));
-        self.links.update(cx, |links, _| links.prepend(added));
-        self.pictures
-            .update(cx, |pictures, _| pictures.prepend(added));
 
         let markdown: Vec<_> = entries[..added]
             .iter()
@@ -198,6 +180,45 @@ impl Transcript {
         self.timeline = timeline;
         self.rail.turns_changed();
         self.timeline.turns().len() - before
+    }
+
+    /// Whether the first row, a run of work that a page is about to join,
+    /// lists its steps then, as before. A single step has no line to open it
+    /// by: with its details open, it still shows.
+    fn first_run_shows(&self) -> Disclosure {
+        match self.timeline.rows().first() {
+            Some(Row::Work(run)) if run.len() == 1 && self.details[run.start].is_open() => {
+                Disclosure::Open
+            }
+            _ => self.steps[0],
+        }
+    }
+
+    /// `added` entries went before the first, in the timeline too: moves
+    /// along what is kept by its entry.
+    fn entries_moved(&mut self, added: usize, cx: &mut App) {
+        if let Some(hold) = &mut self.release {
+            hold.entry += added;
+        }
+        self.unfolded = self.unfolded.iter().map(|card| card + added).collect();
+        for diff in &mut self.diffs {
+            diff.entry += added;
+        }
+        if let Some(ix) = &mut self.latest_handoff {
+            *ix += added;
+        }
+        if let Some((ix, _)) = &mut self.retry {
+            *ix += added;
+        }
+        for body in &mut self.bodies {
+            let entry = body.entry + added;
+            body.moved(entry, self.timeline.row_of(entry));
+        }
+        self.links.update(cx, |links, _| links.prepend(added));
+        self.pictures
+            .update(cx, |pictures, _| pictures.prepend(added));
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        self.prepend_videos(added, cx);
     }
 
     /// How the rows of the entries before entry `added` meet the rows built

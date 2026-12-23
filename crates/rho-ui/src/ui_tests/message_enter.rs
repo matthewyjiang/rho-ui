@@ -1,7 +1,7 @@
 //! How a message comes into the transcript.
 
 use gpui_kit::component::message_scroller::MessageScrollerState;
-use gpui_kit::{px, ListOffset, Pixels, SharedString};
+use gpui_kit::{px, ListOffset, Pixels};
 use rho_ui_core::{fake_daemon::Script, Entry};
 
 use super::{is_visible, Harness};
@@ -9,8 +9,8 @@ use super::{is_visible, Harness};
 /// The space between the user message `ix` and the header of its turn
 /// `turn` under it, which only the message's entrance changes.
 pub(super) fn gap(ui: &mut Harness, ix: usize, turn: usize) -> Pixels {
-    let message = ui.bounds_of(SharedString::from(format!("user-{ix}")));
-    let header = ui.bounds_of(SharedString::from(format!("worked-{turn}")));
+    let (message, header) = (ui.entry_id("user", ix), ui.header_id(turn));
+    let (message, header) = (ui.bounds_of(message), ui.bounds_of(header));
     header.top() - message.bottom()
 }
 
@@ -69,11 +69,9 @@ fn a_sent_message_rises_into_place() {
         });
     });
     ui.frame();
+    let message = ui.entry_id("user", ix);
     ui.act(|window, _| {
-        assert!(
-            !is_visible(window, SharedString::from(format!("user-{ix}"))),
-            "the message is scrolled away"
-        );
+        assert!(!is_visible(window, message), "the message is scrolled away");
     });
     ui.cx
         .update(|cx| scroller.update(cx, MessageScrollerState::scroll_to_end));

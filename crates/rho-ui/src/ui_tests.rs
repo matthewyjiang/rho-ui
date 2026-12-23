@@ -162,6 +162,7 @@ mod reconnect;
 mod recorded;
 mod remote_machines;
 mod restore;
+mod row_state;
 mod runtime_install;
 mod runtime_options;
 mod runtime_switch;
@@ -879,8 +880,29 @@ impl Harness {
         });
     }
 
+    /// The ID of the `kind` element of entry `entry`, which older history
+    /// doesn't change ([`crate::transcript::Ix`]).
+    fn entry_id(&mut self, kind: &str, entry: usize) -> SharedString {
+        let ix = self.on_transcript(|transcript| transcript.ix(entry));
+        SharedString::from(format!("{kind}-{ix}"))
+    }
+
+    /// The ID of turn `turn`'s header, as [`Self::entry_id`].
+    fn header_id(&mut self, turn: usize) -> SharedString {
+        let ix = self.on_transcript(|transcript| transcript.turn_ix(turn));
+        SharedString::from(format!("worked-{ix}"))
+    }
+
+    fn on_transcript<T>(&mut self, read: impl FnOnce(&crate::transcript::Transcript) -> T) -> T {
+        let app = self.app.clone();
+        self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            read(view.read(cx).transcript())
+        })
+    }
+
     /// Opens "old" with all its history, at its end: no page comes later to
-    /// number its rows anew.
+    /// number its entries anew.
     fn open_whole_old_session(&mut self) {
         self.open_old_session();
         self.load_whole_history();
@@ -4837,14 +4859,13 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
     let view = ui
         .cx
         .update(|cx| app.read(cx).active_session().expect("a session is open"));
-    // The long reply is the last entry, whose index moves as older history
-    // pages in above it.
+    let last = ui.session().entries().len() - 1;
+    let last = ui.entry_id("reply", last);
     let height = |ui: &mut Harness| {
         ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                let last = view.read(cx).session().entries().len() - 1;
+            .update_window(ui.window, |_, window, _| {
                 window
-                    .try_find(gpui_kit::SharedString::from(format!("reply-{last}")))
+                    .try_find(last.clone())
                     .filter(gpui_kit::test::ElementSnapshot::visible)
                     .map(|element| f32::from(element.bounds().size.height))
             })
@@ -5318,14 +5339,18 @@ fn an_open_session_survives_lag_and_restarts() {
     ui.cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
-    assert!(ui.label("worked-0").is_some(), "scrolled to the first turn");
+    let first = ui.header_id(0);
+    assert!(
+        ui.label(first.clone()).is_some(),
+        "scrolled to the first turn"
+    );
 
     ui.fake().fall_behind(&SessionId::from("old"));
     ui.wait_for_daemon("old attached again", |fake| fake.attaches("old") == 2);
     ui.wait_for_session("old caught up", |session| !session.is_replaying());
     assert!(same_view(&mut ui), "the same view follows old");
     assert!(
-        ui.label("worked-0").is_some(),
+        ui.label(first.clone()).is_some(),
         "still scrolled to the first turn"
     );
 
@@ -5342,7 +5367,7 @@ fn an_open_session_survives_lag_and_restarts() {
     });
     assert!(same_view(&mut ui), "the same view follows old");
     assert!(
-        ui.label("worked-0").is_some(),
+        ui.label(first).is_some(),
         "the whole replay kept the scroll position"
     );
     assert_eq!(ui.composer_text(), "half a thought");
@@ -5435,12 +5460,16 @@ fn a_left_session_is_let_go_and_shown_again_at_once() {
             .update(|cx| app.read(cx).active_session() == Some(view.clone())),
         "the same view"
     );
-    assert!(ui.label("worked-0").is_some(), "shown as it was, at once");
+    let first = ui.header_id(0);
+    assert!(
+        ui.label(first.clone()).is_some(),
+        "shown as it was, at once"
+    );
     ui.wait_for_daemon("old followed again", |fake| {
         fake.attaches("old") == 2 && fake.followers("old") == 1
     });
     ui.wait_for_session("old caught up", |session| !session.is_replaying());
-    assert!(ui.label("worked-0").is_some(), "still scrolled there");
+    assert!(ui.label(first).is_some(), "still scrolled there");
     assert_eq!(ui.composer_text(), "half a thought");
     assert_eq!(ui.fake().followers("s1"), 1, "s1 waits on its process");
     ui.shot("shown-again");
