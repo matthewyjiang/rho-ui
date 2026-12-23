@@ -238,7 +238,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     ui.settle();
     open_add_machine(&mut ui);
     shots(&mut ui, "add");
-    ui.click("add-all-local");
+    ui.click("add-all-linked");
     ui.settle();
     shots(&mut ui, "all");
     local.link_with(&late.fake);
@@ -269,17 +269,20 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     }
 }
 
-/// A pre-update Rho on an ssh host doesn't know this client. Updating the
-/// host must let us retry without first pairing with the host itself.
+/// A pre-update Rho on this computer doesn't know this client. Another
+/// route over ssh can still add the same machine.
 #[test]
-fn add_through_ssh_after_updating_the_host() {
-    let local = FakeDaemon::start(linking());
+fn add_through_ssh_when_local_rho_needs_an_update() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::JoinOnce,
+        ..Script::default()
+    });
     let host = FakeDaemon::start(Script {
         mesh: MeshMethods::JoinOnce,
         ..Script::default()
     });
     let mac = bridged("mac", MeshMethods::JoinOnce);
-    host.link_with(&mac.fake);
+    local.link_with(&mac.fake);
     let mut ui = super::machine_links::open_machines(
         "join-ssh",
         &local,
@@ -290,19 +293,26 @@ fn add_through_ssh_after_updating_the_host() {
     ui.click("machines-add");
     let id = mac.fake.daemon_id();
     let add = SharedString::from(format!("add-linked-{id}"));
+    ui.wait_until("linked through workstation", |window, _, _| {
+        is_usable(window, add.clone())
+    });
+    ui.act(|window, cx| window.click(add.clone(), cx));
+    ui.settle();
+    ui.click("confirm-ok");
+    let update = SharedString::from(format!("join-update-{id}"));
+    ui.wait_until("update workstation", |window, _, _| {
+        is_usable(window, update.clone())
+    });
+    assert!(kept(&mut ui, "mac").is_none());
+    host.vouch_on_socket();
+    host.link_with(&mac.fake);
+    ui.cx.advance_clock(crate::app::LINKS_POLL);
     ui.wait_until("linked through lab", |window, _, _| {
         is_usable(window, add.clone())
     });
     ui.act(|window, cx| window.click(add, cx));
     ui.settle();
     ui.click("confirm-ok");
-    let retry = SharedString::from(format!("join-retry-{id}"));
-    ui.wait_until("retry after updating lab", |window, _, _| {
-        is_usable(window, retry.clone())
-    });
-    assert!(kept(&mut ui, "mac").is_none());
-    host.vouch_on_socket();
-    ui.act(|window, cx| window.click(retry, cx));
     ui.wait_until("added through ssh", |_, cx, _| {
         cx.global::<Settings>().machines.len() == 2
     });

@@ -402,9 +402,11 @@ fn unpaired(error: &rho_ui_core::PairError) -> Note {
 
 /// What the page says of `refusal` under an address, where the address, its
 /// network or the bridge's certificate is the fix.
-fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
+pub(super) fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
     match refusal {
-        BridgeRefusal::Host { name } => Some(format!("The bridge refused the name {name}.").into()),
+        BridgeRefusal::Host { name } => {
+            Some(format!("The machine refused the name {name}.").into())
+        }
         BridgeRefusal::Untrusted {
             network: Some(_), ..
         } => Some("ws:// is unencrypted on this network.".into()),
@@ -413,7 +415,7 @@ fn refusal_note(refusal: &BridgeRefusal) -> Option<SharedString> {
         }
         BridgeRefusal::Cleartext { .. } => Some("A public address needs wss://.".into()),
         BridgeRefusal::Certificate { problem, .. } => {
-            Some(format!("The bridge's certificate {problem}.").into())
+            Some(format!("The machine's certificate {problem}.").into())
         }
         BridgeRefusal::Token | BridgeRefusal::NoToken | BridgeRefusal::Keychain(_) => None,
     }

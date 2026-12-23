@@ -647,6 +647,8 @@ impl SettingsView {
                 let height = if inspected == Some(Inspected::AddMachine)
                     && !self.mesh(cx).peers.is_empty()
                 {
+                    // Leave room for two linked rows and the form together,
+                    // checked at 1366×1000 and 390×844 in the headless app.
                     fill * 0.4
                 } else if inspector.is_some() {
                     inspected_height(fill)

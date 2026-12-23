@@ -1118,6 +1118,9 @@ impl Machines {
             entry.listed = false;
             entry.sessions_error = None;
             entry.jobs_error = None;
+            if matches!(entry.status, MachineStatus::Ready { .. }) {
+                self.resume_socket_join(id);
+            }
         }
         changed || outage_ended
     }

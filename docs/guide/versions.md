@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI works with Rho 3 or later, and leaves out what a machine's Rho is too old for, or says to [update it](./update-rho).
+Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
 For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 
@@ -27,6 +27,6 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [syncing settings](./machines#syncing-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 
-[Adding linked machines](./adding-linked-machines) without a pairing code needs a Rho that accepts requests from this computer or over ssh on the machine you're adding through. Older versions, even those with one-time pairing, need an update there. Each machine you're adding needs Rho 3.19 or later.
+To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
 
-Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists a machine whose Rho is older than that.
+Identifying child sessions requires the Rho version this release was built against or newer. **Updates** lists machines running older versions.

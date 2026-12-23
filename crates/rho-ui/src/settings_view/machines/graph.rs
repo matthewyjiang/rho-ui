@@ -1064,7 +1064,7 @@ fn peer_card(item: &Item, state: &ItemState, rules: &Rules, cx: &App) -> AnyElem
                 .when(state.detail() == Detail::Full, |card| {
                     card.child(status(
                         &format!("peer-{daemon}"),
-                        "Not in Rho UI".into(),
+                        "Linked, not added".into(),
                         theme.muted_foreground,
                         state,
                     ))

@@ -102,8 +102,16 @@ impl Daemon {
         machine: &DaemonId,
         client: &DeviceClientId,
     ) -> Result<VouchedPairing, MeshError> {
+        Ok(self.request_vouch(machine, client).await?)
+    }
+
+    pub(crate) async fn request_vouch(
+        &self,
+        machine: &DaemonId,
+        client: &DeviceClientId,
+    ) -> Result<VouchedPairing, rho_protocol::ClientError> {
         let params = DeviceVouchParams::new(machine.as_str(), client.clone());
-        Ok(self.client.request::<methods::DeviceVouch>(&params).await?)
+        self.client.request::<methods::DeviceVouch>(&params).await
     }
 
     /// Sets whether this machine accepts devices the machines linked with

@@ -72,7 +72,7 @@ impl SettingsView {
                 .pt_2()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child("Not in Rho UI")
+                .child("Linked, not added")
         });
         v_flex()
             .max_h(height)
