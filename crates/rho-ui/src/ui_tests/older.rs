@@ -104,7 +104,7 @@ fn a_long_session_pages_in_its_older_history_as_it_scrolls_up() {
 /// How far below the transcript's top the prompts, replies and steps on
 /// screen start, each by how many entries the session holds from it on, which
 /// older history doesn't change.
-fn places(ui: &mut Harness) -> BTreeMap<usize, Pixels> {
+pub(super) fn places(ui: &mut Harness) -> BTreeMap<usize, Pixels> {
     let entries = ui.session().entries().len();
     let mut places = BTreeMap::new();
     ui.act(|window, _| {
