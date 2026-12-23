@@ -157,8 +157,9 @@ fn a_list_lands_while_the_jobs_keep_changing() {
     ui.wait_for_label("session-local-plain", &title);
 }
 
-/// Three saved sessions, newest first, none with work under way: no change
-/// of the jobs has the app read them again.
+/// Three saved sessions, newest first, none with work under way, and their
+/// jobs listed once, which has the app read them: no change of the jobs has
+/// it read them again.
 fn at_rest(name: &'static str) -> Harness {
     let daemon = FakeDaemon::start(Script::default());
     for id in ["oldest", "older", "newest"] {
@@ -169,6 +170,7 @@ fn at_rest(name: &'static str) -> Harness {
     ui.wait_until("the saved sessions", |window, _, _| {
         is_visible(window, "session-local-newest") && is_visible(window, "session-local-oldest")
     });
+    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
     ui
 }
 
@@ -193,7 +195,6 @@ fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
     let see = |ui: &mut Harness, visibility| {
         ui.act(|_, cx| app.update(cx, |app, cx| app.set_visibility(visibility, cx)));
     };
-    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
     see(&mut ui, WindowVisibility::Hidden);
     ui.fake().retitle("older", "Renamed meanwhile");
     for _ in 0..5 {
@@ -224,7 +225,8 @@ fn a_session_begun_while_out_of_sight_notifies() {
             app.set_visibility(WindowVisibility::Hidden, cx);
         });
     });
-    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
+    // Coming to the front to lose the focus has the list read too.
+    ui.wait_until("no list being read", |_, _, app| !app.reads_sessions());
     ui.fake()
         .save_session("begun", Path::new("/w/plain"), "Begun elsewhere");
     ui.fake().pose("begun", Pose::Working);
