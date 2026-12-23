@@ -492,10 +492,21 @@ fn a_busy_daemon_that_updated_rho_waits_to_restart() {
         matches!(row_state(app, &offered, cx), Some(RowState::Available))
     });
     ui.click("updates-update");
+    let waiting = row.clone();
     ui.wait_until("it waits for 2 tasks", move |_, cx, app| {
-        matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 2 }))
+        matches!(
+            row_state(app, &waiting, cx),
+            Some(RowState::Waits { tasks: 2 })
+        )
     });
     ui.shot("waits");
+
+    // Its status knows by the time rho-ui asks again.
+    ui.fake().replace_program("3.2.0", 1);
+    ui.cx.advance_clock(Duration::from_secs(3));
+    ui.wait_until("it waits for 1 task", move |_, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 1 }))
+    });
 }
 
 /// Update… beside a message that Rho there is too old opens the Updates

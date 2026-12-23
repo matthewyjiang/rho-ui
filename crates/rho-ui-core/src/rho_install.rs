@@ -110,9 +110,11 @@ pub enum DaemonUpdate {
         /// The version installed.
         to: String,
         /// How many things in progress the daemon waits for before it
-        /// restarts onto it: 0 for one that restarts now, or stops for
-        /// the next client to start it. Its status says so too, but only
-        /// from its next look at its program, up to a second on.
+        /// restarts onto it. 0 for one that restarts now, and for one that
+        /// stops for the next client to start it, waiting or not: asked to
+        /// restart, that one runs the old program again. The daemon's
+        /// status says so too, but only from its next look at its program,
+        /// up to a second on.
         waiting_for: u64,
     },
     /// The newest rho runs already.

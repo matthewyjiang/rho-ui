@@ -64,9 +64,9 @@ impl FakeUpdate {
 
     /// Installs rho `to`, which the daemon moves onto once `waiting_for`
     /// things in progress end: its status says so only once a test has it
-    /// ([`super::FakeDaemon::replace_program`]), as rho's does up to a second
-    /// after the update's answer; a daemon that refused the client restarts onto it once
-    /// [`super::Answers::Updates`] lets it.
+    /// ([`super::FakeDaemon::replace_program`]), as rho's does up to a
+    /// second after the update's answer; a daemon that refused the client
+    /// restarts onto it once [`super::Answers::Updates`] lets it.
     pub fn installs_when_idle(to: &str, waiting_for: u64) -> Self {
         Self {
             said: Vec::new(),

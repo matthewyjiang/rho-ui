@@ -838,19 +838,18 @@ fn read_outcome(
     Ok(match outcome {
         UpdateOutcome::UpToDate => (DaemonUpdate::UpToDate { current: from }, Moves::Stays),
         UpdateOutcome::Installed { to, restart, .. } => {
-            let moves = match &restart {
-                UpdateRestarting::WhenIdle { waiting_for, .. }
-                | UpdateRestarting::Replaced {
+            let (moves, waiting_for) = match restart {
+                UpdateRestarting::WhenIdle { waiting_for, .. } if waiting_for > 0 => {
+                    (Moves::Waits(waiting_for), waiting_for)
+                }
+                // It stops once they end, rather than restart onto it.
+                UpdateRestarting::Replaced {
                     waiting_for: Some(waiting_for),
                     ..
-                } if *waiting_for > 0 => Moves::Waits(*waiting_for),
+                } if waiting_for > 0 => (Moves::Waits(waiting_for), 0),
                 // A restart this rho-ui doesn't know is taken as now: a
                 // reconnect then finds the daemon as it is.
-                _ => Moves::Now,
-            };
-            let waiting_for = match restart {
-                UpdateRestarting::WhenIdle { waiting_for, .. } => waiting_for,
-                _ => 0,
+                _ => (Moves::Now, 0),
             };
             (DaemonUpdate::Installed { to, waiting_for }, moves)
         }
