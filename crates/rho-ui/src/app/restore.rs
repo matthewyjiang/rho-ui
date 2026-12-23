@@ -86,7 +86,7 @@ impl RhoApp {
                 cx,
             );
             if matches!(&self.pane, Pane::Session(active) if active == view) {
-                shown = Some(draft);
+                shown = Some((draft, view.read(cx).on_message(window, cx)));
             }
         }
         self.forget_session(&id, window, cx);
@@ -97,8 +97,10 @@ impl RhoApp {
         self.panel.update(cx, |panel, _| panel.retire(&family));
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
-        if let Some(draft) = shown {
-            self.replace_pane(Pane::Draft(draft), window, cx);
+        match shown {
+            Some((draft, true)) => self.replace_pane(Pane::Draft(draft), window, cx),
+            Some((draft, false)) => self.replace_pane_quietly(Pane::Draft(draft), window, cx),
+            None => {}
         }
     }
 

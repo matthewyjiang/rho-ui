@@ -112,6 +112,7 @@ mod ui_tests;
 mod unsent;
 mod updates;
 mod usage;
+mod view_focus;
 #[cfg(target_family = "wasm")]
 mod web;
 mod web_gaps;

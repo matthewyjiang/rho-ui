@@ -192,3 +192,41 @@ fn a_restored_prompt_stays_on_its_original_daemon() {
     ui.act(|window, _| assert_eq!(composer_attachments(window), Vec::<u64>::new()));
     assert_eq!(remote.prompts("old"), 0);
 }
+
+/// The draft that takes a restored session's place comes unasked, so what
+/// was typed outside the message doesn't go on in it, and with Limits open
+/// the search keeps the keyboard.
+#[test]
+fn a_recovered_draft_takes_no_keyboard_from_elsewhere() {
+    for limits in [false, true] {
+        let (local, remote) = (machine(), machine());
+        let state = saved(&local, &remote);
+        let mut ui = launch(&local, &remote, &state);
+        ui.wait_for_session("restored history", |session| session.entries().len() > 20);
+        ui.type_in("kept");
+        let app = ui.app.clone();
+        if limits {
+            ui.click("open-limits");
+            ui.search_sidebar("ol");
+        } else {
+            ui.act(|window, cx| {
+                let view = app.read(cx).active_session().expect("a session");
+                let quiet = view.read(cx).view_focus_handle();
+                window.focus(&quiet, cx);
+            });
+        }
+        let replacement =
+            rho_ui_core::DaemonIdentity::new(machine().daemon_id(), "replacement".to_owned());
+        remote.set_identity(replacement);
+        remote.restart();
+        ui.wait_until("the recovered draft", |_, _, app| app.draft().is_some());
+        ui.act(|window, cx| {
+            window.press("d->d", cx);
+            let app = app.read(cx);
+            let draft = app.draft().expect("the draft").read(cx);
+            assert_eq!(draft.composer_prompt(cx).text(), "kept", "limits: {limits}");
+            let searching = app.sidebar_search(cx).is_focused(window);
+            assert_eq!(searching, limits, "the search has the keyboard");
+        });
+    }
+}

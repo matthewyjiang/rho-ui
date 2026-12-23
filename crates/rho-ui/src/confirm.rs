@@ -20,6 +20,8 @@ use gpui_kit::{
     Styled, Window,
 };
 
+use crate::{keys, view_focus::leave_field};
+
 /// Opens a dialog `build` lays out, which Enter in a field or on nothing
 /// leaves open. Every dialog but a [`Confirmation`] opens through this.
 #[expect(
@@ -32,10 +34,37 @@ pub(crate) fn open_dialog(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) -> DialogId {
     let over = window.has_active_dialog(cx);
-    window.open_dialog(cx, move |dialog, window, cx| {
+    let tapped = keys::raises_keyboard(window, cx);
+    leave_field(window, cx);
+    let unopened = Rc::new(Cell::new(None));
+    let opening = Rc::clone(&unopened);
+    let id = window.open_dialog(cx, move |dialog, window, cx| {
         let dialog = build(dialog.on_ok(|_, _, _| false), window, cx);
+        if let Some(itself) = opening.take() {
+            keep_on_dialog(itself, window, cx);
+        }
         dialog.when(over, |dialog| dims_below(dialog, window, cx))
-    })
+    });
+    if tapped {
+        // Kit gives a dialog it opens the keyboard.
+        unopened.set(window.focused(cx));
+    }
+    id
+}
+
+/// Leaves the keyboard on `itself`, the dialog that opens, where Kit would
+/// move it on to the first control, often a search, which raises a phone's
+/// keyboard. Not where the dialog chose a field itself, such as the one to
+/// rename in: there the tap asked for it.
+fn keep_on_dialog(itself: FocusHandle, window: &Window, cx: &mut App) {
+    if !itself.is_focused(window) {
+        return;
+    }
+    // Kit moves it once this frame is drawn, by a `defer` it asks for after
+    // this one: the second goes after that.
+    window.defer(cx, |window, cx| {
+        window.defer(cx, move |window, cx| itself.focus(window, cx));
+    });
 }
 
 /// Has `dialog`, opened over another, dim that one. GPUI Kit 1.1.0 draws a
@@ -108,6 +137,7 @@ impl Confirmation {
         let opens_on = cancel.clone();
         let confirmed = Rc::new(Cell::new(Some(confirmed)));
         let over = window.has_active_dialog(cx);
+        leave_field(window, cx);
         window.open_alert_dialog(cx, move |alert, window, cx| {
             let confirmed = Rc::clone(&confirmed);
             let (color, ok) = (cx.theme(), Button::new("confirm-ok"));

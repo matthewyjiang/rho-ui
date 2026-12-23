@@ -66,7 +66,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::InputEvent,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
@@ -85,7 +85,6 @@ use crate::{
     auths::Auths,
     composer::{self, Composer, ComposerMode, ComposerState},
     folders::ReadError,
-    keys,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
     onboarding,
@@ -101,6 +100,7 @@ use crate::{
     sign_in::SignInSlot,
     title_bar::TitleBar,
     unsent::Message,
+    view_focus::ViewFocus,
     workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
@@ -271,7 +271,10 @@ pub(crate) struct DraftView {
     /// for, as the last session the draft opened so said; `None` until one
     /// has.
     default_mode: Option<PermissionMode>,
-    focus_handle: FocusHandle,
+    focus: ViewFocus,
+    /// The sign-in of the session the draft was sent in, whose key the user
+    /// may be typing as the session's view takes over.
+    sent_sign_in: Option<Box<SignInSlot>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -425,7 +428,8 @@ impl DraftView {
             kept: Kept::default(),
             restored: None,
             default_mode: None,
-            focus_handle: cx.focus_handle(),
+            focus: ViewFocus::new(input, cx),
+            sent_sign_in: None,
             _subscriptions: subscriptions,
         }
     }
@@ -533,18 +537,53 @@ impl DraftView {
     /// The view's own focus, in none of its fields: keys typed there reach
     /// nothing, while the app's shortcuts work.
     pub(crate) fn view_focus_handle(&self) -> FocusHandle {
-        self.focus_handle.clone()
+        self.focus.quiet().clone()
     }
 
     /// Where the keyboard goes when the draft is shown or changed: its
-    /// composer, unless that is no place for it ([`keys::field_or_view`]).
+    /// composer, or where a first letter goes on to it
+    /// ([`ViewFocus::for_message`]).
     pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
-        keys::field_or_view(
-            self.composer.focus_handle(cx),
-            &self.focus_handle,
-            window,
-            cx,
-        )
+        self.focus.for_message(window, cx)
+    }
+
+    /// Whether what the user types goes in the message
+    /// ([`ViewFocus::on_message`]).
+    pub(crate) fn on_message(&self, window: &Window, cx: &App) -> bool {
+        self.focus.on_message(window, cx)
+    }
+
+    /// Whether the user is typing a provider's key in the draft's sign-in
+    /// card, or has pressed beside one half typed. As the card goes, the
+    /// rest of the key must reach nothing.
+    pub(crate) fn typing_key(&self, window: &Window, cx: &App) -> bool {
+        let sign_in = match &self.state {
+            SessionState::Open { sign_in, .. } => Some(sign_in),
+            SessionState::Asleep(_)
+            | SessionState::Opening
+            | SessionState::Failed
+            | SessionState::Started => self.sent_sign_in.as_ref(),
+        };
+        sign_in.is_some_and(|sign_in| {
+            sign_in.has_keyboard(window, cx)
+                || (sign_in.has_key(cx) && self.focus.quiet().is_focused(window))
+        })
+    }
+
+    /// Puts the keyboard where a message is written ([`Self::focus_target`])
+    /// as the draft moves, which a clone that lands has it do too, whatever
+    /// the user is typing: a dialog keeps the keyboard, and a key goes on to
+    /// nothing ([`Self::typing_key`]). Call it before the session goes.
+    fn take_keyboard(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let to = if self.typing_key(window, cx) {
+            self.focus.quiet().clone()
+        } else {
+            self.focus_target(window, cx)
+        };
+        window.focus(&to, cx);
     }
 
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
@@ -637,7 +676,7 @@ impl DraftView {
     fn move_to(&mut self, start: Start, window: &mut Window, cx: &mut Context<'_, Self>) {
         let picker = self.picker.clone();
         if picker.read(cx).current_start(cx) == Some(&start) || self.sent() {
-            window.focus(&self.focus_target(window, cx), cx);
+            self.take_keyboard(window, cx);
             return;
         }
         let cwd = start.pick.cwd();
@@ -660,7 +699,7 @@ impl DraftView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.sent() {
-            window.focus(&self.focus_target(window, cx), cx);
+            self.take_keyboard(window, cx);
             return;
         }
         self.picker.update(cx, |picker, cx| {
@@ -675,10 +714,10 @@ impl DraftView {
     }
 
     /// Opens the draft's session in `cwd`, in `workspace`, in place of the
-    /// one it had, and puts the keyboard back in the composer. On another
-    /// machine it opens on what that one starts sessions on: the runtime
-    /// picked here may not run there, and a rho before 3.10 would ignore it
-    /// and run its own.
+    /// one it had, and puts the keyboard back in the composer
+    /// ([`Self::take_keyboard`]). On another machine it opens on what that
+    /// one starts sessions on: the runtime picked here may not run there,
+    /// and a rho before 3.10 would ignore it and run its own.
     fn relocate(
         &mut self,
         cwd: Place,
@@ -686,6 +725,7 @@ impl DraftView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.take_keyboard(window, cx);
         let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
@@ -704,7 +744,6 @@ impl DraftView {
         self.workspace = workspace;
         self.fallback = None;
         self.replace_session(cx);
-        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app
@@ -1288,8 +1327,8 @@ impl DraftView {
         }
         self.pick_runtime(runtime, window, cx);
         self.picked = Picked { model, mode };
+        self.take_keyboard(window, cx);
         self.replace_session(cx);
-        window.focus(&self.focus_target(window, cx), cx);
     }
 
     /// The button on the refusal of a runtime that runs in Bypass alone: it
@@ -1417,11 +1456,15 @@ impl DraftView {
             }
             (
                 SessionState::Open {
-                    session, settings, ..
+                    session,
+                    settings,
+                    sign_in,
+                    ..
                 },
                 true,
             ) => {
                 self.kept = Kept::of(settings.read(cx));
+                self.sent_sign_in = Some(sign_in);
                 cx.emit(DraftEvent::Start { session, prompt });
             }
             // The draft's session stays, with its settings, until the
@@ -1781,8 +1824,10 @@ impl DraftView {
         v_flex()
             .id("draft-view")
             .test_support()
-            .track_focus(&self.focus_handle)
+            .track_focus(self.focus.quiet())
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
             .size_full()
+            .child(self.focus.first_letter())
             .child(title_bar)
             .child(
                 v_flex()

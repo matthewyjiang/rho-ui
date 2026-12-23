@@ -70,10 +70,112 @@ fn new_session_leaves_a_phones_keyboard_down() {
     });
     ui.settle();
     ui.act(|window, cx| assert!(!window.has_focused_input(cx), "over the projects"));
+    // A tablet's own keyboard searches them.
+    ui.act(|window, cx| window.press("b->b", cx));
+    ui.wait_until("the match alone", |window, _, _| {
+        is_visible(window, "project-local:/w/b") && !is_visible(window, "project-local:/w/a")
+    });
     history::tap(&mut ui, &"project-local:/w/b".into());
     ui.settle();
     ui.wait_until("the draft in /w/b", draft_in(Path::new("/w/b")));
     ui.act(|window, cx| assert!(!window.has_focused_input(cx), "on the draft"));
+}
+
+/// The rest of a key goes on in no message, whatever takes the keyboard
+/// from its field: a tap beside a provider's key, the draft moving, as
+/// when a clone lands, under that key or one typed in Settings, or its
+/// session starting.
+#[test]
+fn a_half_typed_key_goes_on_in_no_message() {
+    let script = Script {
+        signed_out: true,
+        ..Script::default()
+    };
+    let daemon = FakeDaemon::start(script);
+    let projects = Projects::of(["/w/a", "/w/b"]);
+    let mut ui = Harness::open("ns-key", daemon.target(), Some(daemon), projects);
+    ui.click("new-session");
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-local:/w/a")
+    });
+    ui.click("project-local:/w/a");
+    let signs_in = |ui: &mut Harness| {
+        ui.wait_until("the sign-in card", |window, _, _| {
+            is_visible(window, "sign-in-key")
+        });
+        ui.settle();
+    };
+    let app = ui.app.clone();
+    let move_to = |ui: &mut Harness, root: &str| {
+        ui.act(|window, cx| {
+            let draft = app.read(cx).draft().expect("a draft");
+            draft.update(cx, |draft, cx| {
+                draft.move_to_project(Place::local(root), window, cx);
+            });
+        });
+    };
+    let assert_unwritten = |ui: &mut Harness, case: &str| {
+        ui.act(|window, cx| window.press("k->k", cx));
+        ui.act(|_, cx| {
+            let draft = app.read(cx).draft().expect("a draft");
+            assert!(!draft.read(cx).has_message(cx), "{case}");
+        });
+    };
+
+    signs_in(&mut ui);
+    ui.click("sign-in-key");
+    ui.act(|window, cx| window.input("sk-", cx));
+    move_to(&mut ui, "/w/b");
+    assert_unwritten(&mut ui, "the draft moved");
+
+    signs_in(&mut ui);
+    open_settings(&mut ui);
+    move_to(&mut ui, "/w/a");
+    assert_unwritten(&mut ui, "the draft moved under Settings");
+    // The first empties its search, which has the letter.
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "settings-view"), "Settings closed"));
+
+    signs_in(&mut ui);
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    history::tap(&mut ui, &"sign-in-key".into());
+    ui.act(|window, cx| window.input("sk-", cx));
+    for case in ["tapped beside it", "tapped twice"] {
+        history::tap(&mut ui, &"draft-headline".into());
+        assert_unwritten(&mut ui, case);
+    }
+    history::tap(&mut ui, &"draft-headline".into());
+    move_to(&mut ui, "/w/b");
+    assert_unwritten(&mut ui, "tapped beside it, then the draft moved");
+
+    signs_in(&mut ui);
+    history::tap(&mut ui, &"sign-in-key".into());
+    ui.act(|window, cx| window.input("sk-", cx));
+    history::tap(&mut ui, &"open-limits".into());
+    ui.wait_until("Limits", |window, _, _| is_usable(window, "limits-back"));
+    history::tap(&mut ui, &"limits-back".into());
+    signs_in(&mut ui);
+    assert_unwritten(&mut ui, "Limits opened and closed");
+
+    // The message waits for its session, whose view then takes over.
+    ui.fake().hold(Answers::Attaches);
+    move_to(&mut ui, "/w/a");
+    signs_in(&mut ui);
+    ui.act(|window, cx| {
+        let draft = app.read(cx).draft().expect("a draft");
+        let composer = draft.read(cx).composer_focus_handle(cx);
+        window.focus(&composer, cx);
+        window.input("hello", cx);
+        window.press("enter", cx);
+    });
+    ui.click("sign-in-key");
+    ui.act(|window, cx| window.input("sk-", cx));
+    ui.fake().release(Answers::Attaches);
+    ui.wait_until("the session", |_, _, app| app.active_session().is_some());
+    ui.act(|window, cx| window.press("k->k", cx));
+    assert_eq!(ui.composer_text(), "", "the session started");
 }
 
 /// However many projects the window lists, No project stays in sight

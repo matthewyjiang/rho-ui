@@ -18,6 +18,7 @@ mod reduce_motion;
 pub(crate) mod save;
 #[cfg(feature = "browser-test")]
 mod seen;
+mod start_word;
 mod tab;
 mod typing;
 
@@ -154,6 +155,7 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
             copy::init(cx);
             reduce_motion::init(cx);
             typing::init(cx);
+            start_word::init(cx);
             #[cfg(feature = "browser-test")]
             seen::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {

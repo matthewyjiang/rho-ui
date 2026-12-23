@@ -24,6 +24,7 @@ use rho_ui_core::{DaemonError, McpSecretKind, McpSecretSlot};
 
 use super::McpStatus;
 use crate::design::{space, TOOL};
+use crate::keys::raises_keyboard;
 use crate::sign_in::key_box;
 
 /// Why Save waits: the reload after it waits for the turn's end.
@@ -161,8 +162,14 @@ impl McpStatus {
         cx.notify();
     }
 
-    /// Empties every box, as the list closes.
+    /// Empties every box, as the list closes. Kit has given the keyboard
+    /// back to the message by now: after a tap in a page the rest of a
+    /// half-typed key would go on in it, so then nothing has the keyboard.
     pub(super) fn clear_key_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let typed = |field: &KeyField| !field.input.read(cx).value().is_empty();
+        if self.key_fields.iter().any(typed) && raises_keyboard(window, cx) {
+            window.blur(cx);
+        }
         for field in &mut self.key_fields {
             field
                 .input
