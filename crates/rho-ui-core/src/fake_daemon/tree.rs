@@ -299,9 +299,10 @@ impl State {
         let session = self.session(&params.session)?;
         session.require(SessionCapability::Rewind)?;
         let mut rows = session.tree.rows.clone();
-        if let Err(busy) = session.between_turns() {
-            if reads == TreeReads::BetweenTurns {
-                return Err(busy);
+        if let Err(error) = session.between_turns() {
+            let busy = error.code == ErrorCode::SessionBusy.code();
+            if reads == TreeReads::BetweenTurns || !busy {
+                return Err(error);
             }
             for row in &mut rows {
                 row.checkpoints.clear();

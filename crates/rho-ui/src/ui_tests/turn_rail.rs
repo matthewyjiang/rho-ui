@@ -228,8 +228,8 @@ fn the_rail_is_at_the_turn_read_and_goes_to_others() {
 }
 
 /// A click on a turn that isn't loaded leaves what is read where it is while
-/// its page comes in, and then goes there, unless the user scrolled or
-/// pressed Escape meanwhile. The page moves no notch.
+/// its page comes in, and then goes there, unless the user scrolled, pressed
+/// Escape or sent a prompt meanwhile. The page moves no notch.
 #[test]
 fn a_turn_not_loaded_is_gone_to_once_it_is() {
     #[derive(Clone, Copy, Debug, PartialEq)]
@@ -237,8 +237,14 @@ fn a_turn_not_loaded_is_gone_to_once_it_is() {
         Waits,
         Scrolls,
         Escapes,
+        Sends,
     }
-    for meanwhile in [Meanwhile::Waits, Meanwhile::Scrolls, Meanwhile::Escapes] {
+    for meanwhile in [
+        Meanwhile::Waits,
+        Meanwhile::Scrolls,
+        Meanwhile::Escapes,
+        Meanwhile::Sends,
+    ] {
         let mut ui = start("rail-seek");
         open(&mut ui);
         play(&mut ui);
@@ -256,6 +262,12 @@ fn a_turn_not_loaded_is_gone_to_once_it_is() {
             Meanwhile::Waits => {}
             Meanwhile::Scrolls => wheel(&mut ui, 40.),
             Meanwhile::Escapes => ui.act(|window, cx| window.press("escape", cx)),
+            Meanwhile::Sends => {
+                ui.send("list files");
+                ui.wait_until("the turn's approval", |window, _, _| {
+                    is_visible(window, "approval-allow-once")
+                });
+            }
         }
         play(&mut ui);
         let (read, left_at) = (at(&mut ui), prompt_at(&mut ui, TURNS - 1));
@@ -273,7 +285,9 @@ fn a_turn_not_loaded_is_gone_to_once_it_is() {
             assert_eq!(at(&mut ui), read, "{meanwhile:?}");
             assert_eq!(prompt_at(&mut ui, TURNS - 1), left_at, "{meanwhile:?}");
         }
-        assert_eq!(ui.bounds_of("turn-rail"), strip);
+        if meanwhile != Meanwhile::Sends {
+            assert_eq!(ui.bounds_of("turn-rail"), strip);
+        }
     }
 }
 

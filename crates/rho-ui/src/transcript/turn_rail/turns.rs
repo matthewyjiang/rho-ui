@@ -98,6 +98,11 @@ impl Turns {
             all[next].loaded = Some(at);
             next += 1;
         }
+        // What is loaded reaches the conversation's end: turns after it are
+        // gone, as when a rewind came after the tree was read.
+        if let Some(last) = all.iter().rposition(|turn| turn.loaded.is_some()) {
+            all.truncate(last + 1);
+        }
         all
     }
 }

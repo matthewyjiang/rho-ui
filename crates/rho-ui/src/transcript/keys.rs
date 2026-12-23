@@ -325,14 +325,14 @@ impl Transcript {
     /// The user scrolls: nothing scrolls back, or on to a turn.
     pub(crate) fn let_scroll(&self) {
         self.keys.reveal.set(Reveal::No);
-        self.call_off_jump();
+        self.forget_jump();
     }
 
     /// Scrolls the highlighted line into view: to its item first, if that
     /// isn't drawn.
     fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
         if self.keys.cursor.at().is_some() {
-            self.call_off_jump();
+            self.forget_jump();
             self.keys.reveal.set(reveal);
             self.bring_item(entries, cx);
         }

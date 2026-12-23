@@ -342,7 +342,6 @@ impl SessionView {
     /// Scrolls to the top of what is loaded, where pages arrive, to wait
     /// for a jump.
     fn hold_at_top(&mut self, cx: &mut Context<'_, Self>) {
-        self.transcript.call_off_jump();
         self.transcript.scroll_to_top(cx);
     }
 
@@ -358,8 +357,13 @@ impl SessionView {
 
     /// What the find bar says while it pages in older history: how far
     /// back it reached, or that a page failed there.
-    pub(super) fn find_progress(&self) -> Option<Progress> {
-        let paging = matches!(self.paging.seek, Some(Seek::Find | Seek::Hit(_)));
+    pub(super) fn find_progress(&self, cx: &Context<'_, Self>) -> Option<Progress> {
+        let paging = match self.paging.seek {
+            Some(Seek::Find | Seek::Hit(_)) => true,
+            // Find goes on once the turn is there.
+            Some(Seek::Turn { .. }) => self.find_wants_history(cx),
+            Some(Seek::Land(_)) | None => false,
+        };
         if !paging || self.session.earlier().is_none() {
             return None;
         }

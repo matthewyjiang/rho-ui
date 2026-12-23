@@ -36,8 +36,8 @@ use gpui_kit::{
     canvas, div, point, quad, relative, size, AccessibleAction, Action, AnyElement, App,
     AvailableSpace, BorderStyle, Bounds, CursorStyle, DispatchPhase, EntityId, FocusHandle, Hitbox,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Orientation, PaintQuad, ParentElement as _, Pixels, Rems, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, Orientation, PaintQuad, ParentElement as _,
+    Pixels, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 use rho_ui_core::{Entry, Row, SessionTree};
 
@@ -84,6 +84,9 @@ const HILL: f32 = 2.6;
 const CARD: Rems = Rems(20.);
 /// Between the card and what is around it.
 const CARD_MARGIN: Rems = Rems(0.5);
+
+/// How many bytes of a prompt or a reply are read for the card.
+const READ: usize = 4096;
 
 /// The key context of the rail with the keyboard.
 const CONTEXT: &str = "TurnRail";
@@ -206,6 +209,14 @@ struct Motion {
     spoken: Option<(SharedString, SharedString)>,
 }
 
+impl Motion {
+    /// The turn the keyboard is at, or else the one read.
+    fn at(&self, turns: &Turns) -> usize {
+        let chosen = self.chosen.as_ref().and_then(|id| turns.index_of(id));
+        chosen.unwrap_or(self.current).min(turns.all.len() - 1)
+    }
+}
+
 /// How the pane was laid out, and whether it has room for the whole rail.
 #[derive(Clone, Copy)]
 struct Room {
@@ -218,7 +229,7 @@ struct Room {
 /// What the card says of a turn.
 struct Said {
     id: SharedString,
-    /// How long its answer was, which grows as it streams in.
+    /// How much of its answer was read, which grows as it streams in.
     answered: usize,
     prompt: SharedString,
     reply: Option<SharedString>,
@@ -326,11 +337,7 @@ impl Transcript {
         if let Some(turn) = said_of {
             self.say(&turns, turn, entries);
         }
-        let at = {
-            let motion = self.rail.motion.borrow();
-            let chosen = motion.chosen.as_ref().and_then(|id| turns.index_of(id));
-            chosen.unwrap_or(motion.current).min(turns.all.len() - 1)
-        };
+        let at = self.rail.motion.borrow().at(&turns);
         let value = self.speak(&turns, at, entries);
         let rail = Rail {
             motion: Rc::clone(&self.rail.motion),
@@ -374,7 +381,7 @@ impl Transcript {
                     return None;
                 };
                 match &entries[entry] {
-                    Entry::Agent(message) => Some(message.text()),
+                    Entry::Agent(message) => Some(start_of(message.text())),
                     _ => None,
                 }
             })
@@ -411,12 +418,18 @@ impl Transcript {
     }
 }
 
+/// As much of `text` as says how it starts: the card shows a few lines, and a
+/// long reply that streams in is not read again for each piece.
+fn start_of(text: &str) -> &str {
+    &text[..text.floor_char_boundary(READ)]
+}
+
 /// The start of what turn `turn` asked, or what came with it.
 fn asked(turns: &Turns, turn: usize, entries: &[Entry]) -> SharedString {
     let turn = &turns.all[turn];
     let words = |text: &str| plain::lead(text, plain::Lead::Words);
     let loaded = turn.loaded.and_then(|loaded| match &entries[loaded.entry] {
-        Entry::User(message) => words(message.text())
+        Entry::User(message) => words(start_of(message.text()))
             .or_else(|| words::attached(message.attachments()).map(SharedString::from)),
         _ => None,
     });
@@ -484,12 +497,7 @@ impl Rail {
 
     fn key(&self, key: RailKey, window: &mut Window, cx: &mut App) {
         let last = self.turns.all.len() - 1;
-        let at = {
-            let motion = self.motion.borrow();
-            let chosen = motion.chosen.as_ref();
-            let chosen = chosen.and_then(|id| self.turns.index_of(id));
-            chosen.unwrap_or(motion.current).min(last)
-        };
+        let at = self.motion.borrow().at(&self.turns);
         let to = match key {
             RailKey::Up => at.saturating_sub(1),
             RailKey::Down => (at + 1).min(last),
@@ -845,6 +853,15 @@ impl Rail {
                     motion.hovered = hovered;
                     cx.notify(view);
                 }
+            }
+        });
+        // The pointer can leave the window with no last move.
+        let (motion, view) = (Rc::clone(&self.motion), self.view);
+        window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
+            let mut motion = motion.borrow_mut();
+            if phase == DispatchPhase::Bubble && motion.hovered.take().is_some() {
+                motion.until = Some(cx.background_executor().now() + LINGER);
+                cx.notify(view);
             }
         });
         let go = Rc::clone(&self.go);

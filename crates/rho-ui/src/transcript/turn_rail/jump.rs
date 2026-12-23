@@ -82,6 +82,17 @@ impl Transcript {
         }
     }
 
+    /// Forgets the jump, over or not, as the user goes elsewhere.
+    pub(crate) fn forget_jump(&self) {
+        self.rail.jump.take();
+    }
+
+    /// [`Self::forget_jump`], for a handler that scrolls by itself.
+    pub(crate) fn jump_forgetter(&self) -> impl Fn() + 'static {
+        let jump = Rc::clone(&self.rail.jump);
+        move || drop(jump.take())
+    }
+
     /// Stays here instead of going on to a turn; whether it was.
     pub(crate) fn call_off_jump(&self) -> bool {
         let mut jump = self.rail.jump.borrow_mut();

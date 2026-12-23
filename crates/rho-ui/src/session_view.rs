@@ -2280,6 +2280,8 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
+        // The user is on to something else.
+        self.transcript.call_off_jump();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -4394,7 +4396,7 @@ impl Render for SessionView {
                 this.child(self.render_title_bar(cx))
             })
             .children(self.find.as_ref().map(|bar| {
-                let progress = self.find_progress();
+                let progress = self.find_progress(cx);
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))

@@ -584,6 +584,7 @@ impl Transcript {
         if self.find.hits.current().is_some() {
             self.reveal(entries, None, cx);
         } else if let Some(row) = self.timeline.row_of(from) {
+            self.let_scroll();
             let item = self.items.borrow().of(row..row + 1).start;
             self.scroll.to_item(item, cx);
         }

@@ -741,6 +741,7 @@ impl Transcript {
 
     /// Scrolls to entry `ix`'s row.
     pub(crate) fn scroll_to_entry(&self, ix: usize, cx: &mut App) {
+        self.let_scroll();
         if let Some(row) = self.timeline.row_of(ix) {
             let item = self.items.borrow().of(row..row + 1).start;
             self.scroll.to_item(item, cx);
@@ -1316,7 +1317,6 @@ impl Transcript {
     /// prompt. The turns before it stay folded.
     pub(crate) fn expect_turn(&mut self, since: TurnInstant) {
         self.clock.expect(since);
-        self.call_off_jump();
     }
 
     /// The session was attached at `now`, with a turn that had run for

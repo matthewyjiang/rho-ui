@@ -28,6 +28,9 @@ impl SessionView {
             }),
             leave: Rc::new(move |window, cx| {
                 let _ = left.update(cx, |this, cx| {
+                    if this.transcript.sought_turn().is_some() {
+                        this.transcript.call_off_jump();
+                    }
                     window.focus(&this.focus_target(window, cx), cx);
                 });
             }),
@@ -63,8 +66,10 @@ impl SessionView {
             .turn_beside(beside, self.rail_tree(), entries, window);
         if let Some(turn) = turn {
             self.go_to_turn(turn, window, cx);
-        } else if beside == Beside::Previous && self.session.earlier().is_some() {
-            self.transcript.let_scroll();
+        } else if beside == Beside::Previous
+            && self.session.earlier().is_some()
+            && self.transcript.sought_turn().is_none()
+        {
             self.transcript.scroll_to_top(cx);
             cx.notify();
         }

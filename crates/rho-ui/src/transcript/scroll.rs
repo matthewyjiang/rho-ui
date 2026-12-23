@@ -662,6 +662,7 @@ impl Transcript {
 
     /// Scrolls to the top of what is loaded.
     pub(crate) fn scroll_to_top(&self, cx: &mut App) {
+        self.let_scroll();
         self.scroll.to_item(0, cx);
     }
 
@@ -699,6 +700,7 @@ impl Transcript {
         let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
         let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
+        let forget_jump = self.jump_forgetter();
         let items = Rc::clone(&self.items);
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
             if item < items.borrow().lead() {
@@ -717,7 +719,12 @@ impl Transcript {
         .with_bottom_fade(cx.theme().background)
         .with_jump_button_style(design::floating_button(cx))
         // Kit's own click leaves an item put somewhere to go there.
-        .with_jump_button_renderer(move |button| button.on_click(move |_, _, cx| end.to_end(cx)))
+        .with_jump_button_renderer(move |button| {
+            button.on_click(move |_, _, cx| {
+                forget_jump();
+                end.to_end(cx);
+            })
+        })
         .size_full();
         div()
             .relative()
