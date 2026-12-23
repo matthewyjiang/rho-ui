@@ -10,7 +10,7 @@ use rho_ui_core::{
 use super::super::bridge::{self, Note, Unkept};
 use super::AddFields;
 use crate::app::ProbeRemote;
-use crate::machines::{Reach, RemoteMachine, Targets, Verified};
+use crate::machines::{RemoteMachine, Targets, Verified};
 use crate::settings::Settings;
 use crate::web_gaps::Gap;
 
@@ -200,7 +200,7 @@ async fn bridge_hello(
     machine: &RemoteMachine,
     token: BridgeToken,
 ) -> Result<Option<DaemonId>, Problem> {
-    let Reach::Bridge { address, trusted } = &machine.reach else {
+    let crate::machines::Reach::Bridge { address, trusted } = &machine.reach else {
         return Err(Note::says(Gap::Bridge.why()).into());
     };
     let route = rho_ui_core::BridgeRoute::new(address.clone()).trusting(trusted.clone());
@@ -211,6 +211,9 @@ async fn bridge_hello(
 }
 
 #[cfg(target_family = "wasm")]
-async fn bridge_hello(_: &RemoteMachine, _: BridgeToken) -> Result<Option<DaemonId>, Problem> {
-    Err(Note::says(Gap::Bridge.why()).into())
+fn bridge_hello(
+    _: &RemoteMachine,
+    _: BridgeToken,
+) -> std::future::Ready<Result<Option<DaemonId>, Problem>> {
+    std::future::ready(Err(Note::says(Gap::Bridge.why()).into()))
 }

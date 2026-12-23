@@ -142,22 +142,20 @@ impl SettingsView {
             }
         };
         add.problem = None;
+        let machines = self.machine_list.clone();
         add.connecting = Some(cx.spawn_in(window, async move |this, cx| {
             let (answer, unkept) = probe.await;
             let result = match answer {
                 Err(problem) => Err(problem),
                 Ok(candidate) => {
-                    let Ok(save) = cx.update(|_, cx| candidate.verified.save(cx)) else {
+                    let join = candidate.join.then_some(machines);
+                    let Ok(save) = cx.update(|_, cx| candidate.verified.save(join, cx)) else {
                         return;
                     };
-                    save.await
-                        .map(|id| (id, candidate.join))
-                        .map_err(|why| match why {
-                            AddError::Duplicate => {
-                                Note::says("That machine is on the list.").into()
-                            }
-                            AddError::Keychain(why) => Note::says(keychain_note(&why)).into(),
-                        })
+                    save.await.map_err(|why| match why {
+                        AddError::Duplicate => Note::says("That machine is on the list.").into(),
+                        AddError::Keychain(why) => Note::says(keychain_note(&why)).into(),
+                    })
                 }
             };
             let _ = this.update_in(cx, |this, window, cx| {
@@ -168,13 +166,7 @@ impl SettingsView {
                         add.unkept = unkept;
                         add.problem = Some(problem);
                     }
-                    Ok((id, join)) => {
-                        if join {
-                            this.machine_list
-                                .update(cx, |machines, cx| machines.start_join(&id, cx));
-                        }
-                        this.connected(id, window, cx);
-                    }
+                    Ok(id) => this.connected(id, window, cx),
                 }
                 cx.notify();
             });

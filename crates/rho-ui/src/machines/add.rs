@@ -39,12 +39,19 @@ impl Verified {
 
     /// Once the keychain write starts, finish or clean it up even if the
     /// settings window closes while the keychain waits to be unlocked.
-    pub(crate) fn save(self, cx: &mut App) -> Task<Result<MachineId, AddError>> {
+    pub(crate) fn save(
+        self,
+        join: Option<gpui_kit::Entity<super::Machines>>,
+        cx: &mut App,
+    ) -> Task<Result<MachineId, AddError>> {
         let writer = Rc::clone(&cx.default_global::<Writer>().0);
         let (send, receive) = oneshot::channel();
         cx.spawn(async move |cx| {
             let _guard = writer.lock().await;
             let result = self.commit(cx).await;
+            if let (Ok(id), Some(list)) = (&result, join) {
+                cx.update(|cx| list.update(cx, |machines, cx| machines.start_join(id, cx)));
+            }
             let _ = send.send(result);
         })
         .detach();

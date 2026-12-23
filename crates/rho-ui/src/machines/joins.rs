@@ -705,7 +705,7 @@ fn keep(
         token: Some(token),
         daemon: Some(machine.id),
     };
-    let saved = verified.save(cx);
+    let saved = verified.save(None, cx);
     cx.spawn(async move |_| {
         use super::AddError;
         use rho_ui_core::KeychainError;
