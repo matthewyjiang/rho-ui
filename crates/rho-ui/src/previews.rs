@@ -22,6 +22,7 @@ impl Previews {
             Runtime::ClaudeCode => 1 << 1,
             Runtime::Antigravity => 1 << 2,
             Runtime::Devin => 1 << 3,
+            Runtime::Kiro => 1 << 4,
         }
     }
 

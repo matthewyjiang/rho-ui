@@ -9,6 +9,7 @@ use rho_ui_core::fake_daemon::runtimes::{DEVIN_SIGNED_OUT, DEVIN_SIGNED_OUT_PROM
 use rho_ui_core::fake_daemon::NextHandoff;
 use rho_ui_core::{AgentRuntime, Choices, HandoffState, PermissionMode, Runtime, Session};
 
+use super::experimental::offer;
 use super::*;
 
 /// Why rho 3.20 refuses to open a Devin session while the config's mode is
@@ -22,9 +23,11 @@ fn devin(name: &str) -> ModelRef {
     ModelRef::new("devin", name)
 }
 
-/// Opens the composer's model list and searches it for Devin, whose
-/// section is last, below the list's fold.
+/// Switches Devin on in Settings → Experimental, then opens the composer's
+/// model list and searches it for Devin, whose section is under the list's
+/// fold.
 fn search_devin(ui: &mut Harness) {
+    offer(ui, Runtime::Devin);
     ui.click("config-panel");
     ui.wait_until("the runtimes", |window, _, _| {
         is_visible(window, "model-runtime-claude-code")

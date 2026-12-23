@@ -85,6 +85,7 @@ use crate::auths::{Auths, Read};
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
+use crate::experimental;
 use crate::keys;
 use crate::logos;
 use crate::machines::MachineId;
@@ -92,6 +93,7 @@ use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
 use crate::rho_settings::{LeadsRunOn, Loaded, RhoSettings};
+use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
@@ -255,6 +257,8 @@ pub(crate) struct SessionSettings {
     /// one of its controls had the keyboard ([`Self::keep_keyboard`]).
     panel_focus: FocusHandle,
     _focus_lost: Subscription,
+    /// Follows the experimental runtimes as they are switched on and off.
+    _experimental: Subscription,
     /// Asking for the models of the runtimes that list none yet, since the
     /// panel last opened.
     asked_models: ModelAsk,
@@ -397,6 +401,9 @@ impl SessionSettings {
             started_install: InstallFocus::new(cx),
             panel_focus: cx.focus_handle(),
             _focus_lost: cx.on_focus_lost(window, Self::keep_keyboard),
+            _experimental: cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                this.show_catalog(window, cx);
+            }),
             asked_models: ModelAsk::Unasked,
             picking: Picking::Own,
             config: None,
@@ -1068,6 +1075,7 @@ impl SessionSettings {
             (Scope::Lead, Target::Session) => self.for_a_lead(runtimes, cx),
             _ => runtimes,
         };
+        let runtimes = self.offered(runtimes, &target, cx);
         Some(Catalog {
             current: model.current().clone(),
             own: model.available().to_vec(),
@@ -1104,6 +1112,26 @@ impl SessionSettings {
             }
             (LeadsRunOn::ClaudeCode, runtimes) => runtimes,
         }
+    }
+
+    /// Of `runtimes`, those the list offers `target`: all but an experimental
+    /// one switched off, which stays where the choice in effect, or the one a
+    /// switch waits for, is on it.
+    fn offered(&self, mut runtimes: Listing, target: &Target, cx: &App) -> Listing {
+        let in_use = match target {
+            Target::Session => {
+                let next = self.changes.switch_target();
+                [Some(self.runtime()), next.map(|model| self.named(model).0)]
+            }
+            Target::Started { runtime, .. } => [*runtime, None],
+        };
+        if let Listing::Listed(runtimes) = &mut runtimes {
+            (runtimes.listed).retain(|info| {
+                let runtime = info.runtime();
+                experimental::offers(runtime, cx) || in_use.contains(&Some(runtime))
+            });
+        }
+        runtimes
     }
 
     /// Makes the picker list what [`Self::catalog`] says.

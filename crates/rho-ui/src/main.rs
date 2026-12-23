@@ -36,6 +36,7 @@ mod design;
 mod desktop;
 mod download;
 mod draft;
+mod experimental;
 mod failure;
 mod figures;
 mod fold;

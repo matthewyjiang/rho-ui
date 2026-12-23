@@ -9,6 +9,7 @@ use rho_ui_core::agent_settings::SettingValue;
 use rho_ui_core::fake_daemon::{started_reason, DevinOptions};
 use rho_ui_core::{AgentRuntime, PermissionMode, Runtime};
 
+use super::experimental::offer;
 use super::*;
 
 /// The draft's session's id, once it is open on `runtime`.
@@ -27,8 +28,10 @@ fn draft_on(ui: &mut Harness, runtime: Runtime) -> String {
     })
 }
 
-/// Picks one of Devin's models in the open draft's panel.
+/// Switches Devin on in Settings → Experimental, and picks one of its
+/// models in the open draft's panel.
 fn pick_devin(ui: &mut Harness) {
+    offer(ui, Runtime::Devin);
     ui.click("config-panel");
     ui.wait_until("the runtimes", |window, _, _| {
         is_visible(window, "model-runtime-claude-code")
