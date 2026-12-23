@@ -368,6 +368,15 @@ fn a_resting_child_is_listed_less_often() {
         minute(&mut ui);
     }
     assert_eq!(lists(ui.fake(), "w1"), rests + 2);
+    // One deleted meanwhile is asked about again once a list leaves it out.
+    ui.fake().delete_keeping_job("deleted");
+    for _ in 0..6 {
+        minute(&mut ui);
+    }
+    ui.wait_for_label(
+        "pr-missing",
+        "Not listed: 1 deleted session and the lead “Rewrite the docs”.",
+    );
 
     ui.fake()
         .pose("w1", rho_ui_core::fake_daemon::Pose::Working);

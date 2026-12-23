@@ -468,9 +468,9 @@ impl PullRequestSurface {
         Some(div().text_sm().child(view).into_any_element())
     }
 
-    /// The PR: what it is and whose, then once its detail is read, its checks and
-    /// description, each under a rule. With `trouble` shown above, no
-    /// detail is on its way.
+    /// The PR: what it is and whose, then once its detail is read, its
+    /// checks and description, each under a rule. With `trouble` shown
+    /// above, no detail is on its way.
     fn render_pr(
         &self,
         summary: &PullRequestSummary,
@@ -659,10 +659,8 @@ impl Render for PullRequestSurface {
             )),
             Seen::Pr(summary) => {
                 let detail = prs.detail(&self.at().machine, &summary.id);
-                Some({
-                    let owner = self.owner_line(&tree, cx);
-                    self.render_pr(summary, detail, owner, reading.trouble.as_ref(), cx)
-                })
+                let owner = self.owner_line(&tree, cx);
+                Some(self.render_pr(summary, detail, owner, reading.trouble.as_ref(), cx))
             }
         };
         v_flex()

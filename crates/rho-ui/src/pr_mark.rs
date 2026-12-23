@@ -37,8 +37,9 @@ fn words(check: Check) -> &'static str {
 }
 
 /// The dot of checks that stand so: a ring while they run or are unknown,
-/// filled once they end, green or red. A dot and no icon, as a check or a cross beside a number reads
-/// as done or as remove, and it stays apart from the state's icon.
+/// filled once they end, green or red. A dot and no icon, as a check or a
+/// cross beside a number reads as done or as remove, and it stays apart from
+/// the state's icon.
 fn dot(check: Check, theme: &Theme) -> Div {
     let dot = div().flex_shrink_0().size_1p5().rounded_full();
     match check {

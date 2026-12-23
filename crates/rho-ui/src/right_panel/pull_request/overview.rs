@@ -120,7 +120,7 @@ impl Filters {
                 });
             })
         };
-        if agent == AgentLinks::Some || self.work.is_some() {
+        if agent == AgentLinks::Any || self.work.is_some() {
             menu = menu.label("Working status");
             for (label, stage) in [
                 ("Needs you", Work::NeedsYou),
@@ -432,16 +432,16 @@ impl Overview {
 /// status to filter by.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum AgentLinks {
-    Some,
-    None,
+    Any,
+    Absent,
 }
 
 impl AgentLinks {
     pub(super) fn of<'a>(mut links: impl Iterator<Item = &'a LinkedPullRequest>) -> Self {
         if links.any(agent_link) {
-            Self::Some
+            Self::Any
         } else {
-            Self::None
+            Self::Absent
         }
     }
 }

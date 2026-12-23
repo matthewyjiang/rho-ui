@@ -453,9 +453,11 @@ impl MachinePrs {
 
     /// Whether `session`, which has done nothing since `idle`, needs no
     /// `list` sent `now`: its pull requests have all ended, it had time to
-    /// show another, and it was listed within [`ENDED_EVERY`].
+    /// show another, and it was listed within [`ENDED_EVERY`]. One a list
+    /// left out is asked about again.
     fn rests(&self, session: &SessionId, idle: Instant, now: Instant) -> bool {
         now >= idle + RESTS_AFTER
+            && !self.left_out.contains_key(session)
             && self.sessions.get(session).is_some_and(all_ended)
             && (self.listed_at.get(session)).is_some_and(|&at| now < at + ENDED_EVERY)
     }
@@ -649,6 +651,13 @@ impl PullRequests {
                 last_event: HashMap::new(),
             },
         );
+        // What they did while it was away may show only now.
+        let now = cx.background_executor().now();
+        for (session, idle) in &mut self.idle {
+            if session.machine == *machine {
+                *idle = now;
+            }
+        }
         cx.notify();
         self.list_now(machine, cx);
         if self
