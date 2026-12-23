@@ -484,8 +484,8 @@ pub use auth::{
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS};
-pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config::FakeConfig;
+pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
 pub use configured::{

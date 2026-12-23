@@ -18,6 +18,10 @@ use rho_ui_core::{
 
 use crate::machines::MachineId;
 
+/// The setting that names the model rho's Auto permission mode asks, unset
+/// until someone chooses one.
+const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
+
 /// Whether the machine's rho has a conversation model, which rho leaves
 /// unchosen until someone picks one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,6 +218,19 @@ impl RhoSettings {
         } else {
             Model::Chosen
         }
+    }
+
+    /// Whether `machine`'s rho is known to have no permission classifier
+    /// model, without which it runs nothing in Auto. Not while its settings
+    /// aren't read, don't load, or don't list the model.
+    pub(crate) fn lacks_classifier(&self, machine: &MachineId) -> bool {
+        let Some(Loaded::Ready(settings)) = self.loaded(machine) else {
+            return false;
+        };
+        let key = SettingKey::new(PERMISSION_CLASSIFIER);
+        settings.spec(&key).is_some()
+            && settings.value(&key).is_none()
+            && settings.errors().is_empty()
     }
 
     /// Answers once `machine`'s settings are read, or won't be; `None` when

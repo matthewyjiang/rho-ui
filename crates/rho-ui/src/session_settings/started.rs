@@ -55,6 +55,9 @@ pub(super) struct Shown {
     pub(super) levels: Option<Vec<ReasoningLevel>>,
     /// The modes they can be chosen to open in.
     pub(super) modes: Vec<PermissionMode>,
+    /// Auto is chosen, and rho has no classifier model to run it with: each
+    /// of them fails to start.
+    pub(super) needs_classifier: bool,
 }
 
 /// The scope switch's name for them.
@@ -70,8 +73,8 @@ pub(super) fn model_name(model: &ModelRef, offered: &[ModelChoice]) -> SharedStr
 }
 
 /// The band under the list: the reasoning level and the mode the sessions
-/// open in, with a warning for a mode the daemon reports as unknown or a
-/// runtime that can't run here, and a note while a change waits for the
+/// open in, with a warning for a mode the daemon reports as unknown or
+/// can't run, or a runtime that can't run here, and a note while a change waits for the
 /// turn to end. The levels sit as the session's own do, in `width`.
 pub(super) fn render_band(
     shown: &Shown,
@@ -111,6 +114,13 @@ pub(super) fn render_band(
             this.child(note(
                 "config-started-unreadable",
                 "Rho UI can't read the saved mode. If sessions don't start, choose one.",
+                theme.warning,
+            ))
+        })
+        .when(shown.needs_classifier, |this| {
+            this.child(note(
+                "config-started-needs-classifier",
+                "Sessions won't start in Auto until you choose a permission classifier model in Settings → Rho.",
                 theme.warning,
             ))
         })

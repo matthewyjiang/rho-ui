@@ -76,7 +76,7 @@ use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
     ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry, ReasoningLevel, Runtime,
-    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
+    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedMode, StartedSessionChange,
     StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
@@ -932,23 +932,41 @@ impl SessionSettings {
                 })
             }),
             levels: self.started_levels(started, cx),
-            modes: self.started_modes(started),
+            modes: self.started_modes(started, cx),
+            needs_classifier: started.mode() == StartedMode::Chosen(PermissionMode::Auto)
+                && self.started_lack_classifier(started, cx),
         }
+    }
+
+    /// Whether the sessions it starts run on rho's loop, and rho there has
+    /// no model for the classifier Auto needs. rho lists Auto among its
+    /// loop's modes all the same, then refuses it.
+    fn started_lack_classifier(&self, started: &StartedSessionDefaults, cx: &App) -> bool {
+        started.runtime() == Some(Runtime::Rho)
+            && self.config.as_ref().is_some_and(|config| {
+                let settings = config.settings.read(cx);
+                settings.lacks_classifier(&config.machine)
+            })
     }
 
     /// The modes the sessions it starts can be chosen to open in: those
     /// their runtime takes. On the session's own runtime these are the
-    /// session's, which leave out a mode the config can't run, and so they
-    /// are where the daemon doesn't say.
-    fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
+    /// session's, and so they are where the daemon doesn't say. Without a
+    /// classifier model Auto is left out, unless it is chosen already, as
+    /// rho does for a session's own.
+    fn started_modes(&self, started: &StartedSessionDefaults, cx: &App) -> Vec<PermissionMode> {
         let own = (self.shown.as_ref())
             .and_then(SessionOptions::permission_mode)
             .map_or(&[][..], Choices::available);
-        (started.runtime())
+        let modes = (started.runtime())
             .filter(|runtime| *runtime != self.runtime())
             .and_then(|runtime| self.runtime_info(runtime)?.permission_modes())
-            .unwrap_or(own)
-            .to_vec()
+            .unwrap_or(own);
+        let leaves_out_auto = started.mode() != StartedMode::Chosen(PermissionMode::Auto)
+            && self.started_lack_classifier(started, cx);
+        (modes.iter().copied())
+            .filter(|mode| *mode != PermissionMode::Auto || !leaves_out_auto)
+            .collect()
     }
 
     /// The levels the sessions it starts can be chosen to reason at: those
