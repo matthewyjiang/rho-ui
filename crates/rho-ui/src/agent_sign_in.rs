@@ -192,7 +192,12 @@ impl AgentSignIn {
             });
             cx.emit(Over::SignedIn);
         } else if self.asked == Some(Asked::Retry) {
-            self.start_over(window, cx);
+            // The user may be typing elsewhere by now.
+            if self.focus.contains_focused(window, cx) {
+                self.start_over(window, cx);
+            } else {
+                self.start(cx);
+            }
         }
     }
 
@@ -208,6 +213,8 @@ impl AgentSignIn {
             return;
         }
         self.asked = Some(Asked::Retry);
+        // Its button, disabled meanwhile, can't keep the keyboard.
+        self.focus.focus(window, cx);
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths
             .update(cx, |auths, cx| auths.check_afresh(machine, runtime, cx));

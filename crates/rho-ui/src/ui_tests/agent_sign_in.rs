@@ -416,7 +416,9 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     paste_code(&mut ui, AGENT_CODE);
     wait_gone(&mut ui, "agent-sign-in");
     ui.wait_until("Retry alone", |window, _, _| {
-        !is_visible(window, "turn-sign-in") && is_usable(window, "turn-retry")
+        !is_visible(window, "turn-sign-in")
+            && is_visible(window, "turn-signed-in")
+            && is_usable(window, "turn-retry")
     });
     shots(&mut ui, "signed-in");
     ui.click("turn-retry");

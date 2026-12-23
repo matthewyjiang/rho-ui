@@ -741,7 +741,8 @@ impl Onboarding {
                 window,
                 move |this, _, over: &Over, window, cx| match over {
                     Over::SignedIn => this.send(&machine, Event::AgentSignedIn, window, cx),
-                    // The journey ends with the connection too.
+                    // The journey ends too, unless another connection took its
+                    // place, where the step's Retry works.
                     Over::Disconnected => {}
                 },
             );

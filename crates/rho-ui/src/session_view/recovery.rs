@@ -97,13 +97,16 @@ impl SessionView {
         });
         let buttons = Vec::from_iter(sign_in.into_iter().chain(recover));
         let id = "turn-error-alert";
-        let alert = match agent {
+        let (shown, alert) = match agent {
             Some((runtime, SignIn::Done)) => {
                 let agent = runtime.name();
                 let now = format!("{agent} was signed out. It is signed in now.");
-                Alert::info(id, SharedString::from(now))
+                ("turn-signed-in", Alert::info(id, SharedString::from(now)))
             }
-            _ => Alert::error(id, SharedString::from(why.clone())),
+            _ => (
+                "turn-error",
+                Alert::error(id, SharedString::from(why.clone())),
+            ),
         };
         let alert = alert.title("The turn failed").small();
         let buttons = match &self.failed_turn {
@@ -123,7 +126,7 @@ impl SessionView {
         Some(
             v_flex()
                 .gap(space::PART)
-                .child(div().id("turn-error").test_support().child(alert))
+                .child(div().id(shown).test_support().child(alert))
                 .children(buttons),
         )
     }
