@@ -1,7 +1,5 @@
 //! GIFs that play (`decoded.rs`).
 
-use std::cell::Cell;
-
 use gpui_kit::Point;
 
 use super::*;
@@ -55,8 +53,8 @@ fn is_red(ui: &mut Harness, at: Point<Pixels>) -> bool {
 
 /// A GIF in a reply plays, each frame for its own delay, and one enlarged
 /// does too. With reduced motion it goes back to its first frame, and
-/// neither then, nor in a window that isn't active, nor scrolled out of view
-/// does it have anything drawn again.
+/// neither then, nor in a window that isn't active, nor just out of view,
+/// nor behind another session does it ask to be drawn again.
 #[test]
 fn a_gif_plays_only_while_it_can_be_seen() {
     let (_dir, mut ui, [plot, _]) = reply_with_pictures("gif", red_then_blue());
@@ -77,30 +75,26 @@ fn a_gif_plays_only_while_it_can_be_seen() {
             })
             .expect("window is open")
     };
-    let at = in_reply(&mut ui);
 
-    // How often the session's view is asked to draw.
-    let asked = Rc::new(Cell::new(0));
-    let app = ui.app.clone();
-    let view = ui
-        .cx
-        .update(|cx| app.read(cx).active_session())
-        .expect("a session is open");
-    let _asked = ui.cx.update(|cx| {
-        let asked = Rc::clone(&asked);
-        cx.observe(&view, move |_, _| asked.set(asked.get() + 1))
-    });
-    // Whether the GIF draws it again, 6 or 7 times a second. The view may
-    // draw once for itself, as when a turn ended.
-    let plays = |ui: &mut Harness| {
-        // What the change itself draws.
+    let asked = ui.cx.update(crate::decoded::test::count_redraws);
+    let asked_in_a_second = |ui: &mut Harness| {
+        // For what the change itself draws.
         pass(ui, 500);
         asked.set(0);
         pass(ui, 1000);
-        asked.get() > 3
+        asked.get()
     };
+    // Back from another session it is a new view, which is counted.
+    ui.click("session-local-s1");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "behind another session");
+    ui.click("session-local-new-1");
+    ui.wait_until("the GIF again", |window, _, _| {
+        is_visible(window, "picture")
+    });
+    pass(&mut ui, 1000);
+    let at = in_reply(&mut ui);
 
-    assert!(!plays(&mut ui), "the window isn't active");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "the window isn't active");
     assert!(is_red(&mut ui, at));
 
     ui.act(|window, _| window.activate_window());
@@ -113,23 +107,30 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     assert_eq!(frames, [true, false, false, false, false, true, true]);
     asked.set(0);
     pass(&mut ui, 3000);
-    // One due as the caret blinks takes that draw.
-    let draws = asked.get();
-    assert!(draws <= 20, "two in each 300 ms at most: {draws}");
+    // Two in each 300 ms, but for those due as the caret blinks, which
+    // take that draw.
+    let asks = asked.get();
+    assert!((15..=20).contains(&asks), "it asked {asks} times");
 
-    while is_red(&mut ui, at) {
-        pass(&mut ui, 10);
-    }
+    ui.poll(
+        WAIT,
+        "the blue frame",
+        |ui| {
+            pass(ui, 10);
+            !is_red(ui, at)
+        },
+        |_| "the red one".to_owned(),
+    );
     ui.cx.update(|cx| cx.set_reduce_motion(true));
-    assert!(!plays(&mut ui), "reduced motion");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
     assert!(is_red(&mut ui, at));
     ui.cx.update(|cx| cx.set_reduce_motion(false));
-    assert!(plays(&mut ui));
+    assert!(asked_in_a_second(&mut ui) > 0);
 
     ui.blur();
-    assert!(!plays(&mut ui), "another window is active");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "another window is active");
     ui.act(|window, _| window.activate_window());
-    assert!(plays(&mut ui));
+    assert!(asked_in_a_second(&mut ui) > 0);
 
     ui.act(|window, cx| window.within(plot).click("picture", cx));
     ui.wait_until("the lightbox", |window, _, _| {
@@ -150,11 +151,16 @@ fn a_gif_plays_only_while_it_can_be_seen() {
     ui.act(|window, cx| window.press("escape", cx));
     pass(&mut ui, 1000);
 
-    ui.send("report");
-    ui.wait_for_session("the report", |session| {
+    // Just above the view, where it is laid out still.
+    let id = ui.session().id().clone();
+    let lines = "A line.\n\n".repeat(13);
+    ui.fake().deliver(&id, &lines);
+    ui.wait_for_session("the lines", |session| {
         session.state() == &RunState::Idle
-            && matches!(session.entries().last(), Some(Entry::Agent(said)) if said.text() == rho_ui_core::fake_daemon::report())
+            && matches!(session.entries().last(), Some(Entry::Agent(said)) if said.text() == lines)
     });
     pass(&mut ui, 1000);
-    assert!(!plays(&mut ui), "scrolled out of view");
+    let above = in_reply(&mut ui).y;
+    assert!(px(-400.) < above && above < px(-80.), "it is at {above:?}");
+    assert_eq!(asked_in_a_second(&mut ui), 0, "scrolled out of view");
 }

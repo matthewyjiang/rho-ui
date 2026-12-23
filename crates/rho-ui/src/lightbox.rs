@@ -20,9 +20,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
-    ElementId, FocusHandle, ImageSource, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels,
-    Point, Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
+    ElementId, FocusHandle, Img, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point,
+    Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
     StyledImage as _, Window,
 };
 
@@ -338,14 +338,11 @@ impl Lightbox {
             (stage.width - shown.width) / 2. + self.offset.x,
             (stage.height - shown.height) / 2. + self.offset.y,
         );
-        let filled = |source: ImageSource| img(source).size_full().object_fit(ObjectFit::Fill);
+        let filled = |img: Img| img.size_full().object_fit(ObjectFit::Fill);
         let picture = match self.picture.clone() {
-            Picture::Image(image) => {
-                let image = image.image();
-                decoded::playing(&image, filled(decoded::source(&image))).into_any_element()
-            }
+            Picture::Image(image) => decoded::playing(&image.image(), filled).into_any_element(),
             Picture::Drawing(drawing) => {
-                filled(self.drawn(&drawing, shown, window, cx)).into_any_element()
+                filled(img(self.drawn(&drawing, shown, window, cx))).into_any_element()
             }
         };
         div()

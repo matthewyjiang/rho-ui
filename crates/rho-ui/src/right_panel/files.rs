@@ -35,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
+    div, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     Subscription, Task, WeakEntity, Window,
@@ -705,18 +705,17 @@ impl FilesSurface {
                 offer.filter(|_| limit(&open.path) == FILE_LIMIT),
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
-                let image = preview.image();
                 // Kit has no uncropped, fit-to-pane image tile.
-                let still = img(decoded::source(&image))
-                    .object_fit(ObjectFit::Contain)
-                    .with_fallback(|| message("Could not decode this image.", None));
                 div()
                     .id("files-image")
                     .test_support()
                     .aria_label(preview.label())
                     .size_full()
                     .p_3()
-                    .child(decoded::playing(&image, still))
+                    .child(decoded::playing(&preview.image(), |img| {
+                        img.object_fit(ObjectFit::Contain)
+                            .with_fallback(|| message("Could not decode this image.", None))
+                    }))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()

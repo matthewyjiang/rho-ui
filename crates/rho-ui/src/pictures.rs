@@ -1037,8 +1037,7 @@ impl Plugin {
                     .overflow_hidden()
                     .child(
                         decoded::near(move || {
-                            let still = gpui_kit::img(decoded::source(&image));
-                            decoded::playing(&image, still).into_any_element()
+                            decoded::playing(&image, |img| img).into_any_element()
                         })
                         .size_full(),
                     );

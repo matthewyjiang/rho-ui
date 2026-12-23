@@ -19,9 +19,10 @@ use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 use base64::Engine as _;
 use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::{
-    canvas, AnyElement, App, Asset, Bounds, Context, Corners, ElementId, Entity, Global, Image,
-    ImageCacheError, ImageFormat, ImageSource, Img, IntoElement, ObjectFit, Pixels, RenderImage,
-    SharedString, SharedUri, Styled, Subscription, SvgRenderer, Task, Window,
+    canvas, img, AnyElement, App, AppContext as _, Asset, Bounds, Context, Corners, ElementId,
+    Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, Img, IntoElement, ObjectFit,
+    Pixels, Render, RenderImage, SharedString, SharedUri, Styled as _, Subscription, SvgRenderer,
+    Task, Window,
 };
 use image::ImageDecoder as _;
 use resvg::usvg::roxmltree;
@@ -395,121 +396,138 @@ pub(crate) fn near(
     )
 }
 
-/// Where a GIF is as it plays, kept while its element is drawn.
-#[derive(Default)]
+/// A GIF that plays while it can be seen: a view of its own, so that its
+/// next frame has the views around it drawn again, as GPUI does, but
+/// nothing that only observes them, such as the right panel.
 struct Playing {
+    image: Arc<RenderImage>,
     frame: usize,
-    /// When `frame` was due, unless the GIF rests.
+    /// When `frame` was due, unless it rests.
     since: Option<Instant>,
     /// Draws it again once the next frame is due.
     next: Option<Task<()>>,
 }
 
 impl Playing {
-    /// Goes on to the next frame of `image` if that is due by `now`, and
-    /// gives how long the one it is at then still shows. A GIF drawn late
-    /// by more than a frame goes on from there, rather than race.
-    fn step(&mut self, image: &RenderImage, now: Instant) -> Duration {
+    /// Goes on to the next frame if that is due by `now`, and gives how long
+    /// the one it is at then still shows. Drawn late by more than a frame,
+    /// it goes on from there, rather than race.
+    fn step(&mut self, now: Instant) -> Duration {
         let since = *self.since.get_or_insert(now);
-        let due = since + delay(image, self.frame);
+        let due = since + self.delay();
         if now < due {
             return due - now;
         }
-        self.frame = (self.frame + 1) % image.frame_count();
-        let lasts = delay(image, self.frame);
+        self.frame = (self.frame + 1) % self.image.frame_count();
+        let lasts = self.delay();
         let since = if now < due + lasts { due } else { now };
         self.since = Some(since);
         since + lasts - now
     }
 
-    fn rest(&mut self) {
-        self.since = None;
-        self.next = None;
+    /// How long the frame it is at shows. As in browsers, a delay of 10 ms
+    /// or less, which many GIFs have, is 100 ms.
+    fn delay(&self) -> Duration {
+        let delay = Duration::from(self.image.delay(self.frame));
+        if delay <= Duration::from_millis(10) {
+            Duration::from_millis(100)
+        } else {
+            delay
+        }
+    }
+
+    /// Paints the frame due now, fitted into `bounds`. It plays only where
+    /// it shows, in an active window, and not with reduced motion.
+    fn paint(&mut self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let seen = window.content_mask().bounds.intersects(&bounds);
+        if seen && window.is_window_active() && !cx.reduce_motion() {
+            let wait = self.step(cx.background_executor().now());
+            self.next = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                // An error is a GIF no longer drawn.
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        } else {
+            self.since = None;
+            self.next = None;
+            if cx.reduce_motion() {
+                self.frame = 0;
+            }
+        }
+        let (image, frame) = (Arc::clone(&self.image), self.frame);
+        let fitted = ObjectFit::Contain.get_bounds(bounds, image.size(frame));
+        // It fails only where GPUI has no room for the picture, and then as
+        // `img` does: it isn't there.
+        let _ = window.paint_image(bounds, fitted, Corners::default(), image, frame, false);
     }
 }
 
-/// How long `frame` of `image` shows. As in browsers, a delay of 10 ms or
-/// less, which many GIFs have, is 100 ms.
-fn delay(image: &RenderImage, frame: usize) -> Duration {
-    let delay = Duration::from(image.delay(frame));
-    if delay <= Duration::from_millis(10) {
-        Duration::from_millis(100)
-    } else {
-        delay
+impl Render for Playing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let this = cx.entity();
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                this.update(cx, |this, cx| this.paint(bounds, window, cx));
+            },
+        )
+        .size_full()
     }
 }
 
-/// `still`, which draws `image` from its [`source`], over the room its
-/// parent gives; an animated `image` plays there instead, fitted into it.
+/// `image` over the room its parent gives, as GPUI's `img` with `style`; an
+/// animated one plays there instead, fitted into it whatever its `style`.
 ///
-/// It plays only while it shows in an active window, and not with reduced
-/// motion. GPUI's `img` would draw its view at every frame of the display,
-/// also while it is out of sight; this draws it when a frame is due. That
-/// takes the views around it along, as GPUI draws those with any in them.
-pub(crate) fn playing(image: &Arc<Image>, still: Img) -> impl IntoElement + Styled {
+/// An `img` with an ID would play too, but draws its view at every frame of
+/// the display, also while it is out of sight.
+pub(crate) fn playing(
+    image: &Arc<Image>,
+    style: impl FnOnce(Img) -> Img + 'static,
+) -> impl IntoElement {
     let image = Arc::clone(image);
     canvas(
-        move |bounds, window, cx| match show(&image, window, cx) {
-            Some(Ok(drawn)) if drawn.frame_count() > 1 => {
-                let key = ("playing-picture", image.id());
-                let playing = window.use_keyed_state(key, cx, |_, _| Playing::default());
-                Err((drawn, playing))
-            }
-            _ => {
-                let mut still = still.size_full().into_any_element();
-                still.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
-                Ok(still)
-            }
+        move |bounds, window, cx| {
+            let mut picture = match show(&image, window, cx) {
+                Some(Ok(drawn)) if drawn.frame_count() > 1 => {
+                    let key = ("playing-picture", image.id()).into();
+                    kept_playing(key, drawn, window, cx).into_any_element()
+                }
+                _ => style(img(source(&image))).size_full().into_any_element(),
+            };
+            picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+            picture
         },
-        |bounds, picture, window, cx| match picture {
-            Ok(mut still) => still.paint(window, cx),
-            Err((drawn, playing)) => {
-                let frame = play(&drawn, &playing, bounds, window, cx);
-                let fitted = ObjectFit::Contain.get_bounds(bounds, drawn.size(frame));
-                // It fails only where GPUI has no room for the picture, and
-                // then as `img` does: it isn't there.
-                let _ = window.paint_image(bounds, fitted, Corners::default(), drawn, frame, false);
-            }
-        },
+        |_, mut picture, window, cx| picture.paint(window, cx),
     )
     .size_full()
 }
 
-/// The frame of `image` to paint at `bounds` now. Has the view drawn again
-/// when the next is due, if it plays.
-fn play(
-    image: &RenderImage,
-    playing: &Entity<Playing>,
-    bounds: Bounds<Pixels>,
+/// The view that plays `image`, kept as `key` while it is drawn. Not by
+/// `use_keyed_state`, which notifies the view around it of each frame.
+fn kept_playing(
+    key: ElementId,
+    image: Arc<RenderImage>,
     window: &mut Window,
     cx: &mut App,
-) -> usize {
-    let reduced = cx.reduce_motion();
-    let seen = window.content_mask().bounds.intersects(&bounds);
-    let plays = seen && window.is_window_active() && !reduced;
-    let view = window.current_view();
-    let now = cx.background_executor().now();
-    playing.update(cx, |playing, cx| {
-        if plays {
-            let wait = playing.step(image, now);
-            playing.next = Some(window.spawn(cx, async move |cx| {
-                cx.background_executor().timer(wait).await;
-                // An error is a window that closed.
-                let _ = cx.update(|_, cx| cx.notify(view));
-            }));
-        } else {
-            playing.rest();
-            if reduced {
-                playing.frame = 0;
-            }
-        }
-        playing.frame
+) -> Entity<Playing> {
+    window.with_global_id(key, |id, window| {
+        window.with_element_state(id, |kept: Option<Entity<Playing>>, _| {
+            let playing = kept.unwrap_or_else(|| {
+                cx.new(|_| Playing {
+                    image,
+                    frame: 0,
+                    since: None,
+                    next: None,
+                })
+            });
+            (playing.clone(), playing)
+        })
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     use super::*;
 
@@ -624,6 +642,8 @@ mod tests {
 
 #[cfg(test)]
 pub(crate) mod test {
+    use std::{cell::Cell, rc::Rc};
+
     use super::*;
 
     /// Lets pictures take `bytes` decoded.
@@ -652,6 +672,20 @@ pub(crate) mod test {
     /// Whether GPUI has `image` decoded.
     pub(crate) fn is_kept(image: &Arc<Image>, cx: &App) -> bool {
         cx.has_asset::<Decoder>(image)
+    }
+
+    /// Counts how often the GIFs that show from now on ask to be drawn
+    /// again.
+    pub(crate) fn count_redraws(cx: &mut App) -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let counted = Rc::clone(&count);
+        cx.observe_new(move |_: &mut Playing, _, cx| {
+            let counted = Rc::clone(&counted);
+            cx.observe_self(move |_, _| counted.set(counted.get() + 1))
+                .detach();
+        })
+        .detach();
+        count
     }
 
     /// How many pictures are decoded, on screen or not.
