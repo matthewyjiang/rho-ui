@@ -54,14 +54,15 @@ fn is_action(node: &Node) -> bool {
 /// would break before the title instead. Groups of controls still wrap.
 fn is_title_line(stack: &Stack) -> bool {
     let mut text = false;
+    let mut icon = false;
     let mut action = false;
     for child in &stack.children {
         if child.weight.is_some() {
             return false;
         }
         match child.node {
-            Node::Text(_) => text = true,
-            Node::Icon(_) => {}
+            Node::Text(_) if !text => text = true,
+            Node::Icon(_) if !icon => icon = true,
             Node::Button(_) | Node::Modal(_) if !action => action = true,
             _ => return false,
         }
