@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use gpui_kit::component::message_scroller::MessageScrollerState;
+use gpui_kit::{component::message_scroller::MessageScrollerState, ListOffset};
 
 use rho_ui_core::surface::Target;
 
@@ -120,6 +120,58 @@ fn only_the_sessions_shown_last_keep_their_view() {
     assert_eq!(top(&mut ui), reading, "back where it was scrolled");
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");
+}
+
+/// A session left part way through a long reply opens there again. Until its
+/// reply is parsed, late, that is past the reply's end.
+#[test]
+fn a_session_opens_again_part_way_through_a_long_reply() {
+    let daemon = FakeDaemon::start(Script {
+        // Tall enough not to go to its end at first.
+        replay_turns: 9,
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    });
+    let visits = save_visits(&daemon, KEPT + 4);
+    let mut ui = open("views-long", daemon);
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    ui.load_whole_history();
+    ui.settle();
+    scroll(&mut ui, |scroller, cx| {
+        let place = ListOffset {
+            item_ix: 6,
+            offset_in_item: px(300.),
+        };
+        scroller.scroll_to_offset(place, cx);
+    });
+    ui.settle();
+    let app = ui.app.clone();
+    let top = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    assert_eq!(top(&mut ui), (6, 300.));
+    let old = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session();
+        view.expect("a session is open").downgrade()
+    });
+    for id in &visits {
+        open_saved(&mut ui, id, id);
+    }
+    ui.wait_until("the first view to go", move |_, _, _| {
+        old.upgrade().is_none()
+    });
+
+    open_saved(&mut ui, "old", "b");
+    ui.wait_until("back where it was left", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).seeks_older())
+    });
+    ui.settle();
+    assert_eq!(top(&mut ui), (6, 300.));
 }
 
 /// A form keeps its session's view while it holds something the session

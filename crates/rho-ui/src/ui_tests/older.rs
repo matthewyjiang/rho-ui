@@ -312,31 +312,43 @@ fn a_jump_as_a_page_lands_stays_as_what_is_under_it_fills() {
 }
 
 /// After a replay of the newest turns alone, over a session read further
-/// back, the transcript pages back to the prompt that was read.
+/// back, the transcript pages back to the part of a long reply that was read.
 #[test]
 fn a_replay_from_later_on_goes_back_to_what_was_read() {
-    let mut ui = open_long_session("paging-replayed");
-    ui.fake().release(Answers::HistoryPages);
+    let mut ui = Harness::start(
+        "paging-replayed",
+        Script {
+            replay_turns: 20,
+            long_replies: LongReplies::Answers,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
     ui.load_whole_history();
     let app = ui.app.clone();
     ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
         view.update(cx, |view, cx| {
-            let asks = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u3");
-            let prompt = view.session().entries().iter().position(asks);
-            let prompt = prompt.expect("turn 3's prompt is loaded");
-            view.transcript().scroll_to_entry(prompt, cx);
+            let next = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u4");
+            let next = view.session().entries().iter().position(next);
+            let reply = next.expect("turn 4's prompt is loaded") - 1;
+            view.transcript().scroll_to_entry(reply, cx);
         });
     });
     ui.settle();
-    // The prompt: its turn's work folds again as its rows are built anew.
+    ui.act(|window, cx| {
+        let delta = ScrollDelta::Pixels(point(px(0.), px(-300.)));
+        window.scroll("session-view", delta, cx);
+    });
+    ui.settle();
     let first = |ui: &mut Harness| places(ui).pop_last();
     let read = first(&mut ui);
-    assert!(read.is_some(), "nothing is read");
+    let into = read.expect("the reply is read").1;
+    assert!(into < px(-200.), "read from {into} on");
 
     ui.fake().fall_behind_for_good(&SessionId::from("old"));
     ui.wait_for_daemon("old attached again", |fake| fake.attaches("old") == 2);
-    ui.wait_until("back at the prompt", |_, cx, app| {
+    ui.wait_until("back at the reply", |_, cx, app| {
         app.active_session().is_some_and(|view| {
             let view = view.read(cx);
             !view.session().is_replaying() && !view.seeks_older()

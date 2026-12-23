@@ -116,6 +116,8 @@ pub(super) struct Scroll {
     put: Rc<Cell<Option<Spot>>>,
     /// What stays where it is as texts are parsed.
     reading: Rc<Cell<Option<Reading>>>,
+    /// Whether the user scrolled since the list was laid out.
+    scrolled: Rc<Cell<bool>>,
     /// The texts being parsed in the background, empty until then.
     empty: Rc<RefCell<Vec<WeakEntity<TextViewState>>>>,
     wheel: Rc<Cell<Wheel>>,
@@ -142,6 +144,7 @@ impl Scroll {
             view: Rc::default(),
             put: Rc::default(),
             reading: Rc::default(),
+            scrolled: Rc::default(),
             empty: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
@@ -305,8 +308,9 @@ impl Scroll {
     }
 
     /// With texts still empty, notes where the list is scrolled to for when
-    /// they are parsed, unless it follows its end: it may only be too short
-    /// yet for the place noted before.
+    /// they are parsed. The place noted before stays while the list can't go
+    /// there: it follows its end, or stops at the end of the item, too short
+    /// yet.
     fn hold_place(&self, cx: &App) {
         if matches!(self.reading.get(), Some(Reading::Item(_))) {
             return;
@@ -314,7 +318,16 @@ impl Scroll {
         if !self.has_empty(cx) {
             self.reading.set(None);
         } else if !self.scroller.read(cx).is_following_tail() {
-            self.reading.set(Some(Reading::Place(self.listed(cx))));
+            let listed = self.listed(cx);
+            let stops_short = matches!(
+                self.reading.get(),
+                Some(Reading::Place(place)) if place.item_ix == listed.item_ix
+                    && self.heights.borrow().of(place.item_ix)
+                        .is_some_and(|height| place.offset_in_item > height)
+            );
+            if !stops_short {
+                self.reading.set(Some(Reading::Place(listed)));
+            }
         }
     }
 
@@ -328,6 +341,7 @@ impl Scroll {
 
     /// The user scrolls from the place that was held.
     fn leaves_place(&self) {
+        self.scrolled.set(true);
         if matches!(self.reading.get(), Some(Reading::Place(_))) {
             self.reading.set(None);
         }
@@ -378,6 +392,7 @@ impl Scroll {
 
     /// The list was laid out.
     pub(super) fn laid_out(&self, cx: &App) {
+        self.scrolled.set(false);
         // The list scrolls to a match found by itself.
         self.hold_place(cx);
         self.at.set(self.scrolled(cx));
@@ -413,6 +428,7 @@ impl Scroll {
     /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
         self.reading.set(None);
+        self.scrolled.set(false);
         self.list_at(place, cx)
     }
 
@@ -703,11 +719,12 @@ impl Transcript {
         let wheeled = self.scroll.clone();
         canvas(
             move |bounds, window, cx| {
+                // At another width the list is put where it was.
+                let scrolled = scroll.scrolled.get();
                 scroll.lays_out(bounds.size.width, window, cx);
-                if scroll.put.get().is_some() {
-                    // The user may scroll to the end, to follow it.
-                    scroll.place(&build, window, cx);
-                } else {
+                scroll.place(&build, window, cx);
+                // The user may scroll to the end, to follow it.
+                if !scrolled {
                     scroll.hold_place(cx);
                 }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
