@@ -375,6 +375,9 @@
 //!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is
 //!   [`MeshMethods::Served`]; with [`MeshMethods::JoinOnce`] it vouches
 //!   for devices too (`rho/device/vouch`).
+//! - `rho/worktree/*` serve the folders a test puts in the worktree
+//!   directory (`fake_daemon/worktrees.rs`): only `prune` does if
+//!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -408,7 +411,7 @@ use rho_protocol::{
     RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, SessionActivity,
     SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
     ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal,
-    WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -479,6 +482,7 @@ mod tally;
 mod tree;
 mod update;
 mod uploads;
+mod worktrees;
 
 pub use agents::AgentMethods;
 use auth::FakeAuth;
@@ -541,6 +545,7 @@ pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use update::{FakeCheck, FakeUpdate};
+pub use worktrees::WorktreeMethods;
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -866,6 +871,9 @@ pub struct Script {
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
+    /// Whether the daemon lists and deletes the folders of its worktree
+    /// directory, or only prunes them.
+    pub worktrees: WorktreeMethods,
 }
 
 /// [`Script::long_replies`].
@@ -1808,47 +1816,6 @@ impl FakeDaemon {
     /// How many worktrees the daemon has added for new sessions.
     pub fn worktrees(&self) -> usize {
         self.service.lock().worktrees
-    }
-
-    /// Puts a session worktree of "/w/a" on `branch` on disk, added for
-    /// `session` (one the daemon lists) or for a job it no longer lists,
-    /// which `rho/worktree/prune` finds to be `verdict`. A prune that isn't
-    /// a dry run removes it if that is [`WorktreeVerdict::Merged`].
-    pub fn add_session_worktree(
-        &self,
-        session: Option<&str>,
-        branch: &str,
-        verdict: WorktreeVerdict,
-    ) {
-        let mut state = self.service.lock();
-        // `rho/job/list` names each session's job so.
-        let job = JobId::new(match session {
-            Some(session) => format!("job-{session}"),
-            None => format!("job-gone-{}", state.session_worktrees.len()),
-        });
-        state.session_worktrees.push(WorktreeReport {
-            job: Some(job),
-            worktree: SessionWorktree {
-                branch: branch.to_owned(),
-                // Spelled out, not joined, so it reads the same on Windows.
-                path: PathBuf::from(format!("/rho/worktrees/{}", branch.replace('/', "-"))),
-                origin: PathBuf::from("/w/a"),
-            },
-            detached: false,
-            verdict,
-            stale: false,
-            bytes: None,
-        });
-    }
-
-    /// The branches of the session worktrees still on disk.
-    pub fn session_worktrees(&self) -> Vec<String> {
-        self.service
-            .lock()
-            .session_worktrees
-            .iter()
-            .map(|report| report.worktree.branch.clone())
-            .collect()
     }
 
     /// The value of agent setting `key` now: `None` for one that is unset
@@ -4315,8 +4282,8 @@ struct State {
     told_to_refuse: runtime_options::Refusals,
     /// How many sessions asked for a new worktree.
     worktrees: usize,
-    /// Session worktrees on disk, for `rho/worktree/prune`.
-    session_worktrees: Vec<WorktreeReport>,
+    /// Its worktree directory.
+    worktree_dir: worktrees::Directory,
     /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
     repos: Vec<git::Checkout>,
     /// How many requests clients held.
@@ -4566,7 +4533,7 @@ impl State {
             forks: 0,
             told_to_refuse: runtime_options::Refusals::default(),
             worktrees: 0,
-            session_worktrees: Vec::new(),
+            worktree_dir: worktrees::Directory::new(script.worktrees),
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),

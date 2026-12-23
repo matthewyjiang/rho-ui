@@ -6,21 +6,37 @@
 //! Enter its controls leave, which closes one without an `on_ok`, so each
 //! dialog here opens with one that does nothing.
 
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
-    window_paddings, ActiveTheme as _, FocusableExt as _, Icon, ThemeStyled as _, WindowExt as _,
+    h_flex,
+    scroll::ScrollableElement as _,
+    v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, ThemeStyled as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, BoxShadow, Edges, FocusHandle, IntoElement, ParentElement as _, Pixels, SharedString,
-    Styled, Window,
+    div, App, BoxShadow, Edges, FocusHandle, FontWeight, Global, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    Window,
 };
 
-use crate::{keys, view_focus::leave_field};
+use crate::{design::space, keys, view_focus::leave_field};
+
+/// A dialog with a list, 544 px at 100%: room for "Keeps branch
+/// rho/rho-ui-4c1be07a, with 4 commits found nowhere else" on a line.
+const LIST_WIDTH_REMS: f32 = 34.;
+/// How much of the window's height a list takes before it scrolls: at
+/// rho-ui's least, 480 px, it leaves the title, the note and the buttons
+/// their room.
+const LIST_SHARE: f32 = 0.4;
 
 /// Opens a dialog `build` lays out, which Enter in a field or on nothing
 /// leaves open. Every dialog but a [`Confirmation`] opens through this.
@@ -34,11 +50,14 @@ pub(crate) fn open_dialog(
     build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
 ) -> DialogId {
     let over = window.has_active_dialog(cx);
+    let open = count_open(cx);
     let tapped = keys::raises_keyboard(window, cx);
     leave_field(window, cx);
     let unopened = Rc::new(Cell::new(None));
     let opening = Rc::clone(&unopened);
     let id = window.open_dialog(cx, move |dialog, window, cx| {
+        // Held for as long as Kit keeps the dialog.
+        let _ = &open;
         let dialog = build(dialog.on_ok(|_, _, _| false), window, cx);
         if let Some(itself) = opening.take() {
             keep_on_dialog(itself, window, cx);
@@ -123,54 +142,269 @@ pub(crate) struct Confirmation {
 impl Confirmation {
     /// Asks over the window; `confirmed` runs once the user confirms and
     /// the dialog has closed.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the one place that opens Kit's alert dialogs"
-    )]
     pub(crate) fn ask(
         self,
         window: &mut Window,
         cx: &mut App,
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) {
-        let cancel = cx.focus_handle();
-        let opens_on = cancel.clone();
-        let confirmed = Rc::new(Cell::new(Some(confirmed)));
-        let over = window.has_active_dialog(cx);
-        leave_field(window, cx);
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let confirmed = Rc::clone(&confirmed);
-            let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
-            let (color, ok) = match self.stakes {
-                Stakes::Loss => (color.danger, ok.danger()),
-                Stakes::Change => (color.primary, ok.primary()),
-            };
-            let ok = ok
-                .label(self.confirm.clone())
-                .on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    if let Some(confirmed) = confirmed.take() {
-                        confirmed(window, cx);
-                    }
-                });
-            let cancel = Button::new("confirm-cancel")
-                .label("Cancel")
-                .on_click(|_, window, cx| window.close_dialog(cx));
-            alert
-                .on_ok(|_, _, _| false)
-                .entrance(DialogEntrance::Fade)
-                .icon(Icon::new(self.icon).text_color(color))
-                .title(self.title.clone())
-                .description(self.consequence.clone())
-                .footer(
-                    DialogFooter::new()
-                        .child(opened_on(cancel, &opens_on, window, cx))
-                        .child(ok),
-                )
-                .when(over, |alert| dims_below(alert, window, cx))
-        });
-        cancel.focus(window, cx);
+        let Self {
+            icon,
+            stakes,
+            title,
+            consequence,
+            confirm,
+        } = self;
+        ask(
+            Question {
+                stakes,
+                title,
+                consequence,
+                confirm,
+                about: About::Icon(icon),
+            },
+            window,
+            cx,
+            confirmed,
+        );
     }
+}
+
+/// A [`Confirmation`] of losing several things at once, or one with more to
+/// say than a sentence: a list of what each loses, which scrolls while the
+/// buttons stay in view.
+pub(crate) struct ListedLosses {
+    pub(crate) title: SharedString,
+    /// What is lost in all.
+    pub(crate) consequence: SharedString,
+    pub(crate) items: Vec<ListedLoss>,
+    /// What else goes, under the list.
+    pub(crate) note: Option<SharedString>,
+    pub(crate) confirm: SharedString,
+}
+
+/// One thing a [`ListedLosses`] asks about.
+pub(crate) struct ListedLoss {
+    pub(crate) title: SharedString,
+    /// Facts to know it by, at the end of the title's line.
+    pub(crate) facts: SharedString,
+    /// What of it is lost for good.
+    pub(crate) loses: Option<SharedString>,
+    /// What of it stays, or that nothing is lost.
+    pub(crate) keeps: SharedString,
+}
+
+impl ListedLosses {
+    /// Asks as [`Confirmation::ask`] does.
+    pub(crate) fn ask(
+        self,
+        window: &mut Window,
+        cx: &mut App,
+        confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) {
+        let Self {
+            title,
+            consequence,
+            items,
+            note,
+            confirm,
+        } = self;
+        ask(
+            Question {
+                stakes: Stakes::Loss,
+                title,
+                consequence,
+                confirm,
+                about: About::List { items, note },
+            },
+            window,
+            cx,
+            confirmed,
+        );
+    }
+}
+
+/// What a dialog asks, however it shows what it asks about.
+struct Question {
+    stakes: Stakes,
+    title: SharedString,
+    consequence: SharedString,
+    confirm: SharedString,
+    about: About,
+}
+
+enum About {
+    Icon(Lucide),
+    List {
+        items: Vec<ListedLoss>,
+        note: Option<SharedString>,
+    },
+}
+
+/// The dialogs open, which Kit doesn't tell: each holds its own and drops it
+/// once closed. A question's is false from its answer on, as it fades out.
+#[derive(Default)]
+struct OpenDialogs(Vec<Weak<Cell<bool>>>);
+
+impl Global for OpenDialogs {}
+
+/// How many dialogs are open. One that opens by itself over another takes
+/// the clicks meant for that one.
+pub(crate) fn open_dialogs(cx: &App) -> usize {
+    cx.try_global::<OpenDialogs>().map_or(0, |dialogs| {
+        dialogs
+            .0
+            .iter()
+            .filter(|dialog| dialog.upgrade().is_some_and(|open| open.get()))
+            .count()
+    })
+}
+
+/// Counts a dialog in [`open_dialogs`] while it holds what this returns.
+fn count_open(cx: &mut App) -> Rc<Cell<bool>> {
+    let open = Rc::new(Cell::new(true));
+    let dialogs = &mut cx.default_global::<OpenDialogs>().0;
+    dialogs.retain(|dialog| dialog.strong_count() > 0);
+    dialogs.push(Rc::downgrade(&open));
+    open
+}
+
+/// Opens `question` on Cancel.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that opens Kit's alert dialogs"
+)]
+fn ask(
+    question: Question,
+    window: &mut Window,
+    cx: &mut App,
+    confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+) {
+    let cancel = cx.focus_handle();
+    let opens_on = cancel.clone();
+    let confirmed = Rc::new(Cell::new(Some(confirmed)));
+    let over = window.has_active_dialog(cx);
+    let open = count_open(cx);
+    leave_field(window, cx);
+    window.open_alert_dialog(cx, move |alert, window, cx| {
+        let confirmed = Rc::clone(&confirmed);
+        let (answered, cancelled) = (Rc::clone(&open), Rc::clone(&open));
+        let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
+        let (color, ok) = match question.stakes {
+            Stakes::Loss => (color.danger, ok.danger()),
+            Stakes::Change => (color.primary, ok.primary()),
+        };
+        let ok = ok
+            .label(question.confirm.clone())
+            .on_click(move |click, window, cx| {
+                // The second click of a double-click on what opened the
+                // dialog, which may lie under this button: not an answer.
+                if click.click_count() > 1 {
+                    return;
+                }
+                answered.set(false);
+                window.close_dialog(cx);
+                if let Some(confirmed) = confirmed.take() {
+                    confirmed(window, cx);
+                }
+            });
+        let cancel =
+            Button::new("confirm-cancel")
+                .label("Cancel")
+                .on_click(move |_, window, cx| {
+                    cancelled.set(false);
+                    window.close_dialog(cx);
+                });
+        let alert = match &question.about {
+            About::Icon(icon) => alert.icon(Icon::new(*icon).text_color(color)),
+            About::List { items, note } => alert
+                .width(window.rem_size() * LIST_WIDTH_REMS)
+                .child(losses(items, note.as_ref(), window, cx)),
+        };
+        alert
+            .on_ok(|_, _, _| false)
+            .entrance(DialogEntrance::Fade)
+            .title(question.title.clone())
+            .description(question.consequence.clone())
+            .footer(
+                DialogFooter::new()
+                    .child(opened_on(cancel, &opens_on, window, cx))
+                    .child(ok),
+            )
+            .when(over, |alert| dims_below(alert, window, cx))
+    });
+    cancel.focus(window, cx);
+}
+
+/// `items` in a box that scrolls past [`LIST_SHARE`] of the window, and
+/// `note` under it.
+fn losses(
+    items: &[ListedLoss],
+    note: Option<&SharedString>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let rows = items.iter().enumerate().map(|(ix, item)| {
+        let spoken = [
+            Some(&item.title),
+            Some(&item.facts),
+            item.loses.as_ref(),
+            Some(&item.keeps),
+        ];
+        let spoken: Vec<&str> = spoken.into_iter().flatten().map(|text| &**text).collect();
+        v_flex()
+            .id(("confirm-item", ix))
+            .test_support()
+            .aria_label(spoken.join("\n"))
+            .px_3()
+            .py_2()
+            .when(ix > 0, |row| row.border_t_1().border_color(theme.border))
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap(space::GROUP)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(item.title.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(muted)
+                            .child(item.facts.clone()),
+                    ),
+            )
+            .children(
+                item.loses
+                    .clone()
+                    .map(|loses| div().text_color(theme.danger).child(loses)),
+            )
+            .child(div().text_color(muted).child(item.keeps.clone()))
+    });
+    v_flex()
+        .gap(space::GROUP)
+        .text_sm()
+        .child(
+            div()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    v_flex()
+                        .max_h(window.viewport_size().height * LIST_SHARE)
+                        .overflow_y_scrollbar()
+                        .children(rows),
+                ),
+        )
+        .children(
+            note.cloned()
+                .map(|note| div().text_color(muted).child(note)),
+        )
 }
 
 /// `button` as the one its dialog opens on: `focus`, which the caller

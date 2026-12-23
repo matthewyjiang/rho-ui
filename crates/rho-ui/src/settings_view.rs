@@ -376,7 +376,7 @@ impl SettingsView {
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             providers: ProvidersFields::new(&machines, auths, &panel, cx),
-            worktrees: WorktreesFields::new(&machines, worktrees, sidebar, cx),
+            worktrees: WorktreesFields::new(&machines, worktrees, sidebar, window, cx),
             rho: RhoFields::new(&machines, rho_settings, window, cx),
             machine_list: machines,
             picked,
@@ -405,6 +405,7 @@ impl SettingsView {
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
         self.read_machine(&machine, cx);
+        self.worktrees.clear_ticks();
         self.picked = PickedMachine(machine);
         cx.notify();
     }
@@ -1100,6 +1101,11 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
         .header_style(&page_header())
         .group(front.group(page, in_browser::items(choice, cx)))
 }
+
+// Where these pages are among those `render` lists: SettingsState indexes
+// pages in declaration order, including hidden pages.
+const PROVIDERS_PAGE: usize = 5;
+const WORKTREES_PAGE: usize = 7;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {

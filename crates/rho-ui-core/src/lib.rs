@@ -90,9 +90,9 @@ pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
     BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent,
     DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
-    Excerpt, ExcerptRole, FeedWait, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
-    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
+    Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess,
+    GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists,
+    JobFeed, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
     ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
     McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
     McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
@@ -327,6 +327,12 @@ pub use rho_protocol::{RuntimeSignInState, RuntimeSignInStatusResponse};
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
+/// What [`Daemon::worktree_folders`] lists and [`Daemon::delete_worktrees`]
+/// takes and answers, as rho-protocol has it.
+pub use rho_protocol::{
+    WorktreeContents, WorktreeDeleteOutcome, WorktreeDeleteResult, WorktreeDeletion,
+    WorktreeFolder, WorktreeHead, WorktreeLoss, WorktreeRefusal, WorktreeToDelete,
+};
 pub use runtime::{
     Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
     RuntimeOptionValue,

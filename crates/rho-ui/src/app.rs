@@ -879,7 +879,7 @@ impl RhoApp {
             self.auths
                 .update(cx, |auths, cx| auths.forget(&gone.machine, cx));
             self.worktrees
-                .update(cx, |worktrees, cx| worktrees.forget(&gone.machine, cx));
+                .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
             self.configured
                 .update(cx, |configured, cx| configured.forget(&gone.machine, cx));
             self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
@@ -922,6 +922,9 @@ impl RhoApp {
             // Nor does it take what didn't save on this one.
             self.rho_settings
                 .update(cx, |settings, cx| settings.forget(&machine, cx));
+            // Nor have the worktrees listed on this one.
+            self.worktrees
+                .update(cx, |worktrees, cx| worktrees.moved(&machine, cx));
             self.connect(&machine, window, cx);
         }
         cx.notify();
@@ -4461,6 +4464,10 @@ impl RhoApp {
     /// The updates, for UI tests.
     pub(crate) fn updates(&self) -> &Entity<Updates> {
         &self.updates
+    }
+    /// Each machine's worktrees, for UI tests.
+    pub(crate) fn worktrees(&self) -> &Entity<Worktrees> {
+        &self.worktrees
     }
     /// Every machine's rho install, for UI tests.
     pub(crate) fn installs(&self) -> &Entity<Installs> {

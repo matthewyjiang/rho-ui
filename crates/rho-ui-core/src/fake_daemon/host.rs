@@ -387,6 +387,10 @@ impl HostService for Fake {
         self
     }
 
+    fn worktrees(&self) -> &impl rho_protocol::WorktreeService {
+        self
+    }
+
     fn devices(&self) -> &impl rho_protocol::DeviceService {
         self
     }

@@ -18,7 +18,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{presentation, Deferred, OutputKind, OutputRef, ToolCall};
 
-use crate::transcript::IMAGE_HEIGHT;
+use crate::{transcript::IMAGE_HEIGHT, words::size};
 
 /// Where each deferred item the open steps show stands, by its ref. One
 /// that is in the step has none: it was fetched.
@@ -46,18 +46,6 @@ pub(crate) type OutputRetry = Rc<dyn Fn(&mut Window, &mut App)>;
 pub(crate) struct Fetches<'a> {
     pub(crate) outputs: &'a Outputs,
     pub(crate) retry: &'a OutputRetry,
-}
-
-/// `bytes` as people read a download's size: "840 B", "227 KB", "1.4 MB".
-pub(crate) fn size(bytes: u64) -> String {
-    match bytes {
-        0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{} KB", (bytes + 500) / 1_000),
-        _ => {
-            let tenths = (bytes + 50_000) / 100_000;
-            format!("{}.{} MB", tenths / 10, tenths % 10)
-        }
-    }
 }
 
 /// The placeholders of step `ix`'s deferred items, in their frames: a line
@@ -162,20 +150,5 @@ fn placeholder(
             .rounded_md()
             .child(status)
             .into_any_element(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::size;
-
-    /// Sizes read as a download's do, rounded to what fits on the line.
-    #[test]
-    fn a_size_reads_as_a_download() {
-        assert_eq!(size(840), "840 B");
-        assert_eq!(size(16_384), "16 KB");
-        assert_eq!(size(227_499), "227 KB");
-        assert_eq!(size(1_449_999), "1.4 MB");
-        assert_eq!(size(1_450_000), "1.5 MB");
     }
 }

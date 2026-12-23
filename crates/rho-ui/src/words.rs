@@ -53,9 +53,43 @@ pub(crate) fn following(words: &str) -> String {
     })
 }
 
+/// `bytes` as people read a download's size: "840 B", "227 KB", "1.4 MB",
+/// "9.8 GB".
+pub(crate) fn size(bytes: u64) -> String {
+    let tenths = |unit: u64| {
+        let tenths = (bytes + unit / 20) / (unit / 10);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    match bytes {
+        0..1_000 => format!("{bytes} B"),
+        1_000..1_000_000 => format!("{} KB", (bytes + 500) / 1_000),
+        1_000_000..1_000_000_000 => format!("{} MB", tenths(1_000_000)),
+        _ => format!("{} GB", tenths(1_000_000_000)),
+    }
+}
+
+/// `count` of what `one` names: "1 file", "3 files".
+pub(crate) fn counted(count: u64, one: &str) -> String {
+    match count {
+        1 => format!("1 {one}"),
+        _ => format!("{count} {one}s"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sizes read as a download's do, rounded to what fits on the line.
+    #[test]
+    fn a_size_reads_as_a_download() {
+        assert_eq!(size(840), "840 B");
+        assert_eq!(size(16_384), "16 KB");
+        assert_eq!(size(227_499), "227 KB");
+        assert_eq!(size(1_449_999), "1.4 MB");
+        assert_eq!(size(1_450_000), "1.5 MB");
+        assert_eq!(size(9_849_999_999), "9.8 GB");
+    }
 
     /// Lists read as a sentence does, however long.
     #[test]

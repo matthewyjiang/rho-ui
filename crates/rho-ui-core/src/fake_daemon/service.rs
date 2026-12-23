@@ -62,7 +62,7 @@ use rho_protocol::{
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
     SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
     SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
-    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{
@@ -90,9 +90,23 @@ use super::{
     secrets::StoredSecretCopies,
     shell_card, shell_output,
     started::{StartedChange, StartedRuntimes},
-    steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
-    Settings, Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    steers, surface,
+    worktrees::WorktreeMethods,
+    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Started,
+    State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
+
+/// The features every fake daemon names, whatever its script.
+const ALWAYS_NAMED: [DaemonFeature; 8] = [
+    DaemonFeature::EntryCursors,
+    DaemonFeature::SetupModels,
+    DaemonFeature::StartedSessionReasoning,
+    DaemonFeature::ReplayWindows,
+    DaemonFeature::DeferredToolOutput,
+    DaemonFeature::ToldStarter,
+    DaemonFeature::MessageOrigins,
+    DaemonFeature::SessionSeen,
+];
 
 #[derive(Debug)]
 pub(super) struct Fake {
@@ -1286,7 +1300,7 @@ impl Service for Fake {
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }
-        features.extend([DaemonFeature::EntryCursors, DaemonFeature::SetupModels]);
+        features.extend(ALWAYS_NAMED);
         if state.uploads.is_some() {
             features.extend([
                 DaemonFeature::SessionUploads,
@@ -1301,15 +1315,12 @@ impl Service for Fake {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
         state.runtimes.add_features(&mut features);
-        features.insert(DaemonFeature::StartedSessionReasoning);
-        features.insert(DaemonFeature::ReplayWindows);
-        features.insert(DaemonFeature::DeferredToolOutput);
-        features.insert(DaemonFeature::ToldStarter);
+        if state.worktree_dir.methods == WorktreeMethods::Served {
+            features.insert(DaemonFeature::WorktreeDelete);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
-        features.insert(DaemonFeature::MessageOrigins);
-        features.insert(DaemonFeature::SessionSeen);
         if state.secrets.copies == StoredSecretCopies::Served {
             features.insert(DaemonFeature::StoredMcpSecrets);
         }
@@ -2616,12 +2627,11 @@ impl Service for Fake {
         params: WorktreePruneParams,
     ) -> Result<WorktreePruneResponse, RpcError> {
         let mut state = self.lock();
-        let worktrees = state.session_worktrees.clone();
-        if !params.dry_run {
-            state
-                .session_worktrees
-                .retain(|report| !matches!(report.verdict, WorktreeVerdict::Merged { .. }));
-        }
+        let worktrees = if params.dry_run {
+            state.worktree_dir.reports()
+        } else {
+            state.worktree_dir.prune()
+        };
         Ok(WorktreePruneResponse { worktrees })
     }
 
