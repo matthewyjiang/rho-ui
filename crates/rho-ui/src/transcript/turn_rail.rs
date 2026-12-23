@@ -427,15 +427,26 @@ fn start_of(text: &str) -> &str {
 /// The start of what turn `turn` asked, or what came with it.
 fn asked(turns: &Turns, turn: usize, entries: &[Entry]) -> SharedString {
     let turn = &turns.all[turn];
-    let words = |text: &str| plain::lead(text, plain::Lead::Words);
     let loaded = turn.loaded.and_then(|loaded| match &entries[loaded.entry] {
-        Entry::User(message) => words(start_of(message.text()))
+        Entry::User(message) => first_words(message.text())
             .or_else(|| words::attached(message.attachments()).map(SharedString::from)),
         _ => None,
     });
     loaded
-        .or_else(|| words(&turn.listed))
+        .or_else(|| first_words(&turn.listed))
         .unwrap_or_else(|| "Attachment".into())
+}
+
+/// The first words of a prompt, or of its code if it is nothing else.
+fn first_words(text: &str) -> Option<SharedString> {
+    let text = start_of(text);
+    plain::lead(text, plain::Lead::Words).or_else(|| {
+        let line = text
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty() && !line.starts_with("```"))?;
+        Some(line.to_owned().into())
+    })
 }
 
 impl Rail {
