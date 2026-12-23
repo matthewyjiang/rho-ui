@@ -65,11 +65,11 @@ class Page:
 
     def open(self, url):
         self.tab.goto(url)
-        self.wait("the page to open", lambda: self.find("open-settings"))
+        self.wait("the page to open", lambda: self.find("toggle-sidebar"))
 
     def reload(self):
         self.tab.reload()
-        self.wait("the page to open again", lambda: self.find("open-settings"))
+        self.wait("the page to open again", lambda: self.find("toggle-sidebar"))
 
     def _heard(self, kind, text, source=""):
         self.console.append(f"[{kind}] {text} {source}".rstrip())

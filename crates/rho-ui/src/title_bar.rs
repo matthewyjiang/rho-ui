@@ -45,6 +45,7 @@ use crate::{
     repo,
     right_panel::{self, PanelLayout},
     window_chrome::{self, DragArea, MovesWindow as _},
+    window_fit::Room,
     workspaces::Workspace,
     GoBack,
 };
@@ -278,6 +279,7 @@ impl RenderOnce for TitleBar {
         // At the narrowest, Back leaves the parts right of it the room it
         // can: a tighter inset, and one gap between them, not two.
         let closes_up = back.is_some() && !step.shows_path();
+        let start = page_row_start(window);
         // The parts that never shrink: they keep their width past the
         // bar's edge, so the probe reads what they need.
         let right = h_flex()
@@ -300,9 +302,17 @@ impl RenderOnce for TitleBar {
             .gap(space::SIBLING)
             .map(|bar| match back {
                 Some((title, go)) => bar
-                    .pl(if closes_up { space::PART } else { PANE_INSET })
+                    .pl(match start {
+                        // One cluster with the button before it.
+                        Some(start) => start + space::PART,
+                        None if closes_up => space::PART,
+                        None => PANE_INSET,
+                    })
                     .child(back_button(&title, go)),
-                None => bar.pl_4(),
+                None => match start {
+                    Some(start) => bar.pl(start + space::SIBLING),
+                    None => bar.pl_4(),
+                },
             })
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
@@ -500,9 +510,17 @@ impl Probes {
     }
 }
 
-/// The width of the panel's toggle: Kit's medium icon button, 2 rem
-/// (`button.rs`, `Size::Medium => size_8`), at `design::CHROME`.
+/// The width of the panel's toggle, and of the sidebar's: Kit's medium icon
+/// button, 2 rem (`button.rs`, `Size::Medium => size_8`), at
+/// `design::CHROME`.
 const TOGGLE_REMS: f32 = 2.;
+
+/// Where the top row of a phone's page starts, right of the button that
+/// opens the sidebar, which the app draws over each page
+/// (`app/over.rs`). `None` where the sidebar is beside the page.
+pub(crate) fn page_row_start(window: &Window) -> Option<Rems> {
+    (Room::of(window) == Room::Page).then(|| PANE_INSET + rems(TOGGLE_REMS))
+}
 
 /// How the bar's stand-ins for the hidden panel, its toggle and the window
 /// buttons' room, show as the panel shows or hides.
