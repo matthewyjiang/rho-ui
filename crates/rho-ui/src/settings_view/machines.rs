@@ -393,6 +393,9 @@ impl SettingsView {
     /// A toolbar action opens the inspector itself, not a graph selection.
     /// In the graph scroll view the inspector follows the canvas.
     fn open_panel(&mut self, inspected: Inspected, cx: &mut Context<'_, Self>) {
+        if inspected == Inspected::AddMachine {
+            self.machine_list.update(cx, Machines::refresh_join_choices);
+        }
         self.inspect(Some(inspected), cx);
         if MachinesView::get(&self.machines.links, cx) == View::Graph {
             self.machines.view_scroll.scroll_to_top_of_item(1);

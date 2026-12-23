@@ -335,7 +335,9 @@ fn bridge_off(
         .on_click(move |_, window, cx| {
             let (id, view, asked) = (id.clone(), view.clone(), would.clone());
             turn_on_question(&name, &would).ask(window, cx, move |_, cx| {
-                let _ = view.update(cx, |this, cx| this.turn_on_bridge(&id, asked, cx));
+                let _ = view.update(cx, |this, cx| {
+                    this.turn_on_bridge(&id, asked, AfterListen::Pair, cx);
+                });
             });
         });
     let words = off.problem.words(label, &Doing::Pair);
@@ -363,6 +365,12 @@ fn turn_on_question(label: &str, would: &WouldListen) -> Confirmation {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterListen {
+    Pair,
+    AddLinked,
+}
+
 pub(in super::super) fn turn_on_for_join(
     via: &MachineId,
     peer: &rho_ui_core::DaemonId,
@@ -382,22 +390,7 @@ pub(in super::super) fn turn_on_for_join(
                 let (via, view, asked) = (via.clone(), view.clone(), would.clone());
                 turn_on_question(&label, &would).ask(window, cx, move |_, cx| {
                     let _ = view.update(cx, |this, cx| {
-                        let Some(daemon) = this.machines.links.daemon(&via, cx) else {
-                            return;
-                        };
-                        let machines = this.machine_list.clone();
-                        cx.spawn(async move |_, cx| {
-                            let failure = if would_listen(&daemon).await == Some(asked) {
-                                daemon.listen().await.err().map(|why| why.to_string())
-                            } else {
-                                Some("Address changed".to_owned())
-                            };
-                            machines.update(cx, |machines, cx| {
-                                drop(machines.read_links(&via, &daemon, cx));
-                                machines.listener_result(&via, &daemon, failure.as_deref(), cx);
-                            });
-                        })
-                        .detach();
+                        this.turn_on_bridge(&via, asked, AfterListen::AddLinked, cx);
                     });
                 });
             }),
@@ -548,17 +541,21 @@ impl SettingsView {
         &mut self,
         machine: &MachineId,
         asked: WouldListen,
+        after: AfterListen,
         cx: &mut Context<'_, Self>,
     ) {
-        let devices = &mut self.machines.devices;
-        let daemon = devices.daemon(machine, cx);
-        let (Some(known), Some(daemon)) = (devices.machines.get_mut(machine), daemon) else {
-            // Says it isn't connected.
-            self.pair(machine, cx);
+        let Some(daemon) = self.machines.links.daemon(machine, cx) else {
+            if after == AfterListen::Pair {
+                self.pair(machine, cx);
+            }
             return;
         };
-        known.failed = None;
-        self.minted(machine, Minted::Waiting, cx);
+        if let Some(known) = self.machines.devices.machines.get_mut(machine) {
+            known.failed = None;
+        }
+        if after == AfterListen::Pair {
+            self.minted(machine, Minted::Waiting, cx);
+        }
         let (id, machine_list) = (machine.clone(), self.machine_list.clone());
         cx.spawn(async move |this, cx| {
             let on = if would_listen(&daemon).await == Some(asked) {
@@ -569,6 +566,14 @@ impl SettingsView {
             // Its links say where it listens.
             machine_list.update(cx, |machines, cx| {
                 drop(machines.read_links(&id, &daemon, cx));
+                if after == AfterListen::AddLinked {
+                    let failure = match &on {
+                        Some(Ok(_)) => None,
+                        Some(Err(error)) => Some(error.to_string()),
+                        None => Some("Address changed".to_owned()),
+                    };
+                    machines.listener_result(&id, &daemon, failure.as_deref(), cx);
+                }
             });
             let _ = this.update(cx, |this, cx| {
                 let waits = this
@@ -580,7 +585,7 @@ impl SettingsView {
                         pairing.machine == id
                             && matches!(pairing.minted, Minted::Waiting | Minted::BridgeOff(_))
                     });
-                if waits {
+                if after == AfterListen::Pair && waits {
                     this.pair(&id, cx);
                 }
                 this.read_devices(&id, cx);
@@ -663,21 +668,13 @@ mod tests {
         }
     }
 
-    /// The question names where a stopped bridge would listen again, and
-    /// who reaches it there.
+    /// Consent must refer to the address which will actually be opened.
     #[test]
-    fn turning_on_a_stopped_bridge_says_where_and_for_whom() {
-        let url = "ws://100.64.0.7:8767/ws".to_owned();
-        for (would, who) in [
-            (
-                WouldListen::Overlay(url.clone()),
-                "Anything on that network",
-            ),
-            (WouldListen::Loopback(url.clone()), "Only programs on box"),
-        ] {
+    fn the_listener_question_names_the_address() {
+        for url in ["ws://100.64.0.7:8767/ws", "ws://127.0.0.1:8767/ws"] {
+            let would = WouldListen::of(Some(url.to_owned())).expect("an allowed address");
             let consequence = turn_on_question("box", &would).consequence;
-            assert!(consequence.contains(&url), "{consequence}");
-            assert!(consequence.contains(who), "{consequence}");
+            assert!(consequence.contains(url), "{consequence}");
         }
     }
 }

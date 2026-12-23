@@ -69,6 +69,24 @@ impl JoinStore {
         Self::save(via, Vec::new(), cx);
     }
 
+    /// A source that hasn't connected since startup has no running join yet.
+    fn retire(machine: &DaemonId, cx: &mut App) {
+        let Some(store) = cx.try_global::<Self>() else {
+            return;
+        };
+        let sources: Vec<_> = store
+            .saved
+            .iter()
+            .filter(|(_, waiting)| waiting.iter().any(|peer| peer.id == *machine))
+            .map(|(via, _)| via.clone())
+            .collect();
+        for via in sources {
+            let mut waiting = Self::saved(&via, cx);
+            waiting.retain(|peer| peer.id != *machine);
+            Self::save(&via, waiting, cx);
+        }
+    }
+
     /// The machines a join through `via` waited on as rho-ui last ran.
     fn saved(via: &MachineId, cx: &App) -> Vec<DaemonIdentity> {
         cx.try_global::<Self>()
@@ -268,16 +286,30 @@ impl Machines {
     pub(crate) fn retire_joins(&mut self, machine: &DaemonId, cx: &mut App) {
         #[cfg(not(target_family = "wasm"))]
         self.unkept.remove(machine);
-        for (via, entry) in &mut self.joins {
+        JoinStore::retire(machine, cx);
+        for entry in self.joins.values_mut() {
             if let ViaJoin::Running(join, refusals) = entry {
-                let before = join.rows().len();
                 join.retire(machine);
                 refusals.remove(machine);
-                if join.rows().len() != before {
-                    JoinStore::save(via, join.waiting(), cx);
-                }
             }
         }
+    }
+
+    /// A link doesn't report a restarted listener. Offer Add again when
+    /// the person reopens Add machine, not a background loop minting codes.
+    pub(crate) fn refresh_join_choices(&mut self, cx: &mut Context<'_, Self>) {
+        for entry in self.joins.values_mut() {
+            if let ViaJoin::Running(join, issues) = entry {
+                issues.retain(|machine, issue| {
+                    if matches!(issue, JoinIssue::PeerOff) {
+                        join.retire(machine);
+                        return false;
+                    }
+                    true
+                });
+            }
+        }
+        cx.notify();
     }
 
     /// A socket host which didn't recognise the client may have just updated.
@@ -710,7 +742,7 @@ mod tests {
         cx.update(|cx| {
             cx.set_global(JoinStore::load(&db));
             JoinStore::save(&nas, vec![identity(1, "lab gpu"), identity(2, "mac")], cx);
-            JoinStore::save(&vps, vec![identity(3, "mini")], cx);
+            JoinStore::save(&vps, vec![identity(3, "mini"), identity(2, "mac")], cx);
         });
         cx.update(|cx| {
             cx.set_global(JoinStore::load(&db));
@@ -718,7 +750,8 @@ mod tests {
                 JoinStore::saved(&nas, cx),
                 [identity(1, "lab gpu"), identity(2, "mac")]
             );
-            assert_eq!(JoinStore::saved(&vps, cx), [identity(3, "mini")]);
+            Machines::default().retire_joins(&identity(2, "mac").id, cx);
+            assert_eq!(JoinStore::saved(&nas, cx), [identity(1, "lab gpu")]);
             JoinStore::forget(&nas, cx);
         });
         cx.update(|cx| {

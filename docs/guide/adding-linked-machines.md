@@ -9,7 +9,7 @@ In the desktop app, you can add a machine [linked](./linked-machines) with this 
 If you're pairing with a machine by one-time code, **Also add the machines … is linked with** is checked by default. This adds its direct links too, not the machines beyond them. A machine added this way can't introduce Rho UI to more machines.
 
 - Each machine makes its own key for this Rho UI. Revoking one key leaves the others alone.
-- Both machines must accept connections. If the first doesn't, Rho UI asks before turning this on. It stays on after a restart. Only paired devices and linked machines get in. If the other machine isn't accepting connections, turn them on there.
+- Both machines must accept connections. If the first doesn't, Rho UI asks before turning this on. It stays on after a restart. Only paired devices and linked machines get in. If the other machine isn't accepting connections, turn them on there, then reopen **Add machine**.
 - Rho UI reaches each machine directly, even if you reach the first machine over ssh. If only the linked machines share a network, connect this computer to it too.
 - Machines already in Rho UI are left alone.
 
