@@ -106,12 +106,8 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
 fn rounded_edits_preserve_the_last_picture_and_tone_through_replay() {
     let _slot = test_decoder::started();
     let bytes = include_bytes!("../../tests/rounded.mp4");
-    let clip = match test_decoder::decode(bytes) {
-        Err(error @ crate::Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Rounded edits NOT DECODED: {error}").unwrap();
-            return;
-        }
-        result => result.unwrap(),
+    let Some(clip) = test_decoder::decoded(bytes) else {
+        return;
     };
     assert!(clip.at(13_999).unwrap().nv12[0] < 30);
     assert!(clip.at(15_999).unwrap().nv12[0] > 220);
