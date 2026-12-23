@@ -475,6 +475,8 @@ mod usage;
 pub use service::StreamPart;
 mod sessions;
 mod shell;
+mod skills;
+pub use skills::SkillMethods;
 mod started;
 mod steers;
 pub mod surface;
@@ -866,6 +868,9 @@ pub struct Script {
     /// Which global instructions, prompt templates and per-model prompts the
     /// user has, or whether the daemon is from before it served them.
     pub global_files: GlobalFiles,
+    /// Whether the daemon lists skills and changes the user's, or is from
+    /// before that.
+    pub skills: SkillMethods,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
     /// Whether the daemon reads a session's commands again, or is from
@@ -4344,6 +4349,8 @@ struct State {
     hooks_files: FakeHooksFiles,
     /// The global instructions, prompt templates and per-model prompts.
     global_files: global_files::FakeGlobalFiles,
+    /// Rho's, the user's and the plugins' skills.
+    skills: skills::FakeSkills,
     /// The live sync recipients, `[mcp.servers]` and how each was last
     /// seen started, and the sync journal.
     secrets: FakeSecrets,
@@ -4567,6 +4574,7 @@ impl State {
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             global_files: global_files::FakeGlobalFiles::new(&script),
+            skills: skills::FakeSkills::new(&script),
             secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
             models: watch::Sender::new(Arc::new(match script.conversation_model {
                 ConversationModel::Chosen => model_list(&MODELS),

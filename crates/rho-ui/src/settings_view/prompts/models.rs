@@ -19,14 +19,14 @@ use rho_ui_core::{
     ModelPrompt, ModelPromptMode, ModelPromptStatus, ModelPromptsListResponse, ModelRef,
 };
 
-use super::{
-    dialogs::Open,
-    row::{Controls, Deletion, Opens},
-    Rows,
-};
+use super::{delete::Deletion, Rows};
 use crate::{
     configured::{named_model, GlobalFile},
-    settings_view::{detailed::DetailedRow, Mark},
+    settings_view::{
+        controls::{Controls, Open, Opens},
+        detailed::DetailedRow,
+        Mark,
+    },
     workspaces::tilde,
 };
 
@@ -114,14 +114,17 @@ impl Rows<'_> {
                 label: "Edit…",
                 open: self.opens_model_prompt(Some(prompt)),
             }),
-            deletion: Some(Deletion {
-                title: format!("Delete {title}?"),
-                effect: format!("Rho deletes {path} on {}.", self.shown.place()),
-                machine: self.machine().clone(),
-                file,
-                revision: prompt.revision.clone(),
-                configured: self.entity.clone(),
-            }),
+            deletion: Some(
+                Deletion {
+                    title: format!("Delete {title}?"),
+                    effect: format!("Rho deletes {path} on {}.", self.shown.place()),
+                    machine: self.machine().clone(),
+                    file,
+                    revision: prompt.revision.clone(),
+                    configured: self.entity.clone(),
+                }
+                .asks(),
+            ),
             deleting,
         };
         let warnings = failed.into_iter().chain(broken.into_iter().flatten());

@@ -3,7 +3,7 @@
 //! `/prompt:<name>`, the files of `~/.rho/prompts/` and `config.toml`'s, and
 //! the per-model prompts of `~/.rho/model-prompts/` ([`models`]; see
 //! [`crate::configured`]). Each file is written, edited and, once the user
-//! confirms, deleted here ([`dialogs`], [`row`]); `config.toml`'s templates
+//! confirms, deleted here ([`dialogs`], [`delete`]); `config.toml`'s templates
 //! are only shown. A template another one overrides says which, and the files
 //! rho skips are listed last, with why.
 //!
@@ -14,9 +14,9 @@
 //! `model-prompt/{file}/{part}`, by the file's name in the folder, and
 //! `prompt-config/{name}/{part}`.
 
+mod delete;
 mod dialogs;
 mod models;
-mod row;
 
 use std::rc::Rc;
 
@@ -34,6 +34,7 @@ use rho_ui_core::{
 
 use super::{
     configured::{too_old, unlisted, Shown},
+    controls::{Controls, Opens},
     detailed::DetailedRow,
     status_mark, Destination, Mark, Section, SettingsView,
 };
@@ -44,8 +45,8 @@ use crate::{
     rho_settings::RhoSettings,
     workspaces::tilde,
 };
+use delete::Deletion;
 use dialogs::Template;
-use row::{Controls, Deletion, Opens};
 
 /// Where rho reads the global instructions, for a machine that couldn't say.
 const INSTRUCTIONS: &str = "~/.rho/AGENTS.md";
@@ -165,7 +166,7 @@ impl Rows<'_> {
                 },
                 open: dialogs::instructions(self.machine(), title.clone(), self.entity),
             }),
-            deletion,
+            deletion: deletion.map(Deletion::asks),
             deleting,
         };
         DetailedRow::new(
@@ -286,7 +287,7 @@ impl Rows<'_> {
             name: title.clone(),
             status,
             opens,
-            deletion,
+            deletion: deletion.map(Deletion::asks),
             deleting,
         };
         DetailedRow::new(

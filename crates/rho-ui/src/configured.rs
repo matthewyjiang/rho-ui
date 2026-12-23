@@ -1,7 +1,8 @@
 //! What each connected machine's rho configuration sets up for its
-//! sessions, for Settings → MCP & hooks, Plugins, Prompts and Agents: the MCP
+//! sessions, for Settings → MCP & hooks, Plugins, Skills, Prompts and Agents: the MCP
 //! servers of its `config.toml` and plugins, its hooks files with the hooks
-//! they define, its agent plugins, and the agents a session loads, as a
+//! they define, its agent plugins, the skills a session finds ([`skills`])
+//! and the agents it loads, as a
 //! session in one workspace would see them, with the entries of its
 //! `config.toml` and hooks files that the dialogs edit; and the user's
 //! global instructions, prompt templates and per-model prompts ([`prompts`]). All are read at
@@ -29,7 +30,7 @@ use rho_ui_core::{
     HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
     InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
     Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
-    PluginsUpdateResponse, PromptTemplatesListResponse,
+    PluginsUpdateResponse, PromptTemplatesListResponse, SkillsListResponse,
 };
 
 use crate::machines::MachineId;
@@ -39,6 +40,7 @@ mod changes;
 mod hooks;
 mod mcp;
 mod prompts;
+mod skills;
 
 pub(crate) use agents::{AgentChange, AgentKey};
 
@@ -47,6 +49,7 @@ use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
 pub(crate) use mcp::{McpChange, Notice as McpNotice};
 pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
+pub(crate) use skills::{Deletable, OwnSkill, SkillKey};
 
 /// Why a file's daemon didn't write it.
 pub(crate) enum Unsaved {
@@ -116,6 +119,7 @@ pub(crate) struct Reading {
     pub(crate) instructions: Answer<InstructionsFileGetResponse>,
     pub(crate) prompts: Answer<PromptTemplatesListResponse>,
     pub(crate) model_prompts: Answer<ModelPromptsListResponse>,
+    pub(crate) skills: Answer<SkillsListResponse>,
 }
 
 /// The hooks of the user's file and, read for a project, its project's,
@@ -154,6 +158,8 @@ struct MachineConfig {
     agent_changes: Changes<AgentKey, AgentChange>,
     /// The latest deletion of each global file.
     deletions: Changes<GlobalFile, ()>,
+    /// The latest deletion of each of the user's skills.
+    skill_deletions: Changes<OwnSkill, ()>,
 }
 
 impl MachineConfig {
@@ -268,6 +274,7 @@ impl Configured {
             hook_changes: Changes::default(),
             agent_changes: Changes::default(),
             deletions: Changes::default(),
+            skill_deletions: Changes::default(),
         });
         cx.notify();
     }
@@ -351,6 +358,7 @@ impl Configured {
                 user_hooks,
                 project_hooks,
                 (instructions, prompts, model_prompts),
+                skills,
             ) = futures::join!(
                 daemon.configured_mcp_servers(place),
                 daemon.mcp_config(),
@@ -360,6 +368,7 @@ impl Configured {
                 daemon.hooks_config(&HooksConfigScope::User),
                 project_hooks,
                 global,
+                daemon.skills(place),
             );
             let _ = this.update(cx, |this, cx| {
                 let Some(entry) = this.entry_mut(&id).filter(|entry| {
@@ -386,6 +395,7 @@ impl Configured {
                     instructions: instructions.into(),
                     prompts: prompts.into(),
                     model_prompts: model_prompts.into(),
+                    skills: skills.into(),
                 });
                 cx.notify();
             });
@@ -606,6 +616,12 @@ impl Configured {
             installed
         }))
     }
+}
+
+/// Only a machine whose Rho was replaced by an older one since the page read
+/// it gets here.
+fn too_old() -> DaemonError {
+    DaemonError::Refused("Rho there is too old for this.".to_owned())
 }
 
 /// What an update came to for `target`: nothing to say when it didn't
