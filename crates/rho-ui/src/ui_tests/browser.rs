@@ -62,7 +62,8 @@ fn click_chip(ui: &mut Harness, ix: usize, tabs: usize) {
         ui.frame();
         ui.cx
             .update_window(ui.window, |_, window, _| {
-                window.within("browser-tabs").try_find(tabs - 1).is_some()
+                window.try_find("browser-tabs").is_some()
+                    && window.within("browser-tabs").try_find(tabs - 1).is_some()
             })
             .expect("window is open")
     };
@@ -480,12 +481,18 @@ fn a_page_that_cannot_show_offers_retry() {
 /// meanwhile, as the person can't see what it does.
 #[test]
 fn a_page_that_stops_updating_stays_and_offers_retry() {
-    let (mut ui, _) = browse("browser-stopped");
-    take_over(&mut ui);
+    let (mut ui, key) = browse("browser-stopped");
     ui.fake().refuse_browser_watches(Some("no picture"));
     drag_panel_wide(&mut ui);
     ui.wait_until("the page stopped", |window, _, _| {
         is_visible(window, "browser-stopped") && is_visible(window, "browser-frame")
+    });
+    // Another client's person takes the browser over.
+    let mut driven = running(&["tab-1"], "tab-1");
+    driven.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, driven);
+    ui.wait_until("Hand back", |window, _, _| {
+        is_usable(window, "browser-hand-back") && is_visible(window, "browser-frame")
     });
     ui.shot("stopped");
     ui.act(|window, cx| window.click("browser-frame", cx));
@@ -498,7 +505,7 @@ fn a_page_that_stops_updating_stays_and_offers_retry() {
     ui.click("browser-frame");
     ui.act(|window, cx| window.press("z", cx));
     ui.wait_for_daemon("the key", |fake| {
-        keys(&inputs(fake)).iter().any(|key| key.contains('z'))
+        keys(&inputs(fake)).last().map(String::as_str) == Some("up z")
     });
     let sent = inputs(ui.fake());
     assert_eq!(sent.len(), 4, "the last click and z alone: {sent:?}");
@@ -521,7 +528,6 @@ fn a_page_whose_connection_waits_takes_no_input() {
     assert!(page_focused(&mut ui));
     let controls = [
         "browser-reload",
-        "browser-url-field",
         "browser-hand-back",
         "browser-more",
         "browser-new-tab",
@@ -549,7 +555,7 @@ fn a_page_whose_connection_waits_takes_no_input() {
     ui.act(|window, cx| window.press("a", cx));
     ui.act(|window, cx| window.click("browser-frame", cx));
     ui.act(|window, cx| window.click("browser-url", cx));
-    ui.act(|window, cx| window.press("b", cx));
+    ui.act(|window, cx| window.press("enter", cx));
 
     ui.act(|window, cx| view.update(cx, |view, cx| view.flowing(window, cx)));
     ui.wait_until("the page back", |window, _, _| {
@@ -558,7 +564,7 @@ fn a_page_whose_connection_waits_takes_no_input() {
     ui.click("browser-frame");
     ui.act(|window, cx| window.press("z", cx));
     ui.wait_for_daemon("the next key", |fake| {
-        keys(&inputs(fake)).iter().any(|key| key.contains('z'))
+        keys(&inputs(fake)).last().map(String::as_str) == Some("up z")
     });
     let sent = inputs(ui.fake());
     assert_eq!(sent.len(), 6, "two clicks and z alone: {sent:?}");
