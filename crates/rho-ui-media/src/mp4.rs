@@ -57,10 +57,9 @@ fn child<'a>(cancel: &AtomicBool, mut bytes: &'a [u8], kind: &[u8]) -> Result<&'
 // number of priming samples to remove from the beginning of the AAC track.
 struct Track<'a> {
     table: &'a [u8],
-    handler: &'a [u8],
+    media: &'a [u8],
     description: &'a [u8],
     scale: usize,
-    media_ticks: usize,
     start: usize,
     length: usize,
 }
@@ -68,22 +67,12 @@ struct Track<'a> {
 impl<'a> Track<'a> {
     fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         // Every track must be enabled and part of the movie.
-        let track = child(cancel, bytes, b"tkhd")?;
-        let flags = word(track, 0)?;
+        let flags = word(child(cancel, bytes, b"tkhd")?, 0)?;
         if flags & 0x03 != 0x03 {
             return Err(Unsupported);
         }
         let edit = child(cancel, child(cancel, bytes, b"edts")?, b"elst")?;
-        let length = match track[0] {
-            0 => word(track, 20)?,
-            1 if word(track, 28)? == 0 => word(track, 32)?,
-            _ => return Err(Unsupported),
-        };
-        if word(edit, 0)? != 0
-            || word(edit, 4)? != 1
-            || word(edit, 8)? != length
-            || word(edit, 16)? != 65536
-        {
+        if word(edit, 0)? != 0 || word(edit, 4)? != 1 || word(edit, 16)? != 65536 {
             return Err(Unsupported);
         }
         let media = child(cancel, bytes, b"mdia")?;
@@ -110,12 +99,11 @@ impl<'a> Track<'a> {
         }
         Ok(Self {
             table,
-            handler: child(cancel, media, b"hdlr")?.get(8..12).ok_or(Invalid)?,
+            media,
             description: tail(description, 8)?,
             scale: word(header, 12)?,
-            media_ticks: word(header, 16)?,
             start: word(edit, 12)?,
-            length,
+            length: word(edit, 8)?,
         })
     }
 
@@ -267,9 +255,9 @@ impl<'a> Movie<'a> {
                 continue;
             }
             let track = Track::parse(body, cancel)?;
-            let slot = match (track.handler, track.description.get(4..8)) {
-                (b"vide", Some(b"avc1")) => &mut v,
-                (b"soun", Some(b"mp4a")) => &mut a,
+            let slot = match track.description.get(4..8) {
+                Some(b"avc1") => &mut v,
+                Some(b"mp4a") => &mut a,
                 _ => return Err(Unsupported),
             };
             if slot.replace(track).is_some() {
@@ -288,9 +276,6 @@ impl<'a> Movie<'a> {
         check("long edge pixels", usize::from(width.max(height)), 1920)?;
         check("short edge pixels", usize::from(width.min(height)), 1080)?;
         let (samples_per_frame, duration) = timeline(&video_track, scale, video.len(), cancel)?;
-        if word(header, 16)? != video_track.length {
-            return Err(Unsupported);
-        }
         let audio = if let Some(track) = a {
             let config = audio_config(child(cancel, track.description, b"mp4a")?, cancel)?;
             // One extra 1024-sample AAC packet covers encoder priming.
@@ -302,6 +287,11 @@ impl<'a> Movie<'a> {
                 priming: track.start,
             })
         } else {
+            // The only track must describe video, not claim a sound handler.
+            let handler = child(cancel, video_track.media, b"hdlr")?;
+            if handler.get(8..12) != Some(b"vide") || word(header, 16)? != video_track.length {
+                return Err(Unsupported);
+            }
             None
         };
         Ok(Self {
@@ -323,23 +313,23 @@ fn timeline(
     cancel: &AtomicBool,
 ) -> Result<(usize, usize)> {
     let timing = child(cancel, video_track.table, b"stts")?;
-    let delta = word(timing, 12)?;
-    let ticks = delta.checked_mul(48000).ok_or(Invalid)?;
+    let ticks = word(timing, 12)?.checked_mul(48000).ok_or(Invalid)?;
     let samples_per_frame = ticks.checked_div(video_track.scale).ok_or(Invalid)?;
     if samples_per_frame == 0
         || ticks % video_track.scale != 0
         || word(timing, 4)? != 1
         || word(timing, 8)? != frames
-        || delta.checked_mul(frames).ok_or(Invalid)? != video_track.media_ticks
         || video_track.start != 0
     {
         return Err(Unsupported);
     }
     let duration = samples_per_frame.checked_mul(frames).ok_or(Invalid)?;
     check("presentation samples", duration, MAX_SAMPLES)?;
-    if video_track.length.checked_mul(48000).ok_or(Invalid)?
-        != duration.checked_mul(scale).ok_or(Invalid)?
-    {
+    // The edit has whole movie ticks. For example, libavformat writes
+    // 4,167 ms for 100 pictures at 24 fps. Keep the exact frame duration.
+    let edit = video_track.length.checked_mul(48000).ok_or(Invalid)?;
+    let picture = duration.checked_mul(scale).ok_or(Invalid)?;
+    if edit == 0 || edit.abs_diff(picture) >= 48000 {
         return Err(Unsupported);
     }
     Ok((samples_per_frame, duration))
@@ -416,15 +406,39 @@ fn rejects_bad_audio_and_inconsistent_silent_timing() {
     for (name, offset, value) in [
         (b"hdlr", 12, *b"soun"),
         (b"mvhd", 20, 500_u32.to_be_bytes()),
-        (b"tkhd", 24, 500_u32.to_be_bytes()),
-        (b"mdhd", 20, 8192_u32.to_be_bytes()),
     ] {
         let mut bytes = bars.to_vec();
         let start = bars.windows(4).position(|tag| tag == name).unwrap() + offset;
         bytes[start..start + 4].copy_from_slice(&value);
-        assert_eq!(Movie::parse(&bytes, &cancel).err(), Some(Unsupported));
         let audio = last(b"trak");
         bytes[audio..audio + 4].copy_from_slice(b"free");
         assert_eq!(Movie::parse(&bytes, &cancel).err(), Some(Unsupported));
+    }
+}
+
+/// The eight pictures span 8/24 seconds. Only the two adjacent whole
+/// millisecond edits can represent this duration, not an extra tick.
+#[test]
+fn rounds_only_the_movie_edit_not_the_frames() {
+    let mut bytes = crate::test_decoder::BARS.to_vec();
+    let first = |name: &[u8]| bytes.windows(4).position(|tag| tag == name).unwrap();
+    let movie = first(b"mvhd") + 20;
+    let edit = first(b"elst") + 12;
+    let scale = first(b"mdhd") + 16;
+    let audio = bytes.windows(4).rposition(|tag| tag == b"trak").unwrap();
+    bytes[audio..audio + 4].copy_from_slice(b"free");
+    for (rate, millis, expected) in [
+        (24_u32, 333_u32, Ok(16_000)),
+        (24, 334, Ok(16_000)),
+        (24, 335, Err(Unsupported)),
+        (8, 999, Err(Unsupported)),
+    ] {
+        // Each picture in bars.mp4 lasts 2,048 media ticks.
+        bytes[scale..scale + 4].copy_from_slice(&(rate * 2048).to_be_bytes());
+        for offset in [movie, edit] {
+            bytes[offset..offset + 4].copy_from_slice(&millis.to_be_bytes());
+        }
+        let result = Movie::parse(&bytes, &AtomicBool::new(false));
+        assert_eq!(result.map(|clip| clip.duration), expected);
     }
 }
