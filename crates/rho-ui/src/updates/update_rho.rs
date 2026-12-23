@@ -7,7 +7,10 @@ use gpui_kit::{
 };
 
 use super::{dialog, Updates};
-use crate::{machines::MachineId, rho_install::render_by_hand};
+use crate::{
+    machines::MachineId,
+    rho_install::{render_by_hand, render_check_failed},
+};
 
 /// The app's updates, for the messages all over it that ask for one.
 pub(crate) struct AppUpdates(pub(crate) Entity<Updates>);
@@ -22,6 +25,9 @@ pub(super) enum Remedy {
     /// Its daemon, which can't tell whether a newer Rho is out, so the
     /// dialog has no row for it.
     Daemon,
+    /// The check for a newer Rho again: it failed, this being why, and an
+    /// update would too.
+    Check(SharedString),
     /// This command, in a terminal there.
     ByHand(SharedString),
     /// Nothing to offer: it is updated, or a check of it is under way.
@@ -36,8 +42,9 @@ pub(crate) fn control_name(action: &str, machine: &MachineId, cx: &App) -> Share
 }
 
 /// Goes with a message that asks to update Rho on a machine: Update…,
-/// which opens the Updates dialog on it, or where Rho UI can't update it,
-/// the command that does; nothing once it is updated. It redraws the view
+/// which opens the Updates dialog on it, or why the check for a newer one
+/// failed, or where Rho UI can't update it, the command that does; nothing
+/// once it is updated. It redraws the view
 /// it is in as the updates change.
 #[derive(IntoElement)]
 pub(crate) struct UpdateRho {
@@ -88,6 +95,15 @@ impl RenderOnce for UpdateRho {
                     installs.update(cx, |installs, cx| installs.update(&machine, cx));
                 }))
                 .into_any_element()
+            }
+            Remedy::Check(why) => {
+                let retry = control_name("Retry", &machine, cx);
+                let updates = updates.read(cx);
+                let label = updates.machines.read(cx).label(&machine);
+                render_check_failed(&updates.installs, &machine, &label, &why, retry, cx)
+                    .id(id)
+                    .test_support()
+                    .into_any_element()
             }
             Remedy::ByHand(command) => {
                 let copy = control_name("Copy", &machine, cx);

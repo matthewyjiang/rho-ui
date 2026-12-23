@@ -407,6 +407,7 @@ impl UpdatesDialog {
             RowState::NotBack { .. } => said(Some(Lucide::TriangleAlert), "Didn't come back", warn),
             RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than Rho UI", warn),
             RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than Rho UI", warn),
+            RowState::CheckFailed => said(None, "Couldn't check", muted),
             RowState::Unreachable => {
                 let Item::Rho(machine) = &row.item else {
                     return said(None, "", muted);
@@ -469,6 +470,10 @@ impl UpdatesDialog {
                         .pl_7()
                         .into_any_element(),
                 );
+            }
+            (RowState::CheckFailed, Some(machine)) => {
+                let update = UpdateRho::new(&format!("unchecked-{machine}"), machine);
+                return Some(div().pl_7().child(update).into_any_element());
             }
             (RowState::Waits { tasks: n }, Some(machine)) => self.waits(machine, *n, cx),
             (RowState::Failed { why }, _) => self.failed(row, why, cx),
@@ -730,7 +735,11 @@ impl UpdatesDialog {
             OlderFix::ByHand => ("Update Rho there to connect.", vec![reconnect]),
         };
         let alert = Alert::new(SharedString::from(format!("update-older-{id}")), text);
-        Need::new(alert, buttons)
+        Need {
+            update: (fix == OlderFix::ByHand)
+                .then(|| UpdateRho::new(&format!("older-{id}"), machine)),
+            ..Need::new(alert, buttons)
+        }
     }
 
     /// `machine`'s Rho connects, but is older than this rho-ui needs: a

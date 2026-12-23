@@ -20,7 +20,11 @@ enum Check {
     UpToDate,
     /// This Rho is out.
     Out(&'static str),
-    Fails,
+    /// GitHub refuses it, until the test's folder has a file "answers":
+    /// then this Rho is out.
+    Refused(&'static str),
+    /// It is from before `--check`, as clap refuses an unknown option.
+    Unserved,
 }
 
 /// Opens the app on a daemon of another build that runs Rho `running`,
@@ -29,7 +33,8 @@ fn open(name: &'static str, dir: &Path, running: &str, installed: &str, check: C
     let (latest, available, exit) = match check {
         Check::UpToDate => (installed, false, 0),
         Check::Out(latest) => (latest, true, 0),
-        Check::Fails => ("", false, 1),
+        Check::Refused(latest) => (latest, true, 1),
+        Check::Unserved => ("", false, 2),
     };
     let rho = dir.join("rho");
     write_program(
@@ -39,10 +44,14 @@ fn open(name: &'static str, dir: &Path, running: &str, installed: &str, check: C
 case $1 in
   --version) echo "rho {installed}" ;;
   update)
-    [ {exit} = 0 ] || exit {exit}
+    if [ {exit} != 0 ] && [ ! -e {answers} ]; then
+      echo "Error: could not check the latest rho release: HTTP status client error (403 Forbidden) for url (https://api.github.com/)" >&2
+      exit {exit}
+    fi
     echo '{{"current":"{installed}","latest":"{latest}","update_available":{available},"method":"script","command":"rho update","needs_terminal":false}}' ;;
 esac
-"#
+"#,
+            answers = dir.join("answers").display(),
         ),
     );
     let daemon = FakeDaemon::start(Script::default());
@@ -110,7 +119,7 @@ fn updates_alone_says_that_rho_is_behind() {
             Check::Out("99.0.0"),
             RowState::Available,
         ),
-        ("behind-by-hand", OLDER, Check::Fails, by_hand),
+        ("behind-by-hand", OLDER, Check::Unserved, by_hand),
         ("behind-restart", needed.as_str(), Check::UpToDate, restart),
     ] {
         let mut ui = open(step, dir.path(), OLDER, installed, check);
@@ -143,6 +152,50 @@ fn updates_alone_says_that_rho_is_behind() {
             is_visible(window, "about-stop-local")
         });
         shoot(&mut ui, "about");
+    }
+}
+
+/// A check for a newer Rho that failed says why in Updates, with Retry in
+/// place of a command or an update that would fail as it did, whether or not
+/// the Rho there is older than rho-ui needs. Once GitHub answers, Retry
+/// brings the update.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_failed_check_says_why_and_retries() {
+    let local = MachineId::local();
+    let row = UpdateItem::Rho(local);
+    let needed = fit::needed().to_string();
+    for (step, version, state, place) in [
+        (
+            "check-failed-behind",
+            OLDER,
+            RowState::Behind { installed: None },
+            "behind-local-update",
+        ),
+        (
+            "check-failed",
+            needed.as_str(),
+            RowState::CheckFailed,
+            "unchecked-local-update",
+        ),
+    ] {
+        let dir = tempfile::tempdir().expect("a folder for the fake rho");
+        let check = Check::Refused("99.0.0");
+        let mut ui = open(step, dir.path(), version, version, check);
+        ui.wait_until("the failed check", |_, cx, app| {
+            row_state(app, &row, cx).as_ref() == Some(&state)
+        });
+        open_updates(&mut ui);
+        ui.act(|window, _| {
+            assert!(is_visible(window, place), "{step}");
+            assert!(!is_visible(window, "copy-rho-update-local"), "{step}");
+        });
+        shoot(&mut ui, "dialog");
+        std::fs::write(dir.path().join("answers"), "").expect("GitHub answers");
+        ui.click("retry-check-local");
+        ui.wait_until("the update out", |_, cx, app| {
+            row_state(app, &row, cx) == Some(RowState::Available)
+        });
     }
 }
 

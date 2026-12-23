@@ -9,6 +9,7 @@ Rho UI checks each machine for a newer Rho when it connects, at most once an hou
 - **Some installs need a terminal.** When the update needs one, as pacman's `sudo` does, Rho UI shows the command to copy instead. It does the same for a Cargo or mise install on Windows.
 - **Scoop installs** on this computer update without a terminal while no Rho program runs from Scoop's folder, such as `rho` in a terminal or the bridge (`rho daemon serve --http`). Scoop skips an app while one does, so Rho UI shows the command until they're closed. A global Scoop install (`scoop install -g`) always needs an administrator's terminal.
 - **Running turns finish first.** After an update, the daemon keeps running the old Rho until nothing would be cut short, and Rho UI connects again by itself once it restarts. **Restart now** in its row doesn't wait.
+- **GitHub can refuse the check.** Everyone behind one address, such as a company network, shares its 60 requests an hour. An update by Rho's install script would fail too. A Cargo, Homebrew or mise install may still update with `rho update` in a terminal.
 - **A Rho too old for `rho update --check`** gets no offer: update it once by hand.
 
 [Rho versions](./versions) lists which Rho added what.

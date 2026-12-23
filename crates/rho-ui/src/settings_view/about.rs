@@ -174,10 +174,14 @@ fn install_item(
 /// How `updates` are doing, as the footer's entry says, with a button that
 /// opens the Updates dialog.
 fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> SettingItem {
-    let summary = updates
-        .read(cx)
-        .entry(cx)
-        .map_or_else(|| "Nothing to update".to_owned(), |entry| entry.text());
+    let summary = {
+        let updates = updates.read(cx);
+        match updates.entry(cx) {
+            Some(entry) => entry.text(),
+            None if updates.check_failed(cx) => "Couldn't check for updates".to_owned(),
+            None => "Nothing to update".to_owned(),
+        }
+    };
     let (updates, machines) = (updates.clone(), machines.clone());
     SettingItem::new(
         "Updates",

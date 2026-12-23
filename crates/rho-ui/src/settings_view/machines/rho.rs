@@ -23,7 +23,7 @@ use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
     rho_install::{last_lines, render_by_hand, Change, Installs, Offer, Progress},
-    updates::tasks,
+    updates::{tasks, UpdateRho},
 };
 
 /// What a bridge machine's Rho row shows.
@@ -152,7 +152,7 @@ pub(super) fn ssh_update(
     (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
 }
 
-/// `machine`'s Rho row and, after a failed update, what it said, each
+/// `machine`'s Rho row and, after a failed update or check, why, each
 /// control named after the machine as `machines` call it.
 pub(super) fn rho_rows(
     machine: &MachineId,
@@ -165,6 +165,11 @@ pub(super) fn rho_rows(
     };
     let failure = match &shown {
         Shown::Failed { why } => Some(failure(machine, why)),
+        Shown::Runs { .. } | Shown::Older { .. }
+            if installs.read(cx).check_failure(machine).is_some() =>
+        {
+            Some(UpdateRho::new("machine-rho-unchecked", machine).into_any_element())
+        }
         _ => None,
     };
     let names = Names {
