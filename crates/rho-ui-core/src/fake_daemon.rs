@@ -862,6 +862,7 @@ pub struct Script {
 /// [`Script::long_replies`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LongReplies {
+    /// Each is a few lines.
     #[default]
     None,
     /// One more, after the replayed turns.
