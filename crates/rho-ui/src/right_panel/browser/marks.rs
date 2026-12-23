@@ -17,7 +17,7 @@ use rho_ui_core::MarkAt;
 
 use super::frame::{window_pixels, Drawn};
 use super::BrowserSurface;
-use crate::design::space;
+use crate::{design::space, themes::luminance};
 
 /// How wide a click's ping is.
 const PING: Rems = Rems(1.375);
@@ -105,10 +105,13 @@ impl BrowserSurface {
     }
 }
 
-/// Black or white, whichever is further from the theme's mark color, which a
-/// theme may have pale or dark.
+/// The luminance at which black and white contrast alike with a color, 4.58
+/// to 1: (l + 0.05)² = 0.05 × 1.05.
+const EVEN_LUMINANCE: f32 = 0.179;
+
+/// Black or white, whichever contrasts more with the theme's mark color.
 fn ink(theme: &Theme) -> Hsla {
-    if theme.info.l > 0.5 {
+    if luminance(theme.info) > EVEN_LUMINANCE {
         black()
     } else {
         white()
