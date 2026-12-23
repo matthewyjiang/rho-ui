@@ -29,6 +29,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{InputState, Paste},
+    live_region::LiveRegion,
     progress::Progress,
     skeleton::Skeleton,
     spinner::Spinner,
@@ -39,8 +40,8 @@ use gpui_kit::{
     canvas, div, img, rems, size, transparent_black, AnyElement, App, AppContext as _, AsyncApp,
     Bounds, Context, DevicePixels, DispatchPhase, Div, ElementInputHandler, Entity, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement,
-    Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
+    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString, Size,
+    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     BrowserCursor, BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, BrowserWatched,
@@ -97,6 +98,9 @@ pub(crate) struct BrowserSurface {
     url_typed: Option<Subscription>,
     /// What fits in the toolbar at its width as last laid out.
     toolbar_room: Rc<Cell<chrome::Room>>,
+    /// The tab chips' row, as scrolled.
+    tab_row: ScrollHandle,
+    revealed: Option<chrome::Revealed>,
 }
 
 /// A watch of one of the session's tabs, on one connection to its daemon.
@@ -153,6 +157,8 @@ impl BrowserSurface {
             url: None,
             url_typed: None,
             toolbar_room: Rc::default(),
+            tab_row: ScrollHandle::new(),
+            revealed: None,
         }
     }
 
@@ -227,6 +233,7 @@ impl BrowserSurface {
         }
         let browser = self.browser(cx);
         self.settle_new_tab(browser.as_ref(), cx);
+        self.settle_refusals(browser.as_ref());
         // A refused address goes with the field that showed it.
         if !driving && !takes_address(browser.as_ref()) && self.driving.opening.is_none() {
             self.driving.url_refused = None;
@@ -575,12 +582,16 @@ impl BrowserSurface {
                 // Not laid out yet: the next frame places it.
                 None => div().into_any_element(),
             },
-            (None, Some(Watch::Failed(why))) => state_of(
-                "browser-refused",
-                Icon::new(Lucide::TriangleAlert),
-                "Can't show this tab",
-                Some(why.clone()),
-            ),
+            (None, Some(Watch::Failed(why))) => v_flex()
+                .size_full()
+                .child(acting_state(
+                    "browser-refused",
+                    Icon::new(Lucide::TriangleAlert),
+                    CANNOT_SHOW,
+                    Some(why.clone()),
+                    Some(Self::retry_button(cx)),
+                ))
+                .into_any_element(),
             (None, Some(Watch::Live(viewport))) => {
                 let ratio = aspect(size(
                     DevicePixels(i32::try_from(viewport.width).unwrap_or(i32::MAX)),
@@ -592,7 +603,7 @@ impl BrowserSurface {
                     .size_full()
                     .flex()
                     .items_start()
-                    .child(Skeleton::new().w_full().aspect_ratio(ratio))
+                    .child(Skeleton::new().w_full().h_auto().aspect_ratio(ratio))
                     .into_any_element()
             }
             (None, _) => div()
@@ -708,17 +719,15 @@ fn fit(area: (u32, u32), viewport: BrowserViewport) -> f64 {
     width.min(height)
 }
 
-/// A state of the browser with no tab to show: an icon, a title, and optional detail.
-fn state_of(
-    id: &'static str,
-    icon: impl IntoElement,
-    title: &'static str,
-    text: Option<SharedString>,
-) -> AnyElement {
-    acting_state(id, icon, title, text, None)
+/// A tab whose watch the daemon refused.
+const CANNOT_SHOW: &str = "Can't show this page";
+
+/// A state of the browser with no tab to show: an icon and a title.
+fn state_of(id: &'static str, icon: impl IntoElement, title: &'static str) -> AnyElement {
+    acting_state(id, icon, title, None, None)
 }
 
-/// As [`state_of`], with `action` under the header.
+/// As [`state_of`], with optional detail, and `action` under the header.
 fn acting_state(
     id: &'static str,
     icon: impl IntoElement,
@@ -746,27 +755,8 @@ fn acting_state(
         .into_any_element()
 }
 
-/// A state of the browser said in one line under its icon: the address
-/// above says what to do.
-fn one_line(id: &'static str, icon: impl IntoElement, text: &'static str) -> AnyElement {
-    div()
-        .id(id)
-        .test_support()
-        .flex_1()
-        .min_h_0()
-        .child(
-            Empty::new().h_full().header(
-                EmptyHeader::new()
-                    .media(EmptyMedia::new().child(icon))
-                    .description(EmptyDescription::new().child(text)),
-            ),
-        )
-        .into_any_element()
-}
-
 /// Whether the address takes a URL to start `browser`: none runs or
-/// starts, as rho's take-over starts a browser that isn't running. Each
-/// such state's [`no_tab`] says to enter an address, or why it stopped.
+/// starts, as rho's take-over starts a browser that isn't running.
 fn takes_address(browser: Option<&SessionBrowser>) -> bool {
     browser.is_none_or(|browser| {
         !matches!(
@@ -781,10 +771,10 @@ fn takes_address(browser: Option<&SessionBrowser>) -> bool {
 /// open one with `new_tab`.
 fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyElement {
     let not_started = || {
-        one_line(
+        state_of(
             "browser-not-started",
             Icon::new(Lucide::Globe),
-            "Enter an address to open a browser",
+            "No page open",
         )
     };
     let Some(browser) = browser else {
@@ -794,33 +784,27 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyE
         BrowserState::Running if browser.driver == BrowserDriver::User => acting_state(
             "browser-no-tabs",
             Icon::new(Lucide::AppWindow),
-            "No tabs are open",
+            "No tabs open",
             None,
             new_tab,
         ),
         BrowserState::Running => state_of(
             "browser-no-tabs",
             Icon::new(Lucide::AppWindow),
-            "No tabs are open",
-            None,
+            "No tabs open",
         ),
-        BrowserState::Starting => state_of(
-            "browser-starting",
-            Spinner::new(),
-            "Starting the browser…",
-            None,
-        ),
+        BrowserState::Starting => state_of("browser-starting", Spinner::new(), "Starting…"),
         // How long it sat idle is rho's `[browser] unload_idle_after`,
         // which nothing on the wire says.
-        BrowserState::Unloaded => one_line(
+        BrowserState::Unloaded => state_of(
             "browser-unloaded",
             Icon::new(Lucide::Globe),
-            "The browser closed after sitting idle",
+            "Closed while idle",
         ),
-        BrowserState::Crashed => one_line(
+        BrowserState::Crashed => state_of(
             "browser-crashed",
             Icon::new(Lucide::TriangleAlert),
-            "The browser crashed",
+            "Browser crashed",
         ),
         // Not started, or a state a newer daemon added.
         _ => not_started(),
@@ -828,8 +812,22 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyE
 }
 
 impl BrowserSurface {
-    /// The line under the tab: its stream, a refused action, and, on a tab
-    /// Show asked for, where the agent is meanwhile.
+    /// Asks again for the watch the daemon refused.
+    fn retry_button(cx: &Context<'_, Self>) -> AnyElement {
+        Button::new("browser-retry")
+            .outline()
+            .small()
+            .label("Retry")
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.stop();
+                this.sync(cx);
+            }))
+            .into_any_element()
+    }
+
+    /// The line under the tab, or a new one on its way, so the page's box
+    /// keeps its size: its stream, a refused action, and, on a tab Show
+    /// asked for, where the agent is meanwhile.
     fn status_line(
         &self,
         running: Option<&SessionBrowser>,
@@ -843,23 +841,29 @@ impl BrowserSurface {
                 .id("browser-action-refused")
                 .test_support()
                 .min_w_0()
-                .truncate()
-                .text_color(theme.danger)
-                .child(why)
+                .tooltip(chrome::whole(why.clone()))
+                .child(
+                    LiveRegion::new("browser-action-refused-why", why)
+                        .truncate()
+                        .text_color(theme.danger),
+                )
         });
         // A tab Show asked for: where the agent is meanwhile.
         let elsewhere = running.and_then(|browser| {
             let current = browser.current.as_deref()?;
-            (shown != Some(current)).then_some(())?;
+            (shown? != current).then_some(())?;
             let tab = browser.tabs.iter().find(|tab| tab.tab == current)?;
             Some(chrome::title(tab).to_owned())
         });
-        (shown.is_some() || refused.is_some()).then(|| {
+        let on_page = shown.is_some() || self.driving.new_tab.is_some();
+        (on_page || refused.is_some()).then(|| {
             let drawn = shown.is_some_and(|tab| self.frames.of(tab).is_some());
             let said = match state {
-                Some(Watch::Live(_)) if drawn => "Live",
-                Some(Watch::Ended) => "The stream stopped",
-                _ => "Waiting for the page…",
+                Some(Watch::Live(_)) if drawn => Some("Live"),
+                Some(Watch::Ended) => Some("The stream stopped"),
+                // Without a frame, the page's place says it, and why.
+                Some(Watch::Failed(_)) => drawn.then_some(CANNOT_SHOW),
+                _ => Some("Waiting for the page…"),
             };
             h_flex()
                 .id("browser-status")
@@ -872,7 +876,7 @@ impl BrowserSurface {
                 .border_color(theme.border)
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .when(shown.is_some(), |line| line.child(said))
+                .children(said.filter(|_| on_page))
                 .children(refused)
                 .children(elsewhere.map(|title| {
                     div().ml_auto().min_w_0().child(
@@ -944,17 +948,30 @@ impl Render for BrowserSurface {
                     ),
             )
             // Over the body's top edge, so a page loading never resizes
-            // the frame's box, and with it the person's tabs.
+            // the frame's box, and with it the person's tabs; inside the
+            // ring that says the person drives.
             .when(loading, |body| {
                 body.child(
-                    div().absolute().top_0().left_0().right_0().child(
-                        Progress::new("browser-loading")
-                            .loading(true)
-                            .h_0p5()
-                            .rounded_none(),
-                    ),
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(transparent_black())
+                        .child(
+                            Progress::new("browser-loading")
+                                .accessibility_label("Loading")
+                                .loading(true)
+                                .h_0p5()
+                                .rounded_none(),
+                        ),
                 )
-            });
+            })
+            .children(
+                self.driving
+                    .url_refused
+                    .clone()
+                    .map(|why| chrome::refused_note(why, cx)),
+            );
         let status = self.status_line(running, shown.as_deref(), cx);
         v_flex()
             .id("browser")

@@ -9,18 +9,20 @@ use std::rc::Rc;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
+    live_region::LiveRegion,
     menu::{DropdownMenu as _, PopupMenuItem},
     spinner::Spinner,
     tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyleSized as _,
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, AnyElement, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, SharedString,
+    canvas, div, rems, AnyElement, AnyView, App, AppContext as _, Context, Entity, Focusable as _,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Role, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
@@ -37,8 +39,16 @@ const ADDRESS_MIN: Rems = Rems(9.);
 
 /// The narrowest the address gets once back and forward give it their
 /// room: enough for a short host, and the panel at its narrowest (256 px)
-/// still fits it, at 96 px of a 200 px toolbar.
+/// still fits it, at 96 px of a 204 px toolbar.
 const ADDRESS_NARROW: Rems = Rems(6.);
+
+/// The widest a tooltip of a cut text gets before it wraps, as a question's
+/// in the Agents surface.
+const WHOLE_WIDTH: Rems = Rems(24.);
+
+/// The most lines a tooltip of a cut text takes: about 600 characters, room
+/// for a long title and address, while a `data:` URL can run to megabytes.
+const WHOLE_LINES: usize = 12;
 
 /// What fits in the toolbar beside the address at its width. Take over or
 /// Hand back and the overflow menu always fit: the rest gives way first.
@@ -56,17 +66,14 @@ pub(super) enum Room {
 
 impl Room {
     /// The narrowest toolbar with room for all but the switch's label:
-    /// back, forward and reload 72 px, the switch's icon alone 20, the menu
+    /// back, forward and reload 72 px, the switch's icon alone 24, the menu
     /// 24, the address at [`ADDRESS_MIN`] 144, and the gaps, margins and
-    /// padding between 44, so 304 px at the 16 px rem, every part sized in
-    /// rems. A new control means measuring again: the toolbar's test fails
-    /// when this is short, or over a rem generous.
-    const TIGHT: Rems = Rems(19.);
-    /// What the switch's label adds to its box beside the label itself:
-    /// the button's padding and gap about its icon, past the square box
-    /// of its icon alone (Hand back labelled 81 px, alone 20, its label
-    /// 57, at the 16 px rem).
-    const LABEL_EXTRA: Rems = Rems(0.25);
+    /// padding between 44, so 308 px at the 16 px rem, every part sized in
+    /// rems. The switch's label then adds its own width alone: Hand back
+    /// labelled is 81 px, its label 57. A new control means measuring
+    /// again: the toolbar's test fails when this is short, or over a rem
+    /// generous.
+    const TIGHT: Rems = Rems(19.25);
 
     /// The room a toolbar `width` wide has, its switch's label `label`
     /// wide, at `rem` pixels a rem.
@@ -74,7 +81,7 @@ impl Room {
         let tight = Self::TIGHT.to_pixels(rem);
         if width < tight {
             Self::Narrow
-        } else if width < tight + Self::LABEL_EXTRA.to_pixels(rem) + label {
+        } else if width < tight + label {
             Self::Tight
         } else {
             Self::Full
@@ -138,6 +145,19 @@ const STEPS: [(&str, Lucide, &str, BrowserDestination); 2] = [
     ),
 ];
 
+/// The chip last scrolled into view, and what can move it out again: when
+/// one of these changes, it is scrolled to anew.
+#[derive(PartialEq)]
+pub(super) struct Revealed {
+    ix: usize,
+    /// The tab's id and title; none for a new tab on its way.
+    tab: Option<(String, String)>,
+    /// While the person drives, + takes some of the row.
+    driver: BrowserDriver,
+    /// The row's, as last laid out.
+    width: Pixels,
+}
+
 #[cfg(test)]
 impl BrowserSurface {
     /// The narrowest the address gets while back and forward show.
@@ -147,9 +167,10 @@ impl BrowserSurface {
 impl BrowserSurface {
     /// The tab chips, `shown` selected; while the person drives, each
     /// switches to its tab or closes it, and + opens a new one. A new tab
-    /// on its way shows last, selected.
+    /// on its way shows last, selected. The selected chip is scrolled into
+    /// view as it changes; the row stays where the user scrolls it.
     pub(super) fn chips(
-        &self,
+        &mut self,
         browser: &SessionBrowser,
         shown: Option<&str>,
         window: &Window,
@@ -158,6 +179,27 @@ impl BrowserSurface {
         let driving = browser.driver == BrowserDriver::User;
         let new_tab = self.driving.new_tab.is_some();
         let listed: Vec<&BrowserTab> = browser.tabs.iter().filter(|tab| !self.hides(tab)).collect();
+        let selected = if new_tab {
+            Some(listed.len())
+        } else {
+            listed
+                .iter()
+                .position(|tab| Some(tab.tab.as_str()) == shown)
+        };
+        let revealed = selected.map(|ix| Revealed {
+            ix,
+            tab: listed
+                .get(ix)
+                .map(|tab| (tab.tab.clone(), title(tab).to_owned())),
+            driver: browser.driver,
+            width: self.tab_row.bounds().size.width,
+        });
+        if self.revealed != revealed {
+            if let Some(revealed) = &revealed {
+                self.tab_row.scroll_to_item(revealed.ix);
+            }
+            self.revealed = revealed;
+        }
         let spinner = || Spinner::new().xsmall().into_any_element();
         let tabs = listed.iter().enumerate().map(|(ix, tab)| {
             let mark = if self.loads(tab) {
@@ -170,8 +212,12 @@ impl BrowserSurface {
                 Button::new(("browser-close-tab", ix))
                     .ghost()
                     .xsmall()
+                    .size_6()
                     .icon(Lucide::X)
-                    .accessibility_label("Close tab")
+                    .accessibility_label(format!("Close {}", title(tab)))
+                    .tooltip("Close tab")
+                    // Below, it would cover the toolbar.
+                    .tooltip_placement(Placement::Left)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
                         this.tab(BrowserTabAction::Close { tab: id.clone() }, cx);
@@ -182,21 +228,20 @@ impl BrowserSurface {
                 .label(SharedString::from(title(tab).to_owned()))
                 .when_some(close, Tab::suffix)
                 .disabled(!driving)
+                .tooltip(whole(if tab.title.is_empty() {
+                    tab.url.clone()
+                } else {
+                    format!("{}\n{}", tab.title, tab.url)
+                }))
         });
         let opening = new_tab.then(|| Tab::new().prefix(spinner()).label("New tab"));
         let tabs = tabs.chain(opening);
-        let selected = if new_tab {
-            Some(listed.len())
-        } else {
-            listed
-                .iter()
-                .position(|tab| Some(tab.tab.as_str()) == shown)
-        };
         let ids: Vec<String> = listed.iter().map(|tab| tab.tab.clone()).collect();
         TabBar::new("browser-tabs")
             .folder()
             .small()
             .max_width(rems(13.).to_pixels(window.rem_size()))
+            .track_scroll(&self.tab_row)
             .children(tabs)
             .when_some(selected, TabBar::selected_index)
             .when(driving, |bar| {
@@ -205,8 +250,15 @@ impl BrowserSurface {
                         this.tab(BrowserTabAction::Activate { tab: tab.clone() }, cx);
                     }
                 }))
-                // One new tab at a time: its answer fills in the chip.
-                .suffix(new_tab_button(cx).disabled(new_tab))
+                // One new tab at a time: its answer fills in the chip. +
+                // ends where the overflow menu does, below it.
+                .suffix(
+                    div()
+                        .flex_none()
+                        .pl(space::PART)
+                        .pr(space::SIBLING)
+                        .child(new_tab_button(cx).disabled(new_tab)),
+                )
             })
             .into_any_element()
     }
@@ -232,6 +284,8 @@ impl BrowserSurface {
                 .icon(icon)
                 .disabled(!steps_act)
                 .accessibility_label(label)
+                .tooltip(label)
+                .tooltip_placement(Placement::Bottom)
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(to.clone(), cx)))
         };
         let [back, forward] = STEPS.map(|(id, icon, label, to)| nav(id, icon, label, to));
@@ -243,8 +297,8 @@ impl BrowserSurface {
         );
         // A person types an address while they drive, to start a browser
         // that isn't running, which takes it over, and while that starts.
-        let typed =
-            driving || takes_address(self.browser(cx).as_ref()) || self.driving.opening.is_some();
+        let stopped = takes_address(self.browser(cx).as_ref());
+        let typed = driving || stopped || self.driving.opening.is_some();
         let min = if room == Room::Narrow {
             ADDRESS_NARROW
         } else {
@@ -295,7 +349,7 @@ impl BrowserSurface {
             .child(reload)
             .child(address)
             .children(driver)
-            .child(more_menu(steps, cx))
+            .child(more_menu(steps, stopped, cx))
             .into_any_element()
     }
 
@@ -304,14 +358,20 @@ impl BrowserSurface {
     fn address(url: Option<&str>, min: Rems, line: IconLine, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let secure = url.is_some_and(|url| url.starts_with("https://"));
-        let address = url.map_or_else(
-            || SharedString::from("No page"),
-            |url| SharedString::from(url.trim_start_matches("https://").to_owned()),
-        );
+        let address = url.map_or_else(SharedString::default, |url| {
+            SharedString::from(url.trim_start_matches("https://").to_owned())
+        });
+        let named = if address.is_empty() {
+            SharedString::from("Address")
+        } else {
+            SharedString::from(format!("Address: {address}"))
+        };
         h_flex()
             .id("browser-url")
             .test_support()
-            .aria_label(address.clone())
+            .role(Role::Label)
+            .aria_label(named)
+            .when_some(url.map(str::to_owned), |this, url| this.tooltip(whole(url)))
             .flex_1()
             .min_w(min)
             .input_h(TOOL)
@@ -321,11 +381,7 @@ impl BrowserSurface {
             .rounded(theme.radius)
             .border_1()
             .border_color(theme.input)
-            .text_color(if url.is_some() {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
+            .text_color(theme.foreground)
             .when(secure, |this| {
                 this.child(
                     Icon::new(Lucide::Lock)
@@ -338,7 +394,7 @@ impl BrowserSurface {
     }
 
     /// The address as a field the person types a URL into, Enter loading
-    /// it; a refused one says why under it.
+    /// it; [`refused_note`] says why one was refused.
     fn url_field(
         &mut self,
         url: Option<&str>,
@@ -352,22 +408,16 @@ impl BrowserSurface {
         if !typing && field.read(cx).value() != url {
             field.update(cx, |field, cx| field.set_value(url.to_owned(), window, cx));
         }
-        let theme = cx.theme();
         v_flex()
             .flex_1()
             .min_w(min)
             .mx(space::PART)
-            .child(Input::new(&field).id("browser-url-field").with_size(TOOL))
-            .when_some(self.driving.url_refused.clone(), |this, why| {
-                this.child(
-                    div()
-                        .id("browser-url-refused")
-                        .test_support()
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(why),
-                )
-            })
+            .child(
+                Input::new(&field)
+                    .id("browser-url-field")
+                    .aria_label("Address")
+                    .with_size(TOOL),
+            )
             .into_any_element()
     }
 
@@ -380,15 +430,26 @@ impl BrowserSurface {
         if let Some(field) = &self.url {
             return field.clone();
         }
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Enter a URL"));
-        let typed = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                let url = field.read(cx).value().to_string();
-                if !url.trim().is_empty() {
-                    this.enter_url(url, cx);
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Enter address"));
+        let typed = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let url = field.read(cx).value().to_string();
+                    if !url.trim().is_empty() {
+                        this.enter_url(url, cx);
+                    }
                 }
-            }
-        });
+                InputEvent::Change => this.forget_url_refusal(cx),
+                // The field shows the tab's own address again. One whose
+                // window alone lost the keyboard keeps what was typed.
+                InputEvent::Blur if !field.focus_handle(cx).is_focused(window) => {
+                    this.forget_url_refusal(cx);
+                }
+                _ => {}
+            },
+        );
         self.url = Some(field.clone());
         self.url_typed = Some(typed);
         field
@@ -398,19 +459,33 @@ impl BrowserSurface {
     fn driver_switch(switch: Switch, room: Room, cx: &Context<'_, Self>) -> AnyElement {
         let button = Button::new(switch.id)
             .xsmall()
+            .h_6()
+            .min_w_6()
             .flex_none()
             .icon(switch.icon)
             .map(|button| {
                 if room == Room::Full {
                     button.label(switch.label)
                 } else {
-                    button.tooltip(switch.label)
+                    button
+                        .tooltip(switch.label)
+                        .tooltip_placement(Placement::Bottom)
                 }
             })
             .accessibility_label(switch.label);
         if switch.driver == BrowserDriver::User {
+            let theme = cx.theme();
+            // Kit's success button with a stronger label: its own is 4.37:1
+            // on its tint in the light theme, under WCAG's 4.5 for text.
+            let label = theme.success.blend(theme.foreground.opacity(0.25));
             button
-                .success()
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(theme.success)
+                        .foreground(label)
+                        .hover(theme.success.opacity(0.3))
+                        .active(theme.success.opacity(0.4)),
+                )
                 .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx)))
         } else {
             button
@@ -443,14 +518,61 @@ pub(super) fn title(tab: &BrowserTab) -> &str {
     }
 }
 
+/// A tooltip of `text`, which its element cuts.
+pub(super) fn whole(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    crate::tooltip::unless_menu(move || {
+        Tooltip::new(text.clone())
+            .max_w(WHOLE_WIDTH)
+            .line_clamp(WHOLE_LINES)
+            .text_ellipsis()
+    })
+}
+
+/// Why the daemon refused a typed address, floating at the top of the body,
+/// under the toolbar: it takes no room, as the page would resize to what is
+/// left. Beside it the page still takes the pointer.
+pub(super) fn refused_note(why: SharedString, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    h_flex()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .p(space::SIBLING)
+        .justify_center()
+        .child(
+            div()
+                .id("browser-url-refused")
+                .test_support()
+                .occlude()
+                .min_w_0()
+                .px(space::SIBLING)
+                .py(space::PART)
+                .bg(theme.popover)
+                .border_1()
+                .border_color(theme.border)
+                .rounded(theme.radius)
+                .shadow_md()
+                .text_xs()
+                .text_color(theme.danger)
+                .child(LiveRegion::new("browser-url-refused-why", why)),
+        )
+}
+
 /// + after the chips, which opens a tab.
 fn new_tab_button(cx: &Context<'_, BrowserSurface>) -> Button {
     Button::new("browser-new-tab")
         .ghost()
         .xsmall()
+        .size_6()
         .icon(Lucide::Plus)
         .accessibility_label("New tab")
         .tooltip("New tab")
+        // Below, it would cover Hand back.
+        .tooltip_placement(Placement::Left)
         .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
 }
 
@@ -462,14 +584,21 @@ struct Steps {
 }
 
 /// The overflow menu: back and forward when the toolbar has no room for
-/// them (`steps`), and Close browser, whoever drives.
-fn more_menu(steps: Option<Steps>, cx: &Context<'_, BrowserSurface>) -> impl IntoElement {
+/// them (`steps`), and Close browser, whoever drives, greyed out once the
+/// browser `stopped`.
+fn more_menu(
+    steps: Option<Steps>,
+    stopped: bool,
+    cx: &Context<'_, BrowserSurface>,
+) -> impl IntoElement {
     let surface = cx.entity().downgrade();
     Button::new("browser-more")
         .ghost()
         .with_size(TOOL)
         .icon(Lucide::EllipsisVertical)
         .accessibility_label("More")
+        .tooltip("More")
+        .tooltip_placement(Placement::Bottom)
         .dropdown_menu(move |menu, _, _| {
             let menu = match steps {
                 Some(steps) => STEPS
@@ -493,6 +622,7 @@ fn more_menu(steps: Option<Steps>, cx: &Context<'_, BrowserSurface>) -> impl Int
             menu.item(
                 PopupMenuItem::new("Close browser")
                     .icon(Icon::new(Lucide::X))
+                    .disabled(stopped)
                     .on_click(move |_, _, cx| {
                         let _ = surface.update(cx, BrowserSurface::close_browser);
                     }),
