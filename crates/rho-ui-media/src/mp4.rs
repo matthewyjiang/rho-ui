@@ -1,6 +1,6 @@
 //! Flat ISO BMFF sample tables. Resolve packet slices here, so that native
 //! codecs never get a container, external reference or media source resolver.
-use crate::Error::{self, Invalid, Unsupported};
+use crate::Error::{self, Invalid, LengthMismatch, Unsupported};
 use crate::{check, checkpoint, MAX_SAMPLES, SECONDS};
 use std::sync::atomic::AtomicBool;
 type Result<T> = std::result::Result<T, Error>;
@@ -19,6 +19,7 @@ pub(super) struct Aac<'a> {
     pub config: &'a [u8],
     pub packets: Vec<&'a [u8]>,
     pub priming: usize,
+    pub playable: usize,
 }
 
 fn word(bytes: &[u8], offset: usize) -> Result<usize> {
@@ -280,11 +281,19 @@ impl<'a> Movie<'a> {
             let config = audio_config(child(cancel, track.description, b"mp4a")?, cancel)?;
             // One extra 1024-sample AAC packet covers encoder priming.
             let packets = track.packets(data, base, cancel, MAX_SAMPLES.div_ceil(1024) + 1)?;
-            check_audio(&track, video_track.length, duration, packets.len(), cancel)?;
+            let playable = check_audio(
+                &track,
+                video_track.length,
+                scale,
+                duration,
+                packets.len(),
+                cancel,
+            )?;
             Some(Aac {
                 config,
                 packets,
                 priming: track.start,
+                playable,
             })
         } else {
             // The only track must describe video, not claim a sound handler.
@@ -338,10 +347,11 @@ fn timeline(
 fn check_audio(
     audio_track: &Track<'_>,
     video_length: usize,
+    movie_scale: usize,
     duration: usize,
     packets: usize,
     cancel: &AtomicBool,
-) -> Result<()> {
+) -> Result<usize> {
     let times = rows(child(cancel, audio_track.table, b"stts")?, 4, 8)?;
     let mut remaining = packets;
     let mut samples = 0usize;
@@ -363,17 +373,25 @@ fn check_audio(
     if remaining != 0 {
         return Err(Invalid);
     }
-    let priming = audio_track.start;
-    if audio_track.scale != 48000
-        || audio_track.length != video_length
-        || duration.checked_add(priming).ok_or(Invalid)?.div_ceil(1024) != packets
-    {
+    if audio_track.scale != 48000 {
         return Err(Unsupported);
     }
-    if priming.checked_add(duration).ok_or(Invalid)? > samples {
-        return Err(Invalid);
+    // FFmpeg 4.4 rounds the audio edit down and the picture edit up.
+    // Measure any actual shortfall separately, before AAC block padding.
+    if audio_track.length == 0
+        || !matches!(video_length.checked_sub(audio_track.length), Some(0 | 1))
+    {
+        return Err(LengthMismatch);
     }
-    Ok(())
+    let available = samples.checked_sub(audio_track.start).ok_or(Invalid)?;
+    let playable = duration.min(available);
+    if playable == 0
+        || duration - playable > 48_000 / movie_scale
+        || (audio_track.start + playable).div_ceil(1024) != packets
+    {
+        return Err(LengthMismatch);
+    }
+    Ok(playable)
 }
 
 /// Only an absent sound track is silent. A bad track or a picture whose
@@ -392,7 +410,6 @@ fn rejects_bad_audio_and_inconsistent_silent_timing() {
         (asc, [0x11, 0x90], Unsupported), // stereo
         (asc, [0x12, 0x08], Unsupported), // 44.1 kHz
         (last(b"mp4a"), *b"XX", Unsupported),
-        (last(b"elst") + 14, [0, 0], Unsupported),
         (last(b"stts") + 14, [0, 0], Invalid),
     ] {
         let mut bytes = bars.to_vec();
@@ -413,6 +430,22 @@ fn rejects_bad_audio_and_inconsistent_silent_timing() {
         let audio = last(b"trak");
         bytes[audio..audio + 4].copy_from_slice(b"free");
         assert_eq!(Movie::parse(&bytes, &cancel).err(), Some(Unsupported));
+    }
+}
+
+/// The sound edit may round down by one movie tick, never two or up.
+#[test]
+fn only_one_tick_shorter_is_rounding() {
+    let mut bytes = crate::test_decoder::BARS.to_vec();
+    let edit = bytes.windows(4).rposition(|name| name == b"elst").unwrap() + 12;
+    for (length, expected) in [
+        (999_u32, Ok(48_000)),
+        (998, Err(LengthMismatch)),
+        (1001, Err(LengthMismatch)),
+    ] {
+        bytes[edit..edit + 4].copy_from_slice(&length.to_be_bytes());
+        let movie = Movie::parse(&bytes, &AtomicBool::new(false));
+        assert_eq!(movie.map(|m| m.audio.unwrap().playable), expected);
     }
 }
 
