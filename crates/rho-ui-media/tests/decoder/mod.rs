@@ -15,16 +15,24 @@ pub(super) fn serial() -> MutexGuard<'static, ()> {
     SLOT.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Whether a missing decoder or sound library fails the tests. CI sets it, as
+/// it has both everywhere; without it, tests pass where there is none.
+pub(super) fn required() -> bool {
+    std::env::var("RHO_UI_REQUIRE_MEDIA").as_deref() == Ok("1")
+}
+
 /// [`serial`], for a test that times a decode: it decodes a clip first. A
 /// process's first decode loads the system's codecs, which on Windows CI took
-/// all of [`decode`]'s 10 s. Whether there is a decoder is the test's to find.
+/// all of [`decode`]'s 10 s. Whether there is a decoder is the test's to find,
+/// unless one is [`required`].
 pub(super) fn started() -> MutexGuard<'static, ()> {
     /// Only a stuck decoder takes this long: over 5 times the slowest start
     /// seen, 10.3 s.
     const STUCK: Duration = Duration::from_secs(60);
     let serial = serial();
     match decode_within(STUCK, BARS) {
-        Ok(_) | Err(Error::Unavailable(_)) => serial,
+        Ok(_) => serial,
+        Err(Error::Unavailable(_)) if !required() => serial,
         Err(error) => panic!("{error:?}; decoder: {}", progress()),
     }
 }

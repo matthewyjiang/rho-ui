@@ -131,6 +131,11 @@ fn unavailable(ui: &mut Harness) -> bool {
                 "decoder: {decoder}; {seen}"
             );
         });
+        // As rho-ui-media's tests (its tests/decoder/mod.rs).
+        assert!(
+            std::env::var("RHO_UI_REQUIRE_MEDIA").as_deref() != Ok("1"),
+            "no decoder: {seen}"
+        );
         std::io::Write::write_all(
             &mut std::io::stderr(),
             b"video: no system decoder; fallback verified\n",
