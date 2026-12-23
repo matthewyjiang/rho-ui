@@ -226,14 +226,8 @@ impl Installs {
     /// terminal.
     pub(crate) fn offers_daemon_update(&self, machine: &MachineId, cx: &App) -> bool {
         let found = matches!(
-            self.states.get(machine),
-            Some(State::Checked {
-                check: RhoCheck::Installed {
-                    update: Update::UpToDate | Update::InTerminal { .. },
-                    ..
-                },
-                ..
-            })
+            self.found(machine),
+            Some((_, Update::UpToDate | Update::InTerminal { .. }))
         );
         !found && self.updates_through_daemon(machine, cx)
     }
@@ -467,7 +461,12 @@ impl Installs {
                     return;
                 }
             };
-        let last = self.states.remove(machine).map(Box::new);
+        // What was found before a change says nothing of the rho it left.
+        let last = self
+            .states
+            .remove(machine)
+            .filter(|state| !matches!(state, State::Changing(_)))
+            .map(Box::new);
         self.states
             .insert(machine.clone(), State::Checking { last });
         cx.notify();
