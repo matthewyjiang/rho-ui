@@ -318,14 +318,24 @@ fn the_picker_signs_claude_code_in() {
 }
 
 /// The dialog goes with its connection, whether its sign-in runs or has
-/// failed, and leaves the way back to Rho in reach. It works again after.
+/// failed, and leaves the way back to Rho in reach. The rest of a code
+/// half typed there goes on in no message. It works again after.
 #[test]
 fn the_dialog_closes_as_rho_stops() {
     let daemon = FakeDaemon::start(Script::default());
     daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
     keep(&daemon, &["old"]);
     let mut ui = open("agent-sign-in-stopped", daemon);
+    // GPUI tells of a focus that moves only in the active window.
+    ui.act(|window, _| window.activate_window());
     ui.open_draft();
+    let app = ui.app.clone();
+    let has_message = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let draft = app.read(cx).draft().expect("a draft");
+            draft.read(cx).has_message(cx)
+        })
+    };
     for fails_first in [false, true] {
         search_claude(&mut ui);
         ui.wait_until("the offer", |window, _, _| is_usable(window, PICKER));
@@ -336,9 +346,23 @@ fn the_dialog_closes_as_rho_stops() {
             ui.wait_until("why it failed", |window, _, _| {
                 is_usable(window, "agent-sign-in-retry")
             });
+        } else {
+            ui.click("agent-sign-in-code");
+            ui.act(|window, cx| window.input("half", cx));
         }
         ui.fake().stop();
         wait_gone(&mut ui, "agent-sign-in");
+        if !fails_first {
+            ui.act(|window, cx| {
+                let draft = app.read(cx).draft().expect("a draft");
+                window.focus(&draft.read(cx).composer_focus_handle(cx), cx);
+            });
+            ui.act(|window, cx| window.press("k->k", cx));
+            assert!(!has_message(&mut ui), "the rest of the code");
+            ui.act(|window, cx| window.press("secondary-l", cx));
+            ui.act(|window, cx| window.press("k->k", cx));
+            assert!(has_message(&mut ui), "the message box, asked for");
+        }
         ui.wait_until("Start", |window, _, _| {
             is_usable(window, "start-daemon-local")
         });
@@ -394,6 +418,7 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
     let daemon = FakeDaemon::start(Script::default());
     daemon.sign_in_agents(RuntimeSignInState::SignedOut, RuntimeSignInState::SignedOut);
     let mut ui = open("agent-sign-in-turn", daemon);
+    ui.act(|window, _| window.activate_window());
     draft_on_claude(&mut ui, "default");
     ui.send("hello");
     ui.wait_until("the way on", |window, _, _| {
@@ -421,6 +446,14 @@ fn a_turn_signed_out_signs_in_and_goes_again() {
             && is_usable(window, "turn-retry")
     });
     shots(&mut ui, "signed-in");
+    // Its code went with Sign in, so the message box takes what is typed.
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session");
+        window.focus(&view.read(cx).composer_focus_handle(cx), cx);
+    });
+    ui.act(|window, cx| window.press("k->k", cx));
+    assert_eq!(ui.composer_text(), "k");
     ui.click("turn-retry");
     // The scripted turn runs as far as its approval.
     ui.wait_for_session("the turn under way", |session| {

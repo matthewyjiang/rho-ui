@@ -32,6 +32,7 @@ use crate::design::{problem_line, space};
 use crate::keys;
 use crate::machines::MachineId;
 use crate::sign_in::daemon_elsewhere;
+use crate::view_focus::guard_secret;
 
 /// The dialog's width, in rems so it follows the UI scale: setup's column,
 /// with the dialog's own padding.
@@ -72,7 +73,8 @@ pub(crate) struct AgentSignIn {
     auths: Entity<Auths>,
     machine: MachineId,
     runtime: Runtime,
-    /// Emptied as its code goes, and never kept.
+    /// Emptied as its code goes, and on Retry. Not as a sign-in fails: the
+    /// user may be typing on ([`guard_secret`]).
     code: Entity<InputState>,
     /// Why the last sign-in failed, until the next starts.
     failed: Option<Ended>,
@@ -125,6 +127,7 @@ impl AgentSignIn {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("Code"));
+        guard_secret(&code, window, cx);
         let subscriptions = [
             cx.observe_in(auths, window, |this, _, window, cx| {
                 this.on_change(window, cx);
@@ -208,6 +211,8 @@ impl AgentSignIn {
     }
 
     fn retry(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.code
+            .update(cx, |code, cx| code.set_value("", window, cx));
         if !matches!(self.failed, Some(Ended::Busy)) {
             self.start_over(window, cx);
             return;
@@ -225,7 +230,7 @@ impl AgentSignIn {
         &mut self,
         _: &Entity<Auths>,
         event: &AuthsEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let (machine, runtime, ended) = match event {
@@ -257,8 +262,6 @@ impl AgentSignIn {
             Err(Ended::Cancelled) => self.start(cx),
             Err(failed) => {
                 self.failed = Some(failed.clone());
-                self.code
-                    .update(cx, |code, cx| code.set_value("", window, cx));
                 cx.notify();
             }
         }
