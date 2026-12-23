@@ -252,29 +252,29 @@ fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
         },
     );
     ui.open_old_session();
-    let long = ui.session().entries().len() - 1;
     ui.send("list the files");
     ui.wait_until("the turn waits", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+    let sent = |entry: &Entry| matches!(entry, Entry::User(_));
+    let prompt = ui.session().entries().iter().rposition(sent);
+    let prompt = prompt.expect("the prompt sent");
     let app = ui.app.clone();
     ui.cx.update(|cx| {
+        let mut settings = cx.global::<Settings>().clone();
+        settings.smooth_scroll = SmoothScroll::Off;
+        settings.apply(cx);
         let view = app.read(cx).active_session().expect("a session is open");
-        let transcript = view.read(cx).transcript();
-        let scroller = transcript.scroller().clone();
         view.update(cx, |view, cx| {
-            view.transcript().scroll_to_entry(long, cx);
-        });
-        scroller.update(cx, |scroller, cx| {
-            let read = ListOffset {
-                item_ix: scroller.logical_scroll_top().item_ix,
-                offset_in_item: px(900.),
-            };
-            scroller.scroll_to_offset(read, cx)
+            view.transcript().scroll_to_entry(prompt, cx);
         });
     });
+    ui.frame();
+    ui.act(|window, cx| {
+        Scrolls::Wheel(300.).go(window, cx);
+    });
     ui.settle();
-    let prompt = SharedString::from(format!("user-{}", long + 1));
+    let prompt = SharedString::from(format!("user-{prompt}"));
     let top =
         |ui: &mut Harness| ui.bounds_of(prompt.clone()).top() - ui.bounds_of("transcript").top();
     let read = top(&mut ui);

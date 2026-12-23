@@ -10,10 +10,7 @@
 
 use std::{ops::Range, rc::Rc};
 
-use gpui_kit::{
-    canvas, div, size, AnyElement, App, AvailableSpace, IntoElement, ListOffset,
-    ParentElement as _, Pixels, Styled as _, Window,
-};
+use gpui_kit::{canvas, AnyElement, App, IntoElement, ListOffset, Pixels, Styled as _, Window};
 
 use super::{scroll::Spot, Transcript};
 use crate::parts::Edit;
@@ -42,13 +39,17 @@ struct Height {
 }
 
 impl Heights {
-    /// Notes that `item` is `height` tall in a view `width` wide. At
-    /// another width every item is another height.
-    pub(super) fn note(&mut self, item: usize, height: Pixels, width: Pixels) {
+    /// The view is `width` wide. At another width every item is another
+    /// height.
+    pub(super) fn set_width(&mut self, width: Pixels) {
         if self.width != width {
             self.width = width;
             self.remeasure(0..self.items.len());
         }
+    }
+
+    /// Notes that `item` is `height` tall.
+    pub(super) fn note(&mut self, item: usize, height: Pixels) {
         if let Some(noted) = self.items.get_mut(item) {
             *noted = Some(Height {
                 height,
@@ -70,7 +71,7 @@ impl Heights {
     }
 
     /// How tall `item` is, if it was laid out as it is now.
-    fn of(&self, item: usize) -> Option<Pixels> {
+    pub(super) fn of(&self, item: usize) -> Option<Pixels> {
         let noted = (*self.items.get(item)?)?;
         (!noted.stale).then_some(noted.height)
     }
@@ -184,19 +185,7 @@ impl Transcript {
                             return;
                         }
                         None => {
-                            let space = size(
-                                AvailableSpace::Definite(view.width),
-                                AvailableSpace::MinContent,
-                            );
-                            let height = div()
-                                .w_full()
-                                // As the scroller's list pads its rows.
-                                .px_4()
-                                .child(build(item, window, cx))
-                                .into_any_element()
-                                .layout_as_root(space, window, cx)
-                                .height;
-                            scroll.heights.borrow_mut().note(item, height, view.width);
+                            let height = scroll.lay_out(item, &build, window, cx);
                             laid_out += height;
                             rows += 1;
                             height

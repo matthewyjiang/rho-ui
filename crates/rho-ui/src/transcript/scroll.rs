@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, point, px, size, AnyElement, App, Bounds, Div, Entity, HitboxBehavior,
+    canvas, div, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity, HitboxBehavior,
     IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point, ScrollEvent,
     SharedString, StyleRefinement, Styled, TouchPhase, Window,
 };
@@ -58,8 +58,8 @@ pub(super) struct Scroll {
     /// Where the scroller shows them.
     view: Rc<Cell<Bounds<Pixels>>>,
     /// Where an item was put since the list was laid out. The list can't
-    /// start above an item by a distance, as how tall those before it are
-    /// shows only as they are drawn: until then it is at the one before.
+    /// start above an item by a distance: until [`Self::place`] measures those
+    /// before it, it is at the one before.
     pub(super) put: Rc<Cell<Option<Spot>>>,
     wheel: Rc<Cell<Wheel>>,
     /// The axis of the gesture that turns it, told as Kit tells it.
@@ -103,32 +103,16 @@ impl Scroll {
             .relative()
             .w_full()
             .child(row)
-            .on_prepaint(move |bounds, window, cx| this.drew(item, bounds, window, cx))
+            .on_prepaint(move |bounds, window, _| this.drew(item, bounds, window))
     }
 
-    fn drew(&self, item: usize, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    fn drew(&self, item: usize, bounds: Bounds<Pixels>, window: &Window) {
         let view = window.content_mask().bounds;
         self.view.set(view);
-        self.heights
-            .borrow_mut()
-            .note(item, bounds.size.height, view.size.width);
+        self.heights.borrow_mut().note(item, bounds.size.height);
         if bounds.intersects(&view) {
             self.drawn.borrow_mut().insert(item, bounds);
         }
-        let below = |put: &Spot| put.down > Pixels::ZERO && put.item == item + 1;
-        let Some(Spot { down, .. }) = self.put.get().filter(below) else {
-            return;
-        };
-        self.put.set(None);
-        // The list lays its items out again from there.
-        self.drawn.borrow_mut().clear();
-        window.request_autoscroll(Bounds::new(
-            point(view.left(), bounds.bottom() - down),
-            size(view.size.width, view.size.height),
-        ));
-        // The list scrolls without telling the scroller.
-        let scroller = self.scroller.clone();
-        window.defer(cx, move |_, cx| scroller.update(cx, |_, cx| cx.notify()));
     }
 
     /// The list is about to be laid out `width` wide. At another width its
@@ -138,12 +122,53 @@ impl Scroll {
         let (was, _) = self.width.get();
         let resized = was != width && was != Pixels::ZERO;
         self.width.set((width, resized));
-        if !resized || !self.is_scrolled_up(cx) {
-            return;
-        }
-        if !self.keep_first(cx) {
+        if resized && self.is_scrolled_up(cx) && !self.keep_first(cx) {
             self.scroller.update(cx, MessageScrollerState::remeasure);
         }
+        self.heights.borrow_mut().set_width(width);
+    }
+
+    /// Scrolls to where the item put somewhere goes, measuring those above it
+    /// in view, right before the list is laid out.
+    fn place(&self, build: &BuildItem, window: &mut Window, cx: &mut App) {
+        let Some(Spot { item, down }) = self.put.get().filter(|put| put.down > Pixels::ZERO) else {
+            return;
+        };
+        let (mut first, mut above) = (item, Pixels::ZERO);
+        while above < down && first > 0 {
+            first -= 1;
+            let known = self.heights.borrow().of(first);
+            above += known.unwrap_or_else(|| self.lay_out(first, build, window, cx));
+        }
+        self.to(
+            ListOffset {
+                item_ix: first,
+                offset_in_item: (above - down).max(Pixels::ZERO),
+            },
+            cx,
+        );
+    }
+
+    /// Lays out `item` as the list does, noting how tall that is.
+    pub(super) fn lay_out(
+        &self,
+        item: usize,
+        build: &BuildItem,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pixels {
+        let (width, _) = self.width.get();
+        let space = size(AvailableSpace::Definite(width), AvailableSpace::MinContent);
+        let height = div()
+            .w_full()
+            // As the list pads its rows.
+            .px_4()
+            .child(build(item, window, cx))
+            .into_any_element()
+            .layout_as_root(space, window, cx)
+            .height;
+        self.heights.borrow_mut().note(item, height);
+        height
     }
 
     /// Keeps the first item that starts in view where it is, whatever the
@@ -428,6 +453,7 @@ impl Transcript {
                 .child(build(item, window, cx))
                 .into_any_element()
         });
+        let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
         let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
@@ -451,21 +477,27 @@ impl Transcript {
         div()
             .relative()
             .size_full()
-            .child(self.under(on_wheel))
+            .child(under)
             .child(scroller)
             .child(ahead)
             .vertical_scrollbar(&self.scroll)
     }
 
-    /// What goes under the scroller, and before it: it tells how wide the
-    /// scroller is about to be laid out, and hears the wheel, which Kit keeps
-    /// from everything around the scroller. `on_wheel` is called then too.
-    fn under(&self, on_wheel: impl Fn(&mut Window, &mut App) + 'static) -> impl IntoElement {
+    /// What goes under the scroller, and before it: it keeps what is read in
+    /// place as the scroller is about to be laid out, and hears the wheel,
+    /// which Kit keeps from everything around the scroller. `on_wheel` is
+    /// called then too.
+    fn under(
+        &self,
+        build: BuildItem,
+        on_wheel: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> impl IntoElement {
         let scroll = self.scroll.clone();
         let wheeled = self.scroll.clone();
         canvas(
             move |bounds, window, cx| {
                 scroll.lays_out(bounds.size.width, cx);
+                scroll.place(&build, window, cx);
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
             move |_, hitbox, window, _| {
