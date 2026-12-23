@@ -2919,7 +2919,7 @@ fn pages_grow_within_a_long_turn() {
         update(json!({"type": "tool_call", "id": id, "title": "read", "kind": "read"})).event
     };
     let mut session = Session::new(SessionId::from("s1"));
-    session.attached(attach_response(JobState::Idle, 2));
+    session.attached(attach_response(JobState::Idle, 0));
     let mut through = Earlier::new(EntryId::new("e9"));
     let first = through.page_bytes;
     session.earlier = Some(through.clone());
