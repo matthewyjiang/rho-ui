@@ -296,8 +296,8 @@ impl BrowserSurface {
         );
         // A person types an address while they drive, to start a browser
         // that isn't running, which takes it over, and while that starts.
-        let stopped = takes_address(self.browser(cx).as_ref());
-        let typed = driving || stopped || self.driving.opening.is_some();
+        let browser = self.browser(cx);
+        let typed = driving || takes_address(browser.as_ref()) || self.driving.opening.is_some();
         let min = if room == Room::Narrow {
             ADDRESS_NARROW
         } else {
@@ -348,7 +348,7 @@ impl BrowserSurface {
             .child(reload)
             .child(address)
             .children(driver)
-            .child(more_menu(steps, stopped, cx))
+            .child(more_menu(steps, browser.as_ref(), cx))
             .into_any_element()
     }
 
@@ -583,14 +583,15 @@ struct Steps {
 }
 
 /// The overflow menu: back and forward when the toolbar has no room for
-/// them (`steps`), and Close browser, whoever drives, greyed out once the
-/// browser `stopped`.
+/// them (`steps`), and Close browser, whoever drives, greyed out while no
+/// `browser` runs or starts.
 fn more_menu(
     steps: Option<Steps>,
-    stopped: bool,
+    browser: Option<&SessionBrowser>,
     cx: &Context<'_, BrowserSurface>,
 ) -> impl IntoElement {
     let surface = cx.entity().downgrade();
+    let stopped = takes_address(browser);
     Button::new("browser-more")
         .ghost()
         .with_size(TOOL)

@@ -318,7 +318,7 @@ fn the_panel_follows_the_agents_tab() {
             ui.frame();
             ui.cx
                 .update_window(ui.window, |_, window, _| {
-                    let row = window.find("browser-tabs").bounds();
+                    let row = window.find("browser").bounds();
                     let chip = window.within("browser-tabs").try_find(ix);
                     chip.is_some_and(|chip| {
                         let chip = chip.bounds();
