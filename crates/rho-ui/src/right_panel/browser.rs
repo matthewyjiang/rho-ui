@@ -97,6 +97,13 @@ impl Down {
             Self::Lost => "Disconnected",
         }
     }
+
+    fn mark(self) -> AnyElement {
+        match self {
+            Self::Reconnecting => Spinner::new().into_any_element(),
+            Self::Lost => Icon::new(Lucide::Unplug).into_any_element(),
+        }
+    }
 }
 
 pub(crate) struct BrowserSurface {
@@ -910,20 +917,7 @@ impl Render for BrowserSurface {
                 None => self.view(tab, window, cx),
             },
             (Some(tab), Some(_)) if drawn => self.view(tab, window, cx),
-            (_, Some(Down::Reconnecting)) => state_of(
-                "browser-down",
-                Spinner::new(),
-                Down::Reconnecting.says(),
-                None,
-                cx,
-            ),
-            (_, Some(Down::Lost)) => state_of(
-                "browser-down",
-                Icon::new(Lucide::Unplug),
-                Down::Lost.says(),
-                None,
-                cx,
-            ),
+            (_, Some(down)) => state_of("browser-down", down.mark(), down.says(), None, cx),
             (None, None) if new_tab => self.blank_page(window, cx),
             (None, None) => no_tab(
                 browser.as_ref(),

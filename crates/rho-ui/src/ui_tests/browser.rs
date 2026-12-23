@@ -292,7 +292,7 @@ fn the_panel_follows_the_agents_tab() {
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-3"));
     wait_for_watch(&mut ui, "tab-3");
     ui.wait_until("the address of the agent's tab", |window, _, _| {
-        window.find("browser-url").label() == Some("Address: tab-3.test/")
+        window.find("browser-url").label() == Some("Address: tab-3.test")
     });
 
     // The agent's tab closing leaves the first.
@@ -1358,7 +1358,11 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
         for width in (256_u16..=384).rev().step_by(8) {
             let width = px(f32::from(width));
             drag_panel_to(&mut ui, width);
-            let parts = toolbar_parts(&mut ui);
+            let mut parts = toolbar_parts(&mut ui);
+            // While the person drives, the address at rest lies over its field.
+            if driver == "browser-hand-back" {
+                parts.retain(|(part, _)| *part != "browser-url");
+            }
             let panel = ui.bounds_of("right-panel");
             assert!(
                 fit_side_by_side(&parts, panel),

@@ -111,7 +111,7 @@ impl Room {
 /// How wide `text` draws on the switch or a tab: the UI font at
 /// `text_xs`, an xsmall button's. Measured, not a constant: the font is the
 /// user's choice.
-fn text_width(text: SharedString, window: &Window) -> Pixels {
+fn text_width(text: &str, window: &Window) -> Pixels {
     let text = SharedString::from(text.replace('\n', " "));
     let run = window.text_style().to_run(text.len());
     let size = rems(0.75).to_pixels(window.rem_size());
@@ -138,9 +138,81 @@ fn share(room: Pixels, mut needs: Vec<Pixels>) -> Pixels {
     Pixels::MAX
 }
 
-/// A tab's title, as small as the address under it, cut to fit.
-fn tab_text(title: SharedString) -> impl IntoElement {
-    div().min_w_0().text_xs().truncate().child(title)
+/// What a tab shows before its title.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mark {
+    /// The agent is on it, while the person looks at another.
+    Agent,
+    Loads,
+}
+
+/// Which tabs have a close button.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Closes {
+    All,
+    /// The selected one: the others are too narrow for it.
+    Selected,
+    /// The agent drives.
+    None,
+}
+
+impl Closes {
+    fn shows(self, entry: &Entry<'_>) -> bool {
+        match self {
+            Self::All => true,
+            Self::Selected => entry.selected,
+            Self::None => false,
+        }
+    }
+}
+
+/// A tab in the row.
+struct Entry<'browser> {
+    /// None for a new tab the browser doesn't list yet.
+    tab: Option<&'browser BrowserTab>,
+    title: SharedString,
+    selected: bool,
+    mark: Option<Mark>,
+}
+
+impl Entry<'_> {
+    /// How wide the tab is with its title whole.
+    fn needs(&self, closes: Closes, window: &Window) -> Pixels {
+        let part = |has: bool, width: Rems| if has { width } else { Rems::ZERO };
+        let around = TAB_PADDING
+            + part(self.mark.is_some(), TAB_MARK)
+            + part(self.tab.is_some() && closes.shows(self), TAB_CLOSE);
+        text_width(&self.title, window) + around.to_pixels(window.rem_size())
+    }
+
+    /// The tab, its title as small as the address under it, cut to fit.
+    fn draw(&self) -> Tab {
+        let title = self.title.clone();
+        let named = match self.mark {
+            Some(Mark::Agent) => SharedString::from(format!("{title}, the agent's tab")),
+            _ => title.clone(),
+        };
+        let hover = self.tab.map(|tab| {
+            if tab.title.is_empty() {
+                named.clone()
+            } else {
+                SharedString::from(format!("{named}\n{}", tab.url))
+            }
+        });
+        let mark = self.mark.map(|mark| match mark {
+            Mark::Agent => div()
+                .id("browser-agent-tab")
+                .test_support()
+                .child(Icon::new(Lucide::Bot).xsmall())
+                .into_any_element(),
+            Mark::Loads => Spinner::new().xsmall().into_any_element(),
+        });
+        Tab::new()
+            .aria_label(named)
+            .child(div().min_w_0().text_xs().truncate().child(title))
+            .when_some(hover, |tab, hover| tab.tooltip(whole(hover)))
+            .when_some(mark, Tab::prefix)
+    }
 }
 
 /// The button that says who drives, handing the browser to the other. Its
@@ -227,8 +299,7 @@ impl BrowserSurface {
         let driving = browser.driver == BrowserDriver::User;
         let new_tab = self.driving.new_tab.is_some();
         let listed: Vec<&BrowserTab> = browser.tabs.iter().filter(|tab| !self.hides(tab)).collect();
-        let count = listed.len() + usize::from(new_tab);
-        if count < 2 {
+        if listed.len() + usize::from(new_tab) < 2 {
             self.revealed = None;
             return None;
         }
@@ -239,103 +310,41 @@ impl BrowserSurface {
                 .iter()
                 .position(|tab| Some(tab.tab.as_str()) == shown)
         };
-        let revealed = selected.map(|ix| Revealed {
-            ix,
-            tab: listed.get(ix).map(|tab| (tab.tab.clone(), self.loads(tab))),
-            driver: browser.driver,
-            width: self.tab_row.bounds().size.width,
-        });
-        if self.revealed != revealed {
-            if let Some(revealed) = &revealed {
-                self.tab_row.scroll_to_item(revealed.ix);
-            }
-            self.revealed = revealed;
-        }
-        let rem = window.rem_size();
-        let titles: Vec<SharedString> = listed
+        self.reveal(selected, &listed, browser.driver);
+        let agent_on = browser.current.as_deref().filter(|_| !driving);
+        let mut row: Vec<Entry> = listed
             .iter()
-            .map(|tab| SharedString::from(title(tab).to_owned()))
+            .enumerate()
+            .map(|(ix, tab)| {
+                let selected = selected == Some(ix);
+                let mark = if !selected && agent_on == Some(tab.tab.as_str()) {
+                    Some(Mark::Agent)
+                } else {
+                    self.loads(tab).then_some(Mark::Loads)
+                };
+                Entry {
+                    tab: Some(tab),
+                    title: title(tab).to_owned().into(),
+                    selected,
+                    mark,
+                }
+            })
             .collect();
-        let agent_on = browser.current.as_deref();
-        // Marked as the agent's: told apart from the tab the person looks at.
-        let is_agents = |ix: usize, tab: &BrowserTab| {
-            !driving && selected != Some(ix) && agent_on == Some(tab.tab.as_str())
-        };
-        // What each tab needs, `closes` saying which have a close button.
-        let needs = |closes: &dyn Fn(usize) -> bool| -> Vec<Pixels> {
-            let part = |has: bool, width: Rems| if has { width } else { Rems::ZERO };
-            let listed = listed.iter().zip(&titles).enumerate();
-            let listed = listed.map(|(ix, (tab, title))| {
-                let marked = is_agents(ix, tab) || self.loads(tab);
-                let around = TAB_PADDING + part(marked, TAB_MARK) + part(closes(ix), TAB_CLOSE);
-                text_width(title.clone(), window) + around.to_pixels(rem)
+        if new_tab {
+            row.push(Entry {
+                tab: None,
+                title: "New tab".into(),
+                selected: true,
+                mark: Some(Mark::Loads),
             });
-            let opening = new_tab.then(|| {
-                text_width("New tab".into(), window) + (TAB_PADDING + TAB_MARK).to_pixels(rem)
-            });
-            listed.chain(opening).collect()
-        };
-        let room = self.tabs_room(count, browser.driver, rem);
-        let mut widest = share(room, needs(&|_| driving));
-        let roomy = widest >= TAB_CLOSES.to_pixels(rem);
-        if !roomy {
-            widest = share(room, needs(&|ix| driving && selected == Some(ix)));
         }
-        let widest = widest.clamp(TAB_LEAST.to_pixels(rem), TAB_MOST.to_pixels(rem));
-        let spinner = || Spinner::new().xsmall().into_any_element();
-        let tabs = listed.iter().enumerate().map(|(ix, tab)| {
-            let is_selected = selected == Some(ix);
-            let agents = is_agents(ix, tab);
-            let mark = if agents {
-                Some(
-                    div()
-                        .id("browser-agent-tab")
-                        .test_support()
-                        .child(Icon::new(Lucide::Bot).xsmall())
-                        .into_any_element(),
-                )
-            } else {
-                self.loads(tab).then(spinner)
-            };
-            let close = (driving && (roomy || is_selected)).then(|| {
-                let id = tab.tab.clone();
-                Button::new(("browser-close-tab", ix))
-                    .ghost()
-                    .xsmall()
-                    .size_6()
-                    .icon(Lucide::X)
-                    .accessibility_label(format!("Close {}", title(tab)))
-                    .tooltip("Close tab")
-                    // Below, it would cover the toolbar.
-                    .tooltip_placement(Placement::Left)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.tab(BrowserTabAction::Close { tab: id.clone() }, cx);
-                    }))
-            });
-            let text = titles[ix].clone();
-            let named = if agents {
-                SharedString::from(format!("{text}, the agent's tab"))
-            } else {
-                text.clone()
-            };
-            let hover = if tab.title.is_empty() {
-                named.clone()
-            } else {
-                SharedString::from(format!("{named}\n{}", tab.url))
-            };
-            Tab::new()
-                .aria_label(named)
-                .tooltip(whole(hover))
-                .child(tab_text(text))
-                .when_some(mark, Tab::prefix)
-                .when_some(close, Tab::suffix)
-        });
-        let opening = new_tab.then(|| {
-            Tab::new()
-                .prefix(spinner())
-                .aria_label("New tab")
-                .child(tab_text("New tab".into()))
+        let (widest, closes) = self.fit(&row, browser.driver, window);
+        let tabs = row.iter().enumerate().map(|(ix, entry)| {
+            let close = entry
+                .tab
+                .filter(|_| closes.shows(entry))
+                .map(|tab| Self::close_button(ix, tab, cx));
+            entry.draw().when_some(close, Tab::suffix)
         });
         let ids: Vec<String> = listed.iter().map(|tab| tab.tab.clone()).collect();
         let current = browser.current.clone();
@@ -345,7 +354,7 @@ impl BrowserSurface {
                 .small()
                 .max_width(widest)
                 .track_scroll(&self.tab_row)
-                .children(tabs.chain(opening))
+                .children(tabs)
                 .when_some(selected, TabBar::selected_index)
                 .on_click(cx.listener(move |this, ix: &usize, _, cx| {
                     let Some(tab) = ids.get(*ix).cloned() else {
@@ -373,20 +382,70 @@ impl BrowserSurface {
         )
     }
 
-    /// The width `count` tabs share: the row's, less its ends and the gaps
-    /// between them, and + while the person is the `driver`.
-    fn tabs_room(&self, count: usize, driver: BrowserDriver, rem: Pixels) -> Pixels {
-        let Some(width) = self.width.get() else {
-            return Pixels::MAX;
-        };
-        // The curves of the end tabs, and + with its margin.
-        let ends = Rems(if driver == BrowserDriver::User {
-            3.75
-        } else {
-            0.75
+    /// Scrolls the `selected` of the `listed` tabs into view, as it changes.
+    fn reveal(&mut self, selected: Option<usize>, listed: &[&BrowserTab], driver: BrowserDriver) {
+        let revealed = selected.map(|ix| Revealed {
+            ix,
+            tab: listed.get(ix).map(|tab| (tab.tab.clone(), self.loads(tab))),
+            driver,
+            width: self.tab_row.bounds().size.width,
         });
-        let gaps = Rems(0.25) * f32::from(u16::try_from(count).unwrap_or(u16::MAX));
-        width - (ends + gaps).to_pixels(rem)
+        if self.revealed != revealed {
+            if let Some(revealed) = &revealed {
+                self.tab_row.scroll_to_item(revealed.ix);
+            }
+            self.revealed = revealed;
+        }
+    }
+
+    /// The widest each tab of `row` gets while `driver` drives, and which
+    /// of them have a close button.
+    fn fit(&self, row: &[Entry<'_>], driver: BrowserDriver, window: &Window) -> (Pixels, Closes) {
+        let rem = window.rem_size();
+        let room = self.width.get().map_or(Pixels::MAX, |width| {
+            // The curves of the end tabs, and + with its margin.
+            let ends = Rems(if driver == BrowserDriver::User {
+                3.75
+            } else {
+                0.75
+            });
+            let gaps = Rems(0.25) * f32::from(u16::try_from(row.len()).unwrap_or(u16::MAX));
+            width - (ends + gaps).to_pixels(rem)
+        });
+        let widest = |closes: Closes| {
+            let needs = row.iter().map(|entry| entry.needs(closes, window));
+            share(room, needs.collect())
+        };
+        let (widest, closes) = if driver == BrowserDriver::User {
+            let all = widest(Closes::All);
+            if all >= TAB_CLOSES.to_pixels(rem) {
+                (all, Closes::All)
+            } else {
+                (widest(Closes::Selected), Closes::Selected)
+            }
+        } else {
+            (widest(Closes::None), Closes::None)
+        };
+        let widest = widest.clamp(TAB_LEAST.to_pixels(rem), TAB_MOST.to_pixels(rem));
+        (widest, closes)
+    }
+
+    /// The button that closes `tab`, the row's `ix`th.
+    fn close_button(ix: usize, tab: &BrowserTab, cx: &Context<'_, Self>) -> Button {
+        let id = tab.tab.clone();
+        Button::new(("browser-close-tab", ix))
+            .ghost()
+            .xsmall()
+            .size_6()
+            .icon(Lucide::X)
+            .accessibility_label(format!("Close {}", title(tab)))
+            .tooltip("Close tab")
+            // Below, it would cover the toolbar.
+            .tooltip_placement(Placement::Left)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.tab(BrowserTabAction::Close { tab: id.clone() }, cx);
+            }))
     }
 
     /// The tab's address, who drives the browser if it runs (`driver`), and
@@ -405,9 +464,7 @@ impl BrowserSurface {
         let connected = self.down(cx).is_none();
         let switch = driver.map(Switch::of);
         let rem = window.rem_size();
-        let label = switch.map_or(Pixels::ZERO, |switch| {
-            text_width(switch.label.into(), window)
-        });
+        let label = switch.map_or(Pixels::ZERO, |switch| text_width(switch.label, window));
         let room = self
             .width
             .get()
@@ -465,10 +522,11 @@ impl BrowserSurface {
         });
         let menu = runs.then(|| {
             let items = MenuItems {
+                connected,
                 steps: (driving && room == Room::Narrow).then_some(steps_act),
                 new_tab: driving.then_some(self.driving.new_tab.is_none()),
             };
-            more_menu(items, connected, cx)
+            more_menu(items, cx)
         });
         let (width, entity) = (Rc::clone(&self.width), cx.entity().downgrade());
         let measure = canvas(
@@ -759,23 +817,21 @@ fn address(
 /// drives, and whether it acts.
 #[derive(Clone, Copy)]
 struct MenuItems {
+    /// Whether the menu opens: none of it acts while the connection is down.
+    connected: bool,
     /// Back and forward, which the toolbar has no room for.
     steps: Option<bool>,
     new_tab: Option<bool>,
 }
 
 /// The overflow menu: `items`, then Close browser, whoever drives.
-fn more_menu(
-    items: MenuItems,
-    connected: bool,
-    cx: &Context<'_, BrowserSurface>,
-) -> impl IntoElement {
+fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoElement {
     let surface = cx.entity().downgrade();
     Button::new("browser-more")
         .ghost()
         .with_size(TOOL)
         .icon(Lucide::EllipsisVertical)
-        .disabled(!connected)
+        .disabled(!items.connected)
         .accessibility_label("More")
         .tooltip("More")
         .tooltip_placement(Placement::Bottom)
