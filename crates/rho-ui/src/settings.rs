@@ -1,6 +1,6 @@
 //! rho-ui's own settings: light or dark and the theme for each, UI scale, fonts, whether scrolling
 //! glides, which sessions send desktop notifications, whether the sidebar
-//! warns of a daemon of another build, the machines it connects to, and the
+//! warns of a development build, the machines it connects to, and the
 //! forge CLIs' programs on each. They live in `settings` in rho-ui's config
 //! folder ([`AppDir::Config`]: by default `~/.config/rho-ui`), one
 //! `key = value` per line. In a browser they are that file on the server's
@@ -371,8 +371,8 @@ pub(crate) struct Settings {
     pub(crate) notifications: Notifications,
     pub(crate) ui_font: SharedString,
     pub(crate) code_font: SharedString,
-    /// Whether the sidebar warns of a daemon of another build than
-    /// rho-ui's; see [`crate::machines::MachineStatus::Ready`].
+    /// Whether the sidebar warns where Rho or rho-ui is a development build
+    /// ([`crate::machines::Fit::Unordered`]).
     pub(crate) warn_other_builds: bool,
     /// What the sidebar calls this machine.
     pub(crate) local_label: SharedString,

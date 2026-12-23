@@ -42,7 +42,7 @@ use rho_protocol::{
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
     ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
     IdleWake, JobChangedParams, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
-    ModelListParams, Notifications, RemoteSessionSummary, ReplayWindow, RestartParams,
+    ModelListParams, Notifications, ParseError, RemoteSessionSummary, ReplayWindow, RestartParams,
     SessionAddress, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
     SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
     SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
@@ -320,6 +320,11 @@ pub enum DaemonError {
     Bridge(BridgeRefusal),
 }
 
+/// Why a request failed whose answer this client can't read, or a
+/// connection ended on an event it can't.
+const UNREADABLE: &str = "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
+                          Update Rho UI.";
+
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {
         // A prompt whose turn ended before it began says why in its outcome.
@@ -327,7 +332,8 @@ impl From<ClientError> for DaemonError {
             return Self::Refused(error.message);
         }
         match error {
-            ClientError::Closed => Self::Closed,
+            // A line that is no JSON is one a dropped connection cut short.
+            ClientError::Closed | ClientError::InvalidMessage(ParseError::Json(_)) => Self::Closed,
             // A request written as the daemon closed the connection, before
             // the client read the close, fails on the stream; every request
             // after it fails as `Closed`, and so should it. rho-protocol's
@@ -357,6 +363,14 @@ impl From<ClientError> for DaemonError {
                 _ => Self::Refused(error.message),
             },
             ClientError::VersionMismatch(mismatch) => Self::Incompatible(mismatch),
+            // Rho's protocol only adds within a major, so what it sends
+            // reads but for a Rho newer than this client, or a development
+            // build.
+            ClientError::DecodeResult { .. }
+            | ClientError::UnreadableHello(_)
+            | ClientError::InvalidMessage(ParseError::Invalid { .. }) => {
+                Self::Unreachable(UNREADABLE.to_owned())
+            }
             // Each of these names the daemon and what to do, as rho's own
             // frontends show them.
             other => Self::Unreachable(other.to_string()),
@@ -1267,9 +1281,11 @@ pub(crate) async fn handshake(
         ))),
         Ok(Ok(connected)) => Ok(connected),
         // The daemon answered; its message names the side to update.
-        Ok(Err(error @ (ClientError::VersionMismatch(_) | ClientError::Rpc { .. }))) => {
-            Err(error.into())
-        }
+        Ok(Err(
+            error @ (ClientError::VersionMismatch(_)
+            | ClientError::Rpc { .. }
+            | ClientError::UnreadableHello(_)),
+        )) => Err(error.into()),
         Ok(Err(error)) => Err(DaemonError::Unreachable(format!(
             "couldn't reach Rho {where_}: {error}"
         ))),
