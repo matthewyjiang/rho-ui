@@ -13,9 +13,11 @@
 
 pub(super) mod keys;
 mod markdown;
+mod read;
+mod tree;
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -30,20 +32,22 @@ use gpui_kit::component::{
     resizable::{resizable_panel, v_resizable},
     spinner::Spinner,
     tooltip::Tooltip,
-    tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
+    tree::{tree, TreeEntry, TreeEvent, TreeState},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task, WeakEntity, Window,
+    div, point, rems, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
+    Window,
 };
 
-use rho_ui_core::{Files, Host, HostFile};
+use rho_ui_core::{Files, HostFile};
 
-use self::markdown::{Markdown, MarkdownPreview};
+use self::markdown::MarkdownPreview;
+use self::read::{first_page, is_markdown, limit, Cut, Part, Read, FILE_LIMIT};
+use self::tree::{items, list, Node};
 use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
@@ -52,11 +56,10 @@ use super::{
 };
 use crate::design::space;
 use crate::{
-    attachments::ImagePreview,
     decoded,
     design::{IconLine, OnIconLine as _, TOOL},
     download,
-    folders::{self, NoHost, ReadError},
+    folders::{self, ReadError},
     held_menu::{Foot, HeldMenu},
     keys::in_page,
     machines::Place,
@@ -66,85 +69,6 @@ use crate::{
     words::size,
     workspaces::{tilde, Workspaces},
 };
-
-/// The most of the file list the surface reads, in bytes of paths; past
-/// it the list says it stopped. 8 MiB held 114,000 paths copied from a
-/// 32,000-file monorepo (t3code); in a debug build, parsing and sorting
-/// them off the UI thread took 235 ms and making the tree's items on it
-/// 46 ms.
-const LIST_LIMIT: usize = 8 << 20;
-
-/// The largest text file the surface opens, in bytes. Kit's editor is made for
-/// up to about 50,000 lines: 2 MiB of rho-ui's own Rust is 55,000, which
-/// the editor took in 215 ms in a debug build.
-const FILE_LIMIT: usize = 2 << 20;
-
-/// How much of a longer text file a page shows until asked for all of it,
-/// in bytes. A page has one thread, which Kit blocks to color a file, and
-/// to wrap one that replaces another in its editor: rho-ui's own Rust took
-/// a release build 2.8 ms a KiB for the first and 2.4 ms for the second in
-/// Chromium, so 1.9 MB took 9.7 s, and this much 0.3 s, colors alone.
-const PAGE_PART: usize = 96 << 10;
-
-/// The most text a page wraps, colors or previews as Markdown, in bytes: it
-/// took 0.6 s to wrap and 0.7 s to color. More of it shows plain.
-const PAGE_STYLED: usize = 256 << 10;
-
-/// How much of a file is searched for a NUL to call it binary, as git
-/// does.
-const BINARY_PROBE: usize = 8000;
-
-/// A folder or file of the tree, as [`nodes`] sorts them.
-#[derive(Debug, PartialEq, Eq)]
-struct Node {
-    name: String,
-    /// From the session's folder: the tree's ID for it.
-    path: String,
-    /// What a folder holds; `None` for a file.
-    children: Option<Vec<Node>>,
-}
-
-/// What a read of the open file found.
-#[derive(Debug)]
-enum Read {
-    Text(String),
-    /// Text that previews as Markdown, and as its source on request.
-    Markdown(Arc<Markdown>),
-    Image(ImagePreview),
-    /// A PDF's first page.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a page can't draw one")
-    )]
-    Pdf(ImagePreview),
-    /// A PDF in a page, which has no `pdftocairo` to draw it with.
-    PdfInPage,
-    /// It holds a NUL, so it isn't text.
-    Binary,
-    /// Over [`FILE_LIMIT`].
-    TooLarge,
-    /// It isn't there, or isn't a file.
-    Gone,
-}
-
-/// How much of a text file to show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
-    /// All, as the desktop does.
-    Whole,
-    /// In a page, the first [`PAGE_PART`], or up to as much after the start
-    /// of line `reach`, from 0.
-    First { reach: u32 },
-    /// In a page, all, once asked for.
-    All,
-}
-
-/// That only the first part of a text file shows, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cut {
-    shown: usize,
-    of: usize,
-}
 
 /// What the file list shows.
 enum Status {
@@ -1115,105 +1039,6 @@ fn language(path: &str) -> String {
         .map_or_default(|token| token.to_string_lossy().into_owned())
 }
 
-/// Lists the files in `folder` through `host`, up to [`LIST_LIMIT`], and
-/// sorts them into a tree on `executor`.
-async fn list(
-    host: Result<Host, NoHost>,
-    folder: PathBuf,
-    executor: BackgroundExecutor,
-) -> Result<(Files, Vec<Node>), ReadError> {
-    let limit = u64::try_from(LIST_LIMIT).unwrap_or(u64::MAX);
-    let listed = host?.files(&folder, limit).await?;
-    executor
-        .spawn(async move {
-            let nodes = nodes(&listed.paths);
-            Ok((listed, nodes))
-        })
-        .await
-}
-
-/// `paths` as a tree: in each folder, its folders and then its files, each
-/// by name, ignoring case.
-fn nodes(paths: &[String]) -> Vec<Node> {
-    #[derive(Default)]
-    struct Folder<'a> {
-        folders: BTreeMap<&'a str, Folder<'a>>,
-        files: Vec<&'a str>,
-    }
-
-    fn sorted<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-        let mut names: Vec<&str> = names.collect();
-        names.sort_by_cached_key(|name| (name.to_lowercase(), *name));
-        names
-    }
-
-    fn into_nodes(mut folder: Folder<'_>, prefix: &str) -> Vec<Node> {
-        let path = |name: &str| {
-            if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            }
-        };
-        let names = sorted(folder.folders.keys().copied());
-        let folders = names.into_iter().map(|name| {
-            let inner = folder.folders.remove(name).unwrap_or_default();
-            let path = path(name);
-            Node {
-                name: name.to_owned(),
-                children: Some(into_nodes(inner, &path)),
-                path,
-            }
-        });
-        let mut nodes: Vec<Node> = folders.collect();
-        nodes.extend(
-            sorted(folder.files.into_iter())
-                .into_iter()
-                .map(|name| Node {
-                    name: name.to_owned(),
-                    path: path(name),
-                    children: None,
-                }),
-        );
-        nodes
-    }
-
-    let mut root = Folder::default();
-    for path in paths {
-        let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let mut folder = &mut root;
-        for part in parents.split('/').filter(|part| !part.is_empty()) {
-            folder = folder.folders.entry(part).or_default();
-        }
-        folder.files.push(name);
-    }
-    into_nodes(root, "")
-}
-
-/// The tree's items for `nodes`, the folders in `expanded` open.
-fn items(nodes: &[Node], expanded: &HashSet<SharedString>) -> Vec<TreeItem> {
-    nodes
-        .iter()
-        .map(|node| {
-            let id = SharedString::from(node.path.clone());
-            let item = TreeItem::new(id.clone(), node.name.clone());
-            match &node.children {
-                None => item,
-                Some(children) => item
-                    .expanded(expanded.contains(&id))
-                    .children(items(children, expanded)),
-            }
-        })
-        .collect()
-}
-
-fn limit(path: &str) -> usize {
-    match language(path).to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf" => crate::pictures::FILE_LIMIT,
-        _ => FILE_LIMIT,
-    }
-}
-
 impl OpenFile {
     /// Whether `at` is past the part of the text that was read.
     fn lacks(&self, at: Position) -> bool {
@@ -1228,254 +1053,5 @@ impl OpenFile {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
             decoded::release(&image.image(), cx);
         }
-    }
-}
-
-/// Whether the file at `path` previews as Markdown.
-fn is_markdown(path: &str) -> bool {
-    matches!(
-        language(path).to_ascii_lowercase().as_str(),
-        "md" | "markdown" | "mdown"
-    )
-}
-
-impl Read {
-    /// The text it found, if it did.
-    fn text(&self) -> Option<&str> {
-        match self {
-            Self::Text(text) => Some(text),
-            Self::Markdown(text) => Some(&text.source),
-            Self::Image(_)
-            | Self::Pdf(_)
-            | Self::PdfInPage
-            | Self::Binary
-            | Self::TooLarge
-            | Self::Gone => None,
-        }
-    }
-
-    /// Whether `later`, of the same file, found the same to show, so the
-    /// preview can stay as it is.
-    fn shows_as(&self, later: &Self) -> bool {
-        match (self, later) {
-            (Self::Image(old), Self::Image(new)) | (Self::Pdf(old), Self::Pdf(new)) => {
-                old.image().id == new.image().id
-            }
-            (old, new) => old.text().is_some() && old.text() == new.text(),
-        }
-    }
-
-    /// What `read`, of the file at `path`, found, with `part` of it if it is
-    /// text, and what that left out.
-    fn new(read: HostFile, path: &str, part: Part) -> Result<(Self, Option<Cut>), String> {
-        let mut cut = None;
-        let read = match read {
-            HostFile::Bytes(bytes)
-                if matches!(
-                    image::guess_format(&bytes),
-                    Ok(image::ImageFormat::Png
-                        | image::ImageFormat::Jpeg
-                        | image::ImageFormat::Gif
-                        | image::ImageFormat::WebP)
-                ) =>
-            {
-                let preview = ImagePreview::from_file(bytes)?;
-                let (width, height) = preview.pixels();
-                let frame = u64::from(width) * u64::from(height) * 4;
-                let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
-                if frame * frames > budget {
-                    return Err(format!(
-                        "Image preview needs at least {} bytes decoded. The limit is {} MiB.",
-                        frame * frames,
-                        budget >> 20
-                    ));
-                }
-                Self::Image(preview)
-            }
-            HostFile::Bytes(bytes) if bytes.len() > FILE_LIMIT => {
-                return Err(format!(
-                    "Text previews are limited to {} MiB. This file is {} bytes.",
-                    FILE_LIMIT >> 20,
-                    bytes.len()
-                ))
-            }
-            HostFile::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
-                Self::Binary
-            }
-            HostFile::Bytes(bytes) => {
-                let mut text = String::from_utf8_lossy(&bytes).into_owned();
-                let of = text.len();
-                text.truncate(part.end(&text));
-                cut = (text.len() < of).then_some(Cut {
-                    shown: text.len(),
-                    of,
-                });
-                if is_markdown(path) && !part.shows_plain(&text) {
-                    Self::Markdown(Arc::new(Markdown::new(text)))
-                } else {
-                    Self::Text(text)
-                }
-            }
-            HostFile::TooLarge => Self::TooLarge,
-            HostFile::Gone => Self::Gone,
-        };
-        Ok((read, cut))
-    }
-}
-
-impl Part {
-    /// Whether `text`, which it took, is too much for a page to style.
-    fn shows_plain(self, text: &str) -> bool {
-        self != Self::Whole && text.len() > PAGE_STYLED
-    }
-
-    /// Where it ends in `text`: after a whole line, unless that line alone
-    /// is over [`PAGE_PART`].
-    fn end(self, text: &str) -> usize {
-        let Self::First { reach } = self else {
-            return text.len();
-        };
-        let from = match reach {
-            0 => 0,
-            line => text
-                .match_indices('\n')
-                .nth(usize::try_from(line).unwrap_or(usize::MAX) - 1)
-                // Past the end, a link goes to the last line.
-                .map_or(text.len(), |(at, _)| at + 1),
-        };
-        let end = from + PAGE_PART;
-        if end >= text.len() {
-            return text.len();
-        }
-        let end = text.floor_char_boundary(end);
-        text[from..end].rfind('\n').map_or(end, |at| from + at)
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn first_page(_: Vec<u8>) -> std::future::Ready<Result<Read, String>> {
-    std::future::ready(Ok(Read::PdfInPage))
-}
-
-#[cfg(not(target_family = "wasm"))]
-async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
-    use crate::pictures::MAX_SIDE;
-    use futures::{AsyncReadExt as _, FutureExt as _};
-    use std::{
-        io::{Seek as _, Write as _},
-        process::Stdio,
-    };
-
-    let mut input = tempfile::tempfile().map_err(|why| why.to_string())?;
-    input
-        .write_all(&bytes)
-        .and_then(|()| input.rewind())
-        .map_err(|why| why.to_string())?;
-    let mut child = async_process::Command::new("pdftocairo")
-        .args([
-            "-png",
-            "-singlefile",
-            "-scale-to",
-            &MAX_SIDE.to_string(),
-            "-",
-            "-",
-        ])
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|why| {
-            if why.kind() == std::io::ErrorKind::NotFound {
-                "Install Poppler (pdftocairo) on this computer to preview PDFs.".to_owned()
-            } else {
-                why.to_string()
-            }
-        })?;
-    // One RGB page plus room for PNG framing. The two local PDF manuals
-    // took 0.29–0.36 s at MAX_SIDE; allow slow machines and dense pages.
-    let limit = u64::from(MAX_SIDE).pow(2) * 4;
-    let render = async {
-        let mut png = Vec::new();
-        let stdout = child.stdout.take().ok_or("No PDF preview output.")?;
-        stdout
-            .take(limit + 1)
-            .read_to_end(&mut png)
-            .await
-            .map_err(|why| why.to_string())?;
-        if u64::try_from(png.len()).unwrap_or(u64::MAX) > limit {
-            return Err(format!(
-                "PDF preview exceeds the {} MiB image limit.",
-                limit >> 20
-            ));
-        }
-        if !child
-            .status()
-            .await
-            .map_err(|why| why.to_string())?
-            .success()
-        {
-            return Err("Could not render the first page of this PDF.".to_owned());
-        }
-        ImagePreview::from_file(png).map(Read::Pdf)
-    };
-    futures::select! {
-        page = render.fuse() => page,
-        _ = async_io::Timer::after(std::time::Duration::from_secs(15)).fuse() => Err("PDF preview took longer than 15 seconds.".to_owned()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Folders come before files, and names sort ignoring case.
-    #[test]
-    fn the_tree_puts_folders_first_by_name() {
-        let paths = ["b.txt", "src/z.rs", "A.txt", "Docs/x.md", "src/a/b.rs"];
-        let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
-        let names = |nodes: &[Node]| -> Vec<String> {
-            nodes.iter().map(|node| node.path.clone()).collect()
-        };
-        let tree = nodes(&paths);
-        assert_eq!(names(&tree), ["Docs", "src", "A.txt", "b.txt"]);
-        let src = tree[1].children.as_deref().unwrap();
-        assert_eq!(names(src), ["src/a", "src/z.rs"]);
-        assert_eq!(names(src[0].children.as_deref().unwrap()), ["src/a/b.rs"]);
-    }
-
-    /// A file shows as text unless a NUL in its start says it is binary,
-    /// as git tells them.
-    #[test]
-    fn a_read_tells_text_from_the_rest() {
-        let bytes = |bytes: &[u8]| {
-            let read = Read::new(HostFile::Bytes(bytes.to_vec()), "file", Part::Whole);
-            read.unwrap().0
-        };
-        assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if text == "fn main() {}\n"));
-        assert!(matches!(bytes(b"\x7fELF\0\0"), Read::Binary));
-        let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
-        assert!(
-            matches!(bytes(&late_nul), Read::Text(_)),
-            "a NUL past the probe"
-        );
-    }
-
-    /// A page's first part ends with a whole line, but for a line longer
-    /// than the part, and holds the line a link asked for.
-    #[test]
-    fn a_first_part_ends_with_a_line_and_holds_the_one_asked_for() {
-        let first = |reach| Part::First { reach };
-        let lines = "0123456\n".repeat(PAGE_PART);
-        assert_eq!(first(0).end(&lines), PAGE_PART - 1);
-        let asked = u32::try_from(PAGE_PART).unwrap() / 2;
-        assert_eq!(first(asked).end(&lines), PAGE_PART * 5 - 1);
-        assert_eq!(first(u32::MAX).end(&lines), lines.len(), "past the end");
-        assert_eq!(first(0).end(&lines[..PAGE_PART]), PAGE_PART, "it all fits");
-        let long = format!("{}\n", "é".repeat(PAGE_PART));
-        assert_eq!(first(0).end(&long), PAGE_PART);
-        assert_eq!(first(0).end(&format!("x{long}")), PAGE_PART - 1);
-        assert_eq!(Part::Whole.end(&lines), lines.len());
     }
 }
