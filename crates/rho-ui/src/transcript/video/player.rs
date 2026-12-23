@@ -16,7 +16,7 @@ use gpui_kit::{
     Window,
 };
 use rho_ui_media::{
-    audio::{Playback, State},
+    audio::{AudioError, Playback, State},
     Clip,
 };
 use std::sync::Arc;
@@ -181,6 +181,9 @@ impl Player {
             State::Paused => ("video-resume", "Resume", Lucide::Play, Playback::resume),
             State::Playing | State::Preparing => {
                 ("video-pause", "Pause", Lucide::Pause, Playback::pause)
+            }
+            State::Failed(AudioError::Library) => {
+                return Err("The video’s sound needs PulseAudio’s client library, libpulse, on this computer. Install it, then play again.".into())
             }
             State::Failed(why) => return Err(why.to_string().into()),
             State::Closed => return Err("Playback stopped.".into()),

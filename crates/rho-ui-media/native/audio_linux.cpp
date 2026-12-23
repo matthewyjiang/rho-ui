@@ -3,9 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <dlfcn.h>
 #include <unistd.h>
-#include <type_traits>
+#include "system_linux.h"
 
 // Stable libpulse.so.0 client ABI. No development headers or startup import.
 struct Loop; struct Context; struct Stream; struct Operation;
@@ -15,12 +14,10 @@ constexpr int s16le = 3, context_ready = 4, stream_ready = 2;
 constexpr int no_autospawn = 1, adjust_latency = 0x2000;
 constexpr SampleSpec spec{s16le, 48000, 1};
 struct Pulse {
-    void *lib = dlopen("/usr/lib/x86_64-linux-gnu/libpulse.so.0", RTLD_NOW | RTLD_LOCAL);
-    ~Pulse() { if (lib) dlclose(lib); }
-    template<typename F> F *load(const char *name) {
-        return lib ? reinterpret_cast<F *>(dlsym(lib, name)) : nullptr;
-    }
-#define API(name, type) std::add_pointer_t<type> name = load<type>("pa_" #name)
+    struct Found : Library {
+        Found() { for (auto *folder : {debian, lib64, arch}) if (open(folder, "libpulse.so.0")) break; }
+    } lib;
+#define API(name, type) std::add_pointer_t<type> name = lib.load<type>("pa_" #name)
     API(mainloop_new, Loop *());
     API(mainloop_free, void(Loop *));
     API(mainloop_get_api, void *(Loop *));
@@ -156,18 +153,21 @@ bool rho_audio_close(Output *out) {
     delete out;
     return ok;
 }
+// Whether a system folder has a usable libpulse. Connects to nothing.
+extern "C" bool rho_audio_library() { return Pulse().ready(); }
 // Exercise the actual library without a context, server or output stream.
 extern "C" bool rho_audio_check_pcm() {
     Pulse api;
-    auto name = api.load<const char *(int)>("pa_sample_format_to_string");
+    auto name = api.lib.load<const char *(int)>("pa_sample_format_to_string");
     if (!name || !name(spec.format) || strcmp(name(spec.format), "s16le")) return false;
-    auto valid = api.load<int(const SampleSpec *)>("pa_sample_spec_valid");
-    auto duration = api.load<uint64_t(uint64_t, const SampleSpec *)>("pa_bytes_to_usec");
+    auto valid = api.lib.load<int(const SampleSpec *)>("pa_sample_spec_valid");
+    auto duration = api.lib.load<uint64_t(uint64_t, const SampleSpec *)>("pa_bytes_to_usec");
     // PA_STREAM_CREATING has no channel. READY and FAILED are not pending.
     if (!connecting(1) || connecting(2) || connecting(3)) return false;
     return api.ready() && valid && duration && valid(&spec) && duration(12000, &spec) == 125000;
 }
 #else
+extern "C" bool rho_audio_library() { return true; }
 Output *rho_audio_open(size_t, Latency *) { return nullptr; }
 bool rho_audio_step(Output *, const int16_t *, size_t, bool, size_t *, size_t *) { return false; }
 bool rho_audio_close(Output *) { return false; }

@@ -1,4 +1,4 @@
-use crate::{mp4::Movie, progress, Error};
+use crate::{mp4::Movie, progress, Component, Error};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -177,15 +177,11 @@ impl OutputError {
 fn status(result: i32) -> Result<(), Error> {
     match result {
         0 => Ok(()),
-        1 => Err(Error::Unavailable(
-            "Linux x86-64 adapter on this architecture",
-        )),
-        2 => Err(Error::Unavailable(
-            "system libavcodec/libavutil 60/58 or 58/56",
-        )),
-        3 => Err(Error::Unavailable("H.264 decoder")),
-        4 => Err(Error::Unavailable("AAC decoder")),
-        5 => Err(Error::Unavailable("Media Foundation platform")),
+        1 => Err(Error::Unavailable(Component::Adapter)),
+        2 => Err(Error::Unavailable(Component::Ffmpeg)),
+        3 => Err(Error::Unavailable(Component::H264)),
+        4 => Err(Error::Unavailable(Component::Aac)),
+        5 => Err(Error::Unavailable(Component::MediaFoundation)),
         code => Err(Error::Decode(code)),
     }
 }
