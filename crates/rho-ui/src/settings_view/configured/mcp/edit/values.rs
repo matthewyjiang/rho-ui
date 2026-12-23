@@ -21,6 +21,7 @@ use rho_ui_core::{DraftSource, DraftValue, McpSave};
 
 use super::{Phase, ServerForm};
 use crate::design::space;
+use crate::view_focus::guard_secret;
 
 /// Where a row's value comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,6 +131,7 @@ impl Rows {
                 .masked(true)
                 .default_value(value_typed.to_owned())
         });
+        guard_secret(&value, window, cx);
         let var = field(var_typed, "VARIABLE", window, cx);
         let edits = [&name, &value, &var].map(|input| {
             cx.subscribe_in(

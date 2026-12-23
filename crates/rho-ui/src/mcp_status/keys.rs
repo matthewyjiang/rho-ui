@@ -4,8 +4,8 @@
 //! `header`. Save stores the value on the daemon (`rho/mcp/secret/set`),
 //! empties the box, and reloads the session's servers, so the server
 //! starts with it. The box stays empty when the daemon refuses the value,
-//! which the field says. Closing the list empties every box, so a secret
-//! never lingers there.
+//! which the field says. Closing the list drops every box with text, so
+//! a secret never lingers there.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -24,7 +24,6 @@ use rho_ui_core::{DaemonError, McpSecretKind, McpSecretSlot};
 
 use super::McpStatus;
 use crate::design::{space, TOOL};
-use crate::keys::raises_keyboard;
 use crate::sign_in::key_box;
 
 /// Why Save waits: the reload after it waits for the turn's end.
@@ -45,6 +44,12 @@ pub(super) struct KeyField {
 }
 
 impl KeyField {
+    /// Whether its value is on its way to the daemon, with nothing typed
+    /// since.
+    pub(super) fn is_saving(&self, cx: &App) -> bool {
+        self.saving && self.input.read(cx).value().is_empty()
+    }
+
     /// A field for `slot` of `server`, which Enter saves.
     fn new(
         server: String,
@@ -160,22 +165,6 @@ impl McpStatus {
             self.reload_servers(cx);
         }
         cx.notify();
-    }
-
-    /// Empties every box, as the list closes. Kit has given the keyboard
-    /// back to the message by now: after a tap in a page the rest of a
-    /// half-typed key would go on in it, so then nothing has the keyboard.
-    pub(super) fn clear_key_fields(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let typed = |field: &KeyField| !field.input.read(cx).value().is_empty();
-        if self.key_fields.iter().any(typed) && raises_keyboard(window, cx) {
-            window.blur(cx);
-        }
-        for field in &mut self.key_fields {
-            field
-                .input
-                .update(cx, |input, cx| input.set_value("", window, cx));
-            field.refused = None;
-        }
     }
 }
 

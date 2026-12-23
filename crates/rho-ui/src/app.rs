@@ -3134,7 +3134,6 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let shown = matches!(&self.pane, Pane::Draft(view) if view == draft);
-        let typing_key = draft.read(cx).typing_key(window, cx);
         let Some(daemon) = self.daemon(&cwd.machine).cloned() else {
             draft.update(cx, |draft, cx| {
                 draft.fail("Reconnect and send again.".into(), cx);
@@ -3154,9 +3153,7 @@ impl RhoApp {
             open.draft = started;
         }
         self.drafts.retain(|open| open.view != *draft);
-        if shown && typing_key {
-            self.replace_pane_quietly(Pane::Session(view), window, cx);
-        } else if shown {
+        if shown {
             self.replace_pane(Pane::Session(view), window, cx);
         } else {
             self.sync_drafts(cx);
@@ -3635,6 +3632,7 @@ impl RhoApp {
             Pane::Empty => return,
         };
         if !window.has_active_dialog(cx) {
+            crate::view_focus::secret_over(cx);
             window.focus(&composer, cx);
         }
     }

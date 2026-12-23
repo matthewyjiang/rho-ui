@@ -349,6 +349,7 @@ impl ServerForm {
                     // The notice heads the group with what it did.
                     Outcome::Done(_) => {
                         this.closed = true;
+                        crate::view_focus::secret_over(cx);
                         window.close_dialog(cx);
                         if let Some(identity) = sign_in {
                             let target = this.target.clone();

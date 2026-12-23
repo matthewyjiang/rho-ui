@@ -26,6 +26,7 @@ use super::rows::section;
 use super::{ssh_host_problem, update, Inspected, SettingsView};
 use crate::machines::RemoteMachine;
 use crate::settings::Settings;
+use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
 /// The machine being added.
@@ -71,11 +72,7 @@ impl AddFields {
         let address = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Address, such as ws://100.101.102.103:8766")
         });
-        let paste = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Pairing string, rho_pair_…")
-        });
+        let paste = key_box("Pairing string, rho_pair_…", window, cx);
         let subscriptions = [&host, &address, &paste].map(|input| {
             cx.subscribe_in(
                 input,
