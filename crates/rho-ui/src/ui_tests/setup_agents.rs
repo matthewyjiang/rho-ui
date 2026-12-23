@@ -7,6 +7,7 @@ use std::path::Path;
 use rho_ui_core::fake_daemon::{Answers, Antigravity, ClaudeCode, DevinOptions, FakeInstall};
 use rho_ui_core::Runtime;
 
+use super::experimental::offer;
 use super::onboarding::{enter_key, next, onboarding, sign_in_with_key, unset, wait_for_models};
 use super::*;
 
@@ -383,6 +384,7 @@ fn bypass_agreed_for_devin_ends_with_it() {
         Some(daemon),
         Projects::default(),
     );
+    offer(&mut ui, Runtime::Devin);
     next(&mut ui);
     // A preview is never picked already.
     wait_for_row(&mut ui, "onboarding-agent-devin", Row::Unpicked);

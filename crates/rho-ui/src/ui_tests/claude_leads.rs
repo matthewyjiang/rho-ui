@@ -10,6 +10,7 @@ use rho_ui_core::{Runtime, RuntimeSignInState, LEAD_AGENT};
 
 use super::agent_sign_in::{paste_code, wait_for_page, PICKER};
 use super::configured::wait_gone;
+use super::experimental::offer;
 use super::onboarding::{next, unset};
 use super::setup_agents::{open_in, wait_for_draft, wait_for_row, with_agents, Row};
 use super::*;
@@ -104,6 +105,7 @@ fn a_lead_starts_on_the_claude_code_model_picked() {
     ui.wait_until("both runtimes", |window, _, _| {
         is_visible(window, "model-runtime-rho") && is_visible(window, "model-runtime-claude-code")
     });
+    offer(&mut ui, Runtime::Devin);
     for other in ["antigravity", "devin"] {
         ui.act(|window, cx| window.input(other, cx));
         ui.settle();
@@ -237,6 +239,7 @@ fn a_stuck_leads_setup_offers_claude_code_alone() {
         ..with_agents()
     });
     let mut ui = stuck_lead(daemon, Runtime::Antigravity, rho_home.path());
+    offer(&mut ui, Runtime::Devin);
     wait_for_row(&mut ui, "onboarding-agent-claude-code", Row::Picked);
     ui.act(|window, _| {
         for other in ["onboarding-agent-antigravity", "onboarding-agent-devin"] {
