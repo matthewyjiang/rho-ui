@@ -60,6 +60,9 @@ const LINGER: Duration = Duration::from_secs(1);
 const FADE_OUT: Duration = Duration::from_millis(400);
 /// How long the notch of a turn that is sought takes to dim and brighten.
 const PULSE: Duration = Duration::from_millis(1200);
+/// How long the pane keeps its width once a panel beside it is in place: a
+/// slide has frames that look alike.
+const SETTLED: Duration = Duration::from_millis(100);
 /// What smooths the hill between two frames' reading positions.
 const HILL_SPRING: Spring = Spring::new(Duration::from_millis(220)).with_epsilon(0.01);
 /// What smooths the pointer's hill, and the rail as turns join it.
@@ -207,6 +210,8 @@ struct Motion {
 #[derive(Clone, Copy)]
 struct Room {
     width: Pixels,
+    /// When it became that wide.
+    since: Instant,
     full: bool,
 }
 
@@ -544,20 +549,25 @@ impl Rail {
         })
     }
 
-    /// Whether the pane, `width` wide, has room for the whole rail. While
-    /// its width changes, as a panel slides, it is as it was.
-    fn has_room(&self, width: Pixels, window: &Window) -> bool {
+    /// Whether the pane, `width` wide, has room for the whole rail. As a
+    /// panel slides it changes once: to ticks before the content comes under
+    /// it, and to the whole rail only once the slide is over.
+    fn has_room(&self, width: Pixels, now: Instant, window: &Window) -> bool {
         let gutter = (width - CONTENT_WIDTH.to_pixels(window.rem_size())) / 2.;
         let fits = gutter >= GUTTER.to_pixels(window.rem_size());
         let room = &mut self.motion.borrow_mut().room;
+        let since = match *room {
+            Some(was) if was.width == width => was.since,
+            _ => now,
+        };
         let full = match *room {
-            Some(was) if was.width != width => {
+            Some(was) if fits && !was.full && now.duration_since(since) < SETTLED => {
                 window.request_animation_frame();
-                was.full
+                false
             }
             _ => fits,
         };
-        *room = Some(Room { width, full });
+        *room = Some(Room { width, since, full });
         full
     }
 
@@ -567,7 +577,7 @@ impl Rail {
         let visible = self.shows(now, cx);
         let rem = window.rem_size();
         let count = self.turns.all.len();
-        let full = self.has_room(pane.size.width, window);
+        let full = self.has_room(pane.size.width, now, window);
         let shape = if full { FULL } else { TICKS };
 
         let fade = if visible {

@@ -175,7 +175,8 @@ fn the_rail_is_at_the_turn_read_and_goes_to_others() {
     let mut read = vec![0];
     while read.last() != Some(&(TURNS - 1)) {
         wheel(&mut ui, -300.);
-        play(&mut ui);
+        ui.frame();
+        ui.frame();
         let now = at(&mut ui);
         if read.last() != Some(&now) {
             read.push(now);
