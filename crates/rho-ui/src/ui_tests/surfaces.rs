@@ -159,7 +159,11 @@ fn a_form_sends_once_until_the_next_call_changes_it() {
     });
     shots(&mut ui, "sent");
     widen(&mut ui, &session);
+    refuse_answer(&mut ui, &session);
+}
 
+/// A fresh call reopens the buttons, but the session can close the form.
+fn refuse_answer(ui: &mut Harness, session: &SessionId) {
     ui.send("widen");
     let refuse = control("deploy", "stale");
     ui.wait_until("a fresh set of choices", |window, _, _| {
@@ -167,11 +171,11 @@ fn a_form_sends_once_until_the_next_call_changes_it() {
     });
     ui.act(|window, cx| window.click(refuse.clone(), cx));
     ui.wait_for_daemon("the refused action", |fake| {
-        fake.surface_actions(&session).len() == 3
+        fake.surface_actions(session).len() == 3
     });
     let names: Vec<_> = ui
         .fake()
-        .surface_actions(&session)
+        .surface_actions(session)
         .iter()
         .map(|sent| sent.action["action"]["name"].clone())
         .collect();
@@ -181,6 +185,7 @@ fn a_form_sends_once_until_the_next_call_changes_it() {
     ui.wait_until("the form to say it is out of date", |window, _, _| {
         is_drawn(window, &stale)
     });
+    let deploy = control("deploy", "deploy");
     ui.act(|window, _| {
         assert!(
             !is_enabled(window, &deploy),
