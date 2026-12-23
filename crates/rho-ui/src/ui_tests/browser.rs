@@ -538,9 +538,15 @@ fn a_page_whose_connection_waits_takes_no_input() {
         .cx
         .update(|cx| app.read(cx).active_session())
         .expect("a session is open");
-    ui.act(|window, cx| {
-        view.update(cx, |view, cx| view.stalled(Hold::Followed, window, cx));
-    });
+    let stall = |ui: &mut Harness| {
+        ui.act(|window, cx| {
+            view.update(cx, |view, cx| view.stalled(Hold::Followed, window, cx));
+        });
+    };
+    let resume = |ui: &mut Harness| {
+        ui.act(|window, cx| view.update(cx, |view, cx| view.flowing(window, cx)));
+    };
+    stall(&mut ui);
     ui.wait_until("the page covered", |window, _, _| {
         is_visible(window, "browser-down") && is_visible(window, "browser-frame")
     });
@@ -552,15 +558,26 @@ fn a_page_whose_connection_waits_takes_no_input() {
         assert_eq!(tab.disabled(), Some(true), "the other tab");
     });
     ui.shot("covered");
+    // Nor does the app take the keys meant for the page.
     ui.act(|window, cx| window.press("a", cx));
+    ui.act(|window, cx| window.press("tab", cx));
+    assert!(page_focused(&mut ui), "Tab stays with the page");
+    ui.act(|window, cx| window.press("escape", cx));
+    assert!(!page_focused(&mut ui), "Esc gives the keyboard back");
     ui.act(|window, cx| window.click("browser-frame", cx));
     ui.act(|window, cx| window.click("browser-url", cx));
     ui.act(|window, cx| window.press("enter", cx));
 
-    ui.act(|window, cx| view.update(cx, |view, cx| view.flowing(window, cx)));
+    resume(&mut ui);
     ui.wait_until("the page back", |window, _, _| {
         !is_visible(window, "browser-down") && controls.into_iter().all(|id| is_usable(window, id))
     });
+    // A URL being typed as it stalls doesn't load either.
+    ui.click("browser-url");
+    ui.act(|window, cx| window.input("late.test", cx));
+    stall(&mut ui);
+    ui.act(|window, cx| window.press("enter", cx));
+    resume(&mut ui);
     ui.click("browser-frame");
     ui.act(|window, cx| window.press("z", cx));
     ui.wait_for_daemon("the next key", |fake| {

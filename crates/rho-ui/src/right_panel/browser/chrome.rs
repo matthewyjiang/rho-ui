@@ -533,7 +533,9 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
                             .disabled(!act)
                             .on_click(move |_, _, cx| {
                                 let to = to.clone();
-                                let _ = surface.update(cx, |this, cx| this.navigate(to, cx));
+                                let _ = surface.update(cx, |this, cx| {
+                                    this.while_connected(cx, |this, cx| this.navigate(to, cx));
+                                });
                             }),
                     )
                 }),
@@ -547,7 +549,9 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
                             .icon(Icon::new(Lucide::Plus))
                             .disabled(!act)
                             .on_click(move |_, window, cx| {
-                                let _ = surface.update(cx, |this, cx| this.open_tab(window, cx));
+                                let _ = surface.update(cx, |this, cx| {
+                                    this.while_connected(cx, |this, cx| this.open_tab(window, cx));
+                                });
                             }),
                     )
                     .separator()
@@ -559,7 +563,9 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
                 PopupMenuItem::new("Close browser")
                     .icon(Icon::new(Lucide::X))
                     .on_click(move |_, _, cx| {
-                        let _ = surface.update(cx, BrowserSurface::close_browser);
+                        let _ = surface.update(cx, |this, cx| {
+                            this.while_connected(cx, BrowserSurface::close_browser);
+                        });
                     }),
             )
         })

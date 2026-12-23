@@ -20,7 +20,8 @@
 //! over it.
 //!
 //! While the person drives, a ring goes around the page: a thin one says it
-//! is theirs, a thick one that it has the keyboard too.
+//! is theirs, a thick one that it has the keyboard too. It goes while the
+//! page takes no input: its connection down, or its watch refused.
 
 mod chrome;
 mod drive;
@@ -112,6 +113,10 @@ pub(crate) struct BrowserSurface {
     view: WeakEntity<SessionView>,
     visibility: Visibility,
     watch: Option<Watching>,
+    /// The tab whose last watch the daemon refused, and why, until it takes
+    /// one or another tab shows: a frame drawn earlier is out of date
+    /// meanwhile.
+    stopped: Option<(String, SharedString)>,
     frames: Frames,
     /// The ack the frame on screen is owed once painted.
     owed: Option<Ack>,
@@ -126,7 +131,8 @@ pub(crate) struct BrowserSurface {
     /// Syncs as the session view changes.
     observing: Option<Subscription>,
     driving: drive::Driving,
-    /// A tab a browser call's Show asked for, shown until the agent moves.
+    /// A tab the person looks at, by a click on it or a browser call's Show,
+    /// until the agent moves.
     viewing: Option<Viewing>,
     /// The address field while the person drives, made the first time.
     url: Option<Entity<InputState>>,
@@ -156,8 +162,8 @@ struct Watching {
     _task: Task<()>,
 }
 
-/// A tab a browser call's Show asked for, and the agent's tab when it
-/// did: the panel follows the agent again once it moves.
+/// A tab the person looks at beside the agent's, and the agent's then: the
+/// panel follows the agent again once it moves.
 struct Viewing {
     tab: String,
     agent_on: Option<String>,
@@ -184,6 +190,7 @@ impl BrowserSurface {
             view: view.clone(),
             visibility: Visibility::Hidden,
             watch: None,
+            stopped: None,
             frames: Frames::default(),
             owed: None,
             area: Rc::default(),
@@ -207,6 +214,7 @@ impl BrowserSurface {
             return;
         }
         self.stop();
+        self.stopped = None;
         self.frames.release(cx);
         self.view = view.clone();
         self.observing = view
@@ -228,8 +236,8 @@ impl BrowserSurface {
     }
 
     /// The tab to show of `browser`, while it runs and no new tab the
-    /// person opened is on its way: the one a browser call's Show asked
-    /// for until the agent moves, else the agent's, else the first.
+    /// person opened is on its way: the one they look at until the agent
+    /// moves, else the agent's, else the first.
     fn shown_tab(&self, browser: &SessionBrowser) -> Option<String> {
         if browser.state != BrowserState::Running || self.driving.new_tab.is_some() {
             return None;
@@ -281,6 +289,8 @@ impl BrowserSurface {
         }
         self.settle_refusals(browser.as_ref());
         let tab = browser.and_then(|browser| self.shown_tab(&browser));
+        self.stopped
+            .take_if(|(stopped, _)| tab.as_ref() != Some(stopped));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
         }
@@ -495,6 +505,11 @@ impl BrowserSurface {
             // A refused watch waits for Retry or a resize: asking again by
             // itself, it would be refused over and over.
             let refused = matches!(state, Watch::Failed(_));
+            match &state {
+                Watch::Live(_) => self.stopped = None,
+                Watch::Failed(why) => self.stopped = Some((watch.tab.clone(), why.clone())),
+                Watch::Asking | Watch::Ended => {}
+            }
             watch.state = state;
             if !refused {
                 self.refit(cx);
@@ -587,11 +602,23 @@ impl BrowserSurface {
         }
     }
 
+    /// Runs `act`, an overflow menu's item, unless the connection went down
+    /// with the menu open.
+    fn while_connected(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        act: impl FnOnce(&mut Self, &mut Context<'_, Self>),
+    ) {
+        if self.down(cx).is_none() {
+            act(self, cx);
+        }
+    }
+
     /// Whether the page is on screen as it now is. Input to one that isn't,
-    /// its watch refused or its connection down, would act on it unseen,
+    /// its connection down or its watch refused, would act on it unseen,
     /// some of it only once a stalled connection moves again.
     fn is_live(&self, cx: &App) -> bool {
-        self.down(cx).is_none() && self.watch_refused().is_none()
+        self.down(cx).is_none() && self.stopped.is_none()
     }
 
     /// Retry, which watches the page again.
@@ -604,8 +631,8 @@ impl BrowserSurface {
             .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
     }
 
-    /// Why the tab on screen can't be shown, or no longer updates, if the
-    /// daemon refused its watch.
+    /// Why the daemon refused the watch of the tab on screen, if it did and
+    /// none is asked for anew.
     fn watch_refused(&self) -> Option<&SharedString> {
         match &self.watch.as_ref()?.state {
             Watch::Failed(why) => Some(why),
@@ -678,7 +705,6 @@ impl BrowserSurface {
     /// none has come, nothing.
     fn view(&self, tab: &str, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
-        let live = self.is_live(cx);
         let placed = self.drawn(cx).zip(self.frame_box.get());
         let on_page = |drawn: Drawn, frame_box: Bounds<Pixels>| {
             let at = drawn.origin - frame_box.origin;
@@ -694,7 +720,10 @@ impl BrowserSurface {
             on_page(drawn, frame_box)
                 // Over the page alone: the bars beside it send no input, so
                 // no cursor of theirs comes.
-                .when_some(self.page_cursor().filter(|_| live), Styled::cursor)
+                .when_some(
+                    self.page_cursor().filter(|_| self.is_live(cx)),
+                    Styled::cursor,
+                )
                 // A mark ends at the page's edge.
                 .overflow_hidden()
                 .child(
@@ -730,9 +759,11 @@ impl BrowserSurface {
             // The page's size isn't known yet.
             None => div().absolute().inset_0().child(ring),
         });
-        // Only the person's page takes keys. Shift+Tab from where Esc left
-        // the keyboard goes back past the page, not into it again.
-        let takes_keys = live && self.driving(cx);
+        // Only the person's page takes keys. It keeps them from the app while
+        // it isn't live, as what they type isn't for that. Shift+Tab from
+        // where Esc left the keyboard goes back past the page, not into it
+        // again.
+        let takes_keys = self.driving(cx);
         let released = &self.driving.released;
         let focus =
             (self.driving.focus.clone()).tab_stop(takes_keys && !released.is_focused(window));
@@ -749,20 +780,13 @@ impl BrowserSurface {
             .when(takes_keys, |view| view.key_context(drive::KEY_CONTEXT))
             .track_focus(&focus)
             .relative()
-            .when(live, |view| {
-                view.on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
-                    // A press on the page lets go of the address, and of
-                    // why it was refused.
-                    .capture_any_mouse_down(
-                        cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)),
-                    )
-                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-                    .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-                    .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
-                    .on_key_down(cx.listener(Self::key_down))
-                    .on_key_up(cx.listener(|this, event, _, cx| this.key_up(event, cx)))
-            })
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
+            .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|this, event, _, cx| this.key_up(event, cx)))
             .child(
                 div()
                     .id("browser-area")
@@ -902,18 +926,13 @@ impl Render for BrowserSurface {
             cx.theme().background
         };
         let toolbar = self.toolbar(tab.as_ref(), driver, ground, line, window, cx);
-        // Only a tab on screen takes the person's input. A frame that had the
-        // keyboard keeps it until the next draw, though a refusal took it off
-        // screen: `is_live` keeps text from it.
-        let on_tab = driver.filter(|_| shown.is_some() && self.is_live(cx));
+        // Only a tab on screen takes the person's input.
+        let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
-        let (stopped, cannot_show) = if drawn {
-            (refused, None)
-        } else {
-            (None, refused)
-        };
+        let stopped = (self.stopped.as_ref()).filter(|_| drawn);
+        let stopped = stopped.map(|(_, why)| why.clone());
         let body = match (shown.as_deref(), down) {
-            (Some(tab), None) => match cannot_show {
+            (Some(tab), None) => match refused.filter(|_| !drawn) {
                 // Outside the page's view, which takes the keys: Retry's
                 // are no input to a page the person can't see.
                 Some(why) => Self::cannot_show(why, cx),
@@ -933,7 +952,17 @@ impl Render for BrowserSurface {
             .relative()
             .flex_1()
             .min_h_0()
-            .child(body)
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    // A press on the page lets go of the address, and of why
+                    // it was refused.
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)),
+                    )
+                    .child(body),
+            )
             .child(
                 div()
                     .id("browser-box")

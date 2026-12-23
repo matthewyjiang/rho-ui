@@ -414,8 +414,7 @@ impl BrowserSurface {
 
     /// Closes or switches to a tab, and drops a new tab on its way: it shows
     /// as any tab once the browser lists it. The panel follows the
-    /// browser's current tab again, though a browser call's Show asked for
-    /// another.
+    /// browser's current tab again, though another was looked at.
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
         self.viewing = None;
         self.driving.new_tab = None;
@@ -685,9 +684,12 @@ impl BrowserSurface {
         }
     }
 
-    /// Sends `input` to the tab on screen at once: only once the pointer's
-    /// waiting move has gone, which [`Self::send`] sees to.
+    /// Sends `input` to the tab on screen at once, if the page is live: only
+    /// once the pointer's waiting move has gone, which [`Self::send`] sees to.
     fn send_now(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
+        if !self.is_live(cx) {
+            return;
+        }
         let Some(tab) = self
             .browser(cx)
             .and_then(|browser| self.shown_tab(&browser))
