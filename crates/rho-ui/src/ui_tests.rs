@@ -191,6 +191,7 @@ mod turn_endings;
 mod unsent;
 mod updates;
 mod uploads;
+mod versions;
 mod views;
 mod waiting;
 mod worked_for;
@@ -5419,9 +5420,7 @@ fn a_left_session_is_let_go_and_shown_again_at_once() {
 /// A daemon that needs a restart offers one, which asks first: one too old
 /// for rho-ui's protocol restarts with `rho daemon restart`, and rho-ui
 /// connects once the Rho installed there is new enough, and until then says
-/// to update it rather than offer the restart again; one of another build
-/// warns until hidden, restarts through the protocol, and comes back as
-/// rho-ui's own.
+/// to update it rather than offer the restart again.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
@@ -5468,11 +5467,10 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.shot("older-rho");
 
     // Rho is updated there; Retry finds the old daemon again, and a
-    // restart now runs the new Rho, another build still.
+    // restart now runs the new Rho.
     std::fs::remove_file(dir.path().join("restarted")).expect("the marker");
     ui.fake()
         .speak_older_protocol(cost, &dir.path().join("restarted"));
-    ui.fake().run_another_build(cost);
     ui.click("update-connect-local");
     ui.wait_until("the restart offered again", |window, _, _| {
         is_visible(window, "update-restart-older-local")
@@ -5483,10 +5481,7 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
     ui.wait_until("connected after the restart", |_, cx, app| {
         matches!(
             app.machine_status(&local, cx),
-            Some(MachineStatus::Ready {
-                another_build: true,
-                ..
-            })
+            Some(MachineStatus::Ready { .. })
         )
     });
     assert_eq!(
@@ -5494,41 +5489,6 @@ fn a_daemon_that_needs_a_restart_restarts_once_confirmed() {
         3,
         "the restarted daemon took the hello"
     );
-    close_dialogs(&mut ui);
-
-    ui.wait_until("the other build's restart offered", |window, _, _| {
-        is_visible(window, "restart-daemon-local")
-    });
-    ui.shot("another-build");
-    // The warning's X drops it, with its restart, until the setting is
-    // back.
-    ui.act(|window, cx| window.within("skew-local").click("close", cx));
-    ui.wait_until("the warning hidden", |window, cx, _| {
-        !is_visible(window, "skew-local") && !cx.global::<Settings>().warn_other_builds
-    });
-    ui.cx.update(|cx| {
-        let mut settings = cx.global::<Settings>().clone();
-        settings.warn_other_builds = true;
-        settings.apply(cx);
-    });
-    ui.wait_until("the warning back", |window, _, _| {
-        is_visible(window, "skew-local") && is_visible(window, "restart-daemon-local")
-    });
-    ui.click("restart-daemon-local");
-    shot_dialog(&mut ui, "Restart", "another-build-confirm");
-    click_label(&mut ui, "Restart");
-    ui.wait_for_daemon("the restart in place", |daemon| daemon.restarts() == 1);
-    ui.wait_until("back as rho-ui's build", |window, cx, app| {
-        !is_visible(window, "restart-daemon-local")
-            && matches!(
-                app.machine_status(&local, cx),
-                Some(MachineStatus::Ready {
-                    another_build: false,
-                    ..
-                })
-            )
-    });
-    ui.shot("restarted");
 }
 
 /// A daemon that refused rho-ui for its older protocol offers Rho's update,

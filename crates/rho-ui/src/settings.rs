@@ -371,8 +371,8 @@ pub(crate) struct Settings {
     pub(crate) notifications: Notifications,
     pub(crate) ui_font: SharedString,
     pub(crate) code_font: SharedString,
-    /// Whether the sidebar warns of a daemon of another build than
-    /// rho-ui's; see [`crate::machines::MachineStatus::Ready`].
+    /// Whether the sidebar warns where Rho or rho-ui is a development build
+    /// ([`crate::machines::Fit::Unordered`]).
     pub(crate) warn_other_builds: bool,
     /// What the sidebar calls this machine.
     pub(crate) local_label: SharedString,

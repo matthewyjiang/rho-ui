@@ -85,8 +85,8 @@ use crate::{
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
     machines::{
-        self, DaemonAction, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag, Machines,
-        Place, Presence, SessionKey, Unreached,
+        self, fit, DaemonAction, Fit, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag,
+        Machines, Place, Presence, SessionKey, Unreached,
     },
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
@@ -2264,7 +2264,7 @@ impl SidebarView {
             // The Updates entry says what isn't right with the rest, and
             // its dialog what to do.
             MachineStatus::Ready {
-                another_build: false,
+                fit: Fit::Fits | Fit::Older,
                 ..
             }
             | MachineStatus::OlderDaemon { .. }
@@ -2276,12 +2276,23 @@ impl SidebarView {
             }
             MachineStatus::Ready {
                 version,
-                another_build: true,
+                fit: Fit::Unordered,
                 ..
             } => {
+                let restart_runs = restart_runs.filter(|installed| fit::is_enough(installed));
                 let buttons = restart_runs.map(|_| restart()).into_iter().collect();
                 let why = skew_note(version, restart_runs);
                 alert_with("skew", skew_alert(machine, on, why), buttons)
+            }
+            // Only an update of rho-ui helps, so it can't be closed.
+            MachineStatus::Ready {
+                fit: Fit::NewerMajor,
+                ..
+            } => {
+                let id = SharedString::from(format!("machine-newer-{machine}"));
+                let alert = Alert::warning(id, "Requests may fail. Update Rho UI.")
+                    .title(format!("Rho{on} is newer than Rho UI"));
+                alert_with("newer", alert, Vec::new())
             }
             // Only a new link helps, not another try.
             MachineStatus::Failed(why) if server::refused_token(why) => {
@@ -2383,7 +2394,7 @@ impl SidebarView {
             && matches!(
                 status,
                 MachineStatus::Ready {
-                    another_build: true,
+                    fit: Fit::Unordered,
                     ..
                 }
             );
@@ -2530,16 +2541,16 @@ fn skew_alert(machine: &MachineId, on: &str, why: String) -> Alert {
         })
 }
 
-/// What the footer says of a daemon of another build than rho-ui's, which
-/// runs rho `version`: builds have no order, so either side may be the
-/// older one. `restart_runs` is the rho installed there, if a restart would
-/// run another version.
+/// What the footer says of a daemon of another build than rho-ui's with no
+/// order between them ([`Fit::Unordered`]), which runs rho `version`.
+/// `restart_runs` is the rho installed there, if a restart would run
+/// another version that is new enough.
 fn skew_note(version: &str, restart_runs: Option<&str>) -> String {
     match restart_runs {
         Some(installed) => {
             format!("Requests may fail. Running Rho {version}; Rho {installed} is installed.")
         }
-        None => "Requests may fail. Update Rho or Rho UI and restart.".to_owned(),
+        None => "Rho or Rho UI is a development build, so requests may fail.".to_owned(),
     }
 }
 

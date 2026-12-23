@@ -19,13 +19,18 @@ use gpui_kit::{
     Render, SharedString, Styled as _, Subscription, TestSupportExt as _, Window,
 };
 
-use super::{AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, Updates};
+use super::{
+    AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, UpdateRho, Updates,
+};
 use crate::{
     app::RESTART_DEADLINE,
     design,
-    machines::{self, DaemonAction, MachineId, Machines},
+    machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     rho_install::{last_lines, render_by_hand, Installs},
 };
+
+/// What a row says of a connected Rho older than this rho-ui needs.
+const BEHIND: &str = "Older than Rho UI needs";
 
 /// The dialog's width: the mockup's 600 px at a 16 px rem.
 const WIDTH_REMS: f32 = 37.5;
@@ -335,6 +340,20 @@ impl UpdatesDialog {
             .into_any_element()
     }
 
+    /// Whether `item` is a connected Rho older than this rho-ui needs.
+    fn is_behind(&self, item: &Item, cx: &App) -> bool {
+        let Item::Rho(machine) = item else {
+            return false;
+        };
+        matches!(
+            self.machines.read(cx).status(machine),
+            Some(MachineStatus::Ready {
+                fit: Fit::Older,
+                ..
+            })
+        )
+    }
+
     /// What `row`'s state says at its right.
     fn said(&self, row: &Row, phase: Phase, chosen: Chosen, cx: &App) -> Said {
         let theme = cx.theme();
@@ -359,7 +378,9 @@ impl UpdatesDialog {
             {
                 said(None, "Restarts last", muted)
             }
+            RowState::Available if self.is_behind(&row.item, cx) => said(None, BEHIND, muted),
             RowState::Available => said(None, "", muted),
+            RowState::Behind { .. } => said(None, BEHIND, muted),
             RowState::InTerminal { .. } => said(None, "In a terminal", muted),
             RowState::Installing => Said {
                 spinning: true,
@@ -402,6 +423,8 @@ impl UpdatesDialog {
 struct Need {
     alert: Alert,
     buttons: Vec<Button>,
+    /// What updates Rho there, on a line of its own.
+    update: Option<UpdateRho>,
     said: Option<SharedString>,
 }
 
@@ -410,6 +433,7 @@ impl Need {
         Self {
             alert,
             buttons,
+            update: None,
             said: None,
         }
     }
@@ -450,6 +474,9 @@ impl UpdatesDialog {
             (RowState::Failed { why }, _) => self.failed(row, why, cx),
             (RowState::NotBack { why }, Some(machine)) => self.not_back(row, machine, why, cx),
             (RowState::Older { fix }, Some(machine)) => self.older(row, machine, *fix),
+            (RowState::Behind { installed }, Some(machine)) => {
+                self.behind(row, machine, installed.as_ref())
+            }
             (RowState::Newer, Some(machine)) => {
                 let id = key(&row.item);
                 let alert = Alert::new(
@@ -483,6 +510,7 @@ impl UpdatesDialog {
                         )
                         .children(need.buttons),
                 )
+                .children(need.update)
                 .children(need.said.map(|said| {
                     div()
                         .id(SharedString::from(format!("update-said-{id}")))
@@ -703,6 +731,32 @@ impl UpdatesDialog {
         };
         let alert = Alert::new(SharedString::from(format!("update-older-{id}")), text);
         Need::new(alert, buttons)
+    }
+
+    /// `machine`'s Rho connects, but is older than this rho-ui needs: a
+    /// restart into the Rho `installed`, if that is new enough, else what
+    /// updates it.
+    fn behind(&self, row: &Row, machine: &MachineId, installed: Option<&SharedString>) -> Need {
+        let id = key(&row.item);
+        let alert = |text| Alert::new(SharedString::from(format!("update-behind-{id}")), text);
+        if let Some(installed) = installed {
+            let restart = row_button("restart-behind", &id, "Restart…")
+                .outline()
+                .icon(Lucide::RotateCw)
+                .on_click(self.on_daemon(DaemonAction::Restart(machine.clone())));
+            let text = format!(
+                "Rho {installed} is installed there. Some things won't work until Rho restarts."
+            );
+            return Need::new(alert(text), vec![restart]);
+        }
+        let text = format!(
+            "This Rho UI needs Rho {}. Some things won't work until you update Rho.",
+            fit::needed()
+        );
+        Need {
+            update: Some(UpdateRho::new(&format!("behind-{id}"), machine)),
+            ..Need::new(alert(text), Vec::new())
+        }
     }
 
     /// The dialog's buttons in `phase`, with `chosen` what the next run
