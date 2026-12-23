@@ -184,6 +184,21 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
     page.wait("the keyboard", page.keyboard_is_up)
 
 
+@on_a_phone
+def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.type("typed before")
+    page.press("Mod+a")
+    page.wait("the selection", lambda: page.selected() == "typed before")
+    page.type("typed after")
+    page.wait("the text", lambda: (typed := page.value("composer")) and typed.endswith("after"))
+    assert page.value("composer") == "typed after"
+
+
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     page.open(network.url)
     open_session(page)

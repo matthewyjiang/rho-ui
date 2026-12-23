@@ -159,6 +159,12 @@ class Page:
         """Whether a phone would show its keyboard for what has the focus."""
         return self.tab.evaluate("document.activeElement.inputMode") == "text"
 
+    def selected(self):
+        """The text selected in the hidden text box that GPUI gives the
+        browser's keyboard, which follows the field in use."""
+        return self.tab.evaluate("(({ value, selectionStart, selectionEnd }) =>"
+                                 " value?.slice(selectionStart, selectionEnd))(document.activeElement)")
+
     def leave(self):
         """Puts another tab in front of the page, which loses the focus."""
         # Playwright has every tab think it has the focus. Off alone doesn't

@@ -141,6 +141,33 @@
         shown.addEventListener(changed, fit);
         addEventListener(changed, fit);
       }
+      // GPUI's `register_input` compares its hidden text box before and after
+      // an on-screen keyboard's edit. Text typed over a selection that begins
+      // with the same letters loses them: GPUI takes them for unchanged, yet
+      // removes the whole selection. So this first tells it that the selection
+      // was removed, and the browser's own event then brings the text. For the
+      // first, properties laid over the text box's own make it read that way,
+      // as really changing it would restart the keyboard. Delete this once
+      // `register_input` keeps the letters.
+      let replaced;
+      addEventListener("beforeinput", ({ target, isComposing }) => {
+        const { value, selectionStart: start, selectionEnd: end } = target;
+        replaced = !isComposing && start < end ? { value, start, end } : undefined;
+      }, true);
+      addEventListener("input", ({ target, isComposing }) => {
+        if (!replaced || isComposing) return;
+        const { value: before, start, end } = replaced;
+        replaced = undefined;
+        const { value: after, selectionStart: caret } = target;
+        const removed = before.slice(0, start) + before.slice(end);
+        // Any other edit GPUI gets right, or isn't of the selection alone.
+        if (caret <= start || after[start] !== before[start]
+          || after.slice(0, start) + after.slice(caret) !== removed) return;
+        const shadow = { value: removed, selectionStart: start, selectionEnd: start };
+        for (const name in shadow) Object.defineProperty(target, name, { value: shadow[name], configurable: true });
+        target.dispatchEvent(new InputEvent("input"));
+        for (const name in shadow) delete target[name];
+      }, true);
       const loading = document.getElementById("loading");
       try {
         const { default: init } = await import("./rho-ui.js");
