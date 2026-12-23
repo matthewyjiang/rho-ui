@@ -11,6 +11,7 @@ fn video_in_a_reply() {
     let _guard = MEDIA
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    start_decoder();
     let dir = tempfile::tempdir().unwrap();
     let folder = rho_ui_core::platform::canonicalize(dir.path())
         .unwrap()
@@ -72,6 +73,29 @@ fn video_in_a_reply() {
 }
 
 static MEDIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Decodes a clip before a test times one. A process's first decode loads the
+/// system's codecs: on Windows CI that alone took up to 10.3 s, all of
+/// [`WAIT`]. Whether there is a decoder is the test's to find, not this one's.
+fn start_decoder() {
+    /// Only a stuck decoder takes this long: over 5 times the slowest start seen.
+    const STUCK: Duration = Duration::from_secs(60);
+    let permit = rho_ui_media::reserve()
+        .unwrap_or_else(|error| panic!("{error}; decoder: {}", rho_ui_media::progress()));
+    let job = permit.decode(BARS.to_vec()).unwrap();
+    let (done, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The clip holds the playback slot: drop it before the test goes on.
+        drop(futures::executor::block_on(job));
+        let _ = done.send(());
+    });
+    let ended = ended.recv_timeout(STUCK);
+    assert!(
+        ended.is_ok(),
+        "the decoder is stuck: {}",
+        rho_ui_media::progress()
+    );
+}
 
 /// Waits for the picture or an error. A timeout names the decode step that
 /// was running: a spinner looks the same whichever call is slow or stuck.
@@ -188,6 +212,7 @@ fn video_on_a_bridge() {
     let _guard = MEDIA
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    start_decoder();
     let dir = tempfile::tempdir().unwrap();
     let root = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
     let folder = root.join("Remote");
