@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{DaemonError, Redial};
 
+/// The port `rho-ui serve` listens on unless told: any free one would do,
+/// but one that stays put keeps a bookmark or a tunnel working across
+/// restarts, and a page's MCP sign-ins come back to it.
+pub const DEFAULT_PORT: u16 = 8765;
+
 /// The WebSocket subprotocol that carries the server's `token`: each
 /// WebSocket offers it, and the server names it back when it accepts. A
 /// browser's WebSocket takes no header of its own, but offers these.

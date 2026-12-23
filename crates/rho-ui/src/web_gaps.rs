@@ -88,7 +88,7 @@ const NO_CONTROL: &[&str] = &[
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
     "An animated WebP shows only its first frame.",
-    "Signing in to an MCP server takes a browser on the machine whose Rho uses it.",
+    "On a phone, signing in to an MCP server fails if the phone closes the connection while you approve. Finish it on a computer.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",
     "An input method's list of words opens in the window's top left corner, not at the cursor.",

@@ -56,6 +56,7 @@ mod local;
 mod logos;
 mod machine_icon;
 mod machines;
+mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
 mod model_refresh;

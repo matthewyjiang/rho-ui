@@ -81,7 +81,7 @@ pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
 /// Whether the device is mostly used with fingers, as a laptop with a touch
 /// screen isn't: GPUI's web platform raises a keyboard only then.
 #[cfg(target_family = "wasm")]
-fn by_finger() -> bool {
+pub(crate) fn by_finger() -> bool {
     web_sys::window()
         .and_then(|window| window.match_media("(pointer: coarse)").ok()?)
         .is_some_and(|coarse| coarse.matches())

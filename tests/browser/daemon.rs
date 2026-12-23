@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::{FakeDaemon, Pose};
+use rho_ui_core::fake_daemon::{FakeDaemon, Pose, MCP_GITHUB};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
@@ -55,6 +55,10 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
             fake.send_export(&bytes);
             json!(null)
         }
+        // Where a browser goes once its person approves the MCP sign-in
+        // under way.
+        ["mcp_return"] => json!(fake.mcp_login_return()),
+        ["mcp_signed_in"] => json!(fake.mcp_signed_in(MCP_GITHUB)),
         _ => panic!("the browser test's daemon doesn't know {question:?}"),
     }
 }
