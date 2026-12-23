@@ -277,6 +277,40 @@ fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
     }
 }
 
+/// A jump to a prompt as its page lands reads that prompt: it stays as the
+/// long reply under it is parsed.
+#[test]
+fn a_jump_as_a_page_lands_stays_as_what_is_under_it_fills() {
+    let script = Script {
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-jump", script);
+    let app = ui.app.clone();
+    let jump = |cx: &mut App| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            let sent = |entry: &Entry| matches!(entry, Entry::User(_));
+            let prompt = view.session().entries().iter().position(sent);
+            let prompt = prompt.expect("a prompt landed");
+            view.transcript().scroll_to_entry(prompt, cx);
+        });
+    };
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.land_pages(1, window, cx));
+        jump(cx);
+    });
+    ui.settle();
+    let landed = places(&mut ui);
+    // To the same prompt, with all under it parsed.
+    ui.act(|_, cx| jump(cx));
+    let again = places(&mut ui);
+    let prompt = again.last_key_value();
+    assert!(prompt.is_some(), "the prompt is in view");
+    assert_eq!(landed.last_key_value(), prompt);
+}
+
 /// Older history loads only as far as the user reads, not all of it.
 #[test]
 fn reading_on_leaves_the_rest_of_older_history() {
