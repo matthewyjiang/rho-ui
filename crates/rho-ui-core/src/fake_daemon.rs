@@ -1003,6 +1003,7 @@ impl FakeDaemon {
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
+            crashed: tokio::sync::watch::Sender::new(()),
         });
         let serving = Arc::clone(&service);
         runtime.spawn(async move {
@@ -1028,13 +1029,17 @@ impl FakeDaemon {
                         pid: std::process::id(),
                         build,
                     };
-                    // Runs until the client leaves, or the daemon restarts
-                    // or stops.
+                    // Runs until the client leaves, or the daemon restarts,
+                    // stops or crashes.
                     let mut closed = service.closed.subscribe();
                     let close = async move {
                         let _ = closed.changed().await;
                     };
-                    let _ = serve_connection(stream, &info, service, close).await;
+                    let mut crashed = service.crashed.subscribe();
+                    tokio::select! {
+                        _ = serve_connection(stream, &info, service, close) => {}
+                        _ = crashed.changed() => {}
+                    }
                 });
             }
         });

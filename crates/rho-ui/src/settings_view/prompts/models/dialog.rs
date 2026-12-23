@@ -29,7 +29,7 @@ use crate::{
     rho_settings::{Loaded, RhoSettings},
     settings_view::{
         configured::form::{lined, Tried},
-        file_dialog::{Beside, FileDialog, FileText, TextBox, DISCONNECTED},
+        file_dialog::{Beside, FileDialog, FileText, TextBox, Unsent},
         prompts::dialogs::{form, Open},
     },
 };
@@ -107,14 +107,15 @@ pub(super) fn model_prompt(
                 let (machine, configured, form) = &saves;
                 let fields = form.fields.read(cx);
                 let (Some(model), Some(mode)) = (fields.model(cx), fields.mode) else {
-                    return Err("Pick a model, and what the prompt does.".into());
+                    let why = "Pick a model, and what the prompt does.";
+                    return Err(Unsent::Because(why.into()));
                 };
                 let draft = ModelPromptDraft { model, mode, text };
                 let replaces = over.revision.file();
                 let write = configured.update(cx, |configured, cx| {
                     configured.save_model_prompt(machine, replaces, draft, cx)
                 });
-                write.ok_or_else(|| DISCONNECTED.into())
+                write.ok_or(Unsent::Disconnected)
             })),
             beside: Some(form),
         }

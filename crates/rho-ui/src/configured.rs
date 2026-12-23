@@ -53,6 +53,8 @@ pub(crate) enum Unsaved {
     /// The daemon refused the revision sent (`ConfigConflict`): the file
     /// changed since, or, for an agent's, another rho holds its edit lock.
     Changed,
+    /// The connection went before the daemon answered: it may have written it.
+    Unanswered,
     /// Anything else, as the daemon said it.
     Refused(SharedString),
 }
@@ -61,6 +63,7 @@ impl From<DaemonError> for Unsaved {
     fn from(error: DaemonError) -> Self {
         match error {
             DaemonError::Conflict(_) => Self::Changed,
+            DaemonError::Closed | DaemonError::Stopping(_) => Self::Unanswered,
             error => Self::Refused(error.to_string().into()),
         }
     }

@@ -44,7 +44,7 @@ const WIDTH_REMS: f32 = 40.;
 const ROWS: (usize, usize) = (8, 20);
 
 /// Why nothing was read or sent.
-pub(super) const DISCONNECTED: &str = "The machine isn't connected.";
+const DISCONNECTED: &str = "The machine isn't connected.";
 
 /// A file as read: its text, `None` when there is no file, and the
 /// revision `R` a write over it sends back.
@@ -59,9 +59,17 @@ pub(super) struct FileText<R = ConfigRevision> {
 pub(super) type Read<R = ConfigRevision> =
     Rc<dyn Fn(&mut App) -> Option<Task<Result<FileText<R>, SharedString>>>>;
 
+/// Why a [`Save`] sent nothing.
+pub(super) enum Unsent {
+    /// The machine isn't connected, so what became of an earlier save whose
+    /// answer was lost is still unknown.
+    Disconnected,
+    Because(SharedString),
+}
+
 /// Writes the text over the file as read; `Err` says why nothing was sent.
 pub(super) type Save<R = ConfigRevision> =
-    Rc<dyn Fn(&FileText<R>, String, &mut App) -> Result<Task<Result<(), Unsaved>>, SharedString>>;
+    Rc<dyn Fn(&FileText<R>, String, &mut App) -> Result<Task<Result<(), Unsaved>>, Unsent>>;
 
 /// What a dialog asks for beside the text, which its [`Save`] sends too. That
 /// [`Save`] also says whether a write it was refused had landed before.
@@ -117,6 +125,8 @@ enum Trouble {
     Changed,
     /// The file edited isn't there any more.
     Gone,
+    /// The connection went before the daemon said whether it saved it.
+    Unanswered,
 }
 
 /// Where the dialog stands.
@@ -331,13 +341,19 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         let edited = matches!(self.phase, Phase::Editing(..))
             && (self.text_edited(cx) || self.beside_edited(cx));
         if edited {
-            Self::ask_to_discard(window, cx, Self::close);
+            self.ask_to_discard(window, cx, Self::close);
         }
         !edited
     }
 
+    /// Whether the last save the daemon got may have landed.
+    fn unanswered(&self) -> bool {
+        matches!(self.phase, Phase::Editing(_, Some(Trouble::Unanswered)))
+    }
+
     /// Asks before the user's edits are lost; `then` runs once they agree.
     fn ask_to_discard(
+        &self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
         then: fn(&mut Self, &mut Window, &mut Context<'_, Self>),
@@ -347,7 +363,11 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             icon: Lucide::Trash,
             stakes: Stakes::Loss,
             title: "Discard changes?".into(),
-            consequence: "Your edits to this file haven't been saved.".into(),
+            consequence: if self.unanswered() {
+                "Your edits to this file may not have been saved.".into()
+            } else {
+                "Your edits to this file haven't been saved.".into()
+            },
             confirm: "Discard".into(),
         }
         .ask(window, cx, move |window, cx| {
@@ -398,8 +418,13 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         let text = ends.map_or(LineEnds::Lf, LineEnds::of).saved(&shown);
         let task = match save(&over, text.clone(), cx) {
             Ok(task) => task,
-            Err(why) => {
-                self.phase = Phase::Editing(base, Some(Trouble::Said(why)));
+            Err(unsent) => {
+                let trouble = match unsent {
+                    Unsent::Disconnected if self.unanswered() => Trouble::Unanswered,
+                    Unsent::Disconnected => Trouble::Said(DISCONNECTED.into()),
+                    Unsent::Because(why) => Trouble::Said(why),
+                };
+                self.phase = Phase::Editing(base, Some(trouble));
                 cx.notify();
                 return;
             }
@@ -410,6 +435,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             let saved = match task.await {
                 Ok(()) => Ok(()),
                 Err(Unsaved::Refused(why)) => Err(Trouble::Said(why)),
+                Err(Unsaved::Unanswered) => Err(Trouble::Unanswered),
                 Err(Unsaved::Changed) => {
                     let now = read_again(&this, cx).await;
                     this.read_with(cx, |this, _| this.landed(now, &over, &text))
@@ -460,7 +486,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     fn load_new(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let beside_lost = self.beside.as_ref().is_some_and(|it| it.load_loses(cx));
         if self.text_edited(cx) || beside_lost {
-            Self::ask_to_discard(window, cx, Self::load);
+            self.ask_to_discard(window, cx, Self::load);
         } else {
             self.load(window, cx);
         }
@@ -528,6 +554,12 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             }
             Phase::Unread(why) => ("Not read", why),
             Phase::Editing(_, Some(Trouble::Said(why))) => ("Not saved", why),
+            Phase::Editing(_, Some(Trouble::Unanswered)) => {
+                let title = Some("This may not have saved");
+                let why = "The connection dropped first. Save again once it's back.";
+                let unsure = alerted(id, AlertVariant::Warning, title, why);
+                return Some(unsure.into_any_element());
+            }
             Phase::Editing(_, Some(Trouble::Changed)) => return Some(self.changed(cx)),
             Phase::Editing(_, Some(Trouble::Gone)) => return Some(self.gone(cx)),
             Phase::Editing(_, None) | Phase::Busy(_) => return None,

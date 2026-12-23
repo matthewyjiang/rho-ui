@@ -14,6 +14,7 @@ use rho_ui_core::{
 use super::configured::{retype, reveal, wait_gone};
 use super::narrow_window::is_in_settings;
 use super::*;
+use crate::machines::DaemonAction;
 
 const INSTRUCTIONS: &str = "instructions-file";
 const TEMPLATE: &str = "prompt-file";
@@ -207,8 +208,9 @@ fn a_save_closes_only_its_own_dialog() {
     });
 }
 
-/// The daemon going away during a save leaves the name and text typed in
-/// the dialog, which saves them once the machine is back.
+/// The daemon crashing during a save leaves the name and text typed in the
+/// dialog, which doesn't claim to know whether they were saved, nor after
+/// another try while the machine is away, and saves them once it is back.
 #[test]
 fn a_save_cut_off_keeps_what_was_typed() {
     let mut ui = open_prompts("prompts-cut-off", Script::default());
@@ -221,14 +223,38 @@ fn a_save_cut_off_keeps_what_was_typed() {
         fake.waiting(Answers::GlobalFileWrites) == 1
     });
     let hellos = ui.fake().hellos();
-    ui.fake().restart();
+    ui.fake().crash();
     ui.wait_until("why it wasn't saved", |window, _, _| {
         is_visible(window, "prompt-file-said")
     });
     ui.shot("said");
+    let unsure = |window: &Window| {
+        let said = window
+            .find("prompt-file-said")
+            .label()
+            .unwrap_or_default()
+            .to_owned();
+        assert!(said.starts_with("This may not have saved"), "{said}");
+    };
+    ui.act(|window, _| unsure(window));
+    ui.wait_until("the crash", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::local(), cx),
+            Some(MachineStatus::Failed(_))
+        )
+    });
+    ui.click("prompt-file-save");
+    ui.act(|window, _| unsure(window));
     assert!(prompt_file(&ui, "contrast.md").is_none(), "not written");
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let machines = app.read(cx).machine_list().clone();
+        let connect = DaemonAction::Connect(MachineId::local());
+        crate::machines::ask(&machines, connect, cx);
+    });
     ui.wait_for_daemon("the app back", |fake| fake.hellos() > hellos);
     connected(&mut ui, &MachineId::local());
+    ui.fake().release(Answers::GlobalFileWrites);
     ui.click("prompt-file-save");
     wait_gone(&mut ui, TEMPLATE);
     assert_eq!(

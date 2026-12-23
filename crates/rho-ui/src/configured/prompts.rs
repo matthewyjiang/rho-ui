@@ -226,12 +226,12 @@ impl Configured {
                     daemon.delete_model_prompt(file).await
                 }
             };
-            match deleted.map_err(Unsaved::from) {
+            match deleted {
                 Ok(()) => Outcome::Done(None),
-                Err(Unsaved::Changed) => Outcome::Failed(
+                Err(DaemonError::Conflict(_)) => Outcome::Failed(
                     "Not deleted: the file changed since, or another Rho is editing it.".into(),
                 ),
-                Err(Unsaved::Refused(why)) => Outcome::Failed(format!("Not deleted: {why}").into()),
+                Err(error) => Outcome::Failed(format!("Not deleted: {error}").into()),
             }
         };
         if let Some(task) = self.track(machine, deletions, (file, (), None), cx, run) {

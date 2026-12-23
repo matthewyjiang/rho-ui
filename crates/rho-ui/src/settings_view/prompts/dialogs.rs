@@ -21,7 +21,7 @@ use crate::{
     configured::{Answer, Configured},
     machines::MachineId,
     settings_view::configured::form::{lined, Tried},
-    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, DISCONNECTED},
+    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, Unsent},
 };
 
 /// Opens a dialog.
@@ -62,7 +62,7 @@ pub(super) fn instructions(
             let saved = configured.update(cx, |configured, cx| {
                 configured.save_instructions(&machine, revision, text, cx)
             });
-            saved.ok_or_else(|| DISCONNECTED.into())
+            saved.ok_or(Unsent::Disconnected)
         })
     };
     Rc::new(move |window, cx| {
@@ -116,7 +116,7 @@ pub(super) fn template(
                 let write = saves.update(cx, |configured, cx| {
                     configured.save_template(&machine, replaces, content, cx)
                 });
-                write.ok_or_else(|| DISCONNECTED.into())
+                write.ok_or(Unsent::Disconnected)
             })),
             beside: Some(form),
         }
