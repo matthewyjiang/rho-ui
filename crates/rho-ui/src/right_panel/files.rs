@@ -53,6 +53,7 @@ use super::{
 use crate::design::space;
 use crate::{
     attachments::ImagePreview,
+    decoded,
     design::{IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, NoHost, ReadError},
@@ -704,19 +705,18 @@ impl FilesSurface {
                 offer.filter(|_| limit(&open.path) == FILE_LIMIT),
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
+                let image = preview.image();
                 // Kit has no uncropped, fit-to-pane image tile.
+                let still = img(decoded::source(&image))
+                    .object_fit(ObjectFit::Contain)
+                    .with_fallback(|| message("Could not decode this image.", None));
                 div()
                     .id("files-image")
                     .test_support()
                     .aria_label(preview.label())
                     .size_full()
                     .p_3()
-                    .child(
-                        img(crate::decoded::source(&preview.image()))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .with_fallback(|| message("Could not decode this image.", None)),
-                    )
+                    .child(decoded::playing(&image, still))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()
@@ -1227,7 +1227,7 @@ impl OpenFile {
 
     fn release_image(&self, cx: &mut gpui_kit::App) {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
-            crate::decoded::release(&image.image(), cx);
+            decoded::release(&image.image(), cx);
         }
     }
 }

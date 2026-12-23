@@ -1,0 +1,158 @@
+//! GIFs that play (`decoded.rs`).
+
+use std::cell::Cell;
+
+use gpui_kit::Point;
+
+use super::*;
+
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// A GIF of a red frame with no delay, which shows for 100 ms, and a blue
+/// one of 200 ms.
+fn red_then_blue() -> Vec<u8> {
+    let frame = |color, delay| {
+        let picture = image::RgbaImage::from_pixel(320, 160, image::Rgba(color));
+        let delay = image::Delay::from_numer_denom_ms(delay, 1);
+        image::Frame::from_parts(picture, 0, 0, delay)
+    };
+    let mut bytes = Vec::new();
+    image::codecs::gif::GifEncoder::new(&mut bytes)
+        .encode_frames([frame(RED, 0), frame(BLUE, 200)])
+        .expect("encode a GIF");
+    bytes
+}
+
+/// Lets `time` pass, with the display ready to draw every 10 ms.
+fn pass(ui: &mut Harness, time: u64) {
+    for _ in 0..time / 10 {
+        ui.cx.advance_clock(Duration::from_millis(10));
+        ui.cx.run_until_parked();
+    }
+}
+
+/// Whether the red frame shows at `at`, or the blue one.
+fn is_red(ui: &mut Harness, at: Point<Pixels>) -> bool {
+    let scale = ui
+        .cx
+        .update_window(ui.window, |_, window, _| window.scale_factor())
+        .expect("window is open");
+    let shown = ui
+        .cx
+        .capture_screenshot(ui.window)
+        .expect("the window renders offscreen");
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a point in the window is a small positive number"
+    )]
+    let device = |side: Pixels| (f32::from(side) * scale) as u32;
+    let [red, _, blue, _] = shown.get_pixel(device(at.x), device(at.y)).0;
+    assert_ne!(red, blue, "a frame of the GIF shows at {at:?}");
+    red > blue
+}
+
+/// A GIF in a reply plays, each frame for its own delay, and one enlarged
+/// does too. With reduced motion it goes back to its first frame, and
+/// neither then, nor in a window that isn't active, nor scrolled out of view
+/// does it have anything drawn again.
+#[test]
+fn a_gif_plays_only_while_it_can_be_seen() {
+    let (_dir, mut ui, [plot, _]) = reply_with_pictures("gif", red_then_blue());
+    ui.wait_until("the GIF", |window, _, _| is_visible(window, "picture"));
+    ui.poll(
+        WAIT,
+        "the GIF decoded",
+        |ui| {
+            ui.frame();
+            ui.cx.update(crate::decoded::test::count) > 0
+        },
+        |_| "not decoded".to_owned(),
+    );
+    let in_reply = |ui: &mut Harness| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| {
+                window.within(plot).find("picture").bounds().center()
+            })
+            .expect("window is open")
+    };
+    let at = in_reply(&mut ui);
+
+    // How often the session's view is asked to draw.
+    let asked = Rc::new(Cell::new(0));
+    let app = ui.app.clone();
+    let view = ui
+        .cx
+        .update(|cx| app.read(cx).active_session())
+        .expect("a session is open");
+    let _asked = ui.cx.update(|cx| {
+        let asked = Rc::clone(&asked);
+        cx.observe(&view, move |_, _| asked.set(asked.get() + 1))
+    });
+    let asked_in_a_second = |ui: &mut Harness| {
+        // What the change itself draws.
+        pass(ui, 500);
+        asked.set(0);
+        pass(ui, 1000);
+        asked.get()
+    };
+
+    assert_eq!(asked_in_a_second(&mut ui), 0, "the window isn't active");
+    assert!(is_red(&mut ui, at));
+
+    ui.act(|window, _| window.activate_window());
+    let frames: Vec<bool> = (0..7)
+        .map(|_| {
+            pass(&mut ui, 50);
+            is_red(&mut ui, at)
+        })
+        .collect();
+    assert_eq!(frames, [true, false, false, false, false, true, true]);
+    asked.set(0);
+    pass(&mut ui, 3000);
+    // One due as the caret blinks takes that draw.
+    let draws = asked.get();
+    assert!(draws <= 20, "two in each 300 ms at most: {draws}");
+
+    while is_red(&mut ui, at) {
+        pass(&mut ui, 10);
+    }
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
+    assert!(is_red(&mut ui, at));
+    ui.cx.update(|cx| cx.set_reduce_motion(false));
+    assert!(asked_in_a_second(&mut ui) > 0);
+
+    ui.blur();
+    assert_eq!(asked_in_a_second(&mut ui), 0, "another window is active");
+    ui.act(|window, _| window.activate_window());
+    assert!(asked_in_a_second(&mut ui) > 0);
+
+    ui.act(|window, cx| window.within(plot).click("picture", cx));
+    ui.wait_until("the lightbox", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
+    pass(&mut ui, 1000);
+    let enlarged = ui.bounds_of("lightbox-picture").center();
+    let was_red = is_red(&mut ui, enlarged);
+    ui.poll(
+        WAIT,
+        "the enlarged GIF's next frame",
+        |ui| {
+            pass(ui, 10);
+            is_red(ui, enlarged) != was_red
+        },
+        |_| "the same frame".to_owned(),
+    );
+    ui.act(|window, cx| window.press("escape", cx));
+    pass(&mut ui, 1000);
+
+    ui.send("report");
+    ui.wait_for_session("the report", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(said)) if said.text() == rho_ui_core::fake_daemon::report())
+    });
+    pass(&mut ui, 1000);
+    assert_eq!(asked_in_a_second(&mut ui), 0, "scrolled out of view");
+}

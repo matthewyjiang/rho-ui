@@ -338,9 +338,15 @@ impl Lightbox {
             (stage.width - shown.width) / 2. + self.offset.x,
             (stage.height - shown.height) / 2. + self.offset.y,
         );
-        let source: ImageSource = match self.picture.clone() {
-            Picture::Image(image) => decoded::source(&image.image()),
-            Picture::Drawing(drawing) => self.drawn(&drawing, shown, window, cx),
+        let filled = |source: ImageSource| img(source).size_full().object_fit(ObjectFit::Fill);
+        let picture = match self.picture.clone() {
+            Picture::Image(image) => {
+                let image = image.image();
+                decoded::playing(&image, filled(decoded::source(&image))).into_any_element()
+            }
+            Picture::Drawing(drawing) => {
+                filled(self.drawn(&drawing, shown, window, cx)).into_any_element()
+            }
         };
         div()
             .id("lightbox-picture")
@@ -350,7 +356,7 @@ impl Lightbox {
             .top(origin.y)
             .w(shown.width)
             .h(shown.height)
-            .child(img(source).size_full().object_fit(ObjectFit::Fill))
+            .child(picture)
     }
 
     /// The bar above the stage: the picture's size and format, how far it

@@ -101,6 +101,7 @@ mod first_letter;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;
+mod gif;
 mod guest;
 mod handoff;
 mod handoff_confirm;
