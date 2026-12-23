@@ -174,6 +174,62 @@ fn a_session_opens_again_part_way_through_a_long_reply() {
     assert_eq!(top(&mut ui), (6, 300.));
 }
 
+/// A session left part way through a turn's steps, which are folded as it
+/// opens again, opens at that turn's reply, not as far into it.
+#[test]
+fn a_session_left_in_steps_opens_again_at_their_turn() {
+    let daemon = FakeDaemon::start(Script {
+        // Opens whole, so no page of older history moves its rows along.
+        replay_turns: 4,
+        ..Script::default()
+    });
+    let visits = save_visits(&daemon, KEPT + 4);
+    let mut ui = open("views-steps", daemon);
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    let asks = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u1");
+    let prompt = ui.session().entries().iter().position(asks);
+    let work = prompt.expect("turn 1 is loaded") + 1;
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            view.transcript().scroll_to_entry(work - 1, cx);
+        });
+    });
+    ui.settle();
+    ui.toggle_turn("worked-1");
+    let row = SharedString::from(format!("work-{work}"));
+    ui.act(|window, cx| window.within(row.clone()).click("work-summary", cx));
+    ui.settle();
+    let below_top = |ui: &mut Harness, id: SharedString| {
+        let top = ui.bounds_of("transcript").top();
+        ui.bounds_of(id).top() - top
+    };
+    let into = below_top(&mut ui, row.clone()) + px(100.);
+    ui.act(|window, cx| {
+        let delta = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), -into));
+        window.scroll("session-view", delta, cx);
+    });
+    ui.settle();
+    assert_eq!(below_top(&mut ui, row), px(-100.), "its steps are read");
+    let old = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session();
+        view.expect("a session is open").downgrade()
+    });
+    for id in &visits {
+        open_saved(&mut ui, id, id);
+    }
+    ui.wait_until("the first view to go", move |_, _, _| {
+        old.upgrade().is_none()
+    });
+
+    open_saved(&mut ui, "old", "b");
+    ui.settle();
+    let reply = SharedString::from(format!("reply-{}", work + 6));
+    assert_eq!(below_top(&mut ui, reply), Pixels::ZERO);
+}
+
 /// A form keeps its session's view while it holds something the session
 /// hasn't taken: a value, or text its input refuses and the form's data
 /// never gets.

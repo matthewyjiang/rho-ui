@@ -104,6 +104,12 @@ impl Transcript {
         Some((entry, place.part))
     }
 
+    fn lists_steps_at_top(&self, cx: &App) -> bool {
+        let top = self.items.borrow().locate(self.scroll.top(cx).item_ix);
+        top.and_then(|place| self.steps.get(place.row))
+            .is_some_and(|steps| steps.is_open())
+    }
+
     /// Where the user reads over `shown`, the entries as drawn, which
     /// `replayed` replaces from entry `from` on: `None` above that, where
     /// the rows stay, and if `replayed` is of another conversation there.
@@ -131,12 +137,16 @@ impl Transcript {
     /// [`Self::viewport`], for a transcript built anew: a wake, a handoff,
     /// a child and a notice without an ID may replay other than they came
     /// live, or not at all, so for one at the top stands the next entry
-    /// with an ID that has a row.
+    /// with an ID that has a row. Steps listed at the top are folded then, so
+    /// their row is read from its start.
     pub(crate) fn lasting_viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
-        let viewport = self.viewport(entries, cx);
-        let Viewport::Reading(anchor) = &viewport else {
+        let mut viewport = self.viewport(entries, cx);
+        let Viewport::Reading(anchor) = &mut viewport else {
             return viewport;
         };
+        if self.lists_steps_at_top(cx) {
+            anchor.offset = Pixels::ZERO;
+        }
         let EntryAnchor::Other(top) = &anchor.entry else {
             return viewport;
         };
