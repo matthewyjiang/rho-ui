@@ -64,7 +64,7 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
     let _slot = test_decoder::started();
     let clip = match test_decoder::decode(test_decoder::BARS) {
         Err(error @ crate::Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
+            writeln!(std::io::stderr(), "Offline AVC/AAC NOT DECODED: {error}").unwrap();
             return;
         }
         result => result.expect("fixture decode"),
