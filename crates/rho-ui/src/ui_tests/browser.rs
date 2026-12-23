@@ -267,38 +267,28 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
     );
 }
 
-/// The panel shows the agent's tab, and follows it to another. While the
-/// agent drives, a chip shows its tab but takes no click: taking the
-/// browser over is an explicit act. A tab that closes falls back to the
-/// agent's. Among more tabs than fit, the row scrolls to the one shown.
+/// The panel shows the agent's tab, and follows it to another. One tab has
+/// no row of tabs. While the agent drives, a click on a tab looks at it and
+/// leaves the agent on its own, which a click there goes back to. A tab
+/// that closes falls back to the agent's. Among more tabs than fit, the row
+/// scrolls to the one shown.
 #[test]
 fn the_panel_follows_the_agents_tab() {
     let (mut ui, key) = browse("browser-tabs");
     let fake = |ui: &Harness, browser| ui.fake().set_browser(&key.id, browser);
+    ui.act(|window, _| assert!(window.try_find("browser-tabs").is_none(), "one tab"));
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-1"));
     wait_for_watch(&mut ui, "tab-1");
 
     click_chip(&mut ui, 1, 3);
-    ui.frame();
-    let chip = |ui: &mut Harness, ix: usize| {
-        let chip = ui
-            .cx
-            .update_window(ui.window, |_, window, _| {
-                window.within("browser-tabs").find(ix)
-            })
-            .expect("window is open");
-        (chip.disabled(), chip.selected())
-    };
-    assert_eq!(
-        chip(&mut ui, 1),
-        (Some(true), Some(false)),
-        "a chip takes no click"
-    );
-    assert_eq!(
-        chip(&mut ui, 0),
-        (Some(true), Some(true)),
-        "the agent's tab shows"
-    );
+    wait_for_watch(&mut ui, "tab-2");
+    ui.wait_until("the mark on the agent's tab", |window, _, _| {
+        is_visible(window, "browser-agent-tab")
+    });
+    assert_eq!(ui.fake().browser_calls(), [], "the agent stays on its tab");
+    click_chip(&mut ui, 0, 3);
+    wait_for_watch(&mut ui, "tab-1");
+
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-3"));
     wait_for_watch(&mut ui, "tab-3");
     ui.wait_until("the address of the agent's tab", |window, _, _| {
@@ -401,6 +391,82 @@ fn the_browsers_states_without_a_tab_say_why() {
     wait_for_watch(&mut ui, "tab-4");
     ui.wait_until("the new tab's frame", |window, _, _| {
         is_visible(window, "browser-frame")
+    });
+}
+
+/// The page's box, which the person's tabs are sized to, keeps its place
+/// and size in every state, whoever drives. Only the row of tabs, from two
+/// up, takes room from it.
+#[test]
+fn the_page_keeps_its_size_in_every_state() {
+    let (mut ui, key) = browse("browser-box");
+    let set = |ui: &Harness, browser| ui.fake().set_browser(&key.id, browser);
+    let driven = |mut browser: SessionBrowser| {
+        browser.driver = BrowserDriver::User;
+        browser
+    };
+    let (one, _) = frame_box(&mut ui);
+    let check = |ui: &mut Harness, want: Bounds<Pixels>, id: &'static str| {
+        ui.wait_until(id, |window, _, _| is_visible(window, id));
+        assert_eq!(frame_box(ui).0, want, "{id}");
+    };
+
+    for (state, id) in [
+        (BrowserState::NotStarted, "browser-not-started"),
+        (BrowserState::Starting, "browser-starting"),
+        (BrowserState::Running, "browser-no-tabs"),
+        (BrowserState::Crashed, "browser-crashed"),
+    ] {
+        set(&ui, stopped(state));
+        check(&mut ui, one, id);
+    }
+    let mut loading = running(&["tab-1"], "tab-1");
+    loading.tabs[0].loading = true;
+    set(&ui, loading);
+    check(&mut ui, one, "browser-loading");
+    set(&ui, driven(running(&["tab-1"], "tab-1")));
+    check(&mut ui, one, "browser-ring");
+    ui.click("browser-url");
+    ui.act(|window, cx| window.input("refused.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    check(&mut ui, one, "browser-url-refused");
+
+    set(&ui, driven(running(&["tab-1", "tab-2"], "tab-1")));
+    ui.wait_until("+ after the tabs", |window, _, _| {
+        is_visible(window, "browser-new-tab")
+    });
+    let (two, _) = frame_box(&mut ui);
+    assert!(
+        two.top() > one.top() && two.bottom() == one.bottom(),
+        "the tabs take their row: {two:?}, {one:?}"
+    );
+    ui.fake().hold(Answers::BrowserActions);
+    ui.click("browser-new-tab");
+    check(&mut ui, two, "browser-blank");
+    ui.fake().release(Answers::BrowserActions);
+    set(&ui, driven(full("tab-1")));
+    click_chip(&mut ui, 0, 10);
+    ui.click("browser-new-tab");
+    check(&mut ui, two, "browser-action-refused");
+}
+
+/// A page whose watch the daemon refuses says so until Retry, which asks
+/// again.
+#[test]
+fn a_page_that_cannot_show_offers_retry() {
+    let (mut ui, key) = browse("browser-retry");
+    ui.fake().refuse_browser_watches(Some("no picture"));
+    ui.fake().set_browser(&key.id, running(&["tab-2"], "tab-2"));
+    ui.wait_until("Retry", |window, _, _| is_visible(window, "browser-retry"));
+    ui.click("browser-retry");
+    ui.wait_until("Retry, refused again", |window, _, _| {
+        is_visible(window, "browser-retry")
+    });
+    ui.fake().refuse_browser_watches(None);
+    ui.click("browser-retry");
+    wait_for_watch(&mut ui, "tab-2");
+    ui.wait_until("the page", |window, _, _| {
+        is_visible(window, "browser-frame") && !is_visible(window, "browser-refused")
     });
 }
 
@@ -867,18 +933,17 @@ fn a_persons_tabs_take_the_panels_size() {
     ui.shot("handed-back");
 }
 
-/// While the person drives, the address takes a URL (one the daemon
-/// refuses says why over the page, which keeps its size, until the tab
-/// shows another page), back goes back, the chips switch and close
-/// tabs, + opens one (a refusal shows in the status line), and Close
-/// browser closes every tab, leaving New tab to open another.
+/// While the person drives, a click on the address selects it all, for a
+/// URL typed over it (one the daemon refuses says why over the page, until
+/// the tab shows another), back goes back, the tabs switch and close,
+/// New tab opens one, in the menu while there is one and at the row's end
+/// from two (a refusal shows over the page's foot), and Close browser closes every tab, leaving New tab to open another.
 #[test]
 fn a_person_drives_the_address_and_the_tabs() {
     let (mut ui, key) = browse("browser-drive-tabs");
     widen_panel(&mut ui);
     let page = take_over(&mut ui);
-    ui.click("browser-url-field");
-    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.click("browser-url");
     ui.act(|window, cx| window.input("example.test", cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_session("the typed page", |session| {
@@ -886,7 +951,6 @@ fn a_person_drives_the_address_and_the_tabs() {
             .browser()
             .is_some_and(|browser| browser.tabs[0].url == "https://example.test")
     });
-    let (before, _) = frame_box(&mut ui);
     ui.act(|window, cx| window.press("secondary-a", cx));
     ui.act(|window, cx| window.input("refused.test", cx));
     ui.act(|window, cx| window.press("enter", cx));
@@ -895,7 +959,6 @@ fn a_person_drives_the_address_and_the_tabs() {
     });
     park_pointer(&mut ui);
     ui.shot("url-refused");
-    assert_eq!(frame_box(&mut ui).0, before, "the page keeps its size");
     let mut moved = running(&["tab-1"], "tab-1");
     moved.driver = BrowserDriver::User;
     ui.fake().set_browser(&key.id, moved);
@@ -904,7 +967,8 @@ fn a_person_drives_the_address_and_the_tabs() {
     });
     ui.click("browser-back");
 
-    ui.click("browser-new-tab");
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "New tab");
     ui.wait_for_session("the new tab", |session| {
         session
             .browser()
@@ -1060,9 +1124,8 @@ fn the_agents_newest_browser_call_marks_where_it_acted() {
 }
 
 /// Show on a finished browser call's line shows the tab the call acted
-/// in while the agent works in another, and the status line says where
-/// the agent is; a click there follows the agent again, as the panel does
-/// by itself once the agent moves. Once the tab closes, Show is greyed out.
+/// in while the agent works in another, whose tab is marked; the panel
+/// follows the agent again once it moves. Once the tab closes, Show is greyed out.
 #[test]
 fn show_views_the_tab_a_browser_call_acted_in() {
     let (mut ui, key) = browse("browser-show");
@@ -1077,22 +1140,19 @@ fn show_views_the_tab_a_browser_call_acted_in() {
         ui.wait_until("Show", |window, _, _| is_visible(window, "browser-show"));
         ui.click("browser-show");
         wait_for_watch(ui, "tab-2");
-        ui.wait_until("where the agent is", |window, _, _| {
-            is_visible(window, "browser-agent-elsewhere") && is_visible(window, "browser-frame")
+        ui.wait_until("the mark on the agent's tab", |window, _, _| {
+            is_visible(window, "browser-agent-tab") && is_visible(window, "browser-frame")
         });
     };
     show(&mut ui);
     park_pointer(&mut ui);
     ui.shot("show");
-    ui.click("browser-agent-elsewhere");
-    wait_for_watch(&mut ui, "tab-1");
 
     // The agent moves: the panel follows it.
-    show(&mut ui);
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-3"));
     wait_for_watch(&mut ui, "tab-3");
     ui.wait_until("the agent's tab", |window, _, _| {
-        !is_visible(window, "browser-agent-elsewhere")
+        !is_visible(window, "browser-agent-tab")
     });
 
     fake(&ui, running(&["tab-1", "tab-3"], "tab-3"));
@@ -1101,12 +1161,18 @@ fn show_views_the_tab_a_browser_call_acted_in() {
     });
 }
 
-/// With no browser, the address takes a URL: Enter takes the browser
-/// over, which starts it, and once rho hands it over, opens the URL in a
-/// new tab.
+/// With no browser, or one that crashed, the address takes a URL: Enter
+/// takes the browser over, which starts it, and once rho hands it over,
+/// opens the URL in a new tab, at the size the take-over named.
 #[test]
 fn a_person_opens_a_page_to_start_the_browser() {
-    let mut ui = Harness::start("browser-open", Script::default());
+    opens_a_page("browser-open", None);
+    opens_a_page("browser-open-crashed", Some(BrowserState::Crashed));
+}
+
+/// Opens a page by its address with no browser yet, or one in `state`.
+fn opens_a_page(name: &'static str, state: Option<BrowserState>) {
+    let mut ui = Harness::start(name, Script::default());
     new_session_with(&mut ui, "hello");
     ui.wait_until("the approval card", |window, _, _| {
         is_visible(window, "approval-allow-once")
@@ -1120,9 +1186,16 @@ fn a_person_opens_a_page_to_start_the_browser() {
     ui.wait_until("an address to type", |window, _, _| {
         is_visible(window, "browser-not-started") && is_visible(window, "browser-url-field")
     });
+    if let Some(state) = state {
+        let key = active_key(&mut ui);
+        ui.fake().set_browser(&key.id, stopped(state));
+        ui.wait_until("the state", |window, _, _| {
+            !is_visible(window, "browser-not-started") && is_visible(window, "browser-url-field")
+        });
+    }
     drag_panel_wide(&mut ui);
     park_pointer(&mut ui);
-    ui.shot("not-started");
+    ui.shot("before");
 
     let (_, asked) = frame_box(&mut ui);
     ui.fake().hold(Answers::BrowserStarts);
@@ -1156,11 +1229,9 @@ fn a_person_opens_a_page_to_start_the_browser() {
                 && browser.tabs.iter().any(|tab| tab.url == BROWSE_URL)
         })
     });
-    // The take-over named the box's size; once the tab's chip and status
-    // line take their room, the page follows the box.
-    let (_, page) = frame_box(&mut ui);
-    wait_for_page_at(&mut ui, page);
-    assert_eq!(sizes(ui.fake()).last(), Some(&page));
+    // One tab takes no room from the page, so it never resizes.
+    wait_for_page_at(&mut ui, asked);
+    assert_eq!(sizes(ui.fake()), []);
     park_pointer(&mut ui);
     ui.shot("opened");
 }
@@ -1259,10 +1330,11 @@ struct Toolbar {
 }
 
 /// At every width of the panel, down to its narrowest, Take over or Hand
-/// back and the overflow menu stay in it, nothing cut off or overlapping:
-/// first the switch drops its label, then back and forward go into the
-/// menu, where Back still goes back. Each gives way only once the address
-/// is within a rem of its least, so the toolbar keeps all that fits.
+/// back and the overflow menu stay in it, nothing cut off or overlapping.
+/// Take over keeps its label. While the person drives, first Hand back
+/// drops its own, then back and forward go into the menu, where Back still
+/// goes back. Each gives way only once the address is within a rem of its
+/// least, so the toolbar keeps all that fits.
 #[test]
 fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
     let (mut ui, _key) = browse("browser-toolbar");
@@ -1305,6 +1377,15 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
                 address,
             });
         }
+        if driver == "browser-take-over" {
+            assert!(
+                toolbars.iter().all(|toolbar| toolbar.labelled),
+                "{toolbars:?}"
+            );
+            park_pointer(&mut ui);
+            ui.shot("narrowest");
+            continue;
+        }
         // Each part gives way in turn, for good, and only once the
         // address is within a rem of its least.
         let gives_way = toolbars.windows(2).all(|pair| {
@@ -1325,11 +1406,7 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
             );
         }
         park_pointer(&mut ui);
-        ui.shot(if driver == "browser-hand-back" {
-            "narrowest-driving"
-        } else {
-            "narrowest"
-        });
+        ui.shot("narrowest-driving");
     }
 
     ui.click("browser-more");
@@ -1343,10 +1420,8 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
     });
 }
 
-/// New tab shows the tab at once, before the daemon answers: its chip, a
-/// skeleton of its page, as large as the page it replaces, and the
-/// address, which takes the keyboard. A URL
-/// typed meanwhile loads in the tab once the browser lists it, before or
+/// New tab shows the tab at once, before the daemon answers: its tab, an
+/// empty page, and the address, which takes the keyboard. A URL typed meanwhile loads in the tab once the browser lists it, before or
 /// after the daemon answers, and + opens no second tab meanwhile. Reload,
 /// as back and forward, shows the tab loading from the click until the
 /// daemon answers.
@@ -1355,16 +1430,15 @@ fn tab_actions_show_at_once() {
     let (mut ui, _key) = browse("browser-at-once");
     widen_panel(&mut ui);
     take_over(&mut ui);
-    let (before, _) = frame_box(&mut ui);
     ui.fake().hold(Answers::BrowserActions);
-    ui.click("browser-new-tab");
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "New tab");
     ui.frame();
     ui.act(|window, _| {
         assert!(is_visible(window, "browser-blank"), "the empty page");
         let chips = window.within("browser-tabs");
         assert!(chips.try_find(1_usize).is_some(), "the new tab's chip");
     });
-    assert_eq!(frame_box(&mut ui).0, before, "the page keeps its size");
     park_pointer(&mut ui);
     ui.shot("new-tab");
     // One new tab at a time.
@@ -1469,7 +1543,8 @@ fn a_new_tab_on_its_way_lets_go_when_it_cannot_show() {
     };
 
     ui.fake().hold(Answers::BrowserTabAnswers);
-    ui.click("browser-new-tab");
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "New tab");
     ui.wait_for_session("the browser listing the new tab", tabs(2));
     let mut closed = running(&["tab-1"], "tab-1");
     closed.driver = BrowserDriver::User;
@@ -1481,7 +1556,8 @@ fn a_new_tab_on_its_way_lets_go_when_it_cannot_show() {
     });
 
     ui.fake().hold(Answers::BrowserTabAnswers);
-    ui.click("browser-new-tab");
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "New tab");
     ui.wait_for_session("the browser listing the first new tab", tabs(2));
     click_chip(&mut ui, 0, 2);
     ui.click("browser-new-tab");
