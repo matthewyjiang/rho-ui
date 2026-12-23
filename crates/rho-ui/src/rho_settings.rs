@@ -28,6 +28,19 @@ pub(crate) enum Model {
     Chosen,
 }
 
+/// Where a new lead can run on a machine's rho, which may load the user's
+/// own lead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LeadsRunOn {
+    /// The daemon runs agents on Claude Code, and hasn't said whether the
+    /// lead is one.
+    Unread,
+    /// rho's own loop alone.
+    Rho,
+    /// Claude Code too.
+    ClaudeCode,
+}
+
 /// What is known of one machine's rho settings.
 pub(crate) enum Loaded {
     /// Being read.
@@ -54,9 +67,25 @@ struct MachineSettings {
     /// or not.
     readers: Vec<oneshot::Sender<()>>,
     read_task: Task<()>,
+    /// Read with the settings, and again as a lead's picker opens
+    /// ([`RhoSettings::read_leads`]). A read that fails leaves what was read
+    /// before, and says rho's own loop alone until one works.
+    leads: LeadsRunOn,
+    leads_task: Task<()>,
     /// Lists its models again, as the user asked, while under way.
     models_task: Option<Task<()>>,
     write_task: Task<()>,
+}
+
+impl MachineSettings {
+    fn take_leads(&mut self, read: &Result<bool, DaemonError>) {
+        self.leads = match read {
+            Ok(true) => LeadsRunOn::ClaudeCode,
+            Ok(false) => LeadsRunOn::Rho,
+            Err(_) if self.leads == LeadsRunOn::Unread => LeadsRunOn::Rho,
+            Err(_) => return,
+        };
+    }
 }
 
 /// One change on its way to a daemon.
@@ -150,6 +179,12 @@ impl RhoSettings {
 
     fn entry_mut(&mut self, machine: &MachineId) -> Option<&mut MachineSettings> {
         self.machines.iter_mut().find(|entry| entry.id == *machine)
+    }
+
+    /// Where a new lead can run on `machine`, as far as is known.
+    pub(crate) fn leads_run_on(&self, machine: &MachineId) -> LeadsRunOn {
+        self.entry(machine)
+            .map_or(LeadsRunOn::Unread, |entry| entry.leads)
     }
 
     /// The machines connected, whose settings are read or being read.
@@ -272,6 +307,11 @@ impl RhoSettings {
         cx: &mut Context<'_, Self>,
     ) {
         self.disconnected(machine, cx);
+        let leads = if daemon.info().runs_agents_on_runtimes() {
+            LeadsRunOn::Unread
+        } else {
+            LeadsRunOn::Rho
+        };
         self.machines.push(MachineSettings {
             id: machine.clone(),
             daemon,
@@ -281,6 +321,8 @@ impl RhoSettings {
             stale: false,
             readers: Vec::new(),
             read_task: Task::ready(()),
+            leads,
+            leads_task: Task::ready(()),
             models_task: None,
             write_task: Task::ready(()),
         });
@@ -344,8 +386,28 @@ impl RhoSettings {
         cx.notify();
     }
 
-    /// Reads `machine`'s settings afresh. What is shown stays until they
-    /// arrive.
+    /// Asks again where `machine`'s leads can run: the user may have changed
+    /// their lead, or the last read failed.
+    pub(crate) fn read_leads(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        let daemon = entry.daemon.clone();
+        let id = machine.clone();
+        entry.leads_task = cx.spawn(async move |this, cx| {
+            let leads = daemon.leads_run_on_claude_code().await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(entry) = this.entry_mut(&id) {
+                    entry.take_leads(&leads);
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    /// Reads `machine`'s settings afresh, and where its leads can run, which
+    /// a new lead waits for with them ([`Self::reading`]). What is shown
+    /// stays until they arrive.
     fn read(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
@@ -353,7 +415,8 @@ impl RhoSettings {
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         entry.read_task = cx.spawn(async move |this, cx| {
-            let read = daemon.agent_settings().await;
+            let (read, leads) =
+                futures::join!(daemon.agent_settings(), daemon.leads_run_on_claude_code());
             let _ = this.update(cx, |this, cx| {
                 if let Err(DaemonError::Closed | DaemonError::Stopping(_)) = &read {
                     this.lose_writes(&id, cx);
@@ -362,6 +425,7 @@ impl RhoSettings {
                     return;
                 };
                 entry.stale = false;
+                entry.take_leads(&leads);
                 entry.loaded = match read {
                     Ok(mut settings) => {
                         // Still on their way, so still shown.

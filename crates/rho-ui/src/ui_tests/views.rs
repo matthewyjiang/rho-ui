@@ -75,7 +75,8 @@ fn scroll(
 #[test]
 fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
-        replay_turns: 20,
+        // Opens whole, so no page of older history moves its rows along.
+        replay_turns: 4,
         ..Script::default()
     });
     let visits = save_visits(&daemon, KEPT + 4);

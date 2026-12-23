@@ -9,7 +9,7 @@ use gpui_kit::{Context, ListOffset, SharedString, Window};
 use rho_ui_core::{Earlier, Entry, HistoryError, HistoryPage};
 
 use super::{Loading, PendingFind, SessionView};
-use crate::transcript::{Older, Viewport};
+use crate::transcript::{Older, Reader, Viewport};
 
 /// What a session view knows of its pages of older history.
 #[derive(Default)]
@@ -91,13 +91,6 @@ impl SessionView {
         self.land_history(window, cx);
     }
 
-    /// The row above the first was drawn: the user nears the top of what
-    /// is loaded. Kit's scroller draws rows 400 px past the window, so the
-    /// next page is asked for before the row comes into view.
-    pub(super) fn older_drawn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.fetch_older(window, cx);
-    }
-
     /// Asks for the next page of older history while something waits for
     /// it.
     fn page_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -108,7 +101,7 @@ impl SessionView {
 
     /// Asks for the next page of older history, unless one is on its way,
     /// the last failed or moved, or the session can't take one now.
-    fn fetch_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn fetch_older(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let live = matches!(self.loading, Loading::Ready) && !self.session.is_replaying();
         let Some(through) = self.session.earlier().filter(|_| live).cloned() else {
             return;
@@ -146,7 +139,13 @@ impl SessionView {
             // for again through what it shows now.
             Ok(page) => {
                 if let Some(added) = self.session.prepend_history(page) {
-                    self.transcript.prepend(added, self.session.entries(), cx);
+                    let reader = if self.is_seeking() {
+                        Reader::Waiting
+                    } else {
+                        Reader::Here
+                    };
+                    self.transcript
+                        .prepend(added, self.session.entries(), reader, cx);
                     self.surfaces.sync(&mut self.session, window, cx);
                     // Who wrote the page's messages, for what they offer.
                     self.show_marks(cx);
@@ -287,9 +286,7 @@ impl SessionView {
     /// Scrolls to the top of what is loaded, where pages arrive, to wait
     /// for a jump.
     fn hold_at_top(&mut self, cx: &mut Context<'_, Self>) {
-        self.transcript.scroller().update(cx, |scroller, cx| {
-            scroller.scroll_to_offset(ListOffset::default(), cx);
-        });
+        self.transcript.scroll_to_top(cx);
     }
 
     /// The transcript scrolled: away from the top, where a jump waits, the
@@ -329,5 +326,23 @@ impl SessionView {
     /// Whether something waits for older history, for UI tests.
     pub(crate) fn seeks_older(&self) -> bool {
         self.paging.seek.is_some()
+    }
+
+    /// Lands the next `pages` pages of older history with no frame between
+    /// them, for UI tests, and then asks for none itself, as after a failure.
+    pub(crate) fn land_pages(
+        &mut self,
+        pages: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for _ in 0..pages {
+            let through = self.session.earlier().cloned().expect("a page is left");
+            let page = self.daemon.history(self.session.id(), &through);
+            let page = futures::executor::block_on(page);
+            self.older_arrived(through, page, window, cx);
+        }
+        self.paging.fetch = Fetch::Failed;
+        self.sync_older(cx);
     }
 }

@@ -508,12 +508,22 @@ fn an_older_daemon_starts_sessions_on_rhos_loop_alone() {
     });
 }
 
-/// A lead runs on rho's own loop alone, so its own list is rho's models;
-/// the sessions it starts can still run on another runtime.
+/// Where a lead runs on rho's own loop alone, on an older daemon or as the
+/// user's own `lead` does, its own list is rho's models; the sessions it
+/// starts can still run on another runtime.
 #[test]
 fn a_leads_draft_offers_other_runtimes_for_the_sessions_it_starts() {
+    lead_on_rho_alone(FakeDaemon::start(Script::default()));
+    let own_lead = FakeDaemon::start(Script {
+        runtimes: RuntimeMethods::ClaudeDelegates,
+        ..Script::default()
+    });
+    own_lead.keep_leads_on_rho();
+    lead_on_rho_alone(own_lead);
+}
+
+fn lead_on_rho_alone(daemon: FakeDaemon) {
     let rho_home = tempfile::tempdir().expect("a rho home");
-    let daemon = FakeDaemon::start(Script::default());
     let machines = Machines {
         rho_home: Some(rho_home.path().to_path_buf()),
         ..Machines::default()

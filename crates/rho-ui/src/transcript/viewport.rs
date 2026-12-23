@@ -78,7 +78,7 @@ impl Transcript {
         if !scroller.is_scrolled_up() {
             return Viewport::Tail;
         }
-        let top = scroller.logical_scroll_top();
+        let top = self.scroll.top(cx);
         let items = self.items.borrow();
         let Some(place) = items.locate(top.item_ix) else {
             return Viewport::Tail;
@@ -144,11 +144,9 @@ impl Transcript {
             Viewport::Tail => None,
             Viewport::Reading(anchor) => self.locate_anchor(&anchor, entries),
         };
-        self.scroller.update(cx, |scroller, cx| {
-            if !offset.is_some_and(|offset| scroller.scroll_to_offset(offset, cx)) {
-                scroller.scroll_to_end(cx);
-            }
-        });
+        if !offset.is_some_and(|offset| self.scroll.to(offset, cx)) {
+            self.scroll.to_end(cx);
+        }
     }
 
     /// Whether `viewport`'s row is among `entries`' rows.
