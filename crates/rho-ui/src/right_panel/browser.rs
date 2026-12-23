@@ -456,12 +456,15 @@ impl BrowserSurface {
 
     /// Notes the watch's new state; a live watch checks that its frames
     /// suit the area as it is now, which may have changed while it was
-    /// asked for. A refused one stays, saying why, until Retry or a resize.
+    /// asked for. A refused one drops the frame of the watch before, which
+    /// would never change again, and says why until Retry or a resize.
     fn set_state(&mut self, state: Watch, cx: &mut Context<'_, Self>) {
         if let Some(watch) = &mut self.watch {
             let refused = matches!(state, Watch::Failed(_));
             watch.state = state;
-            if !refused {
+            if refused {
+                self.frames.clear();
+            } else {
                 self.refit(cx);
             }
         }
@@ -546,12 +549,11 @@ impl BrowserSurface {
             .into_any_element()
     }
 
-    /// Why `tab` can't be shown, if the daemon refused its watch and no
-    /// frame of it came before.
-    fn cannot_show(&self, tab: &str) -> Option<SharedString> {
+    /// Why the tab on screen can't be shown, if the daemon refused its watch.
+    fn cannot_show(&self) -> Option<SharedString> {
         let watch = self.watch.as_ref()?;
         match &watch.state {
-            Watch::Failed(why) if self.frames.of(tab).is_none() => Some(why.clone()),
+            Watch::Failed(why) => Some(why.clone()),
             _ => None,
         }
     }
@@ -722,9 +724,6 @@ fn fit(area: (u32, u32), viewport: BrowserViewport) -> f64 {
     width.min(height)
 }
 
-/// A tab whose watch the daemon refused.
-const CANNOT_SHOW: &str = "Can't show this page";
-
 /// A state of the browser with no tab to show: an icon and a title.
 fn state_of(id: &'static str, icon: impl IntoElement, title: &'static str) -> AnyElement {
     acting_state(id, icon, title, None, None)
@@ -866,8 +865,8 @@ impl BrowserSurface {
             let said = match state {
                 Some(Watch::Live(_)) if drawn => Some("Live"),
                 Some(Watch::Ended) => Some("The stream stopped"),
-                // Without a frame, the page's place says it, and why.
-                Some(Watch::Failed(_)) => drawn.then_some(CANNOT_SHOW),
+                // The page's place says it, and why.
+                Some(Watch::Failed(_)) => None,
                 _ => Some("Waiting for the page…"),
             };
             h_flex()
@@ -930,14 +929,14 @@ impl Render for BrowserSurface {
         // Only a tab on screen takes the person's input.
         let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
-        let cannot_show = shown.as_deref().and_then(|tab| self.cannot_show(tab));
+        let cannot_show = self.cannot_show();
         let body = match (shown.as_deref(), cannot_show) {
             // Outside the page's view, which takes the keys: Retry's are
             // no input to a page the person can't see.
             (Some(_), Some(why)) => acting_state(
                 "browser-refused",
                 Icon::new(Lucide::TriangleAlert),
-                CANNOT_SHOW,
+                "Can't show this page",
                 Some(why),
                 Some(Self::retry_button(cx)),
             ),
