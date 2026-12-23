@@ -91,7 +91,7 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
     menu::PopupMenu,
-    message_scroller::{MessageScroller, MessageScrollerState},
+    message_scroller::MessageScrollerState,
     notification::Notification,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
@@ -102,8 +102,7 @@ use gpui_kit::{
     deferred, div, point, px, rems, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context,
     Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
     MouseButton, MouseUpEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
-    Window,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     surface::SurfaceAction, Answer, Answered, Attached, Attachment, BackgroundId, BackgroundKind,
@@ -128,7 +127,7 @@ use crate::{
         Opens, OpensOutput, Sources, StopHandler,
     },
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
-    design::{self, space, CONTENT_WIDTH, TOOL},
+    design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
@@ -3408,18 +3407,11 @@ impl SessionView {
         .into_any_element()
     }
 
-    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
-        // A replaying session may have entries already, but no rows yet.
-        if self
-            .loading
-            .drawn(&self.session)
-            .is_none_or(<[Entry]>::is_empty)
-        {
-            return self.render_placeholder(cx);
-        }
-
-        let view = cx.entity().downgrade();
-        let handlers = Rc::new(Self::transcript_handlers(&view));
+    /// What builds the transcript's items.
+    fn item_builder(
+        view: &WeakEntity<Self>,
+    ) -> impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static {
+        let handlers = Rc::new(Self::transcript_handlers(view));
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
@@ -3436,39 +3428,55 @@ impl SessionView {
                 None => div().into_any_element(),
             })
         };
-        self.transcript.redraws();
-        let scroller = MessageScroller::new(
-            SharedString::from(format!("transcript-{}", self.session.id())),
-            self.transcript.scroller().clone(),
-            move |ix, window, cx| match view.upgrade() {
-                Some(view) => {
-                    if ix < view.read(cx).transcript.lead() {
-                        let view = view.downgrade();
-                        window.defer(cx, move |window, cx| {
-                            let _ = view.update(cx, |this, cx| this.older_drawn(window, cx));
-                        });
-                    }
-                    let this = view.read(cx);
-                    let row = this.transcript.render_item(
-                        ix,
-                        this.loading.drawn(&this.session).unwrap_or_default(),
-                        &this.surfaces,
-                        &handlers,
-                        &content,
-                        cx,
-                    );
-                    this.transcript.note_item(row, ix).into_any_element()
-                }
-                None => div().into_any_element(),
-            },
-        )
-        .with_list_style(StyleRefinement::default().px_4())
-        // Kit pads every row but the last by 32px. The transcript
-        // spaces its own rows, so a folded row can take no space.
-        .with_row_style(StyleRefinement::default().pb_0())
-        .with_bottom_fade(cx.theme().background)
-        .with_jump_button_style(design::floating_button(cx))
-        .size_full();
+        let view = view.clone();
+        move |ix, _, cx| match view.upgrade() {
+            Some(view) => {
+                let this = view.read(cx);
+                this.transcript.render_item(
+                    ix,
+                    this.loading.drawn(&this.session).unwrap_or_default(),
+                    &this.surfaces,
+                    &handlers,
+                    &content,
+                    cx,
+                )
+            }
+            None => div().into_any_element(),
+        }
+    }
+
+    fn render_transcript(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        // A replaying session may have entries already, but no rows yet.
+        if self
+            .loading
+            .drawn(&self.session)
+            .is_none_or(<[Entry]>::is_empty)
+        {
+            return self.render_placeholder(cx);
+        }
+
+        let view = cx.entity().downgrade();
+        let build = Self::item_builder(&view);
+        let near_top = {
+            let view = view.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let view = view.clone();
+                window.defer(cx, move |window, cx| {
+                    let _ = view.update(cx, |this, cx| this.fetch_older(window, cx));
+                });
+            }
+        };
+        // Following a streaming reply turns no wheel, and leaves the button.
+        let on_wheel = move |_: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| {
+                this.transcript.let_scroll();
+                this.dismiss_quote(cx);
+            });
+        };
+        let id = SharedString::from(format!("transcript-{}", self.session.id()));
+        let list = self
+            .transcript
+            .render_list(id, build, on_wheel, near_top, cx);
         div()
             .flex_1()
             .min_h_0()
@@ -3479,12 +3487,7 @@ impl SessionView {
                         this.offer_quote(event, window, cx);
                     }
                 }))
-                // The list doesn't stop a scroll's propagation, so this
-                // sees each the user makes; following a streaming reply
-                // makes no scroll event, and leaves the button.
-                .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
             })
-            .on_scroll(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             // The scrollbar and the jump button scroll too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
@@ -3508,7 +3511,7 @@ impl SessionView {
                                         window.focus(this.focus.quiet(), cx);
                                     }
                                 }))
-                                .child(scroller),
+                                .child(list),
                         ),
                     Self::row_key,
                     self.loading.drawn(&self.session).unwrap_or_default(),

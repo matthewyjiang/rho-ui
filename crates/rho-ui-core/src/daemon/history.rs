@@ -8,11 +8,6 @@ use rho_protocol::{ClientError, ErrorCode};
 use super::{Daemon, DaemonError, SessionId};
 use crate::session::{Earlier, HistoryPage};
 
-/// How many bytes of events a page of older history holds. The same as
-/// an attach's window ([`super::REPLAY_WINDOW_BYTES`]), which the rig
-/// measured to arrive in about 5 s on plane wifi.
-const HISTORY_PAGE_BYTES: u64 = super::REPLAY_WINDOW_BYTES;
-
 /// Why a page of older history got no answer.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HistoryError {
@@ -51,8 +46,11 @@ impl Daemon {
         session: &SessionId,
         through: &Earlier,
     ) -> Result<HistoryPage, HistoryError> {
-        let mut params =
-            SessionHistoryParams::new(session.to_wire(), through.0.clone(), HISTORY_PAGE_BYTES);
+        let mut params = SessionHistoryParams::new(
+            session.to_wire(),
+            through.through.clone(),
+            through.page_bytes,
+        );
         if let Some(deferral) = self.deferral() {
             params = params.with_defer_tool_output(deferral);
         }

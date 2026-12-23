@@ -773,9 +773,9 @@ pub struct Script {
     pub replay_turns: usize,
     /// Whether [`TUI_SESSION`] exists, with a turn under way.
     pub tui_job: TuiJob,
-    /// Whether "old"'s replay ends with a reply of one paragraph over
-    /// 4 KiB, which GPUI Kit parses off the UI thread.
-    pub long_reply: bool,
+    /// Which of "old"'s replies are one paragraph over 4 KiB, which GPUI
+    /// Kit parses off the UI thread.
+    pub long_replies: LongReplies,
     /// How many more saved sessions, `past-0` and on, each an hour older
     /// than the last and older than "old", to fill long lists.
     pub past_sessions: usize,
@@ -858,6 +858,18 @@ pub struct Script {
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
+}
+
+/// [`Script::long_replies`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LongReplies {
+    /// Each is a few lines.
+    #[default]
+    None,
+    /// One more, after the replayed turns.
+    Last,
+    /// Each turn's answer.
+    Answers,
 }
 
 /// Whether "old" ends with a turn of big tool output.
@@ -3959,14 +3971,9 @@ fn seeded_sessions(script: &Script) -> BTreeMap<String, FakeSession> {
 /// from its file.
 fn old_session(script: &Script) -> FakeSession {
     let mut old = FakeSession::new("/w/b", None, 1_767_225_600);
-    replay(&mut old, script.replay_turns);
-    if script.long_reply {
-        // One paragraph: rho-ui draws a reply of several blocks in
-        // parts, each parsed as a text of its own.
-        let sentences: Vec<String> = (0..60)
-            .map(|n| format!("Sentence {n} of a long reply, which says a good deal about very little, and then says it again."))
-            .collect();
-        old.say("long", &sentences.join(" "));
+    replay(&mut old, script);
+    if script.long_replies == LongReplies::Last {
+        old.say("long", &long_paragraph());
     }
     if script.old_cards {
         old.say_cards("old-cards", cards::Sender::Typed);
@@ -3981,12 +3988,21 @@ fn old_session(script: &Script) -> FakeSession {
     old
 }
 
+/// Over 4 KiB in one paragraph: rho-ui draws a reply of several blocks in
+/// parts, each parsed as a text of its own.
+fn long_paragraph() -> String {
+    let sentences: Vec<String> = (0..60)
+        .map(|n| format!("Sentence {n} of a long reply, which says a good deal about very little, and then says it again."))
+        .collect();
+    sentences.join(" ")
+}
+
 /// The replayed turns of "old", as a saved conversation holds them: rho
 /// saves each row as it ends, a message or a tool's result, as an entry
 /// of its own, so a window or a page of history can start mid-turn.
-fn replay(session: &mut FakeSession, turns: usize) {
+fn replay(session: &mut FakeSession, script: &Script) {
     session.say("m0", "replayed");
-    for n in 0..turns {
+    for n in 0..script.replay_turns {
         session.publish(user_message(
             &format!("u{n}"),
             &format!("Question {n}: what does this do?"),
@@ -4003,13 +4019,15 @@ fn replay(session: &mut FakeSession, turns: usize) {
         let items: Vec<String> = (0..6)
             .map(|i| format!("- item {i} with `code` and *emphasis*"))
             .collect();
-        session.say(
-            &format!("r{n}"),
-            &format!(
+        let answer = if script.long_replies == LongReplies::Answers {
+            long_paragraph()
+        } else {
+            format!(
                 "## Answer {n}\n\nThis **function** walks the `tree` and returns a list:\n\n{}\n\n```rust\nfn main() {{\n    println!(\"hi\");\n}}\n```\n",
                 items.join("\n")
-            ),
-        );
+            )
+        };
+        session.say(&format!("r{n}"), &answer);
         let _ = session.save();
     }
 }

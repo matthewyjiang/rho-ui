@@ -2686,7 +2686,7 @@ fn a_turn_cut_short_stays_so_through_later_turns_and_a_replay() {
 fn a_failure_finds_its_turn_or_no_turn() {
     let mut session = Session::new(SessionId::from("s1"));
     session.attached(attach_response(JobState::Idle, 2));
-    session.earlier = Some(Earlier(rho_protocol::EntryId::new("e1")));
+    session.earlier = Some(Earlier::new(rho_protocol::EntryId::new("e1")));
     session.apply(update(
         json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"}),
     ));
@@ -2908,5 +2908,33 @@ fn a_failed_turn_offers_its_prompt_again_only_if_it_ran_no_tools() {
             Recovery::Continue
         };
         assert_eq!(session.recovery(), Some(want), "{case}");
+    }
+}
+
+/// A turn longer than a page takes fewer round trips: each page without a
+/// prompt doubles the next, up to a limit, and one with a prompt starts over.
+#[test]
+fn pages_grow_within_a_long_turn() {
+    let work = |id: &str| {
+        update(json!({"type": "tool_call", "id": id, "title": "read", "kind": "read"})).event
+    };
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 0));
+    let mut through = Earlier::new(EntryId::new("e9"));
+    let first = through.page_bytes;
+    session.earlier = Some(through.clone());
+    for (event, times) in [
+        (work("c5"), 2),
+        (work("c4"), 4),
+        (work("c3"), 4),
+        (asked("u1", "u1").event, 1),
+        (work("c2"), 2),
+    ] {
+        let page =
+            SessionHistoryResponse::new(vec![HistoryEvent::new(event)], Some(EntryId::new("e8")));
+        let page = HistoryPage::from_wire(through, page);
+        assert_eq!(session.prepend_history(page), Some(1));
+        through = session.earlier().cloned().expect("more is left");
+        assert_eq!(through.page_bytes, first * times);
     }
 }
