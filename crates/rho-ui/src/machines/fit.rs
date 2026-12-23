@@ -21,10 +21,12 @@ pub(crate) fn needed() -> &'static Version {
     &NEEDED
 }
 
-/// Whether Rho `version` is as new as this rho-ui needs. Not one whose
-/// version can't be read.
+/// Whether Rho `version` is as new as this rho-ui needs, and of the same
+/// major. Not one whose version can't be read.
 pub(crate) fn is_enough(version: &str) -> bool {
-    Version::parse(version).is_ok_and(|version| version.cmp_precedence(&NEEDED).is_ge())
+    Version::parse(version).is_ok_and(|version| {
+        version.major == NEEDED.major && version.cmp_precedence(&NEEDED).is_ge()
+    })
 }
 
 /// How a daemon's Rho fits this rho-ui.

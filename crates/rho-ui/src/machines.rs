@@ -1204,10 +1204,10 @@ impl Machines {
     }
 
     /// Each machine with something wrong: its ID, how its connection is
-    /// doing, and each listing its daemon refused, with why. A daemon of
-    /// another build is something wrong, and so is a link that is down.
-    /// In a browser, what keeps the page from its server keeps it from
-    /// every machine, so only the server's own then has it.
+    /// doing, and each listing its daemon refused, with why. A Rho that
+    /// doesn't fit rho-ui ([`Fit`]) is something wrong, and so is a link
+    /// that is down. In a browser, what keeps the page from its server keeps
+    /// it from every machine, so only the server's own then has it.
     pub(crate) fn troubles(
         &self,
     ) -> impl Iterator<Item = (&MachineId, &MachineStatus, Vec<(Listing, &SharedString)>)> {

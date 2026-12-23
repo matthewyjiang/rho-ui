@@ -1273,9 +1273,11 @@ pub(crate) async fn handshake(
         ))),
         Ok(Ok(connected)) => Ok(connected),
         // The daemon answered; its message names the side to update.
-        Ok(Err(error @ (ClientError::VersionMismatch(_) | ClientError::Rpc { .. }))) => {
-            Err(error.into())
-        }
+        Ok(Err(
+            error @ (ClientError::VersionMismatch(_)
+            | ClientError::Rpc { .. }
+            | ClientError::UnreadableHello(_)),
+        )) => Err(error.into()),
         Ok(Err(error)) => Err(DaemonError::Unreachable(format!(
             "couldn't reach Rho {where_}: {error}"
         ))),

@@ -1,6 +1,6 @@
 //! rho-ui's own settings: light or dark and the theme for each, UI scale, fonts, whether scrolling
 //! glides, which sessions send desktop notifications, whether the sidebar
-//! warns of a daemon of another build, the machines it connects to, and the
+//! warns of a development build, the machines it connects to, and the
 //! forge CLIs' programs on each. They live in `settings` in rho-ui's config
 //! folder ([`AppDir::Config`]: by default `~/.config/rho-ui`), one
 //! `key = value` per line. In a browser they are that file on the server's

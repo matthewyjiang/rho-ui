@@ -471,8 +471,8 @@ impl Updates {
 
     /// rho-ui's own update, then each machine's Rho that has one, or had
     /// one in the last run, or doesn't connect for its version, or connects
-    /// but is older than rho-ui needs; machines
-    /// that can't be reached come last, when there is anything else.
+    /// but is older than rho-ui needs; machines that can't be reached come
+    /// last, when there is anything else.
     pub(crate) fn rows(&self, cx: &App) -> Vec<Row> {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
@@ -543,7 +543,6 @@ impl Updates {
                 (_, Some(MachineStatus::Connecting)) if running && ran.is_some() => {
                     RowState::Restarting
                 }
-                // One of the run under way may yet restart into its update.
                 (
                     _,
                     Some(MachineStatus::Ready {
@@ -551,7 +550,7 @@ impl Updates {
                         fit: Fit::Older,
                         ..
                     }),
-                ) if !(running && ran.is_some()) => {
+                ) if !self.settling(id, cx) => {
                     rows.extend(self.behind(id, version, cx));
                     continue;
                 }
@@ -597,9 +596,22 @@ impl Updates {
         RowState::Older { fix }
     }
 
+    /// Whether `machine`'s Rho is in a run under way, or one that ended just
+    /// now: it may yet restart into its update, though the old one still runs.
+    fn settling(&self, machine: &MachineId, cx: &App) -> bool {
+        let now = cx.background_executor().now();
+        self.run.as_ref().is_some_and(|run| {
+            run.rho.contains_key(machine)
+                && match run.stage {
+                    Stage::Done(until) => now < until,
+                    _ => run.open(),
+                }
+        })
+    }
+
     /// The row of `machine`'s Rho `running`, older than rho-ui needs, for
-    /// which no update is offered ([`RowState::Behind`]). `None` while a
-    /// check of it is under way, or once one found that the newest out
+    /// which no update is offered ([`RowState::Behind`]). `None` while the
+    /// first check of it is under way, or once one found that the newest out
     /// there isn't new enough either: then nothing can be done about it.
     fn behind(&self, machine: &MachineId, running: &SharedString, cx: &App) -> Option<Row> {
         let installs = self.installs.read(cx);
@@ -608,7 +620,7 @@ impl Updates {
             .filter(|installed| fit::is_enough(installed))
             .map(|installed| SharedString::from(installed.to_owned()));
         let stuck = installed.is_none() && installs.newest(machine).is_some();
-        (!stuck && !installs.checking(machine)).then(|| Row {
+        (!stuck && !installs.checking_first(machine)).then(|| Row {
             item: Item::Rho(machine.clone()),
             from: Some(running.clone()),
             to: installed.clone(),

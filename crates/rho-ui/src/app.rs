@@ -1259,6 +1259,12 @@ impl RhoApp {
         if let Some(connection) = self.connection_mut(machine) {
             connection.daemon = None;
             connection.jobs = None;
+            // They stop by themselves only at a connection that closed, not
+            // at one that ended on what rho-ui can't read.
+            connection.jobs_task = Task::ready(());
+            connection.links_task = Task::ready(());
+            connection.sessions_task = Task::ready(());
+            connection.sessions_read = SessionsRead::Idle;
             let then = connection.awaited.take().map(|awaited| awaited.then);
             if then == Some(Unanswered::Stopped) {
                 connection.ending = Ending::Stop;

@@ -21,10 +21,10 @@
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
 //! which machines aren't connected, with what would fix it (Reconnect, a
-//! restart of a daemon of another build, Start for one that stopped), why
+//! restart of a development build, Start for one that stopped), why
 //! any remote machine's repositories couldn't be read, and in one entry,
 //! how rho-ui's and every Rho's updates are doing ([`crate::updates`]),
-//! which also covers a daemon of another version.
+//! which also covers a Rho older than rho-ui needs.
 //!
 //! From the search, the arrows move a highlight through the rows, Enter
 //! opens the highlighted one and Shift+F10 its menu; Tab goes to the list,

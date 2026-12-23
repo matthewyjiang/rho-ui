@@ -4,11 +4,13 @@
 use super::*;
 use crate::machines::{fit, Fit};
 
-/// The Rho rho-ui needs with its minor version moved by `minors`.
-fn needed_and(minors: i64) -> String {
+/// A Rho older than any rho-ui from now on needs.
+const OLDER: &str = "3.29.0";
+
+/// The next minor version of the Rho rho-ui needs.
+fn newer() -> String {
     let needed = fit::needed();
-    let minor = needed.minor.checked_add_signed(minors).expect("a minor");
-    format!("{}.{minor}.0", needed.major)
+    format!("{}.{}.0", needed.major, needed.minor + 1)
 }
 
 /// What the fake `rho update --check` says.
@@ -89,16 +91,10 @@ fn warns(window: &Window) -> bool {
 fn updates_alone_says_that_rho_is_behind() {
     let local = MachineId::local();
     let row = UpdateItem::Rho(local.clone());
-    let (older, needed) = (needed_and(-1), needed_and(0));
+    let needed = fit::needed().to_string();
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
 
-    let mut ui = open(
-        "newer",
-        dir.path(),
-        &needed_and(1),
-        &needed_and(1),
-        Check::UpToDate,
-    );
+    let mut ui = open("newer", dir.path(), &newer(), &newer(), Check::UpToDate);
     connected(&mut ui, &local);
     ui.act(|window, _| assert!(!warns(window) && !is_visible(window, "updates-entry")));
     drop(ui);
@@ -110,14 +106,14 @@ fn updates_alone_says_that_rho_is_behind() {
     for (step, installed, check, state) in [
         (
             "behind-out",
-            &older,
+            OLDER,
             Check::Out("99.0.0"),
             RowState::Available,
         ),
-        ("behind-by-hand", &older, Check::Fails, by_hand),
-        ("behind-restart", &needed, Check::UpToDate, restart),
+        ("behind-by-hand", OLDER, Check::Fails, by_hand),
+        ("behind-restart", needed.as_str(), Check::UpToDate, restart),
     ] {
-        let mut ui = open(step, dir.path(), &older, installed, check);
+        let mut ui = open(step, dir.path(), OLDER, installed, check);
         ui.wait_until("Updates says so", |window, cx, app| {
             row_state(app, &row, cx).as_ref() == Some(&state) && is_visible(window, "updates-entry")
         });
@@ -156,11 +152,11 @@ fn updates_alone_says_that_rho_is_behind() {
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn a_development_build_warns_until_closed() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let installed = needed_and(1);
+    let installed = newer();
     let mut ui = open(
         "development",
         dir.path(),
-        &needed_and(0),
+        &fit::needed().to_string(),
         &installed,
         Check::UpToDate,
     );
@@ -265,8 +261,8 @@ impl Relay {
 }
 
 /// An event rho-ui can't read, as a newer Rho may send, ends the connection
-/// with why, rather than as a crash or a dropped link: rho-ui doesn't
-/// connect again to be sent the same.
+/// with why, once, rather than as a crash: nothing goes on asking the
+/// connection that ended.
 #[cfg(unix)]
 #[test]
 fn an_unreadable_event_says_why_the_connection_ended() {
@@ -286,4 +282,10 @@ fn an_unreadable_event_says_why_the_connection_ended() {
             )
     });
     shoot_sidebar(&mut ui, "ended");
+    ui.cx.advance_clock(2 * crate::app::RELIST);
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "sessions-error-local"));
+        assert!(!is_visible(window, "jobs-error-local"));
+    });
 }
