@@ -1,5 +1,6 @@
-//! The session's PRs, from the same snapshots as its sidebar mark. Only
-//! opening one asks for detail.
+//! The session's PRs, from the same snapshots as its sidebar mark, and
+//! those of the sessions under it ([`super::tree`]). Only opening one asks
+//! for detail.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -9,7 +10,10 @@ use gpui_kit::component::{
     Icon, IconName, Selectable as _,
 };
 use gpui_kit::{Anchor, Focusable as _, WeakEntity};
-use rho_ui_core::{PullRequestLinkOrigin, PullRequestRollup, PullRequestState, PullRequestTrouble};
+use rho_ui_core::{
+    session_list::{Check, Naming, Standing},
+    PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+};
 
 use super::{header::full_name, *};
 use crate::{
@@ -23,26 +27,41 @@ use crate::{
 pub(super) struct Overview {
     search: Entity<InputState>,
     _events: Subscription,
-    filters: Filters,
-    board: bool,
+    pub(super) filters: Filters,
+    pub(super) board: bool,
     page: PageScroll,
+    /// The folds the user opened.
+    open: HashSet<Fold>,
+}
+
+/// What a list or board over several sessions folds into a line.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Fold {
+    /// The drafts with nothing failing.
+    Drafts,
+    /// Those whose summary couldn't be read.
+    Unread,
+    /// The merged and closed ones of a session and those under it.
+    Ended(SessionKey),
+    /// A board's lane.
+    Lane(StatusGroup),
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-struct Filters {
-    work: Option<Work>,
-    status: Option<StatusGroup>,
+pub(super) struct Filters {
+    pub(super) work: Option<Work>,
+    pub(super) status: Option<StatusGroup>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Work {
+pub(super) enum Work {
     NeedsYou,
     InProgress,
     Finished,
 }
 
 impl Work {
-    fn of(row: &Row) -> Self {
+    pub(super) fn of(row: &Row) -> Self {
         match row.status() {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Self::NeedsYou,
             // Done for the user to read, and its pull request goes on.
@@ -60,8 +79,8 @@ impl Work {
     }
 }
 
-type StatusGroup = Option<PullRequestState>;
-const GROUPS: [StatusGroup; 5] = [
+pub(super) type StatusGroup = Option<PullRequestState>;
+pub(super) const GROUPS: [StatusGroup; 5] = [
     Some(PullRequestState::Open),
     Some(PullRequestState::Draft),
     Some(PullRequestState::Merged),
@@ -69,7 +88,7 @@ const GROUPS: [StatusGroup; 5] = [
     None,
 ];
 
-fn look(status: StatusGroup, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
+pub(super) fn look(status: StatusGroup, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
     status.map_or(
         (
             "Unknown",
@@ -157,6 +176,22 @@ impl Overview {
             filters: Filters::default(),
             board: false,
             page: PageScroll::new(cx.entity_id(), cx),
+            open: HashSet::new(),
+        }
+    }
+
+    /// What the search holds, as rows are matched with it.
+    fn query(&self, cx: &App) -> String {
+        self.search.read(cx).value().trim().to_lowercase()
+    }
+
+    pub(super) fn is_open(&self, fold: &Fold) -> bool {
+        self.open.contains(fold)
+    }
+
+    pub(super) fn toggle(&mut self, fold: &Fold) {
+        if !self.open.remove(fold) {
+            self.open.insert(fold.clone());
         }
     }
 
@@ -235,56 +270,29 @@ impl PullRequestSurface {
     ) -> AnyElement {
         let overview = self
             .overview
-            .get_or_insert_with(|| Overview::new(window, cx));
+            .take()
+            .unwrap_or_else(|| Overview::new(window, cx));
         let top = overview.page.back_to_top(window, cx);
+        let query = overview.query(cx);
         let prs = self.prs.read(cx);
         let reading = prs.reading(&Shown {
             session: self.session.clone(),
             which: Which::Branch,
         });
-        let choices = prs.choices(&self.session);
-        let work = self
-            .sidebar
-            .read(cx)
-            .list()
-            .row(&self.session)
-            .map(Work::of);
-        let work = work.filter(|_| choices.iter().any(agent_link));
-        let query = overview.search.read(cx).value().trim().to_lowercase();
-        let rows: Vec<_> = choices
-            .iter()
-            .filter(|pr| {
-                overview
-                    .filters
-                    .work
-                    .is_none_or(|stage| agent_link(pr) && work == Some(stage))
-                    && overview
-                        .filters
-                        .status
-                        .is_none_or(|status| group(pr) == status)
-                    && (query.is_empty()
-                        || format!("{}/{} {}", pr.id.host, pr.id, title(pr))
-                            .to_lowercase()
-                            .contains(&query))
-            })
-            .collect();
-        let content = if rows.is_empty() {
-            empty(&choices, &reading, &self.session.machine, cx)
+        let tree = self.sidebar.read(cx).list().pr_tree(&self.session);
+        let (work, list) = if tree.is_lone() {
+            self.own_list(&overview, &query, cx)
         } else {
-            let list = if overview.board {
-                board(&rows, &self.under_way, cx)
-            } else {
-                v_flex()
-                    .px_2()
-                    .children(rows.iter().map(|pr| card(pr, &self.under_way, cx)))
-                    .into_any_element()
-            };
-            overview
+            self.tree_list(&overview, &tree, &query, cx)
+        };
+        let content = match list {
+            Listed::Rows(list) => overview
                 .page
                 .page(div().id("pr-results").test_support().child(list), top)
-                .into_any_element()
+                .into_any_element(),
+            Listed::Nothing(why) => empty(why, &reading, &self.session.machine, cx),
         };
-        v_flex()
+        let view = v_flex()
             .id("pr-overview")
             .test_support()
             .size_full()
@@ -303,14 +311,57 @@ impl PullRequestSurface {
                         .child(link_button(cx)),
                 )
             })
-            .into_any_element()
+            .into_any_element();
+        self.overview = Some(overview);
+        view
     }
 
-    /// Has the daemon read linked PR `id`, whose summary it couldn't, again.
-    fn retry(&mut self, id: PullRequestId, window: &Window, cx: &mut Context<'_, Self>) {
+    /// The PRs of the panel's session, as one with no other under it shows
+    /// them, and how it works on those its agent links.
+    fn own_list(
+        &self,
+        overview: &Overview,
+        query: &str,
+        cx: &Context<'_, Self>,
+    ) -> (Option<Work>, Listed) {
+        let choices = self.prs.read(cx).choices(&self.session);
+        let list = self.sidebar.read(cx).list();
+        let work = list.row(&self.session).map(Work::of);
+        let work = work.filter(|_| choices.iter().any(agent_link));
+        let rows: Vec<PrRow<'_>> = choices
+            .iter()
+            .filter(|pr| overview.shows(pr, query, || work))
+            .map(|pr| PrRow {
+                pr,
+                session: &self.session,
+                naming: Naming::Full,
+                whose: None,
+                shape: Shape::Row,
+            })
+            .collect();
+        let list = if rows.is_empty() {
+            Listed::Nothing(Nothing::of(!choices.is_empty()))
+        } else if overview.board {
+            Listed::Rows(board(&rows, &self.under_way, cx))
+        } else {
+            let rows = rows.iter().map(|row| card(row, &self.under_way, cx));
+            Listed::Rows(v_flex().px_2().children(rows).into_any_element())
+        };
+        (work, list)
+    }
+
+    /// Has the daemon of `session` read its linked PR `id`, whose summary
+    /// it couldn't, again.
+    fn retry(
+        &mut self,
+        session: SessionKey,
+        id: PullRequestId,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.pr_mut(&id).retrying = true;
         let shown = Shown {
-            session: self.session.clone(),
+            session,
             which: Which::Linked(id.clone()),
         };
         let read = self.prs.update(cx, |prs, cx| prs.read_again(shown, cx));
@@ -324,18 +375,65 @@ impl PullRequestSurface {
     }
 }
 
-fn agent_link(pr: &Choice<'_>) -> bool {
+/// What the overview lists, under its search.
+pub(super) enum Listed {
+    Rows(AnyElement),
+    Nothing(Nothing),
+}
+
+/// Why it lists nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Nothing {
+    /// There is no PR.
+    Unlinked,
+    /// The search and filters match none.
+    Unmatched,
+}
+
+impl Nothing {
+    /// Why nothing shows, given whether there are `any` PRs.
+    pub(super) fn of(any: bool) -> Self {
+        if any {
+            Self::Unmatched
+        } else {
+            Self::Unlinked
+        }
+    }
+}
+
+impl Overview {
+    /// Whether `pr` matches the search for `query` and the filters, where
+    /// its session's work stands at `work`.
+    pub(super) fn shows(
+        &self,
+        pr: &Choice<'_>,
+        query: &str,
+        work: impl FnOnce() -> Option<Work>,
+    ) -> bool {
+        self.filters.status.is_none_or(|status| group(pr) == status)
+            && (query.is_empty()
+                || format!("{}/{} {}", pr.id.host, pr.id, title(pr))
+                    .to_lowercase()
+                    .contains(query))
+            && self
+                .filters
+                .work
+                .is_none_or(|stage| agent_link(pr) && work() == Some(stage))
+    }
+}
+
+pub(super) fn agent_link(pr: &Choice<'_>) -> bool {
     pr.link
         .is_some_and(|link| link.watched || link.origin == PullRequestLinkOrigin::Agent)
 }
 
-fn group(pr: &Choice<'_>) -> StatusGroup {
+pub(super) fn group(pr: &Choice<'_>) -> StatusGroup {
     pr.summary
         .map(|pr| pr.state)
         .filter(|state| GROUPS.contains(&Some(*state)))
 }
 
-fn title<'a>(pr: &Choice<'a>) -> &'a str {
+pub(super) fn title<'a>(pr: &Choice<'a>) -> &'a str {
     match pr.summary {
         Some(summary) => &summary.title,
         None if pr.trouble.is_some() => "Summary unavailable",
@@ -343,26 +441,15 @@ fn title<'a>(pr: &Choice<'a>) -> &'a str {
     }
 }
 
-/// How an open PR's CI stands, in the Agents tab's words: a merged or
-/// closed one's is history, and one with no checks has none.
-fn ci(pr: &PullRequestSummary, cx: &App) -> Option<(&'static str, Lucide, gpui_kit::Hsla)> {
+/// How a PR's row says `check`, in the Agents tab's words.
+fn check_shown(check: Check, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
     let theme = cx.theme();
-    if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
-        return None;
-    }
-    match pr.rollup {
-        PullRequestRollup::Failing => Some(("CI failing", Lucide::CircleX, theme.danger)),
-        PullRequestRollup::Pending => {
-            Some(("CI running", Lucide::CircleDashed, theme.muted_foreground))
-        }
-        PullRequestRollup::Passing => Some(("CI passed", Lucide::CircleCheck, theme.success)),
-        PullRequestRollup::None => None,
-        // The forge couldn't tell, or a value a newer rho sends.
-        _ => Some((
-            "CI unknown",
-            Lucide::CircleQuestionMark,
-            theme.muted_foreground,
-        )),
+    let muted = theme.muted_foreground;
+    match check {
+        Check::Failing => ("CI failing", Lucide::CircleX, theme.danger),
+        Check::Running => ("CI running", Lucide::CircleDashed, muted),
+        Check::Passed => ("CI passed", Lucide::CircleCheck, theme.success),
+        Check::Unknown => ("CI unknown", Lucide::CircleQuestionMark, muted),
     }
 }
 
@@ -379,22 +466,52 @@ fn retry_helps(trouble: &PullRequestTrouble) -> bool {
     )
 }
 
+/// How a PR's row is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Shape {
+    /// Its state, name, CI and session on one line.
+    Row,
+    /// In a lane that says its state, too narrow for all that: its session
+    /// has a line of its own, and its CI wraps.
+    Card,
+}
+
+/// A PR as a list or board shows it.
+pub(super) struct PrRow<'a> {
+    pub(super) pr: &'a Choice<'a>,
+    /// The session it opens and is read through.
+    pub(super) session: &'a SessionKey,
+    pub(super) naming: Naming,
+    /// The session or workstream it is of, where that isn't clear.
+    pub(super) whose: Option<SharedString>,
+    pub(super) shape: Shape,
+}
+
 /// A PR's row, which opens it: its title, state, name and CI. One whose
 /// summary couldn't be read says why, beside Retry where that may help.
-fn card(
-    pr: &Choice<'_>,
+pub(super) fn card(
+    row: &PrRow<'_>,
     under_way: &HashMap<PrKey, PrState>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> Div {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
+    let PrRow {
+        pr, session, shape, ..
+    } = *row;
     let id = pr.id.clone();
     let (state, icon, color) = look(group(pr), cx);
-    let repo = full_name(&id);
     let title = title(pr);
-    let ci = pr.summary.and_then(|pr| ci(pr, cx));
-    let mut label = format!("{repo}  {title} · {state}");
-    if let Some((words, ..)) = ci {
+    let name = match row.naming {
+        Naming::Number => format!("#{}", id.number),
+        Naming::Repository => format!("{} #{}", id.name, id.number),
+        Naming::Full => full_name(&id),
+    };
+    let trouble = pr.link.and_then(|link| link.trouble.as_ref());
+    let check = Standing::of(pr.summary, trouble).check;
+    let check = check.map(|check| check_shown(check, cx));
+    let mut label = format!("{}  {title} · {state}", full_name(&id));
+    if let Some((words, ..)) = check {
         label.push_str(" · ");
         label.push_str(words);
     }
@@ -402,24 +519,74 @@ fn card(
         label.push_str(" · ");
         label.push_str(why);
     }
+    if let Some(whose) = &row.whose {
+        label.push('\n');
+        label.push_str(whose);
+    }
     let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
-    let retry = pr
-        .link
+    let retry = trouble
         .filter(|_| unread.is_some())
-        .and_then(|link| link.trouble.as_ref())
         .is_some_and(retry_helps)
         .then(|| {
             let id = id.clone();
+            let session = session.clone();
             let retrying = under_way.get(&PrKey::of(&id)).is_some_and(|pr| pr.retrying);
             Button::new(SharedString::from(format!("pr-retry-{}/{id}", id.host)))
                 .outline()
                 .with_size(TOOL)
                 .label("Retry")
                 .loading(retrying)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.retry(id.clone(), window, cx)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.retry(session.clone(), id.clone(), window, cx);
+                }))
         });
+    let line = h_flex()
+        .gap_1()
+        .text_xs()
+        .text_color(muted)
+        .map(|this| match shape {
+            Shape::Row => {
+                this.child(Icon::new(icon).small().text_color(color).flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            // Beside a session's name, that one gives way.
+                            .when(row.naming != Naming::Full, |this| this.flex_shrink_0())
+                            .truncate()
+                            .child(name),
+                    )
+            }
+            Shape::Card => this
+                .flex_wrap()
+                .gap_x_2()
+                .child(div().min_w_0().truncate().child(name)),
+        })
+        .when_some(check, |this, (words, icon, color)| {
+            this.when(shape == Shape::Row, |this| this.child("·"))
+                .child(
+                    h_flex()
+                        .flex_shrink_0()
+                        .gap_1()
+                        .text_color(color)
+                        .child(Icon::new(icon).xsmall())
+                        .child(words),
+                )
+        })
+        .when(pr.trouble.is_some() && pr.summary.is_some(), |this| {
+            this.child("· Stale")
+        });
+    let whose = row.whose.clone();
+    let (beside, under) = match shape {
+        Shape::Row => (whose, None),
+        Shape::Card => (None, whose),
+    };
+    let line = line.when_some(beside, |this, whose| {
+        this.w_full()
+            .min_w_0()
+            .child("·")
+            .child(div().min_w_0().truncate().child(whose))
+    });
+    let under = under.map(|whose| div().truncate().text_xs().text_color(muted).child(whose));
     let open = Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
         .ghost()
         .h_auto()
@@ -428,7 +595,7 @@ fn card(
         .px_2()
         .py_2()
         .rounded(theme.radius)
-        .accessibility_label(label.clone())
+        .accessibility_label(label.replace('\n', " · "))
         .tooltip(label)
         .child(
             v_flex()
@@ -436,27 +603,8 @@ fn card(
                 .min_w_0()
                 .gap_1()
                 .child(div().text_sm().truncate().child(title.to_owned()))
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(Icon::new(icon).small().text_color(color).flex_shrink_0())
-                        .child(div().min_w_0().truncate().child(repo))
-                        .when_some(ci, |this, (words, icon, color)| {
-                            this.child("·").child(
-                                h_flex()
-                                    .flex_shrink_0()
-                                    .gap_1()
-                                    .text_color(color)
-                                    .child(Icon::new(icon).xsmall())
-                                    .child(words),
-                            )
-                        })
-                        .when(pr.trouble.is_some() && pr.summary.is_some(), |this| {
-                            this.child("· Stale")
-                        }),
-                )
+                .children(under)
+                .child(line)
                 .when_some(unread, |this, why| {
                     this.child(
                         div()
@@ -469,7 +617,10 @@ fn card(
                     )
                 }),
         )
-        .on_click(cx.listener(move |this, _, _, cx| this.pick(&id, cx)));
+        .on_click(cx.listener({
+            let session = session.clone();
+            move |this, _, _, cx| this.pick_of(&session, &id, cx)
+        }));
     h_flex()
         .w_full()
         .gap(space::SIBLING)
@@ -478,41 +629,48 @@ fn card(
         .children(retry.map(|retry| div().flex_shrink_0().pr_2().child(retry)))
 }
 
+/// A board of `rows`: a lane for each state one is in.
 fn board(
-    rows: &[&Choice<'_>],
+    rows: &[PrRow<'_>],
     under_way: &HashMap<PrKey, PrState>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> AnyElement {
     let lanes = GROUPS.into_iter().filter_map(|status| {
         let cards: Vec<_> = rows
             .iter()
-            .filter(|pr| group(pr) == status)
-            .map(|pr| card(pr, under_way, cx).bg(cx.theme().background))
+            .filter(|row| group(row.pr) == status)
+            .map(|row| card(row, under_way, cx).bg(cx.theme().background))
             .collect();
         if cards.is_empty() {
             return None;
         }
         let (label, ..) = look(status, cx);
-        Some(
-            v_flex()
-                .min_w_0()
-                .flex_grow(1.)
-                .flex_basis(rems(12.))
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().muted)
-                .p_2()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .px_1()
-                        .gap_2()
-                        .text_xs()
-                        .child(label)
-                        .child(quiet(cards.len().to_string(), cx)),
-                )
-                .children(cards),
-        )
+        let header = h_flex()
+            .px_1()
+            .gap_2()
+            .text_xs()
+            .child(label)
+            .child(quiet(cards.len().to_string(), cx));
+        Some(lane(header, cards, cx))
     });
+    board_of(lanes)
+}
+
+/// A lane of a board: `cards` under `header`.
+pub(super) fn lane(header: impl IntoElement, cards: Vec<Div>, cx: &App) -> Div {
+    v_flex()
+        .min_w_0()
+        .flex_grow(1.)
+        .flex_basis(rems(12.))
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+        .p_2()
+        .gap_2()
+        .child(header)
+        .children(cards)
+}
+
+pub(super) fn board_of(lanes: impl IntoIterator<Item = Div>) -> AnyElement {
     h_flex()
         .id("pr-board")
         .test_support()
@@ -526,14 +684,15 @@ fn board(
 }
 
 fn empty(
-    choices: &[Choice<'_>],
+    why: Nothing,
     reading: &crate::pull_requests::Reading<'_>,
     machine: &MachineId,
     cx: &App,
 ) -> AnyElement {
-    let update = (choices.is_empty() && matches!(reading.seen, Seen::Unserved(_)))
+    let unlinked = why == Nothing::Unlinked;
+    let update = (unlinked && matches!(reading.seen, Seen::Unserved(_)))
         .then(|| UpdateRho::new("pull-request", machine));
-    let (id, text): (_, SharedString) = if choices.is_empty() {
+    let (id, text): (_, SharedString) = if unlinked {
         match &reading.seen {
             Seen::Disconnected(why) | Seen::Unserved(why) => ("pull-request-unserved", why.clone()),
             _ if reading.trouble.is_some() => {

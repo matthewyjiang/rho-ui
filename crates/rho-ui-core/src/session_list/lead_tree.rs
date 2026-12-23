@@ -438,7 +438,7 @@ impl SessionList {
 
 /// A merge is final. Checks can change without moving the PR timestamp,
 /// so prefer the more urgent live check on a tie, regardless of row order.
-fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
+pub(super) fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
     use PullRequestRollup::{Failing, Passing, Pending};
     use PullRequestState::{Closed, Draft, Merged, Open};
     #[derive(PartialEq, Eq, PartialOrd, Ord)]

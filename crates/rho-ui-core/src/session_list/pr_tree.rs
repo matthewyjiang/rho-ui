@@ -1,0 +1,741 @@
+//! The pull requests of a session's whole tree, as its Pull request panel
+//! lists them: whose sessions they come from ([`PrTree`]), which session
+//! each belongs to ([`PrTree::pull_requests`]), how each stands
+//! ([`Standing`]), and what folds away ([`PrList`]).
+
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+use crate::{
+    LinkedPullRequest, PullRequestId, PullRequestLinkOrigin, PullRequestRollup, PullRequestState,
+    PullRequestSummary, PullRequestTrouble, SessionKey, SessionPullRequests,
+};
+
+use super::{lead_tree::read_priority, plain_title, Row, SessionList};
+
+/// What a session without a title is called, as only its job lists it.
+const UNTITLED: &str = "Untitled session";
+
+/// A session whose pull requests the panel lists.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrMember {
+    /// The session.
+    pub id: SessionKey,
+    /// Its title, as an agent's row shows it.
+    pub title: Arc<str>,
+    /// How far under the panel's session it is: 0 for that one itself.
+    pub depth: usize,
+    /// The child of the panel's session it is or is under, as an index
+    /// into [`PrTree::members`]; `None` for the panel's session.
+    pub stream: Option<usize>,
+    /// What still lists it.
+    pub listed: Listing,
+}
+
+/// What still lists a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listing {
+    /// It has a row, so it can be opened.
+    Row,
+    /// Only its job: its worktree was removed, or it was deleted.
+    Job,
+    /// Only the machine that started it, which calls the session's own
+    /// machine this ([`super::Row::only_heard`]).
+    Heard(Arc<str>),
+}
+
+/// A session and every session under it, however deep. A lead started by
+/// any of them keeps its work to itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PrTree {
+    /// The panel's session, then each session before those it started, in
+    /// the list's order.
+    pub members: Vec<PrMember>,
+    /// The titles of the leads any of them started.
+    pub leads: Vec<Arc<str>>,
+}
+
+/// A pull request of a tree, under the one session it belongs to.
+#[derive(Clone, Copy, Debug)]
+pub struct TreePr<'a> {
+    /// Its session, as an index into [`PrTree::members`].
+    pub owner: usize,
+    /// Which pull request it is, as its session names it.
+    pub id: &'a PullRequestId,
+    /// The newest read of it any session of the tree has.
+    pub summary: Option<&'a PullRequestSummary>,
+    /// Its session's link to it; `None` for one only its branch finds.
+    pub link: Option<&'a LinkedPullRequest>,
+    /// How it stands.
+    pub standing: Standing,
+}
+
+/// How a pull request stands: what its row says of it, and where that puts
+/// it. [`Self::of`] alone decides both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Standing {
+    /// Where it goes in a list.
+    pub urgency: Urgency,
+    /// What its row says beside its state; `None` for one that ended, whose
+    /// checks are history, and one with no checks.
+    pub check: Option<Check>,
+}
+
+/// Where a pull request goes in a list, most pressing first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Urgency {
+    /// Open, with failing checks.
+    Failing,
+    /// A draft with failing checks.
+    FailingDraft,
+    /// Open, and no check holds it up.
+    Open,
+    /// Open, with checks running.
+    Running,
+    /// In a state a newer rho sends.
+    Unknown,
+    /// A draft with nothing failing.
+    Draft,
+    /// Its summary couldn't be read.
+    Unread,
+    /// Its summary is on its way.
+    Loading,
+    /// Merged or closed.
+    Ended,
+}
+
+/// What an open pull request's row says of its checks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Check {
+    /// One failed.
+    Failing,
+    /// Some still run.
+    Running,
+    /// All passed.
+    Passed,
+    /// The forge couldn't tell.
+    Unknown,
+}
+
+impl Standing {
+    /// How the pull request `summary` is of stands; with no summary, `trouble`
+    /// is why, if anything is.
+    pub fn of(summary: Option<&PullRequestSummary>, trouble: Option<&PullRequestTrouble>) -> Self {
+        let Some(pr) = summary else {
+            let urgency = trouble.map_or(Urgency::Loading, |_| Urgency::Unread);
+            return Self {
+                urgency,
+                check: None,
+            };
+        };
+        let check = match pr.rollup {
+            PullRequestRollup::Failing => Some(Check::Failing),
+            PullRequestRollup::Pending => Some(Check::Running),
+            PullRequestRollup::Passing => Some(Check::Passed),
+            PullRequestRollup::None => None,
+            // The forge couldn't tell, or a value a newer rho sends.
+            _ => Some(Check::Unknown),
+        };
+        let urgency = match (pr.state, check) {
+            (PullRequestState::Open, Some(Check::Failing)) => Urgency::Failing,
+            (PullRequestState::Open, Some(Check::Running)) => Urgency::Running,
+            (PullRequestState::Open, _) => Urgency::Open,
+            (PullRequestState::Draft, Some(Check::Failing)) => Urgency::FailingDraft,
+            (PullRequestState::Draft, _) => Urgency::Draft,
+            (PullRequestState::Merged | PullRequestState::Closed, _) => Urgency::Ended,
+            _ => Urgency::Unknown,
+        };
+        let live = matches!(pr.state, PullRequestState::Open | PullRequestState::Draft);
+        Self {
+            urgency,
+            check: check.filter(|_| live),
+        }
+    }
+}
+
+/// `id` however its case is spelled: two sessions may spell one pull
+/// request two ways.
+fn folded(id: &PullRequestId) -> PullRequestId {
+    let mut id = id.clone();
+    id.host.make_ascii_lowercase();
+    id.owner.make_ascii_lowercase();
+    id.name.make_ascii_lowercase();
+    id
+}
+
+/// How strongly a session claims a pull request, strongest last: it is its
+/// branch's, then the deeper session, then the earlier link.
+type Claim = (bool, usize, Reverse<u64>);
+
+impl PrTree {
+    /// Whether the session is alone: nothing is under it, and it started
+    /// no lead.
+    pub fn is_lone(&self) -> bool {
+        self.members.len() <= 1 && self.leads.is_empty()
+    }
+
+    /// Every pull request of the tree once, most pressing first, each under
+    /// the session whose branch it is, else the one deepest in the tree,
+    /// else the one that linked it first. Those that ended come last, the
+    /// one that changed last first; others that tie keep the order of their
+    /// sessions, the panel's own first. `sets` gives each session's pull
+    /// requests, once known.
+    pub fn pull_requests<'a>(
+        &self,
+        sets: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
+    ) -> Vec<TreePr<'a>> {
+        let mut at: HashMap<PullRequestId, usize> = HashMap::new();
+        let mut found: Vec<(TreePr<'a>, Claim)> = Vec::new();
+        for (owner, member) in self.members.iter().enumerate() {
+            let Some(set) = sets(&member.id) else {
+                continue;
+            };
+            let branch = set.branch_pull_request();
+            let of_branch = branch.map(|pr| folded(&pr.id));
+            let mut add = |id: &'a PullRequestId,
+                           summary: Option<&'a PullRequestSummary>,
+                           link: Option<&'a LinkedPullRequest>| {
+                let key = folded(id);
+                let claim = (
+                    of_branch.as_ref() == Some(&key)
+                        || link.is_some_and(|link| link.origin == PullRequestLinkOrigin::Branch),
+                    member.depth,
+                    Reverse(link.map_or(u64::MAX, |link| link.linked_at)),
+                );
+                let trouble = link.and_then(|link| link.trouble.as_ref());
+                let pr = TreePr {
+                    owner,
+                    id,
+                    summary,
+                    link,
+                    standing: Standing::of(summary, trouble),
+                };
+                let Some(&ix) = at.get(&key) else {
+                    at.insert(key, found.len());
+                    found.push((pr, claim));
+                    return;
+                };
+                let (kept, held) = &mut found[ix];
+                let newest = match (kept.summary, summary) {
+                    (Some(a), Some(b)) if read_priority(b) > read_priority(a) => Some(b),
+                    (a, b) => a.or(b),
+                };
+                if claim > *held {
+                    (*kept, *held) = (pr, claim);
+                }
+                kept.summary = newest;
+                let trouble = kept.link.and_then(|link| link.trouble.as_ref());
+                kept.standing = Standing::of(newest, trouble);
+            };
+            if let Some(pr) = branch {
+                let link = set
+                    .linked
+                    .iter()
+                    .find(|link| Some(folded(&link.id)) == of_branch);
+                add(&pr.id, Some(pr), link);
+            }
+            for link in &set.linked {
+                if Some(folded(&link.id)) != of_branch {
+                    add(&link.id, link.summary.as_ref(), Some(link));
+                }
+            }
+        }
+        let mut prs: Vec<TreePr<'a>> = found.into_iter().map(|(pr, _)| pr).collect();
+        prs.sort_by(|a, b| {
+            let ended = |pr: &TreePr<'a>| {
+                let summary = pr.summary.filter(|_| pr.standing.urgency == Urgency::Ended);
+                Reverse(summary.map(|pr| pr.updated_at.as_str()))
+            };
+            (a.standing.urgency, ended(a), a.owner).cmp(&(b.standing.urgency, ended(b), b.owner))
+        });
+        prs
+    }
+}
+
+/// How a row names its pull request: as short as is still clear among those
+/// it is listed with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Naming {
+    /// By its number: all are of one repository.
+    Number,
+    /// By its repository's name and its number.
+    Repository,
+    /// In full: two owners or hosts share a repository's name.
+    Full,
+}
+
+impl Naming {
+    /// How to name each of `prs`.
+    pub fn of(prs: &[TreePr<'_>]) -> Self {
+        let repos: HashSet<PullRequestId> = prs
+            .iter()
+            .map(|pr| {
+                let mut repo = folded(pr.id);
+                repo.number = 0;
+                repo
+            })
+            .collect();
+        let names: HashSet<&str> = repos.iter().map(|repo| repo.name.as_str()).collect();
+        if repos.len() <= 1 {
+            Self::Number
+        } else if names.len() == repos.len() {
+            Self::Repository
+        } else {
+            Self::Full
+        }
+    }
+}
+
+/// How a list folds the pull requests that ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldEnded {
+    /// One fold for each child of the panel's session, as a lead's
+    /// workstreams, and one for its own.
+    ByStream,
+    /// One fold for all.
+    Together,
+}
+
+/// A tree's pull requests as its list shows them.
+#[derive(Clone, Debug, Default)]
+pub struct PrList<'a> {
+    /// Those that ask for something, most pressing first.
+    pub open: Vec<TreePr<'a>>,
+    /// The drafts with nothing failing.
+    pub drafts: Vec<TreePr<'a>>,
+    /// Those whose summary couldn't be read.
+    pub unread: Vec<TreePr<'a>>,
+    /// Those merged and closed.
+    pub ended: Vec<EndedPrs<'a>>,
+    /// Whether summaries are still on their way, so a count may change.
+    pub loading: bool,
+}
+
+/// The merged and closed pull requests that fold into one line.
+#[derive(Clone, Debug)]
+pub struct EndedPrs<'a> {
+    /// The child of the panel's session they are under, as an index into
+    /// [`PrTree::members`], or 0 for the panel's own;
+    /// 0 too when all fold [together](FoldEnded::Together).
+    pub stream: usize,
+    /// The pull requests.
+    pub prs: Vec<TreePr<'a>>,
+    /// Whether summaries that may add to them are still on their way.
+    pub loading: bool,
+}
+
+impl<'a> PrList<'a> {
+    /// Lays out `prs`, as [`PrTree::pull_requests`] of `tree` orders them.
+    /// The folds of ended ones follow the order of `tree`.
+    pub fn of(prs: Vec<TreePr<'a>>, tree: &PrTree, fold: FoldEnded) -> Self {
+        let mut list = Self::default();
+        let mut ended: HashMap<usize, Vec<TreePr<'a>>> = HashMap::new();
+        let mut loading = HashSet::new();
+        for pr in prs {
+            let stream = match fold {
+                FoldEnded::ByStream => tree.members[pr.owner].stream.unwrap_or(0),
+                FoldEnded::Together => 0,
+            };
+            match pr.standing.urgency {
+                Urgency::Failing
+                | Urgency::FailingDraft
+                | Urgency::Open
+                | Urgency::Running
+                | Urgency::Unknown => list.open.push(pr),
+                Urgency::Draft => list.drafts.push(pr),
+                Urgency::Unread => list.unread.push(pr),
+                Urgency::Loading => {
+                    loading.insert(stream);
+                }
+                Urgency::Ended => ended.entry(stream).or_default().push(pr),
+            }
+        }
+        list.ended = ended
+            .into_iter()
+            .map(|(stream, prs)| EndedPrs {
+                stream,
+                prs,
+                loading: loading.contains(&stream),
+            })
+            .collect();
+        list.ended.sort_by_key(|ended| ended.stream);
+        list.loading = !loading.is_empty();
+        list
+    }
+}
+
+impl SessionList {
+    /// The tree of `top`, whatever the search and the filter show.
+    pub fn pr_tree(&self, top: &SessionKey) -> PrTree {
+        let mut children: HashMap<&SessionKey, Vec<&SessionKey>> = HashMap::new();
+        let mut leads: HashMap<&SessionKey, Vec<Arc<str>>> = HashMap::new();
+        let mut rows: HashMap<&SessionKey, &Row> = HashMap::new();
+        for row in self.rows() {
+            rows.insert(&row.id, row);
+            if row.is_delegated() {
+                continue;
+            }
+            if let Some(parent) = row.folds_under() {
+                children.entry(parent).or_default().push(&row.id);
+            } else if let Some(starter) = row.parent_id() {
+                leads.entry(starter).or_default().push(row.display_title());
+            }
+        }
+        for (parent, workers) in &self.unlisted_workers {
+            children.entry(parent).or_default().extend(workers);
+        }
+        let mut tree = PrTree::default();
+        let mut seen = HashSet::new();
+        // Those still to visit, the next one last.
+        let mut left = vec![(top, 0, None)];
+        while let Some((id, depth, stream)) = left.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            let ix = tree.members.len();
+            let stream = stream.or((depth > 0).then_some(ix));
+            tree.members
+                .push(self.pr_member(id, rows.get(id).copied(), depth, stream));
+            tree.leads.extend(leads.remove(id).unwrap_or_default());
+            let children = children.get(id).into_iter().flatten().rev();
+            left.extend(children.map(|child| (*child, depth + 1, stream)));
+        }
+        tree
+    }
+
+    fn pr_member(
+        &self,
+        id: &SessionKey,
+        row: Option<&Row>,
+        depth: usize,
+        stream: Option<usize>,
+    ) -> PrMember {
+        let (title, listed) = match row {
+            Some(row) => {
+                let heard = row.heard.as_ref().filter(|heard| heard.only);
+                let listed = heard.map_or(Listing::Row, |heard| {
+                    Listing::Heard(Arc::clone(&heard.machine))
+                });
+                (row.display_title(), listed)
+            }
+            None => {
+                let child = self.children.get(id);
+                let title = child.and_then(|child| child.title.as_deref());
+                (plain_title(title.unwrap_or(UNTITLED).into()), Listing::Job)
+            }
+        };
+        PrMember {
+            id: id.clone(),
+            title,
+            depth,
+            stream,
+            listed,
+        }
+    }
+}
+
+impl Row {
+    /// Whether it is under another session and does nothing now, so its
+    /// pull requests change only from elsewhere.
+    pub fn is_idle_child(&self) -> bool {
+        self.folds_under().is_some() && self.activity.is_idle()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        session_list::{
+            tests::{here, id, rebuild, saved},
+            Child, SavedSession,
+        },
+        BranchLookup, BranchPullRequest, Kind,
+    };
+
+    use super::*;
+
+    fn under(text: &str, parent: &str, agent: &str) -> SavedSession {
+        SavedSession {
+            parent: Some(id(parent)),
+            agent: Some(agent.to_owned()),
+            kind: Kind::of(agent),
+            ..saved(text, Some(text), 2)
+        }
+    }
+
+    /// A lead over two workstreams, three levels deep, one of whose workers
+    /// lost its worktree, and a second lead with work of its own.
+    fn list() -> SessionList {
+        let mut list = SessionList::default();
+        let lead = SavedSession {
+            kind: Kind::Lead,
+            ..saved("lead", Some("Lead"), 3)
+        };
+        list.set_saved(
+            &here(),
+            vec![
+                lead,
+                under("orch", "lead", "orchestrator"),
+                under("worker", "orch", "pr-worker"),
+                under("helper", "worker", "pr-worker"),
+                under("solo", "lead", "pr-worker"),
+                under("second", "orch", "lead"),
+                under("theirs", "second", "pr-worker"),
+            ],
+        );
+        let mut removed = Child::started(Some("pr-worker"));
+        removed.starter = Some("orch".into());
+        removed.title = Some("# Removed".to_owned());
+        let children = HashMap::from([
+            (id("removed"), removed),
+            (id("subagent"), Child::subagent("explorer")),
+        ]);
+        list.set_children(&here(), children);
+        rebuild(&mut list, 10);
+        list
+    }
+
+    fn owner_of(tree: &PrTree, text: &str) -> usize {
+        let is = |member: &PrMember| member.id == id(text);
+        tree.members.iter().position(is).expect("a member")
+    }
+
+    /// Every session under a lead counts, however deep, also one that only
+    /// its job still lists; a lead started under it is named and no more.
+    #[test]
+    fn a_tree_holds_every_session_under_it_but_another_leads() {
+        let tree = list().pr_tree(&id("lead"));
+        let mut members: Vec<_> = tree
+            .members
+            .iter()
+            .map(|member| {
+                let stream = member.stream.map(|ix| tree.members[ix].title.to_string());
+                (
+                    member.title.to_string(),
+                    member.depth,
+                    stream,
+                    member.listed.clone(),
+                )
+            })
+            .collect();
+        assert_eq!(members[0].0, "Lead", "the panel's session comes first");
+        members.sort_by(|a, b| a.0.cmp(&b.0));
+        let member = |title: &str, depth, stream: Option<&str>, listed| {
+            (title.to_owned(), depth, stream.map(str::to_owned), listed)
+        };
+        assert_eq!(
+            members,
+            [
+                member("Lead", 0, None, Listing::Row),
+                member("Removed", 2, Some("orch"), Listing::Job),
+                member("helper", 3, Some("orch"), Listing::Row),
+                member("orch", 1, Some("orch"), Listing::Row),
+                member("solo", 1, Some("solo"), Listing::Row),
+                member("worker", 2, Some("orch"), Listing::Row),
+            ]
+        );
+        assert_eq!(tree.leads, ["second".into()]);
+        assert!(list().pr_tree(&id("solo")).is_lone());
+    }
+
+    fn summary(
+        name: &str,
+        number: u32,
+        state: PullRequestState,
+        rollup: PullRequestRollup,
+        updated: &str,
+    ) -> PullRequestSummary {
+        let id = PullRequestId::new("github.com", "acme", name, number);
+        PullRequestSummary::new(id, "", "", state, rollup, "", updated)
+    }
+
+    fn link_at(pr: &PullRequestSummary, at: u64) -> LinkedPullRequest {
+        let origin = PullRequestLinkOrigin::Agent;
+        let mut link = LinkedPullRequest::new(pr.id.clone(), "", origin, at);
+        link.summary = Some(pr.clone());
+        link
+    }
+
+    fn linking(links: Vec<LinkedPullRequest>) -> SessionPullRequests {
+        SessionPullRequests::new(None, links)
+    }
+
+    /// A pull request several sessions have shows once: under the one whose
+    /// branch it is, else the deepest, else the first to link it. It shows
+    /// as the newest read of it says, whoever's that is.
+    #[test]
+    fn a_shared_pull_request_belongs_to_one_session() {
+        use PullRequestRollup::Passing;
+        use PullRequestState::{Merged, Open};
+        let tree = list().pr_tree(&id("lead"));
+        let pr = summary("widgets", 1, Open, Passing, "2026-01-01T00:00:00Z");
+        let merged = summary("Widgets", 1, Merged, Passing, "2026-01-02T00:00:00Z");
+        let branch = |pr: &PullRequestSummary| {
+            let found = BranchLookup::Found {
+                pull_request: Box::new(pr.clone()),
+            };
+            let branch = BranchPullRequest::new(None, found, None);
+            SessionPullRequests::new(Some(branch), Vec::new())
+        };
+        let mut of_branch = link_at(&pr, 9);
+        of_branch.origin = PullRequestLinkOrigin::Branch;
+        let cases = [
+            (
+                "the branch's",
+                vec![
+                    ("orch", branch(&pr)),
+                    ("helper", linking(vec![link_at(&merged, 1)])),
+                ],
+                "orch",
+            ),
+            (
+                "linked for its branch",
+                vec![
+                    ("solo", linking(vec![of_branch])),
+                    ("helper", linking(vec![link_at(&merged, 1)])),
+                ],
+                "solo",
+            ),
+            (
+                "the deepest",
+                vec![
+                    ("lead", linking(vec![link_at(&merged, 1)])),
+                    ("worker", linking(vec![link_at(&pr, 3)])),
+                ],
+                "worker",
+            ),
+            (
+                "the first to link it",
+                vec![
+                    ("orch", linking(vec![link_at(&merged, 5)])),
+                    ("solo", linking(vec![link_at(&pr, 4)])),
+                ],
+                "solo",
+            ),
+        ];
+        for (case, sets, owner) in cases {
+            let sets: HashMap<_, _> = sets
+                .into_iter()
+                .map(|(text, set)| (id(text), set))
+                .collect();
+            let prs = tree.pull_requests(|session| sets.get(session));
+            let [found] = prs.as_slice() else {
+                panic!("{case}: {prs:?}");
+            };
+            assert_eq!(found.owner, owner_of(&tree, owner), "{case}");
+            assert_eq!(found.standing.urgency, Urgency::Ended, "{case}");
+        }
+    }
+
+    /// What asks for something comes first: failing, then ready, then
+    /// running. Quiet drafts, unread ones and ended ones fold, the ended
+    /// ones by workstream, whose count waits while one is on its way.
+    #[test]
+    fn a_list_puts_what_presses_first_and_folds_the_rest() {
+        use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
+        use PullRequestState::{Closed, Draft, Merged, Open};
+        let tree = list().pr_tree(&id("lead"));
+        let read = |number, state, rollup, updated: &str| {
+            link_at(&summary("widgets", number, state, rollup, updated), 1)
+        };
+        let mut unread = read(20, Open, Passing, "");
+        unread.summary = None;
+        let loading = {
+            let mut link = unread.clone();
+            link.id.number = 21;
+            link
+        };
+        unread.trouble = Some(PullRequestTrouble::NotInstalled);
+        let sets = HashMap::from([
+            (
+                id("lead"),
+                linking(vec![
+                    read(1, Open, Pending, ""),
+                    read(2, Merged, Failing, ""),
+                ]),
+            ),
+            (
+                id("worker"),
+                linking(vec![
+                    read(3, Draft, Passing, ""),
+                    read(4, Draft, Failing, ""),
+                    read(5, Open, Passing, ""),
+                    read(6, Merged, Passing, "2026-01-01T00:00:00Z"),
+                    read(7, Closed, Failing, "2026-01-02T00:00:00Z"),
+                    unread,
+                ]),
+            ),
+            (
+                id("solo"),
+                linking(vec![
+                    read(8, Open, Failing, ""),
+                    read(9, Open, NoChecks, ""),
+                    read(10, Merged, Passing, ""),
+                    loading,
+                ]),
+            ),
+        ]);
+        let numbers =
+            |prs: &[TreePr<'_>]| -> Vec<u32> { prs.iter().map(|pr| pr.id.number).collect() };
+        let folds = |fold| {
+            let prs = tree.pull_requests(|session| sets.get(session));
+            let list = PrList::of(prs, &tree, fold);
+            let mut open = numbers(&list.open);
+            // Two that tie, in the order of their sessions.
+            open[2..4].sort_unstable();
+            assert_eq!(open, [8, 4, 5, 9, 1]);
+            assert_eq!(numbers(&list.drafts), [3]);
+            assert_eq!(numbers(&list.unread), [20]);
+            assert!(list.loading);
+            let mut ended: Vec<_> = list
+                .ended
+                .iter()
+                .map(|ended| {
+                    let stream = tree.members[ended.stream].title.to_string();
+                    (stream, numbers(&ended.prs), ended.loading)
+                })
+                .collect();
+            ended.sort();
+            ended
+        };
+        assert_eq!(
+            folds(FoldEnded::ByStream),
+            [
+                ("Lead".to_owned(), vec![2], false),
+                ("orch".to_owned(), vec![7, 6], false),
+                ("solo".to_owned(), vec![10], true),
+            ]
+        );
+        let together = folds(FoldEnded::Together);
+        assert_eq!(together.len(), 1);
+        assert_eq!(together[0].1[..2], [7, 6], "the last to change first");
+    }
+
+    /// A row names its repository only where that tells it from another,
+    /// and its owner only where two share a repository's name.
+    #[test]
+    fn a_name_is_as_short_as_is_clear() {
+        let id = |owner: &str, name: &str| PullRequestId::new("github.com", owner, name, 1);
+        let cases = [
+            (vec![id("acme", "a"), id("Acme", "A")], Naming::Number),
+            (vec![id("acme", "a"), id("acme", "b")], Naming::Repository),
+            (vec![id("acme", "a"), id("other", "a")], Naming::Full),
+        ];
+        for (ids, want) in cases {
+            let prs: Vec<TreePr<'_>> = ids
+                .iter()
+                .map(|id| TreePr {
+                    owner: 0,
+                    id,
+                    summary: None,
+                    link: None,
+                    standing: Standing::of(None, None),
+                })
+                .collect();
+            assert_eq!(Naming::of(&prs), want, "{ids:?}");
+        }
+    }
+}

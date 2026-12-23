@@ -1,46 +1,114 @@
 //! The top of the Pull request surface: the toolbar over the PR, and what
 //! the PR is: its title, state, author, branches, size and review.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
     tag::Tag,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, Anchor, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
-use rho_ui_core::{
-    LinkedPullRequest, PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary,
-};
+use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestReview, PullRequestSummary};
 
 use super::PullRequestSurface;
 use crate::design::space;
 use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
+    machines::SessionKey,
     pictures::Pictures,
     pr_mark::state_look,
     pull_requests::{site_name, PullRequests, Reading, Seen, Which},
 };
 
-/// What Unlink says it does to the session's `link`: it ends the agent's
-/// watch too, while the agent watches it.
-fn unlink_tooltip(link: Option<&LinkedPullRequest>) -> &'static str {
-    if link.is_some_and(|link| link.watched) {
-        "Unlink and end the agent's watch"
-    } else {
-        "Unlink"
+/// A session that links the PR on screen, which Unlink can unlink it from.
+pub(super) struct Linker {
+    pub(super) session: SessionKey,
+    /// Its title; `None` for the panel's own session.
+    pub(super) title: Option<Arc<str>>,
+    /// Whether its agent watches the PR, which unlinking ends.
+    pub(super) watched: bool,
+}
+
+/// Unlinks the PR from the one session that links it, or asks from which
+/// of several. It says when that ends an agent's watch too.
+fn unlink_button(linkers: &[Linker], cx: &Context<'_, PullRequestSurface>) -> Option<AnyElement> {
+    let button = |label: SharedString| {
+        Button::new("pull-request-unlink")
+            .ghost()
+            .with_size(TOOL)
+            .icon(Lucide::Unlink)
+            .accessibility_label(label.clone())
+            .tooltip(label)
+    };
+    let watch = |linker: &Linker| {
+        if linker.watched {
+            " and end the agent's watch"
+        } else {
+            ""
+        }
+    };
+    match linkers {
+        [] => None,
+        [one] => {
+            let from = one
+                .title
+                .as_ref()
+                .map(|title| format!(" from “{title}”"))
+                .unwrap_or_default();
+            let session = one.session.clone();
+            let unlink = button(format!("Unlink{from}{}", watch(one)).into());
+            let unlink = unlink.on_click(cx.listener(move |this, _, window, cx| {
+                this.unlink(session.clone(), window, cx);
+            }));
+            Some(unlink.into_any_element())
+        }
+        several => {
+            let view = cx.weak_entity();
+            let items: Vec<(SessionKey, SharedString)> = several
+                .iter()
+                .map(|linker| {
+                    let title = linker.title.as_deref().unwrap_or("This session");
+                    let label = format!("{title}{}", watch(linker));
+                    (linker.session.clone(), label.into())
+                })
+                .collect();
+            let menu = button("Unlink from…".into()).dropdown_menu_with_anchor(
+                Anchor::TopRight,
+                move |menu, _, _| {
+                    let menu = menu.label("Unlink from");
+                    items.iter().fold(menu, |menu, (session, label)| {
+                        let (view, session) = (view.clone(), session.clone());
+                        menu.item(PopupMenuItem::new(label.clone()).on_click(
+                            move |_, window, cx| {
+                                let _ = view.update(cx, |this, cx| {
+                                    this.unlink(session.clone(), window, cx);
+                                });
+                            },
+                        ))
+                    })
+                },
+            );
+            Some(menu.into_any_element())
+        }
     }
 }
 
-/// Back to the session's PRs, the current identity and its actions.
+/// Back to the session's PRs, the current identity and its actions. Unlink
+/// is from `linkers`; `own` says whether the PR is the panel's session's.
 pub(super) fn toolbar(
     reading: &Reading<'_>,
     which: &Which,
+    linkers: &[Linker],
+    own: bool,
     line: IconLine,
     cx: &Context<'_, PullRequestSurface>,
 ) -> impl IntoElement {
@@ -74,7 +142,7 @@ pub(super) fn toolbar(
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         })
-        .when(asks, |this| {
+        .when(asks && own, |this| {
             this.child(
                 Button::new("pull-request-link")
                     .ghost()
@@ -85,18 +153,7 @@ pub(super) fn toolbar(
                     .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx))),
             )
         })
-        .when(asks && linked.is_some(), |this| {
-            let label = unlink_tooltip(reading.link);
-            this.child(
-                Button::new("pull-request-unlink")
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(Lucide::Unlink)
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .on_click(cx.listener(|this, _, window, cx| this.unlink(window, cx))),
-            )
-        })
+        .when(asks, |this| this.children(unlink_button(linkers, cx)))
         .when(asks, |this| this.child(refresh_button(cx)));
     h_flex()
         .flex_shrink_0()

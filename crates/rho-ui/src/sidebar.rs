@@ -91,7 +91,7 @@ use crate::{
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
-    pull_requests::{Focus, PullRequests},
+    pull_requests::{Focus, Follow, PullRequests},
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
@@ -1125,11 +1125,11 @@ impl SidebarView {
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf();
-        let shown = self
+        // Its Pull request panel lists those under it too, however deep.
+        let panel = self
             .list
             .on_screen()
-            .filter(|id| self.list.row(id).is_some_and(|row| row.kind == Kind::Lead))
-            .and_then(|id| self.list.lead_tree(id));
+            .map_or_default(|id| self.list.pr_tree(id).members);
         let drawn = self.list.items().iter().flat_map(|&item| {
             let (ix, streams) = match item {
                 Item::Session(ix) => (Some(ix), &[][..]),
@@ -1142,21 +1142,32 @@ impl SidebarView {
                     .flat_map(|stream| self.list.stream_pr_sessions(stream)),
             )
         });
-        let panel = shown
-            .iter()
-            .flat_map(|tree| tree.active.iter().chain(&tree.done))
-            .flat_map(|stream| self.list.stream_pr_sessions(stream));
         let leads = self.list.leads().map(|row| &row.id);
+        let busy: HashSet<&SessionKey> = self
+            .list
+            .rows()
+            .filter(|row| !row.is_idle_child())
+            .map(|row| &row.id)
+            .chain(self.list.on_screen())
+            .collect();
         let mut seen = HashSet::new();
-        let listed = active
+        let mut listed = Vec::new();
+        let ids = active
             .iter()
             .chain(leads)
             .chain(drawn)
-            .chain(panel)
             .chain(self.list.on_screen())
-            .filter(|&id| seen.insert(id))
-            .cloned()
-            .collect();
+            .chain(panel.iter().map(|member| &member.id));
+        for id in ids {
+            if seen.insert(id) {
+                let follow = if busy.contains(id) {
+                    Follow::Closely
+                } else {
+                    Follow::Loosely
+                };
+                listed.push((id.clone(), follow));
+            }
+        }
         self.prs.update(cx, |prs, cx| prs.set_listed(listed, cx));
         cx.notify();
     }

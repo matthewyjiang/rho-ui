@@ -1,8 +1,8 @@
 //! Linking PRs to a session by hand, for those the branch doesn't find: a
 //! fork's, one from another branch, or one in another repository. The
 //! session's daemon keeps each link, the agent's too, until it is
-//! unlinked, and the overview lists them. Unlinking is
-//! the toolbar's alone: closing the tab never unlinks. A refusal shows on
+//! unlinked, and the overview lists them. Unlinking, from the panel's
+//! session or one under it, is the toolbar's alone: closing the tab never unlinks. A refusal shows on
 //! the surface.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -22,8 +22,10 @@ use gpui_kit::{
 use rho_ui_core::{LinkedPullRequest, PullRequestId};
 
 use super::{header::full_name, PullRequestSurface};
-use crate::design::TOOL;
-use crate::design::{space, FIELD};
+use crate::{
+    design::{space, FIELD, TOOL},
+    machines::SessionKey,
+};
 
 /// The form to link a PR, while it is open.
 pub(super) struct LinkForm {
@@ -48,6 +50,8 @@ pub(super) enum Unlinking {
     /// longer hold.
     Refused {
         why: SharedString,
+        /// The session it was to be unlinked from.
+        session: SessionKey,
         link: Option<Box<LinkedPullRequest>>,
     },
 }
@@ -135,10 +139,16 @@ impl PullRequestSurface {
         cx.notify();
     }
 
-    /// Asks the session's daemon to unlink the PR it shows, after which
-    /// the overview returns; a refusal shows as its trouble.
-    pub(super) fn unlink(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.linked().cloned() else {
+    /// Asks `session`'s daemon to unlink the PR on screen from it. The
+    /// overview returns if the PR shows as that session's; a refusal shows
+    /// as its trouble.
+    pub(super) fn unlink(
+        &mut self,
+        session: SessionKey,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
             return;
         };
         let pr = self.pr_mut(&id);
@@ -146,7 +156,6 @@ impl PullRequestSurface {
             return;
         }
         pr.unlinking = Unlinking::Asking;
-        let session = self.session.clone();
         let unlinked = self.prs.update(cx, |prs, cx| prs.unlink(&session, &id, cx));
         let failed = format!("Couldn't unlink {}", full_name(&id));
         let of = id.clone();
@@ -155,7 +164,8 @@ impl PullRequestSurface {
                 Ok(()) => Unlinking::Idle,
                 Err(why) => Unlinking::Refused {
                     why,
-                    link: this.link_to(&of, cx).cloned().map(Box::new),
+                    link: this.link_to(&session, &of, cx).cloned().map(Box::new),
+                    session,
                 },
             };
         };
@@ -166,13 +176,13 @@ impl PullRequestSurface {
     /// Forgets the refusal of the last unlink once the daemon's link to
     /// the PR changed since.
     pub(super) fn forget_stale_refusal(&mut self, cx: &App) {
-        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
+        let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
             return;
         };
-        // A PR shown as the branch's has no Unlink to refuse.
-        let now = self.linked().and_then(|id| self.link_to(id, cx));
         let stale = self.pr().is_some_and(|pr| match &pr.unlinking {
-            Unlinking::Refused { link, .. } => now != link.as_deref(),
+            Unlinking::Refused { session, link, .. } => {
+                self.link_to(session, &id, cx) != link.as_deref()
+            }
             Unlinking::Idle | Unlinking::Asking => false,
         });
         if stale {
@@ -180,9 +190,14 @@ impl PullRequestSurface {
         }
     }
 
-    /// The session's link to PR `id`, as its daemon last said.
-    fn link_to<'a>(&self, id: &PullRequestId, cx: &'a App) -> Option<&'a LinkedPullRequest> {
-        self.prs.read(cx).of(&self.session)?.link(id)
+    /// `session`'s link to PR `id`, as its daemon last said.
+    fn link_to<'a>(
+        &self,
+        session: &SessionKey,
+        id: &PullRequestId,
+        cx: &'a App,
+    ) -> Option<&'a LinkedPullRequest> {
+        self.prs.read(cx).of(session)?.link(id)
     }
 
     /// The form, under the toolbar, while it is open.

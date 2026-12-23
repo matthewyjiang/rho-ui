@@ -2302,9 +2302,9 @@ impl FakeDaemon {
     }
 
     /// Takes saved session `id`'s folder away, as with its drive: rho
-    /// leaves the session out of its lists, and keeps it.
+    /// leaves the session out of its lists, and keeps it and its job.
     pub fn take_folder(&self, id: &str) {
-        self.service.lock().unlisted.insert(id.to_owned());
+        self.service.lock().folderless.insert(id.to_owned());
     }
 
     /// Stops listing subagent `id`'s run in the job list, as rho does some
@@ -4241,9 +4241,11 @@ struct State {
         tokio::sync::oneshot::Receiver<()>,
     )>,
     sessions: BTreeMap<String, FakeSession>,
-    /// The sessions rho keeps and leaves out of its lists: a subagent's,
-    /// some time after its run ended, and one whose folder isn't there now.
+    /// The subagents' sessions rho leaves out of its lists, some time after
+    /// their run ended.
     unlisted: BTreeSet<String>,
+    /// The saved sessions whose folder is gone.
+    folderless: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
     /// How many `rho/session/list_detailed` requests it got, each page and
@@ -4515,6 +4517,7 @@ impl State {
             delete_gate: None,
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
+            folderless: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,
