@@ -239,10 +239,10 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
     }
 }
 
-/// As the window narrows, its texts wrap anew, and the first row that starts
-/// in view keeps its place.
+/// As the window's width changes, a long reply the view starts in wraps to
+/// another height, and the prompt under it stays where it is read.
 #[test]
-fn a_narrower_window_keeps_what_is_read() {
+fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
     let mut ui = Harness::start(
         "narrower",
         Script {
@@ -252,31 +252,36 @@ fn a_narrower_window_keeps_what_is_read() {
         },
     );
     ui.open_old_session();
+    let long = ui.session().entries().len() - 1;
+    ui.send("list the files");
+    ui.wait_until("the turn waits", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
     let app = ui.app.clone();
     ui.cx.update(|cx| {
         let view = app.read(cx).active_session().expect("a session is open");
         let transcript = view.read(cx).transcript();
         let scroller = transcript.scroller().clone();
+        view.update(cx, |view, cx| {
+            view.transcript().scroll_to_entry(long, cx);
+        });
         scroller.update(cx, |scroller, cx| {
             let read = ListOffset {
-                item_ix: scroller.item_count() / 2,
-                offset_in_item: px(5.),
+                item_ix: scroller.logical_scroll_top().item_ix,
+                offset_in_item: px(900.),
             };
             scroller.scroll_to_offset(read, cx)
         });
     });
     ui.settle();
-    let first = |places: &BTreeMap<usize, Pixels>| {
-        let in_view = places.iter().filter(|(_, top)| **top >= Pixels::ZERO);
-        in_view
-            .min_by(|a, b| a.1.cmp(b.1))
-            .map(|(row, top)| (*row, *top))
-    };
-    let (row, top) = first(&places(&mut ui)).expect("a row starts in view");
+    let prompt = SharedString::from(format!("user-{}", long + 1));
+    let top =
+        |ui: &mut Harness| ui.bounds_of(prompt.clone()).top() - ui.bounds_of("transcript").top();
+    let read = top(&mut ui);
+    assert!(read > Pixels::ZERO, "the prompt starts in view");
     for width in [900., 760., 1100.] {
         super::scale_window(&mut ui, 100, (width, 800.));
-        let now = places(&mut ui);
-        assert_eq!(now.get(&row), Some(&top), "{width} px wide");
+        assert_eq!(top(&mut ui), read, "{width} px wide");
     }
 }
 

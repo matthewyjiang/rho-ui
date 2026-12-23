@@ -163,21 +163,17 @@ impl Transcript {
         canvas(
             move |_, window, cx| {
                 scroll.laid_out(cx);
-                // While a panel slides, each frame lays out all anew: only
-                // as much as the next one may scroll to.
-                let settled = scroll.keeps_width();
-                let screens = if settled {
-                    SCREENS
-                } else {
+                // While a panel slides, the next frame lays out all anew.
+                if !scroll.keeps_width() {
                     window.request_animation_frame();
-                    1.
-                };
+                    return;
+                }
                 let top = scroll.top(cx);
                 let view = scroll.view().size;
                 let mut above = top.offset_in_item;
                 let (mut laid_out, mut rows) = (Pixels::ZERO, 0);
                 for item in (0..top.item_ix).rev() {
-                    if above >= view.height * screens {
+                    if above >= view.height * SCREENS {
                         return;
                     }
                     let known = scroll.heights.borrow().of(item);
@@ -209,7 +205,7 @@ impl Transcript {
                 }
                 // At the end of the session nobody nears the top; what the
                 // scroller draws of the older-history row still asks.
-                if settled && scroll.is_scrolled_up(cx) {
+                if scroll.is_scrolled_up(cx) {
                     near_top(window, cx);
                 }
             },
