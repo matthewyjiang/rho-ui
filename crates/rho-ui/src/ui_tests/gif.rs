@@ -90,15 +90,17 @@ fn a_gif_plays_only_while_it_can_be_seen() {
         let asked = Rc::clone(&asked);
         cx.observe(&view, move |_, _| asked.set(asked.get() + 1))
     });
-    let asked_in_a_second = |ui: &mut Harness| {
+    // Whether the GIF draws it again, 6 or 7 times a second. The view may
+    // draw once for itself, as when a turn ended.
+    let plays = |ui: &mut Harness| {
         // What the change itself draws.
         pass(ui, 500);
         asked.set(0);
         pass(ui, 1000);
-        asked.get()
+        asked.get() > 3
     };
 
-    assert_eq!(asked_in_a_second(&mut ui), 0, "the window isn't active");
+    assert!(!plays(&mut ui), "the window isn't active");
     assert!(is_red(&mut ui, at));
 
     ui.act(|window, _| window.activate_window());
@@ -119,15 +121,15 @@ fn a_gif_plays_only_while_it_can_be_seen() {
         pass(&mut ui, 10);
     }
     ui.cx.update(|cx| cx.set_reduce_motion(true));
-    assert_eq!(asked_in_a_second(&mut ui), 0, "reduced motion");
+    assert!(!plays(&mut ui), "reduced motion");
     assert!(is_red(&mut ui, at));
     ui.cx.update(|cx| cx.set_reduce_motion(false));
-    assert!(asked_in_a_second(&mut ui) > 0);
+    assert!(plays(&mut ui));
 
     ui.blur();
-    assert_eq!(asked_in_a_second(&mut ui), 0, "another window is active");
+    assert!(!plays(&mut ui), "another window is active");
     ui.act(|window, _| window.activate_window());
-    assert!(asked_in_a_second(&mut ui) > 0);
+    assert!(plays(&mut ui));
 
     ui.act(|window, cx| window.within(plot).click("picture", cx));
     ui.wait_until("the lightbox", |window, _, _| {
@@ -154,5 +156,5 @@ fn a_gif_plays_only_while_it_can_be_seen() {
             && matches!(session.entries().last(), Some(Entry::Agent(said)) if said.text() == rho_ui_core::fake_daemon::report())
     });
     pass(&mut ui, 1000);
-    assert_eq!(asked_in_a_second(&mut ui), 0, "scrolled out of view");
+    assert!(!plays(&mut ui), "scrolled out of view");
 }
