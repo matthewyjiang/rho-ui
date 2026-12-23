@@ -106,7 +106,11 @@ impl DaemonError {
 #[serde(rename_all = "snake_case")]
 pub enum SshFailure {
     /// SSH needs a usable key; the app cannot prompt for passwords.
-    #[error("{}", key_summary(.host, *.offered))]
+    #[error("{}", if *.offered {
+        format!("{host} rejected your SSH key")
+    } else {
+        format!("No SSH key available for {host}")
+    })]
     KeyRejected {
         /// The destination as entered, including the user if given.
         host: String,
@@ -133,14 +137,6 @@ pub enum SshFailure {
     /// Another failure, in SSH’s or Rho’s words.
     #[error("{0}")]
     Other(String),
-}
-
-fn key_summary(host: &str, offered: bool) -> String {
-    if offered {
-        format!("{host} rejected your SSH key")
-    } else {
-        format!("No SSH key available for {host}")
-    }
 }
 
 impl SshFailure {
