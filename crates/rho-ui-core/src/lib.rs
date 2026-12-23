@@ -93,14 +93,15 @@ pub use daemon::{
     GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
     LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
     ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
-    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
-    Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey,
-    ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError, PushError, Report, ReportError,
-    ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit,
-    SearchPage, SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start,
-    SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting,
-    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
+    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
+    McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
+    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
+    RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing,
+    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
+    VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -318,6 +319,9 @@ pub use rho_protocol::{
     ProcessChunk, ProcessOutput, ProcessOutputParams, ProcessState, ProcessStream, SessionProcess,
     SessionProcessesResponse,
 };
+/// Whether an agent is signed in, as [`Daemon::sign_in_status`] answers, as
+/// rho-protocol has it.
+pub use rho_protocol::{RuntimeSignInState, RuntimeSignInStatusResponse};
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};

@@ -62,6 +62,9 @@ fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
         "only what was typed after the refusal"
     );
     assert_eq!(last_reply(&mut ui), "you gave the secret");
+    ui.act(|window, cx| window.press("k->k", cx));
+    assert_eq!(ui.composer_text(), "k", "saved, it gives the keyboard back");
+    ui.act(|window, cx| window.press("backspace", cx));
 
     ui.send("secret");
     ui.wait_until("the secret card again", |window, _, _| {
@@ -76,6 +79,9 @@ fn a_secret_is_typed_masked_saved_once_and_declined_with_esc() {
         session.state() == &RunState::Idle && session.inputs().is_empty()
     });
     assert_eq!(last_reply(&mut ui), "you declined");
+    ui.act(|window, cx| window.input("rest_of_it", cx));
+    assert_eq!(ui.composer_text(), "", "the rest of the declined secret");
+    ui.act(|window, cx| window.press("secondary-l", cx));
 
     ui.send("secret");
     ui.wait_until("the secret card a third time", |window, _, _| {

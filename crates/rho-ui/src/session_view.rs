@@ -149,14 +149,14 @@ use crate::{
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
-    surface_view::{SurfaceEvent, SurfacePanel, Surfaces},
+    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
-    view_focus::ViewFocus,
+    view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
@@ -527,6 +527,9 @@ pub(crate) struct SessionView {
     refused_switch: Option<(String, RefusedSwitch)>,
     /// What was checked of the last turn's failure.
     failed_turn: Option<recovery::FailedTurn>,
+    /// The failed turn the user was offered a sign-in for: once its agent
+    /// is signed in, that came after.
+    signed_out_turn: Option<TurnId>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -686,13 +689,14 @@ impl SessionView {
             error: None,
             refused_switch: None,
             failed_turn: None,
+            signed_out_turn: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             selected: None,
             find: None,
             pending_find: None,
             paging: older::Paging::default(),
-            focus: ViewFocus::new(input, cx),
+            focus: ViewFocus::new(input, window, cx),
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
             title_fit,
@@ -1865,10 +1869,11 @@ impl SessionView {
 
     /// Moves the keyboard into a card that just opened if the user is in
     /// this session; never steals focus from another one, nor from a
-    /// message being typed, whose Enter would then answer instead of send.
+    /// message being typed, whose Enter would then answer instead of send,
+    /// nor for the rest of a secret.
     fn focus_new_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let typing = !self.composer.read(cx).is_empty(cx);
-        if !typing && self.focus.has_keyboard(window, cx) {
+        if !typing && !secret_half_typed(cx) && self.focus.has_keyboard(window, cx) {
             self.focus_card(window, cx);
         }
     }
@@ -1910,6 +1915,7 @@ impl SessionView {
     /// Moves the keyboard to the composer, for a message the user asked to
     /// have there: now, not once it is, when they may have moved on.
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        secret_over(cx);
         self.composer
             .update(cx, |composer, cx| composer.focus_end(window, cx));
     }
@@ -2049,10 +2055,11 @@ impl SessionView {
                 self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
-                if matches!(self.session.state(), RunState::Failed(_)) {
-                    if let Some(slot) = &self.sign_in {
-                        slot.refresh(cx);
-                    }
+                if matches!(
+                    self.session.state(),
+                    RunState::Failed(_) | RunState::Unauthenticated(_)
+                ) {
+                    self.refresh_sign_ins(cx);
                 }
                 cx.emit(SessionEvent::Saved);
             }
@@ -2735,18 +2742,17 @@ impl SessionView {
             (None, None) => return,
             _ => {}
         }
-        // Another request takes the card: the keyboard follows it, if it
-        // was in the card. A secret's request that closed before its card
-        // sent anything, as when another client answered it, takes the
-        // keyboard nowhere: what the user goes on typing or pasting would
-        // reach the composer, and from there the agent.
+        // Another request takes the card: the keyboard follows it, if it was in
+        // the card and no secret there is half typed. A secret's request that
+        // closed before its card sent anything, as when another client answered
+        // it, takes the keyboard nowhere: what the user goes on typing or
+        // pasting would reach the composer, and from there the agent.
         let focused = shown
             .as_ref()
             .is_some_and(|card| card.read(cx).contains_focus(window, cx));
-        let unsent_secret = shown.is_some_and(|card| {
-            let card = card.read(cx);
-            card.asks_secret() && !card.is_sending()
-        });
+        let secret = shown.filter(|card| card.read(cx).asks_secret());
+        let half_typed = secret.is_some() && secret_half_typed(cx);
+        let unsent_secret = secret.is_some_and(|card| !card.read(cx).is_sending());
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
         let links = self.transcript.links().clone();
@@ -2756,7 +2762,7 @@ impl SessionView {
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
-        if focused && self.card.is_some() {
+        if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
             window.focus(self.focus.quiet(), cx);
@@ -2898,6 +2904,10 @@ impl SessionView {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
                 if let Some(action) = acted.send {
+                    // It sends what the form's secret fields hold.
+                    if matches!(carries, Carries::Input) && !self.awaiting_join() {
+                        secret_over(cx);
+                    }
                     self.send_surface_action(action, panel.downgrade(), window, cx);
                 }
                 for url in acted.open {

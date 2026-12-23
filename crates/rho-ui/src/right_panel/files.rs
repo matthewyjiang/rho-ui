@@ -35,7 +35,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, img, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
+    div, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
     InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
     Subscription, Task, WeakEntity, Window,
@@ -53,6 +53,7 @@ use super::{
 use crate::design::space;
 use crate::{
     attachments::ImagePreview,
+    decoded,
     design::{IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, NoHost, ReadError},
@@ -711,12 +712,10 @@ impl FilesSurface {
                     .aria_label(preview.label())
                     .size_full()
                     .p_3()
-                    .child(
-                        img(crate::decoded::source(&preview.image()))
-                            .size_full()
-                            .object_fit(ObjectFit::Contain)
-                            .with_fallback(|| message("Could not decode this image.", None)),
-                    )
+                    .child(decoded::playing(&preview.image(), |img| {
+                        img.object_fit(ObjectFit::Contain)
+                            .with_fallback(|| message("Could not decode this image.", None))
+                    }))
                     .into_any_element()
             }
             Some(Ok(Read::Markdown(_))) if !open.source => div()
@@ -1227,7 +1226,7 @@ impl OpenFile {
 
     fn release_image(&self, cx: &mut gpui_kit::App) {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
-            crate::decoded::release(&image.image(), cx);
+            decoded::release(&image.image(), cx);
         }
     }
 }

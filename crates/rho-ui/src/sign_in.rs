@@ -21,9 +21,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, SharedString, Styled as _,
-    Subscription, Window,
+    div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, LoginPrompt};
 
@@ -31,6 +30,7 @@ use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
     auths::{login_page, opens_in_browser, Auths, Note},
     machines::MachineId,
+    view_focus::guard_secret,
     workspaces,
 };
 
@@ -41,11 +41,13 @@ pub(crate) fn key_box(
     cx: &mut App,
 ) -> Entity<InputState> {
     let placeholder = placeholder.into();
-    cx.new(|cx| {
+    let key = cx.new(|cx| {
         InputState::new(window, cx)
             .masked(true)
             .placeholder(placeholder)
-    })
+    });
+    guard_secret(&key, window, cx);
+    key
 }
 
 /// Saves the key in `key` for `auth` on `machine`, and empties the box;
@@ -224,17 +226,20 @@ pub(crate) fn login_progress(
             .custom(ghost_on_secondary(cx))
             .with_size(size)
             .label("Cancel")
+            .flex_none()
             .on_click(move |_, _, cx| {
                 auths.update(cx, |auths, cx| auths.cancel_login(&machine, cx));
             })
     };
     let waiting = |text: &'static str| {
+        // Wraps in a narrow window, which leaves Cancel its room.
         h_flex()
+            .min_w_0()
             .gap(space::SIBLING)
             .text_sm()
             .text_color(muted)
             .child(Spinner::new().small())
-            .child(text)
+            .child(div().min_w_0().child(text))
     };
     let Some(prompt) = prompt else {
         return h_flex()
@@ -372,11 +377,6 @@ impl SignInSlot {
     /// Whether a key is typed and not saved.
     pub(crate) fn has_key(&self, cx: &App) -> bool {
         !self.key.read(cx).value().is_empty()
-    }
-
-    /// Whether the keyboard is in the key box.
-    pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
-        self.key.focus_handle(cx).is_focused(window)
     }
 
     /// The sign-ins it offers, and the machine it offers them on.

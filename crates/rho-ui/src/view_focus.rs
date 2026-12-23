@@ -1,10 +1,15 @@
 //! Where a session or a draft keeps the keyboard when none of its fields
-//! has it.
+//! has it, and what keeps the rest of a half-typed secret out of a message.
+
+use std::{cell::Cell, rc::Rc};
 
 use gpui_kit::{
-    component::{input::TextareaState, WindowExt as _},
-    div, App, Div, Entity, EntityInputHandler as _, FocusHandle, Focusable as _, Global,
-    InteractiveElement as _, KeyDownEvent, Styled as _, WeakFocusHandle, Window,
+    component::{
+        input::{InputState, TextareaState},
+        WindowExt as _,
+    },
+    div, App, Div, Entity, EntityId, EntityInputHandler as _, FocusHandle, Focusable as _, Global,
+    InteractiveElement as _, KeyDownEvent, Styled as _, Subscription, WeakFocusHandle, Window,
 };
 
 use crate::keys;
@@ -24,6 +29,47 @@ pub(crate) struct ViewFocus {
     quiet: FocusHandle,
     waiting: FocusHandle,
     message: Entity<TextareaState>,
+    /// Keep the rest of a [`HalfTyped`] secret out of the message.
+    _guards: [Subscription; 3],
+}
+
+/// The secret box last typed in, from when it holds text until it is saved
+/// or emptied, or the user asks for a message box. Outlives the box: the
+/// user may be typing on as a dialog closes or a session goes.
+#[derive(Default)]
+struct HalfTyped(Option<EntityId>);
+
+impl Global for HalfTyped {}
+
+/// Has the rest of a secret half typed in `secret` go on in no message,
+/// however the box loses the keyboard. Every masked box needs it.
+pub(crate) fn guard_secret(secret: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+    window
+        .observe(secret, cx, |secret, window, cx| {
+            let (id, input) = (secret.entity_id(), secret.read(cx));
+            let empty = input.value().is_empty();
+            let focused = input.focus_handle(cx).is_focused(window);
+            let half_typed = &mut cx.default_global::<HalfTyped>().0;
+            if !empty && focused {
+                *half_typed = Some(id);
+            } else if empty && *half_typed == Some(id) {
+                *half_typed = None;
+            }
+        })
+        .detach();
+}
+
+/// Whether what the user types may be the rest of a half-typed secret, so
+/// nothing may take the keyboard by itself.
+pub(crate) fn secret_half_typed(cx: &App) -> bool {
+    cx.try_global::<HalfTyped>()
+        .is_some_and(|half_typed| half_typed.0.is_some())
+}
+
+/// What the user types next is no secret's rest: they saved it in a box
+/// that keeps its text, or asked for a message box.
+pub(crate) fn secret_over(cx: &mut App) {
+    cx.default_global::<HalfTyped>().0 = None;
 }
 
 /// Each view's message box, and where the view waits for its next letter.
@@ -34,17 +80,46 @@ impl Global for MessageBoxes {}
 
 impl ViewFocus {
     /// The focus of a view whose messages are written in `message`.
-    pub(crate) fn new(message: Entity<TextareaState>, cx: &mut App) -> Self {
+    pub(crate) fn new(message: Entity<TextareaState>, window: &mut Window, cx: &mut App) -> Self {
         let (quiet, waiting) = (cx.focus_handle(), cx.focus_handle());
         let field = message.focus_handle(cx).downgrade();
         let boxes = &mut cx.default_global::<MessageBoxes>().0;
         // A draft kept from a closed view comes back in another.
         boxes.retain(|(other, _)| *other != field && other.upgrade().is_some());
         boxes.push((field, waiting.downgrade()));
+        let tabbed = Rc::new(Cell::new(false));
+        let [on_box, on_waiting] = [message.focus_handle(cx), waiting.clone()].map(|on_message| {
+            let (quiet, tabbed) = (quiet.clone(), Rc::clone(&tabbed));
+            window.on_focus_in(&on_message, cx, move |window, cx| {
+                if tabbed.get() && window.last_input_was_keyboard() {
+                    // The user asked for it.
+                    secret_over(cx);
+                } else if secret_half_typed(cx) {
+                    window.focus(&quiet, cx);
+                }
+            })
+        });
+        let keys = cx.intercept_keystrokes({
+            let quiet = quiet.clone();
+            move |pressed, window, cx| {
+                tabbed.set(pressed.keystroke.key == "tab");
+                // The frame that showed the message box with the keyboard
+                // would still have it take this key's text. In a page
+                // Ctrl+Alt may be AltGr or a shortcut, which runs after this.
+                if quiet.is_focused(window)
+                    && !pressed.keystroke.modifiers.control
+                    && secret_half_typed(cx)
+                    && keys::written(&pressed.keystroke, cx).is_some()
+                {
+                    cx.stop_propagation();
+                }
+            }
+        });
         Self {
             quiet,
             waiting,
             message,
+            _guards: [on_box, on_waiting, keys],
         }
     }
 
@@ -56,8 +131,12 @@ impl ViewFocus {
 
     /// Where the keyboard goes for a message: its box, or after a tap in a
     /// page, which would raise a phone's keyboard, where a tablet's own
-    /// keyboard can start one ([`Self::first_letter`]).
+    /// keyboard can start one ([`Self::first_letter`]); or nowhere, for the
+    /// rest of a secret.
     pub(crate) fn for_message(&self, window: &Window, cx: &App) -> FocusHandle {
+        if secret_half_typed(cx) {
+            return self.quiet.clone();
+        }
         keys::field_or_view(self.message.focus_handle(cx), &self.waiting, window, cx)
     }
 

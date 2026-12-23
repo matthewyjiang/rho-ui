@@ -14,6 +14,7 @@ use rho_ui_core::surface::{
 use serde_json::Value;
 
 use super::{SurfaceEvent, SurfacePanel};
+use crate::view_focus::guard_secret;
 
 /// A long text field's least and most rows: it grows with its text
 /// between them, then scrolls.
@@ -334,7 +335,10 @@ fn field_widget(
             });
             let input = match kind {
                 FieldKind::Number => TextInput::Number(state),
-                FieldKind::Obscured => TextInput::Obscured(state),
+                FieldKind::Obscured => {
+                    guard_secret(&state, window, cx);
+                    TextInput::Obscured(state)
+                }
                 _ => TextInput::Line(state),
             };
             (text_control(input), subscription)

@@ -3134,7 +3134,6 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let shown = matches!(&self.pane, Pane::Draft(view) if view == draft);
-        let typing_key = draft.read(cx).typing_key(window, cx);
         let Some(daemon) = self.daemon(&cwd.machine).cloned() else {
             draft.update(cx, |draft, cx| {
                 draft.fail("Reconnect and send again.".into(), cx);
@@ -3154,9 +3153,7 @@ impl RhoApp {
             open.draft = started;
         }
         self.drafts.retain(|open| open.view != *draft);
-        if shown && typing_key {
-            self.replace_pane_quietly(Pane::Session(view), window, cx);
-        } else if shown {
+        if shown {
             self.replace_pane(Pane::Session(view), window, cx);
         } else {
             self.sync_drafts(cx);
@@ -3635,6 +3632,7 @@ impl RhoApp {
             Pane::Empty => return,
         };
         if !window.has_active_dialog(cx) {
+            crate::view_focus::secret_over(cx);
             window.focus(&composer, cx);
         }
     }
@@ -4112,9 +4110,20 @@ impl RhoApp {
         ]
     }
 
+    /// The machine whose setup the pane shows, while it needs one: a
+    /// draft's before the draft, and this one in the empty pane.
+    fn pane_machine(&self, cx: &App) -> Option<MachineId> {
+        match &self.pane {
+            Pane::Draft(view) => Some(view.read(cx).cwd().machine.clone()),
+            Pane::Empty => Some(MachineId::local()),
+            Pane::Session(_) => None,
+        }
+    }
+
     /// Lands in a new session on the agent just chosen for `machine`: the
-    /// draft on screen there, else a new one. Every draft there that
-    /// failed opens again on it, but one that needs rho.
+    /// draft on screen there, else a new one, unless the user has gone from
+    /// its setup to something else since. Every draft there that failed
+    /// opens again on it, but one that needs rho.
     fn start_on_agent(
         &mut self,
         machine: &MachineId,
@@ -4126,14 +4135,17 @@ impl RhoApp {
                 draft.update(cx, DraftView::set_up);
             }
         }
-        let shown = match &self.pane {
+        // The only machine's covers the window.
+        let on_screen = cx.global::<Settings>().machines.is_empty()
+            || self.pane_machine(cx).as_ref() == Some(machine);
+        let has_draft = match &self.pane {
             Pane::Draft(view) => {
                 let draft = view.read(cx);
                 !draft.needs_rho() && draft.cwd().machine == *machine
             }
             Pane::Empty | Pane::Session(_) => false,
         };
-        if shown {
+        if has_draft || !on_screen || self.limits.is_some() {
             return;
         }
         // As New session does, unless that starts on another machine.
@@ -4275,19 +4287,11 @@ impl RhoApp {
                 .children(strip)
                 .into_any_element()
         };
-        // This machine sets up in the empty pane, and a draft's machine
-        // before the draft: a remote one named by its chip.
-        let onboarding = match &self.pane {
-            Pane::Draft(view) => {
-                let machine = &view.read(cx).request().0.machine;
-                let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(machine));
-                onboarding::view::render(&self.onboarding, machine, chip, window, cx)
-            }
-            Pane::Empty => {
-                onboarding::view::render(&self.onboarding, &MachineId::local(), None, window, cx)
-            }
-            Pane::Session(_) => None,
-        };
+        // A remote machine's setup is named by its chip.
+        let onboarding = self.pane_machine(cx).and_then(|machine| {
+            let chip = (!machine.is_local()).then(|| self.machines.read(cx).label(&machine));
+            onboarding::view::render(&self.onboarding, &machine, chip, window, cx)
+        });
         match (&self.pane, onboarding) {
             (_, Some(onboarding)) => untitled(onboarding),
             (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),

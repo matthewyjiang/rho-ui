@@ -15,6 +15,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod added_dirs;
+mod agent_sign_in;
 mod app;
 #[cfg(target_os = "macos")]
 mod app_menu;
@@ -56,6 +57,7 @@ mod local;
 mod logos;
 mod machine_icon;
 mod machines;
+mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
 mod model_refresh;

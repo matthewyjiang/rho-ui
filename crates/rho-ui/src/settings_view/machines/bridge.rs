@@ -35,6 +35,7 @@ use crate::machines::{
     self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
 };
 use crate::settings::Settings;
+use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
 /// A bridge machine's fields.
@@ -155,11 +156,7 @@ impl BridgeFields {
     ) -> Self {
         let address =
             cx.new(|cx| InputState::new(window, cx).default_value(address.as_str().to_owned()));
-        let token = cx.new(|cx| {
-            InputState::new(window, cx)
-                .masked(true)
-                .placeholder("Pairing string")
-        });
+        let token = key_box("Pairing string", window, cx);
         let (address_id, token_id) = (id.clone(), id.clone());
         subscriptions.push(cx.subscribe_in(
             &address,

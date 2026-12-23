@@ -101,6 +101,20 @@ impl Server {
         }
         String::from_utf8_lossy(&response).trim_end().to_owned()
     }
+
+    /// The same, with its body, once the server closes the connection.
+    fn http_whole(&self, request: &str) -> String {
+        let mut stream = TcpStream::connect(&self.address).expect("the server listens");
+        let host = &self.address;
+        write!(
+            stream,
+            "{request}\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("a request");
+        let mut response = String::new();
+        stream.read_to_string(&mut response).expect("an answer");
+        response
+    }
 }
 
 /// Gives the machine whose home is `home` a `rho` where the setup script
@@ -251,6 +265,36 @@ fn only_a_page_holding_the_token_reaches_the_server() {
         .map(|_| ())
         .expect_err("the server is gone");
     assert_eq!(away.redial(), Redial::Again, "{away:?}");
+}
+
+/// The page a sign-in's browser comes back to needs no token, as the browser
+/// brings none, so it is the same for everyone: nothing of the address,
+/// which holds a code, comes back in it. No other site can frame it, and
+/// neither a cache nor another site learns its address.
+#[test]
+fn the_page_a_sign_in_comes_back_to_repeats_nothing() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(dir.path());
+    let get = |target: &str| server.http_whole(&format!("GET {target} HTTP/1.1"));
+    let page = get("/oauth/callback?code=the-code&state=the-state");
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    for secret in ["the-code", "the-state", &server.token] {
+        assert!(!page.contains(secret), "{page}");
+    }
+    for answer in [&page, &get("/oauth/return.js")] {
+        for header in [
+            "content-security-policy: default-src 'none'; script-src 'self'; ",
+            "frame-ancestors 'none'",
+            "x-frame-options: DENY",
+            "x-content-type-options: nosniff",
+            "referrer-policy: no-referrer",
+            "cache-control: no-store",
+        ] {
+            assert!(answer.contains(header), "{header} in {answer}");
+        }
+    }
+    let posted = server.http("POST /oauth/callback HTTP/1.1\r\nContent-Length: 0");
+    assert!(posted.starts_with("HTTP/1.1 405"), "{posted}");
 }
 
 /// How long a download may take to begin or end before a test fails: a

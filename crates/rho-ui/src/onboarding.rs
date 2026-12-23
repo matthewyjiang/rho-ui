@@ -29,9 +29,11 @@ use rho_ui_core::agent_settings::{
 };
 use rho_ui_core::{
     AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, RuntimeInfo,
-    CONVERSATION_MODEL,
+    RuntimeSignInState, CONVERSATION_MODEL,
 };
 
+use crate::agent_sign_in::{AgentSignIn, Over};
+use crate::auths::agents::asks_freely;
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
@@ -41,8 +43,8 @@ use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
-    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, Method, MethodKind, Models,
-    Place, Presence, Provider, Rho, Scope,
+    Agent, ConnectFailed, Effect, EndpointSetup, Event, Facts, Journey, KnownSignIn, Method,
+    MethodKind, Models, Place, Presence, Provider, Rho, Scope, Step,
 };
 
 /// What the setup opened from a failed draft must suit.
@@ -65,6 +67,8 @@ struct Under {
     /// A server's address: rho's own when it first shows, then what the
     /// user typed.
     address: Entity<InputState>,
+    /// The sign-in of an agent while its step shows, which going stops.
+    agent_sign_in: Option<(Entity<AgentSignIn>, Subscription)>,
     /// What it waits on: its model's write, or a server's connect.
     task: Task<()>,
     _enter: [Subscription; 2],
@@ -236,7 +240,24 @@ impl Onboarding {
             }
         }
         self.sync(window, cx);
+        self.check_sign_ins(machine, cx);
         cx.notify();
+    }
+
+    /// Asks whether the agents `machine` has are signed in, while it is
+    /// being set up: their rows say so once known.
+    fn check_sign_ins(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let found = self.found.iter().find(|found| found.machine == *machine);
+        let Some(agents) = found.and_then(|found| found.agents.as_ref()) else {
+            return;
+        };
+        if self.under(machine).is_some() {
+            let there = (agents.iter())
+                .filter(|agent| agent.presence == Presence::Found)
+                .map(|agent| agent.runtime);
+            self.auths
+                .update(cx, |auths, cx| auths.check_listed(machine, there, cx));
+        }
     }
 
     /// An agent's install started or ended, here or in a model picker: once
@@ -278,6 +299,12 @@ impl Onboarding {
     /// `machine`'s address box.
     pub(crate) fn address(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
         self.under(machine).map(|under| &under.address)
+    }
+
+    /// The sign-in of an agent at `machine`'s step for it.
+    pub(crate) fn agent_sign_in(&self, machine: &MachineId) -> Option<&Entity<AgentSignIn>> {
+        let (sign_in, _) = self.under(machine)?.agent_sign_in.as_ref()?;
+        Some(sign_in)
     }
 
     /// Why `machine`'s daemon doesn't answer, when rho is there to answer
@@ -384,7 +411,8 @@ impl Onboarding {
                 .iter()
                 .find(|found| found.machine == *machine)
                 .and_then(|found| found.agents.clone())
-                .map(|agents| self.with_attempts(agents, machine, cx)),
+                .map(|agents| self.with_attempts(agents, machine, cx))
+                .map(|agents| self.with_sign_ins(agents, machine, cx)),
         };
         let models = match self.listed(machine, cx) {
             Listing::Ready(models) => {
@@ -430,6 +458,20 @@ impl Onboarding {
                     *attempt = Some(under_way.clone());
                 }
             }
+        }
+        agents
+    }
+
+    /// `agents` of `machine`, with what is known of their sign-ins.
+    fn with_sign_ins(&self, mut agents: Vec<Agent>, machine: &MachineId, cx: &App) -> Vec<Agent> {
+        let auths = self.auths.read(cx);
+        for agent in &mut agents {
+            let asked = auths.agent_state(machine, agent.runtime);
+            let waits = auths.signs_in(machine, agent.runtime) && !asks_freely(agent.runtime);
+            agent.sign_in = match asked {
+                None if waits => KnownSignIn::Unasked,
+                state => KnownSignIn::Said(state.unwrap_or(RuntimeSignInState::Unknown)),
+            };
         }
         agents
     }
@@ -566,15 +608,18 @@ impl Onboarding {
                 }
             })
         });
+        let begun = machine.clone();
         self.journeys.push(Under {
             machine,
             journey,
             reopened,
             key,
             address,
+            agent_sign_in: None,
             task: Task::ready(()),
             _enter: enter,
         });
+        self.check_sign_ins(&begun, cx);
     }
 
     /// What [`Auths`] answered, for the journey waiting on it.
@@ -607,11 +652,14 @@ impl Onboarding {
                     ended: ended.map_err(|ended| ended.message().into()),
                 },
             ),
-            // The onboarding signs no MCP server in.
+            // The onboarding signs no MCP server in, and an agent's view
+            // says how its sign-in goes.
             AuthsEvent::LoginEnded {
-                of: LoginOf::McpServer(_),
+                of: LoginOf::McpServer(_) | LoginOf::Agent(_),
                 ..
-            } => return,
+            }
+            // `sync` ends the journey, as its facts change.
+            | AuthsEvent::Disconnected { .. } => return,
         };
         self.send(&machine, event, window, cx);
     }
@@ -656,6 +704,7 @@ impl Onboarding {
                         .update(cx, |key, cx| key.set_value("", window, cx));
                 }
                 under.journey = journey;
+                self.show_agent_sign_in(ix, window, cx);
                 cx.notify();
             }
         } else {
@@ -668,6 +717,36 @@ impl Onboarding {
         if let Some(effect) = effect {
             self.carry_out(machine, effect, window, cx);
         }
+    }
+
+    /// Makes the agent's sign-in as journey `ix` comes to its step, and
+    /// drops it as the step is left.
+    fn show_agent_sign_in(&mut self, ix: usize, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let under = &mut self.journeys[ix];
+        let Step::AgentSignIn(runtime) = *under.journey.step() else {
+            under.agent_sign_in = None;
+            return;
+        };
+        if under.agent_sign_in.is_some() {
+            return;
+        }
+        let machine = under.machine.clone();
+        let auths = &self.auths;
+        let sign_in = cx.new(|cx| AgentSignIn::new(auths, &machine, runtime, window, cx));
+        let focus = sign_in.read(cx).first_focus(window, cx);
+        focus.focus(window, cx);
+        let done =
+            cx.subscribe_in(
+                &sign_in,
+                window,
+                move |this, _, over: &Over, window, cx| match over {
+                    Over::SignedIn => this.send(&machine, Event::AgentSignedIn, window, cx),
+                    // The journey ends too, unless another connection took its
+                    // place, where the step's Retry works.
+                    Over::Disconnected => {}
+                },
+            );
+        under.agent_sign_in = Some((sign_in, done));
     }
 
     fn carry_out(
@@ -710,6 +789,10 @@ impl Onboarding {
                     self.agent_installs
                         .update(cx, |installs, cx| installs.start(agent, daemon, cx));
                 }
+            }
+            Effect::CheckAgent(agent) => {
+                self.auths
+                    .update(cx, |auths, cx| auths.check_agent(machine, agent, cx));
             }
             Effect::UseAgent(agent) => {
                 SetupAgents::set(machine, Some(agent), cx);
@@ -862,6 +945,7 @@ fn agents_in(runtimes: &[RuntimeInfo], before: Option<&[Agent]>) -> Vec<Agent> {
                 preview: info.preview(),
                 modes: info.permission_modes().map(<[_]>::to_vec),
                 presence,
+                sign_in: KnownSignIn::Said(RuntimeSignInState::Unknown),
             })
         })
         .collect();

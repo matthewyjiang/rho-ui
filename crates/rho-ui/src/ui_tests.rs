@@ -70,6 +70,7 @@ use crate::{
     window_chrome::Chrome,
 };
 
+mod agent_sign_in;
 mod agents;
 mod agents_settings;
 mod agents_tab;
@@ -101,6 +102,7 @@ mod first_letter;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;
+mod gif;
 mod guest;
 mod handoff;
 mod handoff_confirm;

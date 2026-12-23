@@ -1,7 +1,7 @@
 use super::*;
+use crate::test_decoder;
 use std::io::Write as _;
 use std::sync::mpsc;
-use std::task::{Context, Poll, Wake, Waker};
 
 // Same hang tripwire as the supervisor tests, not an audio timing assertion.
 const WAIT: Duration = Duration::from_secs(10);
@@ -23,33 +23,13 @@ fn wait(player: &Playback, state: State) -> usize {
 
 #[test]
 fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
-    struct Notify(mpsc::Sender<()>);
-    impl Wake for Notify {
-        fn wake(self: Arc<Self>) {
-            let _ = self.0.send(());
+    let _slot = test_decoder::started();
+    let clip = match test_decoder::decode(test_decoder::BARS) {
+        Err(error @ crate::Error::Unavailable(_)) => {
+            writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
+            return;
         }
-    }
-    let _slot = crate::TEST_SLOT.lock().unwrap();
-    let mut decode = std::pin::pin!(crate::reserve()
-        .unwrap()
-        .decode(include_bytes!("../../tests/bars.mp4").to_vec())
-        .unwrap());
-    let (notify, wake) = mpsc::channel();
-    let waker = Waker::from(Arc::new(Notify(notify)));
-    let mut cx = Context::from_waker(&waker);
-    let clip = loop {
-        match std::future::Future::poll(decode.as_mut(), &mut cx) {
-            Poll::Ready(Ok(clip)) => break clip,
-            Poll::Ready(Err(error @ crate::Error::Unavailable(_))) => {
-                writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
-                return;
-            }
-            Poll::Ready(Err(error)) => panic!("fixture decode failed: {error}"),
-            Poll::Pending => wake
-                .recv_timeout(WAIT)
-                .map_err(|_| crate::progress())
-                .expect("no decoder completion wake"),
-        }
+        result => result.expect("fixture decode"),
     };
     let capture = Arc::new(Mutex::new(Vec::new()));
     let samples = Arc::clone(&capture);
@@ -101,7 +81,7 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
             Ok((n, self.clock.recv_timeout(WAIT).unwrap()?))
         }
     }
-    let _slot = crate::TEST_SLOT.lock().unwrap();
+    let _slot = test_decoder::serial();
     let clip = Arc::new(Clip {
         video: vec![0; 6],
         pcm: vec![1, 2, 3, 4],
@@ -185,7 +165,7 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
             Err(AudioError::Interrupted)
         }
     }
-    let _slot = crate::TEST_SLOT.lock().unwrap();
+    let _slot = test_decoder::serial();
     let clip = Arc::new(Clip {
         video: vec![0; 6],
         pcm: vec![0; AHEAD + 1],
