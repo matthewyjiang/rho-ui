@@ -88,7 +88,7 @@ fn trust_only_accepts_the_host_key_not_the_machine() {
     });
     shots(&mut ui, "changed");
     ui.cx
-        .update(|cx| assert!(cx.global::<Settings>().machines.is_empty()));
+        .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 0));
 }
 
 /// Shows settings sync in the Machines page's inspector.

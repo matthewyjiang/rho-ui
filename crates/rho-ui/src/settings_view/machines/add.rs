@@ -61,7 +61,7 @@ impl AddFields {
                 window,
                 |this, input, event: &InputEvent, window, cx| match event {
                     InputEvent::PressEnter { .. } => {
-                        this.connect_machine(Action::Connect, window, cx)
+                        this.connect_machine(Action::Connect, window, cx);
                     }
                     InputEvent::Change => {
                         let add = &mut this.machines.add;
@@ -102,7 +102,8 @@ impl AddFields {
 }
 
 impl SettingsView {
-    pub(super) fn suggest_hosts(&self, cx: &mut Context<'_, Self>) {
+    pub(super) fn suggest_hosts(&mut self, cx: &mut Context<'_, Self>) {
+        self.machines.add.suggestions.clear();
         #[cfg(test)]
         let suggestions = Task::ready(Vec::<String>::new());
         #[cfg(all(not(test), not(target_family = "wasm")))]

@@ -545,7 +545,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
         mut ui,
         keychain,
         bridge: _bridge,
-        remote: _remote,
+        remote,
     } = open(
         "bridge-locked",
         |bridge| devbox(bridge.address()),
@@ -563,7 +563,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
 
     open_add_machine(&mut ui);
     choose_reach(&mut ui, "Pairing code");
-    let DaemonTarget::Socket(socket) = _remote.target() else {
+    let DaemonTarget::Socket(socket) = remote.target() else {
         panic!("fake socket")
     };
     let other_bridge = FakeBridge::start(&socket, TOKEN);

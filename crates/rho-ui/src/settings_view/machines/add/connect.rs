@@ -64,12 +64,10 @@ pub(super) struct Candidate {
     pub join: bool,
 }
 
+type Probe = Task<(Result<Candidate, Problem>, Unkept)>;
+
 impl AddFields {
-    pub(super) fn probe(
-        &self,
-        action: Action,
-        cx: &App,
-    ) -> Result<Task<(Result<Candidate, Problem>, Unkept)>, Problem> {
+    pub(super) fn probe(&self, action: Action, cx: &App) -> Result<Probe, Problem> {
         let settings = cx.global::<Settings>();
         if self.adding == super::Adding::Ssh {
             let host = self.host.read(cx).value().trim().to_owned();

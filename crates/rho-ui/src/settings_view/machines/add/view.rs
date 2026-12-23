@@ -155,9 +155,59 @@ impl SettingsView {
             .justify_between()
             .child(reach)
             .child(advanced);
-        let mut body = v_flex().gap_2().text_sm();
         let host = fields.host.read(cx).value().trim().to_owned();
-        let mut note = fields.problem.as_ref().map(|problem| problem.note(&host));
+        let (mut body, note) = fields.form(&host, cx);
+        if let Some(note) = &note {
+            let color = if matches!(fields.problem, Some(Problem::Ssh(SshProblem::Trust(_)))) {
+                cx.theme().foreground
+            } else {
+                cx.theme().danger
+            };
+            body = body
+                .child(
+                    div()
+                        .id("new-machine-note")
+                        .test_support()
+                        .aria_label(note.text.clone())
+                        .text_color(color)
+                        .child(note.text.clone()),
+                )
+                .children(note_trust(
+                    "new-machine-trust".into(),
+                    Some(note),
+                    &view,
+                    Self::trust_for_add,
+                ));
+        }
+        if matches!(fields.problem, Some(Problem::Ssh(SshProblem::Rejected))) {
+            body = body
+                .child(format!("Copy your key to {host}"))
+                .child(command("copy-key", format!("ssh-copy-id {host}"), cx));
+        }
+        let action = fields.action(note.as_ref(), cx);
+        v_flex()
+            .gap_3()
+            .w_full()
+            .child(h_flex().child(back))
+            .child(steps)
+            .children(self.linked_sections(None, cx))
+            .child(choices)
+            .children(
+                (fields.extra == Some(Extra::Advanced))
+                    .then(|| h_flex().justify_end().child(address)),
+            )
+            .child(section("add-machine-form", None, [body.into_any_element()]))
+            .child(action)
+    }
+}
+
+impl AddFields {
+    fn form(&self, host: &str, cx: &Context<'_, SettingsView>) -> (gpui_kit::Div, Option<Note>) {
+        let fields = self;
+        let view = cx.entity().downgrade();
+        let busy = self.connecting.is_some();
+        let mut body = v_flex().gap_2().text_sm();
+        let mut note = fields.problem.as_ref().map(|problem| problem.note(host));
         if fields.adding == Adding::Ssh {
             body = body.child("Host").child(
                 Input::new(&fields.host)
@@ -179,7 +229,7 @@ impl SettingsView {
             if !busy && note.is_none() {
                 let query = host.to_ascii_lowercase();
                 for name in &fields.suggestions {
-                    if name == &host
+                    if name == host
                         || !name.to_ascii_lowercase().contains(&query)
                         || super::ssh_host_problem(name, None, cx.global::<Settings>()).is_some()
                     {
@@ -241,51 +291,8 @@ impl SettingsView {
                 None => {}
             }
         }
-        if let Some(note) = &note {
-            let color = if matches!(fields.problem, Some(Problem::Ssh(SshProblem::Trust(_)))) {
-                cx.theme().foreground
-            } else {
-                cx.theme().danger
-            };
-            body = body
-                .child(
-                    div()
-                        .id("new-machine-note")
-                        .test_support()
-                        .aria_label(note.text.clone())
-                        .text_color(color)
-                        .child(note.text.clone()),
-                )
-                .children(note_trust(
-                    "new-machine-trust".into(),
-                    Some(note),
-                    &view,
-                    Self::trust_for_add,
-                ));
-        }
-        if matches!(fields.problem, Some(Problem::Ssh(SshProblem::Rejected))) {
-            body = body
-                .child(format!("Copy your key to {host}"))
-                .child(command("copy-key", format!("ssh-copy-id {host}"), cx));
-        }
-        let action = fields.action(note.as_ref(), cx);
-        v_flex()
-            .gap_3()
-            .w_full()
-            .child(h_flex().child(back))
-            .child(steps)
-            .children(self.linked_sections(None, cx))
-            .child(choices)
-            .children(
-                (fields.extra == Some(Extra::Advanced))
-                    .then(|| h_flex().justify_end().child(address)),
-            )
-            .child(section("add-machine-form", None, [body.into_any_element()]))
-            .child(action)
+        (body, note)
     }
-}
-
-impl AddFields {
     fn action(&self, note: Option<&Note>, cx: &Context<'_, SettingsView>) -> impl IntoElement {
         let mut row = h_flex().gap_2().flex_wrap().justify_end();
         let busy = self.connecting.is_some();
@@ -363,7 +370,7 @@ impl AddFields {
                 .disabled(busy)
                 .loading(busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.connect_machine(action.clone(), window, cx)
+                    this.connect_machine(action.clone(), window, cx);
                 })),
         )
     }

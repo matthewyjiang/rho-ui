@@ -61,13 +61,13 @@ pub(super) struct BridgeFields {
 /// it was locked. The bridge spent the code, so trying again keeps this
 /// token rather than redeeming the code again ([`pair_and_keep`]).
 #[derive(Clone, Default)]
-pub(super) struct Unkept(Option<(BridgeAddress, PairingCode, BridgeToken)>);
+pub(super) struct Unkept(Option<Box<(BridgeAddress, PairingCode, BridgeToken)>>);
 
 impl Unkept {
     pub(super) fn redeemed(paste: &BridgePaste, token: BridgeToken) -> Self {
         match paste {
             BridgePaste::Code { address, code, .. } => {
-                Self(Some((address.clone(), code.clone(), token)))
+                Self(Some(Box::new((address.clone(), code.clone(), token))))
             }
             _ => Self::default(),
         }
@@ -80,7 +80,7 @@ impl Unkept {
     )]
     fn token(&self, address: &BridgeAddress, code: &PairingCode) -> Option<BridgeToken> {
         self.0
-            .as_ref()
+            .as_deref()
             .filter(|(at, unkept, _)| at == address && unkept == code)
             .map(|(_, _, token)| token.clone())
     }
@@ -739,7 +739,7 @@ fn token_shown(
         _ => None,
     };
     let note = match &pasted {
-        Some(Err(problem)) => Some(Note::says(problem.to_string())),
+        Some(Err(problem)) => Some(Note::says(problem.clone())),
         // A token pasted answers the refusal; the keychain may still fail.
         Some(Ok(_)) => fields.token_problem.clone(),
         None => fields.token_problem.clone().or(refused.map(Note::says)),
