@@ -236,7 +236,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     ui.settle();
     shots(&mut ui, "question");
     ui.click("confirm-cancel");
-    ui.settle();
+    super::configured::wait_gone(&mut ui, "confirm-cancel");
     open_add_machine(&mut ui);
     shots(&mut ui, "add");
     ui.click("add-all-linked");
@@ -256,6 +256,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     assert!(kept(&mut ui, "mac").is_some());
     assert!(kept(&mut ui, "nas").is_some());
     assert!(late.bridge.paired().is_empty(), "lab wasn't confirmed");
+    super::configured::wait_gone(&mut ui, "confirm-ok");
     ui.click("machines-view-list");
     let add = SharedString::from(format!("list-add-{}", late.fake.daemon_id()));
     ui.wait_until("lab in list", |window, _, _| is_usable(window, add.clone()));
@@ -301,6 +302,7 @@ fn add_through_ssh_when_local_rho_needs_an_update() {
     ui.settle();
     ui.click("confirm-ok");
     let update = SharedString::from(format!("join-update-{id}"));
+    super::configured::wait_gone(&mut ui, "confirm-ok");
     ui.wait_until("update workstation", |window, _, _| {
         is_usable(window, update.clone())
     });
@@ -348,13 +350,14 @@ fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
     ui.settle();
     ui.click("confirm-ok");
     let turn = SharedString::from(format!("join-turn-on-{id}"));
+    super::configured::wait_gone(&mut ui, "confirm-ok");
     ui.wait_until("connections off", |window, _, _| {
         is_usable(window, turn.clone())
     });
     ui.act(|window, cx| window.click(turn.clone(), cx));
     ui.settle();
     ui.click("confirm-cancel");
-    ui.settle();
+    super::configured::wait_gone(&mut ui, "confirm-cancel");
     assert!(mac.bridge.paired().is_empty(), "no key before consent");
     ui.act(|window, cx| window.click(turn, cx));
     ui.settle();
