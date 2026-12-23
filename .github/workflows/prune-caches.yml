@@ -2,11 +2,15 @@ name: prune caches
 
 # Deletes main's Rust caches that a newer one for the same job replaces. A
 # change to Cargo.lock or a crate's Cargo.toml saves a second copy of every
-# job's cache, about 8 GB on top of the 10.2 GB in use on 2026-12-22, and
-# GitHub evicts the least recently used caches above 10 GB. Deleting the
+# cache but macOS's, about 8 GB on top of the 10.2 GB in use on 2026-12-22,
+# and GitHub evicts the least recently used caches above 10 GB. Deleting the
 # replaced ones leaves less for it to evict. It comes too late to keep the
 # macOS cache, which can go minutes after a save: ci.yml's "Mark macOS's
 # cache as used" does that.
+#
+# A run that ci.yml's macos-batch starts doesn't start this, as GitHub starts
+# no workflow_run for what GITHUB_TOKEN started: the next push's run deletes
+# what that one replaced.
 #
 # It must never check out or run code: the token can delete caches.
 on:
@@ -40,7 +44,7 @@ jobs:
           # - the newest is under 80% of its size, so maybe incomplete, or
           # - it was used in the last 2 minutes: a job may be downloading it.
           # A new [profile] or Rust version changes the part before the hash,
-          # so those old caches are left for GitHub to evict, unused.
+          # so those old caches are left for GitHub to evict.
           REPLACED: >-
             [.actions_caches[] | select(.key | test("^v0-rust-.+-[0-9a-f]{8}$"))]
             | group_by([.key[:-9], .version])[]
@@ -51,8 +55,15 @@ jobs:
         run: |
           replaced=$(gh api --method GET "repos/$GH_REPO/actions/caches" \
             -f ref=refs/heads/main -F per_page=100 --jq "$REPLACED")
+          failed=0
           while read -r id cache; do
             [[ -n "$id" ]] || continue
-            gh api --method DELETE "repos/$GH_REPO/actions/caches/$id"
-            echo "Deleted $cache" | tee -a "$GITHUB_STEP_SUMMARY"
+            # GitHub may have evicted it since the list: go on to the rest.
+            if gh api --method DELETE "repos/$GH_REPO/actions/caches/$id"; then
+              echo "Deleted $cache" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "::error::couldn't delete $cache"
+              failed=1
+            fi
           done <<< "$replaced"
+          exit "$failed"
