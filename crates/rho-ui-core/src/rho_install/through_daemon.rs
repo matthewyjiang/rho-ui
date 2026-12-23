@@ -175,11 +175,12 @@ pub(super) async fn update_through_link(
     rho: String,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<Option<DaemonUpdate>, DaemonError> {
-    Box::pin(exec::on_io(async move {
+    exec::on_io(async move {
         let where_ = format!("on {}", link.name());
-        let opened = hello_there(&link, &rho);
+        // Boxed, as what holds it moves it: it is some 16 kB.
+        let opened = Box::pin(hello_there(&link, &rho));
         update_over(opened, link.stalls(), &where_, &progress).await
-    }))
+    })
     .await?
 }
 
@@ -234,11 +235,12 @@ pub(super) async fn check_through_link(
     link: Link,
     rho: String,
 ) -> Result<Option<RhoCheck>, DaemonError> {
-    Box::pin(exec::on_io(async move {
+    exec::on_io(async move {
         let link = link.watched();
         let where_ = format!("on {}", link.name());
-        check_over(hello_there(&link, &rho), link.stalls(), &where_).await
-    }))
+        let opened = Box::pin(hello_there(&link, &rho));
+        check_over(opened, link.stalls(), &where_).await
+    })
     .await?
 }
 
