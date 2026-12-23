@@ -39,8 +39,8 @@ use gpui_kit::{
     canvas, div, img, rems, size, transparent_black, AnyElement, App, AppContext as _, AsyncApp,
     Bounds, Context, DevicePixels, DispatchPhase, Div, ElementInputHandler, Entity, ImageSource,
     InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, SharedString, Size, Styled, StyledImage as _, Subscription,
-    Task, WeakEntity, Window,
+    ParentElement as _, Pixels, Render, Role, SharedString, Size, StatefulInteractiveElement,
+    Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     BrowserCursor, BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, BrowserWatched,
@@ -560,6 +560,8 @@ impl BrowserSurface {
                         // Over the page alone: the bars beside it send no
                         // input, so no cursor of theirs comes.
                         .when_some(self.page_cursor(), Styled::cursor)
+                        // A mark ends at the page's edge.
+                        .overflow_hidden()
                         .child(
                             img(ImageSource::Render(Arc::clone(&frame.image)))
                                 .object_fit(ObjectFit::Fill)
@@ -567,6 +569,7 @@ impl BrowserSurface {
                                 .id("browser-frame")
                                 .test_support(),
                         )
+                        .children(self.mark(tab, drawn, window, cx))
                         .into_any_element()
                 }
                 // Not laid out yet: the next frame places it.
@@ -602,11 +605,23 @@ impl BrowserSurface {
                 .child(Spinner::new())
                 .into_any_element(),
         };
-        page_box(driver, cx)
+        // Only the person's page takes keys. Shift+Tab from where Esc left
+        // the keyboard goes back past the page, not into it again.
+        let takes_keys = driver == BrowserDriver::User;
+        let released = &self.driving.released;
+        let focus =
+            (self.driving.focus.clone()).tab_stop(takes_keys && !released.is_focused(window));
+        let typing = takes_keys && focus.is_focused(window);
+        let page = page_box(driver, cx)
             .id("browser-view")
             .test_support()
-            .key_context(drive::KEY_CONTEXT)
-            .track_focus(&self.driving.focus)
+            .role(Role::Document)
+            .when_some(
+                self.title_of(tab, cx),
+                StatefulInteractiveElement::aria_label,
+            )
+            .when(takes_keys, |page| page.key_context(drive::KEY_CONTEXT))
+            .track_focus(&focus)
             .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .relative()
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
@@ -621,12 +636,23 @@ impl BrowserSurface {
                     .test_support()
                     .relative()
                     .size_full()
-                    // A mark off the page stays off screen.
                     .overflow_hidden()
-                    .child(content)
-                    .children(self.mark(tab, window, cx)),
+                    .child(content),
             )
+            .when(typing, |page| page.child(keyboard_ring(cx)));
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .child(page)
+            .child(div().absolute().size_0().track_focus(released))
             .into_any_element()
+    }
+
+    /// The title of the browser's tab `tab`, or its address.
+    fn title_of(&self, tab: &str, cx: &App) -> Option<String> {
+        let browser = self.browser(cx)?;
+        let tab = browser.tabs.iter().find(|listed| listed.tab == tab)?;
+        Some(chrome::title(tab).to_owned())
     }
 }
 
@@ -651,6 +677,16 @@ fn page_box(driver: BrowserDriver, cx: &App) -> Div {
         } else {
             transparent_black()
         })
+}
+
+/// A second ring, between [`page_box`]'s and the page, while what the person
+/// types goes to the page.
+fn keyboard_ring(cx: &App) -> Div {
+    div()
+        .absolute()
+        .inset(rems(0.1875))
+        .border_2()
+        .border_color(cx.theme().ring)
 }
 
 /// The width over the height of a frame of `sides`.

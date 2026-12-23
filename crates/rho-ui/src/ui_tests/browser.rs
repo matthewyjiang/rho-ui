@@ -733,6 +733,44 @@ fn taking_the_browser_over_sends_the_persons_input_to_the_page() {
     });
 }
 
+/// Whether the tab's page has the keyboard.
+fn page_focused(ui: &mut Harness) -> bool {
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            window.find("browser-view").focused() == Some(true)
+        })
+        .expect("window is open")
+}
+
+/// The person's page is a Tab stop after the toolbar, and keeps Tab for
+/// itself until Esc, from where Shift+Tab goes back to the toolbar. Handed
+/// back with the keyboard in it, the agent's page keeps no key: Tab leaves
+/// it.
+#[test]
+fn tab_reaches_the_persons_page_and_leaves_the_agents() {
+    let (mut ui, key) = browse("browser-keyboard");
+    take_over(&mut ui);
+    let press = |ui: &mut Harness, key: &'static str| {
+        ui.act(|window, cx| window.press(key, cx));
+        page_focused(ui)
+    };
+    ui.click("browser-frame");
+    assert!(press(&mut ui, "tab"), "Tab is the page's");
+    assert!(!press(&mut ui, "escape"), "Esc gives the keyboard back");
+    assert!(
+        !press(&mut ui, "shift-tab"),
+        "to the toolbar, past the page"
+    );
+    assert!(press(&mut ui, "tab"), "from the toolbar into the page");
+
+    ui.fake().set_browser(&key.id, running(&["tab-1"], "tab-1"));
+    ui.wait_until("the agent to drive", |window, _, _| {
+        is_visible(window, "browser-take-over")
+    });
+    assert!(page_focused(&mut ui), "the page still has the keyboard");
+    assert!(!press(&mut ui, "tab"), "Tab leaves the agent's page");
+}
+
 /// While the person drives, the tabs render at the size of the frame's
 /// box, and the page fills it at its own size: Take over names the size,
 /// and dragging the panel's edge sends the new one, one request at a time
@@ -914,8 +952,9 @@ fn near(a: Point<Pixels>, b: Point<Pixels>) -> bool {
 
 /// The newest browser call marks where it acted: a click by coordinate
 /// pings its point on the page as soon as it runs, a finished click by
-/// ref outlines the element in the box rho measured, and the next browser
-/// call clears the mark.
+/// ref outlines the element in the box rho measured, its ref on one line
+/// inside the page however small and near a corner the element is, and the
+/// next browser call clears the mark.
 #[test]
 fn the_agents_newest_browser_call_marks_where_it_acted() {
     let (mut ui, key) = browse("browser-marks");
@@ -959,9 +998,26 @@ fn the_agents_newest_browser_call_marks_where_it_acted() {
     park_pointer(&mut ui);
     ui.shot("outline");
 
+    let rect = BrowserRect::new(1270, 0, 8, 8);
+    let element = BrowserElement::new("tab-1", "ref_12", rect, BrowserViewport::new(1280, 800));
+    let finished = Some(("tab-1", Some(element)));
+    ui.fake()
+        .call_browser(&key.id, "click-3", "left_click", &input, finished);
+    ui.wait_until("the outline in the corner", |window, _, _| {
+        is_visible(window, "browser-outline")
+            && window.find("browser-outline").bounds().size.width < outline.size.width
+    });
+    let label = ui.bounds_of("browser-outline-label");
+    assert!(
+        label.size.height < label.size.width
+            && label.top() >= frame.top()
+            && label.right() <= frame.right() + px(0.5),
+        "the ref on one line of the page: {label:?} in {frame:?}"
+    );
+
     let input = serde_json::json!({ "filter": "interactive" });
     ui.fake()
-        .call_browser(&key.id, "read-3", "read_page", &input, None);
+        .call_browser(&key.id, "read-4", "read_page", &input, None);
     ui.wait_until("no mark", |window, _, _| {
         !is_visible(window, "browser-outline") && !is_visible(window, "browser-ping")
     });
