@@ -418,6 +418,9 @@ impl BrowserSurface {
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
         self.viewing = None;
         self.driving.new_tab = None;
+        // The browser reports only changes: none if its current tab, now
+        // shown, stays current.
+        self.sync(cx);
         self.act(Refusal::Status, cx, move |daemon, session| async move {
             daemon.browser_tab(&session, action).await
         });
