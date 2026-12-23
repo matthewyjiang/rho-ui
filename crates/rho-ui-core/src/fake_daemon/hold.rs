@@ -101,6 +101,9 @@ pub enum Answers {
     Cancels,
     /// Upload publication, after every chunk but before dispatch.
     Uploads,
+    /// `rho/session/tree`, read as it is asked but answered once released,
+    /// as over a slow link.
+    Trees,
     /// A command refresh before it reads newly installed templates.
     CommandReads,
     /// A fork waiting to copy its parent.

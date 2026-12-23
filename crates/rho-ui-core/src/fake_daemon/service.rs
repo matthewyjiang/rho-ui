@@ -1887,9 +1887,9 @@ impl Service for Fake {
         Ok((response, subscription))
     }
 
-    /// Follows a subagent's session while its run is under way; any other
-    /// session, and one whose run ended, counts as unloaded: it replays,
-    /// then the observe ends.
+    /// Follows a session while a turn of it runs, a subagent's run
+    /// included; any other counts as unloaded: it replays, then the observe
+    /// ends.
     async fn observe_session_query(
         &self,
         query: SessionObserveQuery,
@@ -1898,7 +1898,7 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
-        let loaded = session.subagent && session.turn.is_some();
+        let loaded = session.turn.is_some();
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
@@ -2555,7 +2555,13 @@ impl Service for Fake {
         &self,
         params: SessionTreeParams,
     ) -> Result<SessionTreeResponse, RpcError> {
-        self.lock().session_tree(&params)
+        let (answer, wait) = {
+            let mut state = self.lock();
+            let answer = state.session_tree(&params);
+            (answer, state.answer_holds.of(Answers::Trees).arrive())
+        };
+        hold::released(wait).await?;
+        answer
     }
 
     async fn preview_session_rewind(

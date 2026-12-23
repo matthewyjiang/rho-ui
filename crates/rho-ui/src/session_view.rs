@@ -575,6 +575,7 @@ pub(crate) struct SessionView {
     /// The session's conversation tree, and the moves along it that its
     /// messages offer; see [`history`].
     history: history::History,
+    rail: turns::RailTree,
 }
 
 /// What a session's title bar reads besides the session.
@@ -711,6 +712,7 @@ impl SessionView {
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
+            rail: turns::RailTree::default(),
         };
         view.initialize(window, cx);
         view
@@ -2122,6 +2124,7 @@ impl SessionView {
         }
         self.send_held(window, cx);
         self.discard_when_idle(cx);
+        self.read_rail_tree(cx);
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
