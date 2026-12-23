@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::{
     point, px,
     test::{TestEventExt as _, TestWindowExt as _},
-    InputEvent as _, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    InputEvent as _, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeReads},
@@ -16,7 +16,10 @@ use rho_ui_core::{
 use crate::session_view::HistoryShown;
 
 use super::{
-    ask_first::click_at, is_visible, scale_window, Harness, Send, Settings, SmoothScroll, WAIT,
+    ask_first::click_at,
+    is_visible, scale_window,
+    select_past_view::{copied, letter_below},
+    Harness, Send, Settings, SmoothScroll, WAIT,
 };
 
 /// The turns of the saved session "old" here, prompts `u0` to `u19`.
@@ -229,6 +232,84 @@ fn the_rail_is_at_the_turn_read_and_goes_to_others() {
         |ui| play(ui) == 0,
         Harness::labels_seen,
     );
+}
+
+/// With a selection out of view, whose rows are drawn past the transcript's
+/// edges, the rail reads the same turns, its notches stay and a jump lands
+/// where it does without one. A jump leaves the selection too.
+#[test]
+fn a_selection_out_of_view_changes_nothing_on_the_rail() {
+    let mut ui = start("rail-selected");
+    ui.fake().release(Answers::HistoryPages);
+    open(&mut ui);
+    ui.load_whole_history();
+    let left = ui.bounds_of("transcript").left();
+    // Where the rail and the prompts are, all the way down and at each jump.
+    let tour = |ui: &mut Harness, text: Option<&str>| {
+        let mut seen = Vec::new();
+        let mut see = |ui: &mut Harness| {
+            let read = at(ui);
+            seen.push((read, ui.bounds_of("turn-rail"), prompt_at(ui, read)));
+            if let Some(text) = text {
+                assert_eq!(copied(ui), text, "at turn {read}");
+            }
+        };
+        for _ in 0..40 {
+            wheel(ui, -300.);
+            play(ui);
+            see(ui);
+        }
+        // The strip that takes clicks goes past the first notch.
+        let first = notch(ui, 0) - point(px(0.), px(6.));
+        click_at(ui, first);
+        play(ui);
+        see(ui);
+        let twelfth = notch(ui, 12);
+        click_at(ui, twelfth);
+        play(ui);
+        assert_landed(ui, 12);
+        see(ui);
+        for (key, turn) in [("alt-up", 11), ("alt-down", 12), ("alt-down", 13)] {
+            ui.act(|window, cx| window.press(key, cx));
+            play(ui);
+            assert_landed(ui, turn);
+            see(ui);
+        }
+        ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt")));
+        seen
+    };
+    let to_top = |ui: &mut Harness| {
+        wheel(ui, 100_000.);
+        play(ui);
+    };
+    to_top(&mut ui);
+    let without = tour(&mut ui, None);
+
+    // From a letter, and from the left edge above the rail.
+    for from_edge in [false, true] {
+        to_top(&mut ui);
+        let letter = letter_below(&mut ui, point(left + px(200.), px(150.)));
+        let from = if from_edge {
+            point(left + px(20.), letter.y)
+        } else {
+            letter
+        };
+        assert!(from.y < ui.bounds_of("turn-rail").top());
+        let to = letter_below(&mut ui, letter + point(px(20.), px(60.)));
+        ui.act(|window, cx| {
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(letter, Some(MouseButton::Left), cx);
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+        let text = copied(&mut ui);
+        assert_ne!(text, "nothing");
+        assert_eq!(
+            tour(&mut ui, Some(&text)),
+            without,
+            "from the edge: {from_edge}"
+        );
+    }
 }
 
 /// A click on a turn that isn't loaded leaves what is read where it is while

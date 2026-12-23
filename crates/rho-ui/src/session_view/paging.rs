@@ -37,7 +37,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.dismiss_quote(cx);
+        self.hide_quote_while_scrolling(window, cx);
         self.transcript.scroll(key, window, cx);
         cx.notify();
     }

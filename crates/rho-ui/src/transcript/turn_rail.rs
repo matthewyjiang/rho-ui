@@ -30,7 +30,7 @@ use web_time::Instant;
 
 use gpui_kit::base::motion::{spring, transition, Spring, Transition};
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{ActiveTheme as _, ThemeStyled as _};
+use gpui_kit::component::{ActiveTheme as _, ElementExt as _, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, point, quad, relative, size, AccessibleAction, Action, AnyElement, App,
@@ -258,6 +258,9 @@ struct Drawn {
     card: Option<AnyElement>,
     /// Where it takes the pointer, and where its turns are.
     strip: Option<(Hitbox, Places)>,
+    /// Leaves what is selected as a press there jumps. Not a finger's, which
+    /// the rail leaves to the transcript.
+    keeps: Option<AnyElement>,
 }
 
 /// Where the turns are along the rail.
@@ -636,6 +639,13 @@ impl Rail {
             // transcript's under it.
             let hitbox = window.insert_hitbox(strip, HitboxBehavior::Normal);
             drawn.strip = Some((hitbox, places));
+            if !window.last_input_was_touch() {
+                let keeps = div().size_full().keep_text_selection("turn-rail-keeps");
+                let mut keeps = keeps.into_any_element();
+                keeps.layout_as_root(strip.size.into(), window, cx);
+                keeps.prepaint_at(strip.origin, window, cx);
+                drawn.keeps = Some(keeps);
+            }
         }
 
         let read = self.current(rem);
@@ -828,8 +838,8 @@ impl Rail {
         for notch in drawn.notches {
             window.paint_quad(notch);
         }
-        if let Some(mut card) = drawn.card {
-            card.paint(window, cx);
+        for mut element in drawn.card.into_iter().chain(drawn.keeps) {
+            element.paint(window, cx);
         }
         let Some((hitbox, places)) = drawn.strip else {
             self.motion.borrow_mut().hovered = None;
