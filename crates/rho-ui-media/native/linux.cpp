@@ -47,21 +47,21 @@ struct Codec {
     FUNCTIONS(API);
 #undef API
 
-    // Whether both libraries are there, complete, and of the version whose
-    // layout we read. libavutil comes first: libavcodec then binds to this
-    // one, not to one it would find itself.
-    bool open(const Version &v, const Place &place) {
+    // Fails for libraries that load but are incomplete or not of the version
+    // whose layout we read. libavutil comes first: libavcodec then binds to
+    // this one, not to one it would find itself.
+    int open(const Version &v, const Place &place) {
         char file[32];
         snprintf(file, sizeof file, "libavutil.so.%u", v.util);
-        if (!util.open(place.util, file)) return false;
+        if (!util.open(place.util, file)) return no_library;
         snprintf(file, sizeof file, "libavcodec.so.%u", v.codec);
-        if (!av.open(place.codec, file)) return false;
+        if (!av.open(place.codec, file)) return no_library;
         bool complete = true;
 #define LOAD(library, name, signature) complete &= bool(name = library.load<signature>(#name))
         FUNCTIONS(LOAD);
 #undef LOAD
 #undef FUNCTIONS
-        return complete && avcodec_version() >> 16 == v.codec && avutil_version() >> 16 == v.util;
+        return complete && avcodec_version() >> 16 == v.codec && avutil_version() >> 16 == v.util ? ok : failed;
     }
 };
 
@@ -170,16 +170,14 @@ struct Decoder {
 };
 
 int decode(const Codec &api, const Version &version, uint16_t w, uint16_t h, Track track, void *dest) {
-    if (!w) {
-        auto *codec = api.avcodec_find_decoder_by_name("aac");
-        return codec ? Decoder{api, version, api.avcodec_alloc_context3(codec)}.decode(codec, false, w, h, track, dest) : no_aac;
-    }
+    auto *codec = api.avcodec_find_decoder_by_name(w ? "h264" : "aac");
     // Fedora and openSUSE leave out FFmpeg's own H.264 decoder. Theirs calls
     // Cisco's OpenH264, or a stub of it that fails to open until the person
     // installs the real one.
-    auto *codec = api.avcodec_find_decoder_by_name("h264");
-    const bool cisco = !codec && (codec = api.avcodec_find_decoder_by_name("libopenh264"));
-    return codec ? Decoder{api, version, api.avcodec_alloc_context3(codec)}.decode(codec, cisco, w, h, track, dest) : no_avc;
+    const bool cisco = w && !codec;
+    if (cisco) codec = api.avcodec_find_decoder_by_name("libopenh264");
+    if (!codec) return w ? no_avc : no_aac;
+    return Decoder{api, version, api.avcodec_alloc_context3(codec)}.decode(codec, cisco, w, h, track, dest);
 }
 }
 
@@ -189,10 +187,14 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *dest, Ou
     for (auto &version : versions) for (auto &place : places) {
         if (track.stopped()) return failed;
         Codec api;
-        if (!api.open(version, place)) continue;
-        int rc = decode(api, version, w, h, track, dest);
-        if (rc != no_avc && rc != no_aac) return rc;
-        missing = rc;
+        int rc = api.open(version, place);
+        if (rc == no_library) continue;
+        if (rc == ok) {
+            rc = decode(api, version, w, h, track, dest);
+            if (rc != no_avc && rc != no_aac) return rc;
+        }
+        // A missing decoder says more than a library we had to reject.
+        if (rc != failed || missing == no_library) missing = rc;
     }
     return missing;
 }

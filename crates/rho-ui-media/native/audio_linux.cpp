@@ -15,7 +15,8 @@ constexpr int no_autospawn = 1, adjust_latency = 0x2000;
 constexpr SampleSpec spec{s16le, 48000, 1};
 struct Pulse {
     struct Found : Library {
-        Found() { for (auto *folder : {debian, lib64, arch}) if (open(folder, "libpulse.so.0")) break; }
+        bool here = false;
+        Found() { for (auto *folder : {debian, lib64, arch}) if ((here = open(folder, "libpulse.so.0"))) break; }
     } lib;
 #define API(name, type) std::add_pointer_t<type> name = lib.load<type>("pa_" #name)
     API(mainloop_new, Loop *());
@@ -153,8 +154,8 @@ bool rho_audio_close(Output *out) {
     delete out;
     return ok;
 }
-// Whether a system folder has a usable libpulse. Connects to nothing.
-extern "C" bool rho_audio_library() { return Pulse().ready(); }
+// Whether a system folder has a libpulse that loads. Connects to nothing.
+extern "C" bool rho_audio_library() { return Pulse().lib.here; }
 // Exercise the actual library without a context, server or output stream.
 extern "C" bool rho_audio_check_pcm() {
     Pulse api;
