@@ -1294,9 +1294,7 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
-        if state.runtimes == RuntimeMethods::ClaudeDelegates {
-            features.insert(DaemonFeature::AgentRuntimes);
-        }
+        state.runtimes.add_features(&mut features);
         features.insert(DaemonFeature::StartedSessionReasoning);
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);

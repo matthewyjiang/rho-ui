@@ -36,6 +36,7 @@
 //!   [`RuntimeMethods::ClaudeDelegates`], a session on Claude Code can start
 //!   sessions as well.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use rho_protocol::{
@@ -43,8 +44,8 @@ use rho_protocol::{
         ModelChoice, ModelOptions, ModelRef, PermissionMode, PermissionModeOptions,
         ReasoningOptions, SessionOptions,
     },
-    AgentRuntime, ClientEnvironment, ContentBlock, EngineUnsupported, ErrorCode, JobState,
-    RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
+    AgentRuntime, ClientEnvironment, ContentBlock, DaemonFeature, EngineUnsupported, ErrorCode,
+    JobState, RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
     RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange, SessionEvent,
     SessionId, TurnError, TurnErrorKind, TurnOutcome,
 };
@@ -78,6 +79,13 @@ pub enum RuntimeMethods {
 }
 
 impl RuntimeMethods {
+    /// Adds the features the daemon names for how it runs its runtimes.
+    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
+        if self == Self::ClaudeDelegates {
+            features.insert(DaemonFeature::AgentRuntimes);
+        }
+    }
+
     /// Whether a session `engine` runs can do `capability`, which
     /// [`unavailable`] says it can't, on this daemon.
     fn adds(self, engine: AgentRuntime, capability: SessionCapability) -> bool {
