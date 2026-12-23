@@ -1,5 +1,7 @@
 //! What a panel draws for each node of its tree.
 
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -20,10 +22,13 @@ use rho_ui_core::surface::{
     Stack, Tabs, Text, TextStyle,
 };
 
-use super::{emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel};
+use super::{
+    answers::Status, emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel,
+};
 use crate::{
     design::{self, space},
     transcript::{code_actions, message_style},
+    status_mark::{Mark, StatusMark},
     web_link,
 };
 
@@ -349,11 +354,19 @@ impl SurfacePanel {
     }
 
     fn render_button(&self, button: &SurfaceButton, panel: &Handle, cx: &App) -> AnyElement {
-        let busy = self.sending.as_ref() == Some(&button.target);
+        let control = &self.buttons[&button.target];
+        let status = control.status.get();
+        let busy = status == Some(Status::Sending);
+        let sent = status == Some(Status::Sent);
         let has_icon = button.label.icon.is_some();
         let kit = Button::new(self.id(Part::Control(&button.target)))
             .with_size(design::FIELD)
-            .accessibility_label(button.accessible_name.clone())
+            .track_focus(&control.focus)
+            .accessibility_label(if sent {
+                format!("{}, sent", button.accessible_name)
+            } else {
+                button.accessible_name.clone()
+            })
             .when(!button.label.text.is_empty(), |kit| {
                 // Kit adds a slot for the spinner if no icon preceded the label.
                 // Instead let the label keep the same space while we send.
@@ -403,14 +416,28 @@ impl SurfacePanel {
             Carries::Nothing
         };
         let panel = panel.clone();
-        let disabled = pressed.is_none() || self.stale.is_some() || self.sending.is_some();
-        kit.loading(busy && has_icon)
+        let disabled = pressed.is_none() || self.stale.is_some() || status.is_some();
+        let kit = kit
+            .loading(busy && has_icon)
             .disabled(disabled)
             .when(disabled, |button| {
                 button.text_color(cx.theme().muted_foreground)
             })
             .when_some(pressed, |kit, (target, action)| {
+                let original = Rc::clone(control);
                 kit.on_click(move |_, _, cx| {
+                    // A second event can arrive before the disabled button paints.
+                    if original.status.get().is_some()
+                        || !panel.upgrade().is_some_and(|panel| {
+                            panel
+                                .read(cx)
+                                .buttons
+                                .get(&target)
+                                .is_some_and(|current| Rc::ptr_eq(current, &original))
+                        })
+                    {
+                        return;
+                    }
                     let event = SurfaceEvent::Act {
                         target: target.clone(),
                         action: action.clone(),
@@ -418,7 +445,13 @@ impl SurfacePanel {
                     };
                     emit(&panel, event, cx);
                 })
-            })
-            .into_any_element()
+            });
+        let guarded = self.pointer.guard(kit, control);
+        if sent {
+            StatusMark::new(guarded, Mark::Icon(Lucide::Check, cx.theme().primary))
+                .into_any_element()
+        } else {
+            guarded.into_any_element()
+        }
     }
 }

@@ -2992,14 +2992,16 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let _ = panel.update(cx, |panel, cx| panel.sending(target, cx));
+        let Ok(pending) = panel.update(cx, |panel, cx| panel.sending(target, cx)) else {
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let _ = panel.update(cx, SurfacePanel::sent);
+                pending.finish(sent.as_ref().copied());
+                let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
                     Ok(()) => this.surfaces.sent(&action),
                     Err(SurfaceActionError::Stale(said)) => {
@@ -4364,6 +4366,7 @@ impl Render for SessionView {
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
+            .child(self.surfaces.watch_pointer())
             .child(self.render_footer(cx))
             .child(self.focus.first_letter())
             .on_prepaint({

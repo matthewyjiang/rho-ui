@@ -1,7 +1,7 @@
 //! The surfaces of the session a session view shows: its store, and the
 //! panel that draws each surface.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{
@@ -10,7 +10,7 @@ use rho_ui_core::{
 };
 use serde_json::Value;
 
-use super::{Carries, SurfacePanel};
+use super::{pointer::PointerIntent, Carries, SurfacePanel};
 use crate::session_view::SessionView;
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
@@ -21,6 +21,7 @@ use crate::session_view::SessionView;
 #[derive(Default)]
 pub(crate) struct Surfaces {
     store: SurfaceStore,
+    pointer: Rc<PointerIntent>,
     /// The panel of each surface, by surface ID.
     panels: HashMap<String, Drawn>,
     /// The surfaces, by ID, the user gave something the session hasn't
@@ -43,6 +44,10 @@ struct Drawn {
 }
 
 impl Surfaces {
+    pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
+        self.pointer.watch()
+    }
+
     /// Marks stale the surface the daemon refused `action` on, as it
     /// `said`. Call [`Self::redraw`] after.
     pub(crate) fn mark_stale(&mut self, action: &SurfaceAction, said: String) {
@@ -131,7 +136,7 @@ impl Surfaces {
             let drawn = self
                 .panels
                 .entry(surface)
-                .or_insert_with_key(|surface| draw(surface, window, cx));
+                .or_insert_with_key(|surface| draw(surface, &self.pointer, window, cx));
             let store = &self.store;
             drawn
                 .panel
@@ -141,8 +146,13 @@ impl Surfaces {
 }
 
 /// A panel for `surface`, whose events go to the session view.
-fn draw(surface: &str, window: &mut Window, cx: &mut Context<'_, SessionView>) -> Drawn {
-    let panel = cx.new(|cx| SurfacePanel::new(surface.to_owned(), cx));
+fn draw(
+    surface: &str,
+    pointer: &Rc<PointerIntent>,
+    window: &mut Window,
+    cx: &mut Context<'_, SessionView>,
+) -> Drawn {
+    let panel = cx.new(|cx| SurfacePanel::new(surface.to_owned(), Rc::clone(pointer), cx));
     let changed = surface.to_owned();
     Drawn {
         _subscriptions: [

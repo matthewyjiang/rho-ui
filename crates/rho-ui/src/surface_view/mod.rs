@@ -9,6 +9,7 @@
 //! and the panel takes the surface as it then stands
 //! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
 
+mod answers;
 mod controls;
 mod fields;
 mod host;
@@ -16,9 +17,11 @@ mod icons;
 mod inputs;
 mod media;
 mod modal;
+mod pointer;
 mod render;
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
@@ -118,8 +121,9 @@ pub(crate) struct SurfacePanel {
     stale: Option<String>,
     /// Why the app could not show some of the surface's messages.
     refused: Vec<String>,
-    /// The button whose action is on its way to the daemon.
-    sending: Option<Target>,
+    call: Option<String>,
+    buttons: HashMap<Target, Rc<answers::Button>>,
+    pointer: Rc<pointer::PointerIntent>,
     /// The controls of its text and date fields.
     fields: HashMap<Target, FieldWidget>,
     /// The groups of choices, to notice when focus leaves the whole group.
@@ -135,13 +139,19 @@ pub(crate) struct SurfacePanel {
 impl EventEmitter<SurfaceEvent> for SurfacePanel {}
 
 impl SurfacePanel {
-    pub(crate) fn new(surface: String, cx: &mut Context<'_, Self>) -> Self {
+    fn new(
+        surface: String,
+        pointer: Rc<pointer::PointerIntent>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         Self {
             surface,
             tree: None,
             stale: None,
             refused: Vec::new(),
-            sending: None,
+            call: None,
+            buttons: HashMap::new(),
+            pointer,
             fields: HashMap::new(),
             choices: HashMap::new(),
             sliders: HashMap::new(),
@@ -154,18 +164,6 @@ impl SurfacePanel {
     /// The surface's ID.
     pub(crate) fn surface(&self) -> &str {
         &self.surface
-    }
-
-    /// An action is on its way to the daemon: the buttons wait.
-    pub(crate) fn sending(&mut self, target: &Target, cx: &mut Context<'_, Self>) {
-        self.sending = Some(target.clone());
-        cx.notify();
-    }
-
-    /// The daemon answered the action.
-    pub(crate) fn sent(&mut self, cx: &mut Context<'_, Self>) {
-        self.sending = None;
-        cx.notify();
     }
 
     /// Takes the surface as `store` has it. Controls keep what the user is
@@ -220,6 +218,7 @@ impl SurfacePanel {
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);
         self.tree = tree;
+        self.sync_buttons(store.drawn_under(&self.surface), window, cx);
         cx.notify();
     }
 
