@@ -182,9 +182,9 @@ fn is_above(ui: &mut Harness, top: &'static str, below: &'static str) -> bool {
         .expect("window is open")
 }
 
-/// A window that can't be seen asks for nothing, and reads the list once it
-/// can. What another client renamed and pinned then shows with nothing done
-/// here.
+/// A window that can't be seen asks for nothing while no work changes, and
+/// reads the list once it can. What another client renamed and pinned then
+/// shows with nothing done here.
 #[test]
 fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
     let mut ui = at_rest("changed-elsewhere");
@@ -208,6 +208,33 @@ fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
     advance_until(&mut ui, RELIST, "the rename and the pin", |ui| {
         ui.label("session-local-oldest").as_deref() == Some("Renamed elsewhere")
             && is_above(ui, "session-local-oldest", "session-local-newest")
+    });
+}
+
+/// A window that can't be seen still reads the list as work changes: a
+/// session another client began meanwhile notifies as its turn ends, which
+/// it does only once listed.
+#[test]
+fn a_session_begun_while_out_of_sight_notifies() {
+    let mut ui = at_rest("begun-out-of-sight");
+    ui.blur();
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_visibility(WindowVisibility::Hidden, cx);
+        });
+    });
+    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
+    ui.fake()
+        .save_session("begun", Path::new("/w/plain"), "Begun elsewhere");
+    ui.fake().pose("begun", Pose::Working);
+    advance_until(&mut ui, JobFeed::POLL, "its turn", |ui| {
+        ui.label("session-local-begun-busy").is_some()
+    });
+    ui.fake().finish("begun");
+    advance_until(&mut ui, JobFeed::POLL, "its notification", |ui| {
+        let posted = ui.notifications.borrow();
+        posted.iter().any(|told| told.tag == "session-local-begun")
     });
 }
 
