@@ -11,7 +11,7 @@ use super::onboarding::{enter_key, next, onboarding, sign_in_with_key, unset, wa
 use super::*;
 
 /// A rho no one has set up, on a machine with every agent.
-fn with_agents() -> Script {
+pub(super) fn with_agents() -> Script {
     Script {
         claude_code: ClaudeCode::Installed,
         antigravity: Antigravity::Installed,

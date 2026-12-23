@@ -10,4 +10,12 @@ A lead is a session that runs as Rho's `lead` agent. It takes a goal to merged p
 - **Brief shows `brief.md`** as it was at the end of the lead's last turn, or when you last came back to the lead. It can't be edited there.
 - **The Leads and Sessions folds last across restarts**, on this computer only. Rho doesn't keep them, so other Rho UIs don't share them.
 
+## On Claude Code
+
+A lead can run on Claude Code instead of Rho's own loop, and so can the sessions it starts. Pick one of Claude Code's models before the first message.
+
+- **Auto and Allow edits don't work there.** Child sessions open in the mode from Rho's config, so when that is one of the two, choose another under [**Child Sessions**](./child-session-settings) or each of them fails to start.
+- **A lead can't move between runtimes.** If Claude Code loses its conversation, **Start fresh** opens a new lead in the same folder, which reads the same brief. Sessions the old lead started still report to the old one.
+- **Your own `lead` agent may stay on Rho**, as one that names a model does. The picker then offers only Rho's models.
+
 See [A lead's projects](./lead-projects) and [Workstreams](./workstreams).

@@ -1,8 +1,8 @@
 //! How a draft's session opens: a plain session, in the draft's directory
 //! or a new worktree of it, or a session in no project, a lead or a
 //! scratch session, in a folder made for it (see [`crate::no_project`]).
-//! A plain or scratch session opens on the runtime its draft picked, with
-//! what the draft asks of it ([`DraftView::open_with`]).
+//! Each opens on the runtime its draft picked, with what the draft asks of
+//! it ([`DraftView::open_with`]).
 //! Each machine's scratch root, which tells the sessions in it, is learned
 //! as a connection starts, if it is there, and whenever a scratch session
 //! opens.
@@ -29,11 +29,13 @@ pub(super) enum Opening {
         with: OpenWith,
         added_dirs: Vec<PathBuf>,
     },
-    /// A lead, in the folder `maker` makes in the leads root, whose tools
+    /// A lead, in the folder `maker` makes in the leads root, or the one it
+    /// continues, opened `with` as [`Self::Plain`] is, whose tools
     /// reach `added_dirs` too: the projects its draft picked.
     Lead {
         maker: FolderMaker,
         folder: Folder,
+        with: OpenWith,
         added_dirs: Vec<PathBuf>,
     },
     /// A plain session in no project, in the checkout of the folder `maker`
@@ -77,10 +79,11 @@ impl Opening {
             Opening::Lead {
                 maker,
                 folder,
+                with,
                 added_dirs,
             } => {
                 let dir = maker.make(folder).await?;
-                let opened = daemon.new_lead(&dir, added_dirs).await;
+                let opened = daemon.new_lead(&dir, added_dirs, with.clone()).await;
                 (dir, opened)
             }
             Opening::Scratch {
@@ -107,7 +110,7 @@ impl Opening {
     /// Removes `dir`, the directory [`Self::open`] opened a session in, if
     /// that was a folder made for the session and it is still empty, as
     /// when its session didn't start, so a retry takes its name again. A
-    /// root and a plain session's directory stay.
+    /// root, a folder that was there and a plain session's directory stay.
     pub(super) async fn unmake(&self, dir: &Path) {
         match self {
             Opening::Lead {
@@ -142,7 +145,8 @@ impl RhoApp {
     /// How `draft`'s session opens: with no `first` message, the session
     /// the draft holds, in its directory or, in no project, its root; with
     /// one, a session of its own, in a new worktree or, in no project, a
-    /// folder named from it.
+    /// folder named from it, or for a lead that continues another, that
+    /// lead's.
     pub(super) fn opening(&self, draft: &DraftView, first: Option<&Prompt>, cx: &App) -> Opening {
         let with = draft.open_with(cx);
         let Some(root) = draft.no_project_root(cx) else {
@@ -156,13 +160,17 @@ impl RhoApp {
             };
         };
         let maker = self.folder_maker(root, &draft.cwd().machine, cx);
-        let folder = first.map_or(Folder::Root, |first| Folder::named_from(root, first.text()));
+        let folder = first.map_or(Folder::Root, |first| match draft.continued_folder() {
+            Some(folder) => Folder::Existing(folder.to_owned()),
+            None => Folder::named_from(root, first.text()),
+        });
         match root {
             // The lead takes its picks with its open, so its first turn
             // knows them; the draft's own session needs none.
             Root::Leads => Opening::Lead {
                 maker,
                 folder,
+                with,
                 added_dirs: first.map_or_default(|_| draft.added_dirs(cx)),
             },
             Root::Scratch => Opening::Scratch {

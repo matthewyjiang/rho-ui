@@ -1142,6 +1142,14 @@ fn open_session(
     if let Some(refusal) = super::runtime_options::refuses_mode(engine, mode) {
         return Err(refusal);
     }
+    let takes_dirs = engine == AgentRuntime::Rho
+        || (engine == AgentRuntime::ClaudeCli && state.runtimes == RuntimeMethods::ClaudeDelegates);
+    if !takes_dirs && !params.setup.additional_directories.is_empty() {
+        return Err(RpcError::new(
+            ErrorCode::SessionOpenFailed,
+            "could not open session: an agent of another runtime takes no added directories",
+        ));
+    }
     if let Some((_, why)) = state
         .told_to_refuse
         .opens
@@ -1172,10 +1180,14 @@ fn open_session(
     session.hook_trust = Some(hook_trust::of(&params.environment));
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
+    session.run_on(engine);
     if let Some(agent) = params.agent {
+        // Its workers open there too, as rho saves for such a lead.
+        if engine == AgentRuntime::ClaudeCli && agent == crate::LEAD_AGENT {
+            session.start_on(engine);
+        }
         session.agent = agent;
     }
-    session.run_on(engine);
     if let Some(model) = model.filter(|_| engine == AgentRuntime::Rho) {
         session.settings.model = model;
     }
@@ -1282,6 +1294,7 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
+        state.runtimes.add_features(&mut features);
         features.insert(DaemonFeature::StartedSessionReasoning);
         features.insert(DaemonFeature::ReplayWindows);
         features.insert(DaemonFeature::DeferredToolOutput);
@@ -1403,6 +1416,7 @@ impl Service for Fake {
             | RuntimeMethods::BeforeSwitch => runtimes::opened_on(
                 query.runtime,
                 query.params.agent.as_deref(),
+                &state.agents.runtimes_of(crate::LEAD_AGENT),
                 state.antigravity,
                 state.claude_missing(&query.params.environment),
             )?,

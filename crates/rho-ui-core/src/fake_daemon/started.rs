@@ -73,6 +73,16 @@ pub(super) struct HeldChange {
 }
 
 impl FakeSession {
+    /// Has the sessions it starts open on `runtime`, on its default model.
+    pub(super) fn start_on(&mut self, runtime: AgentRuntime) {
+        self.keep_started(StartedSessionDefaults {
+            permission_mode: None,
+            runtime: Some(runtime),
+            model: None,
+            reasoning: None,
+        });
+    }
+
     /// Applies `change` now, or, while a turn runs, once the turn ends, as
     /// rho does; the receiver gets the answer then.
     pub(super) fn change_started(

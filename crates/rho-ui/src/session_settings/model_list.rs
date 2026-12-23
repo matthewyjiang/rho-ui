@@ -77,9 +77,9 @@ pub(crate) enum Scope {
     /// An open session, whose runtime is fixed unless its engine can
     /// switch it ([`Others`]).
     Session,
-    /// A lead's draft: rho's lead agent runs on rho's own loop alone, so
-    /// the list offers its own models and no other runtime. An open lead's
-    /// runtime stays fixed for the same reason, whatever its engine can do.
+    /// A lead's draft: as [`Self::Draft`], over the runtimes the daemon runs
+    /// rho's lead agent on, which may be rho's own loop alone. An open
+    /// lead's runtime stays fixed, whatever its engine can do.
     Lead,
 }
 
@@ -114,7 +114,8 @@ pub(super) enum Fixed {
     /// Only a new session can run on it: the session's engine can't
     /// switch, or the runtime lists no model to switch to.
     NewSessionsOnly,
-    /// The session is a lead, whose agent runs on rho's loop alone.
+    /// The session is a lead, on a daemon that runs leads on rho's loop
+    /// alone.
     Lead,
 }
 
@@ -204,8 +205,8 @@ pub(super) enum Listing {
     /// It hasn't answered yet: the session's own models, under its
     /// runtime's heading, which says more are coming.
     Loading,
-    /// It lists none, as a daemon before rho 3.10, or a lead's list, which
-    /// offers rho's models alone: the session's own, untitled.
+    /// It lists none, as a daemon before rho 3.10, or runs a lead on rho's
+    /// loop alone: the session's own, untitled.
     None,
     Listed(Runtimes),
 }

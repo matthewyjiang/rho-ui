@@ -5,7 +5,8 @@
 //! `~/.rho/agents`, which a save may change; `researcher`, shared in
 //! `~/.agents/agents`, read-only; the plugin `pstack`'s `architect`, on
 //! rho's runtime, which takes a model override, and its `critic`, on
-//! Claude Code, which takes none; the built-in `explorer`; and rho's four
+//! Claude Code, which takes none; the built-in `explorer` and `lead`, on the
+//! runtimes [`Script::runtimes`] says; and rho's four
 //! internal agents, as rho reserves them: `advisor`, which needs a model of
 //! its own and may run on Claude Code, `compaction`, `permission-classifier`,
 //! which needs a model of its own, and `session-title`. Discovery skipped
@@ -36,8 +37,11 @@ use rho_protocol::{
     AgentsModelSetResponse, ConfigRevision, ErrorCode, ModelSelection, RpcError, SkippedAgentFile,
 };
 
-use super::{configured::in_workspace, configured::rho_home, FakeDaemon, Script, State};
-use crate::platform;
+use super::{
+    configured::in_workspace, configured::rho_home, runtimes::RuntimeMethods, FakeDaemon, Script,
+    State,
+};
+use crate::{platform, LEAD_AGENT};
 
 /// Whether the fake daemon serves `rho/agents/*`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -74,7 +78,7 @@ impl FakeAgents {
     pub(super) fn new(script: &Script) -> Self {
         Self {
             methods: script.agents,
-            user: user_agents(),
+            user: user_agents(script.runtimes),
             projects: BTreeMap::new(),
             overrides: BTreeMap::new(),
         }
@@ -105,6 +109,12 @@ impl FakeAgents {
             .filter(|agent| ids.insert(agent.info.id.clone()))
             .map(|agent| self.with_override(&agent.info))
             .collect()
+    }
+
+    /// The runtimes a session can run agent `id` on, as its row lists them.
+    pub(super) fn runtimes_of(&mut self, id: &str) -> Vec<AgentRuntime> {
+        self.find(id, None)
+            .map_or_else(|_| Vec::new(), |agent| agent.info.runtimes.clone())
     }
 
     /// `info` with its override, if one is set and it takes one.
@@ -300,7 +310,7 @@ fn file_agent(
 }
 
 /// The user's and rho's agents when the daemon starts.
-fn user_agents() -> Vec<Agent> {
+fn user_agents(daemon: RuntimeMethods) -> Vec<Agent> {
     let home = platform::home_dir().unwrap_or_else(|| PathBuf::from("/home/user"));
     let mut reviewer = file_agent(
         "reviewer",
@@ -352,12 +362,12 @@ fn user_agents() -> Vec<Agent> {
     critic.info.runtime = AgentRuntime::ClaudeCli;
     vec![reviewer, researcher, architect, critic]
         .into_iter()
-        .chain(rhos_agents())
+        .chain(rhos_agents(daemon))
         .collect()
 }
 
 /// Rho's own agents: built in, then internal.
-fn rhos_agents() -> [Agent; 6] {
+fn rhos_agents(daemon: RuntimeMethods) -> [Agent; 7] {
     // Rho's own reviewer, which the user's shadows, as Rho 3.15's does.
     let builtin_reviewer = Agent {
         info: info(
@@ -380,6 +390,24 @@ fn rhos_agents() -> [Agent; 6] {
             "Search wide.",
         )),
     };
+    let lead = Agent {
+        info: info(
+            LEAD_AGENT,
+            AgentOrigin::BuiltIn,
+            AgentAccess::ReadOnly,
+            "Leads a goal to merged pull requests.",
+        )
+        .with_runtimes(match daemon {
+            RuntimeMethods::ClaudeDelegates => vec![AgentRuntime::Rho, AgentRuntime::ClaudeCli],
+            RuntimeMethods::Listed | RuntimeMethods::BeforeSwitch | RuntimeMethods::Absent => {
+                Vec::new()
+            }
+        }),
+        text: Some(definition(
+            "Leads a goal to merged pull requests.",
+            "Start one session per pull request.",
+        )),
+    };
     let internal = |id: &str, description: &str, requires: bool, claude: bool| {
         let mut info = info(
             id,
@@ -393,6 +421,7 @@ fn rhos_agents() -> [Agent; 6] {
     };
     [
         explorer,
+        lead,
         builtin_reviewer,
         internal("advisor", "Advises the conversation's model.", true, true),
         internal(
@@ -551,6 +580,18 @@ impl FakeDaemon {
             .expect("an agent of that id")
             .info
             .runtime = runtime;
+    }
+
+    /// Has leads run on rho's own loop alone, as the user's own `lead` with
+    /// a model of its own does.
+    ///
+    /// # Panics
+    ///
+    /// If there is no such agent: the fake has a bug.
+    pub fn keep_leads_on_rho(&self) {
+        let mut state = self.service.lock();
+        let lead = state.agents.find(LEAD_AGENT, None).expect("rho's lead");
+        lead.info.runtimes = vec![AgentRuntime::Rho];
     }
 
     /// Changes the text of agent `id`'s file, as a hand edit on the machine
