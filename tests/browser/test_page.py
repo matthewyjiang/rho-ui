@@ -218,10 +218,12 @@ def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machin
     page.reload()
     page.click("updates-entry")
     page.click("updates-update")
-    page.wait("the updater's line", lambda: page.says("Downloading rho"))
+    # By its label: the row's spinner draws frames of its own, which leave out
+    # the rest of the text.
+    page.wait("the updater's line", lambda: page.find("Downloading rho"))
     daemon.finish_update()
-    page.wait("the new Rho", lambda: page.says("Up to date"))
     page.click("updates-close")
+    page.wait("nothing more to update", lambda: not page.find("updates-entry"))
     page.click("session-local-tally")
     page.wait("the session", lambda: page.says("Done."))
     assert daemon.updates() == 1
