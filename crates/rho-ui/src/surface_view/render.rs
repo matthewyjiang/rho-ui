@@ -247,14 +247,22 @@ impl SurfacePanel {
 
     fn row_child(&self, child: &Child, place: CardPlace, panel: &Handle, cx: &App) -> AnyElement {
         let (element, least) = match &child.node {
-            // Three 11 rem cards and two half-rem gaps fit a 36 rem row;
-            // two cannot fit the 310 px phone column, so they stack.
-            Node::Card(card) => (self.render_card(card, place, panel, cx), 11.),
+            // Three 10.5 rem cards plus two half-rem gaps fit even inside
+            // a 36 rem card's padding and border. Two don't fit at 310 px.
+            Node::Card(card) => (self.render_card(card, place, panel, cx), 10.5),
             node => {
                 let item = self.render_node(node, panel, cx);
                 let least = match node {
-                    Node::Field(_) | Node::Choices(_) | Node::Slider(_) => 10.,
-                    Node::Stack(_) => 0.,
+                    Node::Stack(stack)
+                        if child.weight.is_none()
+                            && stack
+                                .children
+                                .iter()
+                                .all(|part| matches!(part.node, Node::Text(_) | Node::Icon(_))) =>
+                    {
+                        0.
+                    }
+                    Node::Field(_) | Node::Choices(_) | Node::Slider(_) | Node::Stack(_) => 10.,
                     _ if child.weight.is_some() => 10.,
                     _ => return item,
                 };

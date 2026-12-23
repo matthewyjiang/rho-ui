@@ -19,7 +19,7 @@ use rho_ui_core::surface::{Failure, Field};
 
 use super::{
     controls::{FieldControl, MomentPicker, TextControl, TextInput},
-    inputs::labelled,
+    inputs::{labelled, Checks},
     Part, SurfacePanel,
 };
 use crate::design;
@@ -40,9 +40,14 @@ impl SurfacePanel {
         let Some(widget) = self.fields.get(&input.target) else {
             return div().into_any_element();
         };
+        let checks = if widget.show_errors() {
+            Checks::Show
+        } else {
+            Checks::Hint
+        };
         let state = if !widget.is_bound() || self.stale.is_some() {
             FieldState::Disabled
-        } else if widget.show_errors() && input.failures.iter().any(Failure::blocks) {
+        } else if checks == Checks::Show && input.failures.iter().any(Failure::blocks) {
             FieldState::Invalid
         } else {
             FieldState::Ready
@@ -62,7 +67,7 @@ impl SurfacePanel {
         };
         labelled(
             &input.label,
-            self.with_messages(&input.target, control, &input.failures, problem, cx),
+            self.with_messages(input, control, problem, checks, cx),
             cx,
         )
     }
@@ -83,7 +88,12 @@ fn readout(
     } else {
         &text.shown
     };
+    let secret = matches!(text.input, TextInput::Obscured(_));
     InputBase::new(id)
+        .when(!secret, |frame| frame.aria_value(text.shown.clone()))
+        .when(!field.placeholder.is_empty(), |frame| {
+            frame.aria_placeholder(field.placeholder.clone())
+        })
         .accessibility_label(name)
         .disabled(true)
         .flex()
@@ -105,7 +115,7 @@ fn readout(
         .child(
             Label::new(value.clone())
                 .id("value")
-                .masked(!empty && matches!(text.input, TextInput::Obscured(_)))
+                .masked(!empty && secret)
                 .text_sm()
                 .text_color(cx.theme().muted_foreground),
         )

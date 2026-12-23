@@ -122,6 +122,8 @@ pub(crate) struct SurfacePanel {
     sending: Option<Target>,
     /// The controls of its text and date fields.
     fields: HashMap<Target, FieldWidget>,
+    /// The groups of choices, to notice when focus leaves the whole group.
+    choices: HashMap<Target, inputs::ChoiceVisit>,
     /// The controls of its sliders.
     sliders: HashMap<Target, SliderWidget>,
     /// The tab each `Tabs` shows; the first until the user picks another.
@@ -141,6 +143,7 @@ impl SurfacePanel {
             refused: Vec::new(),
             sending: None,
             fields: HashMap::new(),
+            choices: HashMap::new(),
             sliders: HashMap::new(),
             tabs: HashMap::new(),
             pictures: Pictures::default(),
@@ -177,12 +180,20 @@ impl SurfacePanel {
         self.stale = store.stale(&self.surface).map(str::to_owned);
         self.refused = store.refused(&self.surface).to_vec();
         let (mut fields, mut sliders) = (HashSet::new(), HashSet::new());
+        let mut choices = HashSet::new();
         let mut images = HashSet::new();
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {
                     self.sync_field(field, window, cx);
                     fields.insert(field.input.target.clone());
+                }
+                Node::Choices(group) => {
+                    let target = &group.input.target;
+                    self.choices
+                        .entry(target.clone())
+                        .or_insert_with(|| inputs::ChoiceVisit::new(target.clone(), window, cx));
+                    choices.insert(target.clone());
                 }
                 Node::Slider(slider) => {
                     self.sync_slider(slider, window, cx);
@@ -201,10 +212,10 @@ impl SurfacePanel {
                 | Node::Modal(_)
                 | Node::Button(_)
                 | Node::CheckBox(_)
-                | Node::Choices(_)
                 | Node::Placeholder(_) => {}
             }
         }
+        self.choices.retain(|target, _| choices.contains(target));
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);

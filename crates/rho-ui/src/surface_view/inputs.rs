@@ -12,16 +12,54 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _,
+    div, AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window,
 };
 use rho_ui_core::surface::{
-    CheckBox, ChoiceOption, ChoiceStyle, Choices, Failure, Problem, Slider, Target,
+    CheckBox, ChoiceOption, ChoiceStyle, Choices, Input, Problem, Slider, Target,
 };
 use serde_json::Value;
 
 use super::{controls::number_value, emit, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::design::{self, space};
+
+/// Focus belongs to individual options. Moving between them isn't leaving
+/// the picker, so watch the group's focus path, not one radio or chip.
+pub(super) struct ChoiceVisit {
+    focus: FocusHandle,
+    touched: bool,
+    _leave: Subscription,
+}
+
+impl ChoiceVisit {
+    pub(super) fn new(
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<'_, SurfacePanel>,
+    ) -> Self {
+        let focus = cx.focus_handle();
+        let leave = cx.on_focus_out(&focus, window, move |panel, _, _, cx| {
+            if let Some(visit) = panel.choices.get_mut(&target) {
+                if !visit.touched {
+                    visit.touched = true;
+                    cx.notify();
+                }
+            }
+        });
+        Self {
+            focus,
+            touched: false,
+            _leave: leave,
+        }
+    }
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+pub(super) enum Checks {
+    Hint,
+    Show,
+}
 
 impl SurfacePanel {
     pub(super) fn render_checkbox(
@@ -44,13 +82,7 @@ impl SurfacePanel {
                     emit(&panel, SurfaceEvent::Write { binding, value }, cx);
                 }
             });
-        self.with_messages(
-            &input.target,
-            kit.into_any_element(),
-            &input.failures,
-            None,
-            cx,
-        )
+        self.with_messages(input, kit.into_any_element(), None, Checks::Show, cx)
     }
 
     pub(super) fn render_choices(&self, choices: &Choices, panel: &Handle, cx: &App) -> AnyElement {
@@ -63,7 +95,7 @@ impl SurfacePanel {
         // The picker's value is the chosen options' values, in the
         // options' order.
         let write = {
-            let (panel, binding) = (panel.clone(), input.binding.clone());
+            let (panel, binding, edited) = (panel.clone(), input.binding.clone(), target.clone());
             move |chosen: &[bool], cx: &mut App| {
                 let Some(binding) = binding.clone() else {
                     return;
@@ -74,7 +106,12 @@ impl SurfacePanel {
                     .filter(|(_, chosen)| **chosen)
                     .map(|(value, _)| Value::String(value.clone()))
                     .collect();
-                emit(&panel, SurfaceEvent::Write { binding, value }, cx);
+                let _ = panel.update(cx, |panel, cx| {
+                    if let Some(visit) = panel.choices.get_mut(&edited) {
+                        visit.touched = true;
+                    }
+                    cx.emit(SurfaceEvent::Write { binding, value });
+                });
             }
         };
         let picker = match choices.style {
@@ -128,9 +165,19 @@ impl SurfacePanel {
                     .into_any_element()
             }
         };
+        let visit = &self.choices[target];
+        let checks = if visit.touched || chosen.iter().any(|yes| *yes) {
+            Checks::Show
+        } else {
+            Checks::Hint
+        };
+        let picker = div()
+            .track_focus(&visit.focus)
+            .child(picker)
+            .into_any_element();
         labelled(
             &input.label,
-            self.with_messages(target, picker, &input.failures, None, cx),
+            self.with_messages(input, picker, None, checks, cx),
             cx,
         )
     }
@@ -176,13 +223,7 @@ impl SurfacePanel {
                             .disabled(disabled),
                     ),
             );
-        self.with_messages(
-            &input.target,
-            kit.into_any_element(),
-            &input.failures,
-            None,
-            cx,
-        )
+        self.with_messages(input, kit.into_any_element(), None, Checks::Show, cx)
     }
 }
 
@@ -213,19 +254,16 @@ impl SurfacePanel {
     /// instead.
     pub(super) fn with_messages(
         &self,
-        target: &Target,
+        input: &Input,
         control: AnyElement,
-        failures: &[Failure],
         problem: Option<Problem>,
+        checks: Checks,
         cx: &App,
     ) -> AnyElement {
+        let (target, failures) = (&input.target, &input.failures);
         if failures.is_empty() && problem.is_none() {
             return control;
         }
-        let show_errors = self
-            .fields
-            .get(target)
-            .is_none_or(super::controls::FieldWidget::show_errors);
         let problem = problem.map(|problem| {
             let says = match problem {
                 Problem::NotANumber => "Enter a number",
@@ -239,7 +277,7 @@ impl SurfacePanel {
             .children(problem)
             .children(failures.iter().enumerate().map(|(ix, failure)| {
                 let id = self.id(Part::Failure(target, ix));
-                if show_errors && failure.blocks() {
+                if checks == Checks::Show && failure.blocks() {
                     design::problem_line(id, failure.message.clone().into(), cx).into_any_element()
                 } else {
                     div()
