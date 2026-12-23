@@ -1863,7 +1863,8 @@ impl SessionView {
                 }
                 // `from`, not the start that the replay itself reports.
                 self.session.take_removed();
-                self.transcript.truncate(from, self.session.entries(), cx);
+                self.transcript
+                    .rebuild_from(from, self.session.entries(), cx);
             }
             failed @ Loading::Failed(_) => self.loading = failed,
         }

@@ -79,7 +79,7 @@ enum Reading {
     /// The item read as older history last landed, until the user goes
     /// elsewhere.
     Item(usize),
-    /// Where the list was scrolled when some of its texts were still empty,
+    /// Where the list is scrolled while some of its texts are still empty,
     /// until all are parsed or the user scrolls. With them empty the list may
     /// be too short to scroll there, and then follows its end.
     Place(ListOffset),
@@ -304,20 +304,22 @@ impl Scroll {
         !empty.is_empty()
     }
 
-    /// The list is about to be laid out where it is scrolled to: with texts
-    /// still empty, that is noted for when they are parsed.
+    /// With texts still empty, notes where the list is scrolled to for when
+    /// they are parsed, unless it follows its end: it may only be too short
+    /// yet for the place noted before.
     fn hold_place(&self, cx: &App) {
-        match self.reading.get() {
-            None if self.has_empty(cx) && !self.scroller.read(cx).is_following_tail() => {
-                self.reading.set(Some(Reading::Place(self.listed(cx))));
-            }
-            Some(Reading::Place(_)) if !self.has_empty(cx) => self.reading.set(None),
-            None | Some(Reading::Item(_) | Reading::Place(_)) => {}
+        if matches!(self.reading.get(), Some(Reading::Item(_))) {
+            return;
+        }
+        if !self.has_empty(cx) {
+            self.reading.set(None);
+        } else if !self.scroller.read(cx).is_following_tail() {
+            self.reading.set(Some(Reading::Place(self.listed(cx))));
         }
     }
 
-    /// The items from some on are about to be built anew: from here on their
-    /// texts are parsed late, not those of a page of older history.
+    /// The items from some on are about to be built anew: their texts are
+    /// parsed late from here on, not those of a page of older history.
     pub(super) fn rebuilds(&self) {
         if matches!(self.reading.get(), Some(Reading::Item(_))) {
             self.reading.set(None);
@@ -357,12 +359,14 @@ impl Scroll {
     /// Puts `item`, which is read as a page of older history lands, `down`
     /// below the view's top.
     pub(super) fn keep(&self, item: usize, down: Pixels, cx: &mut App) {
-        // With texts still empty, `down` isn't where the user reads.
-        if let Some(Reading::Place(place)) = self.reading.get() {
-            self.list_at(place, cx);
-            return;
+        match self.reading.get() {
+            // Into a text still empty, which `down` is past the end of.
+            Some(Reading::Place(place)) if place.item_ix == item => {
+                self.list_at(place, cx);
+                return;
+            }
+            _ => self.put(item, down, cx),
         }
-        self.put(item, down, cx);
         self.reading.set(Some(Reading::Item(item)));
     }
 
@@ -374,6 +378,8 @@ impl Scroll {
 
     /// The list was laid out.
     pub(super) fn laid_out(&self, cx: &App) {
+        // The list scrolls to a match found by itself.
+        self.hold_place(cx);
         self.at.set(self.scrolled(cx));
         self.rests(cx);
     }
@@ -698,8 +704,12 @@ impl Transcript {
         canvas(
             move |bounds, window, cx| {
                 scroll.lays_out(bounds.size.width, window, cx);
-                scroll.place(&build, window, cx);
-                scroll.hold_place(cx);
+                if scroll.put.get().is_some() {
+                    // The user may scroll to the end, to follow it.
+                    scroll.place(&build, window, cx);
+                } else {
+                    scroll.hold_place(cx);
+                }
                 window.insert_hitbox(bounds, HitboxBehavior::Normal)
             },
             move |_, hitbox, window, _| {

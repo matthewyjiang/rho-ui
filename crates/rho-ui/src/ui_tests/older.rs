@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use gpui_kit::{
-    component::IndexPath, point, px, test::TestWindowExt as _, App, InputEvent as _, Keystroke,
-    ListOffset, Pixels, ScrollDelta, ScrollEvent, SharedString, Window,
+    component::IndexPath, point, px, test::TestWindowExt as _, App, InputEvent as _, KeyDownEvent,
+    Keystroke, ListOffset, Pixels, ScrollDelta, ScrollEvent, SharedString, Window,
 };
 
 use rho_ui_core::{
@@ -315,14 +315,8 @@ fn a_jump_as_a_page_lands_stays_as_what_is_under_it_fills() {
 /// back, the transcript pages back to the prompt that was read.
 #[test]
 fn a_replay_from_later_on_goes_back_to_what_was_read() {
-    let mut ui = Harness::start(
-        "paging-replayed",
-        Script {
-            replay_turns: 20,
-            ..Script::default()
-        },
-    );
-    ui.open_old_session();
+    let mut ui = open_long_session("paging-replayed");
+    ui.fake().release(Answers::HistoryPages);
     ui.load_whole_history();
     let app = ui.app.clone();
     ui.cx.update(|cx| {
@@ -350,6 +344,55 @@ fn a_replay_from_later_on_goes_back_to_what_was_read() {
     });
     ui.settle();
     assert_eq!(first(&mut ui), read);
+}
+
+/// Find's next match, far down a long reply, stays in view as the replies
+/// of a page that landed are parsed.
+#[test]
+fn a_match_found_stays_as_a_page_fills() {
+    let script = Script {
+        long_replies: LongReplies::Answers,
+        ..Script::default()
+    };
+    let mut ui = open_paused("paging-match", script);
+    // Find pages no history in by itself.
+    ui.fake().history_pages(HistoryPages::Refused);
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("Sentence 55 of", cx));
+    ui.settle();
+    ui.fake().history_pages(HistoryPages::Served);
+
+    let app = ui.app.clone();
+    let top = |ui: &mut Harness| {
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).scroll_top(cx)
+        })
+    };
+    let window = ui.window;
+    // Each draws one frame, before the page's replies are parsed.
+    ui.cx
+        .update_window(window, |_, window, cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.update(cx, |view, cx| view.land_pages(1, window, cx));
+        })
+        .expect("window is open");
+    ui.cx
+        .update_window(window, |_, window, cx| {
+            let enter = KeyDownEvent {
+                keystroke: Keystroke::parse("enter").expect("a key"),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.dispatch_event(enter.to_platform_input(), cx);
+        })
+        .expect("window is open");
+    ui.fake().history_pages(HistoryPages::Refused);
+    let found = top(&mut ui);
+    assert!(found.1 > 0., "the match is down its reply: {found:?}");
+
+    ui.settle();
+    assert_eq!(top(&mut ui), found);
 }
 
 /// Older history loads only as far as the user reads, not all of it.
