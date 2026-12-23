@@ -4,9 +4,9 @@
 //! No paths or URLs cross the media boundary. Parsing
 //! and system codecs run off the caller's thread, **not** in a sandbox.
 //!
-//! Linux x86-64 loads the system's `FFmpeg` 4 to 9 and `PulseAudio` client
-//! libraries when a clip is played. Neither development headers nor a player
-//! executable are required.
+//! Linux x86-64 uses the system's `FFmpeg` 4 to 9. Only clips with sound
+//! need an AAC decoder and the `PulseAudio` client library. Neither
+//! development headers nor a player executable are required.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 pub mod audio;
@@ -43,7 +43,7 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), Error> {
     }
 }
 
-/// What this system lacks to decode any clip.
+/// What this system lacks to decode a clip.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Component {
     /// An adapter for this processor. Linux has one for x86-64 only.
