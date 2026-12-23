@@ -9,7 +9,7 @@ use gpui_kit::{Context, ListOffset, SharedString, Window};
 use rho_ui_core::{Earlier, Entry, HistoryError, HistoryPage};
 
 use super::{Loading, PendingFind, SessionView};
-use crate::transcript::{Older, Viewport};
+use crate::transcript::{Older, Reader, Viewport};
 
 /// What a session view knows of its pages of older history.
 #[derive(Default)]
@@ -139,7 +139,13 @@ impl SessionView {
             // for again through what it shows now.
             Ok(page) => {
                 if let Some(added) = self.session.prepend_history(page) {
-                    self.transcript.prepend(added, self.session.entries(), cx);
+                    let reader = if self.is_seeking() {
+                        Reader::Waiting
+                    } else {
+                        Reader::Here
+                    };
+                    self.transcript
+                        .prepend(added, self.session.entries(), reader, cx);
                     self.surfaces.sync(&mut self.session, window, cx);
                     // Who wrote the page's messages, for what they offer.
                     self.show_marks(cx);
@@ -320,5 +326,23 @@ impl SessionView {
     /// Whether something waits for older history, for UI tests.
     pub(crate) fn seeks_older(&self) -> bool {
         self.paging.seek.is_some()
+    }
+
+    /// Lands the next `pages` pages of older history with no frame between
+    /// them, for UI tests, and then asks for none itself, as after a failure.
+    pub(crate) fn land_pages(
+        &mut self,
+        pages: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for _ in 0..pages {
+            let through = self.session.earlier().cloned().expect("a page is left");
+            let page = self.daemon.history(self.session.id(), &through);
+            let page = futures::executor::block_on(page);
+            self.older_arrived(through, page, window, cx);
+        }
+        self.paging.fetch = Fetch::Failed;
+        self.sync_older(cx);
     }
 }

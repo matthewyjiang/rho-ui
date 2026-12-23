@@ -41,7 +41,6 @@ use streaming::Release;
 mod viewport;
 mod web_icons;
 
-pub(crate) use ahead::BuildItem;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
 pub(crate) use viewport::Viewport;
@@ -112,7 +111,7 @@ pub(crate) use child_card::{Linked, LinkedPr};
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
-pub(crate) use older::{Older, RetryHandler};
+pub(crate) use older::{Older, Reader, RetryHandler};
 
 /// [`figures::extensions`] and the plugins for images by path and links
 /// to files, for a `TextView` showing message `entry` of a session whose

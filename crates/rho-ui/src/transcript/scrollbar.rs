@@ -9,7 +9,7 @@ use std::cmp::Ordering;
 use gpui_kit::base::ScrollbarHandle;
 use gpui_kit::{point, App, Bounds, ListOffset, Pixels, Point, Size};
 
-use super::{scroll::Scroll, Transcript};
+use super::scroll::Scroll;
 
 /// What the scrollbar asked for since the last frame, as it can't scroll
 /// the list itself.
@@ -32,6 +32,18 @@ struct Drag {
     ended: bool,
 }
 
+impl Drag {
+    /// Where a list `now` down, of the `most` it can be, goes as the thumb
+    /// goes to `asked`: by the same share of the way to that end.
+    fn to(self, asked: Pixels, now: Pixels, most: Pixels) -> Pixels {
+        match asked.cmp(&self.at) {
+            Ordering::Less => now * (asked / self.at),
+            Ordering::Equal => now,
+            Ordering::Greater => now + (most - now) * ((asked - self.at) / (self.most - self.at)),
+        }
+    }
+}
+
 impl Scroll {
     /// How far down the list can scroll.
     fn most(&self) -> Pixels {
@@ -40,6 +52,7 @@ impl Scroll {
 
     /// The list was laid out: its scrollbar's thumb goes where that put it.
     pub(super) fn laid_out(&self, cx: &App) {
+        self.put.set(None);
         self.at.set(self.scrolled(cx));
         self.rests(cx);
     }
@@ -52,7 +65,6 @@ impl Scroll {
 
     /// Scrolls where the scrollbar asked since the last frame.
     pub(super) fn follow_bar(&self, cx: &mut App) {
-        let now = self.scrolled(cx);
         let Bar { drag, asked } = self.bar.get();
         self.bar.set(Bar {
             drag: drag.filter(|drag| !drag.ended).map(|drag| Drag {
@@ -64,20 +76,11 @@ impl Scroll {
         let Some(asked) = asked else {
             return;
         };
-        let most = self.most();
+        let (now, most) = (self.scrolled(cx), self.most());
         let (to, ends) = match drag {
             // A press on the track goes there.
             None => (asked.min(most), asked >= most),
-            Some(drag) => {
-                let to = match asked.cmp(&drag.at) {
-                    Ordering::Less => now * (asked / drag.at),
-                    Ordering::Equal => now,
-                    Ordering::Greater => {
-                        now + (most - now) * ((asked - drag.at) / (drag.most - drag.at))
-                    }
-                };
-                (to, asked >= drag.most)
-            }
+            Some(drag) => (drag.to(asked, now, most), asked >= drag.most),
         };
         let distance = to - now;
         if distance == Pixels::ZERO {
@@ -150,10 +153,30 @@ impl ScrollbarHandle for Scroll {
     }
 }
 
-impl Transcript {
-    /// What the transcript's scrollbar scrolls, as the transcript is next
-    /// drawn ([`Self::redraws`]).
-    pub(crate) fn bar(&self) -> &(impl ScrollbarHandle + Clone) {
-        &self.scroll
+#[cfg(test)]
+mod tests {
+    use gpui_kit::px;
+
+    use super::*;
+
+    /// The thumb and the list reach either end together, however far apart
+    /// they were as older history loaded during the drag, and the list never
+    /// goes against the thumb.
+    #[test]
+    fn a_drag_goes_by_the_share_of_the_way_to_its_end() {
+        let drag = Drag {
+            at: px(200.),
+            most: px(1000.),
+            ended: false,
+        };
+        for (asked, to) in [
+            (0., 0.),
+            (100., 1500.),
+            (200., 3000.),
+            (600., 4000.),
+            (1000., 5000.),
+        ] {
+            assert_eq!(drag.to(px(asked), px(3000.), px(5000.)), px(to), "{asked}");
+        }
     }
 }

@@ -11,17 +11,21 @@
 use std::{ops::Range, rc::Rc};
 
 use gpui_kit::{
-    canvas, div, size, AnyElement, App, AvailableSpace, IntoElement, ParentElement as _, Pixels,
-    Styled as _, Window,
+    canvas, div, size, AnyElement, App, AvailableSpace, IntoElement, ListOffset,
+    ParentElement as _, Pixels, Styled as _, Window,
 };
 
-use super::Transcript;
+use super::{scroll::Spot, Transcript};
 use crate::parts::Edit;
 
 /// How many of the view's heights above it are laid out, and loaded. The
 /// fastest flick measured moved 160 px a frame, and a page over ssh took 12
 /// frames: 1,920 px, in a view 650 px tall.
 const SCREENS: f32 = 4.;
+
+/// The most rows laid out in a frame, as those of a folded turn take no
+/// height. A step's line is 24 px, so a view 650 px tall holds 27.
+const ROWS: usize = 64;
 
 /// How tall the list's items are at one width, as last laid out.
 #[derive(Default)]
@@ -95,6 +99,27 @@ impl Heights {
         sum + total * (f32::from(unknown) / f32::from(all.max(1)))
     }
 
+    /// The item at the view's top with one at `spot`, and how far into it
+    /// that is. It passes no item below that one that wasn't laid out.
+    pub(super) fn top(&self, spot: Spot) -> ListOffset {
+        let Spot { mut item, mut down } = spot;
+        while down > Pixels::ZERO && item > 0 {
+            item -= 1;
+            down -= self.of_all(item..item + 1);
+        }
+        while let Some(height) = self.of(item).filter(|height| *height <= -down) {
+            if item + 1 >= self.items.len() || down >= Pixels::ZERO {
+                break;
+            }
+            item += 1;
+            down += height;
+        }
+        ListOffset {
+            item_ix: item,
+            offset_in_item: (-down).max(Pixels::ZERO),
+        }
+    }
+
     /// How tall the items before `item` are together.
     pub(super) fn before(&self, item: usize) -> Pixels {
         self.of_all(0..item)
@@ -122,14 +147,14 @@ impl Heights {
 }
 
 /// Builds one of the scroller's items.
-pub(crate) type BuildItem = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+pub(super) type BuildItem = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
 impl Transcript {
     /// What lays out the items above the view, over the scroller and as wide
     /// as it, and after it, so it knows where the scroller is. `build`
     /// builds an item as the scroller shows it, and `near_top` is called
     /// while the top of what is loaded is less than [`SCREENS`] away.
-    pub(crate) fn ahead(
+    pub(super) fn ahead(
         &self,
         build: BuildItem,
         near_top: impl FnOnce(&mut Window, &mut App) + 'static,
@@ -150,7 +175,7 @@ impl Transcript {
                 let top = scroll.top(cx);
                 let view = scroll.view().size;
                 let mut above = top.offset_in_item;
-                let mut laid_out = Pixels::ZERO;
+                let (mut laid_out, mut rows) = (Pixels::ZERO, 0);
                 for item in (0..top.item_ix).rev() {
                     if above >= view.height * screens {
                         return;
@@ -158,7 +183,7 @@ impl Transcript {
                     let known = scroll.heights.borrow().of(item);
                     above += match known {
                         Some(height) => height,
-                        None if laid_out >= view.height => {
+                        None if laid_out >= view.height || rows == ROWS => {
                             window.request_animation_frame();
                             return;
                         }
@@ -177,6 +202,7 @@ impl Transcript {
                                 .height;
                             scroll.heights.borrow_mut().note(item, height, view.width);
                             laid_out += height;
+                            rows += 1;
                             height
                         }
                     };

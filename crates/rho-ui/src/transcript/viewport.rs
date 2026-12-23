@@ -78,7 +78,7 @@ impl Transcript {
         if !scroller.is_scrolled_up() {
             return Viewport::Tail;
         }
-        let top = scroller.logical_scroll_top();
+        let top = self.scroll.top(cx);
         let items = self.items.borrow();
         let Some(place) = items.locate(top.item_ix) else {
             return Viewport::Tail;

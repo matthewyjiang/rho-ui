@@ -33,6 +33,15 @@ pub(crate) enum Older {
     Failed,
 }
 
+/// Whether the user reads what is on screen as a page of older history
+/// arrives.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reader {
+    Here,
+    /// The transcript waits at the top, to jump to what the pages bring.
+    Waiting,
+}
+
 /// What the older-history row's Retry calls.
 pub(crate) type RetryHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -61,7 +70,13 @@ impl Transcript {
     /// transcript built moves along with its entries, rows and turns, and
     /// the new entries get rows above the one being read. A work row the
     /// first entries joined is built again.
-    pub(crate) fn prepend(&mut self, added: usize, entries: &[Entry], cx: &mut App) {
+    pub(crate) fn prepend(
+        &mut self,
+        added: usize,
+        entries: &[Entry],
+        reader: Reader,
+        cx: &mut App,
+    ) {
         self.scroll.settle_wheel(cx);
         if let Some(hold) = &mut self.release {
             hold.entry += added;
@@ -147,10 +162,11 @@ impl Transcript {
             };
             let top = self.scroll.top(cx).item_ix;
             let height = self.scroll.view().size.height;
-            let folds = (top..items.len())
-                .take_while(|&item| self.scroll.down(item, cx) < height)
-                .any(folds);
-            let stays = top.max(items.of(0..replaced).end);
+            let folds = reader == Reader::Here
+                && (top..items.len())
+                    .take_while(|&item| self.scroll.down(item, cx) < height)
+                    .any(folds);
+            let stays = self.scroll.anchor(cx).item.max(items.of(0..replaced).end);
             (stays, self.scroll.down(stays, cx), folds)
         });
         // The page's last turn finished, and folds now that its prompt is
@@ -209,7 +225,8 @@ impl Transcript {
             .w_full()
             .max_w(CONTENT_WIDTH)
             .mx_auto()
-            .py_3()
+            // As tall with Retry as with the spinner.
+            .h_12()
             .justify_center()
             .gap_2()
             .text_sm()

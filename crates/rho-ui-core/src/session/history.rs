@@ -9,12 +9,22 @@ use super::{unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sy
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Two are the same if their entries are, whatever the page may hold.
+#[derive(Clone, Debug)]
 pub struct Earlier {
     pub(crate) through: EntryId,
     /// How many bytes of events that page may hold.
     pub(crate) page_bytes: u64,
 }
+
+impl PartialEq for Earlier {
+    fn eq(&self, other: &Self) -> bool {
+        self.through == other.through
+    }
+}
+
+impl Eq for Earlier {}
 
 /// How many bytes of events a page of older history holds. The same as
 /// an attach's window ([`crate::daemon::REPLAY_WINDOW_BYTES`]), which the rig
