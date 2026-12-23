@@ -66,7 +66,7 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
                 // The page can hear the server's heartbeat but not that
                 // of the SSH connection beyond it. Keep trying that host.
                 ScriptError::TimedOut(_) if matches!(link, Link::Server(server) if server.over_ssh()) => {
-                    return DaemonError::Offline(format!("{host} didn't finish starting Rho. Check that its login shell doesn't wait for input."))
+                    return DaemonError::Offline(format!("Can't reach {host}. Check that it's awake and online."))
                 }
                 // The SSH and server connect paths turn this into Offline
                 // if their own heartbeat stalled during setup.

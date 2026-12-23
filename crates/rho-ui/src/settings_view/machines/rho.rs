@@ -190,7 +190,7 @@ struct Names {
     copy: SharedString,
 }
 
-// What the row says, after `lead`: an icon or a spinner.
+/// What the row says, after `lead`: an icon or a spinner.
 fn line(id: String, lead: Option<AnyElement>, text: SharedString, color: Hsla) -> impl IntoElement {
     h_flex()
         .id(SharedString::from(id))
@@ -223,7 +223,11 @@ fn render(
                 installs.update(cx, |installs, cx| installs.update(&machine, cx));
             })
     };
-    let id = format!("machine-rho-{machine}");
+    let id = if super::is_bridge(machine, cx) {
+        format!("machine-rho-{machine}")
+    } else {
+        format!("machine-update-status-{machine}")
+    };
     let status = |icon: Option<Lucide>, text: SharedString, color: Hsla| {
         let icon = icon.map(|icon| Icon::new(icon).small().text_color(color).into_any_element());
         line(id.clone(), icon, text, color)

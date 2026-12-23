@@ -229,8 +229,17 @@ impl SettingsView {
             (MachineStatus::NewerDaemon, _) => Some(
                 problem_line("machine-newer", machines::NEWER_DAEMON.into(), cx).into_any_element(),
             ),
-            (MachineStatus::Ready { version, .. }, _) if offer.is_none() => {
-                let installed = installs.restart_runs(id, version)?;
+            (MachineStatus::Ready { version, fit, .. }, _) if offer.is_none() => {
+                let installed = installs.restart_runs(id, version);
+                if *fit == machines::Fit::Older && !installed.is_some_and(machines::fit::is_enough)
+                {
+                    let text = format!(
+                        "Rho {} required. {label} has {version}.",
+                        machines::fit::needed()
+                    );
+                    return Some(fix(id, text, UpdateRho::new("machine-behind", id), cx));
+                }
+                let installed = installed?;
                 let text = format!("Running Rho {version}; Rho {installed} is installed.");
                 Some(self.restart(id, &text, cx))
             }
