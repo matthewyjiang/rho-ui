@@ -211,6 +211,16 @@ impl Links {
             .any(|[a, b]| a.is_same_connection(ends[0]) && b.is_same_connection(ends[1]))
     }
 
+    /// Has each machine still waited for asked anew once it can be.
+    fn ask_again(&mut self) {
+        self.down_at = None;
+        for peer in &mut self.peers {
+            if peer.step == Step::Waiting {
+                peer.asked = Asked::Never;
+            }
+        }
+    }
+
     fn peer_mut(&mut self, id: &DaemonId) -> Option<&mut Peer> {
         self.peers.iter_mut().find(|peer| peer.id == *id)
     }
@@ -528,7 +538,7 @@ impl Setups {
         };
         links.seen |= is_read;
         if is_back {
-            links.down_at = None;
+            links.ask_again();
         }
         links.peers.retain(|peer| !gone.contains(&peer.id));
         if waits && links.tell == Tell::Nothing {
@@ -705,7 +715,11 @@ impl Setups {
             Err(MeshError::Refused {
                 refusal: VouchRefusal::Unavailable { .. } | VouchRefusal::NoAnswer,
                 ..
-            }) => links.down_at = with_via,
+            }) => match with_via {
+                Some(since) => links.down_at = Some(since),
+                // Read as down already: they are due once it is online.
+                None => links.ask_again(),
+            },
             Err(why) => {
                 // The new machine itself lets the vouching one do less.
                 let step = match &why {

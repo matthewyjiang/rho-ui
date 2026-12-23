@@ -330,8 +330,8 @@ impl SettingsSync {
 
     /// A copy of its own from `from` to `to`, a machine just added, so two
     /// machines added at once don't wait on each other: more of the sync
-    /// `joins`, if one stopped. It reads the two
-    /// once both are connected ([`Self::catch_up`]).
+    /// `joins`, if one stopped. It reads the two once both are connected
+    /// ([`Self::catch_up`]).
     pub(crate) fn to_new_machine(
         machines: &Entity<Machines>,
         rho_settings: &Entity<RhoSettings>,
