@@ -1,7 +1,7 @@
 //! A person driving the session's browser from the panel: taking it over
 //! and handing it back, the tabs sized to the frame's box meanwhile, their
 //! mouse, wheel, keys and input method on the
-//! frame, and the toolbar's and chips' calls. rho takes input only while a
+//! frame, and the toolbar's and tabs' calls. rho takes input only while a
 //! person drives; everything here waits for the session's next browser
 //! event to show what it did, as the daemon says, but a new tab and a
 //! load, which show from the click.
@@ -87,7 +87,7 @@ pub(super) struct Driving {
     /// A URL the person typed with no tab to load it in, shown in the
     /// address while the browser starts for them and a new tab opens it.
     pub(super) opening: Option<String>,
-    /// A tab the person opened that the browser doesn't list yet: its chip,
+    /// A tab the person opened that the browser doesn't list yet: it,
     /// an empty page and the address show at once, as a local browser's do.
     pub(super) new_tab: Option<NewTab>,
     /// How many tabs the person opened, each [`NewTab`]'s ticket, so the
@@ -112,7 +112,7 @@ pub(super) struct NewTab {
     /// Which of the person's new tabs it is.
     ticket: u64,
     /// The tabs the browser listed when the person opened it: one it lists
-    /// before the daemon answers is the new tab, its chip not shown twice.
+    /// before the daemon answers is the new tab, which the row shows once.
     before: Vec<String>,
     /// The tabs the browser listed since, not in `before`: the new tab, if
     /// gone again by the time the daemon answers, closed before it showed.
@@ -161,7 +161,7 @@ struct Inputs {
 #[derive(Clone, Copy)]
 enum Refusal {
     /// At the page's foot.
-    Status,
+    Action,
     /// Floating under the address field.
     Address,
 }
@@ -229,7 +229,7 @@ impl BrowserSurface {
     pub(super) fn take_over(&mut self, cx: &mut Context<'_, Self>) {
         let viewport = self.view_size();
         self.driving.sizing = Sizing::TakingOver { asked: viewport };
-        self.act(Refusal::Status, cx, move |daemon, session| async move {
+        self.act(Refusal::Action, cx, move |daemon, session| async move {
             daemon.take_over_browser(&session, viewport).await
         });
     }
@@ -237,7 +237,7 @@ impl BrowserSurface {
     /// Hands the browser back to the agent, whose tabs rho puts back at its
     /// own size.
     pub(super) fn hand_back(&mut self, cx: &mut Context<'_, Self>) {
-        self.act(Refusal::Status, cx, |daemon, session| async move {
+        self.act(Refusal::Action, cx, |daemon, session| async move {
             daemon.hand_back_browser(&session).await
         });
     }
@@ -340,7 +340,7 @@ impl BrowserSurface {
     fn navigate_tab(&mut self, tab: String, to: BrowserDestination, cx: &mut Context<'_, Self>) {
         let shows = match to {
             BrowserDestination::Url { .. } => Refusal::Address,
-            _ => Refusal::Status,
+            _ => Refusal::Action,
         };
         let (to_tab, loaded) = (tab.clone(), tab.clone());
         let went =
@@ -421,12 +421,12 @@ impl BrowserSurface {
         // The browser reports only changes: none if its current tab, now
         // shown, stays current.
         self.sync(cx);
-        self.act(Refusal::Status, cx, move |daemon, session| async move {
+        self.act(Refusal::Action, cx, move |daemon, session| async move {
             daemon.browser_tab(&session, action).await
         });
     }
 
-    /// Opens a new tab, whose chip, empty page and address show at once,
+    /// Opens a new tab, which shows at once with an empty page and address,
     /// the address taking the keyboard: once the browser lists the tab, it
     /// shows as any tab and loads what was typed meanwhile, or the refusal
     /// says why. One opens at a time.
@@ -440,7 +440,7 @@ impl BrowserSurface {
         let ticket = self.driving.opened_tabs + 1;
         let went =
             self.act_then(
-                Refusal::Status,
+                Refusal::Action,
                 cx,
                 |daemon, session| async move {
                     daemon.browser_tab(&session, BrowserTabAction::New).await
@@ -544,8 +544,8 @@ impl BrowserSurface {
         }
     }
 
-    /// Whether the chips leave `tab` out: the browser listed it before the
-    /// daemon answered with the new tab on its way, whose chip it is.
+    /// Whether the row leaves `tab` out: the browser listed it before the
+    /// daemon answered with the new tab on its way, which it is.
     pub(super) fn hides(&self, tab: &BrowserTab) -> bool {
         self.driving
             .new_tab
@@ -560,7 +560,7 @@ impl BrowserSurface {
 
     /// Closes the session's browser, tabs and all.
     pub(super) fn close_browser(&mut self, cx: &mut Context<'_, Self>) {
-        self.act(Refusal::Status, cx, |daemon, session| async move {
+        self.act(Refusal::Action, cx, |daemon, session| async move {
             daemon.close_browser(&session).await
         });
     }
@@ -598,10 +598,10 @@ impl BrowserSurface {
             let _ = this.update(cx, |this, cx| {
                 then(this, &answer, cx);
                 cx.notify();
-                // A Status action that went shows in the next browser
+                // An action that went shows in the next browser
                 // event, and leaves alone a refusal shown since and a
                 // take-over on its way.
-                if answer.is_ok() && matches!(shows, Refusal::Status) {
+                if answer.is_ok() && matches!(shows, Refusal::Action) {
                     return;
                 }
                 let why = answer
@@ -617,7 +617,7 @@ impl BrowserSurface {
                 let browser = this.browser(cx);
                 this.settle_refusals(browser.as_ref());
                 match shows {
-                    Refusal::Status => this.driving.refused = why,
+                    Refusal::Action => this.driving.refused = why,
                     // The URL typed has its tab now, or never will.
                     Refusal::Address => {
                         this.driving.url_refused = why;

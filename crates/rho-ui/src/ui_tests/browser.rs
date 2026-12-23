@@ -12,7 +12,7 @@ use rho_ui_core::{
 };
 
 use super::*;
-use crate::right_panel::BrowserSurface;
+use crate::{machines::Hold, right_panel::BrowserSurface};
 
 /// The session's browser, running `tabs` with the agent on `current`.
 fn running(tabs: &[&str], current: &str) -> SessionBrowser {
@@ -473,6 +473,83 @@ fn a_page_that_cannot_show_offers_retry() {
     ui.wait_until("the page", |window, _, _| {
         is_visible(window, "browser-frame") && !is_visible(window, "browser-refused")
     });
+}
+
+/// A page drawn earlier stays when the daemon refuses its next watch, as
+/// for a resized panel, and says it stopped until Retry.
+#[test]
+fn a_page_that_stops_updating_stays_and_offers_retry() {
+    let (mut ui, _) = browse("browser-stopped");
+    ui.fake().refuse_browser_watches(Some("no picture"));
+    drag_panel_wide(&mut ui);
+    ui.wait_until("the page stopped", |window, _, _| {
+        is_visible(window, "browser-stopped") && is_visible(window, "browser-frame")
+    });
+    ui.shot("stopped");
+    ui.fake().refuse_browser_watches(None);
+    ui.click("browser-stopped-retry");
+    wait_for_watch(&mut ui, "tab-1");
+    ui.wait_until("the page going on", |window, _, _| {
+        is_visible(window, "browser-frame") && !is_visible(window, "browser-stopped")
+    });
+}
+
+/// While the connection waits, the person's page stays under a notice and
+/// takes no input, nor do the address, the tabs and the toolbar: all of it
+/// would act on the page once the connection moves again, unseen.
+#[test]
+fn a_page_whose_connection_waits_takes_no_input() {
+    let (mut ui, key) = browse("browser-waits");
+    let mut two = running(&["tab-1", "tab-2"], "tab-1");
+    two.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, two);
+    ui.wait_until("the person's tabs", |window, _, _| {
+        is_usable(window, "browser-new-tab") && is_visible(window, "browser-frame")
+    });
+    ui.click("browser-frame");
+    ui.wait_for_daemon("the click", |fake| inputs(fake).len() == 2);
+    assert!(page_focused(&mut ui));
+    let controls = [
+        "browser-reload",
+        "browser-url-field",
+        "browser-hand-back",
+        "browser-more",
+        "browser-new-tab",
+    ];
+    let session = |ui: &Harness, cx: &App| ui.app.read(cx).active_session().expect("a session");
+
+    let view = ui.cx.update(|cx| session(&ui, cx));
+    ui.act(|window, cx| {
+        view.update(cx, |view, cx| view.stalled(Hold::Followed, window, cx));
+    });
+    ui.wait_until("the page covered", |window, _, _| {
+        is_visible(window, "browser-down") && is_visible(window, "browser-frame")
+    });
+    ui.act(|window, _| {
+        for id in controls {
+            assert!(!is_usable(window, id), "{id}");
+        }
+        let tab = window.within("browser-tabs").find(1_usize);
+        assert_eq!(tab.disabled(), Some(true), "the other tab");
+    });
+    ui.shot("covered");
+    ui.act(|window, cx| window.press("a", cx));
+    ui.act(|window, cx| window.click("browser-frame", cx));
+    ui.act(|window, cx| window.click("browser-url", cx));
+    ui.act(|window, cx| window.press("b", cx));
+
+    ui.act(|window, cx| view.update(cx, |view, cx| view.flowing(window, cx)));
+    ui.wait_until("the page back", |window, _, _| {
+        !is_visible(window, "browser-down") && controls.into_iter().all(|id| is_usable(window, id))
+    });
+    ui.click("browser-frame");
+    ui.act(|window, cx| window.press("z", cx));
+    ui.wait_for_daemon("the next key", |fake| {
+        keys(&inputs(fake)).iter().any(|key| key.contains('z'))
+    });
+    let sent = inputs(ui.fake());
+    assert_eq!(sent.len(), 6, "two clicks and z alone: {sent:?}");
+    assert_eq!(actions(ui.fake()), []);
 }
 
 /// The person's inputs the fake daemon got, in order: mouse presses and

@@ -27,6 +27,7 @@ mod drive;
 mod frame;
 mod marks;
 mod notice;
+mod tabs;
 
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
@@ -137,7 +138,7 @@ pub(crate) struct BrowserSurface {
     width: Rc<Cell<Option<Pixels>>>,
     /// The tabs' row, as scrolled.
     tab_row: ScrollHandle,
-    revealed: Option<chrome::Revealed>,
+    revealed: Option<tabs::Revealed>,
 }
 
 /// A watch of one of the session's tabs, on one connection to its daemon.
@@ -241,12 +242,6 @@ impl BrowserSurface {
             .or_else(|| browser.tabs.first().map(|tab| tab.tab.clone()))
     }
 
-    /// Follows the agent's tab again.
-    fn follow_agent(&mut self, cx: &mut Context<'_, Self>) {
-        self.viewing = None;
-        self.sync(cx);
-    }
-
     /// Shows tab `tab`, as a browser call's Show asks, or a click on it
     /// while the agent drives, until the agent moves to another tab. The
     /// agent's tab stays its own.
@@ -254,7 +249,7 @@ impl BrowserSurface {
         let agent_on = self.browser(cx).and_then(|browser| browser.current);
         self.viewing = Some(Viewing { tab, agent_on });
         // A tab picked after New tab replaces it: the new tab shows as its
-        // own chip once the browser lists it.
+        // own tab once the browser lists it.
         self.driving.new_tab = None;
         self.sync(cx);
     }
@@ -682,6 +677,7 @@ impl BrowserSurface {
     /// none has come, nothing.
     fn view(&self, tab: &str, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
+        let connected = self.down(cx).is_none();
         let placed = self.drawn(cx).zip(self.frame_box.get());
         let on_page = |drawn: Drawn, frame_box: Bounds<Pixels>| {
             let at = drawn.origin - frame_box.origin;
@@ -697,7 +693,7 @@ impl BrowserSurface {
             on_page(drawn, frame_box)
                 // Over the page alone: the bars beside it send no input, so
                 // no cursor of theirs comes.
-                .when_some(self.page_cursor(), Styled::cursor)
+                .when_some(self.page_cursor().filter(|_| connected), Styled::cursor)
                 // A mark ends at the page's edge.
                 .overflow_hidden()
                 .child(
@@ -708,7 +704,7 @@ impl BrowserSurface {
                         .test_support(),
                 )
                 .children(self.mark(tab, drawn, window, cx))
-                .when(self.down(cx).is_some(), |page| {
+                .when(!connected, |page| {
                     page.child(
                         div()
                             .absolute()
@@ -735,7 +731,7 @@ impl BrowserSurface {
         });
         // Only the person's page takes keys. Shift+Tab from where Esc left
         // the keyboard goes back past the page, not into it again.
-        let takes_keys = self.driving(cx);
+        let takes_keys = connected && self.driving(cx);
         let released = &self.driving.released;
         let focus =
             (self.driving.focus.clone()).tab_stop(takes_keys && !released.is_focused(window));
@@ -751,17 +747,23 @@ impl BrowserSurface {
             )
             .when(takes_keys, |view| view.key_context(drive::KEY_CONTEXT))
             .track_focus(&focus)
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .relative()
-            // A press on the page lets go of the address, and of why it was
-            // refused.
-            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
-            .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
-            .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
-            .on_key_down(cx.listener(Self::key_down))
-            .on_key_up(cx.listener(|this, event, _, cx| this.key_up(event, cx)))
+            // What the page would get late, once a connection that waits
+            // moves again, it doesn't get at all.
+            .when(connected, |view| {
+                view.on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+                    // A press on the page lets go of the address, and of
+                    // why it was refused.
+                    .capture_any_mouse_down(
+                        cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)),
+                    )
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
+                    .on_scroll(cx.listener(|this, event, _, cx| this.scroll(event, cx)))
+                    .on_key_down(cx.listener(Self::key_down))
+                    .on_key_up(cx.listener(|this, event, _, cx| this.key_up(event, cx)))
+            })
             .child(
                 div()
                     .id("browser-area")
@@ -785,7 +787,7 @@ impl BrowserSurface {
     fn title_of(&self, tab: &str, cx: &App) -> Option<String> {
         let browser = self.browser(cx)?;
         let tab = browser.tabs.iter().find(|listed| listed.tab == tab)?;
-        Some(chrome::title(tab).to_owned())
+        Some(tabs::title(tab).to_owned())
     }
 }
 
@@ -901,8 +903,9 @@ impl Render for BrowserSurface {
             cx.theme().background
         };
         let toolbar = self.toolbar(tab.as_ref(), driver, ground, line, window, cx);
-        // Only a tab on screen takes the person's input.
-        let on_tab = driver.filter(|_| shown.is_some());
+        // Only a tab on screen takes the person's input, and only over a
+        // connection: one that waits would act on the page later, unseen.
+        let on_tab = driver.filter(|_| shown.is_some() && down.is_none());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let (stopped, cannot_show) = if drawn {
             (refused, None)
