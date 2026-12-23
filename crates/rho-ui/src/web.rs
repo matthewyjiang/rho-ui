@@ -21,6 +21,7 @@ mod seen;
 mod start_word;
 mod tab;
 mod typing;
+pub(crate) mod webp;
 
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
