@@ -278,7 +278,7 @@ fn an_unreadable_event_says_why_the_connection_ended() {
         is_visible(window, "unreachable-local")
             && matches!(
                 app.machine_status(&local, cx),
-                Some(MachineStatus::Failed(why)) if why != crate::app::EXITED
+                Some(MachineStatus::Failed(crate::machines::Failure { why, .. })) if why != crate::app::EXITED
             )
     });
     shoot_sidebar(&mut ui, "ended");
