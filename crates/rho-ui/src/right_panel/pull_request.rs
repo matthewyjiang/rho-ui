@@ -51,7 +51,7 @@ use self::{
     checks::{check_counts, checks},
     conversation::{open_threads, Posting},
     diagrams::DiagramState,
-    header::{identity, toolbar},
+    header::{identity, link_another, toolbar},
     link::{link_button, LinkForm, Unlinking},
     scroll::PageScroll,
 };
@@ -662,7 +662,7 @@ impl Render for PullRequestSurface {
                 &reading,
                 &shown.which,
                 &linkers,
-                own,
+                own.then(|| link_another(cx)),
                 IconLine::of(rems(0.75), window, cx),
                 cx,
             ))

@@ -413,19 +413,16 @@ impl SessionList {
         depth: usize,
         stream: Option<usize>,
     ) -> PrMember {
-        let (title, listed) = match row {
-            Some(row) => {
-                let heard = row.heard.as_ref().filter(|heard| heard.only);
-                let listed = heard.map_or(Listing::Row, |heard| {
-                    Listing::Heard(Arc::clone(&heard.machine))
-                });
-                (row.display_title(), listed)
-            }
-            None => {
-                let child = self.children.get(id);
-                let title = child.and_then(|child| child.title.as_deref());
-                (plain_title(title.unwrap_or(UNTITLED).into()), Listing::Job)
-            }
+        let (title, listed) = if let Some(row) = row {
+            let heard = row.heard.as_ref().filter(|heard| heard.only);
+            let listed = heard.map_or(Listing::Row, |heard| {
+                Listing::Heard(Arc::clone(&heard.machine))
+            });
+            (row.display_title(), listed)
+        } else {
+            let child = self.children.get(id);
+            let title = child.and_then(|child| child.title.as_deref());
+            (plain_title(title.unwrap_or(UNTITLED).into()), Listing::Job)
         };
         PrMember {
             id: id.clone(),

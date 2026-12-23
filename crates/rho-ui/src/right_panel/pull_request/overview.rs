@@ -344,7 +344,7 @@ impl PullRequestSurface {
             })
             .collect();
         let list = if rows.is_empty() {
-            Listed::Nothing(Nothing::of(!choices.is_empty()))
+            Listed::Nothing(Nothing::of(choices.len()))
         } else if overview.board {
             Listed::Rows(board(&rows, &self.under_way, cx))
         } else {
@@ -395,12 +395,12 @@ pub(super) enum Nothing {
 }
 
 impl Nothing {
-    /// Why nothing shows, given whether there are `any` PRs.
-    pub(super) fn of(any: bool) -> Self {
-        if any {
-            Self::Unmatched
-        } else {
+    /// Why nothing shows of `count` PRs.
+    pub(super) fn of(count: usize) -> Self {
+        if count == 0 {
             Self::Unlinked
+        } else {
+            Self::Unmatched
         }
     }
 }
@@ -493,63 +493,42 @@ pub(super) struct PrRow<'a> {
     pub(super) focus: Option<FocusHandle>,
 }
 
-/// A PR's row, which opens it: its title, state, name and CI. One whose
-/// summary couldn't be read says why, beside Retry where that may help.
-pub(super) fn card(
-    row: &PrRow<'_>,
+/// Has a row's PR read again.
+fn retry_button(
+    session: &SessionKey,
+    id: &PullRequestId,
     under_way: &HashMap<PrKey, PrState>,
     cx: &Context<'_, PullRequestSurface>,
+) -> Button {
+    let retrying = under_way.get(&PrKey::of(id)).is_some_and(|pr| pr.retrying);
+    let (session, id) = (session.clone(), id.clone());
+    Button::new(SharedString::from(format!("pr-retry-{}/{id}", id.host)))
+        .outline()
+        .with_size(TOOL)
+        .label("Retry")
+        .loading(retrying)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            this.retry(session.clone(), id.clone(), window, cx);
+        }))
+}
+
+/// A row's state, name and `check`.
+fn state_line(
+    row: &PrRow<'_>,
+    check: Option<(&'static str, Lucide, gpui_kit::Hsla)>,
+    cx: &App,
 ) -> Div {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    let PrRow {
-        pr, session, shape, ..
-    } = *row;
-    let id = pr.id.clone();
-    let (state, icon, color) = look(group(pr), cx);
-    let title = title(pr);
+    let PrRow { pr, shape, .. } = *row;
+    let (_, icon, color) = look(group(pr), cx);
     let name = match row.naming {
-        Naming::Number => format!("#{}", id.number),
-        Naming::Repository => format!("{} #{}", id.name, id.number),
-        Naming::Full => full_name(&id),
+        Naming::Number => format!("#{}", pr.id.number),
+        Naming::Repository => format!("{} #{}", pr.id.name, pr.id.number),
+        Naming::Full => full_name(pr.id),
     };
-    let trouble = pr.link.and_then(|link| link.trouble.as_ref());
-    let check = Standing::of(pr.summary, trouble).check;
-    let check = check.map(|check| check_shown(check, cx));
-    let mut label = format!("{}  {title} · {state}", full_name(&id));
-    if let Some((words, ..)) = check {
-        label.push_str(" · ");
-        label.push_str(words);
-    }
-    if let Some(why) = &pr.trouble {
-        label.push_str(" · ");
-        label.push_str(why);
-    }
-    if let Some(whose) = &row.whose {
-        label.push('\n');
-        label.push_str(whose);
-    }
-    let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
-    let retry = trouble
-        .filter(|_| unread.is_some())
-        .is_some_and(retry_helps)
-        .then(|| {
-            let id = id.clone();
-            let session = session.clone();
-            let retrying = under_way.get(&PrKey::of(&id)).is_some_and(|pr| pr.retrying);
-            Button::new(SharedString::from(format!("pr-retry-{}/{id}", id.host)))
-                .outline()
-                .with_size(TOOL)
-                .label("Retry")
-                .loading(retrying)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.retry(session.clone(), id.clone(), window, cx);
-                }))
-        });
-    let line = h_flex()
+    h_flex()
         .gap_1()
         .text_xs()
-        .text_color(muted)
+        .text_color(cx.theme().muted_foreground)
         .map(|this| match shape {
             Shape::Row => {
                 this.child(Icon::new(icon).small().text_color(color).flex_shrink_0())
@@ -557,7 +536,7 @@ pub(super) fn card(
                         div()
                             .min_w_0()
                             // Beside a session's name, that one gives way.
-                            .when(row.naming != Naming::Full, |this| this.flex_shrink_0())
+                            .when(row.naming != Naming::Full, gpui_kit::Styled::flex_shrink_0)
                             .truncate()
                             .child(name),
                     )
@@ -580,13 +559,51 @@ pub(super) fn card(
         })
         .when(pr.trouble.is_some() && pr.summary.is_some(), |this| {
             this.child("· Stale")
-        });
+        })
+}
+
+/// A PR's row, which opens it: its title, state, name and CI. One whose
+/// summary couldn't be read says why, beside Retry where that may help.
+pub(super) fn card(
+    row: &PrRow<'_>,
+    under_way: &HashMap<PrKey, PrState>,
+    cx: &Context<'_, PullRequestSurface>,
+) -> Div {
+    let theme = cx.theme();
+    let muted = theme.muted_foreground;
+    let PrRow {
+        pr, session, shape, ..
+    } = *row;
+    let id = pr.id.clone();
+    let (state, ..) = look(group(pr), cx);
+    let title = title(pr);
+    let trouble = pr.link.and_then(|link| link.trouble.as_ref());
+    let check = Standing::of(pr.summary, trouble).check;
+    let check = check.map(|check| check_shown(check, cx));
+    let mut label = format!("{}  {title} · {state}", full_name(&id));
+    if let Some((words, ..)) = check {
+        label.push_str(" · ");
+        label.push_str(words);
+    }
+    if let Some(why) = &pr.trouble {
+        label.push_str(" · ");
+        label.push_str(why);
+    }
+    if let Some(whose) = &row.whose {
+        label.push('\n');
+        label.push_str(whose);
+    }
+    let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
+    let retry = trouble
+        .filter(|_| unread.is_some())
+        .is_some_and(retry_helps)
+        .then(|| retry_button(session, &id, under_way, cx));
     let whose = row.whose.clone();
     let (beside, under) = match shape {
         Shape::Row => (whose, None),
         Shape::Card => (None, whose),
     };
-    let line = line.when_some(beside, |this, whose| {
+    let line = state_line(row, check, cx).when_some(beside, |this, whose| {
         this.w_full()
             .min_w_0()
             .child("·")

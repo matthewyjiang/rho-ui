@@ -62,8 +62,7 @@ fn unlink_button(linkers: &[Linker], cx: &Context<'_, PullRequestSurface>) -> Op
             let from = one
                 .title
                 .as_ref()
-                .map(|title| format!(" from “{title}”"))
-                .unwrap_or_default();
+                .map_or_else(String::new, |title| format!(" from “{title}”"));
             let session = one.session.clone();
             let unlink = button(format!("Unlink{from}{}", watch(one)).into());
             let unlink = unlink.on_click(cx.listener(move |this, _, window, cx| {
@@ -102,13 +101,24 @@ fn unlink_button(linkers: &[Linker], cx: &Context<'_, PullRequestSurface>) -> Op
     }
 }
 
-/// Back to the session's PRs, the current identity and its actions. Unlink
-/// is from `linkers`; `own` says whether the PR is the panel's session's.
+/// Links another PR to the panel's session.
+pub(super) fn link_another(cx: &Context<'_, PullRequestSurface>) -> Button {
+    Button::new("pull-request-link")
+        .ghost()
+        .with_size(TOOL)
+        .icon(Lucide::Link)
+        .accessibility_label("Link another pull request")
+        .tooltip("Link another pull request")
+        .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx)))
+}
+
+/// Back to the session's PRs, the current identity and its actions:
+/// `link_another`, if it has one, and Unlink, from `linkers`.
 pub(super) fn toolbar(
     reading: &Reading<'_>,
     which: &Which,
     linkers: &[Linker],
-    own: bool,
+    link_another: Option<Button>,
     line: IconLine,
     cx: &Context<'_, PullRequestSurface>,
 ) -> impl IntoElement {
@@ -142,17 +152,7 @@ pub(super) fn toolbar(
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             )
         })
-        .when(asks && own, |this| {
-            this.child(
-                Button::new("pull-request-link")
-                    .ghost()
-                    .with_size(TOOL)
-                    .icon(Lucide::Link)
-                    .accessibility_label("Link another pull request")
-                    .tooltip("Link another pull request")
-                    .on_click(cx.listener(|this, _, window, cx| this.start_linking(window, cx))),
-            )
-        })
+        .when(asks, |this| this.children(link_another))
         .when(asks, |this| this.children(unlink_button(linkers, cx)))
         .when(asks, |this| this.child(refresh_button(cx)));
     h_flex()

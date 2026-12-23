@@ -19,8 +19,8 @@ use rho_ui_core::{
 use super::{
     header::Linker,
     overview::{
-        agent_link, board_of, card, group, lane, look, Fold, Listed, Nothing, Overview, PrRow,
-        Shape, Work, GROUPS,
+        agent_link, board_of, card, group, lane, look, Filters, Fold, Listed, Nothing, Overview,
+        PrRow, Shape, Work, GROUPS,
     },
     *,
 };
@@ -41,6 +41,15 @@ struct Drawn<'a> {
 impl Drawn<'_> {
     fn is_open(&self, fold: &Fold) -> bool {
         self.finding || self.overview.is_open(fold)
+    }
+
+    fn chevron(&self, fold: &Fold) -> Icon {
+        let icon = if self.is_open(fold) {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        };
+        Icon::new(icon).xsmall()
     }
 
     /// Whose `pr` is, for its row; `None` for the panel's own session's.
@@ -88,13 +97,13 @@ impl PullRequestSurface {
         let drawn = Drawn {
             tree,
             overview,
-            finding: !query.is_empty() || overview.filters != Default::default(),
+            finding: !query.is_empty() || overview.filters != Filters::default(),
             naming: Naming::of(&found),
             lead: list
                 .row(&self.session)
                 .is_some_and(|row| row.kind == Kind::Lead),
         };
-        let any = !found.is_empty();
+        let count = found.len();
         found.retain(|pr| {
             let work = || {
                 let row = list.row(&tree.members[pr.owner].id);
@@ -111,7 +120,7 @@ impl PullRequestSurface {
             self.missing(tree, &gone, cx)
         };
         if found.is_empty() && missing.is_none() {
-            return (work, Listed::Nothing(Nothing::of(any)));
+            return (work, Listed::Nothing(Nothing::of(count)));
         }
         let rows = if overview.board {
             self.tree_board(&found, &drawn, cx)
@@ -135,11 +144,11 @@ impl PullRequestSurface {
         card(&row, &self.under_way, cx)
     }
 
-    /// `prs` as rows, which say whose each is where `names` it.
+    /// `prs` as rows, each with `whose` it is.
     fn pr_rows(
         &self,
         prs: &[TreePr<'_>],
-        names: bool,
+        whose: impl Fn(&TreePr<'_>) -> Option<SharedString>,
         drawn: &Drawn<'_>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
@@ -150,7 +159,7 @@ impl PullRequestSurface {
                 pr: &choice_of(pr, drawn.tree),
                 session: &drawn.tree.members[pr.owner].id,
                 naming: drawn.naming,
-                whose: drawn.whose(pr).filter(|_| names),
+                whose: whose(pr),
                 shape: Shape::Row,
                 focus: Some(focus.clone()),
             };
@@ -183,9 +192,11 @@ impl PullRequestSurface {
             let open = drawn.is_open(&fold);
             v_flex()
                 .when(!drawn.finding, |this| {
-                    this.child(fold_line(&fold, words, open, cx))
+                    this.child(fold_line(&fold, words, drawn, cx))
                 })
-                .when(open, |this| this.child(self.pr_rows(prs, true, drawn, cx)))
+                .when(open, |this| {
+                    this.child(self.pr_rows(prs, |pr| drawn.whose(pr), drawn, cx))
+                })
         };
         let drafts = (!list.drafts.is_empty()).then(|| {
             let words = match list.drafts.len() {
@@ -207,17 +218,17 @@ impl PullRequestSurface {
             }
             let open = drawn.is_open(&key);
             v_flex()
-                .child(stream_line(&key, ended, open, drawn, cx))
+                .child(stream_line(&key, ended, drawn, cx))
                 // Its line names the workstream for all.
                 .when(open, |this| {
-                    this.child(self.pr_rows(&ended.prs, false, drawn, cx))
+                    this.child(self.pr_rows(&ended.prs, |_| None, drawn, cx))
                 })
         });
         v_flex()
             .px_2()
             .pb_3()
             .when(!list.open.is_empty(), |this| {
-                this.child(self.pr_rows(&list.open, true, drawn, cx))
+                this.child(self.pr_rows(&list.open, |pr| drawn.whose(pr), drawn, cx))
             })
             .children(drafts)
             .children(unread)
@@ -262,11 +273,11 @@ impl PullRequestSurface {
                 .child(label)
                 .child(quiet(prs.len().to_string(), cx));
             let header = if folds {
-                fold_button(&fold, open, cx)
+                fold_button(&fold, drawn, cx)
                     .h_6()
                     .px_1()
                     .accessibility_label(format!("{label} · {}", prs.len()))
-                    .child(line.child(div().flex_1()).child(chevron(open)))
+                    .child(line.child(div().flex_1()).child(drawn.chevron(&fold)))
                     .into_any_element()
             } else {
                 line.px_1().into_any_element()
@@ -483,17 +494,8 @@ fn loading(cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-fn chevron(open: bool) -> Icon {
-    let icon = if open {
-        Lucide::ChevronDown
-    } else {
-        Lucide::ChevronRight
-    };
-    Icon::new(icon).xsmall()
-}
-
 /// The button of a line that opens and closes `fold`.
-fn fold_button(fold: &Fold, open: bool, cx: &Context<'_, PullRequestSurface>) -> Button {
+fn fold_button(fold: &Fold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestSurface>) -> Button {
     let id: SharedString = match fold {
         Fold::Drafts => "pr-drafts".into(),
         Fold::Unread => "pr-unread".into(),
@@ -504,7 +506,7 @@ fn fold_button(fold: &Fold, open: bool, cx: &Context<'_, PullRequestSurface>) ->
     Button::new(id)
         .ghost()
         .w_full()
-        .aria_expanded(open)
+        .aria_expanded(drawn.is_open(&fold))
         .on_click(cx.listener(move |this, _, _, cx| {
             if let Some(overview) = &mut this.overview {
                 overview.toggle(&fold);
@@ -517,10 +519,10 @@ fn fold_button(fold: &Fold, open: bool, cx: &Context<'_, PullRequestSurface>) ->
 fn fold_line(
     fold: &Fold,
     words: SharedString,
-    open: bool,
+    drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> Button {
-    fold_button(fold, open, cx)
+    fold_button(fold, drawn, cx)
         .h_7()
         .px_2()
         .accessibility_label(words.clone())
@@ -530,7 +532,7 @@ fn fold_line(
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(chevron(open))
+                .child(drawn.chevron(fold))
                 .child(words),
         )
 }
@@ -540,7 +542,6 @@ fn fold_line(
 fn stream_line(
     fold: &Fold,
     ended: &EndedPrs<'_>,
-    open: bool,
     drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> AnyElement {
@@ -573,7 +574,7 @@ fn stream_line(
             .child(count.to_string())
     });
     let label = format!("{name} · {}", words_of(ended, cx));
-    fold_button(fold, open, cx)
+    fold_button(fold, drawn, cx)
         .h_7()
         .px_2()
         .accessibility_label(label.clone())
@@ -584,7 +585,7 @@ fn stream_line(
                     .flex_shrink_0()
                     .gap_2()
                     .when(!ended.loading, |this| this.children(counts))
-                    .child(chevron(open)),
+                    .child(drawn.chevron(fold)),
             ),
         )
         .into_any_element()

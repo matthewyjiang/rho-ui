@@ -49,7 +49,7 @@ impl RowKeys {
     /// `rows`, each with its handle, on the page that `scroll` scrolls.
     pub(super) fn rows(&self, rows: Vec<(FocusHandle, AnyElement)>, scroll: &ScrollHandle) -> Rows {
         Rows {
-            rows,
+            all: rows,
             scroll: scroll.clone(),
             reveals: self.has_moved,
         }
@@ -57,7 +57,7 @@ impl RowKeys {
 }
 
 pub(super) struct Rows {
-    rows: Vec<(FocusHandle, AnyElement)>,
+    all: Vec<(FocusHandle, AnyElement)>,
     scroll: ScrollHandle,
     /// Whether the row with the keyboard scrolls into view.
     reveals: bool,
@@ -68,15 +68,15 @@ impl Rows {
     /// those Tab goes to next from any of them, from the row with the
     /// keyboard, and from what is above and below the list.
     fn drawn(&self, bounds: Bounds<Pixels>, height: Pixels, window: &Window) -> BTreeSet<usize> {
-        let Some(last) = self.rows.len().checked_sub(1) else {
+        let Some(last) = self.all.len().checked_sub(1) else {
             return BTreeSet::new();
         };
         let mut drawn = BTreeSet::from([0, last]);
         let view = window.content_mask().bounds;
-        if view.top() < bounds.bottom() && view.bottom() > bounds.top() {
-            let row_at = |y: Pixels| ((y - bounds.top()) / height).max(0.) as usize;
-            drawn.extend(row_at(view.top()).saturating_sub(1)..=row_at(view.bottom()) + 1);
-        }
+        drawn.extend((0..=last).filter(|&ix| {
+            let top = bounds.top() + height * ix;
+            top + height * 2. >= view.top() && top - height <= view.bottom()
+        }));
         if let Some(focused) = self.focused(window) {
             drawn.extend(focused.saturating_sub(1)..=focused + 1);
         }
@@ -85,7 +85,7 @@ impl Rows {
     }
 
     fn focused(&self, window: &Window) -> Option<usize> {
-        self.rows
+        self.all
             .iter()
             .position(|(handle, _)| handle.is_focused(window))
     }
@@ -112,13 +112,13 @@ impl Element for Rows {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let space = size(AvailableSpace::MinContent, AvailableSpace::MinContent);
-        let first = self.rows.first_mut();
+        let first = self.all.first_mut();
         let height = first.map_or(Pixels::ZERO, |(_, row)| {
             row.layout_as_root(space, window, cx).height
         });
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (height * self.rows.len()).into();
+        style.size.height = (height * self.all.len()).into();
         style.flex_shrink = 0.;
         (window.request_layout(style, None, cx), height)
     }
@@ -139,7 +139,7 @@ impl Element for Rows {
             AvailableSpace::Definite(height),
         );
         for &ix in &drawn {
-            let (_, row) = &mut self.rows[ix];
+            let (_, row) = &mut self.all[ix];
             row.layout_as_root(space, window, cx);
             let origin = bounds.origin + point(Pixels::ZERO, height * ix);
             row.prepaint_at(origin, window, cx);
@@ -165,7 +165,7 @@ impl Element for Rows {
         cx: &mut App,
     ) {
         for &ix in &*drawn {
-            self.rows[ix].1.paint(window, cx);
+            self.all[ix].1.paint(window, cx);
         }
     }
 }
