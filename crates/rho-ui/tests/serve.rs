@@ -19,7 +19,7 @@ use rho_ui_core::{
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
         wire::{self, Holds, RestartState, SettingsFile, StateWrite, UpdateAsk, UpdateStatus},
-        ServerUpdate, SharedNews, SharedState, NO_SERVER,
+        NoUpdate, ServerUpdate, SharedNews, SharedState, NO_SERVER,
     },
     Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate, GuestPackError,
     GuestPackSource, OfferState, OpenWith, Redial, RhoInstall, Runtime, ServerTarget,
@@ -660,8 +660,9 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
             trust_offs: 0,
         });
     }
-    drop(shared.writer);
-    block_on(shared.done.wait());
+    assert!(!shared.writer.saved_settings());
+    block_on(shared.writer.synced());
+    assert!(shared.writer.saved_settings());
 
     let db = rusqlite::Connection::open(home.join(".local/state/rho-ui/state.sqlite3"))
         .expect("the state database");
@@ -1414,6 +1415,7 @@ fn a_page_the_server_refused_is_told_that_nothing_is_saved() {
     assert!(!page
         .writer
         .write(settings("ui_scale = 110\n", "ui_scale = 90\n")));
+    assert!(!page.writer.saved_settings());
 }
 
 /// What GitHub answers a server that looks for a release: version 99.0.0,
@@ -1566,7 +1568,10 @@ fn the_server_restarts_into_an_update_with_the_same_address_and_key() {
 
     // The page from before still has the key, and is of another version.
     let refused = block_on(old.open_update()).expect_err("an old page");
-    assert_eq!(refused.redial(), Redial::Cut, "{refused:?}");
+    assert!(
+        matches!(refused, NoUpdate::Updated { schema: Some(_) }),
+        "{refused:?}"
+    );
     // The new server answered, so the old one has collected its scripts.
     let alive = Command::new("kill").args(["-0", running.trim()]).output();
     assert!(!alive.expect("kill runs").status.success(), "{running}");

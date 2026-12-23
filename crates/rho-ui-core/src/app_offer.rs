@@ -48,16 +48,15 @@ pub enum OfferState {
 }
 
 impl AppOffer {
-    /// Puts what a check found in `offer`, and says whether it did. It
-    /// replaces an offer to install, or one that failed to, but not one
-    /// installing or installed. When only the Rho the release needs couldn't
-    /// be read, the offer keeps what it knew of that, if it is of the same
-    /// release. So does one that says why installing that release failed.
-    /// One of a later release starts anew, without the command that puts the
-    /// old version back.
-    pub fn check_found(offer: &mut Option<Self>, newer: Option<NewerRelease>) -> bool {
+    /// Puts what a check found in `offer`. It replaces an offer to install,
+    /// or one that failed to, but not one installing or installed. When only
+    /// the Rho the release needs couldn't be read, the offer keeps what it
+    /// knew of that, if it is of the same release. So does one that says why
+    /// installing that release failed. One of a later release starts anew,
+    /// without the command that puts the old version back.
+    pub fn check_found(offer: &mut Option<Self>, newer: Option<NewerRelease>) {
         if offer.as_ref().is_some_and(|offer| !offer.installable()) {
-            return false;
+            return;
         }
         let before = offer.take();
         *offer = newer.map(|newer| {
@@ -71,7 +70,6 @@ impl AppOffer {
                 state,
             }
         });
-        true
     }
 
     /// Whether it can be installed now: it's out, or installing it failed.

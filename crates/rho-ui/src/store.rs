@@ -141,6 +141,11 @@ pub(crate) enum Key {
     LastSession,
     /// The draft on screen, by its ID, in a page's own database.
     LastDraft,
+    /// The version of the page that last loaded itself anew for its server's
+    /// update, in a page's own database.
+    Reloaded,
+    /// What that lost, in words, for the page after it to say; as above.
+    LostInUpdate,
     /// `open` or `collapsed`; see [`crate::sidebar::SidebarLayout`].
     SidebarLayout,
     /// The open sidebar's width in rems; see
@@ -195,6 +200,8 @@ impl Key {
             Key::WindowGeometry => "window-geometry",
             Key::LastSession => "last-session",
             Key::LastDraft => "last-draft",
+            Key::Reloaded => "reloaded",
+            Key::LostInUpdate => "lost-in-update",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
             Key::LeadsFold => "leads-fold",
@@ -323,7 +330,7 @@ impl StateDb {
     }
 
     /// [`image`] of it.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn image(&self, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
         image(&mut self.connection.borrow_mut(), leave_out)
     }
@@ -500,7 +507,7 @@ pub(crate) const WITHOUT_UNSENT: &str = "DELETE FROM unsent; DELETE FROM unsent_
 
 /// Leaves out of an [`image`] what is attached to messages not sent, which
 /// can come to megabytes, and the messages that are nothing else.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", test))]
 pub(crate) const WITHOUT_ATTACHMENTS: &str =
     "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = '';";
 

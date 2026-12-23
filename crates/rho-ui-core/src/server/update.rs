@@ -3,14 +3,12 @@
 use futures::{channel::mpsc, StreamExt as _};
 
 use super::{
+    heartbeat,
     wire::{self, UpdateAsk, UpdateStatus},
-    ws::{self, Frame},
+    ws::{self, Frame, Unopened},
     ServerTarget,
 };
-use crate::{
-    exec::{on_io, spawn_io},
-    DaemonError,
-};
+use crate::exec::{on_io, spawn_io};
 
 /// Follows the server's own update, and asks for it. Dropping it closes the
 /// connection.
@@ -20,25 +18,52 @@ pub struct ServerUpdate {
     statuses: mpsc::UnboundedReceiver<UpdateStatus>,
 }
 
+/// Why [`ServerTarget::open_update`] has none to follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoUpdate {
+    /// The server can't be reached: trying again may.
+    Away,
+    /// The server is of another version than this page, which works again
+    /// once it is loaded anew.
+    Updated {
+        /// The state databases that version reads, if it says
+        /// ([`wire::SCHEMA_HEADER`]).
+        schema: Option<i32>,
+    },
+    /// The server refuses this page for good.
+    Refused,
+}
+
 impl ServerTarget {
     /// Opens a connection that follows the server's own update.
     ///
     /// # Errors
     ///
-    /// [`DaemonError::Offline`] if the server can't be reached,
-    /// [`DaemonError::Unreachable`] if it refuses this page.
-    pub async fn open_update(&self) -> Result<ServerUpdate, DaemonError> {
+    /// As [`NoUpdate`] says.
+    pub async fn open_update(&self) -> Result<ServerUpdate, NoUpdate> {
         let server = self.link();
-        on_io(async move {
+        let opened = on_io(async move {
             let (send, receive) = ws::open(&server.url(wire::UPDATE, &[]), &server.target)
                 .await
-                .map_err(|error| server.target.refused(error))?;
+                .map_err(|error| match error {
+                    Unopened::Away(_) => NoUpdate::Away,
+                    Unopened::Updated(schema) => NoUpdate::Updated { schema },
+                    Unopened::Refused(_) | Unopened::Page(_) => NoUpdate::Refused,
+                })?;
+            let pulse = heartbeat::start(&server.target);
             let (asks, asked) = mpsc::unbounded();
             let (told, statuses) = mpsc::unbounded();
-            spawn_io(relay(send, receive, asked, told));
+            spawn_io(async move {
+                tokio::select! {
+                    () = relay(send, receive, asked, told) => {}
+                    // The network went dark, which closes nothing here.
+                    () = pulse.lost() => {}
+                }
+            });
             Ok(ServerUpdate { asks, statuses })
         })
-        .await?
+        .await;
+        opened.unwrap_or(Err(NoUpdate::Away))
     }
 }
 
@@ -81,6 +106,11 @@ impl ServerUpdate {
     /// or the server said something else.
     pub async fn next(&mut self) -> Option<UpdateStatus> {
         self.statuses.next().await
+    }
+
+    /// Where [`Self::ask`] sends, for who can't hold this.
+    pub fn asks(&self) -> mpsc::UnboundedSender<UpdateAsk> {
+        self.asks.clone()
     }
 
     /// Asks the server for `ask`; over a connection that closed, nothing.

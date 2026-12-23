@@ -73,7 +73,7 @@ fn the_shelves_make_room_for_the_updates_entry() {
 }
 
 /// A fake daemon from before rho 3.11, which can't update rho.
-fn older_daemon() -> FakeDaemon {
+pub(super) fn older_daemon() -> FakeDaemon {
     FakeDaemon::start(Script {
         host: HostMethods::Missing,
         ..Script::default()
@@ -83,7 +83,7 @@ fn older_daemon() -> FakeDaemon {
 /// Writes a fake rho 3.1.0 in `dir` that offers 3.2.0 as `rho update`
 /// installs it, as rho on Windows from 3.10 does too, until it updated,
 /// and fails to while a file `fail` sits next to it. Returns the program.
-fn write_updatable_rho(dir: &Path) -> PathBuf {
+pub(super) fn write_updatable_rho(dir: &Path) -> PathBuf {
     let rho = dir.join(if cfg!(windows) { "rho.cmd" } else { "rho" });
     if cfg!(windows) {
         let script = [
