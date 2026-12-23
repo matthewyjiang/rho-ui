@@ -196,7 +196,8 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
     });
     ui.fake().history_pages(HistoryPages::Served);
 
-    let cases: [Case; 7] = [
+    let cases: [Case; 8] = [
+        (0, 0., &[], 1, &[Wheel(-60.)]),
         (0, 4., &[], 1, &[Wheel(30.)]),
         (1, 10., &[], 1, &[Wheel(30.)]),
         (6, 30., &[], 1, &[Wheel(30.)]),

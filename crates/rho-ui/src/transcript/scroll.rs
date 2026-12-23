@@ -341,11 +341,12 @@ impl Scroll {
     }
 
     /// How far the wheel was turned since then, unless a step's details took
-    /// it.
+    /// it, which leaves the list where it was. So may Kit, while the items
+    /// around one put somewhere have no height yet.
     fn take_turned(&self, cx: &App) -> Pixels {
         let Wheel { turned, from } = self.wheel.get();
         self.rests(cx);
-        if self.listed(cx) == from {
+        if self.put.get().is_none() && self.listed(cx) == from {
             Pixels::ZERO
         } else {
             turned
