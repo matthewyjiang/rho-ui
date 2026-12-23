@@ -12,6 +12,8 @@
     <link rel="icon" type="image/svg+xml" href="../../../assets/icon-small.svg">
     <style>
       html, body { margin: 0; height: 100%; overflow: hidden; background: #1e1e22; }
+      /* No pull-to-refresh, which would drop files not sent yet. */
+      html { overscroll-behavior: none; }
       /* GPUI holds the canvas at its full height under an on-screen keyboard. */
       canvas { position: relative; top: var(--shown-top, 0); height: var(--shown, 100%) !important; }
       #loading { color: #9a9aa4; font: 14px system-ui, sans-serif; position: absolute; inset: 0;
@@ -128,14 +130,18 @@
         return device;
       };
       // While an on-screen keyboard covers part of the page, the canvas is
-      // what still shows, so the app lays itself out above the keyboard. Not
-      // while zoomed in, when what shows is a part of the page as well.
+      // what still shows, so the app lays itself out above the keyboard. It
+      // also keeps to what shows of a page scrolled up, as iOS can leave one
+      // once the keyboard is gone (WebKit bug 329518). Not while zoomed in,
+      // when what shows is a part of the page as well.
       const shown = globalThis.visualViewport;
       const fit = () => {
         const { style, clientHeight } = document.documentElement;
-        const covered = Math.abs(shown.scale - 1) < 0.001 && shown.height < clientHeight - 1;
-        style.setProperty("--shown", covered ? `${shown.height}px` : "100%");
-        style.setProperty("--shown-top", covered ? `${shown.pageTop}px` : "0");
+        const zoomed = Math.abs(shown.scale - 1) >= 0.001;
+        const top = zoomed ? 0 : Math.max(shown.pageTop, 0);
+        const height = zoomed ? clientHeight : Math.min(shown.height, clientHeight - top);
+        style.setProperty("--shown", height < clientHeight - 1 ? `${height}px` : "100%");
+        style.setProperty("--shown-top", `${top}px`);
       };
       if (shown) for (const changed of ["resize", "scroll"]) {
         shown.addEventListener(changed, fit);
