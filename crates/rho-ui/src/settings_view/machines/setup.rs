@@ -20,7 +20,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, Hsla, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
+    IntoElement as _, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use rho_ui_core::sync::{Diff, GroupKind, RowKey};
 use rho_ui_core::{AuthKind, AuthStatus};

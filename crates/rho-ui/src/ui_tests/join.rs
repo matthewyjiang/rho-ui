@@ -142,6 +142,7 @@ fn pairing_with_one_machine_adds_the_others() {
     shots(&mut ui, "pair");
 
     ui.click("add-machine");
+    super::add_setup::leave_setup(&mut ui);
     let ids = [&mac, &lab, &vps, &nas].map(|machine| machine.fake.daemon_id().to_string());
     let [mac_id, lab_id, vps_id, nas_id] = ids.clone();
     ui.wait_until("each machine's outcome", move |window, _, _| {
