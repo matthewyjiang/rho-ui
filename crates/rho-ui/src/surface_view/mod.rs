@@ -21,9 +21,9 @@ use std::collections::{HashMap, HashSet};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::{
-    div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window,
+    div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
+    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use rho_ui_core::surface::{Action, MediaKind, Node, Pointer, SurfaceStore, SurfaceTree, Target};
 use serde_json::Value;
