@@ -76,7 +76,7 @@ use rho_ui_core::agent_settings::{ModelSelection, SettingKey, SettingValue};
 use rho_ui_core::{
     provider_mark, Capability, Choices, Daemon, DaemonError, Engine, HandoffAsk, Kind, Mark,
     ModelChoice, ModelRef, OptionChange, PermissionMode, ProviderEntry, ReasoningLevel, Runtime,
-    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedSessionChange,
+    RuntimeInfo, RuntimeModels, SessionId, SessionOptions, StartedMode, StartedSessionChange,
     StartedSessionDefaults, Switch, CONVERSATION_MODEL,
 };
 
@@ -91,7 +91,7 @@ use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
-use crate::rho_settings::{Loaded, RhoSettings};
+use crate::rho_settings::{LeadsRunOn, Loaded, RhoSettings};
 use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
@@ -423,8 +423,7 @@ impl SessionSettings {
     /// grouped by runtime. A daemon before rho 3.10 lists none, and the
     /// picker keeps the session's own models alone; a first list that
     /// fails does too until the panel opens again, and a later one keeps
-    /// the runtimes listed before. A lead lists them for the sessions it
-    /// starts alone.
+    /// the runtimes listed before.
     fn list_runtimes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let daemon = self.daemon.clone();
         self.list_again = false;
@@ -575,7 +574,7 @@ impl SessionSettings {
             && unlisted
             && matches!(self.asked_models, ModelAsk::Unasked)
             && self.runtimes_task.is_none()
-            && matches!(self.others(), Others::Switch(_));
+            && matches!(self.others(cx), Others::Switch(_));
         if !wanted {
             return;
         }
@@ -648,7 +647,7 @@ impl SessionSettings {
         let kind = agent.map_or(Kind::Session, Kind::of);
         if self.kind != kind {
             self.kind = kind;
-            // A lead switches to no other runtime.
+            // An open lead switches to no other runtime.
             self.show_catalog(window, cx);
             self.ask_models(window, cx);
         }
@@ -914,6 +913,14 @@ impl SessionSettings {
     /// levels they can reason at, and the modes they can open in.
     fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
         let info = (started.runtime()).and_then(|runtime| self.runtime_info(runtime));
+        let mut modes = self.started_modes(started);
+        let lacks_classifier = self.started_lack_classifier(started, cx);
+        let auto_chosen = started.mode() == StartedMode::Chosen(PermissionMode::Auto);
+        // Auto stays listed while it is chosen, as rho lists it for a
+        // session's own.
+        if lacks_classifier && !auto_chosen {
+            modes.retain(|mode| *mode != PermissionMode::Auto);
+        }
         started::Shown {
             defaults: started.clone(),
             unavailable: info
@@ -933,20 +940,33 @@ impl SessionSettings {
                 })
             }),
             levels: self.started_levels(started, cx),
-            modes: self.started_modes(started),
+            modes,
+            needs_classifier: lacks_classifier && auto_chosen,
         }
     }
 
+    /// Whether the sessions it starts run on rho's loop, and rho there has
+    /// no model for the classifier Auto needs. rho lists Auto among its
+    /// loop's modes all the same, then refuses it.
+    fn started_lack_classifier(&self, started: &StartedSessionDefaults, cx: &App) -> bool {
+        started.runtime() == Some(Runtime::Rho)
+            && self.config.as_ref().is_some_and(|config| {
+                let settings = config.settings.read(cx);
+                settings.lacks_classifier(&config.machine)
+            })
+    }
+
     /// The modes the sessions it starts can be chosen to open in: those
-    /// their runtime takes. On the session's own runtime these are the
-    /// session's, which leave out a mode the config can't run, and so they
-    /// are where the daemon doesn't say.
+    /// their runtime takes, as the daemon lists them. On the session's own
+    /// runtime, unless that is rho's loop, these are the session's, and so
+    /// they are where the daemon doesn't say. A session on rho's loop goes
+    /// on leaving Auto out if it opened with no classifier model.
     fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
         let own = (self.shown.as_ref())
             .and_then(SessionOptions::permission_mode)
             .map_or(&[][..], Choices::available);
         (started.runtime())
-            .filter(|runtime| *runtime != self.runtime())
+            .filter(|runtime| *runtime == Runtime::Rho || *runtime != self.runtime())
             .and_then(|runtime| self.runtime_info(runtime)?.permission_modes())
             .unwrap_or(own)
             .to_vec()
@@ -991,13 +1011,17 @@ impl SessionSettings {
 
     /// What the picker does with a runtime other than the session's: a
     /// draft's opens again on it; an open session switches to it where its
-    /// engine can, but a lead, whose agent runs on rho's loop alone.
-    fn others(&self) -> Others {
+    /// engine can, but a lead, which would be one no longer.
+    fn others(&self, cx: &App) -> Others {
         let switches = self.engine.unavailable(Capability::SwitchRuntime).is_none();
         match self.scope {
-            Scope::Draft => Others::Reopen,
-            Scope::Lead => Others::Fixed(Fixed::Lead),
-            Scope::Session if self.kind == Kind::Lead => Others::Fixed(Fixed::Lead),
+            Scope::Draft | Scope::Lead => Others::Reopen,
+            Scope::Session if self.kind == Kind::Lead => {
+                Others::Fixed(match (self.runtime(), self.leads_run_on(cx)) {
+                    (Runtime::Rho, LeadsRunOn::Rho) => Fixed::Lead,
+                    _ => Fixed::NewSessionsOnly,
+                })
+            }
             Scope::Session if switches => Others::Switch(match self.asked_models {
                 ModelAsk::Unasked | ModelAsk::Asking { .. } => Probe::Asking,
                 ModelAsk::Asked => Probe::Failed,
@@ -1019,7 +1043,7 @@ impl SessionSettings {
                 attempts: self.installs.read(cx).attempts(&self.daemon),
                 signed_out: self.signed_out(&listed.runtimes, cx),
                 engine: self.engine.clone(),
-                others: self.others(),
+                others: self.others(cx),
             }),
         };
         let target = match self.picking_started() {
@@ -1040,9 +1064,8 @@ impl SessionSettings {
             },
             None => Target::Session,
         };
-        // A lead runs on rho's loop alone: its own list is rho's models.
         let runtimes = match (self.scope, &target) {
-            (Scope::Lead, Target::Session) => Listing::None,
+            (Scope::Lead, Target::Session) => self.for_a_lead(runtimes, cx),
             _ => runtimes,
         };
         Some(Catalog {
@@ -1055,6 +1078,32 @@ impl SessionSettings {
             providers: ProviderNames(self.provider_entries().to_vec()),
             availability: self.allowed,
         })
+    }
+
+    /// Where a new lead can run on the session's machine, as far as is known.
+    fn leads_run_on(&self, cx: &App) -> LeadsRunOn {
+        if !self.daemon.info().runs_agents_on_runtimes() {
+            return LeadsRunOn::Rho;
+        }
+        (self.config.as_ref()).map_or(LeadsRunOn::Unread, |config| {
+            config.settings.read(cx).leads_run_on(&config.machine)
+        })
+    }
+
+    /// Of `runtimes`, those a new lead can run on: rho's loop, and Claude
+    /// Code where the daemon says so. With rho's loop alone, its models need
+    /// no heading.
+    fn for_a_lead(&self, runtimes: Listing, cx: &App) -> Listing {
+        match (self.leads_run_on(cx), runtimes) {
+            (LeadsRunOn::Rho, _) => Listing::None,
+            (LeadsRunOn::Unread, _) => Listing::Loading,
+            (LeadsRunOn::ClaudeCode, Listing::Listed(mut runtimes)) => {
+                (runtimes.listed)
+                    .retain(|info| matches!(info.runtime(), Runtime::Rho | Runtime::ClaudeCode));
+                Listing::Listed(runtimes)
+            }
+            (LeadsRunOn::ClaudeCode, runtimes) => runtimes,
+        }
     }
 
     /// Makes the picker list what [`Self::catalog`] says.
@@ -1496,6 +1545,9 @@ impl SessionSettings {
             self.list_again = true;
         } else if self.runtimes != RuntimeList::Unsupported {
             self.list_runtimes(window, cx);
+        }
+        if let (Scope::Lead, Some(config)) = (self.scope, &self.config) {
+            (config.settings).update(cx, |settings, cx| settings.read_leads(&config.machine, cx));
         }
         if self.picking != Picking::Own {
             self.set_picking(Picking::Own, window, cx);

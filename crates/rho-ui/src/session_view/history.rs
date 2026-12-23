@@ -69,8 +69,9 @@ pub(super) struct History {
     /// Where the transcript goes once the replay the last select set off
     /// has caught up: the select replaced every row it drew.
     land: Option<Viewport>,
-    /// Where the user left the view dropped before this one, until the
-    /// session's rows are there ([`SessionView::take_place`]).
+    /// Where the user left the view dropped before this one, or was as a
+    /// replay replaced its rows, until the session's rows are there
+    /// ([`SessionView::take_place`]).
     pub(super) left: Option<Viewport>,
     /// What the last move left to say, above the composer.
     notice: Option<Notice>,
@@ -80,6 +81,11 @@ pub(super) struct History {
 }
 
 impl History {
+    /// Whether the replay under way ends where the last select asked.
+    pub(super) fn lands(&self) -> bool {
+        self.land.is_some()
+    }
+
     /// Whether no move is on its way, and none left something to say or
     /// undo.
     pub(super) fn is_settled(&self) -> bool {

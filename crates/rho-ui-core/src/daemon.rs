@@ -576,6 +576,14 @@ impl DaemonInfo {
             .contains(&DaemonFeature::StartedSessionRuntimes)
     }
 
+    /// Whether it runs an agent written for rho's own loop, such as
+    /// [`LEAD_AGENT`], on another runtime too (`agent_runtimes`, rho 3.30
+    /// on). Whether it runs a given one there is that agent's to say
+    /// ([`Daemon::leads_run_on_claude_code`]).
+    pub fn runs_agents_on_runtimes(&self) -> bool {
+        self.features.contains(&DaemonFeature::AgentRuntimes)
+    }
+
     /// Whether it takes [`StartedSessionChange::Reasoning`]
     /// (`started_session_reasoning`): an earlier daemon refuses it.
     pub fn chooses_started_reasoning(&self) -> bool {
@@ -1432,7 +1440,7 @@ fn session_setup() -> rho_protocol::SessionSetup {
 /// in about 5 s cold on the plane-geo netem rig, where a whole replay of a
 /// p99 one took minutes. The entries before them page in on scroll
 /// ([`Daemon::history`]). A daemon from before windows replays it all.
-const REPLAY_WINDOW_BYTES: u64 = 64 * 1024;
+pub(crate) const REPLAY_WINDOW_BYTES: u64 = 64 * 1024;
 
 /// The window every attach and observe asks for, local or remote alike.
 fn window() -> ReplayWindow {
@@ -1778,7 +1786,8 @@ impl Daemon {
     }
 
     /// Opens a new session as [`LEAD_AGENT`] in `cwd`, the lead's own
-    /// folder, which must exist, whose tools reach `added_dirs` too: the
+    /// folder, which must exist, opened `with` its runtime and what is asked
+    /// of it, whose tools reach `added_dirs` too: the
     /// projects it may work in, which its first turn knows and its options
     /// list ([`crate::Session::added_dirs`]). It is followed and saved as
     /// [`Self::new_session`] says: the directories are saved with it at its
@@ -1788,20 +1797,44 @@ impl Daemon {
     ///
     /// Fails if `cwd` or one of `added_dirs` is not an absolute path to an
     /// existing directory, the daemon's rho has no lead agent (an older rho
-    /// refuses it as an unknown agent), or the connection is gone.
+    /// refuses it as an unknown agent) or can't run it on `with`'s runtime,
+    /// or the connection is gone. A daemon that runs agents on rho's own
+    /// loop alone ([`DaemonInfo::runs_agents_on_runtimes`]) isn't asked for
+    /// another.
     pub async fn new_lead(
         &self,
         cwd: &Path,
         added_dirs: &[PathBuf],
+        with: OpenWith,
     ) -> Result<SessionSetup, DaemonError> {
-        self.open_session(
-            cwd,
-            Some(LEAD_AGENT),
-            Checkout::Local,
-            added_dirs,
-            OpenWith::on(Runtime::Rho),
-        )
-        .await
+        // One before rho 3.10 would open it on rho's loop without a word.
+        if let Some(runtime) = with.runtime.external() {
+            if !self.info().runs_agents_on_runtimes() {
+                return Err(DaemonError::Refused(format!(
+                    "Rho there is too old to run a lead on {}.",
+                    runtime.name()
+                )));
+            }
+        }
+        self.open_session(cwd, Some(LEAD_AGENT), Checkout::Local, added_dirs, with)
+            .await
+    }
+
+    /// Whether a new lead can run on Claude Code: the daemon runs agents on
+    /// other runtimes, and lists it for the [`LEAD_AGENT`] a lead's folder
+    /// loads, which may be the user's own.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't list its agents or the connection is gone.
+    pub async fn leads_run_on_claude_code(&self) -> Result<bool, DaemonError> {
+        if !self.info().runs_agents_on_runtimes() {
+            return Ok(false);
+        }
+        let listed = self.agents(None).await?;
+        Ok((listed.iter().flat_map(|listed| &listed.agents))
+            .find(|agent| agent.id == LEAD_AGENT)
+            .is_some_and(|lead| lead.runtimes.contains(&Runtime::ClaudeCode.to_wire())))
     }
 
     /// Sends `rho/session/new` as `agent`, or the default agent with `None`,

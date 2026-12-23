@@ -556,7 +556,7 @@ impl Transcript {
     pub(crate) fn find(&mut self, query: &str, entries: &[Entry], cx: &mut App) {
         let was = self.find.hits.current();
         self.search_all(query, entries, cx);
-        let top = self.scroller.read(cx).logical_scroll_top().item_ix;
+        let top = self.scroll.top(cx).item_ix;
         let items = Rc::clone(&self.items);
         let timeline = &self.timeline;
         self.find.hits.pick(|entry, hit| {
@@ -585,8 +585,7 @@ impl Transcript {
             self.reveal(entries, None, cx);
         } else if let Some(row) = self.timeline.row_of(from) {
             let item = self.items.borrow().of(row..row + 1).start;
-            self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+            self.scroll.to_item(item, cx);
         }
         // As in `find`: the last query's current match let its row grow.
         if let Some(row) = was.and_then(|at| self.timeline.row_of(at.entry)) {
@@ -1021,8 +1020,7 @@ impl Transcript {
         };
         let follows = self.scroller.read(cx).is_following_tail();
         if follows || was.and_then(item_of) != Some(item) {
-            self.scroller
-                .update(cx, |scroller, cx| scroller.scroll_to_item(item, cx));
+            self.scroll.to_item(item, cx);
         }
         self.find.start_only = !self.find.start_only;
         self.find.reveal.set(Some(cx.background_executor().now()));

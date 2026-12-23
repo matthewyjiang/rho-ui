@@ -165,7 +165,8 @@ jobs:
 
       # A cold build takes 8 to 13 minutes a step, almost all of it
       # dependencies, so keep them even when a test fails. Bump the key's v
-      # to start every OS over from a cold build.
+      # to start every OS over from a cold build: here, in the macOS lookup
+      # below and in the browser job.
       #
       # Only main saves. A PR reads main's cache (with a new Cargo.lock,
       # main's closest), and its own copies, 1.3 to 1.9 GB an OS, pushed
@@ -185,6 +186,29 @@ jobs:
           cache-on-failure: true
           shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard != 2 }}
+
+      # Only a macOS run restores macOS's cache, about every 8th merge, so
+      # past 10 GB GitHub evicts it early, as the least recently used: 14 of
+      # 23 macOS jobs on 2026-12-22 found none and took 30 min, not 10. A
+      # lookup counts as a use and downloads nothing (run 51262911477). Every
+      # run does it, PRs too, as every run uses the other caches.
+      #
+      # It finds the cache only by the very paths rust-cache saves on macOS,
+      # which its log lists under "Cache Paths", and the key above.
+      - name: Mark macOS's cache as used
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          lookup-only: true
+          key: v0-rust-v2-profile-${{ steps.profile.outputs.hash }}-check-Darwin-arm64-
+          path: |
+            /Users/runner/.cargo/bin
+            /Users/runner/.cargo/.crates.toml
+            /Users/runner/.cargo/.crates2.json
+            /Users/runner/.cargo/registry
+            /Users/runner/.cargo/git
+            /Users/runner/work/rho-ui/rho-ui/target
 
       # Builds use the ci profile (Cargo.toml): dev without debug info.
       - run: cargo fmt --all --check

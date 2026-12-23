@@ -3,14 +3,49 @@
 //! before them, a page at a time, newest page first.
 
 use rho_protocol::methods::SessionHistoryResponse;
-use rho_protocol::EntryId;
+use rho_protocol::{EntryId, SessionEvent};
 
 use super::{unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, Wake};
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Earlier(pub(crate) EntryId);
+///
+/// Two are the same if their entries are, whatever the page may hold.
+#[derive(Clone, Debug)]
+pub struct Earlier {
+    pub(crate) through: EntryId,
+    /// How many bytes of events that page may hold.
+    pub(crate) page_bytes: u64,
+}
+
+impl PartialEq for Earlier {
+    fn eq(&self, other: &Self) -> bool {
+        self.through == other.through
+    }
+}
+
+impl Eq for Earlier {}
+
+/// How many bytes of events a page of older history holds. The same as
+/// an attach's window ([`crate::daemon::REPLAY_WINDOW_BYTES`]), which the rig
+/// measured to arrive in about 5 s on plane wifi.
+const PAGE_BYTES: u64 = crate::daemon::REPLAY_WINDOW_BYTES;
+
+/// The most a page holds. A page without a prompt is the middle of a turn,
+/// which shows folded, so a scroll goes past it at once: each next one holds
+/// twice as much, up to this, so that a turn of 640 KiB takes 4 round trips
+/// rather than 10.
+const LONG_TURN_PAGE_BYTES: u64 = 4 * PAGE_BYTES;
+
+impl Earlier {
+    /// The entry before what an attach replayed.
+    pub(crate) fn new(through: EntryId) -> Self {
+        Self {
+            through,
+            page_bytes: PAGE_BYTES,
+        }
+    }
+}
 
 /// A page of a session's older history ([`crate::Daemon::history`]), for
 /// [`Session::prepend_history`].
@@ -28,6 +63,15 @@ pub struct HistoryPage {
 impl HistoryPage {
     /// The page the daemon answered a request `through` with.
     pub(crate) fn from_wire(through: Earlier, page: SessionHistoryResponse) -> Self {
+        let prompted = page
+            .events
+            .iter()
+            .any(|sent| matches!(sent.event, SessionEvent::UserMessage { .. }));
+        let page_bytes = if prompted {
+            PAGE_BYTES
+        } else {
+            (through.page_bytes * 2).min(LONG_TURN_PAGE_BYTES)
+        };
         let events = page
             .events
             .into_iter()
@@ -46,7 +90,10 @@ impl HistoryPage {
         Self {
             through,
             events,
-            earlier: page.earlier.map(Earlier),
+            earlier: page.earlier.map(|through| Earlier {
+                through,
+                page_bytes,
+            }),
         }
     }
 }

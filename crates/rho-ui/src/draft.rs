@@ -47,7 +47,9 @@
 //! moves the draft's session there, as a session's draft's does. The title
 //! bar names the picks the lead will reach. The first message starts the
 //! lead in a folder of its own, named from the message, the same way,
-//! reaching those projects; a pick its machine lacks stays out.
+//! reaching those projects; a pick its machine lacks stays out. One that
+//! continues a lead ([`DraftView::continue_lead`]) starts in that lead's
+//! folder instead, where its brief is.
 //!
 //! A draft with a message comes back in the next run ([`unsent`]).
 
@@ -56,7 +58,7 @@ mod unsent;
 pub(crate) use unsent::SavedDraft;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -87,11 +89,11 @@ use crate::{
     folders::ReadError,
     machines::{MachineId, Machines, Place, SessionKey},
     no_project::Root,
-    onboarding,
+    onboarding::{self, StuckAgents},
     project_picker::{Pick, PickerEvent, ProjectPicker, Start},
     project_stack::{self, session_projects},
     projects::Projects,
-    rho_settings::{Model, RhoSettings},
+    rho_settings::{LeadsRunOn, Model, RhoSettings},
     session_list::{NEW_LEAD, NEW_SESSION},
     session_settings::{
         way_on, Asker, Availability, InstallNotice, Installed, NeedsBypass, Scope, SessionSettings,
@@ -175,6 +177,18 @@ impl DraftSettings {
     }
 }
 
+/// The lead that a draft goes on from, as its runtime lost its
+/// conversation: the new one works in its folder, where its brief is.
+pub(crate) struct Continued {
+    pub(crate) folder: Place,
+    /// What it ran on, or the draft did as it left the folder's machine,
+    /// where the next session opens on it.
+    pub(crate) runtime: Runtime,
+    /// The mode, likewise: the machine's own may be one the runtime can't
+    /// run.
+    pub(crate) mode: Option<PermissionMode>,
+}
+
 #[derive(PartialEq, Eq)]
 struct Destination {
     checkout: Checkout,
@@ -249,13 +263,17 @@ pub(crate) struct DraftView {
     runtime: Runtime,
     /// Whether `runtime` was picked for the draft.
     runtime_picked: bool,
+    /// The lead that a lead's draft goes on from.
+    continued: Option<Continued>,
     /// Whether the draft's message is one of rho's own commands, which no
-    /// agent runs ([`Self::needs_rho`]).
+    /// agent runs ([`Self::agents`]).
     rho_command: bool,
     /// What was picked with `runtime`, for the session that opens there.
     picked: Picked,
     /// The runtime of the session that was open before a move to another,
-    /// until the session on that one opens: a refused open goes back to it.
+    /// or for a lead's draft that moved to another machine, what that one
+    /// starts leads on, until the session on the other opens: a refused
+    /// open goes back to it.
     fallback: Option<Runtime>,
     /// Why the runtime the draft moved to refused to open, to show once the
     /// session on its `fallback` opens.
@@ -418,6 +436,7 @@ impl DraftView {
             error: None,
             runtime: Runtime::Rho,
             runtime_picked: false,
+            continued: None,
             rho_command: false,
             picked: Picked::default(),
             fallback: None,
@@ -437,6 +456,44 @@ impl DraftView {
     /// The runtime the draft's session opens on.
     pub(crate) fn runtime(&self) -> Runtime {
         self.runtime
+    }
+
+    /// Has a new lead's draft go on from `lead`, which worked in `projects`,
+    /// by index into the workspaces.
+    pub(crate) fn continue_lead(
+        &mut self,
+        lead: Continued,
+        projects: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.continued = Some(lead);
+        self.take_continued_mode();
+        self.picker
+            .update(cx, |picker, cx| picker.give_picks(projects, window, cx));
+    }
+
+    /// Whether its lead goes on from another, on whatever machine.
+    pub(crate) fn continues(&self) -> bool {
+        self.continued.is_some()
+    }
+
+    /// The folder its lead continues in, if it goes on from another on the
+    /// machine the draft is on.
+    pub(crate) fn continued_folder(&self) -> Option<&Path> {
+        self.continued_here().map(|lead| &*lead.folder.path)
+    }
+
+    fn continued_here(&self) -> Option<&Continued> {
+        (self.continued.as_ref()).filter(|lead| lead.folder.machine == self.cwd.machine)
+    }
+
+    /// Has the draft's next session open in the mode of the lead it goes on
+    /// from, on that one's machine.
+    fn take_continued_mode(&mut self) {
+        if let Some(mode) = self.continued_here().map(|lead| lead.mode) {
+            self.kept.mode = mode;
+        }
     }
 
     /// The root of the folders for sessions in no project that the draft's
@@ -691,7 +748,9 @@ impl DraftView {
     /// one it had, and puts the keyboard back in the composer
     /// ([`Self::take_keyboard`]). On another machine it opens on what that
     /// one starts sessions on: the runtime picked here may not run there,
-    /// and a rho before 3.10 would ignore it and run its own.
+    /// and a rho before 3.10 would ignore it and run its own. A lead's asks
+    /// for the one picked, which only a rho that can run it takes
+    /// ([`Daemon::new_lead`]), and falls back.
     fn relocate(
         &mut self,
         cwd: Place,
@@ -703,7 +762,17 @@ impl DraftView {
         let remote = self.machines.read(cx).upload_label(&cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
-        if cwd.machine != self.cwd.machine {
+        let moved = cwd.machine != self.cwd.machine;
+        let mut taken = moved.then(|| self.runtime_to_take(cx)).flatten();
+        if moved {
+            let mode = self.shown(cx).mode;
+            let here = &self.cwd.machine;
+            if let Some(lead) =
+                (self.continued.as_mut()).filter(|lead| lead.folder.machine == *here)
+            {
+                lead.runtime = self.runtime;
+                lead.mode = mode;
+            }
             self.set_runtime(Runtime::Rho, window, cx);
             self.runtime_picked = false;
             self.picked = Picked::default();
@@ -717,7 +786,30 @@ impl DraftView {
         self.cwd = cwd;
         self.workspace = workspace;
         self.fallback = None;
+        if moved {
+            self.take_continued_mode();
+            // A machine between may have run no lead there.
+            let back = self
+                .continued_here()
+                .and_then(|lead| lead.runtime.external());
+            taken = taken.or(back.map(|runtime| (runtime, None)));
+        }
+        if let Some((runtime, model)) = taken {
+            self.fallback = Some(self.starts_on(cx)).filter(|there| *there != runtime);
+            self.pick_runtime(runtime, window, cx);
+            self.picked.model = model;
+        }
         self.replace_session(cx);
+    }
+
+    /// The runtime picked for a lead's draft, with its model, which it asks
+    /// another machine for as it moves there.
+    fn runtime_to_take(&self, cx: &App) -> Option<(Runtime, Option<ModelRef>)> {
+        let picked = self.kind == Kind::Lead && self.runtime_picked;
+        let runtime = self.runtime.external().filter(|_| picked)?;
+        let shown = Some(self.shown(cx)).filter(|shown| shown.runtime == runtime);
+        let model = self.picked.model.clone();
+        Some((runtime, model.or_else(|| shown?.model)))
     }
 
     /// Lets the open session go, unfollowed and unsaved, and asks the app
@@ -931,7 +1023,7 @@ impl DraftView {
     /// the runtime they are for.
     pub(crate) fn settle_runtime(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let waits = self.restored.is_some() && self.queued.is_some();
-        if self.runtime_picked || self.needs_rho() || waits {
+        if self.runtime_picked || self.rho_command || waits {
             return;
         }
         let runtime = self.starts_on(cx);
@@ -940,16 +1032,36 @@ impl DraftView {
         }
     }
 
-    /// Whether only rho's own loop will do, unless the user picks another:
-    /// for a lead, or a message that is rho's command.
-    pub(crate) fn needs_rho(&self) -> bool {
-        self.kind == Kind::Lead || self.rho_command
+    /// The agents the draft can start on: none for a message that is rho's
+    /// command, and at most Claude Code for a lead, where its machine's rho
+    /// is known to run leads there.
+    pub(crate) fn agents(&self, cx: &App) -> StuckAgents {
+        let runs_leads = || {
+            (self.rho_settings.as_ref())
+                .is_some_and(|settings| runs_leads(&self.cwd.machine, settings.read(cx)))
+        };
+        match self.kind {
+            _ if self.rho_command => StuckAgents::None,
+            Kind::Session => StuckAgents::Any,
+            Kind::Lead if runs_leads() => StuckAgents::ClaudeCode,
+            Kind::Lead => StuckAgents::None,
+        }
     }
 
-    /// What the draft's machine starts sessions on now.
+    /// Whether the draft can start on the agent its machine's setup just
+    /// ended with.
+    pub(crate) fn takes_agent(&self, cx: &App) -> bool {
+        match self.agents(cx) {
+            StuckAgents::None => false,
+            StuckAgents::ClaudeCode => self.starts_on(cx) == Runtime::ClaudeCode,
+            StuckAgents::Any => true,
+        }
+    }
+
+    /// What the draft's machine starts sessions of its kind on now.
     fn starts_on(&self, cx: &App) -> Runtime {
         self.rho_settings.as_ref().map_or(Runtime::Rho, |settings| {
-            onboarding::starts_on(&self.cwd.machine, settings.read(cx), cx)
+            starts_on(self.kind, &self.cwd.machine, settings.read(cx), cx)
         })
     }
 
@@ -987,7 +1099,6 @@ impl DraftView {
         // The daemon may refuse a setting the message was to run with.
         let differs = self.queued.is_some()
             && (self.restored_settings()).is_some_and(|kept| !kept.fits(session.options()));
-        // A lead runs as rho's lead agent, on rho's own loop.
         let scope = match self.kind {
             Kind::Session => Scope::Draft,
             Kind::Lead => Scope::Lead,
@@ -1083,6 +1194,8 @@ impl DraftView {
         let machine = self.cwd.machine.clone();
         let daemon = (self.rho_settings.as_ref())
             .filter(|_| why.cause == Cause::Refused && self.runtime != Runtime::Rho)
+            // An install doesn't make up for a rho too old for the lead.
+            .filter(|_| self.agents(cx) != StuckAgents::None)
             .and_then(|settings| settings.read(cx).daemon(&machine));
         let install = daemon.map(|daemon| {
             let runtime = self.runtime;
@@ -1469,6 +1582,28 @@ impl DraftView {
         }
         cx.notify();
     }
+}
+
+/// What a new draft of `kind` on `machine` starts on when no one picked a
+/// runtime: as [`onboarding::starts_on`] says for a session, and for a lead,
+/// rho's own loop unless that is Claude Code and the machine's rho runs
+/// leads on it.
+pub(crate) fn starts_on(
+    kind: Kind,
+    machine: &MachineId,
+    settings: &RhoSettings,
+    cx: &App,
+) -> Runtime {
+    match (kind, onboarding::starts_on(machine, settings, cx)) {
+        (Kind::Session, runtime) => runtime,
+        (Kind::Lead, Runtime::ClaudeCode) if runs_leads(machine, settings) => Runtime::ClaudeCode,
+        (Kind::Lead, _) => Runtime::Rho,
+    }
+}
+
+/// Whether `machine`'s rho is known to run leads on Claude Code.
+fn runs_leads(machine: &MachineId, settings: &RhoSettings) -> bool {
+    settings.leads_run_on(machine) == LeadsRunOn::ClaudeCode
 }
 
 /// Why the app couldn't open a draft's session.

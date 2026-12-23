@@ -28,7 +28,7 @@ use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, RuntimeInfo,
+    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, Runtime, RuntimeInfo,
     RuntimeSignInState, CONVERSATION_MODEL,
 };
 
@@ -47,11 +47,19 @@ use machine::{
     MethodKind, Models, Place, Presence, Provider, Rho, Scope, Step,
 };
 
+/// The agents a draft can start on besides rho's own loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum StuckAgents {
+    None,
+    ClaudeCode,
+    Any,
+}
+
 /// What the setup opened from a failed draft must suit.
 #[derive(Clone, Copy)]
 pub(crate) struct Stuck {
-    /// It runs only on rho's own loop, so no agent is offered.
-    pub(crate) needs_rho: bool,
+    /// The agents it can start on, which alone are offered.
+    pub(crate) agents: StuckAgents,
     /// The permission mode it asks for, if not the machine's own.
     pub(crate) mode: Option<PermissionMode>,
 }
@@ -402,11 +410,10 @@ impl Onboarding {
             None | Some(Loaded::Reading | Loaded::Failed(_)) => None,
         };
         let mode = reopened.and_then(|stuck| stuck.mode).or(opens_in);
-        let agents = match reopened {
-            Some(Stuck {
-                needs_rho: true, ..
-            }) => Some(Vec::new()),
-            Some(_) | None => self
+        let suits = reopened.map_or(StuckAgents::Any, |stuck| stuck.agents);
+        let mut agents = match suits {
+            StuckAgents::None => Some(Vec::new()),
+            StuckAgents::ClaudeCode | StuckAgents::Any => self
                 .found
                 .iter()
                 .find(|found| found.machine == *machine)
@@ -414,6 +421,9 @@ impl Onboarding {
                 .map(|agents| self.with_attempts(agents, machine, cx))
                 .map(|agents| self.with_sign_ins(agents, machine, cx)),
         };
+        if let (StuckAgents::ClaudeCode, Some(agents)) = (suits, &mut agents) {
+            agents.retain(|agent| agent.runtime == Runtime::ClaudeCode);
+        }
         let models = match self.listed(machine, cx) {
             Listing::Ready(models) => {
                 Models::Listed(models.into_iter().map(|(model, _)| model).collect())

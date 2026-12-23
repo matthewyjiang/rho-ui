@@ -74,18 +74,8 @@ fn entry_id(entry: &Entry) -> Option<&str> {
 impl Transcript {
     /// Where the transcript is scrolled now, over `entries` as drawn.
     pub(crate) fn viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
-        let scroller = self.scroller.read(cx);
-        if !scroller.is_scrolled_up() {
+        let Some((entry, part)) = self.top_entry(cx) else {
             return Viewport::Tail;
-        }
-        let top = scroller.logical_scroll_top();
-        let items = self.items.borrow();
-        let Some(place) = items.locate(top.item_ix) else {
-            return Viewport::Tail;
-        };
-        let entry = match &self.timeline.rows()[place.row] {
-            Row::Message(entry) => *entry,
-            Row::Work(range) => range.start,
         };
         let anchor = EntryAnchor::new(&entries[entry]);
         Viewport::Reading(Anchor {
@@ -94,20 +84,69 @@ impl Transcript {
                 .filter(|entry| anchor.matches(entry))
                 .count(),
             entry: anchor,
-            part: place.part,
-            offset: top.offset_in_item,
+            part,
+            offset: self.scroll.top(cx).offset_in_item,
         })
+    }
+
+    /// The entry whose row is at the view's top, or the first of a run of
+    /// work, and which of the row's list items is, unless the transcript is
+    /// at its end.
+    fn top_entry(&self, cx: &App) -> Option<(usize, usize)> {
+        if !self.scroll.is_scrolled_up(cx) {
+            return None;
+        }
+        let place = self.items.borrow().locate(self.scroll.top(cx).item_ix)?;
+        let entry = match &self.timeline.rows()[place.row] {
+            Row::Message(entry) => *entry,
+            Row::Work(range) => range.start,
+        };
+        Some((entry, place.part))
+    }
+
+    fn lists_steps_at_top(&self, cx: &App) -> bool {
+        let top = self.items.borrow().locate(self.scroll.top(cx).item_ix);
+        top.and_then(|place| self.steps.get(place.row))
+            .is_some_and(|steps| steps.is_open())
+    }
+
+    /// Where the user reads over `shown`, the entries as drawn, which
+    /// `replayed` replaces from entry `from` on: `None` above that, where
+    /// the rows stay, and if `replayed` is of another conversation there.
+    pub(crate) fn place_over_replay(
+        &self,
+        shown: &[Entry],
+        replayed: &[Entry],
+        from: usize,
+        cx: &App,
+    ) -> Option<Viewport> {
+        let (top, _) = self.top_entry(cx).filter(|(top, _)| *top >= from)?;
+        let viewport = self.lasting_viewport(shown, cx);
+        let Viewport::Reading(anchor) = &viewport else {
+            return None;
+        };
+        let replays = || replayed.iter().any(|entry| anchor.entry.matches(entry));
+        // It starts later than the user reads, with the same history before.
+        let starts_later = || {
+            let first = replayed.first().map(EntryAnchor::new);
+            first.is_some_and(|first| shown[top..].iter().any(|entry| first.matches(entry)))
+        };
+        (replays() || starts_later()).then_some(viewport)
     }
 
     /// [`Self::viewport`], for a transcript built anew: a wake, a handoff,
     /// a child and a notice without an ID may replay other than they came
     /// live, or not at all, so for one at the top stands the next entry
-    /// with an ID that has a row.
+    /// with an ID that has a row. Steps listed at the top are folded then, so
+    /// their row is read from its start.
     pub(crate) fn lasting_viewport(&self, entries: &[Entry], cx: &App) -> Viewport {
-        let viewport = self.viewport(entries, cx);
-        let Viewport::Reading(anchor) = &viewport else {
+        let mut viewport = self.viewport(entries, cx);
+        let Viewport::Reading(anchor) = &mut viewport else {
             return viewport;
         };
+        if self.lists_steps_at_top(cx) {
+            anchor.offset = Pixels::ZERO;
+        }
         let EntryAnchor::Other(top) = &anchor.entry else {
             return viewport;
         };
@@ -144,11 +183,9 @@ impl Transcript {
             Viewport::Tail => None,
             Viewport::Reading(anchor) => self.locate_anchor(&anchor, entries),
         };
-        self.scroller.update(cx, |scroller, cx| {
-            if !offset.is_some_and(|offset| scroller.scroll_to_offset(offset, cx)) {
-                scroller.scroll_to_end(cx);
-            }
-        });
+        if !offset.is_some_and(|offset| self.scroll.to(offset, cx)) {
+            self.scroll.to_end(cx);
+        }
     }
 
     /// Whether `viewport`'s row is among `entries`' rows.
