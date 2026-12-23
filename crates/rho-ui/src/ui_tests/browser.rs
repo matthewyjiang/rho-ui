@@ -476,22 +476,32 @@ fn a_page_that_cannot_show_offers_retry() {
 }
 
 /// A page drawn earlier stays when the daemon refuses its next watch, as
-/// for a resized panel, and says it stopped until Retry.
+/// for a resized panel, and says it stopped until Retry. It takes no input
+/// meanwhile, as the person can't see what it does.
 #[test]
 fn a_page_that_stops_updating_stays_and_offers_retry() {
     let (mut ui, _) = browse("browser-stopped");
+    take_over(&mut ui);
     ui.fake().refuse_browser_watches(Some("no picture"));
     drag_panel_wide(&mut ui);
     ui.wait_until("the page stopped", |window, _, _| {
         is_visible(window, "browser-stopped") && is_visible(window, "browser-frame")
     });
     ui.shot("stopped");
+    ui.act(|window, cx| window.click("browser-frame", cx));
     ui.fake().refuse_browser_watches(None);
     ui.click("browser-stopped-retry");
     wait_for_watch(&mut ui, "tab-1");
     ui.wait_until("the page going on", |window, _, _| {
         is_visible(window, "browser-frame") && !is_visible(window, "browser-stopped")
     });
+    ui.click("browser-frame");
+    ui.act(|window, cx| window.press("z", cx));
+    ui.wait_for_daemon("the key", |fake| {
+        keys(&inputs(fake)).iter().any(|key| key.contains('z'))
+    });
+    let sent = inputs(ui.fake());
+    assert_eq!(sent.len(), 4, "the last click and z alone: {sent:?}");
 }
 
 /// While the connection waits, the person's page stays under a notice and
@@ -516,9 +526,12 @@ fn a_page_whose_connection_waits_takes_no_input() {
         "browser-more",
         "browser-new-tab",
     ];
-    let session = |ui: &Harness, cx: &App| ui.app.read(cx).active_session().expect("a session");
 
-    let view = ui.cx.update(|cx| session(&ui, cx));
+    let app = ui.app.clone();
+    let view = ui
+        .cx
+        .update(|cx| app.read(cx).active_session())
+        .expect("a session is open");
     ui.act(|window, cx| {
         view.update(cx, |view, cx| view.stalled(Hold::Followed, window, cx));
     });

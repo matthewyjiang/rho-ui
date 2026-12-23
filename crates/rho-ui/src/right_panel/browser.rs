@@ -491,12 +491,12 @@ impl BrowserSurface {
     /// suit the area as it is now, which may have changed while it was
     /// asked for.
     fn set_state(&mut self, state: Watch, cx: &mut Context<'_, Self>) {
-        // A refused watch waits for Retry or a resize: asking again by
-        // itself, it would be refused over and over.
-        let live = matches!(state, Watch::Live(_));
         if let Some(watch) = &mut self.watch {
+            // A refused watch waits for Retry or a resize: asking again by
+            // itself, it would be refused over and over.
+            let refused = matches!(state, Watch::Failed(_));
             watch.state = state;
-            if live {
+            if !refused {
                 self.refit(cx);
             }
         }
@@ -535,9 +535,6 @@ impl BrowserSurface {
             window.scale_factor(),
         );
         let (entity, focus) = (cx.entity(), self.driving.focus.clone());
-        // Until the next draw the frame still has the keyboard after a
-        // refusal took it off screen: text is no input to a hidden page.
-        let hidden = self.cannot_show().is_some();
         canvas(
             move |bounds, _, cx| {
                 frame_box.set(Some(bounds));
@@ -554,10 +551,7 @@ impl BrowserSurface {
                 if driver != BrowserDriver::User {
                     return;
                 }
-                if !hidden {
-                    let handler = ElementInputHandler::new(bounds, entity.clone());
-                    window.handle_input(&focus, handler, cx);
-                }
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 // Raw GPUI: a div hears only the pointer over it, and a
                 // drag goes on past the frame until its button comes up.
                 let moves = entity.clone();
@@ -591,6 +585,13 @@ impl BrowserSurface {
             Link::Reconnecting | Link::Waiting(_) => Some(Down::Reconnecting),
             Link::Lost | Link::Refused(_) => Some(Down::Lost),
         }
+    }
+
+    /// Whether the page is on screen as it now is. Input to one that isn't,
+    /// its watch refused or its connection down, would act on it unseen,
+    /// some of it only once a stalled connection moves again.
+    fn is_live(&self, cx: &App) -> bool {
+        self.down(cx).is_none() && self.watch_refused().is_none()
     }
 
     /// Retry, which watches the page again.
@@ -648,7 +649,7 @@ impl BrowserSurface {
     fn ring(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         let theme = cx.theme();
         let typing = self.driving.focus.is_focused(window);
-        (self.driving(cx) && self.down(cx).is_none()).then(|| {
+        (self.driving(cx) && self.is_live(cx)).then(|| {
             let ring = div()
                 .id("browser-ring")
                 .test_support()
@@ -677,7 +678,7 @@ impl BrowserSurface {
     /// none has come, nothing.
     fn view(&self, tab: &str, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
-        let connected = self.down(cx).is_none();
+        let live = self.is_live(cx);
         let placed = self.drawn(cx).zip(self.frame_box.get());
         let on_page = |drawn: Drawn, frame_box: Bounds<Pixels>| {
             let at = drawn.origin - frame_box.origin;
@@ -693,7 +694,7 @@ impl BrowserSurface {
             on_page(drawn, frame_box)
                 // Over the page alone: the bars beside it send no input, so
                 // no cursor of theirs comes.
-                .when_some(self.page_cursor().filter(|_| connected), Styled::cursor)
+                .when_some(self.page_cursor().filter(|_| live), Styled::cursor)
                 // A mark ends at the page's edge.
                 .overflow_hidden()
                 .child(
@@ -704,7 +705,7 @@ impl BrowserSurface {
                         .test_support(),
                 )
                 .children(self.mark(tab, drawn, window, cx))
-                .when(!connected, |page| {
+                .when(self.down(cx).is_some(), |page| {
                     page.child(
                         div()
                             .absolute()
@@ -731,7 +732,7 @@ impl BrowserSurface {
         });
         // Only the person's page takes keys. Shift+Tab from where Esc left
         // the keyboard goes back past the page, not into it again.
-        let takes_keys = connected && self.driving(cx);
+        let takes_keys = live && self.driving(cx);
         let released = &self.driving.released;
         let focus =
             (self.driving.focus.clone()).tab_stop(takes_keys && !released.is_focused(window));
@@ -748,9 +749,7 @@ impl BrowserSurface {
             .when(takes_keys, |view| view.key_context(drive::KEY_CONTEXT))
             .track_focus(&focus)
             .relative()
-            // What the page would get late, once a connection that waits
-            // moves again, it doesn't get at all.
-            .when(connected, |view| {
+            .when(live, |view| {
                 view.on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
                     // A press on the page lets go of the address, and of
                     // why it was refused.
@@ -903,9 +902,10 @@ impl Render for BrowserSurface {
             cx.theme().background
         };
         let toolbar = self.toolbar(tab.as_ref(), driver, ground, line, window, cx);
-        // Only a tab on screen takes the person's input, and only over a
-        // connection: one that waits would act on the page later, unseen.
-        let on_tab = driver.filter(|_| shown.is_some() && down.is_none());
+        // Only a tab on screen takes the person's input. A frame that had the
+        // keyboard keeps it until the next draw, though a refusal took it off
+        // screen: `is_live` keeps text from it.
+        let on_tab = driver.filter(|_| shown.is_some() && self.is_live(cx));
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let (stopped, cannot_show) = if drawn {
             (refused, None)

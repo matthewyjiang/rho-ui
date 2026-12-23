@@ -87,8 +87,9 @@ pub(super) struct Driving {
     /// A URL the person typed with no tab to load it in, shown in the
     /// address while the browser starts for them and a new tab opens it.
     pub(super) opening: Option<String>,
-    /// A tab the person opened that the browser doesn't list yet: it,
-    /// an empty page and the address show at once, as a local browser's do.
+    /// A tab the person opened that the browser doesn't list yet: it
+    /// shows at once, with an empty page and address, as a local browser's
+    /// does.
     pub(super) new_tab: Option<NewTab>,
     /// How many tabs the person opened, each [`NewTab`]'s ticket, so the
     /// answer for one never fills in another.
@@ -598,9 +599,9 @@ impl BrowserSurface {
             let _ = this.update(cx, |this, cx| {
                 then(this, &answer, cx);
                 cx.notify();
-                // An action that went shows in the next browser
-                // event, and leaves alone a refusal shown since and a
-                // take-over on its way.
+                // An action that went shows in the next browser event, and
+                // leaves alone a refusal shown since and a take-over on its
+                // way.
                 if answer.is_ok() && matches!(shows, Refusal::Action) {
                     return;
                 }

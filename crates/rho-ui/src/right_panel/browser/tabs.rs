@@ -13,7 +13,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Rems, SharedString, Styled as _, Window,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{BrowserDriver, BrowserTab, BrowserTabAction, SessionBrowser};
 
@@ -179,7 +179,7 @@ impl BrowserSurface {
         };
         self.reveal(selected, &listed, browser.driver);
         let agent_on = browser.current.as_deref().filter(|_| !driving);
-        let mut row: Vec<Entry> = listed
+        let mut row: Vec<Entry<'_>> = listed
             .iter()
             .enumerate()
             .map(|(ix, tab)| {
