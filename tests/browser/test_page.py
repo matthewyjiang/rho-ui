@@ -212,6 +212,22 @@ def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     assert daemon.prompts("tally") == 1
 
 
+def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machine, daemon):
+    machine.answer_as_rho(latest="99.0.0")
+    daemon.update_to("99.0.0")
+    page.reload()
+    page.click("updates-entry")
+    page.click("updates-update")
+    page.wait("the updater's line", lambda: page.says("Downloading rho"))
+    daemon.finish_update()
+    page.wait("the new Rho", lambda: page.says("Up to date"))
+    page.click("updates-close")
+    page.click("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    assert daemon.updates() == 1
+    assert "update" not in (machine.home / "rho-runs").read_text().splitlines(), "rho update never ran"
+
+
 def test_a_file_is_downloaded_whole(page, machine):
     page_of_it = bytes(range(256)) * 1200  # Over 256 KiB, so in parts.
     (machine.folder / "report.html").write_bytes(page_of_it)

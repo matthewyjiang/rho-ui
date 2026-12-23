@@ -107,6 +107,59 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
     );
 }
 
+/// Updating rho over ssh has the daemon there do it, saying how it goes,
+/// also one that refuses rho-ui for being older; `rho update`, which says
+/// nothing, runs only where the daemon is from before rho 3.11.
+#[cfg(unix)]
+#[test]
+fn an_update_over_ssh_goes_through_the_daemon_that_can() {
+    use futures::{channel::mpsc, StreamExt as _};
+    use rho_ui_core::{
+        fake_daemon::{FakeDaemon, FakeUpdate, HostMethods, RestartCost, Script},
+        DaemonUpdate, RhoInstall, UpdateProgress,
+    };
+
+    let update = |home: &std::path::Path, fake: &FakeDaemon| {
+        install_rho(home, fake);
+        fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+        let sshd = FakeSshd::start(home);
+        let (progress, said) = mpsc::unbounded();
+        let updated = block_on(RhoInstall::Ssh(sshd.target()).update(progress));
+        let said: Vec<UpdateProgress> = block_on(said.collect());
+        let runs = std::fs::read_to_string(home.join("rho-runs")).unwrap_or_default();
+        let by_hand = runs.lines().any(|run| run == "update");
+        (updated.expect("the update"), said, by_hand)
+    };
+    let by_daemon = (
+        Some(DaemonUpdate::Installed {
+            to: "99.0.0".to_owned(),
+        }),
+        vec![UpdateProgress::Said("Downloading rho".to_owned())],
+        false,
+    );
+    let dir = tempfile::tempdir().expect("a temporary directory");
+
+    let fake = FakeDaemon::start(Script::default());
+    assert_eq!(update(&dir.path().join("accepts"), &fake), by_daemon);
+
+    let fake = FakeDaemon::start(Script::default());
+    let idle = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    fake.speak_older_protocol(idle, &dir.path().join("never"));
+    assert_eq!(update(&dir.path().join("refuses"), &fake), by_daemon);
+
+    let fake = FakeDaemon::start(Script {
+        host: HostMethods::Missing,
+        ..Script::default()
+    });
+    assert_eq!(
+        update(&dir.path().join("before-3.11"), &fake),
+        (None, Vec::new(), true)
+    );
+}
+
 /// Gives the machine whose home is `home` a `rho` where the setup script
 /// looks for a plain `rho` not on PATH, `~/.local/bin`, whose
 /// `daemon status --json` reports `fake`'s socket. Each run adds a line to

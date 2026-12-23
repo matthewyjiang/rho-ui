@@ -9,7 +9,7 @@ use std::{
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::{FakeDaemon, Pose, MCP_GITHUB};
+use rho_ui_core::fake_daemon::{Answers, FakeDaemon, FakeUpdate, Pose, MCP_GITHUB};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
@@ -55,6 +55,17 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
             fake.send_export(&bytes);
             json!(null)
         }
+        // Has an update install Rho `to`, once `finish_update` lets it.
+        ["update_to", to] => {
+            fake.answer_updates(FakeUpdate::installs(to, &["Downloading rho"]));
+            fake.hold(Answers::Updates);
+            Value::Null
+        }
+        ["finish_update"] => {
+            fake.release(Answers::Updates);
+            Value::Null
+        }
+        ["updates"] => json!(fake.updates()),
         // Where a browser goes once its person approves the MCP sign-in
         // under way.
         ["mcp_return"] => json!(fake.mcp_login_return()),

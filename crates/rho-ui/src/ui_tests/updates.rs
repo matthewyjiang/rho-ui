@@ -439,13 +439,13 @@ fn open_on_scoop(name: &'static str, dir: &Path, update: FakeUpdate) -> Harness 
 /// This machine's Rho updates through its daemon, which installs
 /// unattended what `rho update` can't, as on Scoop: the daemon's check
 /// makes the offer Update rather than a command, the daemon runs the
-/// update, and rho-ui connects to the daemon it restarts into. `rho
-/// update` never runs.
+/// update, whose newest line shows in its row, and rho-ui connects to the
+/// daemon it restarts into. `rho update` never runs.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn this_machines_rho_updates_through_its_daemon() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let update = FakeUpdate::installs("3.2.0", &["'rho' (3.2.0) was installed successfully!"]);
+    let update = FakeUpdate::installs("3.2.0", &["Installing rho 3.2.0"]);
     let mut ui = open_on_scoop("update-local-daemon", dir.path(), update);
     let local = MachineId::local();
     let row = UpdateItem::Rho(local.clone());
@@ -456,7 +456,15 @@ fn this_machines_rho_updates_through_its_daemon() {
     });
     ui.shot("offered");
     let restarts = ui.fake().restarts();
+    ui.fake().hold(Answers::Updates);
     ui.click("updates-update");
+    ui.wait_until("the updater's line", |window, _, _| {
+        window
+            .try_find("update-progress-local")
+            .is_some_and(|line| line.label() == Some("Installing rho 3.2.0"))
+    });
+    ui.shot("updating");
+    ui.fake().release(Answers::Updates);
     ui.wait_for_daemon("the daemon's update, and its restart", |daemon| {
         daemon.updates() == 1 && daemon.restarts() == restarts + 1
     });

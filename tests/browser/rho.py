@@ -64,19 +64,9 @@ class Machine:
         self.env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin", "SHELL": "/bin/sh"}
         self.daemon = Daemon(built() / "examples/browser-test-daemon", self.folder, self.env, self.logs[0])
         # Where the server looks for a `rho` that isn't on PATH.
-        rho = self.home / ".local/bin/rho"
-        rho.parent.mkdir(parents=True)
-        status = json.dumps({"pid": 7, "socket": self.daemon.socket})
-        # One that can't check for a newer Rho, so no view says that a check
-        # failed: the desktop's half of `views.json` has no `rho` to ask.
-        rho.write_text(f"""#!/bin/sh
-case "$*" in
-  'daemon status --json') echo '{status}' ;;
-  --version) echo 'rho 9.9.9' ;;
-  update*) exit 2 ;;
-esac
-""")
-        rho.chmod(0o755)
+        self.rho = self.home / ".local/bin/rho"
+        self.rho.parent.mkdir(parents=True)
+        self.answer_as_rho()
         self.server = subprocess.Popen(
             [built() / "rho-ui", "serve", "--port", "0", "--web", ROOT / "target/web-test"],
             env=self.env, cwd=self.home, text=True, stderr=subprocess.PIPE,
@@ -85,6 +75,22 @@ esac
         self.logs[1].write(line)
         assert "open http://" in line, f"rho-ui serve said {line!r}, not where it listens"
         self.url = line.split("open ", 1)[1].strip()
+
+    def answer_as_rho(self, latest=None):
+        """Gives the machine a `rho` that finds version `latest` out. Without
+        one it can't check, so no view says that a check failed: the
+        desktop's half of `views.json` has no `rho` to ask."""
+        status = {"pid": 7, "socket": self.daemon.socket}
+        check = {"current": "9.9.9", "latest": latest, "update_available": True, "needs_terminal": False}
+        self.rho.write_text(f"""#!/bin/sh
+echo "$*" >> "$HOME/rho-runs"
+case "$*" in
+  'daemon status --json') echo '{json.dumps(status)}' ;;
+  --version) echo 'rho 9.9.9' ;;
+  update*) {f"echo '{json.dumps(check)}'" if latest else "exit 2"} ;;
+esac
+""")
+        self.rho.chmod(0o755)
 
     def stop(self):
         if self.server:

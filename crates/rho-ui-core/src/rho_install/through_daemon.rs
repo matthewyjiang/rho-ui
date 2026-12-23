@@ -1,10 +1,11 @@
 //! Updating rho through its daemon, which runs rho's updater itself
 //! (`rho/daemon/update`, rho 3.11 on), and moves onto the rho it installed
-//! once it has said what it did (`rho/daemon/update/result`): on a machine
-//! reached over its daemon's WebSocket bridge, which has no ssh to run
-//! [`super::UPDATE_SCRIPT`] over, and on this machine, where `rho update`
-//! can't update a Scoop install: Scoop skips an app while a program runs
-//! from its folder, as that `rho update` does (rho#2386).
+//! once it has said what it did (`rho/daemon/update/result`). It goes over
+//! whatever reaches the daemon: its WebSocket bridge; a [`Link`], which is
+//! ssh or `rho-ui serve`; or its socket on this machine, where it also
+//! updates a Scoop install, which `rho update` can't: Scoop skips an app
+//! while a program runs from its folder, as that `rho update` does
+//! (rho#2386).
 //!
 //! Whether a newer rho is out there is the daemon's to say too
 //! (`rho/daemon/update/check`), which looks it up on GitHub at each ask.
@@ -15,18 +16,17 @@
 //! `Client::handshake_or_refused` takes no handshake options, so this
 //! connection asks for no zstd; it carries the updater's output alone.
 
-use std::{future::Future, time::Duration};
 #[cfg(local)]
+use std::path::Path;
 use std::{
+    future::{pending, Future},
     io,
-    path::Path,
     pin::Pin,
     task::{Context, Poll},
+    time::Duration,
 };
 
-use futures::channel::mpsc::UnboundedSender;
-#[cfg(local)]
-use futures::{future::BoxFuture, FutureExt as _};
+use futures::{channel::mpsc::UnboundedSender, future::BoxFuture, FutureExt as _};
 use rho_protocol::{
     methods, Client, ClientError, DaemonFeature, DaemonUpdateCheck, DaemonUpdateCheckParams,
     DaemonUpdateParams, DaemonUpdateResponse, DaemonUpdateResultParams, Handshaken, HostStreamId,
@@ -35,15 +35,20 @@ use rho_protocol::{
 };
 #[cfg(local)]
 use rho_protocol::{LocalDaemon, LocalDaemonError};
-use tokio::io::{AsyncRead, AsyncWrite};
-#[cfg(local)]
-use tokio::{io::ReadBuf, sync::watch};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+};
 
 use super::{CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
+#[cfg(not(target_family = "wasm"))]
+use crate::{bridge, BridgeTarget};
 use crate::{
-    bridge, daemon, exec,
+    daemon::{self, DaemonStream, Start},
+    exec,
     host::{self, HostError, READ_BYTES},
-    BridgeTarget, DaemonError,
+    link::Link,
+    setup, DaemonError,
 };
 #[cfg(local)]
 use crate::{platform, DaemonTarget};
@@ -68,6 +73,7 @@ const RESTART_CLOSE: Duration = Duration::from_secs(15);
 /// update failed; [`DaemonError::Unreachable`] for a daemon that can't
 /// update rho, as before 3.11; [`DaemonError::Offline`] once the bridge's
 /// link went quiet; else why the bridge couldn't be reached.
+#[cfg(not(target_family = "wasm"))]
 pub async fn update_through_bridge(
     target: BridgeTarget,
     progress: UnboundedSender<UpdateProgress>,
@@ -77,7 +83,7 @@ pub async fn update_through_bridge(
         let behind = behind(&target);
         let ran = tokio::select! {
             ran = async { update(handshake(stream, &behind).await?, &progress).await } => ran,
-            () = stalled(&wire) => Err(went_quiet(&target, "update")),
+            () = stalled(Some(wire.stalls())) => Err(went_quiet(&behind, "update")),
         };
         let ran = ran?.ok_or_else(|| {
             DaemonError::Unreachable("Rho there is too old to update from here".into())
@@ -85,11 +91,51 @@ pub async fn update_through_bridge(
         let closed = async {
             tokio::select! {
                 () = wire.ended() => {},
-                () = stalled(&wire) => {},
+                () = stalled(Some(wire.stalls())) => {},
             }
         };
         Ok(ran.moved(closed, &progress).await)
     })
+    .await?
+}
+
+/// Updates the rho `rho` names on the machine `link` reaches through the
+/// daemon there, as [`update_through_bridge`] does over a bridge. `None`
+/// when none can: none answers there, or it is from before rho 3.11, or, in
+/// a browser, it refused rho-ui for being older ([`handshake`]).
+///
+/// # Errors
+///
+/// As [`update_through_bridge`]'s, but for the bridge's; a machine that
+/// can't be reached is `None`, as what the caller then runs says why.
+pub(super) async fn update_through_link(
+    link: Link,
+    rho: String,
+    progress: UnboundedSender<UpdateProgress>,
+) -> Result<Option<DaemonUpdate>, DaemonError> {
+    Box::pin(exec::on_io(async move {
+        let updated = async {
+            let Some((hello, closed)) = hello_there(&link, &rho).await? else {
+                return Ok(None);
+            };
+            let ran = update(hello, &progress).await?;
+            Ok(ran.map(|ran| (ran, closed)))
+        };
+        let updated = tokio::select! {
+            updated = updated => updated,
+            () = stalled(link.stalls()) => Err(went_quiet(&format!("on {}", link.name()), "update")),
+        };
+        let Some((ran, closed)) = updated? else {
+            return Ok(None);
+        };
+        let closed = async {
+            tokio::select! {
+                () = closed => {},
+                () = stalled(link.stalls()) => {},
+            }
+        };
+        Ok(Some(ran.moved(closed, &progress).await))
+    }))
     .await?
 }
 
@@ -131,15 +177,43 @@ pub(super) async fn update_through_local(
 /// Why a lookup on a refused connection failed; [`DaemonError::Offline`]
 /// once the bridge's link went quiet; [`DaemonError::Incompatible`] for a
 /// daemon newer than rho-ui; else why the bridge couldn't be reached.
+#[cfg(not(target_family = "wasm"))]
 pub async fn check_through_bridge(target: BridgeTarget) -> Result<Option<RhoCheck>, DaemonError> {
     exec::on_io(async move {
         let (stream, wire) = bridge::open(&target).await?;
         let behind = behind(&target);
         tokio::select! {
             check = async { check(handshake(stream, &behind).await?).await } => check,
-            () = stalled(&wire) => Err(went_quiet(&target, "check")),
+            () = stalled(Some(wire.stalls())) => Err(went_quiet(&behind, "check")),
         }
     })
+    .await?
+}
+
+/// Asks the daemon of the rho `rho` names on the machine `link` reaches
+/// whether a newer rho is out, as [`check_through_bridge`] asks one over a
+/// bridge; `None` too when none answers there.
+///
+/// # Errors
+///
+/// As [`check_through_bridge`]'s, but for the bridge's.
+pub(super) async fn check_through_link(
+    link: Link,
+    rho: String,
+) -> Result<Option<RhoCheck>, DaemonError> {
+    Box::pin(exec::on_io(async move {
+        let link = link.watched();
+        let checked = async {
+            let Some((hello, _)) = hello_there(&link, &rho).await? else {
+                return Ok(None);
+            };
+            check(hello).await
+        };
+        tokio::select! {
+            checked = checked => checked,
+            () = stalled(link.stalls()) => Err(went_quiet(&format!("on {}", link.name()), "check")),
+        }
+    }))
     .await?
 }
 
@@ -199,28 +273,32 @@ fn found(check: DaemonUpdateCheck) -> RhoCheck {
     .found()
 }
 
-/// Resolves once the heartbeat on `wire` finds its link quiet: a dead link
-/// leaves a request unanswered until the OS gives up on it, minutes on.
-async fn stalled(wire: &bridge::Wire) {
-    let mut stalls = wire.stalls();
-    let _ = stalls.wait_for(Option::is_some).await;
+/// Resolves once a link's heartbeat, whose `stalls` these are, finds it
+/// quiet: a dead link leaves a request unanswered until the OS gives up on
+/// it, minutes on. Never, for a link without one.
+async fn stalled(stalls: Option<watch::Receiver<Option<Duration>>>) {
+    match stalls {
+        Some(mut stalls) => {
+            let _ = stalls.wait_for(Option::is_some).await;
+        }
+        None => pending().await,
+    }
 }
 
-/// Why `what` didn't end: the link to `target` went quiet.
-fn went_quiet(target: &BridgeTarget, what: &str) -> DaemonError {
+/// Why `what` didn't end: the link to the daemon `where_` went quiet.
+fn went_quiet(where_: &str, what: &str) -> DaemonError {
     DaemonError::Offline(format!(
-        "the link to the bridge at {} went quiet during the {what}",
-        target.address()
+        "the link to Rho {where_} went quiet during the {what}"
     ))
 }
 
 /// Where the daemon behind `target`'s bridge is, in words for an error.
+#[cfg(not(target_family = "wasm"))]
 fn behind(target: &BridgeTarget) -> String {
     format!("behind the bridge at {}", target.address())
 }
 
 /// Resolves once a connection to the daemon has closed.
-#[cfg(local)]
 type Closed = BoxFuture<'static, ()>;
 
 /// Says hello to the daemon `daemon` reaches on this machine, at its rho
@@ -272,6 +350,49 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Option<(Hello, Closed)>, Da
     }
 }
 
+/// Says hello to the daemon of the rho `rho` names on the machine `link`
+/// reaches, on a connection of its own to the socket that rho says it
+/// listens on, and says what resolves once that closes. `None` when none
+/// answers there: no daemon runs, rho isn't there, or neither can be
+/// reached.
+///
+/// # Errors
+///
+/// As [`handshake`]'s.
+async fn hello_there(link: &Link, rho: &str) -> Result<Option<(Hello, Closed)>, DaemonError> {
+    let Ok(setup) = setup::run(link, rho, Start::Never).await else {
+        return Ok(None);
+    };
+    let socket = &setup.socket;
+    let where_ = format!("at {socket} on {}", link.name());
+    match link {
+        #[cfg(ssh)]
+        Link::Ssh(ssh) => match ssh.open_socket(socket).await {
+            Ok(stream) => hello_over(stream, &where_).await.map(Some),
+            Err(_) => Ok(None),
+        },
+        Link::Server(server) => match server.socket(socket).await {
+            Ok(stream) => hello_over(stream, &where_).await.map(Some),
+            Err(_) => Ok(None),
+        },
+    }
+}
+
+/// Says hello to the daemon `where_` over `stream`, and says what resolves
+/// once that closes.
+///
+/// # Errors
+///
+/// As [`handshake`]'s.
+async fn hello_over<S>(stream: S, where_: &str) -> Result<(Hello, Closed), DaemonError>
+where
+    S: DaemonStream + Unpin,
+{
+    let stream = Closes::new(stream);
+    let closed = stream.closed().boxed();
+    Ok((handshake(stream, where_).await?, closed))
+}
+
 /// [`hello_here`] for the daemon listening on `socket`, connected to
 /// directly.
 ///
@@ -281,7 +402,7 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Option<(Hello, Closed)>, Da
 #[cfg(local)]
 async fn hello_at(socket: &Path) -> Result<Option<(Hello, Closed)>, DaemonError> {
     let stream = match platform::endpoint::connect(socket).await {
-        Ok(stream) => Closes::new(stream),
+        Ok(stream) => stream,
         Err(error)
             if matches!(
                 error.kind(),
@@ -297,9 +418,9 @@ async fn hello_at(socket: &Path) -> Result<Option<(Hello, Closed)>, DaemonError>
             )))
         }
     };
-    let closed = stream.closed().boxed();
-    let hello = handshake(stream, &format!("at {}", socket.display())).await?;
-    Ok(Some((hello, closed)))
+    hello_over(stream, &format!("at {}", socket.display()))
+        .await
+        .map(Some)
 }
 
 /// Why a daemon on this machine couldn't be reached, in rho-protocol's
@@ -324,16 +445,24 @@ fn late(where_: &str) -> DaemonError {
 /// # Errors
 ///
 /// As [`read_hello`]'s, or the daemon didn't answer in time.
-async fn handshake<S>(stream: S, where_: &str) -> Result<Hello, DaemonError>
-where
-    S: AsyncRead + AsyncWrite + Send + 'static,
-{
-    let handshaken = exec::within(
-        daemon::HANDSHAKE_DEADLINE,
-        Client::handshake_or_refused(stream, daemon::hello()),
-    )
-    .await
-    .map_err(|_| late(where_))?;
+async fn handshake(stream: impl DaemonStream, where_: &str) -> Result<Hello, DaemonError> {
+    #[cfg(not(target_family = "wasm"))]
+    let handshaken = Client::handshake_or_refused(stream, daemon::hello());
+    // `handshake_or_refused` spawns on Tokio, which a browser lacks, so here
+    // a daemon that refuses rho-ui for being older is `Hello::Nothing`, and
+    // `rho update` updates it, showing no progress. Once rho-protocol has a
+    // `_with_io` twin of it, as `handshake_with_io` is of `handshake`, that
+    // goes here, and such a daemon updates itself as elsewhere.
+    #[cfg(target_family = "wasm")]
+    let handshaken = async move {
+        let (handshake, io) = Client::handshake_with_io(stream, daemon::hello());
+        exec::spawn_io(io);
+        let (client, notifications, hello) = handshake.await?;
+        Ok(Handshaken::Accepted(client, notifications, hello))
+    };
+    let handshaken = exec::within(daemon::HANDSHAKE_DEADLINE, handshaken)
+        .await
+        .map_err(|_| late(where_))?;
     read_hello(handshaken)
 }
 
@@ -441,15 +570,13 @@ impl Ran {
     }
 }
 
-/// A stream to a daemon on this machine, which tells once the daemon
-/// closed it, as a bridge's [`bridge::Wire`] does.
-#[cfg(local)]
+/// A stream to a daemon, which tells once the daemon closed it, as a
+/// bridge's `Wire` does.
 struct Closes<S> {
     stream: S,
     closed: watch::Sender<bool>,
 }
 
-#[cfg(local)]
 impl<S> Closes<S> {
     fn new(stream: S) -> Self {
         Self {
@@ -468,7 +595,6 @@ impl<S> Closes<S> {
     }
 }
 
-#[cfg(local)]
 impl<S: AsyncRead + Unpin> AsyncRead for Closes<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
@@ -491,7 +617,6 @@ impl<S: AsyncRead + Unpin> AsyncRead for Closes<S> {
     }
 }
 
-#[cfg(local)]
 impl<S: AsyncWrite + Unpin> AsyncWrite for Closes<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,

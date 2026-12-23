@@ -6,9 +6,8 @@
 //! and Settings › About ([`render_install`]), updates in the Updates dialog
 //! ([`crate::updates`]).
 //!
-//! This machine's daemon updates its rho, from rho 3.11, and says whether a
-//! newer one installs without a terminal ([`RhoInstall::update`],
-//! [`RhoInstall::check`]): `rho update` can't update a Scoop install.
+//! A machine's daemon updates its rho, from rho 3.11, saying how it goes
+//! ([`RhoInstall::update`]); else `rho update` does.
 //!
 //! A machine reached over its daemon's WebSocket bridge has no `rho` of
 //! rho-ui's to run: its daemon checks for a newer rho
@@ -34,7 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Task,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
 };
 use rho_ui_core::{
     platform, DaemonError, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall, Update,
@@ -525,9 +524,8 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
-    /// Makes `change` on `machine` with its `rho`, which updates this
-    /// machine's through its daemon, or, for an update over its bridge,
-    /// through its daemon. An update's output shows as it comes.
+    /// Makes `change` on `machine` with its `rho`, or, for an update over
+    /// its bridge, through its daemon. An update's output shows as it comes.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
         let (sender, said) = mpsc::unbounded();
         let run: LocalBoxFuture<'static, Result<Changed, DaemonError>> =
@@ -869,6 +867,26 @@ pub(crate) fn render_check_failed(
                     installs.update(cx, |installs, cx| installs.retry_check(&machine, cx));
                 }),
         )
+}
+
+/// The newest line an update of `machine`'s rho `said`, on one line, among
+/// what `place` names.
+pub(crate) fn render_said(
+    place: &str,
+    machine: &MachineId,
+    said: &SharedString,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div()
+        .id(SharedString::from(format!("{place}-progress-{machine}")))
+        .test_support()
+        .aria_label(said.clone())
+        .w_full()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .font_family(cx.theme().mono_font_family.clone())
+        .truncate()
+        .child(said.clone())
 }
 
 /// That `command` updates rho on `machine` in a terminal there, with Copy,

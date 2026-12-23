@@ -104,6 +104,15 @@ impl ServerTarget {
             pulse: None,
         }
     }
+
+    /// [`Self::link`] with a heartbeat of its own, which beats while
+    /// anything holds the link: for a connection to the daemon.
+    pub(crate) fn watched_link(&self) -> ServerLink {
+        ServerLink {
+            pulse: Some(heartbeat::start(self)),
+            ..self.link()
+        }
+    }
 }
 
 /// The server one [`ServerTarget`]'s connection reached. Links are equal
@@ -131,6 +140,12 @@ impl ServerLink {
             .machine
             .as_deref()
             .unwrap_or(&self.target.address)
+    }
+
+    /// This link, with a heartbeat of its own; see
+    /// [`ServerTarget::watched_link`].
+    pub(crate) fn watched(&self) -> Self {
+        self.target.watched_link()
     }
 
     pub(crate) fn over_ssh(&self) -> bool {
@@ -279,7 +294,7 @@ impl ServerLink {
     }
 
     /// A stream to the Unix socket `socket` there, the daemon's.
-    async fn socket(&self, socket: &str) -> Result<WsStream, DaemonError> {
+    pub(crate) async fn socket(&self, socket: &str) -> Result<WsStream, DaemonError> {
         let url = self.url(wire::SOCKET, &[("path", socket)]);
         let (send, receive) = ws::open(&url, &self.target.token).await.map_err(|error| {
             let why = format!(

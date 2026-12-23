@@ -26,7 +26,7 @@ use crate::{
     app::RESTART_DEADLINE,
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
-    rho_install::{last_lines, render_by_hand, Installs},
+    rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},
 };
 
 /// What a row says of a connected Rho older than this rho-ui needs.
@@ -470,6 +470,16 @@ impl UpdatesDialog {
                         .pl_7()
                         .into_any_element(),
                 );
+            }
+            (RowState::Installing, Some(machine)) => {
+                let said = match self.updates.read(cx).installs.read(cx).progress(machine)? {
+                    Progress::Said(said) => said.clone(),
+                    Progress::Restarts { waiting_for, .. } => {
+                        format!("Restarts when {} end", tasks(*waiting_for)).into()
+                    }
+                };
+                let said = render_said("update", machine, &said, cx);
+                return Some(div().pl_7().child(said).into_any_element());
             }
             (RowState::CheckFailed, Some(machine)) => {
                 let update = UpdateRho::new(&format!("unchecked-{machine}"), machine);

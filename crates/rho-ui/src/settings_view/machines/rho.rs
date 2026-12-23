@@ -23,7 +23,8 @@ use crate::{
     design::space,
     machines::{MachineId, MachineStatus, Machines, Serves},
     rho_install::{
-        last_lines, render_by_hand, render_check_failed, Change, Installs, Offer, Progress,
+        last_lines, render_by_hand, render_check_failed, render_said, Change, Installs, Offer,
+        Progress,
     },
     updates::tasks,
 };
@@ -309,7 +310,7 @@ fn render(
             .max_w_full()
             .gap(space::PART)
             .child(working("Updating…"))
-            .child(progress(machine, said, cx))
+            .child(render_said("machine-rho", machine, said, cx))
             .into_any_element(),
         Shown::Failed { .. } => {
             let shown = status(Some(Lucide::CircleX), "Couldn't update".into(), danger);
@@ -326,22 +327,6 @@ fn render(
             .max_w_full()
             .into_any_element(),
     }
-}
-
-/// The updater's newest line, `said`, on one line under Updating.
-fn progress(machine: &MachineId, said: &SharedString, cx: &App) -> impl IntoElement {
-    div()
-        .id(SharedString::from(format!(
-            "machine-rho-progress-{machine}"
-        )))
-        .test_support()
-        .aria_label(said.clone())
-        .w_full()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .font_family(cx.theme().mono_font_family.clone())
-        .truncate()
-        .child(said.clone())
 }
 
 /// The end of what a failed update of `machine` said, under its row.
