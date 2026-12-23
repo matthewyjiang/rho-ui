@@ -4,8 +4,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use gpui_kit::{
-    component::IndexPath, point, px, test::TestWindowExt as _, App, InputEvent as _, ListOffset,
-    Pixels, ScrollDelta, ScrollEvent, SharedString, Window,
+    component::IndexPath, point, px, test::TestWindowExt as _, App, InputEvent as _, Keystroke,
+    ListOffset, Pixels, ScrollDelta, ScrollEvent, SharedString, Window,
 };
 
 use rho_ui_core::{
@@ -144,7 +144,9 @@ impl Scrolls {
                 px(up)
             }
             Self::PageUp => {
-                window.press("pageup", cx);
+                // Kit's `press` would draw a frame.
+                let key = Keystroke::parse("pageup").expect("a key");
+                window.dispatch_keystroke(key, cx);
                 -ScrollKey::PageUp.distance(view.size.height, window)
             }
         }
