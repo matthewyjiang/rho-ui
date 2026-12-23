@@ -87,6 +87,7 @@ const NO_CONTROL: &[&str] = &[
     "Browsers on iPhone and Chrome on Android don't let a page send notifications.",
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
+    "An animated WebP shows only its first frame.",
     "Signing in to an MCP server takes a browser on the machine whose Rho uses it.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",

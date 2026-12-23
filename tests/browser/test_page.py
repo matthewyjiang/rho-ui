@@ -72,6 +72,25 @@ def test_a_gif_cut_short_in_a_reply_shows(page, machine):
     page.wait_drawn("picture")
 
 
+def test_a_webp_draws_and_a_damaged_one_can_still_be_sent(page, machine, daemon):
+    image, webp = Image.new("RGB", (40, 40), "red"), io.BytesIO()
+    image.paste("white", (0, 0, 20, 20))
+    image.save(webp, "WEBP", exif=b"Exif\0\0orientation")
+    (machine.folder / "plot.png").write_bytes(webp.getvalue())
+    open_session(page)
+    page.type("pictures")
+    page.press("Enter")
+    page.wait_drawn("picture")
+
+    damaged = machine.home / "damaged.webp"
+    header, exif, _ = webp.getvalue().rpartition(b"EXIF")
+    damaged.write_bytes(header + exif + b"\xf0\xff\xff\xff")
+    page.choose("composer-attach", damaged)
+    page.wait("the browser to refuse it", lambda: any("doesn't draw" in said for said in page.console))
+    page.click("composer-send")
+    page.wait("the message", lambda: daemon.prompts("tally") == 2)
+
+
 @on_each_computer
 def test_text_is_copied_and_pasted(page):
     open_session(page)

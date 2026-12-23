@@ -25,7 +25,7 @@ impl Parts {
     ///
     /// [`NoRoom`] if the browser can't take them.
     pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<(), NoRoom> {
-        let piece = piece(bytes).map_err(|_| NoRoom)?;
+        let piece = blob_of(bytes).map_err(|_| NoRoom)?;
         self.0.push(&piece);
         Ok(())
     }
@@ -96,7 +96,7 @@ impl Sealed {
 
 /// A blob of `bytes`. `Uint8Array::from` would end the page where the browser
 /// has no room, as nothing catches what it throws.
-fn piece(bytes: &[u8]) -> Result<Blob, JsValue> {
+pub(super) fn blob_of(bytes: &[u8]) -> Result<Blob, JsValue> {
     let array: Function = Reflect::get(&js_sys::global(), &"Uint8Array".into())?.dyn_into()?;
     let size = u32::try_from(bytes.len()).map_err(|_| "too long a piece")?;
     let copy: Uint8Array = Reflect::construct(&array, &Array::of1(&size.into()))?.dyn_into()?;

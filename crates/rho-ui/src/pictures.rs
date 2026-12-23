@@ -46,7 +46,7 @@ use rho_ui_core::{ForgeFetchError, Host, HostFile};
 
 use crate::design::{space, HOVER_OPACITY};
 use crate::{
-    attachments::ImagePreview,
+    attachments::{ImagePreview, IN_PAGE},
     decoded,
     folders::{self, NoHost, ReadError},
     lightbox,
@@ -525,7 +525,8 @@ async fn fetch(
 }
 
 /// How many frames the image `bytes` is decoded to, as GPUI keeps every
-/// frame of a GIF or WebP, counted up to `most`.
+/// frame of a GIF or WebP, counted up to `most`. A page draws only the first
+/// of a WebP.
 pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
     let most = usize::try_from(most).unwrap_or(usize::MAX);
     let count = decoded::attempt(|| count_frames(bytes, most)).unwrap_or(1);
@@ -535,7 +536,7 @@ pub(crate) fn frames(bytes: &[u8], most: u64) -> u64 {
 fn count_frames(bytes: &[u8], most: usize) -> usize {
     if bytes.starts_with(b"GIF8") {
         decoded::gif_frames(bytes).take(most).count()
-    } else if bytes.get(8..12) == Some(b"WEBP".as_slice()) {
+    } else if !IN_PAGE && bytes.get(8..12) == Some(b"WEBP".as_slice()) {
         image::codecs::webp::WebPDecoder::new(std::io::Cursor::new(bytes))
             .ok()
             .filter(image::codecs::webp::WebPDecoder::has_animation)

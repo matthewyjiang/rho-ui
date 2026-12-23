@@ -68,6 +68,7 @@ pub(crate) async fn avatar(
 fn drawn(bytes: Vec<u8>) -> Result<Arc<Image>, String> {
     let preview = ImagePreview::from_forge(bytes)?;
     let image = preview.image();
+    #[expect(clippy::disallowed_methods, reason = "from_forge takes no WebP")]
     image::load_from_memory(image.bytes()).map_err(|error| format!("It doesn't draw: {error}"))?;
     Ok(image)
 }

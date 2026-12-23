@@ -36,17 +36,17 @@ pub(crate) fn picked_name(picked: &Picked) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// Whether files come from a browser, which gives a page none of their
-/// paths.
+/// Whether this is the web page: the browser gives it files without their
+/// paths, and decodes WebP images for it.
 pub(crate) const IN_PAGE: bool = cfg!(target_family = "wasm");
 
 /// The most one image may take decoded in a browser, where the page ends
-/// for good at 4 GiB and GPUI keeps every frame of a GIF or WebP: four times
-/// a still's at [`MAX_SIDE`], and room for a message of several.
+/// for good at 4 GiB and GPUI keeps every frame of a GIF: four times a
+/// still's at [`MAX_SIDE`], and room for a message of several.
 const PAGE_DECODED: u64 = 256 << 20;
 
 /// Whether `bytes`, an image of `width` × `height` px, passes
-/// [`PAGE_DECODED`]. Decodes an animation's frames up to that, one at a time.
+/// [`PAGE_DECODED`]. Decodes a GIF's frames up to that, one at a time.
 fn past_page_memory(bytes: &[u8], width: u32, height: u32) -> bool {
     let most = PAGE_DECODED / (u64::from(width) * u64::from(height) * 4);
     crate::pictures::frames(bytes, most + 1) > most
@@ -402,9 +402,35 @@ pub(crate) fn file_icon(name: &str) -> Lucide {
 /// header says; `None` when the header doesn't read as that format, or
 /// gives it no pixels.
 fn dimensions(format: ImageFormat, bytes: &[u8]) -> Option<(u32, u32)> {
-    let reader = image::ImageReader::with_format(Cursor::new(bytes), decoder(format));
-    let (width, height) = reader.into_dimensions().ok()?;
+    let (width, height) = if IN_PAGE && format == ImageFormat::Webp {
+        webp_dimensions(bytes)?
+    } else {
+        let reader = image::ImageReader::with_format(Cursor::new(bytes), decoder(format));
+        reader.into_dimensions().ok()?
+    };
     (width > 0 && height > 0).then_some((width, height))
+}
+
+/// The width and height of `bytes`, as its first chunk says, if they are a
+/// WebP. A page leaves the rest of the file to the browser.
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if !matches!(sniff(bytes), Sniffed::Image(ImageFormat::Webp)) {
+        return None;
+    }
+    let number = |at: usize| {
+        let bytes = bytes.get(at..)?.first_chunk()?;
+        Some(u32::from_le_bytes(*bytes))
+    };
+    match bytes.get(12..16)? {
+        b"VP8 " => number(26).map(|sides| (sides & 0x3fff, sides >> 16 & 0x3fff)),
+        b"VP8L" => number(21).map(|sides| ((sides & 0x3fff) + 1, (sides >> 14 & 0x3fff) + 1)),
+        b"VP8X" => Some((
+            (number(24)? & 0xff_ffff) + 1,
+            // Its last three bytes, as nothing may follow them.
+            (number(26)? >> 8) + 1,
+        )),
+        _ => None,
+    }
 }
 
 /// What a file's first bytes say it is.
@@ -612,6 +638,27 @@ mod tests {
 
     fn png(width: u32, height: u32) -> Vec<u8> {
         super::png(width, height, [0, 0, 0, 255])
+    }
+
+    /// A WebP's size is read from each kind of first chunk, and from none cut
+    /// short: a page reads it this way, and the desktop app by its decoder.
+    #[test]
+    fn a_webp_says_its_size_in_its_first_chunk() {
+        let webp = |chunk: &[u8]| [b"RIFF\0\0\0\0WEBP", chunk].concat();
+        let mut lossless = Cursor::new(Vec::new());
+        image::RgbaImage::new(300, 5)
+            .write_to(&mut lossless, image::ImageFormat::WebP)
+            .unwrap();
+        for bytes in [
+            webp(b"VP8 \x0a\0\0\0\x10\0\0\x9d\x01\x2a\x2c\x01\x05\0"),
+            webp(b"VP8X\x0a\0\0\0\0\0\0\0\x2b\x01\0\x04\0\0"),
+            lossless.into_inner(),
+        ] {
+            assert_eq!(webp_dimensions(&bytes), Some((300, 5)), "{bytes:?}");
+            assert_eq!(webp_dimensions(&bytes[..24]), None, "{bytes:?}");
+        }
+        let mislabelled = b"\xff\xd8\xff\xfe\0\x20\0\0\0\0\0\0VP8X\x0a\0\0\0\0\0\0\0\0\0\0\0\0\0";
+        assert_eq!(webp_dimensions(mislabelled), None);
     }
 
     fn image_preview(attachment: &Attachment) -> ImagePreview {
