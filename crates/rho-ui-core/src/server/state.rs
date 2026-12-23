@@ -25,7 +25,7 @@ use web_time::SystemTime;
 
 use super::{
     settings::{trust_lines, with_changes, with_new_trust, without_late_trust, without_trust},
-    wire::{self, themes_digest, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+    wire::{self, SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
     ws::{self, Frame, Unopened},
     ServerLink, ServerTarget,
 };
@@ -278,7 +278,7 @@ impl ServerTarget {
                     "couldn't load Rho UI's state through {name}: {why}"
                 ))
             };
-            let (mut socket, snapshot) = Box::pin(open(&server, None, 0))
+            let (mut socket, snapshot) = Box::pin(open(&server, None, &[]))
                 .await
                 .map_err(|error| failed(&error))?;
             let Some(Frame::Binary(database)) = socket.receive.recv().await else {
@@ -291,7 +291,7 @@ impl ServerTarget {
             socket.hear_trust(&trust, Some(0));
             let hears = trust.clone();
             let outbox = Outbox {
-                themes: themes_digest(&snapshot.themes),
+                themes: snapshot.themes.clone(),
                 ..Outbox::default()
             };
             spawn_io(async move {
@@ -383,8 +383,8 @@ impl Socket {
     }
 }
 
-/// Opens one, in place of the page's last if it is `page`, which has the
-/// `themes` of that digest, and returns what it sent first.
+/// Opens one, in place of the page's last if it is `page`, which has
+/// `themes`, and returns what it sent first.
 ///
 /// # Errors
 ///
@@ -392,10 +392,14 @@ impl Socket {
 async fn open(
     server: &ServerLink,
     page: Option<u64>,
-    themes: u64,
+    themes: &[ThemeFile],
 ) -> Result<(Socket, StateSnapshot), Unopened> {
     let page = page.map(|page| page.to_string());
-    let themes = themes.to_string();
+    let themes: Vec<_> = themes
+        .iter()
+        .map(|file| file.digest().to_string())
+        .collect();
+    let themes = themes.join(",");
     let mut query = vec![("themes", themes.as_str())];
     query.extend(page.iter().map(|page| ("page", page.as_str())));
     let (send, mut receive) =
@@ -439,8 +443,8 @@ struct Outbox {
     trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
-    /// The [`themes_digest`] of the custom theme files the page has.
-    themes: u64,
+    /// The custom theme files the page has.
+    themes: Vec<ThemeFile>,
     /// Why settings, then why anything else, isn't saved.
     problems: [Option<String>; 2],
 }
@@ -636,8 +640,11 @@ async fn save(
         // A server that answers nothing has no news either.
         if socket.is_none() && (page.is_some() || !outbox.is_empty()) {
             // A network that goes dark again closes nothing.
-            let resumed =
-                within(CONNECT_TIMEOUT, Box::pin(open(server, page, outbox.themes))).await;
+            let resumed = within(
+                CONNECT_TIMEOUT,
+                Box::pin(open(server, page, &outbox.themes)),
+            )
+            .await;
             // What changed meanwhile was for the connection that went.
             while let Some(Some(change)) = writes.next().now_or_never() {
                 outbox.add(change);
@@ -743,9 +750,16 @@ fn heard(
         StateNews::HookTrust { lines, trust_offs } => trust
             .hear(lines, trust_offs, outbox.settled(), SystemTime::now())
             .then_some(SharedNews::HookTrust),
-        StateNews::Themes { themes } => {
-            outbox.themes = themes_digest(&themes);
-            Some(SharedNews::Themes(themes))
+        StateNews::Theme { file } => {
+            outbox.themes.retain(|had| had.name != file.name);
+            outbox.themes.push(file);
+            Some(SharedNews::Themes(outbox.themes.clone()))
+        }
+        StateNews::ThemesLeft { names } => {
+            let had = outbox.themes.len();
+            outbox.themes.retain(|file| names.contains(&file.name));
+            // It may be only that one was edited.
+            (outbox.themes.len() < had).then(|| SharedNews::Themes(outbox.themes.clone()))
         }
         StateNews::Unknown => None,
     };

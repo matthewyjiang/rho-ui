@@ -26,16 +26,17 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _, Rems,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, Network, PairedDevice, PAIRING_CODE_TTL_SECS};
 use web_time::{Instant, SystemTime};
 
 use super::super::rows::section;
-use super::super::{list, Inspected, SettingsView};
+use super::super::{is_bridge, list, Inspected, SettingsView};
 use super::{problem_line, qr, Doing, Problem};
 use crate::confirm::{Confirmation, Stakes};
 use crate::machines::MachineId;
+use crate::web_gaps::Gap;
 
 /// How often the machine being paired is read, and the code's time counted
 /// down: the countdown shows seconds.
@@ -417,14 +418,14 @@ impl SettingsView {
         let view = cx.entity().downgrade();
         Button::new("machines-pair")
             .ghost()
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, Self::pair_shown_machine);
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.pair_shown_machine(window, cx));
             })
     }
 
     /// Pair device…: shows the machine the inspector shows, or this
     /// machine, with a pairing for it, unless one still works there.
-    fn pair_shown_machine(&mut self, cx: &mut Context<'_, Self>) {
+    fn pair_shown_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let machine = self
             .machines
             .inspected
@@ -432,6 +433,9 @@ impl SettingsView {
             .and_then(Inspected::machine)
             .cloned()
             .unwrap_or_else(MachineId::local);
+        if is_bridge(&machine, cx) && Gap::Bridge.stops(window, cx) {
+            return;
+        }
         self.inspect(Some(Inspected::Machine(machine.clone())), cx);
         let now = (cx.background_executor().now(), SystemTime::now());
         let working = self

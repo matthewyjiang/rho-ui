@@ -101,8 +101,9 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
     }
 
     /// A canvas's own input on its element `root`: a drag on empty space
-    /// pans; Ctrl+wheel (Cmd on macOS) and a pinch zoom at the pointer;
-    /// the zoom keys. A plain wheel goes on to whatever holds the graph.
+    /// pans; Ctrl+wheel (Cmd on macOS) and a pinch zoom at the pointer
+    /// ([`crate::zooms`]); the zoom keys. A plain wheel goes on to whatever
+    /// holds the graph.
     pub(super) fn canvas_input(&self, root: Stateful<Div>) -> Stateful<Div> {
         let graph = self.graph;
         let pressing = self.behavior.state.clone();
@@ -125,7 +126,7 @@ impl<Id: Clone + Eq + Hash + Into<ElementId> + 'static> Scene<Id> {
             }
         })
         .on_scroll(move |event: &ScrollEvent, window, cx| {
-            if event.modifiers.secondary(cx) {
+            if crate::zooms(event.modifiers, cx) {
                 let by = event.delta.pixel_delta(window.line_height()).y;
                 let factor = (by / WHEEL_PER_E).exp();
                 wheel.zoom_at(factor, event.position, window, cx);

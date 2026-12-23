@@ -44,6 +44,7 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod held_menu;
 mod in_view;
 mod input_card;
 mod keys;
@@ -112,8 +113,10 @@ mod ui_tests;
 mod unsent;
 mod updates;
 mod usage;
+mod view_focus;
 #[cfg(target_family = "wasm")]
 mod web;
+mod web_gaps;
 mod web_keys;
 mod web_link;
 mod window_chrome;

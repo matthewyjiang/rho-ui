@@ -124,9 +124,10 @@ use crate::{
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{self, space, CONTENT_WIDTH, TOOL},
     failure,
+    held_menu::HeldMenu,
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     keys,
-    link_menu::{self, LinkMenu, MenuLink, Pick, Runs},
+    link_menu::{self, MenuLink, Pick, Runs},
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -155,6 +156,7 @@ use crate::{
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
+    view_focus::ViewFocus,
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
@@ -449,7 +451,7 @@ pub(crate) struct SessionView {
     /// it changes; see [`Self::with_pull_requests`].
     prs: Option<(Entity<PullRequests>, Subscription)>,
     /// The menu of a link in the transcript, while one is open.
-    link_menu: Entity<LinkMenu>,
+    link_menu: Entity<HeldMenu>,
     /// Where the title bar reads the session's machine.
     machines: Entity<Machines>,
     /// Where the transcript reads what the sessions its steps acted on are
@@ -538,7 +540,7 @@ pub(crate) struct SessionView {
     pending_find: Option<PendingFind>,
     /// Its pages of older history.
     paging: older::Paging,
-    focus_handle: FocusHandle,
+    focus: ViewFocus,
     _subscriptions: Vec<Subscription>,
     /// What the title bar reads besides the session.
     title_bar: TitleBarSources,
@@ -652,7 +654,7 @@ impl SessionView {
             transcript,
             composer,
             settings,
-            link_menu: cx.new(|_| LinkMenu::default()),
+            link_menu: cx.new(|_| HeldMenu::default()),
             sign_in: None,
             prs: None,
             machines: machines.clone(),
@@ -690,7 +692,7 @@ impl SessionView {
             find: None,
             pending_find: None,
             paging: older::Paging::default(),
-            focus_handle: cx.focus_handle(),
+            focus: ViewFocus::new(input, cx),
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
             title_fit,
@@ -1402,23 +1404,28 @@ impl SessionView {
     /// The view's own focus, in none of its fields: keys typed there reach
     /// nothing, while its shortcuts and the app's work.
     pub(crate) fn view_focus_handle(&self) -> FocusHandle {
-        self.focus_handle.clone()
+        self.focus.quiet().clone()
     }
 
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
         self.composer.focus_handle(cx)
     }
 
+    /// Whether what the user types goes in the message
+    /// ([`ViewFocus::on_message`]).
+    pub(crate) fn on_message(&self, window: &Window, cx: &App) -> bool {
+        self.focus.on_message(window, cx)
+    }
+
     /// Where the keyboard goes when the session is shown, or what had it is
-    /// done: its composer, unless that is no place for it
-    /// ([`keys::field_or_view`]), or for a subagent's that takes no messages,
-    /// which has none, the view.
+    /// done: its composer, or where a first letter goes on to it
+    /// ([`ViewFocus::for_message`]), or for a subagent's that takes no
+    /// messages, which has none, the view.
     pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
         if self.takes_messages() {
-            let composer = self.composer.focus_handle(cx);
-            keys::field_or_view(composer, &self.focus_handle, window, cx)
+            self.focus.for_message(window, cx)
         } else {
-            self.focus_handle.clone()
+            self.focus.quiet().clone()
         }
     }
 
@@ -1861,11 +1868,7 @@ impl SessionView {
     /// message being typed, whose Enter would then answer instead of send.
     fn focus_new_card(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let typing = !self.composer.read(cx).is_empty(cx);
-        // `contains_focused` reads the last painted frame, which a session
-        // opened this frame isn't in yet, so its focused composer counts too.
-        let here = self.focus_handle.contains_focused(window, cx)
-            || self.composer.focus_handle(cx).is_focused(window);
-        if !typing && here {
+        if !typing && self.focus.has_keyboard(window, cx) {
             self.focus_card(window, cx);
         }
     }
@@ -2757,7 +2760,7 @@ impl SessionView {
         if focused && self.card.is_some() {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
-            window.focus(&self.focus_handle, cx);
+            window.focus(self.focus.quiet(), cx);
             self.error = Some(
                 "The request for a secret closed before you saved it; nothing you typed was sent"
                     .to_owned(),
@@ -3145,8 +3148,14 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let (entries, on_pick) = self.link_entries(link, cx);
-        self.link_menu
-            .update(cx, |menu, cx| menu.show(entries, at, on_pick, window, cx));
+        self.link_menu.update(cx, |menu, cx| {
+            menu.show(
+                at,
+                |menu, _, _| link_menu::fill(menu, entries, &on_pick),
+                window,
+                cx,
+            );
+        });
     }
 
     /// What `link`'s menu offers, and what does what is picked.
@@ -3463,8 +3472,9 @@ impl SessionView {
                             div()
                                 .size_full()
                                 .on_any_mouse_down(cx.listener(|this, _, window, cx| {
+                                    this.focus.tapped(window, cx);
                                     if !window.default_prevented() {
-                                        window.focus(&this.focus_handle, cx);
+                                        window.focus(this.focus.quiet(), cx);
                                     }
                                 }))
                                 .child(scroller),
@@ -4158,7 +4168,7 @@ impl SessionView {
         let bar = self.find.get_or_insert_with(|| FindBar::new(window, cx));
         bar.set_query(query, window, cx);
         if keys::raises_keyboard(window, cx) {
-            window.focus(&self.focus_handle, cx);
+            window.focus(&self.focus_target(window, cx), cx);
         } else {
             bar.focus(window, cx);
         }
@@ -4277,7 +4287,8 @@ impl Render for SessionView {
             .id("session-view")
             .test_support()
             .key_context("SessionView")
-            .track_focus(&self.focus_handle)
+            .track_focus(self.focus.quiet())
+            .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
             .on_action(cx.listener(|_, _: &CycleStreaming, window, cx| {
                 let mode = cx.global_mut::<Settings>().cycle_streaming();
                 window.push_notification(
@@ -4329,6 +4340,7 @@ impl Render for SessionView {
             }))
             .child(self.render_transcript(window, cx))
             .child(self.render_footer(cx))
+            .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();
                 move |bounds, _, cx| {

@@ -834,6 +834,86 @@ fn a_theme_one_page_adds_reaches_every_page() {
     assert_eq!(news, themes(&last));
 }
 
+/// On a slow link the settings don't wait for all the themes that changed,
+/// only for the one on its way. A page that comes back is sent only those it
+/// lacks, and hears which are gone.
+#[test]
+fn settings_go_between_themes_and_a_page_keeps_those_it_has() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let config = home.join(".config/rho-ui");
+    std::fs::create_dir_all(&config).expect("a config folder");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let mut page = block_on(proxied.open_state()).expect("the state loads");
+    let file = |name: &str| wire::ThemeFile {
+        name: format!("{name}.json"),
+        text: format!(r#"{{"themes": [{{"name": "{name}"}}]}}"#),
+        unreadable: None,
+    };
+    let (a, b, c) = (file("a"), file("b"), file("c"));
+    let write = |folder: &Path, file: &wire::ThemeFile| {
+        std::fs::write(folder.join(&file.name), &file.text).expect("a theme");
+    };
+
+    let [link] = &proxy.take()[..] else {
+        panic!("the page has one connection");
+    };
+    link.gate.close();
+    let made = dir.path().join("made");
+    std::fs::create_dir(&made).expect("a folder");
+    write(&made, &a);
+    write(&made, &b);
+    std::fs::rename(&made, config.join("themes")).expect("both at once");
+    let themes = |files: &[&wire::ThemeFile]| {
+        Some(SharedNews::Themes(files.iter().copied().cloned().collect()))
+    };
+    assert_eq!(block_on(page.news.next()), themes(&[&a]));
+    let text = "ui_scale = 110\n".to_owned();
+    std::fs::write(config.join("settings"), &text).expect("the settings");
+    let settings = || {
+        Some(SharedNews::Settings {
+            text: text.clone(),
+            writes: 0,
+        })
+    };
+    assert_eq!(block_on(page.news.next()), settings());
+    link.gate.open();
+    assert_eq!(block_on(page.news.next()), themes(&[&a, &b]));
+
+    proxy.cut_during(|| {
+        let _ = link.page.shutdown(Shutdown::Both);
+        let _ = link.server.shutdown(Shutdown::Both);
+        let folder = config.join("themes");
+        std::fs::remove_file(folder.join(&a.name)).expect("one goes");
+        write(&folder, &c);
+    });
+    assert_eq!(block_on(page.news.next()), settings(), "said to all");
+    assert_eq!(block_on(page.news.next()), themes(&[&a, &b, &c]));
+    assert_eq!(block_on(page.news.next()), themes(&[&b, &c]));
+
+    // One edited, then gone before its turn.
+    let [link] = &proxy.take()[..] else {
+        panic!("the page has one connection");
+    };
+    link.gate.close();
+    let edited = |file: &wire::ThemeFile| wire::ThemeFile {
+        text: format!("{} ", file.text),
+        ..file.clone()
+    };
+    let later = edited(&b);
+    for file in [&later, &edited(&c)] {
+        write(dir.path(), file);
+        let to = config.join("themes").join(&file.name);
+        std::fs::rename(dir.path().join(&file.name), to).expect("an edit");
+    }
+    assert_eq!(block_on(page.news.next()), themes(&[&c, &later]));
+    std::fs::remove_file(config.join("themes").join(&c.name)).expect("it goes");
+    link.gate.open();
+    assert_eq!(block_on(page.news.next()), themes(&[&later]));
+}
+
 /// Trust in projects' hooks that a person turned off stays off, though a
 /// page opened before that still has it on: when that page changes something
 /// else, also over a new connection, when it sends again a change whose

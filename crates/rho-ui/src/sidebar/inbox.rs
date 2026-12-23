@@ -147,7 +147,7 @@ impl SidebarView {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let state = self.row_state(row);
+        let state = self.row_state(row, cx);
         let lines = self.inbox_layout(row, cx);
         let workspace = self.workspaces.read(cx).get(row.workspace);
         let rename = self.rename_box(row, cx);

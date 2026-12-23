@@ -25,15 +25,15 @@ use gpui_kit::component::{
     h_flex,
     kbd::Kbd,
     list::{List, ListItem, ListState},
-    menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem},
+    menu::{DropdownMenu as _, PopupMenuItem},
     separator::Separator,
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     accesskit::Toggled, div, rems, Anchor, AnyElement, App, Context, FocusHandle,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use super::{
@@ -48,10 +48,12 @@ use crate::{
     cloning::Source,
     design::{quiet, space, TOOL},
     folders::Typed,
+    held_menu::HeldMenuExt as _,
     keys,
     machines::{self, MachineId, Presence},
     project_stack::{self, Naming},
     session_list::contains_ignore_case,
+    view_focus::StartWord,
     workspaces,
 };
 
@@ -121,7 +123,7 @@ impl ProjectPicker {
             if first.replace(false) {
                 picker.update(cx, |picker, cx| {
                     if keys::raises_keyboard(window, cx) {
-                        // Kit puts a keyboard left alone in the first field.
+                        // A first letter typed there searches.
                         window.focus(&picker.window_focus, cx);
                     } else {
                         picker.focus(window, cx);
@@ -155,6 +157,23 @@ impl ProjectPicker {
     ) {
         if self.window_open && Source::typed(&source.url).is_some() {
             self.search(&source.url, window, cx);
+        }
+    }
+
+    /// Puts the first letter typed with the keyboard on the window alone in
+    /// its search, which takes the keyboard.
+    fn first_letter(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.window_focus.is_focused(window) {
+            return;
+        }
+        if let Some(text) = keys::written(&event.keystroke, cx) {
+            self.search(&text, window, cx);
+            cx.stop_propagation();
         }
     }
 
@@ -203,8 +222,15 @@ impl ProjectPicker {
             .test_support()
             .key_context(CONTEXT)
             .track_focus(&self.window_focus)
+            .on_key_down(cx.listener(Self::first_letter))
+            .on_action(cx.listener(|this, _: &StartWord, window, cx| {
+                if this.window_focus.is_focused(window) {
+                    this.focus(window, cx);
+                }
+            }))
             .on_action(cx.listener(Self::check_selected))
             .w_full()
+            .child(self.list.read(cx).delegate().menu.clone())
             .child(
                 // The padding sits outside the list's height, which holds
                 // its rows whole.
@@ -722,7 +748,7 @@ impl ProjectList {
                             .children(tag)
                             .child(div().w(rems(AGE_REMS)).flex().justify_end().child(trailing)),
                     )
-                    .context_menu(move |menu, _, cx| {
+                    .held_menu(&self.menu, move |menu, _, cx| {
                         let menu = with_remove(menu, &projects, &root, cx);
                         let Some((source, here)) = clone.clone() else {
                             return menu;

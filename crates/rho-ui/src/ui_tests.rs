@@ -98,6 +98,7 @@ pub(crate) mod export;
 mod failed_turns;
 mod filter;
 mod find;
+mod first_letter;
 mod folder_chooser;
 #[cfg(target_os = "macos")]
 mod fonts;

@@ -629,7 +629,7 @@ fn a_drop_that_cant_link_opens_nothing() {
 }
 
 /// Add… on a machine Rho UI doesn't have, seen through a link, opens the
-/// form that pairs with it.
+/// form that pairs with it, or in the page says why it can't.
 #[test]
 fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
     let nas = FakeDaemon::start(linking());
@@ -653,6 +653,15 @@ fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
         is_usable(window, "peer-add")
     });
     ui.shot("inspector");
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    ui.click("peer-add");
+    ui.act(|window, cx| {
+        assert_eq!(window.notifications(cx).len(), 1, "it says why");
+        assert!(!is_visible(window, "new-machine-paste"));
+    });
+    ui.cx.update(|cx| {
+        cx.remove_global::<crate::keys::AsPage>();
+    });
     ui.click("peer-add");
     ui.wait_until("the pairing form", |window, _, _| {
         is_usable(window, "new-machine-paste")

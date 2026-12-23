@@ -222,7 +222,7 @@ impl SettingsView {
             .small()
             .label("Add…")
             .accessibility_label(format!("Add {name}"))
-            .on_click(cx.listener(|this, _, _, cx| this.pair_bridge_machine(cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.pair_bridge_machine(window, cx)));
         let who = h_flex()
             .gap_3()
             .child(Icon::new(Lucide::Server).text_color(muted))

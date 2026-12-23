@@ -31,6 +31,7 @@ use super::started::{self, Applies, Shown};
 use super::{choice_menu, Availability, Change, MenuChoice, Picking, SessionSettings};
 use crate::design::{space, CHROME, DISABLED_OPACITY};
 use crate::segmented;
+use crate::view_focus::StartWord;
 
 /// The width of the settings panel, which the list fills, when the window
 /// has room ([`content_width`]): ten rows of model names (Claude Fable 5.2,
@@ -184,7 +185,7 @@ pub(super) fn render_panel(
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let typed = settings.clone();
+    let (typed, word) = (settings.clone(), settings.clone());
     let width = content_width(window);
     // A window resized or scaled with the panel open wraps its reasons anew.
     models.update(cx, |list, cx| {
@@ -224,6 +225,9 @@ pub(super) fn render_panel(
             if took {
                 cx.stop_propagation();
             }
+        })
+        .on_action(move |_: &StartWord, window, cx| {
+            let _ = word.update(cx, |this, cx| this.start_word(window, cx));
         })
         .children(scope)
         .child(

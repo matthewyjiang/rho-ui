@@ -94,10 +94,15 @@ class Page:
             self.check()  # Says why, where the page had already broken.
             raise
 
-    def find(self, id):
-        """The visible element `id`, or None. Of several, the topmost."""
-        found = [e for e in self.seen()["elements"] if e["path"][-1] == id and e["visible"]]
+    def find(self, id, among=lambda element: True):
+        """The visible element `id`, or with that label, as a menu's rows have
+        no id of their own. None if there is none. Of several, the topmost."""
+        found = [e for e in self.seen()["elements"] if id in (e["path"][-1], e["label"]) and e["visible"] and among(e)]
         return min(found, key=lambda e: (e["box"][1], e["box"][0]), default=None)
+
+    def usable(self, id):
+        """As `find`, of those that aren't disabled."""
+        return self.find(id, lambda element: not element["disabled"])
 
     def says(self, text):
         """Where the page shows `text`: its left, top, right and bottom. None
@@ -135,17 +140,9 @@ class Page:
 
         return self.wait(what, still)
 
-    def click(self, id):
-        found = self.wait_still(f"{id} to click", lambda: self.find(id))
-        self.tab.mouse.click(*middle(found["box"]))
-
-    def click_item(self, label):
-        """Clicks the item `label` of the open menu, whose ids are places."""
-        def item():
-            shown = (e for e in self.seen()["elements"] if e["visible"] and "popup-menu" in e["path"])
-            return next((e["box"] for e in shown if e["label"] == label), None)
-
-        self.tab.mouse.click(*middle(self.wait_still(f"{label!r} in the menu", item)))
+    def click(self, id, button="left"):
+        found = self.wait_still(f"{id} to click", lambda: self.usable(id))
+        self.tab.mouse.click(*middle(found["box"]), button=button)
 
     def choose(self, id, *files):
         """Clicks `id`, and chooses `files` in the browser's file picker."""

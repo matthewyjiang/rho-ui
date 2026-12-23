@@ -36,7 +36,7 @@ impl SidebarView {
         let row = self.list.row_at(ix);
         let theme = cx.theme();
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-        let state = self.row_state(row);
+        let state = self.row_state(row, cx);
         let summary = self.lead_summaries.get(&ix);
         let placed = self.lead_placed(row, cx);
         let actions = state

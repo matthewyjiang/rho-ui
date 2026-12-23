@@ -18,6 +18,8 @@ pub(super) struct Limits {
     usage: usage::Usage,
     filter: Option<MachineId>,
     previous_focus: Option<FocusHandle>,
+    /// Whether what the user typed as it opened went in a message.
+    on_message: bool,
     readings: HashMap<MachineId, Reading>,
     _subscriptions: [Subscription; 2],
 }
@@ -79,10 +81,16 @@ impl RhoApp {
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.leave_session(cx);
+        let on_message = match &self.pane {
+            Pane::Session(view) => view.read(cx).on_message(window, cx),
+            Pane::Draft(view) => view.read(cx).on_message(window, cx),
+            Pane::Empty => false,
+        };
         self.limits = Some(Limits {
             usage: usage::Usage::default(),
             filter: None,
             previous_focus: window.focused(cx),
+            on_message,
             readings: HashMap::new(),
             _subscriptions: [
                 cx.observe(&self.machines, |this, _, cx| this.sync_limits(cx)),
@@ -111,6 +119,9 @@ impl RhoApp {
         {
             // The returning pane's fields rejoin the focus tree on the next draw.
             window.focus(&previous, cx);
+        } else if keys::raises_keyboard(window, cx) && !visit.on_message {
+            // It may have been a key, whose rest must reach nothing.
+            self.focus_pane_view(window, cx);
         } else {
             self.focus_pane(window, cx);
         }

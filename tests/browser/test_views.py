@@ -13,19 +13,35 @@ VIEWS = json.loads(Path(__file__).with_name("views.json").read_text())
 OUT = ROOT / "target/views-page"
 
 
-def go_to(page, name):
+# A page walks through all the views on its way to one that no other opens from.
+ENDS = VIEWS.keys() - {view.get("from") for view in VIEWS.values()}
+
+
+def walk(page, name):
+    """Opens each view on the way to `name`, and writes down its controls."""
     view = VIEWS[name]
     if "from" in view:
-        go_to(page, view["from"])
+        walk(page, view["from"])
+    else:
+        width, height = view.get("window", [1200, 1200])  # As the desktop's, TALL.
+        page.tab.set_viewport_size({"width": width, "height": height})
+        page.wait(f"{name} at its size", lambda: (page.find("sidebar") or {"box": [0] * 4})["box"][3] == height)
+
+    within = {view["within"]} if "within" in view else set()
+
+    def shows():
+        """The last thing to load, if it's there."""
+        return page.find(view["shows"], lambda e: not e["disabled"] and within <= set(e["path"]))
+
+    if view["open"] or "menu" in view:
+        assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
     for id in view["open"]:
         page.click(id)
+    if "menu" in view:
+        page.click(view["menu"], button="right")
+    page.tab.mouse.move(0, 0)  # Off what it clicked, whose hover may or may not outlast a menu.
+    page.wait(f"{name} to show {view['shows']}", shows)
     page.wait_drawn(view["shows"])
-
-
-@pytest.mark.parametrize("name", VIEWS)
-def test_a_view_opens(page, name):
-    page.tab.set_viewport_size({"width": 1200, "height": 800})  # As the desktop's.
-    go_to(page, name)
 
     def drawn():
         shown = ((e["path"][-1], e["label"] or "", bool(e["disabled"])) for e in page.seen()["elements"])
@@ -34,3 +50,8 @@ def test_a_view_opens(page, name):
     controls = [dict(zip(("id", "label", "disabled"), c)) for c in page.wait_still(name, drawn)]
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / f"{name}.json").write_text(json.dumps(controls))
+
+
+@pytest.mark.parametrize("end", sorted(ENDS))
+def test_views_open(page, end):
+    walk(page, end)

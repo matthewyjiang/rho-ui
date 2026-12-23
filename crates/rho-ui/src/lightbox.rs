@@ -265,9 +265,9 @@ impl Lightbox {
             ScrollDelta::Lines(lines) => {
                 self.zoom_by(WHEEL_STEP.powf(lines.y), Some(event.position), cx);
             }
-            // A trackpad moves the picture, or zooms with the platform's
-            // zoom modifier held, as in a browser.
-            ScrollDelta::Pixels(_) if main_modifier(event.modifiers, cx) => {
+            // A trackpad moves the picture, or zooms with a pinch or the
+            // platform's zoom modifier held, as in a browser.
+            ScrollDelta::Pixels(_) if rho_ui_widgets::zooms(event.modifiers, cx) => {
                 let lines = event.delta.pixel_delta(window.line_height()).y / window.line_height();
                 self.zoom_by(WHEEL_STEP.powf(lines), Some(event.position), cx);
             }

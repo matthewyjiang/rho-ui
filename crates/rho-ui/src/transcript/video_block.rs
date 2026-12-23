@@ -19,6 +19,7 @@ use crate::{
     design::space,
     link_menu::{self, Act},
     path_links::PathLinks,
+    web_gaps::Gap,
 };
 
 /// The path a `video` block names, the block as written, and the line it
@@ -91,7 +92,7 @@ impl MarkdownPlugin for InPage {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("Plays in the desktop app"),
+                        .child(Gap::Video.why()),
                 ),
             )
             .child(

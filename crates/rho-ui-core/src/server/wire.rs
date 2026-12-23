@@ -90,8 +90,8 @@ pub enum Ending {
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
 /// page's old connection, whose last writes may yet arrive, and sends the
-/// settings alone. One that takes [`StateNews::Themes`] says which it
-/// has: `themes=`[`themes_digest`].
+/// settings alone. One that takes [`StateNews::Theme`] says which it has:
+/// `themes=`, then each file's [`ThemeFile::digest`], with commas between.
 pub const STATE: &str = "/state";
 
 /// What `/state` sends first.
@@ -131,18 +131,18 @@ pub struct ThemeFile {
     pub unreadable: Option<String>,
 }
 
-/// A number that differs once `files` do, for a page to say what it has. It
-/// is the same on every platform: no length goes in, as a `usize` is smaller
-/// in a browser.
-#[must_use]
-pub fn themes_digest(files: &[ThemeFile]) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    for file in files {
-        file.name.hash(&mut hasher);
-        file.text.hash(&mut hasher);
-        file.unreadable.as_deref().unwrap_or("").hash(&mut hasher);
+impl ThemeFile {
+    /// A number that differs once the file does, for a page to say what it
+    /// has. It is the same on every platform: no length goes in, as a `usize`
+    /// is smaller in a browser.
+    #[must_use]
+    pub fn digest(&self) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        self.name.hash(&mut hasher);
+        self.text.hash(&mut hasher);
+        self.unreadable.as_deref().unwrap_or("").hash(&mut hasher);
+        hasher.finish()
     }
-    hasher.finish()
 }
 
 /// The settings file, as read.
@@ -227,10 +227,16 @@ pub enum StateNews {
         #[serde(default)]
         trust_offs: u64,
     },
-    /// The custom themes changed.
-    Themes {
-        /// The files now.
-        themes: Vec<ThemeFile>,
+    /// A custom theme file is new or changed. The next one follows once this
+    /// one has arrived, so on a slow link other news waits for one at most.
+    Theme {
+        /// The file now.
+        file: ThemeFile,
+    },
+    /// Some custom theme files are gone, said once the page has the rest.
+    ThemesLeft {
+        /// The names of those that aren't.
+        names: Vec<String>,
     },
     /// Something a newer server says, which this version passes over.
     #[serde(other)]
