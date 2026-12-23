@@ -24,6 +24,7 @@ pub(super) struct Uploads {
     sessions: Vec<String>,
     session_bytes: Option<u64>,
     active: HashMap<UploadId, Vec<Receiving>>,
+    finished: Vec<UploadDigest>,
 }
 
 #[derive(Debug)]
@@ -41,6 +42,15 @@ impl FakeDaemon {
             .uploads
             .as_ref()
             .map_or_else(Vec::new, |uploads| uploads.sessions.clone())
+    }
+
+    /// The SHA-256 of what arrived of each file whose upload finished.
+    pub fn uploaded(&self) -> Vec<UploadDigest> {
+        self.service
+            .lock()
+            .uploads
+            .as_ref()
+            .map_or_else(Vec::new, |uploads| uploads.finished.clone())
     }
 
     /// How many uploads are neither finished nor given up.
@@ -163,17 +173,16 @@ impl UploadService for Fake {
     ) -> Result<UploadFinishResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Uploads).arrive();
         hold::released(wait).await?;
-        let files = self
-            .lock()
-            .uploads
-            .as_mut()
-            .and_then(|u| u.active.remove(&params.upload))
-            .ok_or_else(refused)?;
+        let mut state = self.lock();
+        let uploads = state.uploads.as_mut().ok_or_else(refused)?;
+        let files = uploads.active.remove(&params.upload).ok_or_else(refused)?;
         let sent =
             |file: &Receiving| UploadDigest::from(<[u8; 32]>::from(file.hash.clone().finalize()));
-        if !files.iter().map(sent).eq(params.sha256) {
+        let arrived: Vec<UploadDigest> = files.iter().map(sent).collect();
+        if arrived != params.sha256 {
             return Err(refused());
         }
+        uploads.finished.extend(arrived);
         let files = files.into_iter().map(|receiving| receiving.file).collect();
         Ok(UploadFinishResponse { files })
     }

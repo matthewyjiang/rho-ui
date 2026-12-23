@@ -1,7 +1,9 @@
 """The steps. Each opens the page anew, and fails too if the page panics,
 stops, or puts an error in the console. How to add one: docs/testing.md."""
 
+import hashlib
 import io
+import random
 from pathlib import Path
 
 import pytest
@@ -32,7 +34,9 @@ def test_enter_sends_a_prompt_once(page, daemon):
 
 def test_a_chosen_file_goes_with_the_message(page, machine, daemon):
     report = machine.home / "report.pdf"
-    report.write_bytes(bytes(300_000))  # Two parts: one holds 256 KiB.
+    # Two parts, as one holds 256 KiB, and no two stretches of it alike.
+    content = random.Random(1).randbytes(300_000)
+    report.write_bytes(content)
     open_session(page)
     page.type("read it")
     page.choose("composer-attach", report)
@@ -40,6 +44,7 @@ def test_a_chosen_file_goes_with_the_message(page, machine, daemon):
     page.click("composer-send")
     page.wait("the message", lambda: daemon.prompts("tally") == 1)
     assert daemon.upload_sessions() == ["tally"]
+    assert daemon.uploaded() == [hashlib.sha256(content).hexdigest()]
 
 
 def test_a_terminal_runs_what_is_typed(page, machine):
