@@ -580,6 +580,9 @@ impl Fake {
         let machine = self.lock().mesh.served(rho_protocol::DEVICE_VOUCH)?;
         let (id, peer, state) = {
             let mut machine = lock(&machine);
+            if machine.socket_vouches && machine.bridge.is_none() && machine.url.is_none() {
+                return Err(RpcError::new(ErrorCode::BridgeNotSetUp, "no listener"));
+            }
             let direct = machine.bridge.as_ref().is_some_and(|(_, tokens)| {
                 crate::fake_bridge::lock(tokens).paired_directly(&params.client_id)
             });

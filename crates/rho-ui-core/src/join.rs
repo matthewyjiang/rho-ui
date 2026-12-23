@@ -81,7 +81,7 @@ pub async fn add_through(
     device_name: &str,
     trusted: &[LocalNetwork],
 ) -> Result<Added, NotAdded> {
-    add_through_checked(via, link, client, device_name, trusted)
+    add_through_checked(via, link, client, device_name, trusted, &[])
         .await
         .map_err(AddFailure::reason)
 }
@@ -91,6 +91,10 @@ pub async fn add_through(
 pub enum AddFailure {
     /// Before socket introductions, the missing listener can be on the first machine.
     NoBridge(String),
+    /// The destination's pairing service needs an update.
+    TooOld(String),
+    /// This address is already registered. No code was redeemed.
+    Registered(BridgeAddress),
     /// The machine refused the connection, or it needs explicit network trust.
     Refused(Box<BridgeAddress>, BridgeRefusal),
     /// Other join outcomes.
@@ -101,7 +105,10 @@ impl AddFailure {
     /// The outcome for [`Join::finish`].
     pub fn reason(self) -> NotAdded {
         match self {
-            Self::NoBridge(message) => NotAdded::Failed(message),
+            Self::NoBridge(message) | Self::TooOld(message) => NotAdded::Failed(message),
+            Self::Registered(address) => {
+                NotAdded::Failed(format!("{address} is already registered"))
+            }
             Self::Refused(address, refusal) => NotAdded::Unreachable {
                 address: *address,
                 why: refusal.to_string(),
@@ -127,6 +134,7 @@ pub async fn add_through_checked(
     client: &DeviceClientId,
     device_name: &str,
     trusted: &[LocalNetwork],
+    registered: &[BridgeAddress],
 ) -> Result<Added, AddFailure> {
     match link.state {
         LinkState::Online { .. } => {}
@@ -145,7 +153,7 @@ pub async fn add_through_checked(
                     rho_protocol::ClientError::Rpc { error, .. }
                         if error.error_code() == Some(rho_protocol::ErrorCode::BridgeNotSetUp) =>
                     {
-                        AddFailure::NoBridge(error.message.clone())
+                        AddFailure::NoBridge(error.message)
                     }
                     other => not_vouched(&other.into(), link).into(),
                 })?;
@@ -160,6 +168,9 @@ pub async fn add_through_checked(
             ))
             .into());
         };
+        if registered.contains(&address) {
+            return Err(AddFailure::Registered(address));
+        }
         match redeem(&address, code, device_name, client, trusted).await {
             Ok(token) => {
                 // The name goes in the settings, so is cleaned as a pasted
@@ -176,7 +187,7 @@ pub async fn add_through_checked(
             Err(Redeemed::Refused(refusal)) => {
                 return Err(AddFailure::Refused(Box::new(address), refusal))
             }
-            Err(Redeemed::TooOld) => return Err(NotAdded::NeedsUpdate.into()),
+            Err(Redeemed::TooOld(why)) => return Err(AddFailure::TooOld(why)),
             Err(Redeemed::Unreachable(why)) => {
                 return Err(NotAdded::Unreachable { address, why }.into());
             }
@@ -218,7 +229,7 @@ fn not_vouched(error: &MeshError, link: &MachineLink) -> NotAdded {
 )]
 enum Redeemed {
     Expired,
-    TooOld,
+    TooOld(String),
     Refused(BridgeRefusal),
     /// The bridge couldn't be reached, or refused the connection: why.
     Unreachable(String),
@@ -247,7 +258,7 @@ async fn redeem(
             PairError::Expired => Redeemed::Expired,
             PairError::Refused(refusal) => Redeemed::Refused(refusal),
             PairError::Failed(why) => Redeemed::Unreachable(why.to_string()),
-            PairError::TooOld => Redeemed::TooOld,
+            error @ PairError::TooOld => Redeemed::TooOld(error.to_string()),
             error @ PairError::Unknown => Redeemed::Failed(error.to_string()),
         })
 }
@@ -337,6 +348,13 @@ impl Join {
                 None => self.rows.push(selected),
             }
         }
+    }
+
+    /// Retire a pending or failed attempt after the machine was added another way.
+    pub fn retire(&mut self, machine: &DaemonId) {
+        self.rows.retain(|row| {
+            row.machine.id != *machine || matches!(row.step, JoinStep::Added | JoinStep::Adding)
+        });
     }
 
     /// Each machine, in selection order.

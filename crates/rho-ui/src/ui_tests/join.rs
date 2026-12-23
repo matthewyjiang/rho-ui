@@ -209,6 +209,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
         ..Script::default()
     });
     local.vouch_on_socket();
+    let _listener = FakeBridge::set_up(&local, TOKEN);
     let mac = bridged("mac", MeshMethods::JoinOnce);
     let nas = bridged("nas", MeshMethods::JoinOnce);
     let late = bridged("lab", MeshMethods::JoinOnce);
@@ -305,6 +306,7 @@ fn add_through_ssh_when_local_rho_needs_an_update() {
     });
     assert!(kept(&mut ui, "mac").is_none());
     host.vouch_on_socket();
+    let _listener = FakeBridge::set_up(&host, TOKEN);
     host.link_with(&mac.fake);
     ui.cx.advance_clock(crate::app::LINKS_POLL);
     ui.wait_until("linked through lab", |window, _, _| {
@@ -317,4 +319,49 @@ fn add_through_ssh_when_local_rho_needs_an_update() {
         cx.global::<Settings>().machines.len() == 2
     });
     assert_eq!(mac.bridge.paired().len(), 1);
+}
+
+/// Adding a linked machine does not consent to starting a listener.
+#[test]
+fn accepting_connections_requires_separate_consent_then_resumes_the_join() {
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::JoinOnce,
+        host: HostMethods::Served,
+        ..Script::default()
+    });
+    local.vouch_on_socket();
+    let listener = FakeBridge::set_up_by_listen(&local, TOKEN);
+    let mac = bridged("mac", MeshMethods::JoinOnce);
+    local.link_with(&mac.fake);
+    let mut ui = super::machine_links::open_machines(
+        "join-listener",
+        &local,
+        &[],
+        WIDE,
+        StateDb::in_memory(),
+    );
+    ui.click("machines-add");
+    let id = mac.fake.daemon_id();
+    let add = SharedString::from(format!("add-linked-{id}"));
+    ui.wait_until("linked", |window, _, _| is_usable(window, add.clone()));
+    ui.act(|window, cx| window.click(add, cx));
+    ui.settle();
+    ui.click("confirm-ok");
+    let turn = SharedString::from(format!("join-turn-on-{id}"));
+    ui.wait_until("connections off", |window, _, _| {
+        is_usable(window, turn.clone())
+    });
+    ui.act(|window, cx| window.click(turn.clone(), cx));
+    ui.settle();
+    ui.click("confirm-cancel");
+    ui.settle();
+    assert!(mac.bridge.paired().is_empty(), "no key before consent");
+    ui.act(|window, cx| window.click(turn, cx));
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("added through this computer", |_, cx, _| {
+        cx.global::<Settings>().machines.len() == 1
+    });
+    assert_eq!(mac.bridge.paired().len(), 1);
+    assert!(listener.paired().is_empty(), "no key on this computer");
 }

@@ -43,7 +43,7 @@ mod presence;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
-pub(crate) use joins::{JoinStore, JoinToast, ViaJoin};
+pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
@@ -838,6 +838,9 @@ pub(crate) struct Machines {
     /// Each join through a machine, adding the machines it is linked with
     /// ([`Self::start_join`]).
     joins: HashMap<MachineId, ViaJoin>,
+    /// Retry storage without asking the destination to issue another key.
+    #[cfg(not(target_family = "wasm"))]
+    unkept: HashMap<rho_ui_core::DaemonId, (rho_ui_core::Added, Vec<rho_ui_core::LocalNetwork>)>,
     /// Each machine being linked with the machines another is linked
     /// with ([`Self::link_all`]).
     link_alls: HashMap<MachineId, link_all::LinkAll>,

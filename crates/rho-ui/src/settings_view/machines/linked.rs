@@ -11,7 +11,7 @@ use gpui_kit::{
     div, AnyElement, App, Context, IntoElement as _, ParentElement as _, SharedString, Styled as _,
     WeakEntity,
 };
-use rho_ui_core::{DaemonId, DaemonIdentity, JoinStep, LinkState, MachineLink, NotAdded};
+use rho_ui_core::{DaemonId, DaemonIdentity, JoinStep, LinkState, MachineLink};
 
 use super::{is_bridge, join, rows::section, Inspected, SettingsView};
 use crate::confirm::{Confirmation, Stakes};
@@ -49,14 +49,7 @@ impl SettingsView {
                         .map(|row| row.step.clone()),
                     _ => None,
                 };
-                let active = matches!(
-                    step,
-                    Some(
-                        JoinStep::Pending
-                            | JoinStep::Adding
-                            | JoinStep::NotAdded(NotAdded::Asleep | NotAdded::NeedsUpdate)
-                    )
-                );
+                let active = matches!(step, Some(JoinStep::Pending | JoinStep::Adding));
                 let rank = (
                     !active,
                     !daemon.info().joins_once(),
@@ -100,6 +93,28 @@ impl SettingsView {
             .filter(|peer| only.is_none_or(|id| peer.link.machine == *id))
             .collect();
         if peers.is_empty() {
+            if let Some(id) = only {
+                if let Some((_, name)) = self.mesh(cx).peers.iter().find(|(peer, _)| peer == id) {
+                    let mut rows = vec![div().text_sm().child("Unlinked").into_any_element()];
+                    if !in_page(cx) {
+                        rows.push(
+                            h_flex()
+                                .child(
+                                    Button::new("peer-pair")
+                                        .outline()
+                                        .small()
+                                        .label("Use pairing code")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.pair_bridge_machine(window, cx);
+                                        })),
+                                )
+                                .into_any_element(),
+                        );
+                    }
+                    return vec![section("unlinked-peer", Some(name.clone().into()), rows)
+                        .into_any_element()];
+                }
+            }
             return Vec::new();
         }
         let mut rows = Vec::new();

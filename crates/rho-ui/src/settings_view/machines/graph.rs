@@ -1048,6 +1048,10 @@ fn peer_card(item: &Item, state: &ItemState, rules: &Rules, cx: &App) -> AnyElem
     let Item::Peer(daemon) = item else {
         return div().into_any_element();
     };
+    let linked = rules
+        .mesh
+        .links_of(item)
+        .any(|(link, _)| !matches!(link.state(), LinkState::Unlinked { .. }));
     frame(state, Border::Dashed, cx)
         .child(Icon::new(Lucide::Server).text_color(theme.muted_foreground))
         .child(
@@ -1064,7 +1068,12 @@ fn peer_card(item: &Item, state: &ItemState, rules: &Rules, cx: &App) -> AnyElem
                 .when(state.detail() == Detail::Full, |card| {
                     card.child(status(
                         &format!("peer-{daemon}"),
-                        "Linked, not added".into(),
+                        if linked {
+                            "Linked, not added"
+                        } else {
+                            "Unlinked"
+                        }
+                        .into(),
                         theme.muted_foreground,
                         state,
                     ))

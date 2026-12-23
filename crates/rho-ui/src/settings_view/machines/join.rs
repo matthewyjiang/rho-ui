@@ -14,7 +14,7 @@ use rho_ui_core::{Grant, JoinRow, JoinStep, LinkState, MachineLink, NotAdded};
 use super::rows::section;
 use super::{list, SettingsView};
 use crate::machine_icon::MachineIcon;
-use crate::machines::{MachineId, Presence, ViaJoin};
+use crate::machines::{JoinIssue, MachineId, Presence, ViaJoin};
 use crate::settings::Settings;
 use crate::updates::UpdateRho;
 
@@ -160,13 +160,19 @@ pub(super) fn machine_row(
     let icon = MachineIcon::Server
         .with_status(Size::Medium, dot)
         .into_any_element();
-    let (mut status, help) = said(row, via, &list::label(via, cx), link, presence, cx);
+    let label = list::label(via, cx);
+    let (mut status, mut help) = said(row, via, &label, link, presence, cx);
     let mut trust = None;
-    if let JoinStep::NotAdded(NotAdded::Unreachable { address, .. }) = &row.step {
-        if let Some(refusal) = machines
+    match (
+        machines
             .join_through(via)
-            .and_then(|join| join.refusal(daemon))
-        {
+            .and_then(|join| join.issue(daemon)),
+        &row.step,
+    ) {
+        (
+            Some(JoinIssue::Network(refusal)),
+            JoinStep::NotAdded(NotAdded::Unreachable { address, .. }),
+        ) => {
             if let Some(why) = super::bridge::refusal_note(refusal) {
                 status.text = format!("{address}: {why}").into();
             }
@@ -174,6 +180,22 @@ pub(super) fn machine_row(
                 trust.clone_from(network);
             }
         }
+        (Some(JoinIssue::HostOff), JoinStep::NotAdded(_)) => {
+            status.text = format!("{label} isn't accepting connections").into();
+            let action = super::devices::pairing::turn_on_for_join(via, daemon, machines, view, cx);
+            return join_row(
+                SharedString::from(format!("join-row-{daemon}")),
+                icon,
+                row.machine.name.clone().into(),
+                status,
+                action.map(gpui_kit::IntoElement::into_any_element),
+            );
+        }
+        (Some(JoinIssue::PeerOff), JoinStep::NotAdded(_)) => {
+            status.text = format!("{} isn't accepting connections", row.machine.name).into();
+            help = None;
+        }
+        _ => {}
     }
     let view = view.clone();
     let action = help.map(|help| match help {

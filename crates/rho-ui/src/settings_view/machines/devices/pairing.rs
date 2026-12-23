@@ -331,7 +331,7 @@ fn bridge_off(
         .outline()
         .small()
         .label("Turn on…")
-        .accessibility_label(format!("Turn on {name}'s bridge"))
+        .accessibility_label(format!("Let {name} accept connections"))
         .on_click(move |_, window, cx| {
             let (id, view, asked) = (id.clone(), view.clone(), would.clone());
             turn_on_question(&name, &would).ask(window, cx, move |_, cx| {
@@ -350,33 +350,58 @@ fn bridge_off(
 /// Asks before turning on the bridge of the machine called `label`, saying
 /// where it `would` listen, who reaches it there and what lets them in.
 fn turn_on_question(label: &str, would: &WouldListen) -> Confirmation {
-    let network = "Anything on that network can connect, but";
-    let (at, who) = match would {
-        WouldListen::New => (
-            "on its Tailscale or NetBird address, port 8766".to_owned(),
-            network.to_owned(),
-        ),
-        WouldListen::Overlay(url) => (
-            format!("at {url}, on its Tailscale or NetBird network"),
-            network.to_owned(),
-        ),
-        WouldListen::Loopback(url) => (
-            format!("at {url}"),
-            format!("Only programs on {label} can connect, and"),
-        ),
+    let at = match would {
+        WouldListen::New => "on its Tailscale or NetBird address, port 8766".to_owned(),
+        WouldListen::Overlay(url) | WouldListen::Loopback(url) => format!("at {url}"),
     };
     Confirmation {
         icon: Lucide::Globe,
         stakes: Stakes::Change,
-        title: format!("Turn on {label}'s bridge?").into(),
-        consequence: format!(
-            "{label} will listen {at}, now and after each restart. {who} only \
-             devices paired with {label} and machines linked with it get in. Pairing takes a \
-             one-time code, and gives the device full control of {label}."
-        )
-        .into(),
+        title: format!("Let {label} accept connections?").into(),
+        consequence: format!("{label} will listen {at}, now and after each restart. Only paired devices and linked machines get in.").into(),
         confirm: "Turn on".into(),
     }
+}
+
+pub(in super::super) fn turn_on_for_join(
+    via: &MachineId,
+    peer: &rho_ui_core::DaemonId,
+    machines: &crate::machines::Machines,
+    view: &WeakEntity<SettingsView>,
+    cx: &App,
+) -> Option<Button> {
+    let would = WouldListen::of(machines.bridge_url(via).map(str::to_owned))?;
+    let label = list::spoken_label(via, cx);
+    let (via, view) = (via.clone(), view.clone());
+    Some(
+        Button::new(SharedString::from(format!("join-turn-on-{peer}")))
+            .outline()
+            .small()
+            .label("Turn on…")
+            .on_click(move |_, window, cx| {
+                let (via, view, asked) = (via.clone(), view.clone(), would.clone());
+                turn_on_question(&label, &would).ask(window, cx, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        let Some(daemon) = this.machines.links.daemon(&via, cx) else {
+                            return;
+                        };
+                        let machines = this.machine_list.clone();
+                        cx.spawn(async move |_, cx| {
+                            let failure = if would_listen(&daemon).await == Some(asked) {
+                                daemon.listen().await.err().map(|why| why.to_string())
+                            } else {
+                                Some("Address changed".to_owned())
+                            };
+                            machines.update(cx, |machines, cx| {
+                                drop(machines.read_links(&via, &daemon, cx));
+                                machines.listener_result(&via, &daemon, failure.as_deref(), cx);
+                            });
+                        })
+                        .detach();
+                    });
+                });
+            }),
+    )
 }
 
 /// Why `daemon` minted nothing: its bridge is off and it can turn it on
