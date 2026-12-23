@@ -271,7 +271,7 @@ fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
     });
     ui.frame();
     ui.act(|window, cx| {
-        Scrolls::Wheel(300.).go(window, cx);
+        Scrolls::Wheel(60.).go(window, cx);
     });
     ui.settle();
     let prompt = SharedString::from(format!("user-{prompt}"));
