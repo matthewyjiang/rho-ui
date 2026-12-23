@@ -106,7 +106,7 @@ fn each_way_the_daemon_ends_is_answered_as_it_says() {
         is_visible(window, "retry-local")
             && matches!(
                 app.machine_status(&MachineId::local(), cx),
-                Some(MachineStatus::Failed(why)) if why != EXITED
+                Some(MachineStatus::Failed(crate::machines::Failure { why, .. })) if why != EXITED
             )
     });
     stays_down(&mut ui, hellos);

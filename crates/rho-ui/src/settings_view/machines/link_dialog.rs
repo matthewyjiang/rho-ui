@@ -22,6 +22,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
     h_flex,
+    notification::NotificationType,
     select::{SearchableVec, Select, SelectEvent, SelectState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IndexPath, WindowExt as _,
 };
@@ -30,7 +31,7 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{link_machines, Daemon, Grant, LinkError, LinkSide, MeshError};
+use rho_ui_core::{Daemon, Grant, LinkError, LinkSide, LinkState, ListenRefusal, MeshError};
 
 use super::graph::Item;
 use super::link_inspector::grant_words;
@@ -241,9 +242,14 @@ impl LinkDialog {
         let join = also::Join::of(view.read(cx), &from, &to, cx);
         let (machines, unticked) = (view.read(cx).machine_list.clone(), self.unticked.clone());
         let links = &view.read(cx).machines.links;
-        let (Some(from_daemon), Some(to_daemon)) = (links.daemon(&from, cx), links.daemon(&to, cx))
-        else {
-            let words = "Both machines must be connected to link them.";
+        let labels = (list::label(&from, cx), list::label(&to, cx));
+        let daemons = (links.daemon(&from, cx), links.daemon(&to, cx));
+        let (Some(from_daemon), Some(to_daemon)) = daemons else {
+            let words = match daemons {
+                (None, None) => format!("{} and {} aren't connected.", labels.0, labels.1),
+                (None, _) => format!("{} isn't connected.", labels.0),
+                _ => format!("{} isn't connected.", labels.1),
+            };
             self.phase = Phase::Failed(words.into(), None, None);
             cx.notify();
             return;
@@ -252,12 +258,41 @@ impl LinkDialog {
         let from_is_older = version(&from_daemon) < version(&to_daemon);
         self.phase = Phase::Linking;
         cx.notify();
-        let labels = (list::label(&from, cx), list::label(&to, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let linked = link_machines(&from_daemon, &to_daemon).await;
+            let mut notes = Vec::new();
+            let mut refusal = None;
+            let linked = from_daemon
+                .link_with_listen(&to_daemon, |side, reply| {
+                    let machine = match side {
+                        LinkSide::From => &labels.0,
+                        LinkSide::To | LinkSide::Either => &labels.1,
+                    };
+                    match reply {
+                        Ok(on) => {
+                            if on.started {
+                                notes.push(format!("Rho is now listening on {machine}."));
+                            }
+                            for note in on.notes {
+                                notes.push(format!("{machine}: {note}"));
+                            }
+                        }
+                        Err(why) => refusal = Some(why),
+                    }
+                })
+                .await;
             // The join goes on in `Machines`, even if the dialog closed.
             if let (Ok(_), Some(join)) = (&linked, join) {
                 cx.update(|_, cx| join.start(&unticked, &machines, cx)).ok();
+            }
+            if !notes.is_empty() && (linked.is_ok() || this.upgrade().is_none()) {
+                let notice = crate::failure::closed_by_tap(
+                    NotificationType::Info,
+                    "Machine connections",
+                    Some(notes.join("\n").into()),
+                    |_, _| None,
+                )
+                .autohide(false);
+                let _ = cx.update(|window, cx| window.push_notification(notice, cx));
             }
             let _ = this.update_in(cx, |this, window, cx| {
                 let _ = this.view.update(cx, SettingsView::links_changed);
@@ -268,7 +303,12 @@ impl LinkDialog {
                         this.show_link(ends, window, cx);
                     }
                     Err(error) => {
-                        let (said, details) = problem(&error, &labels.0, &labels.1);
+                        let (said, details) =
+                            problem(&error, &labels.0, &labels.1, refusal.as_ref());
+                        if let Some(details) = details {
+                            notes.insert(0, details);
+                        }
+                        let details = (!notes.is_empty()).then(|| notes.join("\n").into());
                         let outdated =
                             matches!(error.error, MeshError::NeedsUpdate(_)).then(|| {
                                 match error.side {
@@ -277,7 +317,7 @@ impl LinkDialog {
                                     LinkSide::To | LinkSide::Either => to,
                                 }
                             });
-                        this.phase = Phase::Failed(said.into(), details.map(Into::into), outdated);
+                        this.phase = Phase::Failed(said.into(), details, outdated);
                         cx.notify();
                     }
                 }
@@ -290,7 +330,12 @@ impl LinkDialog {
 /// What the dialog says of `error`, linking `from` with `to`: what failed
 /// on which machine and what to do, then the daemon's own words, where
 /// they add to that.
-fn problem(error: &LinkError, from: &str, to: &str) -> (String, Option<String>) {
+fn problem(
+    error: &LinkError,
+    from: &str,
+    to: &str,
+    refusal: Option<&ListenRefusal>,
+) -> (String, Option<String>) {
     let side = match error.side {
         LinkSide::From => from,
         LinkSide::To | LinkSide::Either => to,
@@ -301,15 +346,22 @@ fn problem(error: &LinkError, from: &str, to: &str) -> (String, Option<String>) 
         }
         MeshError::NeedsUpdate(_) => (format!("Update Rho on {side} to link machines."), None),
         MeshError::LinkFailed(why) => (format!("{to} couldn't reach {from}."), Some(why.clone())),
-        // The daemon's words say what to enable there.
+        MeshError::CannotListen(_)
+            if matches!(refusal, Some(ListenRefusal::NoOverlayAddress { .. })) =>
+        {
+            (format!("{side} needs Tailscale or NetBird."), None)
+        }
         MeshError::CannotListen(why) => (
             format!("{side} can't listen for other machines."),
             Some(why.clone()),
         ),
-        MeshError::AlreadyLinked => ("Already linked.".to_owned(), None),
+        MeshError::AlreadyLinked => (
+            format!("{side} still has this link."),
+            Some("To link again, unlink on both machines first.".into()),
+        ),
         MeshError::SameMachine => (format!("{from} and {to} are one machine."), None),
         why @ (MeshError::NotLinked(_) | MeshError::Refused { .. } | MeshError::Daemon(_)) => {
-            (format!("Couldn't link: {why}"), None)
+            (format!("Couldn't link on {side}."), Some(why.to_string()))
         }
     }
 }
@@ -335,14 +387,31 @@ impl Render for LinkDialog {
         });
         let mesh = self.mesh(cx);
         let linked = self.linked_already(&mesh);
-        let already = linked.is_some().then(|| {
+        let already = linked.as_ref().map(|ends| {
+            let text = mesh
+                .between(&ends[0], &ends[1])
+                .and_then(|link| {
+                    link.halves
+                        .iter()
+                        .flatten()
+                        .find(|half| matches!(half.link.state, LinkState::Unlinked { .. }))
+                })
+                .map_or_else(
+                    || "Already linked.".to_owned(),
+                    |half| {
+                        format!(
+                            "Unlink on {} before linking again.",
+                            list::label(&half.keeper, cx)
+                        )
+                    },
+                );
             div()
                 .id("link-already")
                 .test_support()
-                .aria_label("Already linked.")
+                .aria_label(text.clone())
                 .text_sm()
                 .text_color(theme.muted_foreground)
-                .child("Already linked.")
+                .child(text)
         });
         let columns = self
             .pair(&mesh)
@@ -454,7 +523,7 @@ mod tests {
     /// Each way linking fails says on which machine, and what to do there.
     #[test]
     fn a_failed_link_says_where_and_why() {
-        let failed = |side, error| problem(&LinkError { side, error }, "workstation", "mac");
+        let failed = |side, error| problem(&LinkError { side, error }, "workstation", "mac", None);
         assert_eq!(
             failed(LinkSide::To, MeshError::NeedsUpdate("old".into())).0,
             "Update Rho on mac to link machines."

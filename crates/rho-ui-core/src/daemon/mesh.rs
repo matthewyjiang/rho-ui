@@ -413,10 +413,13 @@ impl Daemon {
     /// [`MeshError::CannotListen`] when a person must enable something on
     /// the machine first, else as [`MeshError`] says.
     pub async fn listen(&self) -> Result<MeshListenResponse, MeshError> {
-        Ok(self
-            .client
+        Ok(self.listen_reply().await?)
+    }
+
+    async fn listen_reply(&self) -> Result<MeshListenResponse, ClientError> {
+        self.client
             .request::<methods::MeshListen>(&MeshListenParams::default())
-            .await?)
+            .await
     }
 }
 
@@ -457,6 +460,32 @@ pub struct LinkError {
 /// [`MeshError::LinkFailed`] when `to` reached no bridge of `from`.
 /// Nothing is linked then.
 pub async fn link_machines(from: &Daemon, to: &Daemon) -> Result<MachineLink, LinkError> {
+    from.link_with_listen(to, |_, _| {}).await
+}
+
+impl Daemon {
+    /// Like [`link_machines`], with this machine issuing the code. Reports
+    /// each bridge's reply as it arrives: a bridge stays on and its notes
+    /// still matter if the next step fails.
+    ///
+    /// # Errors
+    ///
+    /// As for [`link_machines`]. A structured listen refusal is also
+    /// reported to `listen` before returning the error.
+    pub async fn link_with_listen(
+        &self,
+        to: &Self,
+        listen: impl FnMut(LinkSide, Result<MeshListenResponse, ListenRefusal>),
+    ) -> Result<MachineLink, LinkError> {
+        link(self, to, listen).await
+    }
+}
+
+async fn link(
+    from: &Daemon,
+    to: &Daemon,
+    mut listen: impl FnMut(LinkSide, Result<MeshListenResponse, ListenRefusal>),
+) -> Result<MachineLink, LinkError> {
     let on = |side| move |error| LinkError { side, error };
     // A Rho that links machines names its daemon in its hello.
     let id_of = |daemon: &Daemon, side| match daemon.info().identity() {
@@ -481,7 +510,15 @@ pub async fn link_machines(from: &Daemon, to: &Daemon) -> Result<MachineLink, Li
         }
     }
     for (daemon, side) in [(from, LinkSide::From), (to, LinkSide::To)] {
-        daemon.listen().await.map_err(on(side))?;
+        let reply = daemon.listen_reply().await.map_err(|error| {
+            if let ClientError::Rpc { error: rpc, .. } = &error {
+                if let Some(refusal) = ListenRefusal::of(rpc) {
+                    listen(side, Err(refusal));
+                }
+            }
+            on(side)(error.into())
+        })?;
+        listen(side, Ok(reply));
     }
     let code = from
         .client

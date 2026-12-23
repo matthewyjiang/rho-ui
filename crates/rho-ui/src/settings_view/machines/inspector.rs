@@ -13,6 +13,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Input, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
@@ -24,6 +25,8 @@ use gpui_kit::{
     Window,
 };
 
+use rho_ui_core::SshFailure;
+
 use super::rows::{section, Row};
 use super::{
     bridge, is_bridge, list, remove_machine, rho, Field, Reached, RemoteFields, SettingsView,
@@ -33,7 +36,8 @@ use crate::{
     confirm::{Confirmation, Stakes},
     design::{problem_line, space, TOOL},
     machine_icon::{MachineIcon, GROUPS},
-    machines::{self, DaemonAction, KnownDaemons, MachineId, Machines, Unreached},
+    machines::{self, DaemonAction, KnownDaemons, MachineId, MachineStatus, Machines, Unreached},
+    rho_install::{render_install, Offer},
     settings::{update, Settings},
     updates::UpdateRho,
     web_gaps::Gap,
@@ -124,7 +128,7 @@ impl SettingsView {
                 .into_any_element()
         });
         std::iter::once(head)
-            .chain(unreached(id, &self.machine_list, cx))
+            .chain(self.recovery(id, cx))
             .chain(self.join_section(id, cx))
             .chain(self.removal_section(id, cx))
             .chain(self.device_sections(id, cx))
@@ -137,6 +141,171 @@ impl SettingsView {
 }
 
 impl SettingsView {
+    fn recovery(&self, id: &MachineId, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let machines = self.machine_list.read(cx);
+        let status = machines.status(id)?;
+        if let MachineStatus::Offline(detail) = status {
+            let title = format!(
+                "Can't reach {}. Check that it's awake and online.",
+                machines.label(id)
+            );
+            return Some(self.retry(id, title, detail.clone(), None, cx));
+        }
+        if id.is_local() || is_bridge(id, cx) {
+            return unreached(id, &self.machine_list, cx);
+        }
+        let label = machines.label(id);
+        let installs = self.installs.read(cx);
+        let offer = installs.offer(id, cx);
+        if let Some(install) = offer
+            .as_ref()
+            .and_then(|offer| render_install(&self.installs, id, Some(&label), offer, TOOL, cx))
+        {
+            return Some(install);
+        }
+        let ssh = match status {
+            MachineStatus::Failed(failure) => failure.ssh.as_ref(),
+            _ => None,
+        };
+        match (status, ssh) {
+            (
+                _,
+                Some(SshFailure::KeyRejected {
+                    host,
+                    detail,
+                    offered,
+                }),
+            ) => {
+                let key = offered.then(|| {
+                    let command = format!("ssh-copy-id '{}'", host.replace('\'', r"'\''"));
+                    v_flex()
+                        .gap_1()
+                        .child(format!("Copy your key to {host}"))
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .font_family(cx.theme().mono_font_family.clone())
+                                        .child(command.clone()),
+                                )
+                                .child(
+                                    Clipboard::new("copy-ssh-key")
+                                        .value(command)
+                                        .accessibility_label("Copy command"),
+                                ),
+                        )
+                });
+                let title = if *offered {
+                    format!("{host} rejected your SSH key")
+                } else {
+                    format!("No SSH key available for {host}")
+                };
+                Some(self.retry(
+                    id,
+                    title,
+                    detail.clone().into(),
+                    key.map(IntoElement::into_any_element),
+                    cx,
+                ))
+            }
+            (_, Some(SshFailure::Windows)) => Some(fix(
+                id,
+                SshFailure::Windows.to_string(),
+                Self::pair_instead(cx),
+                cx,
+            )),
+            (_, Some(SshFailure::Missing(_))) => {
+                render_install(&self.installs, id, Some(&label), &Offer::Install, TOOL, cx)
+            }
+            (MachineStatus::OlderDaemon { .. }, _) if machines.restarts_older(id) => {
+                Some(self.restart(id, machines::OLDER_DAEMON, cx))
+            }
+            (MachineStatus::NewerDaemon, _) => Some(
+                problem_line("machine-newer", machines::NEWER_DAEMON.into(), cx).into_any_element(),
+            ),
+            (MachineStatus::Ready { version, .. }, _)
+                if installs.restart_runs(id, version).is_some() && offer.is_none() =>
+            {
+                Some(self.restart(id, machines::OLDER_DAEMON, cx))
+            }
+            _ => rho::ssh_update(id, machines, &self.installs, cx)
+                .or_else(|| unreached(id, &self.machine_list, cx)),
+        }
+    }
+
+    fn restart(&self, id: &MachineId, text: &str, cx: &App) -> AnyElement {
+        let machines = self.machine_list.clone();
+        let action = DaemonAction::Restart(id.clone());
+        let button = Button::new("machine-restart")
+            .outline()
+            .small()
+            .label("Restart…")
+            .accessibility_label(list::control_name("Restart…", id, cx))
+            .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx));
+        fix(id, text.to_owned(), button, cx)
+    }
+
+    fn pair_instead(cx: &Context<'_, Self>) -> Button {
+        let view = cx.entity().downgrade();
+        Button::new("machine-use-code")
+            .outline()
+            .small()
+            .label("Use pairing code")
+            .on_click(move |_, window, cx| {
+                let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
+            })
+    }
+
+    fn retry(
+        &self,
+        id: &MachineId,
+        title: String,
+        detail: SharedString,
+        help: Option<AnyElement>,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let machines = self.machine_list.clone();
+        let action = DaemonAction::Connect(id.clone());
+        let retry = Button::new(SharedString::from(format!("machine-connect-{id}")))
+            .outline()
+            .small()
+            .label("Retry")
+            .accessibility_label(list::control_name("Retry", id, cx))
+            .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx));
+        let details = (detail.as_ref() != title).then(|| {
+            Popover::new("machine-details")
+                .trigger(Button::new("show-details").ghost().small().label("Details"))
+                .content(move |_, _, _| {
+                    div()
+                        .max_w(rems(CONTROL_REMS))
+                        .text_sm()
+                        .child(detail.clone())
+                })
+        });
+        let keys = matches!(
+            self.machine_list.read(cx).status(id),
+            Some(MachineStatus::Failed(_))
+        );
+        let actions = h_flex()
+            .flex_wrap()
+            .gap_1()
+            .children(details)
+            .children(keys.then(|| Self::pair_instead(cx)))
+            .child(retry);
+        v_flex()
+            .id(SharedString::from(format!("machine-unreached-{id}")))
+            .test_support()
+            .aria_label(SharedString::from(title.clone()))
+            .text_sm()
+            .gap_2()
+            .child(div().text_color(cx.theme().warning).child(title))
+            .children(help)
+            .child(actions)
+            .into_any_element()
+    }
+
     /// What updates `id`'s Rho where its card says it is too old to link:
     /// the card is a drag's target, with no room for a button.
     fn outdated_link_row(&self, id: &MachineId, cx: &App) -> Option<AnyElement> {
@@ -206,6 +375,20 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
         // Level with the inspector's Hide.
         .children(menu.map(|menu| div().ml_auto().self_start().child(menu)));
     who.id(SharedString::from(format!("machine-head-{id}")))
+        .into_any_element()
+}
+
+fn fix(id: &MachineId, title: String, action: impl IntoElement, cx: &App) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(format!("machine-unreached-{id}")))
+        .test_support()
+        .aria_label(SharedString::from(title.clone()))
+        .gap_2()
+        .flex_wrap()
+        .justify_between()
+        .text_sm()
+        .child(div().text_color(cx.theme().warning).child(title))
+        .child(action)
         .into_any_element()
 }
 

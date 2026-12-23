@@ -1276,12 +1276,18 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = match ConnectionFailure::of(error, circumstances) {
-            ConnectionFailure::Failed(why) if error.redial() == Redial::Again => {
+        let status = match (ConnectionFailure::of(error, circumstances), error) {
+            (ConnectionFailure::Failed(why), _) if error.redial() == Redial::Again => {
                 self.keep_trying(machine, window, cx);
                 MachineStatus::Offline(why.into())
             }
-            failure => failure.into(),
+            (ConnectionFailure::Failed(why), DaemonError::Ssh(failure)) => {
+                MachineStatus::Failed(crate::machines::Failure {
+                    why: why.into(),
+                    ssh: Some(failure.clone()),
+                })
+            }
+            (failure, _) => failure.into(),
         };
         self.set_status(machine, status, cx);
         // A machine without rho can't connect: say so, and offer it. After

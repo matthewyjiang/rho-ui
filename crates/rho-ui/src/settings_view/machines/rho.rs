@@ -31,7 +31,9 @@ use crate::{
 enum Shown {
     /// A daemon before rho 3.11, `version`: its sessions alone, and no
     /// update rho-ui can run.
-    SessionsOnly { version: SharedString },
+    SessionsOnly {
+        version: SharedString,
+    },
     /// Rho `version`, which the last check found the newest if
     /// `up_to_date`: Update, if `update`.
     Runs {
@@ -41,15 +43,30 @@ enum Shown {
     },
     /// The daemon refused rho-ui for being older: Update, if a newer rho
     /// may be out.
-    Older { update: bool },
+    Older {
+        update: bool,
+    },
+    Required,
+    Available {
+        latest: SharedString,
+    },
     /// The daemon is updating rho, its updater's newest line `said`.
-    Updating { said: Option<SharedString> },
+    Updating {
+        said: Option<SharedString>,
+    },
     /// The update failed, `why`: Retry.
-    Failed { why: SharedString },
+    Failed {
+        why: SharedString,
+    },
     /// The daemon restarts into rho `version` once `tasks` end, or now.
-    Restarts { version: SharedString, tasks: u64 },
+    Restarts {
+        version: SharedString,
+        tasks: u64,
+    },
     /// A newer rho is out, which `command` installs in a terminal there.
-    InTerminal { command: SharedString },
+    InTerminal {
+        command: SharedString,
+    },
 }
 
 /// What `machine`'s Rho row shows, if anything: a change under way or
@@ -90,6 +107,15 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
                 tasks: waiting_for,
             },
             (Some(Offer::InTerminal { command, .. }), _) => Shown::InTerminal { command },
+            (_, Some(MachineStatus::OlderRho)) if !updates => Shown::Required,
+            (_, Some(MachineStatus::Failed(failure)))
+                if matches!(failure.ssh, Some(rho_ui_core::SshFailure::Update(_))) =>
+            {
+                Shown::Required
+            }
+            (Some(Offer::Update { latest }), Some(MachineStatus::Ready { .. })) if !updates => {
+                Shown::Available { latest }
+            }
             (
                 _,
                 Some(MachineStatus::Ready {
@@ -115,6 +141,16 @@ fn shown(machine: &MachineId, machines: &Machines, installs: &Installs, cx: &App
     )
 }
 
+pub(super) fn ssh_update(
+    machine: &MachineId,
+    machines: &Machines,
+    installs: &Entity<Installs>,
+    cx: &App,
+) -> Option<AnyElement> {
+    let rows = rho_rows(machine, machines, installs, cx);
+    (!rows.is_empty()).then(|| v_flex().gap_2().children(rows).into_any_element())
+}
+
 /// `machine`'s Rho row and, after a failed update, what it said, each
 /// control named after the machine as `machines` call it.
 pub(super) fn rho_rows(
@@ -135,7 +171,12 @@ pub(super) fn rho_rows(
         retry: list::control_name("Retry", machine, cx),
         copy: list::control_name("Copy", machine, cx),
     };
-    let row = Row::new("Rho", render(&shown, machine, installs, &names, cx));
+    let title = match &shown {
+        Shown::Required => format!("Rho update required on {}", machines.label(machine)),
+        Shown::Available { latest } => format!("Rho {latest}"),
+        _ => "Rho".to_owned(),
+    };
+    let row = Row::new(title, render(&shown, machine, installs, &names, cx));
     std::iter::once(row.into_any_element())
         .chain(failure)
         .collect()
@@ -225,6 +266,9 @@ fn render(
             let button =
                 offered.then(|| update("update", "Update", Lucide::ArrowDown, &names.update));
             with(status(icon, text, muted).into_any_element(), button)
+        }
+        Shown::Required | Shown::Available { .. } => {
+            update("update", "Update", Lucide::ArrowDown, &names.update).into_any_element()
         }
         Shown::Older { update: offered } => {
             let text = "Older than Rho UI".into();

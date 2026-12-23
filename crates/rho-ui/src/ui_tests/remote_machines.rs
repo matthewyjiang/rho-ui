@@ -91,6 +91,7 @@ fn a_machine_out_of_reach_at_launch_connects_once_it_answers() {
     ui.wait_until("why, on its page", |window, _, _| {
         is_visible(window, "machine-unreached-vps")
     });
+    ui.act(|window, _| assert!(is_visible(window, "machine-use-code")));
     ui.shot("settings");
     ui.click("machine-connect-vps");
     ui.wait_until("another try", |_, _, _| refusing.key_offers() > offers);

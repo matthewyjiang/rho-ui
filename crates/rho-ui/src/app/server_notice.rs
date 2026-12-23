@@ -48,7 +48,9 @@ impl Notice {
             });
         }
         Some(match machines.status(&machine)? {
-            MachineStatus::Failed(why) if server::refused_token(why) => {
+            MachineStatus::Failed(crate::machines::Failure { why, .. })
+                if server::refused_token(why) =>
+            {
                 let (title, text) = why.split_once(". ").unwrap_or((why, ""));
                 Self {
                     icon: Lucide::KeyRound,
@@ -57,7 +59,8 @@ impl Notice {
                     retry: false,
                 }
             }
-            MachineStatus::Offline(why) | MachineStatus::Failed(why) => {
+            MachineStatus::Offline(why)
+            | MachineStatus::Failed(crate::machines::Failure { why, .. }) => {
                 away(format!("Can't reach {name}"), Some(why.to_string()))
             }
             MachineStatus::Stopped => {

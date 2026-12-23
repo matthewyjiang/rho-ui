@@ -824,3 +824,37 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
         }
     });
 }
+
+#[test]
+fn toolbar_panels_open_in_view() {
+    let local = FakeDaemon::start(linking());
+    let _bridge = FakeBridge::set_up(&local, TOKEN);
+    let remote = FakeDaemon::start(linking());
+    let mut ui = open_machines(
+        "graph-panels",
+        &local,
+        &[("box", Some(&remote))],
+        size(px(1200.), px(800.)),
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the graph", |window, _, _| is_visible(window, node("box")));
+    ui.click("machines-pair");
+    ui.wait_until("pairing", |window, _, _| {
+        window.try_find("pairing-qr-local").is_some()
+    });
+    ui.settle();
+    shots(&mut ui, "pair");
+    let qr = ui.bounds_of("pairing-qr-local");
+    ui.click("machines-sync");
+    ui.wait_until("sync", |window, _, _| {
+        window.try_find("machine-picker-from").is_some()
+    });
+    ui.settle();
+    shots(&mut ui, "sync");
+    let sync = ui.bounds_of("machine-picker-to");
+    let dialog = ui.bounds_of("settings-view");
+    assert!(
+        qr.bottom() < dialog.bottom() && sync.bottom() < dialog.bottom(),
+        "{qr:?}, {sync:?} in {dialog:?}"
+    );
+}

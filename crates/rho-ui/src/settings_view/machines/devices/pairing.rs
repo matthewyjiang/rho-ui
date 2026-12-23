@@ -436,7 +436,7 @@ impl SettingsView {
         if is_bridge(&machine, cx) && Gap::Bridge.stops(window, cx) {
             return;
         }
-        self.inspect(Some(Inspected::Machine(machine.clone())), cx);
+        self.open_panel(Inspected::Machine(machine.clone()), cx);
         let now = (cx.background_executor().now(), SystemTime::now());
         let working = self
             .machines
