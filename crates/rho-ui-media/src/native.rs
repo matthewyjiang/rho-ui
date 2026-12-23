@@ -125,8 +125,12 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
     error.finish(result, "NV12")
 }
 
-pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16], cancel: &AtomicBool) -> Result<(), Error> {
-    let samples = packets(&movie.audio);
+pub(super) fn audio(
+    audio: &crate::mp4::Aac<'_>,
+    dest: &mut [i16],
+    cancel: &AtomicBool,
+) -> Result<(), Error> {
+    let samples = packets(&audio.packets);
     if dest.len() != samples.len() * 1024 {
         return Err(Error::Invalid);
     }
@@ -143,7 +147,7 @@ pub(super) fn audio(movie: &Movie<'_>, dest: &mut [i16], cancel: &AtomicBool) ->
             0,
             0,
             1024,
-            track(&samples, movie.audio_config, &[], &[], &job),
+            track(&samples, audio.config, &[], &[], &job),
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -194,8 +198,9 @@ fn independent_aac_soundtrack() {
     let _slot = crate::test_decoder::serial();
     let cancel = AtomicBool::new(false);
     let movie = Movie::parse(include_bytes!("../tests/bars.mp4"), &cancel).unwrap();
-    let mut pcm = vec![0; movie.audio.len() * 1024];
-    if let Err(error) = audio(&movie, &mut pcm, &cancel) {
+    let aac = movie.audio.unwrap();
+    let mut pcm = vec![0; aac.packets.len() * 1024];
+    if let Err(error) = audio(&aac, &mut pcm, &cancel) {
         assert!(
             matches!(error, Error::Unavailable(_)),
             "AAC initialization: {error:?}"
@@ -203,7 +208,7 @@ fn independent_aac_soundtrack() {
         writeln!(std::io::stderr(), "AAC NOT DECODED: {error:?}").unwrap();
         return;
     }
-    let presentation = &pcm[movie.priming..movie.priming + movie.duration];
+    let presentation = &pcm[aac.priming..aac.priming + movie.duration];
     assert_eq!(presentation.len(), 48000);
     for (k, block) in presentation.as_chunks::<6000>().0.iter().enumerate() {
         let cycles = block[300..2700]
