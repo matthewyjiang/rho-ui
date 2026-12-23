@@ -14,6 +14,6 @@ rho login kiro
 - **Kiro may use your content to improve its service.** Its [data protection page](https://kiro.dev/docs/privacy-and-security/data-protection) says how to opt out.
 - **It has no Auto or Allow edits.**
 - **Plan and Supervised leave out your Kiro hooks, steering files, skills and MCP servers.** Bypass keeps them.
-- **Its model list can be out of date** until a Kiro session runs on that machine.
+- **Start your first Kiro session as a new session.** Until one has run on that machine, a running session can't switch to Kiro, and only its default model is listed. Later the list can be out of date.
 - **Effort can change only until the first turn**, and needs a model that takes one.
 - **The transcript shows the Kiro credits each turn used.** Usage has no tokens or cost for Kiro.
