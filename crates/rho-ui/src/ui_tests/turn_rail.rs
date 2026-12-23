@@ -15,7 +15,9 @@ use rho_ui_core::{
 
 use crate::session_view::HistoryShown;
 
-use super::{ask_first::click_at, is_visible, scale_window, Harness, Send, Settings, SmoothScroll};
+use super::{
+    ask_first::click_at, is_visible, scale_window, Harness, Send, Settings, SmoothScroll, WAIT,
+};
 
 /// The turns of the saved session "old" here, prompts `u0` to `u19`.
 const TURNS: usize = 20;
@@ -220,11 +222,13 @@ fn the_rail_is_at_the_turn_read_and_goes_to_others() {
     play(&mut ui);
     assert_landed(&mut ui, 1);
 
-    // The rail and the scrollbar have faded by then.
-    for _ in 0..6 {
-        play(&mut ui);
-    }
-    assert_eq!(play(&mut ui), 0, "it rests");
+    // Kit's scrollbar fades by the wall clock, some time later.
+    ui.poll(
+        WAIT,
+        "a second with no frame asked for",
+        |ui| play(ui) == 0,
+        Harness::labels_seen,
+    );
 }
 
 /// A click on a turn that isn't loaded leaves what is read where it is while
