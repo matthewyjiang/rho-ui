@@ -159,6 +159,7 @@ struct Decoder {
     }
 
     HRESULT video_layout(IMFMediaType *type) {
+        error->stride = 0;
         enter("frame dimensions");
         UINT64 size;
         TRY(type->GetUINT64(MF_MT_FRAME_SIZE, &size));
@@ -185,15 +186,20 @@ struct Decoder {
             return reject("frame aperture");
 
         enter("frame stride");
-        rc = type->GetUINT32(MF_MT_DEFAULT_STRIDE, &error->stride);
-        if (rc == MF_E_ATTRIBUTENOTFOUND) error->stride = columns;
-        else TRY(rc);
+        UINT32 stride;
+        rc = type->GetUINT32(MF_MT_DEFAULT_STRIDE, &stride);
+        if (rc == MF_E_ATTRIBUTENOTFOUND) {
+            stride = columns;
+        } else {
+            TRY(rc);
+            error->stride = stride;
+        }
         // Stride is a signed pitch; NV12 is top-down. A locked buffer's
         // length is a DWORD, including the half-height plane.
-        if (error->stride < columns || error->stride > INT32_MAX ||
-            UINT64(error->stride) * (UINT64(rows) + rows / 2) > UINT32_MAX)
+        if (stride < columns || stride > INT32_MAX ||
+            UINT64(stride) * (UINT64(rows) + rows / 2) > UINT32_MAX)
             return reject("frame stride");
-        layout = {error->stride, rows, size_t(x.value), size_t(y.value)};
+        layout = {stride, rows, size_t(x.value), size_t(y.value)};
         return S_OK;
     }
 
