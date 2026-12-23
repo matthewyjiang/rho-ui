@@ -35,6 +35,14 @@ fn running(tabs: &[&str], current: &str) -> SessionBrowser {
     )
 }
 
+/// The session's browser at rho's limit of ten tabs, `tab-1` to `tab-10`,
+/// the agent on `current`: more than the row fits.
+fn full(current: &str) -> SessionBrowser {
+    let tabs: Vec<String> = (1..=10).map(|n| format!("tab-{n}")).collect();
+    let tabs: Vec<&str> = tabs.iter().map(String::as_str).collect();
+    running(&tabs, current)
+}
+
 /// The browser in `state`, with no tabs.
 fn stopped(state: BrowserState) -> SessionBrowser {
     SessionBrowser::new(state, Vec::new(), None, BrowserDriver::Agent)
@@ -262,7 +270,7 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
 /// The panel shows the agent's tab, and follows it to another. While the
 /// agent drives, a chip shows its tab but takes no click: taking the
 /// browser over is an explicit act. A tab that closes falls back to the
-/// agent's.
+/// agent's. Among more tabs than fit, the row scrolls to the one shown.
 #[test]
 fn the_panel_follows_the_agents_tab() {
     let (mut ui, key) = browse("browser-tabs");
@@ -294,7 +302,7 @@ fn the_panel_follows_the_agents_tab() {
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-3"));
     wait_for_watch(&mut ui, "tab-3");
     ui.wait_until("the address of the agent's tab", |window, _, _| {
-        window.find("browser-url").label() == Some("tab-3.test/")
+        window.find("browser-url").label() == Some("Address: tab-3.test/")
     });
 
     // The agent's tab closing leaves the first.
@@ -303,6 +311,26 @@ fn the_panel_follows_the_agents_tab() {
     ui.wait_until("the frame of the first tab", |window, _, _| {
         is_visible(window, "browser-frame")
     });
+
+    for (on, ix) in [("tab-10", 9_usize), ("tab-1", 0)] {
+        fake(&ui, full(on));
+        let in_row = |ui: &mut Harness| {
+            ui.frame();
+            ui.cx
+                .update_window(ui.window, |_, window, _| {
+                    let row = window.find("browser").bounds();
+                    let chip = window.within("browser-tabs").try_find(ix);
+                    chip.is_some_and(|chip| {
+                        let chip = chip.bounds();
+                        chip.left() >= row.left() && chip.right() <= row.right()
+                    })
+                })
+                .expect("window is open")
+        };
+        ui.poll(WAIT, "the agent's chip in the row", in_row, |_| {
+            on.to_owned()
+        });
+    }
 }
 
 /// Each state of the browser without a tab to show says so, and takes its
@@ -840,7 +868,8 @@ fn a_persons_tabs_take_the_panels_size() {
 }
 
 /// While the person drives, the address takes a URL (one the daemon
-/// refuses says why under it), back goes back, the chips switch and close
+/// refuses says why over the page, which keeps its size, until the tab
+/// shows another page), back goes back, the chips switch and close
 /// tabs, + opens one (a refusal shows in the status line), and Close
 /// browser closes every tab, leaving New tab to open another.
 #[test]
@@ -857,6 +886,7 @@ fn a_person_drives_the_address_and_the_tabs() {
             .browser()
             .is_some_and(|browser| browser.tabs[0].url == "https://example.test")
     });
+    let (before, _) = frame_box(&mut ui);
     ui.act(|window, cx| window.press("secondary-a", cx));
     ui.act(|window, cx| window.input("refused.test", cx));
     ui.act(|window, cx| window.press("enter", cx));
@@ -865,6 +895,13 @@ fn a_person_drives_the_address_and_the_tabs() {
     });
     park_pointer(&mut ui);
     ui.shot("url-refused");
+    assert_eq!(frame_box(&mut ui).0, before, "the page keeps its size");
+    let mut moved = running(&["tab-1"], "tab-1");
+    moved.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, moved);
+    ui.wait_until("no reason under another page's address", |window, _, _| {
+        !is_visible(window, "browser-url-refused")
+    });
     ui.click("browser-back");
 
     ui.click("browser-new-tab");
@@ -913,9 +950,7 @@ fn a_person_drives_the_address_and_the_tabs() {
     );
 
     // At rho's limit of ten tabs, + is refused, and says why.
-    let ten: Vec<String> = (1..=10).map(|n| format!("tab-{n}")).collect();
-    let ten: Vec<&str> = ten.iter().map(String::as_str).collect();
-    let mut full = running(&ten, "tab-1");
+    let mut full = full("tab-1");
     full.driver = BrowserDriver::User;
     ui.fake().set_browser(&key.id, full);
     click_chip(&mut ui, 0, 10);
@@ -1309,7 +1344,8 @@ fn the_toolbar_keeps_its_switch_and_menu_at_every_width() {
 }
 
 /// New tab shows the tab at once, before the daemon answers: its chip, a
-/// skeleton of its page, and the address, which takes the keyboard. A URL
+/// skeleton of its page, as large as the page it replaces, and the
+/// address, which takes the keyboard. A URL
 /// typed meanwhile loads in the tab once the browser lists it, before or
 /// after the daemon answers, and + opens no second tab meanwhile. Reload,
 /// as back and forward, shows the tab loading from the click until the
@@ -1319,6 +1355,7 @@ fn tab_actions_show_at_once() {
     let (mut ui, _key) = browse("browser-at-once");
     widen_panel(&mut ui);
     take_over(&mut ui);
+    let (before, _) = frame_box(&mut ui);
     ui.fake().hold(Answers::BrowserActions);
     ui.click("browser-new-tab");
     ui.frame();
@@ -1327,6 +1364,7 @@ fn tab_actions_show_at_once() {
         let chips = window.within("browser-tabs");
         assert!(chips.try_find(1_usize).is_some(), "the new tab's chip");
     });
+    assert_eq!(frame_box(&mut ui).0, before, "the page keeps its size");
     park_pointer(&mut ui);
     ui.shot("new-tab");
     // One new tab at a time.

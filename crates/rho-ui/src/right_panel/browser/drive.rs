@@ -76,10 +76,14 @@ pub(super) struct Driving {
     moved: Option<(String, BrowserInput)>,
     /// When the last move went, by the app's clock.
     move_sent: Option<Instant>,
-    /// Why the daemon refused the person's last action, until the next.
+    /// Why the daemon refused the person's last action, until the next, or
+    /// until [`BrowserSurface::settle_refusals`].
     pub(super) refused: Option<SharedString>,
-    /// Why the daemon refused the URL typed into the address.
+    /// Why the daemon refused the URL typed into the address, until it is
+    /// edited or left, or until [`BrowserSurface::settle_refusals`].
     pub(super) url_refused: Option<SharedString>,
+    /// What the refusals above are about.
+    seen: Option<Seen>,
     /// A URL the person typed with no tab to load it in, shown in the
     /// address while the browser starts for them and a new tab opens it.
     pub(super) opening: Option<String>,
@@ -93,6 +97,14 @@ pub(super) struct Driving {
     /// shows loading from the click until the daemon answers.
     pub(super) loading: Option<String>,
     sizing: Sizing,
+}
+
+/// Who drives, and the tab on screen with its address: a refusal is about
+/// these, and goes once one changes.
+#[derive(PartialEq)]
+struct Seen {
+    driver: BrowserDriver,
+    page: Option<(String, String)>,
 }
 
 /// A tab the person opened, on its way.
@@ -150,7 +162,7 @@ struct Inputs {
 enum Refusal {
     /// In the status line.
     Status,
-    /// Under the address field.
+    /// Floating under the address field.
     Address,
 }
 
@@ -172,6 +184,7 @@ impl Driving {
             move_sent: None,
             refused: None,
             url_refused: None,
+            seen: None,
             opening: None,
             new_tab: None,
             opened_tabs: 0,
@@ -405,6 +418,9 @@ impl BrowserSurface {
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
         self.viewing = None;
         self.driving.new_tab = None;
+        // The browser reports only changes: none if its current tab, now
+        // shown, stays current.
+        self.sync(cx);
         self.act(Refusal::Status, cx, move |daemon, session| async move {
             daemon.browser_tab(&session, action).await
         });
@@ -498,6 +514,36 @@ impl BrowserSurface {
         }
     }
 
+    /// Drops what the daemon refused once the driver, the tab on screen or
+    /// its address changes: it was about what showed before. A refused URL
+    /// never loads, so it moves no tab itself.
+    pub(super) fn settle_refusals(&mut self, browser: Option<&SessionBrowser>) {
+        let seen = browser.map(|browser| {
+            let shown = self.shown_tab(browser);
+            let page = browser
+                .tabs
+                .iter()
+                .find(|tab| shown.as_ref() == Some(&tab.tab));
+            Seen {
+                driver: browser.driver,
+                page: page.map(|tab| (tab.tab.clone(), tab.url.clone())),
+            }
+        });
+        if self.driving.seen != seen {
+            self.driving.seen = seen;
+            self.driving.refused = None;
+            self.driving.url_refused = None;
+        }
+    }
+
+    /// Drops why the daemon refused a URL, as the address no longer shows
+    /// that URL.
+    pub(super) fn forget_url_refusal(&mut self, cx: &mut Context<'_, Self>) {
+        if self.driving.url_refused.take().is_some() {
+            cx.notify();
+        }
+    }
+
     /// Whether the chips leave `tab` out: the browser listed it before the
     /// daemon answered with the new tab on its way, whose chip it is.
     pub(super) fn hides(&self, tab: &BrowserTab) -> bool {
@@ -542,9 +588,9 @@ impl BrowserSurface {
         let Some((daemon, session)) = followed(&self.view, cx) else {
             return false;
         };
-        match shows {
-            Refusal::Status => self.driving.refused = None,
-            Refusal::Address => self.driving.url_refused = None,
+        self.driving.refused = None;
+        if matches!(shows, Refusal::Address) {
+            self.driving.url_refused = None;
         }
         let answer = call(daemon, session);
         cx.spawn(async move |this, cx| {
@@ -567,6 +613,9 @@ impl BrowserSurface {
                         this.driving.sizing = Sizing::Idle;
                     }
                 }
+                // It is about what shows now, not what the last event left.
+                let browser = this.browser(cx);
+                this.settle_refusals(browser.as_ref());
                 match shows {
                     Refusal::Status => this.driving.refused = why,
                     // The URL typed has its tab now, or never will.
