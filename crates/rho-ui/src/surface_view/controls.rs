@@ -118,6 +118,21 @@ impl MomentPicker {
 }
 
 impl FieldControl {
+    fn focus_handle(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
+        match self {
+            Self::Text(text) => match &text.input {
+                TextInput::Line(state) | TextInput::Obscured(state) | TextInput::Number(state) => {
+                    state.focus_handle(cx)
+                }
+                TextInput::Long(state) => state.focus_handle(cx),
+            },
+            Self::Moment(moment) => match &moment.picker {
+                MomentPicker::Date(state) | MomentPicker::DateTime(state) => state.focus_handle(cx),
+                MomentPicker::Time(state) => state.focus_handle(cx),
+            },
+        }
+    }
+
     /// Whether it draws a field of `kind`.
     fn draws(&self, kind: FieldKind) -> bool {
         match self {
@@ -405,18 +420,7 @@ fn field_widget(
             (moment_control(picker), subscription)
         }
     };
-    let focus = match &control {
-        FieldControl::Text(text) => match &text.input {
-            TextInput::Line(state) | TextInput::Obscured(state) | TextInput::Number(state) => {
-                state.focus_handle(cx)
-            }
-            TextInput::Long(state) => state.focus_handle(cx),
-        },
-        FieldControl::Moment(moment) => match &moment.picker {
-            MomentPicker::Date(state) | MomentPicker::DateTime(state) => state.focus_handle(cx),
-            MomentPicker::Time(state) => state.focus_handle(cx),
-        },
-    };
+    let focus = control.focus_handle(cx);
     let target = target.clone();
     let blur = cx.on_blur(&focus, window, move |this, _, cx| {
         if let Some(field) = this.fields.get_mut(&target) {

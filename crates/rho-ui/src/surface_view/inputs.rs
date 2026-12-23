@@ -88,13 +88,7 @@ impl SurfacePanel {
                     .when(single, ToggleGroup::single)
                     .disabled(disabled)
                     .children(options.iter().enumerate().map(|(ix, option)| {
-                        chip(
-                            self.id(Part::Option(target, ix)),
-                            option,
-                            single,
-                            disabled,
-                            cx,
-                        )
+                        self.chip(self.id(Part::Option(target, ix)), option, choices, cx)
                     }))
                     .on_click(move |chosen, _, cx| write(chosen, cx));
                 h_flex().flex_wrap().child(group).into_any_element()
@@ -262,40 +256,43 @@ impl SurfacePanel {
     }
 }
 
-fn chip(id: SharedString, option: &ChoiceOption, single: bool, disabled: bool, cx: &App) -> Toggle {
-    let chip = Toggle::new(id)
-        .relative()
-        .px_5()
-        .border_color(cx.theme().input)
-        .label(option.label.clone())
-        .checked(option.selected);
-    let chip = if disabled {
-        chip.bg(cx.theme().secondary)
-            .text_color(cx.theme().muted_foreground)
-            .border_color(cx.theme().border)
-    } else {
-        chip
-    };
-    if !option.selected {
-        return chip;
+impl SurfacePanel {
+    fn chip(&self, id: SharedString, option: &ChoiceOption, choices: &Choices, cx: &App) -> Toggle {
+        let disabled = choices.input.binding.is_none() || self.stale.is_some();
+        let chip = Toggle::new(id)
+            .relative()
+            .px_5()
+            .border_color(cx.theme().input)
+            .label(option.label.clone())
+            .checked(option.selected);
+        let chip = if disabled {
+            chip.bg(cx.theme().secondary)
+                .text_color(cx.theme().muted_foreground)
+                .border_color(cx.theme().border)
+        } else {
+            chip
+        };
+        if !option.selected {
+            return chip;
+        }
+        let ink = if disabled {
+            cx.theme().muted_foreground
+        } else {
+            cx.theme().primary
+        };
+        // The mark occupies the padding, never the label's space.
+        let mark = h_flex()
+            .absolute()
+            .left_1()
+            .w_3()
+            .top_0()
+            .bottom_0()
+            .justify_center();
+        let mark = if choices.style == ChoiceStyle::OneChip {
+            mark.child(div().size_1p5().rounded_full().bg(ink))
+        } else {
+            mark.child(Icon::new(Lucide::Check).xsmall().text_color(ink))
+        };
+        chip.bg(ink.alpha(0.1)).border_color(ink).child(mark)
     }
-    let ink = if disabled {
-        cx.theme().muted_foreground
-    } else {
-        cx.theme().primary
-    };
-    // The mark occupies the padding, never the label's space.
-    let mark = h_flex()
-        .absolute()
-        .left_1()
-        .w_3()
-        .top_0()
-        .bottom_0()
-        .justify_center();
-    let mark = if single {
-        mark.child(div().size_1p5().rounded_full().bg(ink))
-    } else {
-        mark.child(Icon::new(Lucide::Check).xsmall().text_color(ink))
-    };
-    chip.bg(ink.alpha(0.1)).border_color(ink).child(mark)
 }

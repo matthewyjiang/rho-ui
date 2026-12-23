@@ -196,7 +196,6 @@ impl SurfacePanel {
         let layout = match stack.align {
             Align::Start => layout.items_start(),
             Align::Center => layout.items_center(),
-            Align::End => layout.items_end(),
             Align::Stretch if !row || cards => layout.items_stretch(),
             // Line up field boxes with their buttons, but an icon with
             // the first line of the text beside it, even when it wraps.
@@ -208,7 +207,7 @@ impl SurfacePanel {
             {
                 layout.items_start()
             }
-            Align::Stretch => layout.items_end(),
+            Align::End | Align::Stretch => layout.items_end(),
         };
         layout
             .children(stack.children.iter().enumerate().map(|(i, child)| {
@@ -236,10 +235,10 @@ impl SurfacePanel {
                     && is_action(&child.node);
                 div()
                     .min_w_0()
-                    .when_some(gap, |slot, gap| slot.pt(gap))
+                    .when_some(gap, gpui_kit::Styled::pt)
                     .when(child.weight.is_some(), |slot| slot.flex_1().min_h_0())
-                    .when(compact, |slot| slot.self_start())
-                    .when(footer, |slot| slot.mt_auto())
+                    .when(compact, gpui_kit::Styled::self_start)
+                    .when(footer, gpui_kit::Styled::mt_auto)
                     .child(item)
                     .into_any_element()
             }))

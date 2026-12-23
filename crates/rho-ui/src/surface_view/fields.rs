@@ -27,29 +27,38 @@ use crate::design;
 /// Room for the two step buttons and a signed, six-digit value.
 const NUMBER_WIDTH: Rems = Rems(9.);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldState {
+    Ready,
+    Invalid,
+    Disabled,
+}
+
 impl SurfacePanel {
     pub(super) fn render_field(&self, field: &Field, cx: &App) -> AnyElement {
         let input = &field.input;
         let Some(widget) = self.fields.get(&input.target) else {
             return div().into_any_element();
         };
-        let disabled = !widget.is_bound() || self.stale.is_some();
-        let invalid = widget.show_errors() && input.failures.iter().any(Failure::blocks);
+        let state = if !widget.is_bound() || self.stale.is_some() {
+            FieldState::Disabled
+        } else if widget.show_errors() && input.failures.iter().any(Failure::blocks) {
+            FieldState::Invalid
+        } else {
+            FieldState::Ready
+        };
         let name = SharedString::from(input.accessible_name.clone());
         let id = self.id(Part::Control(&input.target));
         let (control, problem) = match &widget.control {
             FieldControl::Text(text) => {
-                let control = if disabled {
+                let control = if state == FieldState::Disabled {
                     readout(text, field, id, name, cx)
                 } else {
-                    editor(&text.input, id, name, invalid || text.problem.is_some(), cx)
+                    editor(text, id, name, state, cx)
                 };
                 (control, text.problem)
             }
-            FieldControl::Moment(moment) => (
-                picker(&moment.picker, id, name, disabled, invalid, cx),
-                None,
-            ),
+            FieldControl::Moment(moment) => (picker(&moment.picker, id, name, state, cx), None),
         };
         labelled(
             &input.label,
@@ -104,12 +113,14 @@ fn readout(
 }
 
 fn editor(
-    input: &TextInput,
+    text: &TextControl,
     id: SharedString,
     name: SharedString,
-    invalid: bool,
+    state: FieldState,
     cx: &App,
 ) -> AnyElement {
+    let input = &text.input;
+    let invalid = state == FieldState::Invalid || text.problem.is_some();
     match input {
         TextInput::Line(state) | TextInput::Obscured(state) => Input::new(state)
             .id(id)
@@ -155,12 +166,13 @@ fn picker(
     kind: &MomentPicker,
     id: SharedString,
     name: SharedString,
-    disabled: bool,
-    invalid: bool,
+    state: FieldState,
     cx: &App,
 ) -> AnyElement {
     // The date picker reserves room for its calendar and, when present,
     // the time. Without the calendar the time keeps its natural width.
+    let disabled = state == FieldState::Disabled;
+    let invalid = state == FieldState::Invalid;
     let control = match kind {
         MomentPicker::Date(state) | MomentPicker::DateTime(state) => DatePicker::new(state)
             .accessibility_label(name.clone())
