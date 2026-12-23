@@ -1,7 +1,9 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::fake_daemon::surface::{form, gallery, FORM_SURFACE, GALLERY_SURFACE};
+use crate::fake_daemon::surface::{
+    board, form, gallery, BOARD_SURFACE, FORM_SURFACE, GALLERY_SURFACE,
+};
 
 const CATALOG: &str = "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
 
@@ -186,6 +188,24 @@ fn the_gallery_reads_into_every_component() {
             ..
         })
     )));
+}
+
+/// A modal whose trigger is a button, as each item of a lead's board has,
+/// takes the button's icon and title.
+#[test]
+fn a_modal_triggered_by_a_button_takes_its_label() {
+    let mut store = SurfaceStore::default();
+    store.show(placed("call", BOARD_SURFACE, board("create")));
+    let tree = store.tree(BOARD_SURFACE).expect("the board has a root");
+    let item = tree.root.descendants().find_map(|node| match node {
+        Node::Modal(modal) => Some(&modal.trigger),
+        _ => None,
+    });
+    let label = Label {
+        text: "**Token store for the auth rollout?**".to_owned(),
+        icon: Some("help".to_owned()),
+    };
+    assert_eq!(item, Some(&label));
 }
 
 /// An input a template repeats writes to its own item: its binding is

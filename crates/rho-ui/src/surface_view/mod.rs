@@ -4,10 +4,11 @@
 //! [`Surfaces`] keeps the session's [`SurfaceStore`] and a
 //! [`SurfacePanel`] for each surface in it. A panel draws a
 //! [`SurfaceTree`] and owns what Kit's controls keep between frames: the
-//! text being typed, a slider's thumb, the tab showing. What the user does
-//! leaves as a [`SurfaceEvent`]; the session view gives it to the store,
-//! and the panel takes the surface as it then stands
-//! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
+//! text being typed, a slider's thumb, the tab showing, the modals that
+//! are open. What the user does leaves as a [`SurfaceEvent`]; the session
+//! view gives it to the store, and the panel takes the surface as it then
+//! stands ([`SurfacePanel::show`]), so checks and bindings follow each
+//! edit.
 
 mod controls;
 mod host;
@@ -31,6 +32,7 @@ use serde_json::Value;
 use controls::{FieldWidget, SliderWidget};
 pub(crate) use host::Surfaces;
 use media::Pictures;
+use modal::Opening;
 
 /// What the user did on a surface.
 #[derive(Clone, Debug)]
@@ -45,6 +47,8 @@ pub(crate) enum SurfaceEvent {
     },
     /// Clicked a link in a text.
     Link(String),
+    /// Clicked the line of a modal, to open it or shut it.
+    Toggle(Target),
 }
 
 /// Whether an action sends what the user entered.
@@ -69,7 +73,7 @@ pub(crate) enum Part<'a> {
     Problem(&'a Target),
     /// A failing check message under an input, by index.
     Failure(&'a Target, usize),
-    /// The content of a modal, in its dialog.
+    /// The content of a modal, while it is open.
     Modal(&'a Target),
     /// The line that says part of the form uses unsupported A2UI.
     Refused,
@@ -122,6 +126,10 @@ pub(crate) struct SurfacePanel {
     sliders: HashMap<Target, SliderWidget>,
     /// The tab each `Tabs` shows; the first until the user picks another.
     tabs: HashMap<Target, usize>,
+    /// The modals that are open.
+    open: HashSet<Target>,
+    /// The one opened last.
+    opening: Option<Opening>,
     pictures: Pictures,
     _released: Subscription,
 }
@@ -139,6 +147,8 @@ impl SurfacePanel {
             fields: HashMap::new(),
             sliders: HashMap::new(),
             tabs: HashMap::new(),
+            open: HashSet::new(),
+            opening: None,
             pictures: Pictures::default(),
             _released: cx.on_release(|this, cx| this.pictures.release(cx)),
         }
@@ -173,7 +183,7 @@ impl SurfacePanel {
         self.stale = store.stale(&self.surface).map(str::to_owned);
         self.refused = store.refused(&self.surface).to_vec();
         let (mut fields, mut sliders) = (HashSet::new(), HashSet::new());
-        let mut images = HashSet::new();
+        let (mut images, mut modals) = (HashSet::new(), HashSet::new());
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {
@@ -187,6 +197,9 @@ impl SurfacePanel {
                 Node::Media(media) if media.kind == MediaKind::Image => {
                     images.insert(media.url.as_str());
                 }
+                Node::Modal(modal) => {
+                    modals.insert(&modal.target);
+                }
                 Node::Text(_)
                 | Node::Icon(_)
                 | Node::Media(_)
@@ -194,7 +207,6 @@ impl SurfacePanel {
                 | Node::Stack(_)
                 | Node::Card(_)
                 | Node::Tabs(_)
-                | Node::Modal(_)
                 | Node::Button(_)
                 | Node::CheckBox(_)
                 | Node::Choices(_)
@@ -203,6 +215,7 @@ impl SurfacePanel {
         }
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
+        self.open.retain(|target| modals.contains(target));
         self.pictures.keep(&images, cx);
         self.tree = tree;
         cx.notify();

@@ -1,10 +1,13 @@
 //! The surfaces a session's `ui` tool shows, drawn and operated in the
 //! transcript. The fake daemon's prompt "ui" shows a form its call waits
-//! on, "widen" changes it, and "gallery" shows every component of the
-//! basic catalog.
+//! on, "widen" changes it, "gallery" shows every component of the basic
+//! catalog, and "board" a lead's bulletin board.
 
 use gpui_kit::component::message_scroller::MessageScrollerState;
-use rho_ui_core::{fake_daemon::surface::REFUSED_EVENT, surface::Target};
+use rho_ui_core::{
+    fake_daemon::surface::{BOARD_SURFACE, REFUSED_EVENT},
+    surface::Target,
+};
 use serde_json::json;
 
 use super::*;
@@ -288,15 +291,8 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
 
     ui.act(|window, cx| window.click(control("gallery", "modal"), cx));
     let modal = element_id("gallery", Part::Modal(&Target::new("modal")));
-    ui.wait_until("the modal", |window, _, _| {
-        is_visible(window, modal.clone())
-    });
-    // Past the dialog's fade in, so the shot shows it whole.
-    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_until("the modal", |window, _, _| is_drawn(window, &modal));
     ui.shot("modal");
-    ui.act(|window, cx| window.press("escape", cx));
-    // Past its fade out, so the clicks below reach the transcript.
-    ui.cx.advance_clock(Duration::from_secs(1));
 
     scroll_to_top(&mut ui);
     ui.act(|window, cx| window.within(control("gallery", "tabs")).click(1usize, cx));
@@ -346,4 +342,233 @@ fn the_gallery_draws_and_survives_falling_behind_and_restarts() {
         assert!(is_visible(window, "step-1"), "the turn stays unfolded");
         assert_eq!(window.find_all(panel.clone()).len(), 1);
     });
+}
+
+/// A lead's bulletin board, as rho's `ui` host sends it: it shows as a
+/// short list, a line an item, and a click opens an item under its line,
+/// in the board, without a word to the daemon, and in view though the
+/// transcript follows its end. The diagram fits the board. A line's answer
+/// sends the action the lead reads.
+#[test]
+fn a_leads_board_opens_its_items_in_place() {
+    let mut ui = open_board("surface-board");
+    let panel = element_id(BOARD_SURFACE, Part::Panel);
+    let recommended = control(BOARD_SURFACE, "q1_children_1");
+    let [q1, workstreams] = ["q1_more", "workstreams"].map(Target::new);
+    ui.act(|window, _| {
+        let board = window.find(panel.clone()).bounds();
+        assert!(board.size.height < px(COLLAPSED_BOARD), "{board:?}");
+        assert!(!is_open(window, &q1) && !is_open(window, &workstreams));
+    });
+    shots(&mut ui, "collapsed");
+    scroll_to_end(&mut ui);
+
+    let was = top_of(&mut ui, &q1);
+    toggle(&mut ui, &q1);
+    ui.act(|window, _| {
+        let board = window.find(panel.clone()).bounds();
+        let line = window.find(recommended.clone()).bounds();
+        let details = window.find(details(&q1)).bounds();
+        let next = window.find(control(BOARD_SURFACE, "q2_more")).bounds();
+        assert!(
+            line.bottom() <= details.top()
+                && details.bottom() <= next.top()
+                && board.left() <= details.left()
+                && details.right() <= board.right(),
+            "between its line {line:?} and the next {next:?} of {board:?}: {details:?}"
+        );
+    });
+    assert_eq!(
+        top_of(&mut ui, &q1),
+        was,
+        "its line stays under the pointer"
+    );
+    shots(&mut ui, "expanded");
+    toggle(&mut ui, &q1);
+
+    toggle(&mut ui, &workstreams);
+    let text = ElementId::from(control(BOARD_SURFACE, "workstreams_content"));
+    // Kit's text view and the one it wraps both carry the text's ID, so
+    // its figure is found by its path rather than within it.
+    let in_text = |window: &Window, id: &'static str| {
+        window
+            .find_all(id)
+            .into_iter()
+            .find(|found| found.path().contains(&text))
+    };
+    ui.wait_until("the board's diagram", |window, _, _| {
+        in_text(window, "diagram-0").is_some()
+    });
+    ui.act(|window, _| {
+        let board = window.find(panel.clone()).bounds();
+        let figure = in_text(window, "picture")
+            .expect("the diagram's picture")
+            .bounds();
+        assert!(
+            figure.size.height > px(0.)
+                && figure.left() >= board.left()
+                && figure.right() <= board.right(),
+            "the diagram fits the board {board:?}: {figure:?}"
+        );
+        let view = window.find("transcript").bounds();
+        let line = window
+            .find(element_id(BOARD_SURFACE, Part::Control(&workstreams)))
+            .bounds();
+        assert!(
+            line.top() >= view.top() && figure.bottom() <= view.bottom(),
+            "the diagram scrolls into {view:?} under its line {line:?}: {figure:?}"
+        );
+    });
+    shots(&mut ui, "workstreams");
+    toggle(&mut ui, &workstreams);
+
+    ui.act(|window, cx| window.click(recommended.clone(), cx));
+    let session = ui.session().id().clone();
+    ui.wait_for_daemon("the answer", |fake| {
+        !fake.surface_actions(&session).is_empty()
+    });
+    let sent = ui.fake().surface_actions(&session);
+    let sent: Vec<_> = sent.iter().map(|sent| &sent.action["action"]).collect();
+    let [answer] = sent.as_slice() else {
+        panic!("opening an item sends nothing: {sent:?}");
+    };
+    assert_eq!(answer["name"], "answer");
+    assert_eq!(answer["surfaceId"], BOARD_SURFACE);
+    assert_eq!(answer["sourceComponentId"], "q1_children_1");
+    assert_eq!(
+        answer["context"],
+        json!({"item": "q1", "choice": "keyring"})
+    );
+}
+
+/// What is open on a lead's board stays open as calls move the board under
+/// them, or change it, which rho's `ui` host does by deleting it and
+/// creating it again. An item that went while it was open comes back shut.
+#[test]
+fn a_leads_board_keeps_its_items_open_as_calls_change_it() {
+    let mut ui = open_board("surface-board-calls");
+    let panel = element_id(BOARD_SURFACE, Part::Panel);
+    let recommended = control(BOARD_SURFACE, "q1_children_1");
+    let [q1, q3] = ["q1_more", "q3_more"].map(Target::new);
+    toggle(&mut ui, &q3);
+    pin(&mut ui, &panel);
+    ui.act(|window, _| assert!(is_open(window, &q3), "a call that moves the board"));
+
+    toggle(&mut ui, &q1);
+    ui.send("board answered");
+    ui.wait_until("the answered question gone", |window, _, _| {
+        !is_drawn(window, &recommended)
+    });
+    settle_board(&mut ui);
+    ui.act(|window, _| {
+        assert!(is_open(window, &q3), "a call that rebuilds the board");
+        assert!(!is_open(window, &q1));
+    });
+    shots(&mut ui, "patch-kept-open");
+
+    pin(&mut ui, &panel);
+    ui.act(|window, _| {
+        assert!(!is_drawn(window, &recommended), "the answer stays gone");
+        assert!(is_open(window, &q3), "a call that moves the rebuilt board");
+    });
+    shots(&mut ui, "noop-move");
+
+    ui.send("board again");
+    ui.wait_until("the question back", |window, _, _| {
+        is_drawn(window, &recommended)
+    });
+    ui.act(|window, _| {
+        assert!(!is_open(window, &q1), "it went while it was open");
+        assert!(is_open(window, &q3));
+    });
+}
+
+/// What the board stays under with its ten items shut, in px: a line an
+/// item, close together under their headings.
+const COLLAPSED_BOARD: f32 = 600.;
+
+/// A session of a window where the prompt "board" showed the board, its
+/// turn finished.
+fn open_board(name: &'static str) -> Harness {
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1", "old"]);
+    let machines = Machines {
+        window: Some(size(px(1200.), px(800.))),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
+    new_session_with(&mut ui, "board");
+    let panel = element_id(BOARD_SURFACE, Part::Panel);
+    ui.wait_until("the board", |window, _, _| is_drawn(window, &panel));
+    settle_board(&mut ui);
+    ui
+}
+
+/// The ID of what the modal `modal` of the board shows.
+fn details(modal: &Target) -> SharedString {
+    element_id(BOARD_SURFACE, Part::Modal(modal))
+}
+
+/// Whether the modal `modal` of the board is open.
+fn is_open(window: &Window, modal: &Target) -> bool {
+    is_drawn(window, &details(modal))
+}
+
+/// Where the line of the modal `modal` of the board starts.
+fn top_of(ui: &mut Harness, modal: &Target) -> Pixels {
+    let line = element_id(BOARD_SURFACE, Part::Control(modal));
+    let mut top = px(0.);
+    ui.act(|window, _| top = window.find(line).bounds().top());
+    top
+}
+
+/// Clicks the line of the modal `modal` of the board, and waits for it to
+/// open, or shut.
+fn toggle(ui: &mut Harness, modal: &Target) {
+    let mut was = false;
+    ui.act(|window, cx| {
+        was = is_open(window, modal);
+        window.click(element_id(BOARD_SURFACE, Part::Control(modal)), cx);
+    });
+    ui.wait_until("the item to turn", |window, _, _| {
+        is_open(window, modal) != was
+    });
+}
+
+/// Sends the prompt "board pinned", whose call changes nothing on the
+/// board but shows it again: the board moves under it, drawn once.
+fn pin(ui: &mut Harness, panel: &SharedString) {
+    ui.send("board pinned");
+    let prompt = settle_board(ui);
+    ui.wait_until("the board under the newest call", |window, _, _| {
+        let prompt = window.try_find(prompt.clone());
+        let board = window.try_find(panel.clone());
+        prompt
+            .zip(board)
+            .is_some_and(|(prompt, board)| board.bounds().top() > prompt.bounds().bottom())
+    });
+    ui.act(|window, _| assert_eq!(window.find_all(panel.clone()).len(), 1));
+}
+
+/// Waits for the board's turn to finish and fold, then scrolls its prompt,
+/// the newest, to the top, the board in view under it. Returns the
+/// prompt's ID.
+fn settle_board(ui: &mut Harness) -> SharedString {
+    ui.wait_for_session("the turn to finish", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    let at = ui
+        .session()
+        .entries()
+        .iter()
+        .rposition(|entry| matches!(entry, Entry::User(_)))
+        .expect("the prompt");
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.transcript().scroll_to_entry(at, cx));
+    });
+    ui.settle();
+    SharedString::from(format!("user-{at}"))
 }

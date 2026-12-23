@@ -196,7 +196,9 @@
 //!   [`surface::REFUSED_EVENT`] is refused instead, as a session refuses
 //!   an action on a surface it does not have. The prompt "gallery" shows
 //!   [`surface::gallery`] without waiting, and answers at once; "widen"
-//!   changes the form so ([`surface::widened`]).
+//!   changes the form so ([`surface::widened`]). The prompts "board",
+//!   "board pinned", "board answered" and "board again" show the steps of
+//!   a lead's bulletin board ([`surface::board`]) the same way.
 //!   [`FakeDaemon::fall_behind`] detaches a session's clients as fallen
 //!   behind.
 //! - An attach with a cursor of the daemon's stream gets the events after

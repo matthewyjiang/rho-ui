@@ -1017,6 +1017,8 @@ enum Shown {
     Gallery,
     /// The form, changed, which the call shows without waiting.
     Widened,
+    /// A step of the lead's board, which the call shows without waiting.
+    Board(&'static str),
 }
 
 impl Shown {
@@ -1026,6 +1028,10 @@ impl Shown {
             "ui" => Some(Self::Form),
             "gallery" => Some(Self::Gallery),
             "widen" => Some(Self::Widened),
+            "board" => Some(Self::Board("create")),
+            "board pinned" => Some(Self::Board("noop")),
+            "board answered" => Some(Self::Board("patch_remove")),
+            "board again" => Some(Self::Board("again")),
             _ => None,
         }
     }
@@ -1073,6 +1079,15 @@ impl FakeSession {
                     surface::widened(),
                 );
                 self.answer(&format!("m-{id}"), "The form takes more now.");
+            }
+            Shown::Board(step) => {
+                self.ui(
+                    &call,
+                    ToolStatus::Completed,
+                    surface::BOARD_SURFACE,
+                    surface::board(step),
+                );
+                self.answer(&format!("m-{id}"), "The board is up to date.");
             }
         }
     }

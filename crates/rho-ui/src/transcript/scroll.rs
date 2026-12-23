@@ -19,9 +19,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity, HitboxBehavior,
-    IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point, ScrollEvent,
-    SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
+    canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity,
+    HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point,
+    ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
@@ -653,7 +653,33 @@ impl Scroll {
     }
 }
 
+/// Asks the transcript to scroll down to `opened`, a line in it and what
+/// that opened, if its end isn't in view: as far as keeps the line there.
+/// The transcript adds [`CLEAR`] around what it is asked for.
+pub(crate) fn show_opened(opened: Bounds<Pixels>, window: &mut Window) {
+    let view = window.content_mask().bounds;
+    let clear = CLEAR.to_pixels(window.rem_size());
+    // Nearer the view's top, the line would be scrolled away from it.
+    let top = opened.top().max(view.top() + clear);
+    let most = opened.top() + view.size.height - clear * 2.;
+    let bottom = opened.bottom().min(most).max(top);
+    window.request_autoscroll(Bounds::from_corners(
+        point(opened.left(), top),
+        point(opened.right(), bottom),
+    ));
+}
+
 impl Transcript {
+    /// Stays where it is as a line in it is about to open or shut:
+    /// following its end would push the line up, off the screen if what it
+    /// opens is tall. It follows its end again once that is in view.
+    pub(crate) fn hold_still(&self, cx: &mut App) {
+        if self.scroll.follows(cx) {
+            self.let_scroll();
+            self.scroll.to(self.scroll.top(cx), cx);
+        }
+    }
+
     /// Scrolls as `key` says.
     pub(crate) fn scroll(&self, key: ScrollKey, window: &Window, cx: &mut App) {
         self.let_scroll();

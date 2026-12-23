@@ -2923,6 +2923,10 @@ impl SessionView {
         let surface = panel.read(cx).surface().to_owned();
         match event {
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                return panel.update(cx, |panel, cx| panel.toggle(target, cx));
+            }
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
             }

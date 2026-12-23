@@ -16,6 +16,36 @@ pub const GALLERY_SURFACE: &str = "gallery";
 /// no longer has the surface.
 pub const REFUSED_EVENT: &str = "refuse";
 
+/// The ID of the surface the prompts "board", "board pinned", "board
+/// answered" and "board again" show: a lead's bulletin board.
+pub const BOARD_SURFACE: &str = "lead-board";
+
+/// The messages of step `step` of a lead's bulletin board, as rho's `ui`
+/// host sent them to clients while a lead kept the board
+/// (`tests/fixtures/lead_board.jsonl`, made-up items): `create` shows it,
+/// `noop` changes nothing, and `patch_remove` leaves out the first
+/// question. The step `again`, not in the fixture, shows the first board
+/// over a later one.
+///
+/// # Panics
+///
+/// If the fixture has no step `step`: the test has a bug.
+pub fn board(step: &str) -> Vec<Value> {
+    if step == "again" {
+        let gone = json!({"version": "1.0", "deleteSurface": {"surfaceId": BOARD_SURFACE}});
+        return std::iter::once(gone).chain(board("create")).collect();
+    }
+    include_str!("../../tests/fixtures/lead_board.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("each step is JSON"))
+        .find(|recorded| recorded["step"] == step)
+        .and_then(|mut recorded| match recorded["messages"].take() {
+            Value::Array(messages) => Some(messages),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("the board has no step {step}"))
+}
+
 fn create(surface: &str) -> Value {
     json!({"version": "1.0", "createSurface": {
         "surfaceId": surface,
@@ -240,7 +270,7 @@ fn gallery_inputs() -> Vec<Value> {
             "children": ["modal_icon", "modal_label"]}),
         json!({"id": "modal_icon", "component": "Icon", "name": "info"}),
         text("modal_label", "Open a modal"),
-        text("modal_content", "A modal's content, shown in a dialog."),
+        text("modal_content", "A modal's content, under its trigger."),
         json!({"id": "people", "component": "List",
             "children": {"componentId": "person", "path": "/people"}}),
         json!({"id": "person", "component": "Row", "align": "center",

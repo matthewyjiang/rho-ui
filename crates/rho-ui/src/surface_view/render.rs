@@ -32,9 +32,15 @@ use super::{
     controls::{number_value, FieldControl, MomentPicker, TextInput},
     emit,
     icons::lucide,
+    modal::{is_modal_line, modals_in_row},
     Carries, Handle, Part, SurfaceEvent, SurfacePanel,
 };
-use crate::{design::space, web_link};
+use crate::{
+    design::space,
+    figures,
+    transcript::{code_actions, message_style},
+    web_link,
+};
 
 impl SurfacePanel {
     pub(super) fn render_node(&self, node: &Node, panel: &Handle, cx: &App) -> AnyElement {
@@ -55,7 +61,10 @@ impl SurfacePanel {
             Node::Stack(stack) => self.render_stack(stack, panel, cx),
             Node::Card(card) => self.render_card(card, panel, cx),
             Node::Tabs(tabs) => self.render_tabs(tabs, panel, cx),
-            Node::Modal(modal) => self.render_modal(modal, panel),
+            Node::Modal(modal) => {
+                let trigger = self.render_trigger(modal, panel, cx);
+                self.with_contents(trigger, std::iter::once(modal), panel, cx)
+            }
             Node::Button(button) => self.render_button(button, panel),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
@@ -78,6 +87,7 @@ impl SurfacePanel {
     fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
         let view =
             crate::decoded::markdown(self.id(Part::Control(&text.target)), text.text.clone())
+                .markdown_extensions(figures::extensions())
                 .on_link_click({
                     let panel = panel.clone();
                     move |url, event, _, cx| {
@@ -88,7 +98,12 @@ impl SurfacePanel {
                 })
                 .selectable(true);
         match text.style {
-            TextStyle::Body => view.into_any_element(),
+            TextStyle::Body => view
+                .style(message_style(cx.theme().font_size, cx))
+                .code_block_actions(code_actions)
+                .into_any_element(),
+            // A style of its own would keep the text from taking the muted
+            // color around it.
             TextStyle::Caption => div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
@@ -105,10 +120,23 @@ impl SurfacePanel {
             .into_any_element()
     }
 
-    /// A row or a column of children.
+    /// A row or a column of children. What a modal in a row shows goes
+    /// under the whole row, which keeps its other children on the line.
     fn render_stack(&self, stack: &Stack, panel: &Handle, cx: &App) -> AnyElement {
+        // A row that wraps puts text too long for it on a line of its own,
+        // and it still runs past the row's end. A row of text keeps to one
+        // line instead, its text wrapping within its share.
+        let holds_text = stack
+            .children
+            .iter()
+            .any(|child| matches!(child.node, Node::Text(_)));
         let layout = match stack.axis {
-            Axis::Horizontal => h_flex().w_full().flex_wrap().gap_2(),
+            Axis::Horizontal => h_flex()
+                .w_full()
+                .when(!holds_text, gpui_kit::Styled::flex_wrap)
+                .gap_2(),
+            // Modals listed one under another read as one list.
+            Axis::Vertical if lists_modals(stack) => v_flex().w_full().gap(space::PART),
             Axis::Vertical => v_flex().w_full().gap_3(),
         };
         let layout = match stack.justify {
@@ -128,22 +156,29 @@ impl SurfacePanel {
             (Align::End, _) | (Align::Stretch, Axis::Horizontal) => layout.items_end(),
             (Align::Stretch, Axis::Vertical) => layout.items_stretch(),
         };
-        layout
+        let line = layout
             .children(
                 stack
                     .children
                     .iter()
-                    .map(|child| self.render_child(child, stack.axis, panel, cx)),
+                    .map(|child| self.render_child(child, stack, panel, cx)),
             )
-            .into_any_element()
+            .into_any_element();
+        if modals_in_row(stack).next().is_none() {
+            return line;
+        }
+        self.with_contents(line, modals_in_row(stack), panel, cx)
     }
 
-    /// `child` in a layout along `axis`. In a row, a child with a weight,
-    /// and an input without one, takes its share of the row; anything
-    /// else keeps its own width.
-    fn render_child(&self, child: &Child, axis: Axis, panel: &Handle, cx: &App) -> AnyElement {
-        let element = self.render_node(&child.node, panel, cx);
-        let in_row = axis == Axis::Horizontal;
+    /// `child` in `stack`. In a row, a child with a weight, and an input
+    /// without one, takes its share of the row; anything else keeps its
+    /// own width.
+    fn render_child(&self, child: &Child, stack: &Stack, panel: &Handle, cx: &App) -> AnyElement {
+        let in_row = stack.axis == Axis::Horizontal;
+        let element = match &child.node {
+            Node::Modal(modal) if in_row => self.render_trigger(modal, panel, cx),
+            node => self.render_node(node, panel, cx),
+        };
         let fills = child.weight.is_some()
             || (in_row
                 && matches!(
@@ -151,13 +186,25 @@ impl SurfacePanel {
                     Node::Field(_) | Node::Slider(_) | Node::Choices(_)
                 ));
         if fills {
-            div()
+            return div()
                 .flex_1()
                 .min_w(rems(if in_row { 10. } else { 0. }))
                 .child(element)
-                .into_any_element()
-        } else {
-            element
+                .into_any_element();
+        }
+        let stretched = stack.align == Align::Stretch;
+        match (stack.axis, &child.node) {
+            (Axis::Horizontal, Node::Text(_)) => div().min_w_0().child(element).into_any_element(),
+            // Stretched, an icon in a row sits on the row's bottom edge,
+            // under the middle of its title, and a button in a column
+            // spans it.
+            (Axis::Horizontal, Node::Icon(_)) if stretched => {
+                div().self_center().child(element).into_any_element()
+            }
+            (Axis::Vertical, Node::Button(_)) if stretched => {
+                div().self_start().child(element).into_any_element()
+            }
+            _ => element,
         }
     }
 
@@ -480,6 +527,15 @@ impl SurfacePanel {
             cx,
         )
     }
+}
+
+/// Whether `stack` is a list of modals: they, or rows that hold one, are
+/// all its children but its headings.
+fn lists_modals(stack: &Stack) -> bool {
+    let is_listed = |child: &Child| is_modal_line(&child.node);
+    stack.children.iter().any(is_listed)
+        && (stack.children.iter())
+            .all(|child| is_listed(child) || matches!(child.node, Node::Text(_)))
 }
 
 /// `control` under its `label`, if it has one. Kit's form `Field` would

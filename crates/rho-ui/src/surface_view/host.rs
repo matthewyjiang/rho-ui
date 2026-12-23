@@ -148,8 +148,8 @@ fn draw(surface: &str, window: &mut Window, cx: &mut Context<'_, SessionView>) -
         _subscriptions: [
             cx.subscribe_in(&panel, window, SessionView::on_surface_event),
             // A panel that redraws may have changed height: it moved to
-            // another call or went, a check's message came or went, or
-            // another tab shows.
+            // another call or went, a check's message came or went,
+            // another tab shows, or a modal opened.
             cx.observe(&panel, move |this, _, cx| {
                 this.surface_resized(&changed, cx);
             }),
