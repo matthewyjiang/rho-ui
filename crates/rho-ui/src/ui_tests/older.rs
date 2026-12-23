@@ -127,10 +127,12 @@ enum Scrolls {
     /// Turns the wheel, up if positive.
     Wheel(f32),
     PageUp,
+    /// Not at all: a frame is drawn.
+    Frame,
 }
 
 impl Scrolls {
-    /// Scrolls so; how far up that is.
+    /// Does so; how far up that scrolls.
     fn go(self, window: &mut Window, cx: &mut App) -> Pixels {
         let view = window.find("transcript").bounds();
         match self {
@@ -149,6 +151,10 @@ impl Scrolls {
                 window.dispatch_keystroke(key, cx);
                 -ScrollKey::PageUp.distance(view.size.height, window)
             }
+            Self::Frame => {
+                window.render_frame(cx);
+                Pixels::ZERO
+            }
         }
     }
 }
@@ -164,7 +170,7 @@ type Case = (usize, f32, &'static [Scrolls], usize, &'static [Scrolls]);
 /// after a slow frame.
 #[test]
 fn a_page_of_older_history_moves_nothing_on_screen() {
-    use Scrolls::{PageUp, Wheel};
+    use Scrolls::{Frame, PageUp, Wheel};
 
     let mut ui = Harness::start(
         "paging-still",
@@ -196,13 +202,14 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
     });
     ui.fake().history_pages(HistoryPages::Served);
 
-    let cases: [Case; 8] = [
+    let cases: [Case; 9] = [
         (0, 0., &[], 1, &[Wheel(-60.)]),
         (0, 4., &[], 1, &[Wheel(30.)]),
         (1, 10., &[], 1, &[Wheel(30.)]),
         (6, 30., &[], 1, &[Wheel(30.)]),
         (6, 30., &[Wheel(500.)], 1, &[Wheel(-400.)]),
         (6, 30., &[PageUp], 1, &[Wheel(-400.)]),
+        (6, 30., &[PageUp, Frame], 1, &[Wheel(-400.)]),
         (1, 10., &[], 2, &[Wheel(30.)]),
         (40, 0., &[Wheel(900.)], 0, &[Wheel(-600.)]),
     ];

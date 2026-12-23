@@ -128,22 +128,34 @@ impl Scroll {
         self.heights.borrow_mut().set_width(width);
     }
 
-    /// Scrolls to where the item put somewhere goes, measuring those above it
-    /// in view, right before the list is laid out.
+    /// Scrolls to where the item put somewhere goes, measuring those between
+    /// it and the view's top, right before the list is laid out: the list
+    /// itself goes no further than the end of the item it starts in.
     fn place(&self, build: &BuildItem, window: &mut Window, cx: &mut App) {
-        let Some(Spot { item, down }) = self.put.get().filter(|put| put.down > Pixels::ZERO) else {
+        let Some(Spot { mut item, mut down }) = self.put.get() else {
             return;
         };
-        let (mut first, mut above) = (item, Pixels::ZERO);
-        while above < down && first > 0 {
-            first -= 1;
-            let known = self.heights.borrow().of(first);
-            above += known.unwrap_or_else(|| self.lay_out(first, build, window, cx));
+        let mut height = |item: usize| {
+            let known = self.heights.borrow().of(item);
+            known.unwrap_or_else(|| self.lay_out(item, build, window, cx))
+        };
+        while down > Pixels::ZERO && item > 0 {
+            item -= 1;
+            down -= height(item);
+        }
+        let last = self.heights.borrow().len().saturating_sub(1);
+        while down < Pixels::ZERO && item < last {
+            let under = down + height(item);
+            if under > Pixels::ZERO {
+                break;
+            }
+            item += 1;
+            down = under;
         }
         self.to(
             ListOffset {
-                item_ix: first,
-                offset_in_item: (above - down).max(Pixels::ZERO),
+                item_ix: item,
+                offset_in_item: (-down).max(Pixels::ZERO),
             },
             cx,
         );
@@ -366,12 +378,11 @@ impl Scroll {
     }
 
     /// How far the wheel was turned since then, unless a step's details took
-    /// it, which leaves the list where it was. So may Kit, while the items
-    /// around one put somewhere have no height yet.
+    /// it.
     fn take_turned(&self, cx: &App) -> Pixels {
         let Wheel { turned, from } = self.wheel.get();
         self.rests(cx);
-        if self.put.get().is_none() && self.listed(cx) == from {
+        if self.listed(cx) == from {
             Pixels::ZERO
         } else {
             turned

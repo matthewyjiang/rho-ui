@@ -58,6 +58,11 @@ impl Heights {
         }
     }
 
+    /// How many items there are.
+    pub(super) fn len(&self) -> usize {
+        self.items.len()
+    }
+
     pub(super) fn splice(&mut self, edit: &Edit) {
         self.items
             .splice(edit.old.clone(), std::iter::repeat_n(None, edit.count));
