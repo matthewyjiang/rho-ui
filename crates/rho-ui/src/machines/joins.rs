@@ -1,6 +1,5 @@
-//! Adding the machines a bridge machine is linked with, through it, once
-//! this client paired with it by a one-time code and the person left "also
-//! add" checked (rho 3.19): rho-ui-core's [`Join`] says which machines to
+//! Adding linked machines selected in Settings or requested while pairing.
+//! rho-ui-core's [`Join`] says which machines to
 //! try as the machine's links are read ([`Machines::read_links`], every
 //! `LINKS_POLL`), and `add_through` adds each, one after another, whose
 //! token is then kept as any bridge machine's, in the keychain and the
@@ -148,7 +147,7 @@ impl JoinToast {
                 .map(|row| format!("{} {line}", row.machine.name))
                 .collect()
         };
-        let mut lines = waiting(NotAdded::Asleep, "adds when it wakes.");
+        let mut lines = waiting(NotAdded::Asleep, "adds when it connects.");
         lines.extend(waiting(
             NotAdded::NeedsUpdate,
             "adds once it runs Rho 3.19.",
@@ -250,6 +249,27 @@ impl Machines {
         self.joins.get(via)
     }
 
+    /// Only the machines named in the confirmation, even if more have linked since.
+    pub(crate) fn add_linked(
+        &mut self,
+        via: &MachineId,
+        selected: Vec<DaemonIdentity>,
+        daemon: &Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let entry = self
+            .joins
+            .entry(via.clone())
+            .or_insert_with(|| ViaJoin::Running(Join::resume(JoinStore::saved(via, cx))));
+        if matches!(entry, ViaJoin::NeedsUpdate) {
+            *entry = ViaJoin::Running(Join::default());
+        }
+        if let ViaJoin::Running(join) = entry {
+            join.include(selected);
+        }
+        self.drive_join(via, daemon, cx);
+    }
+
     /// A person asks to try `machine` again in the join through `via`,
     /// whose daemon is `daemon`.
     pub(crate) fn retry_join(
@@ -286,10 +306,23 @@ impl Machines {
             self.joins
                 .insert(via.clone(), ViaJoin::Running(Join::resume(saved)));
         }
-        let known: Vec<DaemonId> = KnownDaemons::all(cx)
+        let mut known: Vec<DaemonId> = KnownDaemons::all(cx)
             .into_iter()
             .map(|(_, daemon)| daemon)
             .collect();
+        // Two linked machines can both list the same peer before its first hello.
+        for (other, entry) in &self.joins {
+            if let ViaJoin::Running(join) = entry {
+                if other != via {
+                    known.extend(
+                        join.rows()
+                            .iter()
+                            .filter(|row| row.step == JoinStep::Adding)
+                            .map(|row| row.machine.id.clone()),
+                    );
+                }
+            }
+        }
         let Some(entry) = self.joins.get_mut(via) else {
             return;
         };
@@ -343,7 +376,11 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
         let name = super::hostname();
         let mut added_now = Vec::new();
         for link in due {
-            let added = add_through(&daemon, &link, &client, &name, &trusted).await;
+            let added = if daemon.info().joins_once() {
+                add_through(&daemon, &link, &client, &name, &trusted).await
+            } else {
+                Err(NotAdded::PairDirectly)
+            };
             let outcome = match added {
                 Ok(added) => cx.update(|cx| keep(added, trusted.clone(), cx)).await,
                 Err(why) => Err(why),
@@ -416,6 +453,7 @@ fn keep(
         }
         if !known {
             cx.update(|cx| {
+                KnownDaemons::set(&id, Some(&machine.id), cx);
                 let added = RemoteMachine {
                     label: machine.name,
                     ..RemoteMachine::bridge(id, address, trusted)
@@ -443,7 +481,7 @@ mod tests {
     fn the_machines_a_join_waits_on_are_kept_across_runs() {
         let cx = gpui_kit::TestAppContext::single();
         let db = StateDb::in_memory();
-        let (nas, vps) = (MachineId::remote("nas"), MachineId::remote("vps"));
+        let (nas, vps) = (MachineId::local(), MachineId::remote("vps"));
         cx.update(|cx| {
             cx.set_global(JoinStore::load(&db));
             JoinStore::save(&nas, vec![identity(1, "lab gpu"), identity(2, "mac")], cx);

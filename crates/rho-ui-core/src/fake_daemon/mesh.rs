@@ -137,6 +137,7 @@ struct Machine {
     identity: DaemonIdentity,
     /// It vouches and takes vouches, as rho 3.19's does.
     joins_once: bool,
+    socket_vouches: bool,
     /// It accepts devices the machines linked with it vouch for.
     accepts_vouched: bool,
     /// The bridge set up for it, where it mints a vouched device's code:
@@ -244,6 +245,7 @@ impl FakeMesh {
         let machine = Machine {
             identity: DaemonIdentity::new(id, format!("machine-{n}")),
             joins_once: methods == MeshMethods::JoinOnce,
+            socket_vouches: false,
             accepts_vouched: true,
             bridge: None,
             url: None,
@@ -581,7 +583,7 @@ impl Fake {
             let direct = machine.bridge.as_ref().is_some_and(|(_, tokens)| {
                 crate::fake_bridge::lock(tokens).paired_directly(&params.client_id)
             });
-            if !direct {
+            if !direct && !machine.socket_vouches {
                 return Err(vouch_refused(
                     &VouchRefusal::UnknownClient,
                     "no device paired here sent that client id",
@@ -709,6 +711,11 @@ impl Fake {
 }
 
 impl FakeDaemon {
+    /// Script a Rho reached over its own socket that can vouch without pairing.
+    pub fn vouch_on_socket(&self) {
+        lock(&self.mesh_machine()).socket_vouches = true;
+    }
+
     /// Names the daemon `identity`, from the next hello on, as a Rho that
     /// links machines names itself: one from before links machines from
     /// then on, as [`MeshMethods::Served`]; a [`MeshMethods::SetOnly`] one

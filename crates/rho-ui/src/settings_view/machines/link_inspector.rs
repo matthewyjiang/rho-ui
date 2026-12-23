@@ -33,7 +33,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{DaemonId, Folders, Grant, GrantChange, LinkState, PermissionMode};
+use rho_ui_core::{Folders, Grant, GrantChange, LinkState, PermissionMode};
 
 use super::graph::{chip_words, clock, item_label, Item};
 use super::links::{Kept, Linked, Mesh, MODES};
@@ -200,56 +200,6 @@ impl SettingsView {
         };
         let change = change(&grant);
         self.change_grant(keeper, peer, change, cx);
-    }
-
-    /// What the inspector shows of a machine linked with one in Rho UI,
-    /// which Rho UI doesn't have: its name, and how to change what it
-    /// allows.
-    pub(super) fn peer_inspector(
-        &self,
-        id: &DaemonId,
-        cx: &mut Context<'_, Self>,
-    ) -> Vec<AnyElement> {
-        let mesh = self.mesh(cx);
-        let name = mesh
-            .peers
-            .iter()
-            .find(|(peer, _)| peer == id)
-            .map_or_else(|| id.to_string(), |(_, name)| name.clone());
-        let muted = cx.theme().muted_foreground;
-        let add = Button::new("peer-add")
-            .outline()
-            .small()
-            .label("Add…")
-            .accessibility_label(format!("Add {name}"))
-            .on_click(cx.listener(|this, _, window, cx| this.pair_bridge_machine(window, cx)));
-        let who = h_flex()
-            .gap_3()
-            .child(Icon::new(Lucide::Server).text_color(muted))
-            .child(
-                v_flex()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .truncate()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .id("peer-state")
-                            .test_support()
-                            .text_sm()
-                            .text_color(muted)
-                            .child("Not in Rho UI. Add it to change what it allows."),
-                    ),
-            );
-        let rows = [
-            who.into_any_element(),
-            h_flex().child(add).into_any_element(),
-        ];
-        vec![section("peer-head", None, rows).into_any_element()]
     }
 
     /// What the inspector shows of the link `ends` join: who it joins and

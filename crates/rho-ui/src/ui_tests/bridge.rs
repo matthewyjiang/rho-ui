@@ -193,7 +193,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
     let address = bridge.address().to_string();
     ui.act(|window, _| {
@@ -266,7 +266,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
                 .is_some_and(|note| note.label() == Some(says))
         });
     };
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let expired = bridge.pairing_code(&at, DEVBOX);
     bridge.expire_codes();
     paste_into(&mut ui, "new-machine-paste", &expired);
@@ -320,7 +320,7 @@ fn a_page_says_why_it_adds_no_bridge_machine() {
         remote(HostMethods::Served),
     );
     ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     ui.settle();
     ui.shot("reason");
     ui.act(|window, cx| {
@@ -348,7 +348,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let paired = pairing(&bridge.address());
     paste_into(&mut ui, "new-machine-paste", &paired[..paired.len() - 12]);
     ui.act(|window, _| {
@@ -362,7 +362,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     // ssh's form says ssh's problems alone.
     choose_reach(&mut ui, "ssh");
     ui.act(|window, _| assert!(window.try_find("new-machine-note").is_none()));
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
 
     paste_into(&mut ui, "new-machine-paste", TOKEN);
     ui.wait_until("the address field", |window, _, _| {
@@ -516,7 +516,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
     ui.shot("locked");
 
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
     paste_into(&mut ui, "new-machine-paste", &other);
     ui.click("add-machine");

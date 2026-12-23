@@ -628,46 +628,6 @@ fn a_drop_that_cant_link_opens_nothing() {
     });
 }
 
-/// Add… on a machine Rho UI doesn't have, seen through a link, opens the
-/// form that pairs with it, or in the page says why it can't.
-#[test]
-fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
-    let nas = FakeDaemon::start(linking());
-    let local_daemon = FakeDaemon::start(linking());
-    local_daemon.link_with(&nas);
-    let mut ui = open_machines(
-        "machine-peer",
-        &local_daemon,
-        &[],
-        size(px(1366.), px(1000.)),
-        StateDb::in_memory(),
-    );
-    let peer = graph_element_id(GraphItem::Peer(nas.daemon_id()));
-    let shown = peer.clone();
-    ui.wait_until("nas's card", move |window, _, _| {
-        is_visible(window, shown.clone())
-    });
-    ui.settle();
-    ui.act(|window, cx| window.click(peer, cx));
-    ui.wait_until("nas in the inspector", |window, _, _| {
-        is_usable(window, "peer-add")
-    });
-    ui.shot("inspector");
-    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    ui.click("peer-add");
-    ui.act(|window, cx| {
-        assert_eq!(window.notifications(cx).len(), 1, "it says why");
-        assert!(!is_visible(window, "new-machine-paste"));
-    });
-    ui.cx.update(|cx| {
-        cx.remove_global::<crate::keys::AsPage>();
-    });
-    ui.click("peer-add");
-    ui.wait_until("the pairing form", |window, _, _| {
-        is_usable(window, "new-machine-paste")
-    });
-}
-
 /// Opens the Machines page, whose shots are named `name`, on this machine
 /// and the mac, which Rho UI doesn't reach and whose link from this
 /// machine says it went away for `reason`, two hours ago. Rho UI knows the

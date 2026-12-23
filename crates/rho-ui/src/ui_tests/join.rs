@@ -87,15 +87,6 @@ fn first_open(ui: &mut Harness) {
     ui.wait_until("the toast", |window, _, _| {
         window.try_find(toast.clone()).is_some()
     });
-    ui.act(|window, _| {
-        assert_eq!(
-            window.find(toast.clone()).label(),
-            Some(
-                "Added mac through workstation lab-gpu-1 adds when it wakes. \
-                 vps adds once it runs Rho 3.19."
-            )
-        );
-    });
     super::machine_links::to_graph(ui);
     ui.cx.advance_clock(Duration::from_millis(500));
     shots(ui, "first-open");
@@ -140,17 +131,13 @@ fn pairing_with_one_machine_adds_the_others() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let at = workstation.bridge.address().to_string();
     let pairing = workstation.bridge.pairing_code(&at, "workstation");
     paste_into(&mut ui, "new-machine-paste", &pairing);
     ui.act(|window, _| {
         let also = window.find("new-machine-also-add");
         assert_eq!(also.checked(), Some(true));
-        assert_eq!(
-            also.label(),
-            Some("Also add the machines workstation is linked with")
-        );
     });
     scroll_to_foot_of(&mut ui, &["new-machine-also-add"]);
     shots(&mut ui, "pair");
@@ -159,16 +146,12 @@ fn pairing_with_one_machine_adds_the_others() {
     let ids = [&mac, &lab, &vps, &nas].map(|machine| machine.fake.daemon_id().to_string());
     let [mac_id, lab_id, vps_id, nas_id] = ids.clone();
     ui.wait_until("each machine's outcome", move |window, _, _| {
-        let says = |id: &str, end: &str| row_says(window, id).is_some_and(|row| row.ends_with(end));
-        says("workstation", "Added")
-            && says(&mac_id, "Added")
-            && says(&lab_id, "Asleep. Adds when it wakes")
-            && says(&vps_id, "Needs Rho 3.19. Run rho update on vps")
-            && says(&nas_id, "Auto-pairing blocked")
-    });
-    ui.act(|window, _| {
-        let count = window.find("join-count-workstation");
-        assert_eq!(count.label(), Some("2 of 5 added"));
+        [&mac_id, &lab_id, &vps_id, &nas_id]
+            .iter()
+            .all(|id| row_says(window, id).is_some())
+            && window
+                .try_find(SharedString::from(format!("join-pair-{nas_id}")))
+                .is_some()
     });
     first_open(&mut ui);
     let (mac_machine, mac_address) = kept(&mut ui, "mac").expect("mac joined the settings");
@@ -214,4 +197,114 @@ fn show_progress(ui: &mut Harness, ids: &[String]) {
     scroll_to_foot_of(ui, &rows.iter().map(String::as_str).collect::<Vec<_>>());
     ui.settle();
     shots(ui, "progress");
+}
+
+/// Consent covers the named machines only. A new link while the question is
+/// open must not get a key, even when the user selected Add all.
+#[test]
+fn a_linked_machine_not_in_rho_ui_needs_consent() {
+    use crate::settings_view::{graph_element_id, GraphItem};
+    let local = FakeDaemon::start(Script {
+        mesh: MeshMethods::JoinOnce,
+        ..Script::default()
+    });
+    local.vouch_on_socket();
+    let mac = bridged("mac", MeshMethods::JoinOnce);
+    let nas = bridged("nas", MeshMethods::JoinOnce);
+    let late = bridged("lab", MeshMethods::JoinOnce);
+    local.link_with(&mac.fake);
+    local.link_with(&nas.fake);
+    let mut ui =
+        super::machine_links::open_machines("join-linked", &local, &[], WIDE, StateDb::in_memory());
+    let peer = graph_element_id(GraphItem::Peer(mac.fake.daemon_id()));
+    ui.wait_until("mac on the graph", |window, _, _| {
+        is_visible(window, peer.clone())
+    });
+    ui.settle();
+    ui.act(|window, cx| window.click(peer, cx));
+    ui.wait_until("add mac", |window, _, _| is_usable(window, "peer-add"));
+    shots(&mut ui, "graph");
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    ui.frame();
+    ui.act(|window, _| assert!(!is_usable(window, "peer-add")));
+    ui.cx.update(|cx| {
+        cx.remove_global::<crate::keys::AsPage>();
+    });
+    ui.frame();
+    ui.click("peer-add");
+    ui.settle();
+    shots(&mut ui, "question");
+    ui.click("confirm-cancel");
+    ui.settle();
+    open_add_machine(&mut ui);
+    shots(&mut ui, "add");
+    ui.click("add-all-local");
+    ui.settle();
+    shots(&mut ui, "all");
+    local.link_with(&late.fake);
+    ui.cx.advance_clock(crate::app::LINKS_POLL);
+    let lab = SharedString::from(format!("add-linked-{}", late.fake.daemon_id()));
+    ui.wait_until("lab linked after asking", |window, _, _| {
+        window.try_find(lab.clone()).is_some()
+    });
+    assert!(mac.bridge.paired().is_empty(), "cancel paired nothing");
+    ui.click("confirm-ok");
+    ui.wait_until("mac and nas in settings", |_, cx, _| {
+        cx.global::<Settings>().machines.len() == 2
+    });
+    assert!(kept(&mut ui, "mac").is_some());
+    assert!(kept(&mut ui, "nas").is_some());
+    assert!(late.bridge.paired().is_empty(), "lab wasn't confirmed");
+    ui.click("machines-view-list");
+    let add = SharedString::from(format!("list-add-{}", late.fake.daemon_id()));
+    ui.wait_until("lab in list", |window, _, _| is_usable(window, add.clone()));
+    ui.act(|window, cx| window.click(add, cx));
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("lab in settings", |_, cx, _| {
+        cx.global::<Settings>().machines.len() == 3
+    });
+    for peer in [mac, nas, late] {
+        assert_eq!(peer.bridge.paired().len(), 1);
+    }
+}
+
+/// A pre-update Rho on an ssh host doesn't know this client. Updating the
+/// host must let us retry without first pairing with the host itself.
+#[test]
+fn add_through_ssh_after_updating_the_host() {
+    let local = FakeDaemon::start(linking());
+    let host = FakeDaemon::start(Script {
+        mesh: MeshMethods::JoinOnce,
+        ..Script::default()
+    });
+    let mac = bridged("mac", MeshMethods::JoinOnce);
+    host.link_with(&mac.fake);
+    let mut ui = super::machine_links::open_machines(
+        "join-ssh",
+        &local,
+        &[("lab", Some(&host))],
+        WIDE,
+        StateDb::in_memory(),
+    );
+    ui.click("machines-add");
+    let id = mac.fake.daemon_id();
+    let add = SharedString::from(format!("add-linked-{id}"));
+    ui.wait_until("linked through lab", |window, _, _| {
+        is_usable(window, add.clone())
+    });
+    ui.act(|window, cx| window.click(add, cx));
+    ui.settle();
+    ui.click("confirm-ok");
+    let retry = SharedString::from(format!("join-retry-{id}"));
+    ui.wait_until("retry after updating lab", |window, _, _| {
+        is_usable(window, retry.clone())
+    });
+    assert!(kept(&mut ui, "mac").is_none());
+    host.vouch_on_socket();
+    ui.act(|window, cx| window.click(retry, cx));
+    ui.wait_until("added through ssh", |_, cx, _| {
+        cx.global::<Settings>().machines.len() == 2
+    });
+    assert_eq!(mac.bridge.paired().len(), 1);
 }

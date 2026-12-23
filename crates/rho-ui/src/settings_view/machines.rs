@@ -66,6 +66,7 @@ mod inspector;
 mod join;
 mod link_dialog;
 mod link_inspector;
+mod linked;
 mod links;
 mod list;
 mod mcp;
@@ -643,7 +644,11 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
-                let height = if inspector.is_some() {
+                let height = if inspected == Some(Inspected::AddMachine)
+                    && !self.mesh(cx).peers.is_empty()
+                {
+                    fill * 0.4
+                } else if inspector.is_some() {
                     inspected_height(fill)
                 } else {
                     fill
@@ -711,9 +716,13 @@ impl SettingsView {
     ) -> Option<ObservedElement<Stateful<Div>>> {
         let sections = match inspected {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
-            Inspected::Peer(id) => self.peer_inspector(&id, cx),
+            Inspected::Peer(id) => self.linked_sections(Some(&id), cx),
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
-            Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
+            Inspected::AddMachine => {
+                let mut sections = self.linked_sections(None, cx);
+                sections.push(self.add_section(cx).into_any_element());
+                sections
+            }
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
             Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),

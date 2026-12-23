@@ -1,7 +1,6 @@
-//! Adding every machine one is linked with, once paired with that one
-//! (rho 3.19 on): the client drives the join, one machine at a time.
+//! Adding linked machines through one machine the client reaches.
 //!
-//! Paired with machine A by a one-time code, the client asks A to vouch for
+//! On machine A's socket or paired with A by code, the client asks A to vouch for
 //! it to each machine A's links list ([`Daemon::vouch`]). A asks that
 //! machine, B, which mints an ordinary one-time pairing, and the client
 //! redeems it directly at B's bridge, under its own [`DeviceClientId`],
@@ -95,6 +94,11 @@ pub async fn add_through(
             .vouch(&link.machine, client)
             .await
             .map_err(|error| not_vouched(&error, link))?;
+        if pairing.machine.id != link.machine {
+            return Err(NotAdded::Failed(
+                "pairing for a different machine".to_owned(),
+            ));
+        }
         let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(&pairing.pairing)
         else {
             return Err(NotAdded::Failed(format!(
@@ -262,7 +266,19 @@ impl Join {
         Self { rows }
     }
 
-    /// Each machine, in the order the machine vouching lists them.
+    /// Add another selection without restarting work or losing waiting machines.
+    /// An explicit selection can add a machine removed since an earlier join.
+    pub fn include(&mut self, machines: Vec<DaemonIdentity>) {
+        for selected in Self::resume(machines).rows {
+            match self.row_mut(&selected.machine.id) {
+                Some(row) if row.step == JoinStep::Adding => {}
+                Some(row) => *row = selected,
+                None => self.rows.push(selected),
+            }
+        }
+    }
+
+    /// Each machine, in selection order.
     pub fn rows(&self) -> &[JoinRow] {
         &self.rows
     }
@@ -487,16 +503,28 @@ mod tests {
         assert_eq!(left, ["m4"]);
     }
 
-    /// Retry puts back only a machine that wasn't added.
+    /// A later selection leaves other waiting and in-flight machines alone.
     #[test]
     fn try_again_retries_a_failure_but_not_an_added_machine() {
-        let links = [link(1, online(), None), link(2, online(), None)];
-        let mut join = Join::new(&links, &[]);
+        let links = [
+            link(1, online(), None),
+            link(2, online(), None),
+            link(3, online(), None),
+            link(4, asleep(), None),
+            link(5, online(), None),
+        ];
+        let mut join = Join::new(&links[..4], &[]);
         join.due(&links, &[]);
         join.finish(&id(1), Err(NotAdded::Expired));
         join.finish(&id(2), Ok(()));
+        join.finish(&id(4), Err(NotAdded::Asleep));
+        join.include(vec![
+            DaemonIdentity::new(id(3), "m3"),
+            DaemonIdentity::new(id(5), "m5"),
+        ]);
         join.try_again(&id(1));
         join.try_again(&id(2));
-        assert_eq!(names(&join.due(&links, &[])), ["m1"]);
+        assert_eq!(names(&join.due(&links, &[])), ["m1", "m5"]);
+        assert_eq!(join.waiting().len(), 4);
     }
 }

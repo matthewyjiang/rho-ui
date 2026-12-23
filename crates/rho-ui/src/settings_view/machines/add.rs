@@ -464,7 +464,7 @@ fn reach_choice(adding: Adding, view: &WeakEntity<SettingsView>) -> RadioGroup {
     RadioGroup::horizontal("add-machine-reach")
         .selected_index(Some(selected))
         .child(Radio::new("add-machine-ssh").label("ssh"))
-        .child(Radio::new("add-machine-bridge").label("WebSocket bridge"))
+        .child(Radio::new("add-machine-bridge").label("Pairing string"))
         .on_click(move |ix: &usize, window, cx| {
             let adding = if *ix == 1 {
                 Adding::Bridge
