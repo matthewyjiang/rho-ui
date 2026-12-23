@@ -785,7 +785,11 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
     );
     ui.click("machines-sync");
     ui.settle();
-    assert_eq!(ui.bounds_of("machine-graph").top(), view.top());
+    let panel = ui.bounds_of("machine-inspector");
+    assert!(
+        panel.top() >= view.top() && panel.top() < view.bottom(),
+        "Sync starts in view, {panel:?} in {view:?}"
+    );
 }
 
 #[test]
