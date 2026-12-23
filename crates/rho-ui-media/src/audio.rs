@@ -242,6 +242,8 @@ const AHEAD: usize = 4 * 800;
 const TICK: Duration = Duration::from_micros(1_000_000 / (60 * 4));
 
 trait Output {
+    const CAN_STALL: bool = true;
+
     // None means drain, Some(empty) means wait for room. Return the accepted
     // prefix length and the stream-relative presentation clock.
     fn step(&mut self, samples: Option<&[i16]>) -> Result<(usize, usize), AudioError>;
@@ -291,7 +293,12 @@ impl Shared {
         }
     }
 
-    fn stream(&self, pcm: &[i16], start: usize, mut output: impl Output) -> Result<(), AudioError> {
+    fn stream<O: Output>(
+        &self,
+        pcm: &[i16],
+        start: usize,
+        mut output: O,
+    ) -> Result<(), AudioError> {
         // 30 s is an entire longest supported presentation without advancing
         // even one sample. A wedged native call is not interruptible.
         const STALL: Duration = Duration::from_secs(30);
@@ -308,7 +315,6 @@ impl Shared {
             } else {
                 pcm.len().min(presented + AHEAD)
             };
-            let now = Instant::now();
             let (accepted, position) = output.step((!draining).then_some(&pcm[written..end]))?;
             if accepted > end - written || position < presented || position > written + accepted {
                 return Err(AudioError::Interrupted);
@@ -316,9 +322,9 @@ impl Shared {
             written += accepted;
             if position > presented {
                 progress = Instant::now();
-            } else if now.duration_since(progress) >= STALL {
+            } else if O::CAN_STALL && progress.elapsed() >= STALL {
                 return Err(AudioError::Stalled {
-                    elapsed: now.duration_since(progress),
+                    elapsed: progress.elapsed(),
                     limit: STALL,
                 });
             }

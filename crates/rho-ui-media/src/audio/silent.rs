@@ -30,6 +30,9 @@ impl Silent {
 }
 
 impl Output for Silent {
+    // No device clock to lose. Only the playback thread itself can be late.
+    const CAN_STALL: bool = false;
+
     fn step(&mut self, offer: Option<&[i16]>) -> Result<(usize, usize), AudioError> {
         Ok(self.advance(self.start.elapsed(), offer.unwrap_or_default().len()))
     }
