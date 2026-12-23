@@ -77,6 +77,8 @@ fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
         // Opens whole, so no page of older history moves its rows along.
         replay_turns: 4,
+        // Too short to scroll there until these are parsed, late.
+        long_replies: LongReplies::Answers,
         ..Script::default()
     });
     let visits = save_visits(&daemon, KEPT + 4);
@@ -114,6 +116,7 @@ fn only_the_sessions_shown_last_keep_their_view() {
     assert!(kept.len() <= KEPT + 2, "kept: {kept:?}");
 
     open_saved(&mut ui, "old", "b");
+    ui.settle();
     assert_eq!(top(&mut ui), reading, "back where it was scrolled");
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");

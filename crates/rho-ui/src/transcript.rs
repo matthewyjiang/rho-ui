@@ -1090,6 +1090,7 @@ impl Transcript {
         self.worked.truncate(turns);
         self.clock.truncate(turns);
         let gone = self.items.borrow_mut().truncate(rows);
+        self.scroll.rebuilds();
         self.splice(gone, cx);
         // A run of work may have lost steps, and a run of cards the cards
         // that folded.
@@ -1201,6 +1202,9 @@ impl Transcript {
         let at = Rc::clone(&row);
         // One over 4 KiB is parsed in the background, and empty until then.
         let mut empty = text.read(cx).is_parsing();
+        if empty {
+            scroll.parses(&text);
+        }
         let relayout = cx.observe(&text, move |text, cx| {
             let row = at.get();
             let item = items.borrow().of(row..row + 1).start + part;

@@ -10,7 +10,7 @@ use gpui_kit::{
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, HistoryPages, LongReplies, Script, Started},
-    Entry,
+    Entry, SessionId,
 };
 
 use crate::scroll_keys::ScrollKey;
@@ -309,6 +309,47 @@ fn a_jump_as_a_page_lands_stays_as_what_is_under_it_fills() {
     let prompt = again.last_key_value();
     assert!(prompt.is_some(), "the prompt is in view");
     assert_eq!(landed.last_key_value(), prompt);
+}
+
+/// After a replay of the newest turns alone, over a session read further
+/// back, the transcript pages back to the prompt that was read.
+#[test]
+fn a_replay_from_later_on_goes_back_to_what_was_read() {
+    let mut ui = Harness::start(
+        "paging-replayed",
+        Script {
+            replay_turns: 20,
+            ..Script::default()
+        },
+    );
+    ui.open_old_session();
+    ui.load_whole_history();
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| {
+            let asks = |entry: &Entry| matches!(entry, Entry::User(sent) if sent.id() == "u3");
+            let prompt = view.session().entries().iter().position(asks);
+            let prompt = prompt.expect("turn 3's prompt is loaded");
+            view.transcript().scroll_to_entry(prompt, cx);
+        });
+    });
+    ui.settle();
+    // The prompt: its turn's work folds again as its rows are built anew.
+    let first = |ui: &mut Harness| places(ui).pop_last();
+    let read = first(&mut ui);
+    assert!(read.is_some(), "nothing is read");
+
+    ui.fake().fall_behind_for_good(&SessionId::from("old"));
+    ui.wait_for_daemon("old attached again", |fake| fake.attaches("old") == 2);
+    ui.wait_until("back at the prompt", |_, cx, app| {
+        app.active_session().is_some_and(|view| {
+            let view = view.read(cx);
+            !view.session().is_replaying() && !view.seeks_older()
+        })
+    });
+    ui.settle();
+    assert_eq!(first(&mut ui), read);
 }
 
 /// Older history loads only as far as the user reads, not all of it.

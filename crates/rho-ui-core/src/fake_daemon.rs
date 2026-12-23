@@ -2237,6 +2237,17 @@ impl FakeDaemon {
         }
     }
 
+    /// Detaches every client of `session` as [`Self::fall_behind`] does, and
+    /// sends the next one that attaches a reset, as rho does once it no
+    /// longer holds the entry the client asks to resume after.
+    pub fn fall_behind_for_good(&self, session: &UiSessionId) {
+        let mut state = self.service.lock();
+        if let Some(session) = state.sessions.get_mut(session.as_str()) {
+            session.resets_next = true;
+            session.fall_behind();
+        }
+    }
+
     /// Has session `id`'s turn wait for a slot in the agent budget, which
     /// lets 10 run at once, `position` in line, as rho queues a session past
     /// the budget, before its turn starts or mid-turn.
@@ -2822,6 +2833,8 @@ struct FakeSession {
     tails: usize,
     /// How many got the events after their last saved entry.
     resumes: usize,
+    /// The next attach gets a reset, whatever it asks to follow after.
+    resets_next: bool,
     /// How many prompts started a turn.
     prompts: usize,
     /// The idempotency key of the prompt that started the latest turn, and
@@ -2937,6 +2950,7 @@ impl FakeSession {
             hook_trust: None,
             tails: 0,
             resumes: 0,
+            resets_next: false,
             prompts: 0,
             last_prompt: None,
             prompt_receipts: BTreeMap::new(),
@@ -3011,6 +3025,9 @@ impl FakeSession {
         runtimes: RuntimeMethods,
     ) -> (SessionAttachAnswer, deferral::Follower, Subscription) {
         let thin = |sent| deferral::thinned(sent, deferral.as_ref());
+        let resets = std::mem::take(&mut self.resets_next);
+        let after = after.filter(|_| !resets);
+        let after_entry = after_entry.filter(|_| !resets);
         let tail = after
             .filter(|after| after.stream == stream && after.seq.0 <= self.live_seq)
             .map(|after| after.seq.0);
