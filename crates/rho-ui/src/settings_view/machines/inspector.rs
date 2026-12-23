@@ -178,32 +178,7 @@ impl SettingsView {
                     },
                 ),
             ) => {
-                let key = offered.then(|| {
-                    let command = format!("ssh-copy-id '{}'", host.replace('\'', r"'\''"));
-                    let prompt = if cfg!(target_family = "wasm") {
-                        format!(
-                            "Copy your key to {host}. Run on {}",
-                            machines::local_label(cx)
-                        )
-                    } else {
-                        format!("Copy your key to {host}")
-                    };
-                    v_flex().gap_1().child(prompt).child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .font_family(cx.theme().mono_font_family.clone())
-                                    .child(command.clone()),
-                            )
-                            .child(
-                                Clipboard::new("copy-ssh-key")
-                                    .value(command)
-                                    .accessibility_label("Copy command"),
-                            ),
-                    )
-                });
+                let key = offered.then(|| copy_key(host, cx));
                 Some(self.retry(
                     id,
                     failure.to_string(),
@@ -389,6 +364,33 @@ fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App)
         .children(menu.map(|menu| div().ml_auto().self_start().child(menu)));
     who.id(SharedString::from(format!("machine-head-{id}")))
         .into_any_element()
+}
+
+fn copy_key(host: &str, cx: &App) -> impl IntoElement {
+    let command = format!("ssh-copy-id '{}'", host.replace('\'', r"'\''"));
+    let prompt = if cfg!(target_family = "wasm") {
+        format!(
+            "Copy your key to {host}. Run on {}",
+            machines::local_label(cx)
+        )
+    } else {
+        format!("Copy your key to {host}")
+    };
+    v_flex().gap_1().child(prompt).child(
+        h_flex()
+            .gap_2()
+            .child(
+                div()
+                    .min_w_0()
+                    .font_family(cx.theme().mono_font_family.clone())
+                    .child(command.clone()),
+            )
+            .child(
+                Clipboard::new("copy-ssh-key")
+                    .value(command)
+                    .accessibility_label("Copy command"),
+            ),
+    )
 }
 
 fn fix(id: &MachineId, title: String, action: impl IntoElement, cx: &App) -> AnyElement {
