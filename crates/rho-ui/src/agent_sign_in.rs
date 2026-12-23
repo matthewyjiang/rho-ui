@@ -32,7 +32,7 @@ use crate::design::{problem_line, space};
 use crate::keys;
 use crate::machines::MachineId;
 use crate::sign_in::daemon_elsewhere;
-use crate::view_focus::guard_secret;
+use crate::view_focus::{guard_secret, secret_over};
 
 /// The dialog's width, in rems so it follows the UI scale: setup's column,
 /// with the dialog's own padding.
@@ -267,7 +267,10 @@ impl AgentSignIn {
         }
     }
 
-    fn check_again(&mut self, cx: &mut Context<'_, Self>) {
+    fn check_again(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // They signed in elsewhere, so a code half typed here has no rest.
+        self.focus.focus(window, cx);
+        secret_over(cx);
         self.asked = Some(Asked::Check);
         let (machine, runtime) = (&self.machine, self.runtime);
         self.auths
@@ -449,7 +452,9 @@ impl AgentSignIn {
                             .label("Check again")
                             .loading(asking)
                             .disabled(asking || self.asked == Some(Asked::Retry))
-                            .on_click(cx.listener(|this, _, _, cx| this.check_again(cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.check_again(window, cx)),
+                            ),
                     )
                     .children(said.map(|said| {
                         div()
