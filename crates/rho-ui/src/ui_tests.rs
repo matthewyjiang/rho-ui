@@ -864,6 +864,23 @@ impl Harness {
         });
     }
 
+    /// Opens "old" with all its history, at its end: no page comes later to
+    /// number its rows anew.
+    fn open_whole_old_session(&mut self) {
+        self.open_old_session();
+        self.load_whole_history();
+        let app = self.app.clone();
+        self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            let scroller = view.read(cx).transcript().scroller().clone();
+            scroller.update(
+                cx,
+                gpui_kit::component::message_scroller::MessageScrollerState::scroll_to_end,
+            );
+        });
+        self.settle();
+    }
+
     /// Clicks New session, closes its project window, keeping the project
     /// the draft opened in, and waits until its draft's session is
     /// followed, so the turn of a message sent from it arrives live. Sent
@@ -4832,8 +4849,7 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
     // The session opened at its newest turns, so at the top a page of older
-    // history comes in, on CI sometimes only later. Wait for it: the page
-    // keeps the top row in place, so none follows.
+    // history comes in, on CI sometimes only later. Wait for it.
     ui.wait_for_session("a page of older history", |session| {
         session.entries().len() > opened
     });
@@ -4945,7 +4961,7 @@ fn a_wheel_notch_glides() {
         ..Script::default()
     };
     let mut ui = Harness::start("glide", script);
-    ui.open_old_session();
+    ui.open_whole_old_session();
     let top = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {

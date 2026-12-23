@@ -146,16 +146,7 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
         ..Script::default()
     };
     let mut ui = Harness::start("page-keys", script);
-    ui.open_old_session();
-    // Older history would number the turns anew.
-    ui.load_whole_history();
-    let app = ui.app.clone();
-    ui.cx.update(|cx| {
-        let view = app.read(cx).active_session().expect("a session is open");
-        let scroller = view.read(cx).transcript().scroller().clone();
-        scroller.update(cx, MessageScrollerState::scroll_to_end);
-    });
-    ui.settle();
+    ui.open_whole_old_session();
     let scrolled = |ui: &mut Harness| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
