@@ -369,7 +369,12 @@ pub(super) async fn sign_in(
         Some(error) if link_failed || !ended => {
             format!("the connection to {host} closed while signing in: {error}")
         }
-        _ => tried.failure(host, user, identities),
+        _ => {
+            return Err(DaemonError::Ssh(crate::SshFailure::KeyRejected {
+                host: host.to_owned(),
+                detail: tried.failure(host, user, identities),
+            }))
+        }
     };
     Err(if link_failed {
         DaemonError::Offline(why)

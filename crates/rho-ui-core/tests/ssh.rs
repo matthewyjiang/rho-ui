@@ -374,8 +374,15 @@ fn a_host_key_not_in_known_hosts_stops_the_connection_before_signing_in() {
 fn signing_in_with_no_accepted_key_names_the_key_that_needs_a_passphrase() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let sshd = FakeSshd::start(home.path());
-    let why =
-        refusal(sshd.target_with(HostKey::Known, &[ClientKey::Refused, ClientKey::Encrypted]));
+    let target = sshd.target_with(HostKey::Known, &[ClientKey::Refused, ClientKey::Encrypted]);
+    let error = block_on(Daemon::connect(DaemonTarget::Ssh(target)))
+        .map(|_| ())
+        .expect_err("no accepted key");
+    let rho_ui_core::SshFailure::KeyRejected { detail: why, .. } =
+        rho_ui_core::SshFailure::of("box", &error, rho_ui_core::Circumstances::default())
+    else {
+        panic!("expected a rejected key, got {error:?}")
+    };
     let encrypted = sshd.key_file(ClientKey::Encrypted).display().to_string();
     assert!(why.contains(&format!("ssh-add {encrypted}")), "{why}");
     assert_eq!(

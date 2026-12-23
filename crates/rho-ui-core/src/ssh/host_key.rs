@@ -101,6 +101,7 @@ pub(super) struct Verifier {
 /// Why a connection didn't open.
 #[derive(Debug)]
 pub(super) enum Refusal {
+    Windows,
     /// ssh failed, as russh says.
     Ssh(russh::Error),
     /// rho-ui won't take the host's key; why, for people.
@@ -140,6 +141,26 @@ impl Verifier {
 
 impl client::Handler for Verifier {
     type Error = Refusal;
+
+    fn kex_done(
+        &mut self,
+        _: Option<&[u8]>,
+        _: &russh::Names,
+        session: &mut client::Session,
+    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + Send {
+        // Windows OpenSSH identifies itself before sign-in. It can't
+        // run our POSIX setup or forward the daemon's Unix socket.
+        std::future::ready(
+            if session
+                .remote_sshid()
+                .starts_with(b"SSH-2.0-OpenSSH_for_Windows_")
+            {
+                Err(Refusal::Windows)
+            } else {
+                Ok(())
+            },
+        )
+    }
 
     fn check_server_key(
         &mut self,

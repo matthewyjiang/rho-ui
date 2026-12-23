@@ -95,6 +95,7 @@ async fn run_there(
 
 fn not_started(why: String) -> ScriptEnd {
     ScriptEnd {
+        ssh: None,
         ending: Ending::NotStarted(why),
         stderr: String::new(),
         offline: false,
@@ -158,6 +159,7 @@ async fn finish(
         Err(error) => Ending::NotStarted(format!("couldn't wait for sh: {error}")),
     };
     Some(ScriptEnd {
+        ssh: None,
         ending,
         stderr: String::from_utf8_lossy(&said).into_owned(),
         offline: false,

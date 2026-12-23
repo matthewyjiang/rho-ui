@@ -78,6 +78,10 @@ impl DaemonError {
     pub fn redial(&self) -> Redial {
         match self {
             Self::Offline(_) => Redial::Again,
+            #[cfg(feature = "ssh")]
+            Self::Ssh(SshFailure::Offline(_)) => Redial::Again,
+            #[cfg(feature = "ssh")]
+            Self::Ssh(_) => Redial::Stop,
             // The server restarted, so a stalled connection to it is gone.
             Self::Unreachable(why) if server::refused_token(why) => Redial::Cut,
             Self::Bridge(BridgeRefusal::Certificate { .. })
@@ -93,6 +97,43 @@ impl DaemonError {
             | Self::Closed
             | Self::Incompatible(_) => Redial::Stop,
             Self::Bridge(_) => Redial::Cut,
+        }
+    }
+}
+
+/// What prevented an SSH connection and what would let it through.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SshFailure {
+    #[error("{host} rejected your SSH key")]
+    KeyRejected { host: String, detail: String },
+    #[error("{0}")]
+    Offline(String),
+    #[error("Rho isn't installed on {0}")]
+    Missing(String),
+    #[error("Rho update required on {0}")]
+    Update(String),
+    #[error("Rho there is out of date. Restart it to use the installed version.")]
+    Restart,
+    #[error("SSH doesn't support Windows")]
+    Windows,
+    #[error("{0}")]
+    Other(String),
+}
+
+impl SshFailure {
+    /// Classifies a failed connect to `host`. After a restart, a second
+    /// refusal means even the installed Rho is too old.
+    pub fn of(host: &str, error: &DaemonError, circumstances: Circumstances) -> Self {
+        match error {
+            #[cfg(feature = "ssh")]
+            DaemonError::Ssh(failure) => failure.clone(),
+            DaemonError::Offline(why) => Self::Offline(why.clone()),
+            _ => match ConnectionFailure::of(error, circumstances) {
+                ConnectionFailure::OlderDaemon { .. } => Self::Restart,
+                ConnectionFailure::OlderRho => Self::Update(host.to_owned()),
+                _ => Self::Other(error.to_string()),
+            },
         }
     }
 }

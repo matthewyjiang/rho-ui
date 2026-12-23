@@ -63,11 +63,11 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
         .map_err(|error| {
             let why = match error {
                 ScriptError::Session(error) => return error,
-                ScriptError::TimedOut(deadline) => format!(
-                    "{host} didn't finish starting Rho within {} s: check that a login shell \
-                     there starts without waiting for input",
-                    deadline.as_secs()
-                ),
+                ScriptError::TimedOut(_) => {
+                    return Err(DaemonError::Offline(format!(
+                        "Can't reach {host}. Check that it's awake and online."
+                    )))
+                }
                 ScriptError::NoSlot { waited, at_once } => format!(
                     "couldn't start Rho: {}",
                     link::no_slot(host, waited, at_once)
@@ -109,7 +109,7 @@ fn setup_script(rho: &str, start: Start) -> String {
 code=$?
 case $code in
   0) ;;
-  2) "$rho" daemon start </dev/null >/dev/null || exit ;;
+  2) "$rho" daemon start </dev/null >/dev/null || failed $? ;;
   *) printf '%s\n' "$said" >&2; exit "$code" ;;
 esac
 "#,
@@ -121,12 +121,17 @@ esac
     format!(
         r#"rho={rho}
 {find_rho}if ! command -v "$rho" >/dev/null 2>&1; then
-  echo "there is no program $rho; a non-interactive ssh command's PATH may lack it, so set this machine's Rho path in Settings to an absolute path" >&2
+  echo '{{"outcome":"missing"}}' >&2
   exit 127
 fi
+failed() {{
+  if [ "$1" = 2 ]; then echo '{{"outcome":"update"}}' >&2; fi
+  exit "$1"
+}}
 {starting}status=$("$rho" daemon status --json </dev/null) || {{
+  code=$?
   echo "{no_status}" >&2
-  exit 1
+  failed "$code"
 }}
 printf '\n%s\n%s\n' {SETUP_MARKER} "$HOME"
 printf '%s\n' "$status" | tr '\n' ' '
@@ -150,6 +155,8 @@ struct DaemonStatus {
 #[serde(tag = "outcome", rename_all = "snake_case")]
 enum StartReport {
     Refused { mismatch: VersionMismatch },
+    Missing,
+    Update,
 }
 
 /// Why the setup script on `host` failed, from what it said on stderr,
@@ -165,6 +172,12 @@ fn failed(host: &str, why: &str) -> DaemonError {
     for line in why.lines() {
         match serde_json::from_str(line) {
             Ok(StartReport::Refused { mismatch }) => refusal = Some(mismatch),
+            Ok(StartReport::Missing) => {
+                return setup_failure(crate::SshFailure::Missing(host.to_owned()))
+            }
+            Ok(StartReport::Update) => {
+                return setup_failure(crate::SshFailure::Update(host.to_owned()))
+            }
             Err(_) => words.push(line),
         }
     }
@@ -181,6 +194,13 @@ fn failed(host: &str, why: &str) -> DaemonError {
             words.join("\n").trim()
         )),
     }
+}
+
+fn setup_failure(failure: crate::SshFailure) -> DaemonError {
+    #[cfg(feature = "ssh")]
+    return DaemonError::Ssh(failure);
+    #[cfg(not(feature = "ssh"))]
+    DaemonError::Unreachable(failure.to_string())
 }
 
 /// Reads [`setup_script`]'s output.
@@ -304,6 +324,8 @@ mod tests {
             .output()
             .expect("sh runs");
         assert_eq!(missing.status.code(), Some(127));
+        let error = failed("box", &String::from_utf8_lossy(&missing.stderr));
+        assert_eq!(error.to_string(), "Rho isn't installed on box");
     }
 
     /// Connecting again to a daemon that restarts or is replaced runs
