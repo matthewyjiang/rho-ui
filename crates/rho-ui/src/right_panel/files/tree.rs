@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use gpui_kit::component::tree::TreeItem;
@@ -102,6 +102,20 @@ pub(super) fn nodes(paths: &[String]) -> Vec<Node> {
         folder.files.push(name);
     }
     into_nodes(root, "")
+}
+
+/// [`nodes`] of `paths` and `unlisted`: those outside the folder first, by
+/// their whole paths.
+pub(super) fn nodes_with(paths: &[String], unlisted: &[String]) -> Vec<Node> {
+    let (outside, inside): (Vec<&String>, Vec<&String>) =
+        (unlisted.iter()).partition(|path| Path::new(path).has_root());
+    let all: Vec<String> = paths.iter().chain(inside).cloned().collect();
+    let outside = outside.into_iter().map(|path| Node {
+        name: path.clone(),
+        path: path.clone(),
+        children: None,
+    });
+    outside.chain(nodes(&all)).collect()
 }
 
 /// The tree's items for `nodes`, the folders in `expanded` open.

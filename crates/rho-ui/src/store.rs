@@ -102,6 +102,19 @@ const ADDED: &str = "
         data BLOB NOT NULL,
         UNIQUE (owner, place)
     ) STRICT;
+
+    -- What was typed in each file and not saved, over which version of it,
+    -- and how that ends its lines; see crate::unsaved_files.
+    CREATE TABLE IF NOT EXISTS unsaved_files (
+        machine TEXT NOT NULL,
+        path TEXT NOT NULL,
+        folder TEXT NOT NULL,
+        base TEXT NOT NULL,
+        mark INTEGER NOT NULL,
+        ends TEXT NOT NULL,
+        text TEXT NOT NULL,
+        UNIQUE (machine, path)
+    ) STRICT;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows
@@ -497,13 +510,20 @@ fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
 
 /// Leaves out of an [`image`] what the user hasn't sent.
 #[cfg(any(unix, test))]
-pub(crate) const WITHOUT_UNSENT: &str = "DELETE FROM unsent; DELETE FROM unsent_attachments;";
+pub(crate) const WITHOUT_UNSENT: &str =
+    "DELETE FROM unsent; DELETE FROM unsent_attachments; DELETE FROM unsaved_files;";
 
 /// Leaves out of an [`image`] what is attached to messages not sent, which
 /// can come to megabytes, and the messages that are nothing else.
 #[cfg(target_family = "wasm")]
 pub(crate) const WITHOUT_ATTACHMENTS: &str =
     "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = '';";
+
+/// Leaves out what [`WITHOUT_ATTACHMENTS`] does, and the text typed in files.
+#[cfg(target_family = "wasm")]
+pub(crate) const WITHOUT_LARGE: &str =
+    "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = ''; \
+     DELETE FROM unsaved_files;";
 
 /// `connection`'s database as one image, as SQLite serializes it, for
 /// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser, or

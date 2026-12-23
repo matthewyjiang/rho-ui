@@ -3,21 +3,18 @@
 
 use std::sync::Arc;
 
-use rho_ui_core::HostFile;
+use rho_ui_core::{file_digest, HostFile};
 
-use super::{language, markdown::Markdown};
-use crate::attachments::ImagePreview;
-
-/// The largest text file the surface opens, in bytes. Kit's editor is made for
-/// up to about 50,000 lines: 2 MiB of rho-ui's own Rust is 55,000, which
-/// the editor took in 215 ms in a debug build.
-pub(super) const FILE_LIMIT: usize = 2 << 20;
+use super::language;
+use crate::{
+    attachments::ImagePreview,
+    unsaved_files::{Now, FILE_LIMIT},
+};
 
 /// How much of a longer text file a page shows until asked for all of it,
-/// in bytes. A page has one thread, which Kit blocks to color a file, and
-/// to wrap one that replaces another in its editor: rho-ui's own Rust took
-/// a release build 2.8 ms a KiB for the first and 2.4 ms for the second in
-/// Chromium, so 1.9 MB took 9.7 s, and this much 0.3 s, colors alone.
+/// in bytes. A page has one thread, which Kit blocks to wrap a file that
+/// replaces another in its editor: rho-ui's own Rust took a release build
+/// 2.4 ms a KiB in Chromium, so 1.9 MB took 4.6 s, and this much 0.2 s.
 pub(super) const PAGE_PART: usize = 96 << 10;
 
 /// The most text a page wraps, colors or previews as Markdown, in bytes: it
@@ -31,9 +28,7 @@ pub(super) const BINARY_PROBE: usize = 8000;
 /// What a read of the open file found.
 #[derive(Debug)]
 pub(super) enum Read {
-    Text(String),
-    /// Text that previews as Markdown, and as its source on request.
-    Markdown(Arc<Markdown>),
+    Text(Arc<str>),
     Image(ImagePreview),
     /// A PDF's first page.
     #[cfg_attr(
@@ -49,6 +44,25 @@ pub(super) enum Read {
     TooLarge,
     /// It isn't there, or isn't a file.
     Gone,
+}
+
+/// What a read of the open file came to.
+pub(super) struct Found {
+    pub(super) read: Read,
+    pub(super) cut: Option<Cut>,
+    /// The whole file, unless it is only shown, or [`Self::cut`].
+    pub(super) now: Option<Now>,
+}
+
+impl Found {
+    /// Something other than text.
+    pub(super) fn other(read: Read) -> Self {
+        Self {
+            read,
+            cut: None,
+            now: None,
+        }
+    }
 }
 
 /// How much of a text file to show.
@@ -87,10 +101,9 @@ pub(super) fn is_markdown(path: &str) -> bool {
 
 impl Read {
     /// The text it found, if it did.
-    pub(super) fn text(&self) -> Option<&str> {
+    pub(super) fn text(&self) -> Option<&Arc<str>> {
         match self {
             Self::Text(text) => Some(text),
-            Self::Markdown(text) => Some(&text.source),
             Self::Image(_)
             | Self::Pdf(_)
             | Self::PdfInPage
@@ -111,14 +124,11 @@ impl Read {
         }
     }
 
-    /// What `read`, of the file at `path`, found, with `part` of it if it is
-    /// text, and what that left out.
-    pub(super) fn new(
-        read: HostFile,
-        path: &str,
-        part: Part,
-    ) -> Result<(Self, Option<Cut>), String> {
+    /// What `read` found, with `part` of it if it is text, and what that left
+    /// out.
+    pub(super) fn find(read: HostFile, part: Part) -> Result<Found, String> {
         let mut cut = None;
+        let mut now = None;
         let read = match read {
             HostFile::Bytes(bytes)
                 if matches!(
@@ -151,33 +161,47 @@ impl Read {
                 ))
             }
             HostFile::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
+                now = Some(Now::Other(Some(file_digest(&bytes))));
                 Self::Binary
             }
             HostFile::Bytes(bytes) => {
-                let mut text = String::from_utf8_lossy(&bytes).into_owned();
-                let of = text.len();
-                text.truncate(part.end(&text));
-                cut = (text.len() < of).then_some(Cut {
-                    shown: text.len(),
-                    of,
-                });
-                if is_markdown(path) && !part.shows_plain(&text) {
-                    Self::Markdown(Arc::new(Markdown::new(text)))
-                } else {
-                    Self::Text(text)
+                let whole = std::str::from_utf8(&bytes);
+                if whole.map_or(true, |text| part.end(text) == text.len()) {
+                    now = Some(Now::of(&bytes));
                 }
+                let text = match now.as_ref().and_then(Now::text) {
+                    Some(loaded) => Arc::clone(&loaded.text),
+                    None => String::from_utf8_lossy(&bytes).into(),
+                };
+                let end = part.end(&text);
+                cut = (end < text.len()).then_some(Cut {
+                    shown: end,
+                    of: text.len(),
+                });
+                Self::Text(if cut.is_some() {
+                    text[..end].into()
+                } else {
+                    text
+                })
             }
-            HostFile::TooLarge => Self::TooLarge,
-            HostFile::Gone => Self::Gone,
+            HostFile::TooLarge => {
+                now = Some(Now::Other(None));
+                Self::TooLarge
+            }
+            HostFile::Gone => {
+                now = Some(Now::Gone);
+                Self::Gone
+            }
         };
-        Ok((read, cut))
+        Ok(Found { read, cut, now })
     }
 }
 
 impl Part {
-    /// Whether `text`, which it took, is too much for a page to style.
-    pub(super) fn shows_plain(self, text: &str) -> bool {
-        self != Self::Whole && text.len() > PAGE_STYLED
+    /// Whether text of `len` bytes, which it took, is too much for a page to
+    /// style.
+    pub(super) fn shows_plain(self, len: usize) -> bool {
+        self != Self::Whole && len > PAGE_STYLED
     }
 
     /// Where it ends in `text`: after a whole line, unless that line alone
@@ -285,10 +309,10 @@ mod tests {
     #[test]
     fn a_read_tells_text_from_the_rest() {
         let bytes = |bytes: &[u8]| {
-            let read = Read::new(HostFile::Bytes(bytes.to_vec()), "file", Part::Whole);
-            read.unwrap().0
+            let read = Read::find(HostFile::Bytes(bytes.to_vec()), Part::Whole);
+            read.unwrap().read
         };
-        assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if text == "fn main() {}\n"));
+        assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if &*text == "fn main() {}\n"));
         assert!(matches!(bytes(b"\x7fELF\0\0"), Read::Binary));
         let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
         assert!(

@@ -17,12 +17,12 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::{App, Context, Entity, SharedString, Task};
+use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
 use rho_ui_core::{platform, Daemon, Host, Shells};
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO},
+    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO, WRITE_RHO},
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
     repo::{self, Repo},
@@ -245,6 +245,8 @@ struct Hosted {
     shells: Result<Shells, NoHost>,
     /// For its forges, which a rho that serves the rest may not choose.
     forges: Result<Host, NoHost>,
+    /// To save files, which a rho that serves the rest may not do.
+    saves_files: Result<Host, NoHost>,
 }
 
 /// Every workspace seen so far. Only ever appended to, so callers hold
@@ -265,6 +267,11 @@ pub(crate) struct Workspaces {
     pending: Vec<usize>,
     _reread: Task<()>,
 }
+
+/// A machine's daemon connected, for the first time or again.
+pub(crate) struct HostConnected(pub(crate) MachineId);
+
+impl EventEmitter<HostConnected> for Workspaces {}
 
 impl Workspaces {
     pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
@@ -344,6 +351,20 @@ impl Workspaces {
             .map_or(Err(NoHost::Unconnected), |hosted| hosted.forges.clone())
     }
 
+    /// How to save files on `machine`: through its daemon, while it is
+    /// connected and does that.
+    ///
+    /// # Errors
+    ///
+    /// Why it can't be: its daemon isn't connected, or its rho is from
+    /// before it saved files.
+    pub(crate) fn saves_files(&self, machine: &MachineId) -> Result<Host, NoHost> {
+        self.hosted(machine)
+            .map_or(Err(NoHost::Unconnected), |hosted| {
+                hosted.saves_files.clone()
+            })
+    }
+
     /// `machine`'s daemon, while it is connected.
     pub(crate) fn daemon(&self, machine: &MachineId) -> Option<&Daemon> {
         self.hosted(machine).map(|hosted| &hosted.daemon)
@@ -384,6 +405,8 @@ impl Workspaces {
         };
         let chooses_forges = daemon.info().chooses_forges();
         let forges = daemon.host().filter(|_| chooses_forges);
+        let writes_files = daemon.info().writes_files();
+        let saves_files = daemon.host().filter(|_| writes_files);
         let hosted = Hosted {
             epoch,
             machine: machine.clone(),
@@ -391,9 +414,11 @@ impl Workspaces {
             host: daemon.host().cloned().ok_or_else(|| older(HOST_RHO)),
             shells: daemon.shells().cloned().ok_or_else(|| older(SHELL_RHO)),
             forges: forges.cloned().ok_or_else(|| older(FORGES_RHO)),
+            saves_files: saves_files.cloned().ok_or_else(|| older(WRITE_RHO)),
         };
         self.hosts.retain(|known| known.machine != *machine);
         self.hosts.push(hosted);
+        cx.emit(HostConnected(machine.clone()));
         let theirs = (0..self.list.len()).filter(|&ix| self.list[ix].machine() == machine);
         self.read(&theirs.collect::<Vec<_>>(), cx);
     }

@@ -98,6 +98,7 @@ mod endings;
 mod everywhere;
 pub(crate) mod export;
 mod failed_turns;
+mod file_edits;
 mod filter;
 mod find;
 mod first_letter;

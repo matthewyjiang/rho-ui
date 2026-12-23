@@ -9,6 +9,7 @@
 //! are in [`super::shell`].
 
 use std::{
+    collections::BTreeSet,
     io::{ErrorKind, Read as _},
     path::{Path, PathBuf},
     process::Command,
@@ -16,11 +17,12 @@ use std::{
 
 use base64::Engine as _;
 use rho_protocol::{
-    Caller, ClientEnvironment, ErrorCode, FsFilesParams, FsFilesResponse, FsGitCheckout,
-    FsIsFileParams, FsIsFileResponse, FsListing, FsLookParams, FsLookResponse, FsMakeFolderParams,
-    FsMakeFolderResponse, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams,
-    FsRemoveEmptyFolderResponse, FsResolved, FsService, FsSubfolder, GitHead, HostInfo,
-    HostInfoParams, HostPath, HostService, HostStreamWriter, LoginStream, RpcError,
+    Caller, ClientEnvironment, DaemonFeature, ErrorCode, FsFilesParams, FsFilesResponse,
+    FsGitCheckout, FsIsFileParams, FsIsFileResponse, FsListing, FsLookParams, FsLookResponse,
+    FsMakeFolderParams, FsMakeFolderResponse, FsRead, FsReadContent, FsReadParams,
+    FsRemoveEmptyFolderParams, FsRemoveEmptyFolderResponse, FsResolved, FsService, FsSubfolder,
+    FsWrite, FsWriteOver, FsWriteParams, GitHead, HostInfo, HostInfoParams, HostPath, HostService,
+    HostStreamWriter, LoginStream, RpcError,
 };
 
 use super::{
@@ -42,20 +44,28 @@ pub const RHO_WITHOUT_SHELL: &str = "3.11.0";
 /// client says it runs: one from before it chose the forge itself.
 pub const RHO_WITHOUT_FORGES: &str = "3.28.0";
 
+/// The version a fake daemon that saves no files says it runs: one from
+/// before it did.
+pub const RHO_WITHOUT_WRITE: &str = "3.31.0";
+
 /// Whether the fake daemon serves host calls, and updates its rho
 /// ([`super::FakeUpdate`]), as rho does from 3.11, runs terminals, as from
-/// 3.12, and chooses forges, as from 3.29.
+/// 3.12, chooses forges, as from 3.29, and saves files, as from 3.32.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostMethods {
     /// It names `host`, `host_fs`, `host_git`, `host_forge`, `host_shell`,
-    /// `host_stream_queued_reads`, `host_shell_foreground` and `forges`, as
-    /// rho 3.29 does, and serves those it has on the test's files.
+    /// `host_stream_queued_reads`, `host_shell_foreground`, `forges` and
+    /// `host_fs_write`, as rho 3.32 does, and serves those it has on the
+    /// test's files.
     #[default]
     Served,
-    /// As rho 3.28, of version [`RHO_WITHOUT_FORGES`]: it names them all
-    /// but `forges`, and says of no pull request what can be done to it.
-    /// It still serves those calls, which rho-ui doesn't make without the
-    /// feature.
+    /// As rho 3.31, of version [`RHO_WITHOUT_WRITE`]: it names them all but
+    /// `host_fs_write`.
+    NoWrite,
+    /// As rho 3.28, of version [`RHO_WITHOUT_FORGES`]: it names
+    /// neither `host_fs_write` nor `forges`, and says of no pull request
+    /// what can be done to it. It still serves those calls, which rho-ui
+    /// doesn't make without the feature.
     NoForges,
     /// As rho main between its shell (rho#2301) and its queued reads
     /// (#2309): it names `host_shell` but neither
@@ -69,6 +79,39 @@ pub enum HostMethods {
     /// none. It still serves the
     /// calls, which rho-ui doesn't make without the features.
     Missing,
+}
+
+impl HostMethods {
+    /// Adds the features the daemon names for its host calls: those of each
+    /// older rho, and its own.
+    pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
+        if self == Self::Missing {
+            return;
+        }
+        features.extend([
+            DaemonFeature::Host,
+            DaemonFeature::HostFs,
+            DaemonFeature::HostGit,
+            DaemonFeature::HostForge,
+            DaemonFeature::DaemonUpdate,
+        ]);
+        if self == Self::NoShell {
+            return;
+        }
+        features.insert(DaemonFeature::HostShell);
+        if self == Self::ShellAlone {
+            return;
+        }
+        features.insert(DaemonFeature::HostStreamQueuedReads);
+        features.insert(DaemonFeature::HostShellForeground);
+        if self == Self::NoForges {
+            return;
+        }
+        features.insert(DaemonFeature::Forges);
+        if self == Self::Served {
+            features.insert(DaemonFeature::HostFsWrite);
+        }
+    }
 }
 
 /// What the fake daemon's machine is, for its host calls.
@@ -628,6 +671,48 @@ impl FsService for Fake {
             modified_ns: None,
             content,
         })
+    }
+
+    /// Writes over what is there without rho's lock or its temporary file:
+    /// a test's agent isn't writing at that very moment.
+    async fn write(&self, _: Caller, params: FsWriteParams) -> Result<FsWrite, RpcError> {
+        let folder = path(&params.folder);
+        if !folder.is_dir() {
+            return Err(failed(format!("{} isn't a folder", folder.display())));
+        }
+        let file = folder.join(params.path.as_str());
+        let answer = blocking(move || -> Result<FsWrite, String> {
+            let couldnt =
+                |error: std::io::Error| format!("Couldn't write {}: {error}", file.display());
+            let there = match std::fs::metadata(&file) {
+                Ok(there) => there.is_file().then(|| std::fs::read(&file)),
+                Err(error) if error.kind() == ErrorKind::NotFound => None,
+                Err(error) => return Err(couldnt(error)),
+            };
+            let there = there.transpose().map_err(couldnt)?;
+            let same = there.as_deref() == Some(params.text.as_bytes());
+            match (&there, &params.over) {
+                (None, FsWriteOver::File { .. }) => return Ok(FsWrite::Gone),
+                (Some(there), FsWriteOver::File { sha256 })
+                    if !same && crate::file_digest(there) != *sha256 =>
+                {
+                    return Ok(FsWrite::Changed)
+                }
+                (Some(_), FsWriteOver::Nothing) if !same => return Ok(FsWrite::Changed),
+                _ => {}
+            }
+            // Fails for a read-only file, even with the same text.
+            std::fs::write(&file, &params.text).map_err(couldnt)?;
+            Ok(FsWrite::Written {
+                size: u64::try_from(params.text.len()).unwrap_or(u64::MAX),
+                modified_ns: None,
+            })
+        })
+        .await
+        .map_err(failed);
+        let wait = self.lock().answer_holds.of(Answers::FileWrites).arrive();
+        released(wait).await?;
+        answer
     }
 
     async fn is_file(

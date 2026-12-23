@@ -120,6 +120,7 @@ use crate::{
     settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
     transcript::Beside,
+    unsaved_files::UnsavedFiles,
     unsent::DraftId,
     updates::{AppUpdates, Updates},
     window_chrome,
@@ -655,6 +656,7 @@ pub(crate) struct RhoApp {
     drafts: Vec<OpenDraft>,
     /// What is typed in the drafts and sessions, kept across runs.
     unsent: unsent::Saving,
+    unsaved_files: Entity<UnsavedFiles>,
     pane: Pane,
     limits: Option<limits::Limits>,
     /// A Restart or Stop waits for the daemon's status before it asks;
@@ -758,9 +760,10 @@ impl RhoApp {
         });
         let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, window, cx);
         let notifier = launch.notifier.clone();
-        let panel =
-            cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
         let own = launch.tab.clone().unwrap_or(db);
+        let unsaved_files = cx.new(|cx| UnsavedFiles::load(own.clone(), workspaces.clone(), cx));
+        let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
+        let panel = cx.new(|cx| RightPanel::new(spaces, unsaved, prs.clone(), sidebar.clone(), cx));
         let mut app = Self {
             launch,
             own,
@@ -788,6 +791,7 @@ impl RhoApp {
             views: views::Views::default(),
             drafts: Vec::new(),
             unsent: unsent::Saving::default(),
+            unsaved_files,
             pane: Pane::Empty,
             limits: None,
             asking: false,
@@ -905,7 +909,7 @@ impl RhoApp {
             });
             self.forget_sessions(&gone.machine, window, cx);
             self.drop_drafts(&gone.machine, window, cx);
-            self.forget_unsent_on(&gone.machine);
+            self.forget_unsent_on(&gone.machine, cx);
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
             settings_view::Places::forget(&gone.machine, cx);

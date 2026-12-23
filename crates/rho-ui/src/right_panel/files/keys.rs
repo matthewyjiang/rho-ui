@@ -21,6 +21,7 @@ const CONTEXT: &str = "FilesTree";
 /// Binds the keys that open and shut a folder, as in Kit's tree, which
 /// hears its own only while it has the keyboard itself.
 pub(crate) fn init(cx: &mut App) {
+    super::edit::init(cx);
     cx.bind_keys([
         KeyBinding::new("left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("right", SelectRight, Some(CONTEXT)),

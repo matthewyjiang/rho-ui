@@ -59,6 +59,13 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 
 In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</kbd> (full size) zoom; <kbd>Escape</kbd> closes it.
 
+## Files
+
+| Key | Action |
+| --- | --- |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file |
+| <kbd>Tab</kbd> | Indent. <kbd>Escape</kbd> goes to the tree |
+
 ## Lists
 
 The sidebar, Agents, Files, and what folds in the transcript are one <kbd>Tab</kbd> stop each. Arrows move, <kbd>Enter</kbd> or <kbd>Space</kbd> opens, <kbd>Escape</kbd> leaves.

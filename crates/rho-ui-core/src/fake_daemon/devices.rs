@@ -93,7 +93,10 @@ impl FakeDevices {
     /// unless rho 3.12's.
     pub(super) fn new(methods: DeviceMethods, host: HostMethods) -> Self {
         let methods = match host {
-            HostMethods::Served | HostMethods::NoForges | HostMethods::ShellAlone => methods,
+            HostMethods::Served
+            | HostMethods::NoWrite
+            | HostMethods::NoForges
+            | HostMethods::ShellAlone => methods,
             HostMethods::NoShell | HostMethods::Missing => DeviceMethods::Missing,
         };
         Self {

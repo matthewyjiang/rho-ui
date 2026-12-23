@@ -114,8 +114,8 @@ pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
 pub use host::{
-    Files, ForgeFetchError, Host, HostError, HostFile, HostShell, Patch, ShellControl, ShellEnded,
-    ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
+    file_digest, Files, ForgeFetchError, Host, HostError, HostFile, HostShell, HostWrite, Patch,
+    ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
 };
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -273,8 +273,8 @@ pub use rho_protocol::{
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.
 pub use rho_protocol::{
-    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitFolder, GitHead, GitIcon,
-    GitRepo, HostPath, PathStyle as HostPathStyle,
+    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, FsWriteOver, GitFolder,
+    GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.
@@ -360,4 +360,5 @@ pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
 pub use tool_card::{FilePatch, SearchLine, ToolBody, ToolCard, ToolFact};
+pub use tool_diff::text_patch;
 pub use turn_clock::{TurnChange, TurnClock, TurnInstant, TurnState};

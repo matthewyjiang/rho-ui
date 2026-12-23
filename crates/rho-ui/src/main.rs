@@ -50,6 +50,7 @@ mod input_card;
 mod keys;
 mod kinetic;
 mod lightbox;
+mod line_ends;
 mod link_menu;
 mod live_diff;
 #[cfg(test)]
@@ -111,6 +112,7 @@ mod transcript;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsaved_files;
 mod unsent;
 mod updates;
 mod usage;

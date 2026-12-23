@@ -9,7 +9,10 @@ use gpui_kit::App;
 use web_sys::{Event, Storage, VisibilityState};
 
 use super::files::{document, listen_to, page_app};
-use crate::store::{Key, StateDb, WITHOUT_ATTACHMENTS};
+use crate::{
+    store::{Key, StateDb, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
+    unsaved_files::Room,
+};
 
 /// The key the tab keeps the database under, as base64.
 const KEY: &str = "rho-ui-tab";
@@ -68,7 +71,7 @@ pub(super) fn open(window: &web_sys::Window) -> StateDb {
             if is_hidden() {
                 keep(&own);
             } else {
-                put(&own, WITHOUT_ATTACHMENTS);
+                put(&own, WITHOUT_LARGE);
             }
         });
     })
@@ -109,16 +112,21 @@ fn keep_all(cx: &mut App) {
     WAITS.set(false);
     settled();
     if let Some(own) = own {
-        keep(&own);
+        let room = keep(&own);
+        if let Some(app) = page_app(cx) {
+            app.update(cx, |app, cx| app.kept_tab(room, cx));
+        }
     }
 }
 
-/// Keeps all of `own`, or what isn't attached where that takes too much
-/// room.
-fn keep(own: &StateDb) {
-    if !put(own, "") {
-        put(own, WITHOUT_ATTACHMENTS);
+/// Keeps all of `own`, or as much as there is room for: attachments go first,
+/// then what was typed in files. Says whether that was kept.
+fn keep(own: &StateDb) -> Room {
+    if put(own, "") || put(own, WITHOUT_ATTACHMENTS) {
+        return Room::Enough;
     }
+    put(own, WITHOUT_LARGE);
+    Room::Short
 }
 
 /// Puts `own` in the tab's storage but for what `leave_out` deletes, in

@@ -131,8 +131,9 @@ impl RhoApp {
     /// Writes what changed last to a page's own database, and gives that,
     /// for the tab to keep.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn saved_tab(&mut self, cx: &App) -> crate::store::StateDb {
+    pub(crate) fn saved_tab(&mut self, cx: &mut App) -> crate::store::StateDb {
         self.save_unsent(cx);
+        self.unsaved_files.update(cx, |files, _| files.write());
         self.own.clone()
     }
 
@@ -203,6 +204,14 @@ impl RhoApp {
         }
     }
 
+    /// The tab kept what [`Self::saved_tab`] gave it, or had no room for the
+    /// text typed in files.
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn kept_tab(&self, room: crate::unsaved_files::Room, cx: &mut App) {
+        self.unsaved_files
+            .update(cx, |files, cx| files.set_room(room, cx));
+    }
+
     /// Forgets what was typed in session `id`: it was deleted, or its
     /// message moved to a draft.
     pub(super) fn forget_unsent(&mut self, id: &SessionKey) {
@@ -211,8 +220,10 @@ impl RhoApp {
 
     /// Forgets what was typed on `machine`, as it is gone from the
     /// settings.
-    pub(super) fn forget_unsent_on(&mut self, machine: &MachineId) {
+    pub(super) fn forget_unsent_on(&mut self, machine: &MachineId, cx: &mut App) {
         self.unsent.kept.forget_machine(machine);
+        self.unsaved_files
+            .update(cx, |files, cx| files.forget_machine(machine, cx));
     }
 
     /// Forgets what was typed in the sessions another client deleted: those

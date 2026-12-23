@@ -7717,8 +7717,7 @@ dependencies = [
 [[package]]
 name = "rho-protocol"
 version = "1.31.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f5b170e32aea8f3c5f3713c7a4094b9ebf45f2260ea275375213e31d07504dc"
+source = "git+https://github.com/matthewyjiang/rho?rev=5dfaeb9a7e12dc881dbafefd6dbfc3c14fee901e#5dfaeb9a7e12dc881dbafefd6dbfc3c14fee901e"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7778,8 +7777,10 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
+ "syntect",
  "tempfile",
  "tokio",
+ "two-face",
  "typed-path",
  "url",
  "wasm-bindgen",
