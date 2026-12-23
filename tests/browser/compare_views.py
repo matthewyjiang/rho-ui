@@ -8,6 +8,10 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+# Not a control: where the desktop says "This machine" of the computer it runs
+# on, which a page's machine needn't be.
+WORDS = {"machine-node-state-local"}
+
 
 def control(id, label):
     """What to know a control by on both sides: numbers differ from run to
@@ -38,7 +42,7 @@ def main(desktop, page):
         missing = (wanted + resting - enabled - disabled) | (wanted - enabled)
         for name in sorted(missing):
             id, label = name
-            if not {id, label} & left_out:
+            if not {id, label} & (left_out | WORDS):
                 problems.append(
                     f'{view}: "{label or id}" ({id or "no id"}): the desktop app has {wanted[name]} '
                     f"and {resting[name]} disabled, the page {enabled[name]} and {disabled[name]} disabled. "

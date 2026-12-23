@@ -184,7 +184,7 @@ def test_a_conversation_is_exported(page, machine, daemon):
     (machine.folder / "export").write_bytes(export)
     open_session(page)
     page.click("session-menu")
-    page.click_item("Export conversation…")
+    page.click("Export conversation…")
 
     # A browser out of room takes a blob all the same, and only fails to read
     # it: the dialog says so, and nothing is saved.
