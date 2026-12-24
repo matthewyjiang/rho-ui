@@ -15,7 +15,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subs
 use rho_ui_core::{
     shared_setup::{
         sync, AfterStop, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending, Reach,
-        Reading, Refusal, SharedItem, Stopped, Trouble, Unfinished,
+        Reading, Refusal, Stopped, Trouble, Unfinished,
     },
     Daemon, DaemonError,
 };
@@ -244,25 +244,6 @@ impl SharedSetup {
             .filter(|(_, held)| held.reach != Reach::NeedsUpdate)
             .map(|(machine, held)| (machine.clone(), held.daemon.clone()))
             .collect()
-    }
-
-    /// Shows a setting of `machine` as a call that changed it answered, and
-    /// reads the machine again.
-    pub(crate) fn took(
-        &mut self,
-        machine: &MachineId,
-        item: SharedItem,
-        cx: &mut Context<'_, Self>,
-    ) {
-        if let Some(Reach::Read(reading)) = self
-            .connected
-            .get_mut(machine)
-            .map(|connected| &mut connected.reach)
-        {
-            reading.take(item);
-            cx.notify();
-        }
-        self.read(machine, cx);
     }
 
     /// Every machine as it is known now, in the order Rho UI lists them.

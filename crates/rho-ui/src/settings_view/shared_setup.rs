@@ -591,7 +591,7 @@ fn conflict_item(
 ) -> SettingItem {
     let text = |choice: usize| {
         let choice = difference.choices.get(choice);
-        choice.map(|choice| choice.text.clone()).unwrap_or_default()
+        choice.map_or_default(|choice| choice.text.clone())
     };
     let held: Vec<String> = difference
         .machines
@@ -632,8 +632,7 @@ fn conflict_item(
                             Answer::Use(choice) => asked
                                 .choices
                                 .get(choice)
-                                .map(|choice| choice.text.clone())
-                                .unwrap_or_default(),
+                                .map_or_default(|choice| choice.text.clone()),
                             Answer::KeepSeparate => KEEP_SEPARATE.to_owned(),
                         };
                         let (asked, view) = (asked.clone(), view.clone());
