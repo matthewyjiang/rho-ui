@@ -163,16 +163,17 @@ impl SurfacePanel {
             .collect()
     }
 
-    /// Takes the sections of `tree`, which the panel is about to show. What
-    /// the reader opened stays, but for rows of a list that a call, if this
-    /// is a `new_call`, changed.
+    /// Takes the sections of `tree`, which the panel is about to show under
+    /// `call`. What the reader opened stays, but for rows of a list that a
+    /// new call changed.
     pub(super) fn sync_sections(
         &mut self,
         tree: Option<&SurfaceTree>,
-        new_call: bool,
+        call: Option<&str>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let new_call = self.call.as_deref() != call;
         let before: HashMap<_, _> = sections(self.tree.as_ref())
             .map(|details| (&details.target, details))
             .collect();

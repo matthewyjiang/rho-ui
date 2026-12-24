@@ -194,8 +194,8 @@ impl SurfacePanel {
         let (mut fields, mut sliders) = (HashSet::new(), HashSet::new());
         let mut choices = HashSet::new();
         let mut images = HashSet::new();
-        let moved = self.call.as_deref() != store.drawn_under(&self.surface);
-        self.sync_sections(tree.as_ref(), moved, window, cx);
+        let call = store.drawn_under(&self.surface);
+        self.sync_sections(tree.as_ref(), call, window, cx);
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {
@@ -235,8 +235,8 @@ impl SurfacePanel {
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);
         let previous = std::mem::replace(&mut self.tree, tree);
-        self.sync_dialogs(store.drawn_under(&self.surface), window, cx);
-        self.sync_buttons(store.drawn_under(&self.surface), window, cx);
+        self.sync_dialogs(call, window, cx);
+        self.sync_buttons(call, window, cx);
         cx.notify();
         previous
     }
