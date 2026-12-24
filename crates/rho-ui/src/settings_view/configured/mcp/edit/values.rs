@@ -17,11 +17,12 @@ use gpui_kit::{
     div, rems, AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{DraftSource, DraftValue, McpSave};
+use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpSave};
 
-use super::{Phase, ServerForm};
+use super::{Sent, ServerForm};
 use crate::configured::{Lack, Lacking};
 use crate::design::space;
+use crate::settings_view::settle::Saves;
 use crate::view_focus::guard_secret;
 
 /// Where a row's value comes from.
@@ -183,15 +184,32 @@ impl Rows {
         }
     }
 
-    /// Keeps what is typed, now that `config.toml` has these rows: one that
-    /// was typed or comes from a variable holds nothing from before.
-    pub(super) fn landed(&mut self, window: &mut Window, cx: &mut Context<'_, ServerForm>) {
+    /// Keeps what is typed, now that `config.toml` has the values `sent`: a
+    /// row of one typed then, or from a variable, holds nothing from before.
+    pub(super) fn landed(
+        &mut self,
+        sent: &[DraftValue],
+        window: &mut Window,
+        cx: &mut Context<'_, ServerForm>,
+    ) {
         for row in &mut self.rows {
-            let typed = row.value.read(cx).unmask_value();
-            if row.from == Source::Env || !typed.trim().is_empty() {
+            let name = row.name.read(cx).value();
+            let wrote = |it: &DraftValue| {
+                it.name.trim() == name.trim()
+                    && !matches!(it.source, DraftSource::Secret(None) | DraftSource::Kept)
+            };
+            if sent.iter().any(wrote) {
                 row.hold(Held::Nothing, window, cx);
             }
         }
+    }
+
+    /// Whether one needs a value and has none, for all the form knows.
+    pub(super) fn has_blank(&self, cx: &gpui_kit::App) -> bool {
+        self.rows.iter().any(|row| {
+            let typed = row.value.read(cx).unmask_value();
+            row.from == Source::Value && row.held == Held::Nothing && typed.trim().is_empty()
+        })
     }
 
     /// What the rows write, as the draft takes it.
@@ -217,15 +235,15 @@ impl Rows {
             .collect()
     }
 
-    /// The rows' elements, then Add `noun`, all disabled while the form
-    /// saves.
+    /// The rows' elements, then Add `noun`, all disabled while `saves` is
+    /// busy.
     pub(super) fn render(
         &self,
         noun: &'static str,
-        phase: &Phase,
+        saves: &Saves<Sent, McpEditError>,
         cx: &mut Context<'_, ServerForm>,
     ) -> AnyElement {
-        let saving = matches!(phase, Phase::Saving);
+        let saving = saves.is_busy();
         let view = cx.entity().downgrade();
         let rows = self.rows.iter().map(|row| {
             let key = row.key;

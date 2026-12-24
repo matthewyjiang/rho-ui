@@ -491,7 +491,9 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             target,
         };
         self.file = Opened::Read(base);
-        settle::sent(self, task, sent, window, cx);
+        settle::sent(self, task, sent, window, cx, |this, (), _, window, cx| {
+            exit::close(this, window, cx);
+        });
     }
 
     /// Puts the file's new version in place of the user's, asking first when
@@ -571,6 +573,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         };
         Some(match self.saves.trouble() {
             Some(Trouble::Refused(why)) => failed("Not saved", why),
+            Some(Trouble::Keys(title, why)) => failed(title, why),
             Some(Trouble::Unanswered(why)) => settle::unanswered(id, why.as_ref()),
             Some(Trouble::Conflict(Conflict::Changed)) => self.changed(cx),
             Some(Trouble::Conflict(Conflict::Gone)) => self.gone(cx),

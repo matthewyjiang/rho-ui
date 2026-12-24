@@ -21,7 +21,10 @@ use rho_protocol::{
 use serde_json::Value;
 
 use super::{Daemon, DaemonError, Enablement};
-use crate::mcp_draft::{same, stored_names, DraftProblem, McpServerDraft};
+use crate::{
+    mcp_draft::{same, stored_names, DraftProblem, McpServerDraft},
+    Became,
+};
 
 /// Why a change to an MCP server didn't land.
 #[derive(Debug, thiserror::Error)]
@@ -57,6 +60,50 @@ pub enum McpEditError {
         /// Why it went no further.
         error: DaemonError,
     },
+    /// The connection went before the daemon said whether it wrote the
+    /// entry; [`McpServerDraft::became`] tells.
+    #[error("{error}")]
+    Unanswered {
+        /// The secrets of the server that hold no value now.
+        gone: Vec<String>,
+        /// How the connection went.
+        error: DaemonError,
+    },
+}
+
+impl McpServerDraft {
+    /// Whether a save of it may write over `there`, the entry of its name: a
+    /// new one's name is free, and an edited one is as it was read.
+    fn may_replace(&self, there: Option<&McpServerEntry>) -> Result<(), McpEditError> {
+        let name = self.identity.trim().to_owned();
+        match (self.origin(), there) {
+            (None, Some(_)) => Err(McpEditError::Taken(name)),
+            (Some(_), None) => Err(McpEditError::Missing(name)),
+            (Some(origin), Some(there)) if !same(origin, there) => Err(McpEditError::Changed(name)),
+            _ => Ok(()),
+        }
+    }
+
+    /// What became of a save of it whose answer was lost, as `config.toml`
+    /// has the servers `now`. Once its entry landed: the stored secrets it
+    /// still has to store, then those to delete, as rho wasn't asked yet.
+    pub fn became(
+        &self,
+        now: &[McpServerEntry],
+    ) -> Became<(Vec<String>, Vec<String>), McpEditError> {
+        let identity = self.identity.trim();
+        let there = now.iter().find(|entry| entry.identity == identity);
+        match (self.write(), there) {
+            (Ok(write), Some(there)) if same(&write.entry(identity), there) => {
+                let store = write.store.into_iter().map(|(name, _)| name);
+                Became::Landed((store.collect(), write.delete))
+            }
+            _ => match self.may_replace(there) {
+                Ok(()) => Became::Untouched,
+                Err(why) => Became::Conflict(why),
+            },
+        }
+    }
 }
 
 /// A save that `error` stopped, with the stored values that are `gone` or,
@@ -196,16 +243,17 @@ impl Daemon {
     /// its name, then stores the values typed for it and deletes the
     /// stored secrets it no longer reads. Returns those it couldn't. When
     /// that changes the entry, the values it replaces are deleted first.
-    /// An entry that a save cut off left is gone on from, if the draft was
-    /// told of it ([`McpServerDraft::may_have_landed`]).
+    /// An entry that a save cut off left is gone on from as an edit
+    /// ([`McpServerDraft::landed`]).
     ///
     /// # Errors
     ///
     /// As [`Self::set_mcp_server_enabled`]; also fails if a server added
     /// has a name `config.toml` has already, or the daemon refuses the
-    /// entry, with why. [`McpEditError::Cleared`] says which stored values
-    /// are gone by then. Once `config.toml` is written, a secret that
-    /// couldn't be stored or deleted is returned, not an error.
+    /// entry, with why. [`McpEditError::Cleared`] and
+    /// [`McpEditError::Unanswered`] say which stored values are gone by then.
+    /// Once `config.toml` is written, a secret that couldn't be stored or
+    /// deleted is returned, not an error.
     pub async fn save_mcp_server(
         &self,
         draft: &McpServerDraft,
@@ -216,21 +264,18 @@ impl Daemon {
         let before = read.servers.iter().find(|entry| entry.identity == identity);
         let write = draft.write().map_err(McpEditError::Draft)?;
         let stays = before.is_some_and(|entry| same(entry, &write.entry(identity)));
-        match (save, before) {
-            // Even the same entry, whose keys are someone else's.
-            (McpSave::Add, Some(now)) if !draft.owns(now) => {
-                return Err(McpEditError::Taken(identity.to_owned()));
-            }
-            (McpSave::Edit, None) => return Err(McpEditError::Missing(identity.to_owned())),
-            (McpSave::Edit, Some(now)) if !stays && !draft.owns(now) => {
-                return Err(McpEditError::Changed(identity.to_owned()));
-            }
-            _ => {}
+        // An add is refused even over the same entry: its keys are someone
+        // else's.
+        if save == McpSave::Add || !stays {
+            draft.may_replace(before)?;
         }
         let named = before.map_or_default(|entry| stored_names(&entry.value));
         let mut gone = Vec::new();
         if !stays {
-            for (name, _) in &write.store {
+            let store = write.store.iter().map(|(name, _)| name);
+            // One named again has an old value too, even with none typed.
+            let again = draft.dropped.iter();
+            for name in store.chain(again.filter(|it| !write.delete.contains(it))) {
                 let deleted = self.delete_mcp_secret(identity, name).await;
                 // A value the entry didn't read isn't missed.
                 let read = named.contains(name).then(|| name.clone());
@@ -249,11 +294,14 @@ impl Daemon {
         self.set_mcp_config(McpConfigSetParams::new(read.revision, vec![change]))
             .await
             .map_err(|error| {
-                if error.lost_answer() && !stays {
+                if !error.lost_answer() {
+                    return stopped(gone, None, error);
+                }
+                if !stays {
                     // It may be there, and then lacks every one.
                     gone = write.store.iter().map(|(name, _)| name.clone()).collect();
                 }
-                stopped(gone, None, error)
+                McpEditError::Unanswered { gone, error }
             })?;
         let mut left = Vec::new();
         for (name, value) in write.store {

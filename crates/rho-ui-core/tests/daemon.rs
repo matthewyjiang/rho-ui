@@ -2330,8 +2330,11 @@ fn a_move_never_leaves_a_key_beside_another_address() {
                     assert_eq!((gone.len(), unsure.as_deref()), (0, Some("KEY")), "{case}");
                     assert_eq!(fault, Lost);
                 }
-                (1, Err(McpEditError::Cleared { gone, unsure, .. })) => {
-                    assert_eq!((gone.as_slice(), unsure), (&["KEY".to_owned()][..], &None));
+                (1, Err(McpEditError::Cleared { gone, .. })) => {
+                    assert_eq!((&gone[..], fault), (&["KEY".to_owned()][..], Refused));
+                }
+                (1, Err(McpEditError::Unanswered { gone, .. })) => {
+                    assert_eq!((&gone[..], fault), (&["KEY".to_owned()][..], Lost));
                 }
                 (2, Ok(left)) => {
                     assert_eq!(left[0].step, SecretStep::Store { cleared: true });
@@ -2391,19 +2394,30 @@ fn a_save_again_deletes_what_the_last_one_could_not() {
             "{saved:?}"
         );
         assert_eq!(fake.asked_secret("docs", "OLD").as_deref(), Some("old"));
-        let saved = daemon.save_mcp_server(&draft.landed(), McpSave::Edit).await;
+        let mut draft = draft.landed();
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
         assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
         assert_eq!(fake.asked_secret("docs", "OLD"), None);
         assert_eq!(fake.asked_secret("docs", "A").as_deref(), Some("new"));
+
+        // Nor does it go to another command that names it again.
+        let stored = daemon.set_mcp_secret("docs", "OLD", "old").await;
+        stored.expect("it stores");
+        "other-mcp".clone_into(&mut draft.command);
+        draft.values.push(DraftValue {
+            name: "OLD".to_owned(),
+            source: DraftSource::Secret(None),
+        });
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
+        assert_eq!(fake.asked_secret("docs", "OLD"), None);
     });
 }
 
-/// Adding a server goes over an entry of its name only if a save of the
-/// same form left it, though edited since: someone else's keeps its key,
-/// the same entry or not.
+/// Adding a server refuses one of its name, even the same entry, and keeps
+/// its key.
 #[test]
 fn an_add_keeps_the_key_of_a_server_someone_else_added() {
-    use rho_ui_core::fake_daemon::McpFault;
     use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpRuns, McpSave, McpServerDraft};
     let mut draft = McpServerDraft::default();
     draft.identity = "docs".to_owned();
@@ -2424,30 +2438,6 @@ fn an_add_keeps_the_key_of_a_server_someone_else_added() {
         let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
         assert!(matches!(saved, Err(McpEditError::Taken(_))), "{saved:?}");
         assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("theirs"));
-
-        fake.edit_mcp_server("docs", None);
-        fake.fail_mcp_write(1, McpFault::Lost);
-        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
-        assert!(
-            matches!(saved, Err(McpEditError::Cleared { .. })),
-            "{saved:?}"
-        );
-        let sent = draft.clone();
-        draft.may_have_landed(&sent);
-        draft.url = "https://docs.test/v2".to_owned();
-        // Another save cut off before it wrote anything changes nothing.
-        let (daemon, _events) = connect(&fake).await;
-        fake.fail_mcp_write(0, McpFault::Lost);
-        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
-        assert!(saved.is_err(), "{saved:?}");
-        let sent = draft.clone();
-        draft.may_have_landed(&sent);
-        let (daemon, _events) = connect(&fake).await;
-        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
-        assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
-        let (value, _) = fake.mcp_server("docs").expect("docs is added");
-        assert_eq!(value["url"], "https://docs.test/v2");
-        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("mine"));
     });
 }
 

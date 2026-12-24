@@ -4,7 +4,6 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    alert::AlertVariant,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, Field},
@@ -18,9 +17,9 @@ use gpui_kit::{
 };
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
-use super::{Phase, ServerForm, Test, LABEL_REMS};
-use crate::settings_view::configured::form::{alerted, lined, Lines};
-use crate::settings_view::exit;
+use super::{ServerForm, Test, LABEL_REMS};
+use crate::settings_view::configured::form::{lined, Lines};
+use crate::settings_view::{exit, settle};
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,12 +87,12 @@ impl ServerForm {
 
     /// The name, and how it runs.
     fn head(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> [Field; 2] {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         let editing = self.save == McpSave::Edit;
         let mut name = field().label("Name").child(
             Input::new(&self.name)
                 .id("mcp-name")
-                .disabled(saving || editing),
+                .disabled(saving || editing || self.saves.is_unanswered()),
         );
         name = lined(name, lines.at(Spot::Name), "mcp-name-line");
         let pick = cx.entity().downgrade();
@@ -120,7 +119,7 @@ impl ServerForm {
 
     /// The command and its folder, or the URL.
     fn reach(&self, lines: &Lines<Spot>) -> Vec<Field> {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         match self.runs {
             McpRuns::Command => {
                 let mut command = field()
@@ -148,14 +147,14 @@ impl ServerForm {
             McpRuns::Command => ("variable", "Environment"),
             McpRuns::Url => ("header", "Headers"),
         };
-        let rows = self.rows().render(noun, &self.phase, cx);
+        let rows = self.rows().render(noun, &self.saves, cx);
         let values = field().label(label).items_start().child(rows);
         lined(values, lines.at(Spot::Values), "mcp-values-line")
     }
 
     /// Test connection, Cancel and Save.
     fn footer(&self, cx: &mut Context<'_, Self>) -> DialogFooter {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         let (cancel, submit, test) = (
             cx.entity().downgrade(),
             cx.entity().downgrade(),
@@ -196,7 +195,7 @@ impl ServerForm {
                     .loading(saving)
                     .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = submit.update(cx, |this, cx| this.submit(window, cx));
+                        let _ = submit.update(cx, |this, cx| settle::save(this, window, cx));
                     }),
             )
     }
@@ -217,15 +216,6 @@ impl Render for ServerForm {
             Test::Said(tested) => Some(tested.alert("mcp-tested", cx)),
             Test::Idle | Test::Running { .. } => None,
         };
-        let refusal = match &self.phase {
-            Phase::Editing(Some(it)) => Some(alerted(
-                "mcp-refused",
-                AlertVariant::Error,
-                Some(it.title),
-                it.why.clone(),
-            )),
-            _ => None,
-        };
         v_flex()
             .id("mcp-form")
             .test_support()
@@ -239,7 +229,7 @@ impl Render for ServerForm {
                     .child(values),
             )
             .children(tested)
-            .children(refusal)
+            .children(self.saves.alert("mcp-refused"))
             .child(self.footer(cx))
     }
 }
