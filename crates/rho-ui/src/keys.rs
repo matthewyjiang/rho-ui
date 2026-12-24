@@ -82,9 +82,16 @@ pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
 /// screen isn't: GPUI's web platform raises a keyboard only then.
 #[cfg(target_family = "wasm")]
 pub(crate) fn by_finger() -> bool {
-    web_sys::window()
-        .and_then(|window| window.match_media("(pointer: coarse)").ok()?)
-        .is_some_and(|coarse| coarse.matches())
+    thread_local! {
+        // Kept, as `Room::of` asks many times a frame. It follows changes.
+        static COARSE: Option<web_sys::MediaQueryList> = web_sys::window()
+            .and_then(|window| window.match_media("(pointer: coarse)").ok()?);
+    }
+    COARSE.with(|coarse| {
+        coarse
+            .as_ref()
+            .is_some_and(web_sys::MediaQueryList::matches)
+    })
 }
 
 #[cfg(not(target_family = "wasm"))]
