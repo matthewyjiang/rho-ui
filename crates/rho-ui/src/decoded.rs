@@ -17,12 +17,16 @@
 use std::{collections::HashMap, future::Future, sync::Arc, time::Duration};
 
 use base64::Engine as _;
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::{h_flex, tooltip::Tooltip, Icon};
 use gpui_kit::{
-    canvas, img, AnyElement, App, AppContext as _, Asset, Bounds, Context, Corners, ElementId,
-    Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, Img, IntoElement, ObjectFit,
-    Pixels, Render, RenderImage, SharedString, SharedUri, Styled as _, Subscription, SvgRenderer,
-    Task, Window,
+    canvas, div, img, AnyElement, App, AppContext as _, Asset, Bounds, Context, Corners, ElementId,
+    Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, Img, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Pixels, Render, RenderImage, SharedString,
+    SharedUri, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
+    SvgRenderer, Task, Window,
 };
 use image::ImageDecoder as _;
 use resvg::usvg::roxmltree;
@@ -372,7 +376,7 @@ fn size_of(image: &RenderImage) -> u64 {
 /// a window of the window: a message is laid out whole, with the pictures
 /// far above and below what shows of it.
 pub(crate) fn near(
-    picture: impl FnOnce() -> AnyElement + 'static,
+    picture: impl FnOnce(&mut Window, &mut App) -> AnyElement + 'static,
 ) -> impl IntoElement + gpui_kit::Styled {
     canvas(
         move |bounds: Bounds<Pixels>, window, cx| {
@@ -384,7 +388,7 @@ pub(crate) fn near(
             if !seen.dilate(window_size.height / 2.).intersects(&bounds) {
                 return None;
             }
-            let mut picture = picture();
+            let mut picture = picture(window, cx);
             picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
             Some(picture)
         },
@@ -394,6 +398,38 @@ pub(crate) fn near(
             }
         },
     )
+}
+
+/// Whether `image` turned out not to decode, where the element being laid
+/// out draws it.
+pub(crate) fn fails(image: &Arc<Image>, window: &mut Window, cx: &mut App) -> bool {
+    matches!(show(image, window, cx), Some(Err(_)))
+}
+
+/// Laid over a tile of `image`, which GPUI leaves blank if it doesn't
+/// decode: says so then.
+pub(crate) fn or_broken(image: &Arc<Image>) -> impl IntoElement {
+    let image = Arc::clone(image);
+    near(move |window, cx| {
+        if fails(&image, window, cx) {
+            broken()
+        } else {
+            div().into_any_element()
+        }
+    })
+    .size_full()
+}
+
+/// What shows over the room of a picture that doesn't decode.
+fn broken() -> AnyElement {
+    h_flex()
+        .id("picture-broken")
+        .test_support()
+        .size_full()
+        .justify_center()
+        .tooltip(|window, cx| Tooltip::new("Can’t be previewed").build(window, cx))
+        .child(Icon::new(Lucide::ImageOff))
+        .into_any_element()
 }
 
 /// A GIF that plays while it can be seen: a view of its own, so that its
@@ -492,7 +528,9 @@ pub(crate) fn playing(
                     let key = ("playing-picture", image.id()).into();
                     kept_playing(key, drawn, window, cx).into_any_element()
                 }
-                _ => style(img(source(&image))).size_full().into_any_element(),
+                _ => style(img(source(&image)).with_fallback(broken))
+                    .size_full()
+                    .into_any_element(),
             };
             picture.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
             picture
