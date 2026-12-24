@@ -42,7 +42,7 @@ use crate::window_fit::Room;
 use crate::words::listed;
 
 /// Which networks a machine must be on for others to reach it.
-const GUIDE: &str = "https://matthewyjiang.github.io/rho-ui/guide/linked-machines/";
+const GUIDE: &str = "https://matthewyjiang.github.io/rho-ui/guide/linked-machines";
 
 /// Wide enough for a setting's values beside its check, as in Copy
 /// settings' own column.
