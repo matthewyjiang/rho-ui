@@ -11,7 +11,7 @@ use rho_ui_core::{BridgePaste, LocalNetwork};
 use self::connect::{Action, Problem};
 use super::bridge::{keychain_note, read_paste, Note, Unkept};
 use super::{ssh_host_problem, Inspected, SettingsView};
-use crate::machines::{AddError, MachineId, Machines, Setups};
+use crate::machines::{AddAttempt, AddError, MachineId, Machines, Setups};
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
@@ -143,6 +143,7 @@ impl SettingsView {
         };
         add.problem = None;
         let machines = self.machine_list.clone();
+        let attempt = AddAttempt::begin(cx);
         add.connecting = Some(cx.spawn_in(window, async move |this, cx| {
             let (answer, unkept) = probe.await;
             let result = match answer {
@@ -170,6 +171,7 @@ impl SettingsView {
                 }
                 cx.notify();
             });
+            drop(attempt);
         }));
         cx.notify();
     }

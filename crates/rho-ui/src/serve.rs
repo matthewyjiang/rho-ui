@@ -240,7 +240,7 @@ fn router(
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
             wire::SCRIPT,
-            get(async move |Query(at), upgrade| script::open(at, upgrade, scripts)),
+            get(async move |Query(asked), upgrade| script::open(asked, upgrade, scripts)),
         )
         .route(wire::SOCKET, get(socket::open))
         // Any method: to one that a route doesn't take, axum adds `Allow`, on

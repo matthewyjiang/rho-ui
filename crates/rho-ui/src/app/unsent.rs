@@ -11,7 +11,7 @@ use super::{OpenDraft, OpenSession, RhoApp, Standing};
 use crate::typed::restart_loses_text;
 use crate::{
     draft::SavedDraft,
-    machines::{MachineId, SessionKey},
+    machines::{AddAttempt, MachineId, SessionKey},
     session_view::SessionView,
     unsent::{DraftId, KeptDraft, Owner, Unsent, Whose},
     updates::Hold,
@@ -273,6 +273,7 @@ impl RhoApp {
                     .then_some(Hold::Message),
             )
             .chain(restart_loses_text(cx).then_some(Hold::Text))
+            .chain(AddAttempt::is_under_way(cx).then_some(Hold::Machine))
             .min()
     }
 }

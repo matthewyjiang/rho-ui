@@ -42,7 +42,7 @@ mod link_all;
 mod links;
 mod presence;
 mod setup;
-pub(crate) use add::{AddError, Verified};
+pub(crate) use add::{AddAttempt, AddError, Verified};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;

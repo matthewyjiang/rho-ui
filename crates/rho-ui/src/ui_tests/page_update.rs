@@ -8,8 +8,12 @@ use std::{
     rc::Rc,
 };
 
-use futures::channel::mpsc::{self, UnboundedReceiver};
+use futures::{
+    channel::mpsc::{self, UnboundedReceiver},
+    FutureExt as _,
+};
 use rho_ui_core::{
+    fake_sshd::FakeSshd,
     server::{
         wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
         NoUpdate,
@@ -19,6 +23,7 @@ use rho_ui_core::{
 
 use super::{
     configured::{retype, wait_gone},
+    machines::open_add_machine,
     prompts::open_file,
     updates::{older_daemon, write_updatable_rho},
     *,
@@ -98,12 +103,20 @@ impl Page {
         daemon: FakeDaemon,
         rho: Option<PathBuf>,
     ) -> Self {
-        let (tab, browser) = browser_tab(own.clone());
         let machines = Machines {
             rho,
+            ..Machines::default()
+        };
+        Self::open_on(name, own, daemon, machines)
+    }
+
+    /// Also with `machines`.
+    fn open_on(name: &'static str, own: &StateDb, daemon: FakeDaemon, machines: Machines) -> Self {
+        let (tab, browser) = browser_tab(own.clone());
+        let machines = Machines {
             dir: Some(LaunchDir::Default(None)),
             tab: Some(tab),
-            ..Machines::default()
+            ..machines
         };
         let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
         ui.click("new-session");
@@ -604,6 +617,54 @@ fn the_servers_restart_waits_for_text_that_is_no_message() {
     shots(&mut page.ui, "asks");
     page.ui.click("reload-updated");
     assert_eq!(page.browser.reloads.get(), 1);
+}
+
+/// A machine being added, which nothing tries again, holds the restart until
+/// it fails. If the server restarts anyway, the page says so.
+#[test]
+fn the_servers_restart_waits_for_a_machine_being_added() {
+    let home = tempfile::tempdir().expect("node0's home");
+    let sshd = FakeSshd::start(home.path());
+    sshd.hold_sessions();
+    let machines = Machines {
+        remote_ssh: vec![("node0".into(), sshd.target())],
+        ..Machines::default()
+    };
+    let daemon = FakeDaemon::start(Script::default());
+    let own = StateDb::in_memory();
+    let mut page = Page::open_on("page-update-machine", &own, daemon, machines);
+    page.hears(Ok(status(OfferState::Installed)));
+    let unsaved = Holds {
+        unsaved: true,
+        terminal: false,
+    };
+    open_settings(&mut page.ui);
+    open_settings_page(&mut page.ui, "Machines");
+    open_add_machine(&mut page.ui);
+    retype(&mut page.ui, "new-machine-host", "node0");
+    page.ui.click("add-machine");
+    page.tells(unsaved);
+    let update = Page::update(&mut page.ui);
+    let hold = (page.ui.cx).update(|cx| {
+        update
+            .read(cx)
+            .server()
+            .and_then(crate::app_update::Server::hold)
+    });
+    assert_eq!(hold, Some(Hold::Machine));
+    // Cut sooner, it would only connect again.
+    page.ui.wait_until("the setup asked for", |_, _, _| {
+        sshd.sessions_asked(1).now_or_never().is_some()
+    });
+    sshd.cut();
+    page.tells(Holds::default());
+
+    page.ui.click("add-machine");
+    page.tells(unsaved);
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 1);
+    let lost = page.browser.kept().get(Key::LostInUpdate);
+    assert_eq!(lost.as_deref(), Some("the machine you were adding"));
 }
 
 /// Another tab restarted the server at once. The page can't keep its
