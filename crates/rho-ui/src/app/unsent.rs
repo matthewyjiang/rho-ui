@@ -119,10 +119,11 @@ impl RhoApp {
         self.restore_drafts(window, cx);
         let app = cx.weak_entity();
         self.updates.update(cx, |updates, _| {
-            updates.wait_while(move |cx| {
-                let held = app.update(cx, Self::holds_restart);
-                held.ok().flatten()
-            });
+            let holds = app.clone();
+            updates.wait_while(
+                move |cx| holds.update(cx, Self::holds_restart).ok().flatten(),
+                move |cx| app.upgrade()?.read(cx).work_held(cx),
+            );
         });
         cx.on_app_quit(|this, cx| {
             this.save_unsent(cx);

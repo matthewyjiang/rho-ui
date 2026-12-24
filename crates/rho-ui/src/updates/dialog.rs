@@ -25,7 +25,6 @@ use rho_ui_core::RESTART_DEADLINE;
 use super::{
     AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, UpdateRho, Updates,
 };
-use crate::typed::restart_loses_text;
 use crate::{
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
@@ -249,10 +248,7 @@ impl UpdatesDialog {
             Phase::Held(hold) => Some(cuts(hold).into()),
             // Restart rho-ui is then in reach without a countdown to wait.
             Phase::Choosing | Phase::Running | Phase::Settled if installed => {
-                let hold = updates.server_hold(cx);
-                // The desktop app, which has no server, loses it too.
-                hold.or_else(|| restart_loses_text(cx).then_some(Hold::Text))
-                    .map(|hold| cuts(hold).into())
+                updates.hold(cx).map(|hold| cuts(hold).into())
             }
             Phase::Settled if rows.is_empty() => Some(updates.none_out(cx).into()),
             Phase::Choosing | Phase::Running | Phase::Restarting | Phase::Settled => None,

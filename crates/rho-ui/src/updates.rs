@@ -82,6 +82,8 @@ pub(crate) enum Hold {
 
 /// Says what holds the restart, if anything does.
 type Holds = Box<dyn Fn(&mut App) -> Option<Hold>>;
+/// Says it of the desktop app, for a view to ask as it draws.
+type Work = Box<dyn Fn(&App) -> Option<Hold>>;
 
 /// What a row is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -479,6 +481,7 @@ pub(crate) struct Updates {
     timer: Task<()>,
     /// What holds the countdown; see [`Self::wait_while`].
     holds: Holds,
+    work: Work,
     _subscriptions: [Subscription; 3],
 }
 
@@ -504,14 +507,21 @@ impl Updates {
             details: BTreeSet::new(),
             timer: Task::ready(()),
             holds: Box::new(|_| None),
+            work: Box::new(|_| None),
             _subscriptions: subscriptions,
         }
     }
 
     /// Has the countdown to rho-ui's restart wait while `holds` names what
-    /// it would cut short.
-    pub(crate) fn wait_while(&mut self, holds: impl Fn(&mut App) -> Option<Hold> + 'static) {
+    /// it would cut short. `work` says that of the desktop app, for
+    /// [`Self::hold`].
+    pub(crate) fn wait_while(
+        &mut self,
+        holds: impl Fn(&mut App) -> Option<Hold> + 'static,
+        work: impl Fn(&App) -> Option<Hold> + 'static,
+    ) {
         self.holds = Box::new(holds);
+        self.work = Box::new(work);
     }
 
     /// rho-ui's own update, then each machine's Rho that has one, or had
@@ -971,10 +981,13 @@ impl Updates {
         self.confirming.as_ref()
     }
 
-    /// What restarting the server of this page would cut short, which its
-    /// Restart rho-ui asks nothing about.
-    pub(crate) fn server_hold(&self, cx: &App) -> Option<Hold> {
-        self.app_update.read(cx).server()?.hold()
+    /// What restarting rho-ui, or the server of this page, would cut short
+    /// now, which Restart rho-ui asks nothing about.
+    pub(crate) fn hold(&self, cx: &App) -> Option<Hold> {
+        match self.app_update.read(cx).server() {
+            Some(server) => server.hold(),
+            None => (self.work)(cx),
+        }
     }
 
     /// What to say while no update is out: that there is nothing to update
