@@ -1,28 +1,25 @@
 //! Flat ISO BMFF sample tables. Resolve packet slices here, so that native
 //! codecs never get a container, external reference or media source resolver.
 use crate::avc::Avc;
+use crate::sound::{Aac, Format, Timing, PACKET};
 use crate::timeline::{Edit, Picture, Timeline};
+use crate::turn::Turn;
 use crate::Error::{self, Invalid};
 use crate::{check, checkpoint, Payload, Refusal, MAX_SAMPLES, SECONDS};
+use std::slice::ChunksExact;
 use std::sync::atomic::AtomicBool;
 type Result<T> = std::result::Result<T, Error>;
 
 pub(super) struct Movie<'a> {
     pub width: u16,
     pub height: u16,
+    pub turn: Turn,
     pub avcc: Avc<'a>,
     /// From a keyframe to the last packet a shown picture needs.
     pub video: Vec<&'a [u8]>,
     pub timeline: Timeline,
     pub audio: Option<Aac<'a>>,
     pub duration: usize,
-}
-
-pub(super) struct Aac<'a> {
-    pub config: &'a [u8],
-    pub packets: Vec<&'a [u8]>,
-    pub priming: usize,
-    pub playable: usize,
 }
 
 fn word(bytes: &[u8], offset: usize) -> Result<usize> {
@@ -76,6 +73,7 @@ struct Track<'a> {
     table: &'a [u8],
     media: &'a [u8],
     description: &'a [u8],
+    turn: Turn,
     scale: usize,
     /// Where the part starts, in the track's ticks.
     start: usize,
@@ -99,7 +97,7 @@ fn foreign(track: &[u8], codec: &[u8], cancel: &AtomicBool) -> Result<Refusal> {
         (b"av01", _) => Refusal::Codec(Some("AV1")),
         (b"vp09", _) => Refusal::Codec(Some("VP9")),
         (_, Some(b"vide")) => Refusal::Codec(None),
-        (_, Some(b"soun")) => Refusal::Sound,
+        (_, Some(b"soun")) => Refusal::Sound(None),
         _ => Refusal::Tracks,
     })
 }
@@ -107,8 +105,8 @@ fn foreign(track: &[u8], codec: &[u8], cancel: &AtomicBool) -> Result<Refusal> {
 impl<'a> Track<'a> {
     fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
         // Every track must be enabled and part of the movie.
-        let flags = word(child(cancel, bytes, b"tkhd")?, 0)?;
-        if flags & 0x03 != 0x03 {
+        let shown = child(cancel, bytes, b"tkhd")?;
+        if word(shown, 0)? & 0x03 != 0x03 {
             return Err(Refusal::Tracks.into());
         }
         let (start, length) = if let Some(edit) = optional(cancel, bytes, b"edts")? {
@@ -145,26 +143,30 @@ impl<'a> Track<'a> {
             table,
             media,
             description: tail(description, 8)?,
+            turn: Turn::parse(shown),
             scale: word(header, 12)?,
             start,
             length,
         })
     }
 
-    fn packets(
-        &self,
-        data: &'a [u8],
-        base: usize,
-        cancel: &AtomicBool,
-        payload: Payload,
-        limit: usize,
-    ) -> Result<Vec<&'a [u8]>> {
+    /// One size per packet.
+    fn sizes(&self, cancel: &AtomicBool) -> Result<ChunksExact<'a, u8>> {
         let sizes = child(cancel, self.table, b"stsz")?;
         if word(sizes, 4)? != 0 {
             return Err(Refusal::Layout.into());
         }
-        let mut sizes = rows(sizes, 8, 4)?;
-        check(payload, sizes.len(), limit)?;
+        rows(sizes, 8, 4)
+    }
+
+    /// Check how many `sizes` there are before this.
+    fn packets(
+        &self,
+        mut sizes: ChunksExact<'a, u8>,
+        data: &'a [u8],
+        base: usize,
+        cancel: &AtomicBool,
+    ) -> Result<Vec<&'a [u8]>> {
         // Android also counts its chunks from the start in 64 bits.
         let (chunks, width) = match optional(cancel, self.table, b"co64")? {
             Some(chunks) => (chunks, 8),
@@ -211,7 +213,7 @@ impl<'a> Track<'a> {
     }
 }
 
-fn rows(bytes: &[u8], count_at: usize, width: usize) -> Result<std::slice::ChunksExact<'_, u8>> {
+fn rows(bytes: &[u8], count_at: usize, width: usize) -> Result<ChunksExact<'_, u8>> {
     let rows = tail(bytes, count_at + 4)?.chunks_exact(width);
     if !rows.remainder().is_empty() || rows.len() != word(bytes, count_at)? {
         return Err(Invalid);
@@ -222,7 +224,7 @@ fn rows(bytes: &[u8], count_at: usize, width: usize) -> Result<std::slice::Chunk
 // ISO 14496-1 descriptors have a base-128 length in up to four bytes.
 fn descriptor(bytes: &[u8], tag: u8) -> Result<&[u8]> {
     if bytes.first() != Some(&tag) {
-        return Err(Refusal::Sound.into());
+        return Err(Refusal::Sound(None).into());
     }
     let mut len = 0;
     for (i, &b) in bytes.iter().skip(1).take(4).enumerate() {
@@ -234,25 +236,66 @@ fn descriptor(bytes: &[u8], tag: u8) -> Result<&[u8]> {
     Err(Invalid)
 }
 
-fn audio_config<'a>(entry: &'a [u8], cancel: &AtomicBool) -> Result<&'a [u8]> {
+/// The sound's format, and what the system's decoder is set up with.
+fn audio_config<'a>(entry: &'a [u8], cancel: &AtomicBool) -> Result<(Format, &'a [u8])> {
     let esds = child(cancel, tail(entry, 28)?, b"esds")?;
     let cookie = tail(esds, 4)?;
     let es = descriptor(cookie, 3)?;
     if es.get(2).ok_or(Invalid)? & 0xe0 != 0 {
-        return Err(Refusal::Sound.into());
+        return Err(Refusal::Sound(None).into());
     }
     let config = descriptor(tail(es, 3)?, 4)?;
     let asc = descriptor(tail(config, 13)?, 5)?;
-    if config[0] != 0x40 || !matches!(asc, [0x11, 0x88] | [0x11, 0x88, 0x56, 0xe5, 0]) {
-        return Err(Refusal::Sound.into());
+    if config[0] != 0x40 {
+        return Err(Refusal::Sound(None).into());
     }
+    let format = Format::parse(asc)?;
     // AudioToolbox needs the enclosing MPEG-4 ES descriptor (without the
     // FullBox header); libavcodec and Media Foundation take its inner ASC.
-    Ok(if cfg!(target_os = "macos") {
+    let setup = if cfg!(target_os = "macos") {
         cookie
     } else {
         asc
-    })
+    };
+    Ok((format, setup))
+}
+
+/// The movie's sound, or `None` where its edit leaves nothing of it.
+fn sound<'a>(
+    track: &Track<'a>,
+    movie_scale: usize,
+    data: &'a [u8],
+    base: usize,
+    cancel: &AtomicBool,
+) -> Result<Option<Aac<'a>>> {
+    let (format, config) = audio_config(child(cancel, track.description, b"mp4a")?, cancel)?;
+    let sizes = track.sizes(cancel)?;
+    // Up to three packets come before the first sample, and one is part empty.
+    let least = (sizes.len() * PACKET).saturating_sub(4 * PACKET);
+    check(Payload::Length, format.at_48k(least), MAX_SAMPLES)?;
+    let packets = track.packets(sizes, data, base, cancel)?;
+    let durations = runs(child(cancel, track.table, b"stts")?, packets.len(), cancel)?;
+    let rate = usize::from(format.rate);
+    if track.scale != rate || optional(cancel, track.table, b"ctts")?.is_some() {
+        return Err(Refusal::SoundTiming.into());
+    }
+    let Timing { gaps, end } = Timing::new(&durations)?;
+    let available = end.checked_sub(track.start).ok_or(Invalid)?;
+    // FFmpeg 4.4 rounds the edit down to whole movie ticks. Only trim if
+    // the packets contain more whole ticks than the edit presents.
+    let ticks = available.checked_mul(movie_scale).ok_or(Invalid)? / rate;
+    let playable = match track.length {
+        Some(length) if length < ticks => length.checked_mul(rate).ok_or(Invalid)? / movie_scale,
+        _ => available,
+    };
+    Ok((playable > 0).then_some(Aac {
+        config,
+        format,
+        packets,
+        gaps,
+        start: track.start,
+        playable,
+    }))
 }
 
 impl<'a> Movie<'a> {
@@ -269,8 +312,9 @@ impl<'a> Movie<'a> {
             return Err(Refusal::Layout.into());
         }
         let (video_track, audio_track) = tracks(movie, cancel)?;
-        let limit = SECONDS * 60;
-        let mut video = video_track.packets(data, base, cancel, Payload::Pictures, limit)?;
+        let sizes = video_track.sizes(cancel)?;
+        check(Payload::Pictures, sizes.len(), SECONDS * 60)?;
+        let mut video = video_track.packets(sizes, data, base, cancel)?;
         let entry = child(cancel, video_track.description, b"avc1")?;
         let record = child(cancel, tail(entry, 78)?, b"avcC")?;
         let width = u16::from_be_bytes([entry[24], entry[25]]);
@@ -298,17 +342,7 @@ impl<'a> Movie<'a> {
         timeline.places.truncate(shown.end);
         timeline.places.drain(..start);
         let audio = if let Some(track) = audio_track {
-            let config = audio_config(child(cancel, track.description, b"mp4a")?, cancel)?;
-            // One extra 1024-sample AAC packet covers encoder priming.
-            let limit = MAX_SAMPLES.div_ceil(1024) + 1;
-            let packets = track.packets(data, base, cancel, Payload::SoundPackets, limit)?;
-            let playable = playable_samples(&track, scale, packets.len(), cancel)?;
-            (playable > 0).then_some(Aac {
-                config,
-                packets,
-                priming: track.start,
-                playable,
-            })
+            sound(&track, scale, data, base, cancel)?
         } else {
             // The only track must describe video, not claim a sound handler.
             let handler = child(cancel, video_track.media, b"hdlr")?;
@@ -317,12 +351,15 @@ impl<'a> Movie<'a> {
             }
             None
         };
-        let sound = audio.as_ref().map_or(0, |aac| aac.playable);
+        let sound = audio
+            .as_ref()
+            .map_or(0, |aac| aac.format.at_48k(aac.playable));
         let duration = timeline.end.max(sound);
         check(Payload::Length, duration, MAX_SAMPLES)?;
         Ok(Self {
             width,
             height,
+            turn: video_track.turn,
             avcc,
             video,
             timeline,
@@ -415,33 +452,6 @@ fn runs(table: &[u8], packets: usize, cancel: &AtomicBool) -> Result<Vec<usize>>
     Ok(values)
 }
 
-fn playable_samples(
-    audio_track: &Track<'_>,
-    movie_scale: usize,
-    packets: usize,
-    cancel: &AtomicBool,
-) -> Result<usize> {
-    let ticks = runs(child(cancel, audio_track.table, b"stts")?, packets, cancel)?;
-    let (last, full) = ticks.split_last().ok_or(Invalid)?;
-    if full.iter().any(|&ticks| ticks != 1024) || !(1..=1024).contains(last) {
-        return Err(Refusal::SoundTiming.into());
-    }
-    let samples = full.len() * 1024 + last;
-    if audio_track.scale != 48000 || optional(cancel, audio_track.table, b"ctts")?.is_some() {
-        return Err(Refusal::SoundTiming.into());
-    }
-    let available = samples.checked_sub(audio_track.start).ok_or(Invalid)?;
-    // FFmpeg 4.4 rounds the edit down to whole movie ticks. Only trim if
-    // the packets contain more whole ticks than the edit presents.
-    let ticks = available.checked_mul(movie_scale).ok_or(Invalid)? / 48_000;
-    match audio_track.length {
-        Some(length) if length < ticks => {
-            Ok(length.checked_mul(48_000).ok_or(Invalid)? / movie_scale)
-        }
-        _ => Ok(available),
-    }
-}
-
 /// A bad sound track must fail before decoding, and not count as a picture.
 #[test]
 fn rejects_bad_audio_and_a_sound_handler_alone() {
@@ -454,8 +464,8 @@ fn rejects_bad_audio_and_a_sound_handler_alone() {
     let asc = last(&[0x11, 0x88, 0x56, 0xe5, 0]);
     let cancel = AtomicBool::new(false);
     for (offset, value, error) in [
-        (asc, [0x11, 0x90], Refusal::Sound.into()), // Stereo.
-        (last(b"mp4a"), *b"XX", Refusal::Sound.into()),
+        (asc, [0x12, 0x08], Refusal::SoundTiming.into()), // 44.1 kHz.
+        (last(b"mp4a"), *b"XX", Refusal::Sound(None).into()),
         (last(b"stts") + 14, [0, 0], Invalid),
     ] {
         let mut bytes = bars.to_vec();
@@ -525,7 +535,7 @@ fn presentation_follows_the_longer_track() {
     let movie = Movie::parse(&bytes, &AtomicBool::new(false)).unwrap();
     assert_eq!(movie.timeline.end, 48_000);
     assert_eq!(
-        movie.audio.map(|a| (a.priming, a.playable)),
+        movie.audio.map(|a| (a.start, a.playable)),
         Some((0, 49_024))
     );
 }

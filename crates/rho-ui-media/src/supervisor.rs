@@ -173,6 +173,7 @@ mod tests {
                 sound: crate::Sound::Silent,
                 width: 2,
                 height: 2,
+                turn: crate::turn::Turn::default(),
                 starts: vec![0],
                 _permit: permit,
             })

@@ -296,18 +296,14 @@ pub(super) fn frame(
 /// A single interleaved UV pair colors a 2×2 block of luma samples.
 fn picture(clip: &Clip, sample: usize) -> Arc<RenderImage> {
     let (width, height) = clip.dimensions();
-    let (y, uv) = clip
-        .at(sample)
-        .expect("a sample inside the clip")
-        .nv12
-        .split_at(usize::from(width) * usize::from(height));
-    let stride = usize::from(width);
+    let nv12 = clip.at(sample).expect("a sample inside the clip").nv12;
     let mut pixels = image::RgbaImage::new(width.into(), height.into());
-    for (i, pixel) in pixels.pixels_mut().enumerate() {
-        let c = 298 * (i32::from(y[i]) - 16);
-        let pair = i / stride / 2 * stride + ((i % stride) & !1);
-        let u = i32::from(uv[pair]) - 128;
-        let v = i32::from(uv[pair + 1]) - 128;
+    let shown = (0..usize::from(height)).flat_map(|y| (0..usize::from(width)).map(move |x| (x, y)));
+    for ((x, y), pixel) in shown.zip(pixels.pixels_mut()) {
+        let (luma, chroma) = clip.stored(x, y);
+        let c = 298 * (i32::from(nv12[luma]) - 16);
+        let u = i32::from(nv12[chroma]) - 128;
+        let v = i32::from(nv12[chroma + 1]) - 128;
         let channel = |offset: i32| {
             u8::try_from(((c + offset + 128) >> 8).clamp(0, 255)).expect("clamped byte")
         };
