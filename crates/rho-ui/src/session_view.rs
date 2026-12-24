@@ -259,6 +259,14 @@ pub(crate) enum Link {
     Refused(String),
 }
 
+/// Whether the views said that a link is down: one that is for a moment goes
+/// unsaid ([`Machines::said_outage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropSaid {
+    No,
+    Yes,
+}
+
 /// Makes one kind of Kit alert, for [`SessionView::render_link`].
 type AlertOf = fn(gpui_kit::ElementId, SharedString) -> Alert;
 
@@ -504,6 +512,8 @@ pub(crate) struct SessionView {
     opening: Option<Prompt>,
     /// How the session's events reach the view.
     link: Link,
+    /// Whether the views said that the link is down, since it began to wait.
+    drop_said: DropSaid,
     /// How many attaches have answered: a prompt's try that failed as the
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
@@ -611,7 +621,23 @@ impl SessionView {
         let remote = self.machines.read(cx).upload_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
+        let machines = self.machines.read(cx);
+        if matches!(self.link, Link::Waiting(_))
+            && machines.said_outage(&self.key().machine).is_some()
+        {
+            self.drop_said = DropSaid::Yes;
+        }
         cx.notify();
+    }
+
+    /// Whether the running turn shows as it was last known: through a link
+    /// that is down for a moment, but not once the views say that it is.
+    fn follows_turn(&self) -> bool {
+        match self.link {
+            Link::Following => true,
+            Link::Waiting(_) => self.drop_said == DropSaid::No,
+            Link::Reconnecting | Link::Lost | Link::Refused(_) => false,
+        }
     }
 
     /// A saved session starts as [`Loading::Attaching`] until its replay
@@ -690,6 +716,7 @@ impl SessionView {
             command_refresh: CommandRefresh::default(),
             opening: None,
             link: Link::Following,
+            drop_said: DropSaid::No,
             attachments: 0,
             pace: Pace::CaughtUp,
             stopping_turn: None,
@@ -1656,6 +1683,7 @@ impl SessionView {
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => {}
             // Shown before: what it showed, and what was typed, stay.
             Err(error) if self.loading.drawn(&self.session).is_some() => {
+                self.forget_turn(cx);
                 self.set_link(Link::Refused(error.to_string()), window, cx);
             }
             Err(error) => {
@@ -1694,7 +1722,9 @@ impl SessionView {
         // The panel reads as the session shows again, unless it can't yet.
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
         let shown_again = let_go && self.link == Link::Following;
+        let follows_turn = self.follows_turn();
         self.link = Link::Following;
+        self.drop_said = DropSaid::No;
         self.refused = None;
         cx.notify();
         if !self.follows_again() {
@@ -1708,14 +1738,17 @@ impl SessionView {
         self.reported = None;
         self.command_refresh.reattached();
         self.composer.update(cx, ComposerState::reconnected);
-        // The turn under way, if any, is timed again from what the attach
-        // says: it may have ended meanwhile, or another begun. So may a
-        // question, which nothing dates.
-        self.busy_since = None;
+        // The turn under way, if any, may have ended meanwhile, or another
+        // begun: the session says so once it has caught up, and one that
+        // showed until now shows until then. So may a question, which
+        // nothing dates.
+        if follows_turn {
+            self.transcript.follow_again(TurnInstant::now());
+        } else {
+            self.forget_turn(cx);
+        }
         self.ended_above = false;
         self.waits = Waits::Unseen;
-        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.forget_turn(drawn, cx);
         self.settings.update(cx, |settings, cx| {
             settings.set_daemon(daemon.clone(), window, cx);
         });
@@ -1732,6 +1765,28 @@ impl SessionView {
             cursor: self.session.reattach(),
             observe: !self.attaches(),
         })
+    }
+
+    /// A prompt goes. A new session's attach may still be on its way, as when
+    /// the first message goes at once; [`Self::after_change`] then takes the
+    /// state for history. The turn this prompt starts is the next one all the
+    /// same: its echo can't come before it is sent.
+    fn expect_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let known = self.busy_since.is_some() && !self.transcript.is_followed_again();
+        if known || !self.session.is_replaying() {
+            return;
+        }
+        self.forget_turn(cx);
+        let now = TurnInstant::now();
+        self.busy_since = Some(now);
+        self.transcript.expect_turn(now);
+    }
+
+    /// Forgets the running turn, as nothing says now whether it runs on.
+    fn forget_turn(&mut self, cx: &mut Context<'_, Self>) {
+        self.busy_since = None;
+        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.forget_turn(drawn, cx);
     }
 
     /// The ssh link under the session stalled or dropped, and the app dials
@@ -1761,6 +1816,7 @@ impl SessionView {
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
         if self.link == Link::Following {
+            self.drop_said = DropSaid::No;
             self.refused = None;
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2123,6 +2179,9 @@ impl SessionView {
         let change = self
             .transcript
             .caught_up(state, now, self.session.entries(), cx);
+        if self.transcript.running_since().is_none() {
+            self.busy_since = None;
+        }
         match change {
             // Attached with a turn under way: it runs on.
             Some(TurnChange::Resumed(_)) => {
@@ -2136,7 +2195,6 @@ impl SessionView {
                 self.history_turn_began();
             }
             Some(TurnChange::Ended(turn)) => {
-                self.busy_since = None;
                 // No turn ended if its prompt never came, but one did if its
                 // prompt is only in older history.
                 self.ended_above = (turn.is_some() || unopened)
@@ -2427,15 +2485,7 @@ impl SessionView {
         let prompt = Rc::new(prompt);
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
-        // A new session's attach may still be on its way, as when the first
-        // message goes at once; `after_change` then takes the state for
-        // history. The turn this prompt starts is the next one all the
-        // same: its echo can't come before it is sent.
-        if self.session.is_replaying() && self.busy_since.is_none() {
-            let now = TurnInstant::now();
-            self.busy_since = Some(now);
-            self.transcript.expect_turn(now);
-        }
+        self.expect_turn(cx);
         self.after_change(window, cx);
 
         let daemon = self.daemon.clone();

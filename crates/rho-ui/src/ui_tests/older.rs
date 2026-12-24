@@ -255,6 +255,15 @@ pub(super) fn check_landing(ui: &mut Harness, case: Case) {
     );
 }
 
+/// [`check_landing`], and the entries that landed.
+fn land(ui: &mut Harness, case: Case) -> Vec<Entry> {
+    let had = ui.session().entries().len();
+    check_landing(ui, case);
+    let session = ui.session();
+    let entries = session.entries();
+    entries[..entries.len() - had].to_vec()
+}
+
 /// As pages of older history land, what is on screen moves by as much as the
 /// user scrolls between two frames and no more, wherever they read: on the row
 /// that stands for the rest, on the work the page joins, which folds once its
@@ -276,9 +285,12 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
         (1, 10., &[], 2, &[Wheel(30.)]),
         (40, 0., &[Wheel(900.)], 0, &[Wheel(-600.)]),
     ];
+    let mut joins = false;
     for case in cases {
-        check_landing(&mut ui, case);
+        let page = land(&mut ui, case);
+        joins |= matches!(page.first(), Some(first) if !matches!(first, Entry::User(_)));
     }
+    assert!(joins, "no page started in the middle of a turn");
 }
 
 /// A reply over 4 KiB is empty until it is parsed in the background, after
@@ -293,9 +305,12 @@ fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
     };
     let mut ui = open_paused("paging-long", script);
     // Where a page ends in its turn varies: some end with a reply.
+    let mut replied = false;
     for _ in 0..6 {
-        check_landing(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+        let page = land(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+        replied |= matches!(page.last(), Some(Entry::Agent(reply)) if reply.text().len() > 4096);
     }
+    assert!(replied, "no page ended with a long reply");
 }
 
 /// A jump to a prompt as its page lands reads that prompt: it stays as the
