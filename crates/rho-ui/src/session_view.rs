@@ -576,6 +576,8 @@ pub(crate) struct SessionView {
     /// The session's conversation tree, and the moves along it that its
     /// messages offer; see [`history`].
     history: history::History,
+    /// The conversation tree as the turn rail shows it.
+    rail: turns::RailTree,
 }
 
 /// What a session's title bar reads besides the session.
@@ -712,6 +714,7 @@ impl SessionView {
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
+            rail: turns::RailTree::default(),
         };
         view.initialize(window, cx);
         view
@@ -2096,15 +2099,7 @@ impl SessionView {
             None => {}
         }
         self.keep_pace(cx);
-        if let Some(mcp) = &self.mcp {
-            let refused = self.unavailable(Capability::McpReload);
-            mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
-            if busy {
-                mcp.update(cx, McpStatus::turn_began);
-            } else {
-                mcp.update(cx, McpStatus::turn_ended);
-            }
-        }
+        self.sync_mcp(cx);
         if !self.session.waits_on_person() {
             self.waits = Waits::Nothing;
         } else if self.waits == Waits::Nothing {
@@ -2123,9 +2118,25 @@ impl SessionView {
         }
         self.send_held(window, cx);
         self.discard_when_idle(cx);
+        self.read_rail_tree(cx);
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// Tells the MCP servers' status whether a turn runs, and whether the
+    /// session can reload them.
+    fn sync_mcp(&self, cx: &mut Context<'_, Self>) {
+        let Some(mcp) = &self.mcp else {
+            return;
+        };
+        let refused = self.unavailable(Capability::McpReload);
+        mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
+        if self.is_busy() {
+            mcp.update(cx, McpStatus::turn_began);
+        } else {
+            mcp.update(cx, McpStatus::turn_ended);
         }
     }
 

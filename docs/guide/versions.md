@@ -26,5 +26,6 @@ For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [syncing settings](./machines#syncing-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
+| 3.32 | Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. |
 
 Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists an older one once an update is out.
