@@ -113,7 +113,8 @@ fn a_phone_sends_by_tap_whichever_key_sends() {
     ui.wait_until("the turn", |window, _, _| {
         is_visible(window, "composer-stop")
     });
-    assert_eq!(ui.fake().prompts("s1"), 1);
+    // Stop shows before the daemon has the prompt.
+    ui.wait_for_daemon("the prompt", |fake| fake.prompts("s1") == 1);
     assert!(!shows(&mut ui, "composer-send"), "nothing to send");
 
     // The fake's model never reads the steer "wait", so the turn goes on.
