@@ -350,7 +350,6 @@ gpui_kit::assets::icon_assets!(
         GitPullRequestDraft,
         GitPullRequestClosed,
         GitMerge,
-        GitMergeConflict,
         CircleMinus,
         CircleSlash,
         MessageSquare,

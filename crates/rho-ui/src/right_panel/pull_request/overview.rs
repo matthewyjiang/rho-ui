@@ -488,7 +488,7 @@ fn note_shown(note: Note, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
         Note::Checks(Check::Running) => ("CI running", Lucide::CircleDashed, muted),
         Note::Checks(Check::Passed) => ("CI passed", Lucide::CircleCheck, theme.success),
         Note::Checks(Check::Unknown) => ("CI unknown", Lucide::CircleQuestionMark, muted),
-        Note::Conflicts => ("Conflicts", Lucide::GitMergeConflict, theme.warning),
+        Note::Conflicts => ("Conflicts", Lucide::TriangleAlert, theme.warning),
         Note::Ready => ("Ready to merge", Lucide::GitMerge, theme.success),
     }
 }
