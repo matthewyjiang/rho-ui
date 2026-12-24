@@ -1737,7 +1737,7 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
                 .try_find(id)
                 .and_then(|found| found.label().map(str::to_owned))
         };
-        label("live-line").is_some_and(|line| line.starts_with("Rate limited, retrying in "))
+        label("live-line").is_some_and(|line| line == "Rate limited, retrying")
             && label("plan").as_deref() == Some("Todo 1 of 3")
     });
     ui.act(|window, _| {

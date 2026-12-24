@@ -17,10 +17,9 @@ use crate::fold::Folding;
 use crate::work::{self, Disclosure};
 
 /// How a finished turn's working shows.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Working {
     /// Behind the turn's line.
-    #[default]
     Folded,
     /// The same, folded out of the person's sight.
     Past,

@@ -485,25 +485,21 @@ fn delay_text(delay: Delay) -> String {
 
 fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
     let theme = cx.theme();
-    let (icon, text, key) = match now {
-        Now::Working(doing) => {
-            let text = doing.text();
-            (ring(theme.foreground), text.clone(), text)
-        }
-        // Its countdown is no new word.
-        Now::Held(delay) => (
-            still(Lucide::Hourglass, theme.muted_foreground),
-            delay_text(delay).into(),
-            format!("{:?}", std::mem::discriminant(&delay)).into(),
-        ),
-        Now::Asking => {
-            let text = SharedString::from("Waiting for an answer");
-            (
-                still(Lucide::Hourglass, theme.muted_foreground),
-                text.clone(),
-                text,
-            )
-        }
+    let waits = || still(Lucide::Hourglass, theme.muted_foreground);
+    let (icon, text) = match now {
+        Now::Working(doing) => (ring(theme.foreground), doing.text()),
+        Now::Held(delay) => (waits(), delay_text(delay).into()),
+        Now::Asking => (waits(), "Waiting for an answer".into()),
+    };
+    // The same without a countdown, which would be read out, and fade in, as
+    // it ticks.
+    let name: SharedString = match now {
+        Now::Held(Delay::Retrying { reason, .. }) => delay_text(Delay::Retrying {
+            reason,
+            until: None,
+        })
+        .into(),
+        _ => text.clone(),
     };
     // A countdown is time enough.
     let counts = matches!(now, Now::Held(Delay::Retrying { until: Some(_), .. }));
@@ -513,8 +509,7 @@ fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
     h_flex()
         .id("live-line")
         .test_support()
-        // Without the time, which would be read out as it ticks.
-        .aria_label(text.clone())
+        .aria_label(name.clone())
         .h(LINE)
         .w_full()
         .gap(space::PART)
@@ -530,7 +525,7 @@ fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
         )
         // A new word fades in.
         .child(div().min_w_0().truncate().child(text).with_animation(
-            ElementId::Name(key),
+            ElementId::Name(name),
             Animation::new(theme.motion_tokens().duration_normal),
             |word, shown| word.opacity(0.35 + 0.65 * shown),
         ))
