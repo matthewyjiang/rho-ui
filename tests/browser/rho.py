@@ -3,6 +3,7 @@ front of it, as the page's user has."""
 
 import functools
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -82,7 +83,8 @@ class Machine:
         desktop's half of `views.json` has no `rho` to ask."""
         status = {"pid": 7, "socket": self.daemon.socket}
         check = {"current": "9.9.9", "latest": latest, "update_available": True, "needs_terminal": False}
-        self.rho.write_text(f"""#!/bin/sh
+        new = self.rho.with_suffix(".new")
+        new.write_text(f"""#!/bin/sh
 echo "$*" >> "$HOME/rho-runs"
 case "$*" in
   'daemon status --json') echo '{json.dumps(status)}' ;;
@@ -90,7 +92,9 @@ case "$*" in
   update*) {f"echo '{json.dumps(check)}'" if latest else "exit 2"} ;;
 esac
 """)
-        self.rho.chmod(0o755)
+        new.chmod(0o755)
+        # The server may be starting the old one, which can't be written to then.
+        os.replace(new, self.rho)
 
     def stop(self):
         if self.server:
