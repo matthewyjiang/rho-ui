@@ -642,18 +642,6 @@ impl Scroll {
     /// Scrolls to what is drawn at `at`, if it isn't in view, with
     /// [`CLEAR`] around it.
     pub(super) fn show(&self, at: Bounds<Pixels>, window: &Window, cx: &mut App) {
-        if let Some(distance) = self.out_of_view(at, window, cx) {
-            self.by(distance, cx);
-        }
-    }
-
-    /// How far [`Self::show`] scrolls to what is drawn at `at`, if it does.
-    pub(super) fn out_of_view(
-        &self,
-        at: Bounds<Pixels>,
-        window: &Window,
-        cx: &App,
-    ) -> Option<Pixels> {
         let clear = CLEAR.to_pixels(window.rem_size());
         let view = self.view.get();
         // Kit fades the bottom out, but at the end.
@@ -663,12 +651,19 @@ impl Scroll {
             Pixels::ZERO
         };
         if at.top() < view.top() {
-            Some(at.top() - view.top() - clear)
+            self.by(at.top() - view.top() - clear, cx);
         } else if at.bottom() > view.bottom() - faded {
-            Some(at.bottom() - view.bottom() + clear)
-        } else {
-            None
+            self.by(at.bottom() - view.bottom() + clear, cx);
         }
+    }
+
+    /// Whether [`Self::show`] leaves the list where it is for what is drawn at
+    /// `at`, wherever that is. For as the list is drawn, when it can't be
+    /// asked.
+    pub(super) fn is_clear(&self, at: Bounds<Pixels>, window: &Window) -> bool {
+        let clear = CLEAR.to_pixels(window.rem_size());
+        let view = self.view.get();
+        at.top() >= view.top() && at.bottom() <= view.bottom() - clear
     }
 }
 

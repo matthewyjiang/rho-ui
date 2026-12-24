@@ -68,8 +68,8 @@ impl Keys {
         let scroll = self.scroll.clone();
         line.on_prepaint(move |bounds, window, cx| {
             if bounds.intersects(&window.content_mask().bounds) {
-                let whole = scroll.out_of_view(bounds, window, cx).is_none();
-                seen.borrow_mut().push((action, whole));
+                seen.borrow_mut()
+                    .push((action, scroll.is_clear(bounds, window)));
             }
             if !is_at {
                 return;
