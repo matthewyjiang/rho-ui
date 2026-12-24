@@ -41,12 +41,15 @@ mod joins;
 mod link_all;
 mod links;
 mod presence;
+mod setup;
 pub(crate) use add::{AddError, Verified};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
+pub(crate) use link_all::{link_problem, listen_notes, Links, Peer, Step, Via};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
+pub(crate) use setup::{sign_ins, Copied, Phase, Setup, Setups, SignIn};
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
@@ -843,9 +846,6 @@ pub(crate) struct Machines {
     /// Retry storage without asking the destination to issue another key.
     #[cfg(not(target_family = "wasm"))]
     unkept: HashMap<rho_ui_core::DaemonId, (rho_ui_core::Added, Vec<rho_ui_core::LocalNetwork>)>,
-    /// Each machine being linked with the machines another is linked
-    /// with ([`Self::link_all`]).
-    link_alls: HashMap<MachineId, link_all::LinkAll>,
 }
 
 impl EventEmitter<DaemonAction> for Machines {}
@@ -973,7 +973,6 @@ impl Machines {
         self.mesh.retain(|id, _| kept(id));
         self.work.retain(|id, _| kept(id));
         self.joins.retain(|id, _| kept(id));
-        self.link_alls.retain(|id, _| kept(id));
     }
 
     /// Whether rho-ui is a page of `rho-ui serve`, so that even

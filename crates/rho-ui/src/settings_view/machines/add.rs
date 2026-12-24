@@ -11,7 +11,7 @@ use rho_ui_core::{BridgePaste, LocalNetwork};
 use self::connect::{Action, Problem};
 use super::bridge::{keychain_note, read_paste, Note, Unkept};
 use super::{ssh_host_problem, Inspected, SettingsView};
-use crate::machines::{AddError, MachineId};
+use crate::machines::{AddError, MachineId, Setups};
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
@@ -175,9 +175,16 @@ impl SettingsView {
     }
 
     fn connected(&mut self, id: MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let begun = Setups::shared(cx)
+            .is_some_and(|setups| setups.update(cx, |setups, cx| setups.begin(&id, cx)));
         self.machines.add = AddFields::new(window, cx);
         if self.machines.inspected == Some(Inspected::AddMachine) {
-            self.inspect(Some(Inspected::Machine(id)), cx);
+            let next = if begun {
+                Inspected::SetUp(id)
+            } else {
+                Inspected::Machine(id)
+            };
+            self.inspect(Some(next), cx);
         }
     }
 

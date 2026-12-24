@@ -66,7 +66,7 @@ fn reveal(ui: &mut Harness, id: &str) {
 }
 
 /// Reveals element `id`, then clicks it.
-fn click_revealed(ui: &mut Harness, id: &'static str) {
+pub(super) fn click_revealed(ui: &mut Harness, id: &'static str) {
     reveal(ui, id);
     ui.click(id);
 }
