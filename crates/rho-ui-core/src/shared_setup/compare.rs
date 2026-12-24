@@ -11,7 +11,8 @@ use crate::MachineId;
 /// Several machines' settings, compared.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Comparison {
-    /// The labels of the settings that do the same on every machine.
+    /// The labels of the settings that do the same on every machine, one for
+    /// a group that changes together.
     pub matching: Vec<String>,
     /// The others, each with its [`Answer`].
     pub differences: Vec<Difference>,
@@ -27,6 +28,7 @@ pub(super) struct Matched {
     pub(super) value: SharedValue,
     /// What each machine has, which may name a default another leaves unset.
     pub(super) machines: Vec<(MachineId, SharedValue)>,
+    is_bypass: bool,
 }
 
 /// A setting, or a group that changes together, that differs.
@@ -64,6 +66,7 @@ pub struct Choice {
     /// It in words.
     pub text: String,
     pub(super) value: SharedValue,
+    is_bypass: bool,
 }
 
 /// What a person wants for a [`Difference`].
@@ -85,6 +88,8 @@ pub struct Change {
     pub from: String,
     /// What it gets.
     pub to: String,
+    /// Whether that turns on Bypass, in which nothing asks a person first.
+    pub turns_on_bypass: bool,
 }
 
 /// What the answers change on one machine.
@@ -139,6 +144,11 @@ impl Comparison {
             let [(_, first, _), _, ..] = held.as_slice() else {
                 continue;
             };
+            // On any of them, as their defaults may differ.
+            let is_bypass = |value: &SharedValue| {
+                let mut readings = held.iter().map(|(_, reading, _)| reading);
+                readings.any(|reading| reading.is_bypass(value))
+            };
             let mut values: Vec<&SharedValue> = Vec::new();
             let machines: Vec<MachineValue> = held
                 .iter()
@@ -169,9 +179,9 @@ impl Comparison {
                 sides.all(|side| first.specs.same(&side.value, value))
             };
             if let ([value], true) = (values.as_slice(), values.iter().all(is_shared)) {
-                let labels = row.members.iter().map(|member| first.label(member));
-                comparison.matching.extend(labels);
+                comparison.matching.push(first.label(&row.item));
                 comparison.matched.push(Matched {
+                    is_bypass: is_bypass(value),
                     item: row.item,
                     value: shared.first().map_or(*value, |side| &side.value).clone(),
                     machines: held
@@ -192,6 +202,7 @@ impl Comparison {
                 .map(|value| Choice {
                     text: first.specs.text(&row.item, value, &values),
                     value: (*value).clone(),
+                    is_bypass: is_bypass(value),
                 })
                 .collect();
             comparison.differences.push(Difference {
@@ -243,6 +254,7 @@ impl Comparison {
                     label: difference.label.clone(),
                     from: from.text.clone(),
                     to: to.text.clone(),
+                    turns_on_bypass: to.is_bypass && !from.is_bypass,
                 };
                 match changed.iter_mut().find(|m| m.machine == held.machine) {
                     Some(machine) => machine.changes.push(change),
@@ -255,6 +267,16 @@ impl Comparison {
             }
         }
         changed
+    }
+
+    /// Whether the permission mode the machines are to share is Bypass, be it
+    /// chosen or what they all have already.
+    pub fn shares_bypass(&self) -> bool {
+        let chosen = |difference: &Difference| match difference.answer {
+            Answer::KeepSeparate => false,
+            Answer::Use(at) => difference.choices.get(at).is_some_and(|c| c.is_bypass),
+        };
+        self.matched.iter().any(|matched| matched.is_bypass) || self.differences.iter().any(chosen)
     }
 
     /// What the answers change on machines that sync but aren't compared, as

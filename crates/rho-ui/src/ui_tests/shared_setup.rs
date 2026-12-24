@@ -12,6 +12,7 @@ use rho_ui_core::{
 use super::configured::{scroll_page, End};
 use super::remote_machines::socket;
 use super::*;
+use crate::session_settings::BYPASS_ALLOWS;
 
 pub(super) const PERMISSION_MODE: &str = "behavior.permission_mode";
 
@@ -196,7 +197,11 @@ fn machines_are_compared_then_sync_then_stop() {
     ui.settle();
     shots(&mut ui, "confirm");
     let changes = "Permission mode: Supervised → Bypass";
-    ui.act(|window, _| assert!(labels(window).iter().any(|label| label == changes)));
+    ui.act(|window, _| {
+        assert!(labels(window).iter().any(|label| label == changes));
+        let warning = label_of(window, "sync-bypass");
+        assert_eq!(warning.as_deref(), Some(BYPASS_ALLOWS));
+    });
     ui.click("sync-settings-cancel");
     ui.settle();
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("supervised")));
@@ -293,6 +298,10 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
         machine(SharedSettings::Served),
         machine(SharedSettings::Served),
     );
+    // The mode they all have is shared too, so the question says what it does.
+    for fake in [&local, &node0, &lab] {
+        fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    }
     for (first, second) in [(&local, &node0), (&local, &lab)] {
         first.link_with(second);
         futures::executor::block_on(sync_both(first, second));
@@ -327,6 +336,12 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
     ui.settle();
+    shots(&mut ui, "confirm-bypass");
+    ui.act(|window, _| {
+        let warning = label_of(window, "sync-bypass");
+        let says = format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}");
+        assert_eq!(warning, Some(says));
+    });
     ui.click("sync-settings-confirm");
     ui.wait_until("the machines synced again", |window, _, _| {
         is_visible(window, "sync-settings-status")

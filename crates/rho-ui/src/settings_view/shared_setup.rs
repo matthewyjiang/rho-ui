@@ -42,6 +42,7 @@ use crate::{
     experimental::SYNC_SETTINGS,
     machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
     rho_settings::RhoSettings,
+    session_settings::BYPASS_ALLOWS,
     settings::update,
     shared_setup::{Leftover, SharedSetup},
     updates::UpdateRho,
@@ -866,6 +867,11 @@ fn ask_to_sync(
     let changes = comparison.changes();
     let later = comparison.changes_later(&entity.read(cx).overview(cx));
     let later: Vec<SharedString> = later.iter().map(later_words).collect();
+    // Said beside each change to it, or once where no line has it.
+    let bypass_comes_along = comparison.shares_bypass()
+        && !changes
+            .iter()
+            .any(|machine| machine.changes.iter().any(|change| change.turns_on_bypass));
     let count = ticked.len();
     let (view, ticked) = (view.clone(), ticked.to_vec());
     let cancel = cx.focus_handle();
@@ -917,6 +923,12 @@ fn ask_to_sync(
                                 })),
                         )
                     })
+                    .when(bypass_comes_along, |this| {
+                        this.child(bypass_warning(
+                            format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}"),
+                            cx,
+                        ))
+                    })
                     .child(
                         div()
                             .text_color(muted)
@@ -930,6 +942,18 @@ fn ask_to_sync(
             )
     });
     cancel.focus(window, cx);
+}
+
+/// `text`, which says what Bypass allows.
+fn bypass_warning(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let text = text.into();
+    div()
+        .id("sync-bypass")
+        .test_support()
+        .aria_label(text.clone())
+        .text_color(cx.theme().warning)
+        .child(text)
+        .into_any_element()
 }
 
 /// What changes on machines that sync but aren't compared now.
@@ -969,7 +993,7 @@ fn changed(machine: &MachineChanges, cx: &App) -> AnyElement {
         )
         .children(machine.changes.iter().enumerate().map(|(ix, change)| {
             let values = format!("{} → {}", change.from, change.to);
-            h_flex()
+            let line = h_flex()
                 .id(("sync-change", ix))
                 .test_support()
                 .aria_label(format!("{}: {values}", change.label))
@@ -982,7 +1006,11 @@ fn changed(machine: &MachineChanges, cx: &App) -> AnyElement {
                         .text_color(muted)
                         .child(change.label.clone()),
                 )
-                .child(div().min_w_0().child(values))
+                .child(div().min_w_0().child(values));
+            let warning = change
+                .turns_on_bypass
+                .then(|| bypass_warning(BYPASS_ALLOWS, cx));
+            v_flex().child(line).children(warning)
         }))
         .into_any_element()
 }

@@ -281,7 +281,11 @@ fn a_comparison_lists_what_its_answers_change() {
         separate(2, value(Some(85), Some(50))),
     ]);
     let comparison = Comparison::new(&same);
-    assert_eq!(comparison.matching, ["Compact target", "Compact threshold"]);
+    assert_eq!(
+        comparison.matching,
+        ["Compact threshold"],
+        "a group counts once"
+    );
     assert_eq!(comparison.differences, []);
 
     let differ = |third| {
@@ -310,6 +314,7 @@ fn a_comparison_lists_what_its_answers_change() {
                 label: "Compact threshold".to_owned(),
                 from: "70%, target 40%".to_owned(),
                 to: "85%, target 50%".to_owned(),
+                turns_on_bypass: false,
             }],
         }]
     );
@@ -583,4 +588,45 @@ fn a_looser_value_asks_a_sleeping_machine() {
             "{key}: {from} to {to}"
         );
     }
+}
+
+/// Bypass is told of before machines share it, also where it is only the
+/// default nobody set, and where they all have it already.
+#[test]
+fn bypass_is_told_of_also_as_a_default() {
+    let key = SettingKey::new("behavior.permission_mode");
+    let mode = |n, local: Option<&str>| {
+        let value = vec![match local {
+            Some(mode) => SettingChange::Set {
+                key: key.clone(),
+                value: SettingValue::Text(mode.to_owned()),
+            },
+            None => SettingChange::Reset { key: key.clone() },
+        }];
+        let item = SharedItem::new(
+            key.clone(),
+            Some(SharedLocal::new(value, None)),
+            Vec::new(),
+            SharedStatus::Separate,
+        );
+        let specs = vec![SettingSpec {
+            key: key.clone(),
+            kind: SettingKind::Text,
+            default: Some(SettingValue::Text("bypass".to_owned())),
+            ..percent(THRESHOLD, "Permission mode", 0)
+        }];
+        let setup = SharedSetup::new(Some(writer(n)), vec![item]);
+        Reading::new(setup, specs, Some(daemon(n)), Vec::new())
+    };
+    let both = |first, second| Comparison::new(&overview(vec![mode(1, first), mode(2, second)]));
+
+    let mut differ = both(Some("supervised"), None);
+    assert!(!differ.shares_bypass(), "nothing is chosen");
+    for (chosen, bypass) in [(0, false), (1, true)] {
+        differ.differences[0].answer = Answer::Use(chosen);
+        assert_eq!(differ.shares_bypass(), bypass);
+        assert_eq!(differ.changes()[0].changes[0].turns_on_bypass, bypass);
+    }
+    assert!(both(None, Some("bypass")).shares_bypass());
+    assert!(!both(Some("plan"), Some("plan")).shares_bypass());
 }

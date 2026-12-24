@@ -34,7 +34,7 @@ use rho_protocol::{
 };
 
 pub use crate::daemon::{Refusal, Stopped};
-use crate::{DaemonId, Grant, LinkState, MachineId, MachineLink};
+use crate::{DaemonId, Grant, LinkState, MachineId, MachineLink, PermissionMode};
 pub use compare::{
     Answer, Change, Choice, Comparison, Difference, Later, LaterChanges, MachineChanges,
     MachineValue,
@@ -123,6 +123,15 @@ impl Reading {
     ) -> Option<&'a SettingValue> {
         let change = value.iter().find(|change| change.key() == key)?;
         self.specs.effect(change)
+    }
+
+    /// Whether `value`, one of a whole group, has this machine in Bypass, in
+    /// which nothing asks a person first. A value may leave the mode at its
+    /// default, which is Bypass in Rho.
+    pub fn is_bypass(&self, value: &SharedValue) -> bool {
+        let mode = self.value_of(value, &SettingKey::new("behavior.permission_mode"));
+        matches!(mode, Some(SettingValue::Text(mode))
+            if PermissionMode::from_slug(mode) == Some(PermissionMode::Bypass))
     }
 
     /// Takes in a setting as a call that changed it answered, until the
