@@ -181,7 +181,7 @@ fn menu(ui: &mut Harness) -> Vec<String> {
 }
 
 /// How many notices the window shows.
-fn notices(ui: &mut Harness) -> usize {
+pub(super) fn notices(ui: &mut Harness) -> usize {
     ui.frame();
     read(ui, |window, cx| window.notifications(cx).len())
 }

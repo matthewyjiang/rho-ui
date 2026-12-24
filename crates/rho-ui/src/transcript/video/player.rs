@@ -1,6 +1,6 @@
 //! Present the picture at the sound output's played-through sample.
 
-use super::{button, Viewer};
+use super::{button, Failure, Viewer};
 use crate::design::space;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -168,7 +168,7 @@ impl Player {
         generation: u64,
         w: &mut Window,
         cx: &mut Context<'_, Viewer>,
-    ) -> Result<AnyElement, SharedString> {
+    ) -> Result<AnyElement, Failure> {
         let now = self.output.snapshot();
         if matches!(now.state, State::Playing | State::Preparing) {
             w.request_animation_frame();
@@ -195,10 +195,10 @@ impl Player {
                 ("video-pause", "Pause", Lucide::Pause, Playback::pause)
             }
             State::Failed(AudioError::Library) => {
-                return Err("The video’s sound needs PulseAudio’s client library, libpulse, on this computer. Install it, then play again.".into())
+                return Err(Failure::Refused("The video’s sound needs PulseAudio’s client library, libpulse, on this computer. Install it, then play again.".into()))
             }
-            State::Failed(why) => return Err(why.to_string().into()),
-            State::Closed => return Err("Playback stopped.".into()),
+            State::Failed(why) => return Err(Failure::Refused(why.to_string().into())),
+            State::Closed => return Err(Failure::Other("Playback stopped.".into())),
         };
         let toggle = button(id, label, icon).on_click(cx.listener(move |view, _, _, cx| {
             if !view.valid(generation, cx) {

@@ -65,24 +65,24 @@ struct Codec {
     }
 };
 
-bool write_frame(const Picture &f, uint16_t w, uint16_t h, void *dest, size_t i) {
+bool write_frame(const Picture &f, uint16_t w, uint16_t h, void *dest) {
     if (!w) {
         // Planar samples have one plane per channel: a second is not mono.
         if (!f.data[0] || f.data[1] || f.linesize[0] < 1024 * int(sizeof(float)) || f.format != fltp || f.nb_samples != 1024) return false;
         auto *source = reinterpret_cast<const float *>(f.data[0]);
-        auto *pcm = static_cast<int16_t *>(dest) + i * 1024;
+        auto *pcm = static_cast<int16_t *>(dest);
         for (int n = 0; n < 1024; ++n) {
             if (!std::isfinite(source[n])) return false;
             pcm[n] = static_cast<int16_t>(std::fmin(32767, std::fmax(-32768, source[n]*32768)));
         }
         return true;
     }
-    if (f.width != w || f.height != h || f.format != yuv420p) return false;
+    if (f.width != w || f.height != h || (f.format != yuv420p && f.format != yuvj420p)) return false;
     for (int plane = 0; plane < 3; ++plane) {
         if (!f.data[plane] || f.linesize[plane] < (plane ? w/2 : w)) return false;
     }
     const size_t pixels = size_t(w) * h;
-    auto *dst = static_cast<uint8_t *>(dest) + i * pixels * 3 / 2;
+    auto *dst = static_cast<uint8_t *>(dest);
     for (ptrdiff_t y = 0; y < h; ++y) memcpy(dst + y*w, f.data[0] + y*f.linesize[0], w);
     for (ptrdiff_t y = 0; y < h/2; ++y) for (int x = 0; x < w/2; ++x) {
         dst[pixels+y*w+2*x] = f.data[1][y*f.linesize[1]+x];
@@ -108,11 +108,13 @@ struct Decoder {
         if (data) memcpy(data, src.data, src.len);
         return data;
     }
-    int send(Packet src, const Track &track) {
+    // `tag` comes back with the packet's picture or sound.
+    int send(Packet src, int64_t tag, const Track &track) {
         auto *data = padded(src);
         if (!data) return failed;
         int rc = api.av_packet_from_data(packet, data, int(src.len));
         if (rc < 0) { api.av_free(data); return rc; }
+        memcpy(reinterpret_cast<uint8_t *>(packet) + packet_pts, &tag, sizeof tag);
         rc = track.stopped() ? failed : api.avcodec_send_packet(context, packet);
         api.av_packet_unref(packet);
         return rc;
@@ -122,11 +124,11 @@ struct Decoder {
         memcpy(&value, reinterpret_cast<const uint8_t *>(frame) + offset, sizeof value);
         return value;
     }
-    bool write(uint16_t w, uint16_t h, void *dest, size_t i) const {
+    bool write(uint16_t w, uint16_t h, void *dest) const {
         if ((field<int>(version.flags) & corrupt) || field<int>(version.decode_error_flags)) return false;
         int64_t rate = 0;
         if (!w && (api.av_opt_get_int(context, "ar", 0, &rate) < 0 || rate != 48000)) return false;
-        return write_frame(field<Picture>(0), w, h, dest, i);
+        return write_frame(field<Picture>(0), w, h, dest);
     }
     // The decoder's setup data. FFmpeg copies it into the context itself.
     int configure(Packet config) const {
@@ -145,27 +147,39 @@ struct Decoder {
         if (!context || !frame || !packet) return failed;
         // Include aligned frame strides: libavcodec 58 requested 192x90
         // for a 160x90 clip, beyond the coded macroblock width.
-        if (api.av_opt_set_int(context, "threads", 1, 0) < 0 ||
+        // Without `strict`, a stream that doesn't say how far its pictures are
+        // reordered loses the first ones: libavcodec learns it as it goes.
+        if (api.av_opt_set_int(context, "threads", 1, 0) < 0 || api.av_opt_set_int(context, "strict", 1, 0) < 0 ||
             (w && api.av_opt_set_int(context, "max_pixels", int64_t((w+63)&~63) * ((h+15)&~15), 0) < 0)) return failed;
         int rc = configure(track.config);
         if (rc) return rc;
         if (track.stopped()) return failed;
         rc = api.avcodec_open2(context, codec, nullptr);
         if (rc < 0) return may_be_stub ? no_avc : rc;
-        size_t out = 0;
+        auto *pcm = static_cast<int16_t *>(dest);
+        size_t blocks = 0;
+        Frames frames(track, dest, size_t(w) * h * 3 / 2);
         for (size_t i = 0; i <= track.count; ++i) {
             if (track.stopped()) return failed;
-            rc = i == track.count ? api.avcodec_send_packet(context, nullptr) : send(track.packets[i], track);
+            rc = i == track.count ? api.avcodec_send_packet(context, nullptr) : send(track.packets[i], w ? int64_t(track.places[i]) : 0, track);
             if (rc != 0) return rc;
             for (;;) {
                 if (track.stopped()) return failed;
                 rc = api.avcodec_receive_frame(context, frame);
                 if (rc != 0) break;
-                if (track.stopped() || out >= track.count || !write(w, h, dest, out++)) return failed;
+                if (track.stopped()) return failed;
+                if (w) {
+                    uint8_t *output;
+                    auto result = frames.take(size_t(field<int64_t>(frame_pts)), output);
+                    if (result == Frames::skip) continue;
+                    if (result == Frames::wrong || !write(w, h, output)) return failed;
+                } else if (blocks >= track.count || !write(0, 0, pcm + blocks++ * 1024)) {
+                    return failed;
+                }
             }
             if (rc != (i == track.count ? end_of_file : -EAGAIN)) return failed;
         }
-        return out == track.count ? ok : failed;
+        return (w ? !frames.missing() : blocks == track.count) ? ok : failed;
     }
 };
 
@@ -181,7 +195,7 @@ int decode(const Codec &api, const Version &version, uint16_t w, uint16_t h, Tra
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *dest, OutputError *) {
+int rho_media_decode(uint16_t w, uint16_t h, Track track, void *dest, OutputError *) {
     int missing = no_library;
     // Another version or folder may have the decoder that one lacks.
     for (auto &version : versions) for (auto &place : places) {
@@ -199,5 +213,5 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *dest, Ou
     return missing;
 }
 #else
-int rho_media_decode(uint16_t, uint16_t, size_t, Track, void *, OutputError *) { return no_arch; }
+int rho_media_decode(uint16_t, uint16_t, Track, void *, OutputError *) { return no_arch; }
 #endif

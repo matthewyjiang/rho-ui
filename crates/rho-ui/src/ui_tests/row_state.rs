@@ -15,7 +15,7 @@ use super::{
     is_usable, is_visible, keep,
     older::{land_page, open_old_paused, open_paused, places},
     select_past_view::{clicks_at, copied, letter_below},
-    Harness, Projects,
+    video, Harness, Projects,
 };
 
 /// A reply with a video that can't be read: Play says so, which needs no
@@ -76,6 +76,7 @@ fn play(ui: &mut Harness) {
 /// A video the user opened stays open as a page of older history lands.
 #[test]
 fn an_open_video_stays_as_older_history_lands() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-page", Script::default());
     deliver(&mut ui, REPLY);
     play(&mut ui);
@@ -90,6 +91,7 @@ fn an_open_video_stays_as_older_history_lands() {
 /// view and what is selected stay too.
 #[test]
 fn an_open_video_out_of_view_stays_as_older_history_lands() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-held-page", Script::default());
     deliver(&mut ui, &format!("{REPLY}\n\nAfter the video."));
     play(&mut ui);
@@ -237,6 +239,7 @@ fn a_found_step_stays_as_older_history_joins_it() {
 /// and closed, and what is under the row stays where it is read.
 #[test]
 fn a_video_at_the_top_moves_nothing_under_it() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-top", Script::default());
     deliver(&mut ui, REPLY);
     let video = ui.session().entries().len() - 1;

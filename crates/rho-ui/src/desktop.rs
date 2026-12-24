@@ -55,8 +55,31 @@ pub(crate) fn hand(handed: Handed, cx: &App) {
 pub(crate) enum FileAct {
     /// Open the file in the app the system opens it with.
     Open,
+    /// Open an MP4 so. A reply names it, and Play follows symbolic links, so
+    /// this opens the file they lead to, and only if that is an MP4 too.
+    OpenVideo,
     /// Show the file in the system's file manager.
     Show,
+}
+
+/// The file `path` leads to, if `act` is for it; else why not.
+fn found(path: PathBuf, act: FileAct) -> Result<PathBuf, &'static str> {
+    let gone = "It no longer exists.";
+    let path = match act {
+        FileAct::Open | FileAct::Show => path,
+        FileAct::OpenVideo => {
+            let path = rho_ui_core::platform::canonicalize(&path).map_err(|_| gone)?;
+            if !(path.extension()).is_some_and(|kind| kind.eq_ignore_ascii_case("mp4")) {
+                return Err("It leads to a file whose name doesn’t end in .mp4.");
+            }
+            path
+        }
+    };
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(gone)
+    }
 }
 
 /// Hands the file at `path` on this machine, `/` between names, to the
@@ -69,30 +92,20 @@ pub(crate) fn hand_file(path: &str, act: FileAct, window: &mut Window, cx: &mut 
     } else {
         path.to_owned()
     });
-    let there = cx.background_spawn({
-        let path = path.clone();
-        async move { path.is_file() }
-    });
+    let name = path
+        .file_name()
+        .map_or_default(|name| name.to_string_lossy().into_owned());
+    let found = cx.background_spawn(async move { found(path, act) });
     window
         .spawn(cx, async move |cx| {
-            let there = there.await;
-            let _ = cx.update(|window, cx| {
-                if !there {
-                    let name = path
-                        .file_name()
-                        .map_or_default(|name| name.to_string_lossy());
-                    let title = match act {
-                        FileAct::Open => format!("Couldn't open {name}"),
-                        FileAct::Show => format!("Couldn't show {name}"),
-                    };
-                    failure::tell(title, "It no longer exists.", window, cx);
-                    return;
-                }
-                let handed = match act {
-                    FileAct::Open => Handed::File(path),
-                    FileAct::Show => Handed::Shown(path),
-                };
-                hand(handed, cx);
+            let found = found.await;
+            let (verb, handed): (_, fn(PathBuf) -> Handed) = match act {
+                FileAct::Open | FileAct::OpenVideo => ("open", Handed::File),
+                FileAct::Show => ("show", Handed::Shown),
+            };
+            let _ = cx.update(|window, cx| match found {
+                Ok(path) => hand(handed(path), cx),
+                Err(why) => failure::tell(format!("Couldn't {verb} {name}"), why, window, cx),
             });
         })
         .detach();
