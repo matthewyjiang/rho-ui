@@ -263,6 +263,24 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 
 
 @on_a_phone
+def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
+    # As iOS can leave one once its keyboard is gone, whatever its styles say.
+    page.tab.evaluate("""() => {
+        const below = document.createElement("div");
+        below.style.height = "50px";
+        document.documentElement.append(below);
+        scrollTo(0, 50);
+    }""")
+    assert page.tab.evaluate("scrollY") == 50
+    # The body cuts off what is under it.
+    ends = """() => {
+        const [app, body] = ["canvas", "body"].map((of) => document.querySelector(of).getBoundingClientRect());
+        return [app.top, body.bottom - app.bottom];
+    }"""
+    page.wait("the app to fit in what shows", lambda: page.tab.evaluate(ends) == [0, 0])
+
+
+@on_a_phone
 def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
     open_session_on_a_phone(page)
     page.tap("input-state")
