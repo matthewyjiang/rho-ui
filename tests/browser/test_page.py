@@ -232,6 +232,26 @@ def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
     assert page.value("composer") == "typed after"
 
 
+@on_a_phone
+def test_a_word_composed_again_is_replaced(page):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.type("say teh")
+    page.wait("the text", lambda: page.value("composer") == "say teh")
+    # Android's keyboards name the word that the caret is put in, and may then
+    # leave it. Chromium does that on Android alone, so this sends its events.
+    page.tab.evaluate("""for (const [type, data] of [["start", ""], ["update", "teh"], ["end", "teh"]])
+        document.activeElement.dispatchEvent(new CompositionEvent("composition" + type, { data }))""")
+    page.browser_tab.send("Input.imeSetComposition", {
+        "text": "the", "selectionStart": 3, "selectionEnd": 3, "replacementStart": 4, "replacementEnd": 7,
+    })
+    page.browser_tab.send("Input.insertText", {"text": "the"})
+    page.type(" word")
+    page.wait("the text", lambda: page.value("composer").endswith("word"))
+    assert page.value("composer") == "say the word"
+
+
 def test_text_without_a_key_follows_pasted_windows_lines(page):
     open_session(page)
     page.type("end")
