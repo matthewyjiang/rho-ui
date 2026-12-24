@@ -461,7 +461,7 @@ impl AgentsSurface {
         let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
-            .chain(sidebar::progress_mark(rollup, cx.theme()))
+            .chain(sidebar::progress_mark(&row_id, rollup, cx.theme()))
             .collect();
         let id = session.id.clone();
         let title = SharedString::from(session.display_title());

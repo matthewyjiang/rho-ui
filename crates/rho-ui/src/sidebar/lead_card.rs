@@ -22,7 +22,9 @@ use crate::machines::{MachineTag, SessionKey};
 use crate::pr_mark::{dot, state_shown};
 use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
-use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, Says, StreamKind};
+use crate::session_list::{
+    Check, LeadSummary, Phase, PrState, Progress, Rollup, Row, Says, StreamKind,
+};
 
 impl SidebarView {
     pub(super) fn render_lead(
@@ -312,7 +314,8 @@ pub(crate) fn rollup_line(
             _ => div().flex_shrink_0().child(label).into_any_element(),
         }
     });
-    let separated = progress.is_some() || rollup.check.is_some();
+    let separated = progress.is_some();
+    let check = rollup.check.filter(|_| !apart);
     let says = rollup.says.map(|says| {
         let (icon, color) = says_icon(says, theme);
         h_flex()
@@ -344,7 +347,7 @@ pub(crate) fn rollup_line(
                 .flex_shrink_0()
         }))
         .children(progress)
-        .children(rollup.check.map(|check| dot(check, theme)))
+        .children(check.map(|check| checks_dot(id, check, theme)))
         .when(separated && (says.is_some() || under.is_some()), |line| {
             line.child("·")
         })
@@ -359,18 +362,28 @@ fn gives_way(rollup: Rollup) -> bool {
     rollup.under.is_some() && matches!(rollup.progress, Some(Progress::Merged { .. }))
 }
 
-/// `rollup`'s progress, where a narrow row drops it before the count of
-/// what is under it: [`rollup_line`] leaves it out then, but keeps the dot
-/// for its checks.
-pub(crate) fn progress_mark(rollup: Rollup, theme: &Theme) -> Option<AnyElement> {
+/// `rollup`'s progress with the dot for its checks, `id`'s `-progress`,
+/// where a narrow row drops them before the count of what is under it:
+/// [`rollup_line`] leaves both out then.
+pub(crate) fn progress_mark(id: &str, rollup: Rollup, theme: &Theme) -> Option<AnyElement> {
     let progress = rollup.progress.filter(|_| gives_way(rollup))?;
     let mark = h_flex()
+        .id(SharedString::from(format!("{id}-progress")))
+        .test_support()
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(progress.label())
-        .when(rollup.check.is_none(), |mark| mark.child("·"));
+        .children(rollup.check.map(|check| checks_dot(id, check, theme)))
+        .child("·");
     Some(mark.into_any_element())
+}
+
+/// The dot for a rollup's checks, `id`'s `-checks`.
+fn checks_dot(id: &str, check: Check, theme: &Theme) -> impl IntoElement {
+    dot(check, theme)
+        .id(SharedString::from(format!("{id}-checks")))
+        .test_support()
 }
 
 /// The icon and color of what a rollup says: a session's status as its row
