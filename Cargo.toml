@@ -68,15 +68,9 @@ rust-version = "1.100"
 # commands again from their files (`rho/session/commands/refresh`).
 # 1.22 uploads attachments and guards steers by turn.
 # 1.32 saves a text file (`rho/fs/write`, the `host_fs_write` feature).
-rho-protocol = "1.31.0"
+rho-protocol = "1.32.0"
 # GPUI Kit pins an exact GPUI release; move both together, on purpose.
 gpui-kit = { version = "=1.1.0", features = ["syntect"] }
-
-# Must go before this merges: `rho/fs/write`
-# (https://github.com/matthewyjiang/rho/pull/2705) comes with rho-protocol
-# 1.32 and Rho 3.32, which `needs-rho` then names.
-[patch.crates-io]
-rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "5dfaeb9a7e12dc881dbafefd6dbfc3c14fee901e" }
 
 # From BeautifulRust lints/lints.toml (https://github.com/morganlinton/BeautifulRust),
 # matching the rust-best-practices skill in .agents/skills. CI-strict form:
