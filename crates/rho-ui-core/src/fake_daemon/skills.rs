@@ -262,8 +262,8 @@ impl Skill {
             Some(SkillPlace::Unlistable(to)) => to.clone(),
             None => self.link.clone(),
         };
-        let real = self.link.is_none() && self.made.is_none();
-        let files = (matches!(self.source, SkillSource::User { .. }) && real)
+        let whole = self.link.is_none() && self.made.is_none();
+        let files = (matches!(self.source, SkillSource::User { .. }) && whole)
             .then(|| u64::try_from(self.files.len()).unwrap_or(u64::MAX));
         SkillInfo::new(
             self.name.clone(),
