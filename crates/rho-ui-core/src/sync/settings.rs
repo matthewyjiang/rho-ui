@@ -53,7 +53,7 @@ impl Held {
 }
 
 /// Which tool calls run without asking.
-const PERMISSION_MODE: &str = "behavior.permission_mode";
+pub(crate) const PERMISSION_MODE: &str = "behavior.permission_mode";
 
 /// The model that decides that in Auto, and with `.reasoning` after it, how
 /// hard it thinks.

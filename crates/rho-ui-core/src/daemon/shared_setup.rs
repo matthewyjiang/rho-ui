@@ -34,9 +34,9 @@ pub enum Refusal {
 /// What came of [`Daemon::stop_sharing`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Stopped {
-    /// It stopped, and left the settings that `kept` names as they are, as
-    /// they changed since or what they were would let agents do more; empty
-    /// unless it was asked to put them back.
+    /// It stopped, and left the settings that `kept` names as they are: they
+    /// changed since, or would leave Auto to a classifier nobody there agreed
+    /// to. Empty unless it was asked to put them back.
     Now {
         /// Each setting's key, or its group's leading one.
         kept: Vec<SettingKey>,

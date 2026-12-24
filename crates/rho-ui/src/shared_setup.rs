@@ -50,8 +50,8 @@ pub(crate) enum Leftover {
         machine: MachineId,
         why: SharedString,
     },
-    /// These settings, by label, weren't put back: they changed since, or
-    /// what they were would let agents do more.
+    /// These settings, by label, weren't put back, for a reason of
+    /// [`Stopped::Now`]'s.
     NotRestored {
         machine: MachineId,
         settings: Vec<SharedString>,

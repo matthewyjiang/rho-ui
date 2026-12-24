@@ -34,7 +34,9 @@ use rho_protocol::{
 };
 
 pub use crate::daemon::{Refusal, Stopped};
-use crate::{DaemonId, Grant, LinkState, MachineId, MachineLink, PermissionMode};
+use crate::{
+    sync::PERMISSION_MODE, DaemonId, Grant, LinkState, MachineId, MachineLink, PermissionMode,
+};
 pub use compare::{
     Answer, Change, Choice, Comparison, Difference, Later, LaterChanges, MachineChanges,
     MachineValue,
@@ -47,9 +49,6 @@ pub use rho_protocol::methods::{
 pub use rules::plain;
 use rules::{current, Specs};
 pub use settle::{use_on, Daemons, Left, Settled, Wanted};
-
-/// Which tool calls run without asking.
-const PERMISSION_MODE: &str = "behavior.permission_mode";
 
 /// What one machine said of its settings and its links, at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -56,8 +56,8 @@ use serde_json::Value;
 use crate::{AgentSettings, Daemon, DaemonError, HooksFileRead, TableRead};
 use plugins::{Found, PluginCopy};
 use prompts::{PromptFile, Template};
-pub(crate) use settings::loosens;
 use settings::Held;
+pub(crate) use settings::{loosens, PERMISSION_MODE};
 
 pub use apply::{apply, retry, Failure, Machines, Written};
 pub use journal::{discard, journal, Journal};
