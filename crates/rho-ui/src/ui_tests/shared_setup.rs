@@ -236,7 +236,7 @@ fn machines_are_compared_then_sync_then_stop() {
 }
 
 /// A machine that syncs but sleeps isn't in the list of changes, so the
-/// question names it: it takes them when it wakes.
+/// question names it, with the settings it takes or asks about once it wakes.
 #[test]
 fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     let (local, mac, node0) = (
@@ -246,7 +246,8 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     );
     futures::executor::block_on(sync_both(&local, &mac));
     local.link_with(&node0);
-    node0.edit_agent_setting(PERMISSION_MODE, mode("plan"));
+    node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    node0.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
     let db = asleep(&local, &mac);
     mac.pass_settings_to(&local);
     let others = [("node0", Some(&node0)), ("mac", None)];
@@ -260,16 +261,24 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     });
     ui.click("sync-machine-node0");
     ui.settle();
-    pick(&mut ui, "sync-setting-behavior.permission_mode", "Plan");
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Bypass");
+    pick(
+        &mut ui,
+        "sync-setting-compaction.compact_threshold_percent",
+        "70%",
+    );
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
     ui.settle();
     shots(&mut ui, "confirm");
     ui.act(|window, _| {
-        assert_eq!(
-            label_of(window, "sync-changes-later").as_deref(),
-            Some("mac gets these changes when it wakes.")
-        );
+        let labels = labels(window);
+        for says in [
+            "When mac wakes, it also gets: Compact threshold.",
+            "When mac wakes, it asks for approval: Permission mode.",
+        ] {
+            assert!(labels.iter().any(|label| label == says), "{says}");
+        }
     });
 }
 

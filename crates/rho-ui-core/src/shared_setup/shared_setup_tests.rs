@@ -355,7 +355,38 @@ fn a_conflict_with_a_sleeping_machine_is_asked_about() {
     assert_eq!(texts, ["85%", "70%"]);
     assert_eq!(difference.answer, Answer::KeepSeparate);
     difference.answer = Answer::Use(0);
-    assert_eq!(comparison.changes_later(&all), ["Mac"]);
+    let later = |names: &[&str], how| LaterChanges {
+        machines: names.iter().map(|name| (*name).to_owned()).collect(),
+        how,
+        settings: vec!["Compact threshold".to_owned()],
+    };
+    assert_eq!(
+        comparison.changes_later(&all),
+        [later(&["Mac"], Later::Gets)]
+    );
+
+    // Two never read in this run, one of which can't be: only what is shared
+    // tells what they have.
+    let mut told = all;
+    if let Reach::Read(first) = &mut told.machines[0].reach {
+        let heard = [4, 5].map(|n| SharedMachine::new(writer(n), true));
+        first.setup.machines.extend(heard);
+    }
+    let known = |n, name, reach| Machine {
+        daemon: Some(daemon(n)),
+        ..machine(name, reach)
+    };
+    told.machines.extend([
+        known(4, "lab", Reach::Asleep(None)),
+        known(5, "nuc", Reach::Unreadable("check config.toml".to_owned())),
+    ]);
+    assert_eq!(
+        comparison.changes_later(&told),
+        [
+            later(&["Mac", "lab"], Later::Gets),
+            later(&["nuc"], Later::Unread)
+        ]
+    );
 }
 
 /// Machines that sync are found through each other: one asleep by what
@@ -520,5 +551,36 @@ fn two_values_that_read_alike_were_not_said() {
         let (before, after) = (set("a/b", "c"), set(provider, name));
         let found = all.says(&workstation, &key, &before, &after, &[effect]);
         assert_eq!(found, said, "{provider}/{name}");
+    }
+}
+
+/// A sleeping machine is said to ask first for what Rho asks about: a looser
+/// mode, another classifier and a new address, but no stricter mode.
+#[test]
+fn a_looser_value_asks_a_sleeping_machine() {
+    let specs = Specs(Vec::new());
+    let mode = "behavior.permission_mode";
+    let url = "web_search.searxng_url";
+    let classifier = "internal_agents.permission-classifier";
+    for (key, from, to, asks) in [
+        (mode, "plan", "auto", true),
+        (mode, "auto", "plan", false),
+        (mode, "auto", "auto", false),
+        (mode, "auto", "a newer one", true),
+        (url, "https://one.test", "https://two.test", true),
+        (classifier, "one", "two", true),
+        ("tools.edit", "one", "two", false),
+    ] {
+        let set = |text: &str| {
+            vec![SettingChange::Set {
+                key: SettingKey::new(key),
+                value: SettingValue::Text(text.to_owned()),
+            }]
+        };
+        assert_eq!(
+            specs.asks(&set(from), &set(to)),
+            asks,
+            "{key}: {from} to {to}"
+        );
     }
 }

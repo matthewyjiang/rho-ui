@@ -29,8 +29,8 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::shared_setup::{
-    AfterStop, Answer, Comparison, Difference, Machine, MachineChanges, Obstacle, Overview, Reach,
-    Trouble,
+    AfterStop, Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges,
+    Obstacle, Overview, Reach, Trouble,
 };
 
 use super::{
@@ -868,16 +868,8 @@ fn ask_to_sync(
     // meanwhile.
     let comparison = compare.comparison.clone();
     let changes = comparison.changes();
-    let asleep = comparison.changes_later(&entity.read(cx).overview(cx));
-    let asleep: Vec<SharedString> = asleep.into_iter().map(Into::into).collect();
-    let later = match asleep.as_slice() {
-        [] => None,
-        [one] => Some(format!("{one} gets these changes when it wakes.")),
-        several => Some(format!(
-            "{} get these changes when they wake.",
-            listed(several)
-        )),
-    };
+    let later = comparison.changes_later(&entity.read(cx).overview(cx));
+    let later: Vec<SharedString> = later.iter().map(later_words).collect();
     let count = ticked.len();
     let (view, ticked) = (view.clone(), ticked.to_vec());
     let cancel = cx.focus_handle();
@@ -922,12 +914,12 @@ fn ask_to_sync(
                                 .children(changes.iter().map(|changes| changed(changes, cx))),
                         )
                     })
-                    .children(later.clone().map(|later| {
+                    .children(later.iter().enumerate().map(|(ix, later)| {
                         div()
-                            .id("sync-changes-later")
+                            .id(("sync-changes-later", ix))
                             .test_support()
                             .aria_label(later.clone())
-                            .child(later)
+                            .child(later.clone())
                     }))
                     .child(
                         div()
@@ -942,6 +934,26 @@ fn ask_to_sync(
             )
     });
     cancel.focus(window, cx);
+}
+
+/// What changes on machines that sync but aren't compared now.
+fn later_words(later: &LaterChanges) -> SharedString {
+    let names: Vec<SharedString> = later.machines.iter().map(Into::into).collect();
+    let (names, settings) = (listed(&names), later.settings.join(", "));
+    let one = later.machines.len() == 1;
+    let words = match (later.how, one) {
+        (Later::Gets, true) => format!("When {names} wakes, it also gets: {settings}."),
+        (Later::Gets, false) => format!("When {names} wake, they also get: {settings}."),
+        (Later::Asks, true) => format!("When {names} wakes, it asks for approval: {settings}."),
+        (Later::Asks, false) => format!("When {names} wake, they ask for approval: {settings}."),
+        (Later::Unread, true) => {
+            format!("{names} can't be read now. It may also get: {settings}.")
+        }
+        (Later::Unread, false) => {
+            format!("{names} can't be read now. They may also get: {settings}.")
+        }
+    };
+    words.into()
 }
 
 /// What changes on one machine, a line each.

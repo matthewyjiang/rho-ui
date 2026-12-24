@@ -8,7 +8,10 @@ use rho_protocol::{
     SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
 };
 
-use crate::agent_settings::{no_cap, selection_name, unit_label, IntegerUnit, ModelSelection};
+use crate::{
+    agent_settings::{no_cap, selection_name, unit_label, IntegerUnit, ModelSelection},
+    sync::loosens,
+};
 
 /// The changes of `records` that no other one covers, each once: one, or
 /// more when machines changed a setting apart.
@@ -69,6 +72,21 @@ impl Specs {
     /// that names a default and one that resets to it do.
     pub(super) fn same(&self, a: &SharedValue, b: &SharedValue) -> bool {
         same_shared_effect(a, b, &self.0)
+    }
+
+    /// Whether Rho asks a person before it uses `after` in place of
+    /// `before`, as far as the two values tell: a new address would get the
+    /// machine's saved API key. Only for words; what a value allows is
+    /// Rho's to say.
+    pub(super) fn asks(&self, before: &SharedValue, after: &SharedValue) -> bool {
+        after.iter().any(|change| {
+            let key = change.key();
+            let now = before.iter().find(|held| held.key() == key);
+            let (now, next) = (now.and_then(|held| self.effect(held)), self.effect(change));
+            let name = key.as_str();
+            let address = name.starts_with("web_search.") && name.ends_with("_url");
+            now != next && (address || loosens(key, now, next))
+        })
     }
 
     /// `value` of the group `item` as it reads beside `others`: the leading

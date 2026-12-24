@@ -35,7 +35,10 @@ use rho_protocol::{
 
 pub use crate::daemon::{Refusal, Stopped};
 use crate::{DaemonId, Grant, LinkState, MachineId, MachineLink};
-pub use compare::{Answer, Change, Choice, Comparison, Difference, MachineChanges, MachineValue};
+pub use compare::{
+    Answer, Change, Choice, Comparison, Difference, Later, LaterChanges, MachineChanges,
+    MachineValue,
+};
 pub use join::{sync, NotSynced, Unfinished};
 pub use rho_protocol::methods::{
     SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedMoved as Moved,

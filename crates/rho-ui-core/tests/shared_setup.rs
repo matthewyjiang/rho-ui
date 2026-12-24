@@ -7,8 +7,9 @@ use rho_ui_core::{
         FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
     },
     shared_setup::{
-        sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Left, Machine, Moved,
-        NotSynced, Obstacle, Overview, Reach, Refusal, Standing, Stopped, Trouble, Wanted,
+        sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges,
+        Left, Machine, Moved, NotSynced, Obstacle, Overview, Reach, Refusal, Standing, Stopped,
+        Trouble, Wanted,
     },
     Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
@@ -541,7 +542,7 @@ fn a_choice_names_the_sleeping_machines_it_changes() {
         let all = Overview::new(machines);
         let awake = all.only(|machine| matches!(machine.reach, Reach::Read(_)));
         let mut comparison = Comparison::new(&awake);
-        assert_eq!(comparison.changes_later(&all), Vec::<String>::new());
+        assert_eq!(comparison.changes_later(&all), []);
         let mut later = |choice: &str| {
             let [difference] = comparison.differences.as_mut_slice() else {
                 panic!("only the threshold differs");
@@ -551,7 +552,12 @@ fn a_choice_names_the_sleeping_machines_it_changes() {
             difference.answer = Answer::Use(at.expect("a choice"));
             comparison.changes_later(&all)
         };
-        assert_eq!(later("70%"), ["Mac"]);
-        assert_eq!(later("85%"), Vec::<String>::new());
+        let mac = LaterChanges {
+            machines: vec!["Mac".to_owned()],
+            how: Later::Gets,
+            settings: vec!["Compact threshold".to_owned()],
+        };
+        assert_eq!(later("70%"), [mac]);
+        assert_eq!(later("85%"), []);
     });
 }

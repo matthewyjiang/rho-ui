@@ -27,6 +27,11 @@ impl Held {
         self.set
     }
 
+    /// Its value, or its default; `None` where it has neither.
+    pub(super) fn value(&self) -> Option<&SettingValue> {
+        self.value.as_ref()
+    }
+
     /// Its value, for a setting that takes text.
     fn text(&self) -> Option<&str> {
         match &self.value {
@@ -54,10 +59,13 @@ const PERMISSION_MODE: &str = "behavior.permission_mode";
 /// hard it thinks.
 const CLASSIFIER: &str = "internal_agents.permission-classifier";
 
-/// How much `held`'s permission mode lets run without asking, as rho orders
+/// How much permission mode `mode` lets run without asking, as rho orders
 /// them; `None` for one this rho-ui doesn't know.
-fn permissiveness(held: &Held) -> Option<u8> {
-    Some(match PermissionMode::from_slug(held.text()?)? {
+fn permissiveness(mode: Option<&SettingValue>) -> Option<u8> {
+    let Some(SettingValue::Text(mode)) = mode else {
+        return None;
+    };
+    Some(match PermissionMode::from_slug(mode)? {
         PermissionMode::Plan => 0,
         PermissionMode::Supervised => 1,
         PermissionMode::AllowEdits => 2,
@@ -69,7 +77,11 @@ fn permissiveness(held: &Held) -> Option<u8> {
 /// Whether writing `after` over `before` lets agents do more without
 /// asking: a more permissive mode, or one this rho-ui can't place, or any
 /// change to who decides in Auto.
-pub(super) fn loosens(key: &SettingKey, before: &Held, after: &Held) -> bool {
+pub(crate) fn loosens(
+    key: &SettingKey,
+    before: Option<&SettingValue>,
+    after: Option<&SettingValue>,
+) -> bool {
     let key = key.to_string();
     if is_classifier(&key) {
         return true;

@@ -56,6 +56,7 @@ use serde_json::Value;
 use crate::{AgentSettings, Daemon, DaemonError, HooksFileRead, TableRead};
 use plugins::{Found, PluginCopy};
 use prompts::{PromptFile, Template};
+pub(crate) use settings::loosens;
 use settings::Held;
 
 pub use apply::{apply, retry, Failure, Machines, Written};
@@ -255,7 +256,7 @@ impl Row {
         matches!(
             &self.copy,
             Copy::Write(Change::Setting { key, before, after })
-                if settings::loosens(key, before, after)
+                if loosens(key, before.value(), after.value())
         )
     }
 
