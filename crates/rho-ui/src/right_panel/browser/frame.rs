@@ -42,15 +42,18 @@ pub(super) struct Drawn {
     pub(super) scale: f64,
     /// The frame's top left corner, in the window.
     pub(super) origin: Point<Pixels>,
-    /// The frame's size, in window pixels.
+    /// The frame's size, in window pixels: the person's may go past
+    /// its box by less than a CSS pixel, which the box cuts off.
     pub(super) size: Size<Pixels>,
 }
 
 /// Where a frame of `viewport` is drawn in `frame_box`, as `driver`
-/// drives: at the top and centered across. The agent's page is scaled to fit. The person's, at
-/// the box's size while they drive, is drawn at its own, scaled down only
-/// past rho's smallest viewport or while it catches up with the box, and
-/// on whole window pixels across, as the box is.
+/// drives: at the top and centered across. The agent's page is scaled to
+/// fit. The person's, at the box's size while they drive, is drawn at its
+/// own, scaled down only past rho's smallest viewport or while it catches
+/// up with the box, and on whole window pixels across. A page less than a
+/// window pixel larger than the box, as `view_size` rounds up, stays at its
+/// own size, and the box cuts off the rest.
 pub(super) fn place(
     frame_box: Bounds<Pixels>,
     viewport: BrowserViewport,
@@ -63,12 +66,19 @@ pub(super) fn place(
     );
     let fit =
         (width / f64::from(viewport.width.max(1))).min(height / f64::from(viewport.height.max(1)));
-    let scale = if person_drives { fit.min(1.) } else { fit };
+    let covers = f64::from(viewport.width) < width + 1. && f64::from(viewport.height) < height + 1.;
+    let scale = if !person_drives {
+        fit
+    } else if covers {
+        1.
+    } else {
+        fit.min(1.)
+    };
     let drawn = size(
         window_pixels(f64::from(viewport.width) * scale),
         window_pixels(f64::from(viewport.height) * scale),
     );
-    let spare = (frame_box.size.width - drawn.width) / 2.;
+    let spare = (frame_box.size.width - drawn.width).max(Pixels::ZERO) / 2.;
     let left = if person_drives { spare.floor() } else { spare };
     Drawn {
         viewport,
