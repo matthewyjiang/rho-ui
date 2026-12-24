@@ -314,6 +314,26 @@ def test_a_word_composed_again_is_replaced(page):
     page.wait("the text", lambda: page.value("composer").endswith("word"))
     assert page.value("composer") == "say the word"
 
+    # And one corrected and composed again before the browser's next frame,
+    # with which it says where the caret is.
+    page.tab.evaluate("""async () => {
+        const box = document.activeElement;
+        const send = (event, type, data) =>
+            box.dispatchEvent(new event(type, { data, inputType: "insertCompositionText", isComposing: true }));
+        box.setSelectionRange(4, 7);
+        await new Promise((heard) => document.addEventListener("selectionchange", () => setTimeout(heard), { once: true }));
+        document.execCommand("insertText", false, "hat");
+        box.setSelectionRange(4, 7);
+        send(CompositionEvent, "compositionstart", "hat");
+        send(CompositionEvent, "compositionupdate", "that");
+        send(InputEvent, "beforeinput", "that");
+        box.setRangeText("that", 4, 7, "end");
+        send(InputEvent, "input", "that");
+        send(CompositionEvent, "compositionend", "that");
+    }""")
+    page.wait("the word", lambda: "that" in page.value("composer"))
+    assert page.value("composer") == "say that word"
+
 
 def test_text_without_a_key_follows_pasted_windows_lines(page):
     open_session(page)

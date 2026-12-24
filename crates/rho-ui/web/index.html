@@ -200,6 +200,9 @@
         const { selectionStart, selectionEnd } = document.activeElement;
         known = [selectionStart, selectionEnd];
       }, true);
+      // An edit moves the caret, and the browser says so only with its next frame.
+      // A keyboard may pick the word just corrected again before that.
+      addEventListener("input", () => { known = []; }, true);
       // Whether one is under way, and whether its field lost the keyboard since:
       // WebKit goes on with it all the same, and would type the whole word, maybe
       // a password, into the next field. GPUI has what came before.
