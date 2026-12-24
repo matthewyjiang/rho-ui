@@ -3639,7 +3639,7 @@ impl RhoApp {
     /// place to save the file behind it from.
     fn keep_save_key(cx: &mut Context<'_, Self>) {
         let app = cx.weak_entity();
-        cx.on_action(move |_: &SaveFile, cx| {
+        App::on_action(cx, move |_: &SaveFile, cx| {
             let shows = app.upgrade().is_some_and(|app| app.read(cx).shows_file(cx));
             if !shows {
                 cx.propagate();
