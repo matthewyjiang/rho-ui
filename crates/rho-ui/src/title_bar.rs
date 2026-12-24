@@ -138,8 +138,7 @@ struct Path {
     /// The projects' badges and names; `None` while the pane names none,
     /// as a lead's before it has any.
     project: Option<Project>,
-    /// The projects' card, and the machine it names.
-    card: Entity<ProjectCard>,
+    /// The machine the projects' card names.
     machine: Option<MachineTag>,
     /// What a click on the project does, and what it is called; without
     /// it, the project is text.
@@ -165,11 +164,10 @@ struct Project {
 
 impl TitleBar {
     /// A bar reading `projects / title`, or `title` alone with no
-    /// `projects`, whose `card` names `machine`.
+    /// `projects`, whose card names `machine`.
     pub(crate) fn new(
         projects: &[&Workspace],
         title: impl Into<SharedString>,
-        card: &Entity<ProjectCard>,
         machine: Option<MachineTag>,
     ) -> Self {
         let first = projects.first();
@@ -183,7 +181,6 @@ impl TitleBar {
                     facts: projects.iter().copied().map(Facts::of).collect(),
                     first: first.short_name.clone(),
                 }),
-                card: card.clone(),
                 machine,
                 on_project: None,
                 parents: Vec::new(),
@@ -367,7 +364,6 @@ impl Path {
         let keeps = title_keeps(&self.title, step);
         let Self {
             project,
-            card,
             machine,
             on_project,
             parents,
@@ -403,12 +399,9 @@ impl Path {
                 [step.into_any_element(), slash().into_any_element()]
             });
         let project = project.filter(|_| shown);
-        if project.is_none() {
-            card.update(cx, |card, _| card.undrawn());
-        }
         let project = project.map(|project| {
             let body = Body {
-                card,
+                card: ProjectCard::on_bar(window, cx),
                 facts: project.facts,
                 machine,
                 click: on_project,

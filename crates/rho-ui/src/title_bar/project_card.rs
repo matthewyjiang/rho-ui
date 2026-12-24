@@ -25,9 +25,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, rems, Anchor, AnyElement, App, Bounds, Context, DispatchPhase, Entity,
-    FocusHandle, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Rems, RenderOnce,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    FocusHandle, Global, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Rems,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Task, WeakEntity,
+    Window,
 };
 
 use super::{Go, ProjectClick, BADGE_REMS};
@@ -67,7 +68,8 @@ const AROUND: Rems = Rems(1.5 + 1.);
 /// lines each, and the top of the next, which shows that there is more.
 const PROJECTS_MOST: Rems = Rems(28.);
 
-/// How one bar's card is open, kept across frames.
+/// How one bar's card is open, kept for as long as the bar draws its
+/// projects: a card that went with them doesn't come back with them.
 pub(crate) struct ProjectCard {
     shown: Shown,
     /// Opens or closes the card for the pointer, once its delay is over.
@@ -88,8 +90,7 @@ enum Shown {
     Closed {
         /// Where the pointer rests: it has to go further than [`STRAY`]
         /// from there to count as moved. Also where it was as the card was
-        /// put away, or a drag passed, so it doesn't come back for a
-        /// pointer that stays.
+        /// put away, so it doesn't come back for a pointer that stays.
         rest: Option<Point<Pixels>>,
     },
     /// While the pointer is on the projects or the card, or on its way
@@ -120,10 +121,29 @@ enum Over {
     Neither,
 }
 
+/// The card of the bar on screen, while there is one.
+struct OnScreen(WeakEntity<ProjectCard>);
+
+impl Global for OnScreen {}
+
 impl ProjectCard {
+    /// The card of the bar being drawn.
+    pub(super) fn on_bar(window: &mut Window, cx: &mut App) -> Entity<Self> {
+        window.use_keyed_state("project-card-state", cx, |window, cx| {
+            let card = cx.weak_entity();
+            cx.set_global(OnScreen(card));
+            Self::new(window, cx)
+        })
+    }
+
+    /// The card of the projects in the title bar on screen, if it shows any.
+    pub(crate) fn on_screen(cx: &App) -> Option<Entity<Self>> {
+        cx.try_global::<OnScreen>()?.0.upgrade()
+    }
+
     /// Closed, also for a pointer that rests where the bar opens, as after
     /// a click on the projects of the bar before it.
-    pub(crate) fn new(window: &Window, cx: &mut Context<'_, Self>) -> Self {
+    fn new(window: &Window, cx: &mut Context<'_, Self>) -> Self {
         Self {
             shown: Shown::Closed {
                 rest: Some(window.mouse_position()),
@@ -146,16 +166,9 @@ impl ProjectCard {
     }
 
     /// Closes the card until the pointer moves on the projects again.
-    pub(crate) fn put_away(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+    fn put_away(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         let rest = Some(window.mouse_position());
         self.show(Shown::Closed { rest }, cx);
-    }
-
-    /// Closes the card as nothing draws its projects, so it doesn't come
-    /// back, and take the keyboard, when the bar does.
-    pub(crate) fn undrawn(&mut self) {
-        self.due = None;
-        self.shown = Shown::Closed { rest: None };
     }
 
     fn show(&mut self, shown: Shown, cx: &mut Context<'_, Self>) {
@@ -190,8 +203,8 @@ impl ProjectCard {
         match &mut self.shown {
             Shown::Held(_) => {}
             // A drag that passes over is no look at the projects.
-            Shown::Closed { rest } if over == Over::Projects && event.pressed_button.is_some() => {
-                *rest = Some(at);
+            Shown::Closed { rest } if over != Over::Projects || event.pressed_button.is_some() => {
+                *rest = None;
                 self.due = None;
             }
             Shown::Closed { rest } => {
@@ -199,14 +212,7 @@ impl ProjectCard {
                     let moved = at - rest;
                     moved.x.abs() <= stray && moved.y.abs() <= stray
                 });
-                if over != Over::Projects {
-                    // What a click opened may cover them, where the pointer
-                    // stays until that is gone.
-                    if !rests || self.due.is_some() {
-                        *rest = None;
-                    }
-                    self.due = None;
-                } else if !rests {
+                if !rests {
                     *rest = Some(at);
                     self.after(OPENS_AFTER, Self::rested, window, cx);
                 }
@@ -234,12 +240,8 @@ impl ProjectCard {
 
     /// The pointer left the window.
     fn exited(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        match self.shown {
-            Shown::Closed { .. } => self.strayed(window, cx),
-            Shown::Hovered { .. } if self.due.is_none() => {
-                self.after(CLOSES_AFTER, Self::strayed, window, cx);
-            }
-            Shown::Hovered { .. } | Shown::Held(_) => {}
+        if !self.is_held() {
+            self.after(CLOSES_AFTER, Self::strayed, window, cx);
         }
     }
 
@@ -694,42 +696,4 @@ fn name_line(facts: &Facts, height: f32, open: Option<Button>) -> impl IntoEleme
                 .child(facts.name.clone()),
         )
         .children(open)
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui_kit::{point, size, Bounds, Pixels, Point};
-
-    use super::heads_for;
-
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "the pointer and what is drawn are in pixels"
-    )]
-    fn px(n: f32) -> Pixels {
-        gpui_kit::px(n)
-    }
-
-    fn at(x: f32, y: f32) -> Point<Pixels> {
-        point(px(x), px(y))
-    }
-
-    /// The way from the names to the card opens up towards its corners: a
-    /// pointer that goes on along the bar, or away from the card, is off it.
-    #[test]
-    fn the_way_to_the_card_is_between_its_corners() {
-        let card = Bounds::new(at(20., 43.), size(px(344.), px(150.)));
-        let from = at(90., 22.);
-        let cases = [
-            ("down to the card", at(90., 40.), true),
-            ("to the button at its right", at(205., 32.), true),
-            ("a first step to the right", at(96., 22.), true),
-            ("on along the bar", at(200., 22.), false),
-            ("up", at(110., 10.), false),
-            ("beside the card", at(380., 60.), false),
-        ];
-        for (way, position, expected) in cases {
-            assert_eq!(heads_for(from, card, position, px(4.)), expected, "{way}");
-        }
-    }
 }

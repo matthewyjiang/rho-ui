@@ -19,7 +19,6 @@ use std::{
 
 use gpui_kit::{App, Context, Entity, SharedString, Task};
 use rho_ui_core::{platform, Daemon, Host, Shells};
-use web_time::Instant;
 
 use crate::{
     badge::Mark,
@@ -30,16 +29,8 @@ use crate::{
 };
 
 /// How often branches are re-read. A branch switch shows within this long,
-/// and one by the turn of the session on screen as it ends
-/// ([`Workspaces::refresh`]).
+/// and one by a turn of the session on screen as the turn ends.
 const REREAD: Duration = Duration::from_secs(30);
-
-/// How long the re-reads leave out the folders of a read with no answer.
-/// Each further read of a folder that hangs, as on a network drive that is
-/// gone, would hang too and keep a thread of the daemon's, so it gets a
-/// tenth of the usual ones; but without any, a read whose answer never
-/// comes would end them all.
-const HUNG: Duration = Duration::from_secs(300);
 
 /// One workspace directory, with its display strings made once.
 pub(crate) struct Workspace {
@@ -273,15 +264,6 @@ struct Hosted {
     forges: Result<Host, NoHost>,
 }
 
-/// A call that reads repositories, until its answer comes.
-struct Read {
-    id: u64,
-    /// The workspaces it is the newest read of: it says nothing of one that
-    /// a later call reads too, as its answer may come after that one's.
-    of: Vec<usize>,
-    since: Instant,
-}
-
 /// Every workspace seen so far. Only ever appended to, so callers hold
 /// indices instead of paths.
 pub(crate) struct Workspaces {
@@ -298,13 +280,6 @@ pub(crate) struct Workspaces {
     /// at its end: a session list names many at once, which one call to
     /// their machine's daemon reads.
     pending: Vec<usize>,
-    /// The reads under way, one for each call.
-    under_way: Vec<Read>,
-    /// How many reads there were, which numbers the next.
-    reads: u64,
-    /// The workspaces to read once more after the read under way for them;
-    /// see [`Self::refresh`].
-    again: Vec<usize>,
     _reread: Task<()>,
 }
 
@@ -312,7 +287,10 @@ impl Workspaces {
     pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
         let reread = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REREAD).await;
-            if this.update(cx, Self::reread).is_err() {
+            let all = this.update(cx, |this, cx| {
+                this.read(&(0..this.list.len()).collect::<Vec<_>>(), cx);
+            });
+            if all.is_err() {
                 break;
             }
         });
@@ -323,14 +301,12 @@ impl Workspaces {
             repos_unread: Vec::new(),
             scratch_roots: Vec::new(),
             pending: Vec::new(),
-            under_way: Vec::new(),
-            reads: 0,
-            again: Vec::new(),
             _reread: reread,
         }
     }
 
-    pub(crate) fn path_style(&self, machine: &MachineId) -> PathStyle {
+    pub(crate) fn path_style(&self, machine: &MachineId) -> crate::folders::PathStyle {
+        use crate::folders::PathStyle;
         if reads_here(machine) {
             PathStyle::Native
         } else {
@@ -473,7 +449,7 @@ impl Workspaces {
         }
         self.remotes.retain(|remote| remote.machine != *machine);
         self.remotes.push(Remote {
-            style: PathStyle::remote(daemon.info().paths()),
+            style: crate::folders::PathStyle::remote(daemon.info().paths()),
             machine: machine.clone(),
             home,
         });
@@ -647,58 +623,11 @@ impl Workspaces {
         }
     }
 
-    /// Reads every repository again, but those a read is under way for,
-    /// until it has taken [`HUNG`].
-    fn reread(&mut self, cx: &mut Context<'_, Self>) {
-        self.read_waiting(cx);
-        let idle: Vec<_> = (0..self.list.len())
-            .filter(|&ix| !self.is_read_within(ix, HUNG, cx))
-            .collect();
-        self.read(&idle, cx);
-    }
-
-    /// Reads the repositories of `indices` again, as a turn that worked in
-    /// them ended and may have switched their branch. Those a read is under
-    /// way for wait for it, as it may have looked before the switch, and are
-    /// then read once more, however often they were asked for meanwhile. A
-    /// read that has taken [`REREAD`] is waited for no more.
-    pub(crate) fn refresh(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
-        let (wait, free): (Vec<_>, Vec<_>) = indices
-            .iter()
-            .partition(|&&ix| self.is_read_within(ix, REREAD, cx));
-        self.again.extend(wait);
-        self.read(&free, cx);
-    }
-
-    /// Whether a read of the workspace at `ix` is under way that began less
-    /// than `age` ago.
-    fn is_read_within(&self, ix: usize, age: Duration, cx: &App) -> bool {
-        let now = cx.background_executor().now();
-        self.under_way
-            .iter()
-            .any(|read| read.of.contains(&ix) && now.duration_since(read.since) < age)
-    }
-
-    /// Refreshes the workspaces that waited for a read.
-    fn read_waiting(&mut self, cx: &mut Context<'_, Self>) {
-        let mut again = std::mem::take(&mut self.again);
-        again.sort_unstable();
-        again.dedup();
-        self.refresh(&again, cx);
-    }
-
-    /// Takes read `id` as over, and returns the workspaces it is still the
-    /// newest read of.
-    fn read_over(&mut self, id: u64) -> Vec<usize> {
-        let read = self.under_way.iter().position(|read| read.id == id);
-        read.map_or_else(Vec::new, |read| self.under_way.swap_remove(read).of)
-    }
-
     /// Reads the repositories of `indices` in the background, with one
     /// call to each connected machine's daemon. A machine not connected
     /// waits for [`Self::set_host`]; one whose rho is too old keeps its
     /// folder names.
-    fn read(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
+    pub(crate) fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
         let by_machine = self
             .hosts
             .iter()
@@ -728,42 +657,25 @@ impl Workspaces {
                 .iter()
                 .map(|file| (*file).to_owned())
                 .collect();
-            for read in &mut self.under_way {
-                read.of.retain(|ix| !indices.contains(ix));
-            }
-            let id = self.reads;
-            self.reads += 1;
-            self.under_way.push(Read {
-                id,
-                of: indices.clone(),
-                since: cx.background_executor().now(),
-            });
             cx.spawn(async move |this, cx| {
                 let read = host.repos(&dirs, candidates).await;
-                let _ = this.update(cx, |this, cx| {
-                    let newest = this.read_over(id);
-                    match read {
-                        // Its connection went while it read: the sidebar says so.
-                        Err(_) if this.host(&machine).is_err() => {}
-                        // Later reads say how all of it is.
-                        _ if newest.is_empty() => {}
-                        Ok(folders) => {
-                            this.set_unread(&machine, None, cx);
-                            let (indices, (repos, spotted)): (Vec<_>, (Vec<_>, Vec<_>)) = indices
-                                .iter()
-                                .zip(dirs.iter().zip(&folders))
-                                .filter(|(ix, _)| newest.contains(ix))
-                                .map(|(&ix, (dir, folder))| {
-                                    let spotted = folder.icon.as_ref().and_then(Spotted::from_git);
-                                    (ix, (Repo::from_git(dir, folder), spotted))
-                                })
-                                .unzip();
-                            this.set_repos(&indices, repos, cx);
-                            this.spotted(&host, &indices, spotted, cx);
-                        }
-                        Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
+                let _ = this.update(cx, |this, cx| match read {
+                    // Its connection went while it read: the sidebar says so.
+                    Err(_) if this.host(&machine).is_err() => {}
+                    Ok(folders) => {
+                        this.set_unread(&machine, None, cx);
+                        let (repos, spotted): (Vec<_>, Vec<_>) = dirs
+                            .iter()
+                            .zip(&folders)
+                            .map(|(dir, folder)| {
+                                let spotted = folder.icon.as_ref().and_then(Spotted::from_git);
+                                (Repo::from_git(dir, folder), spotted)
+                            })
+                            .unzip();
+                        this.set_repos(&indices, repos, cx);
+                        this.spotted(&host, &indices, spotted, cx);
                     }
-                    this.read_waiting(cx);
+                    Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
                 });
             })
             .detach();

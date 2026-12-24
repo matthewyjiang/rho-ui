@@ -215,14 +215,7 @@ impl GitService for Fake {
             icon_candidates,
             ..
         } = params;
-        let (known, wait) = {
-            let mut state = self.lock();
-            state.repo_reads += 1;
-            (
-                state.known(),
-                state.answer_holds.of(Answers::Repos).arrive(),
-            )
-        };
+        let known = self.lock().known();
         let folders = blocking(move || {
             folders
                 .iter()
@@ -239,7 +232,6 @@ impl GitService for Fake {
                 .collect()
         })
         .await;
-        hold::released(wait).await?;
         Ok(GitReposResponse::new(folders))
     }
 

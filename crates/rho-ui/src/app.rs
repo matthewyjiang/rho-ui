@@ -3562,11 +3562,6 @@ impl RhoApp {
     /// A launch or removal updates the destination of Back without navigating.
     fn replace_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.set_pane(pane, cx);
-        // Left open as another pane came over it, or the pointer rests where
-        // it clicked to come here.
-        if let Some(card) = self.pane_card(cx) {
-            card.update(cx, |card, cx| card.put_away(window, cx));
-        }
         if let Pane::Draft(view) = &self.pane {
             let view = view.clone();
             if view.update(cx, |draft, cx| draft.wake(window, cx)) {
@@ -4130,16 +4125,13 @@ impl RhoApp {
                 SessionEvent::Saved => {
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
+                        // Its turn may have switched a branch.
+                        let folders = view.read(cx).folders(cx);
+                        this.workspaces
+                            .update(cx, |workspaces, cx| workspaces.read(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
                         this.sessions_changed(&view.read(cx).key().machine, cx);
-                    }
-                }
-                SessionEvent::TurnEnded => {
-                    if matches!(&this.pane, Pane::Session(active) if active == view) {
-                        let folders = view.read(cx).folders(cx);
-                        this.workspaces
-                            .update(cx, |workspaces, cx| workspaces.refresh(&folders, cx));
                     }
                 }
                 SessionEvent::OpenSubagent { session, title } => {
@@ -4750,7 +4742,6 @@ impl Render for RhoApp {
 
         let root = self.cancel_restore_on_input(root, cx);
 
-        self.put_covered_card_away(cx);
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {
             // It shows no side, nor the pane.
             if self.is_covered(cx) {

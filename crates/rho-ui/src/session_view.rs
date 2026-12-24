@@ -161,7 +161,7 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
-    title_bar::{ProjectCard, TitleBar, TitleFit},
+    title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
         ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
@@ -171,7 +171,7 @@ use crate::{
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
-    workspaces::{Workspace, WorkspaceRef, Workspaces},
+    workspaces::{Workspace, WorkspaceRef},
     CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
@@ -185,8 +185,6 @@ pub(crate) enum SessionEvent {
     /// The saved session changed (a prompt was accepted or a turn ended);
     /// reload the session list.
     Saved,
-    /// A turn ended, which may have switched a branch.
-    TurnEnded,
     /// The view follows the session again and is caught up with it, after
     /// it may have missed some, such as a turn's end, which [`Self::Saved`]
     /// then never told.
@@ -567,8 +565,6 @@ pub(crate) struct SessionView {
     /// How much of the title bar shows, which its PR pill and its added
     /// directories' button follow too.
     title_fit: Entity<TitleFit>,
-    /// The card of the title bar's projects.
-    project_card: Entity<ProjectCard>,
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
@@ -632,20 +628,23 @@ impl SessionView {
                 cx,
             )
         });
-        let (title_fit, project_card, redraws) = Self::title_state(workspace.table(), window, cx);
+        let title_fit = cx.new(|_| TitleFit::new());
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions = vec![
+            cx.observe(&title_fit, |_, _, cx| cx.notify()),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
             cx.observe(&settings, Self::on_settings_changed),
             // The rows say what the daemon read of each process.
             cx.observe(&processes, |_, _, cx| cx.notify()),
+            // The title bar shows the project and the machine, which
+            // can change.
+            cx.observe(workspace.table(), |_, _, cx| cx.notify()),
             cx.observe(machines, |this, _, cx| this.machines_changed(cx)),
             cx.subscribe_in(&input, window, Self::on_composer_input),
             // Attachments added or removed.
             cx.observe(&composer, |this, _, cx| this.message_changed(cx)),
             Self::watch_for_commands(&input, window, cx),
         ];
-        subscriptions.extend(redraws);
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
@@ -711,7 +710,6 @@ impl SessionView {
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
             title_fit,
-            project_card,
             mcp: None,
             _tick: Self::tick(cx),
             model: None,
@@ -720,23 +718,6 @@ impl SessionView {
         };
         view.initialize(window, cx);
         view
-    }
-
-    /// What the title bar keeps across frames, and what redraws it: a
-    /// change of either, or of a project.
-    fn title_state(
-        workspaces: &Entity<Workspaces>,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> (Entity<TitleFit>, Entity<ProjectCard>, [Subscription; 3]) {
-        let fit = cx.new(|_| TitleFit::new());
-        let card = cx.new(|cx| ProjectCard::new(window, cx));
-        let redraws = [
-            cx.observe(&fit, |_, _, cx| cx.notify()),
-            cx.observe(&card, |_, _, cx| cx.notify()),
-            cx.observe(workspaces, |_, _, cx| cx.notify()),
-        ];
-        (fit, card, redraws)
     }
 
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2107,7 +2088,19 @@ impl SessionView {
                 self.busy_since = self.transcript.running_since();
                 self.history_turn_began();
             }
-            Some(TurnChange::Ended(_)) => self.turn_ended(cx),
+            Some(TurnChange::Ended(_)) => {
+                self.busy_since = None;
+                self.history_stale(cx);
+                // A sign-out elsewhere fails the next turn: read whether
+                // the model's profile is still signed in.
+                if matches!(
+                    self.session.state(),
+                    RunState::Failed(_) | RunState::Unauthenticated(_)
+                ) {
+                    self.refresh_sign_ins(cx);
+                }
+                cx.emit(SessionEvent::Saved);
+            }
             None => {}
         }
         self.keep_pace(cx);
@@ -2150,22 +2143,6 @@ impl SessionView {
         } else {
             mcp.update(cx, McpStatus::turn_ended);
         }
-    }
-
-    /// The running turn ended, here or for another client.
-    fn turn_ended(&mut self, cx: &mut Context<'_, Self>) {
-        self.busy_since = None;
-        self.history_stale(cx);
-        // A sign-out elsewhere fails the next turn: read whether the
-        // model's profile is still signed in.
-        if matches!(
-            self.session.state(),
-            RunState::Failed(_) | RunState::Unauthenticated(_)
-        ) {
-            self.refresh_sign_ins(cx);
-        }
-        cx.emit(SessionEvent::Saved);
-        cx.emit(SessionEvent::TurnEnded);
     }
 
     /// Forgets the stops that took: their work no longer runs.
@@ -4010,13 +3987,6 @@ impl SessionView {
         self.processes.update(cx, Processes::unfollow);
     }
 
-    /// The card of the title bar's projects, if it names any and has room
-    /// for them.
-    pub(crate) fn project_card(&self, cx: &App) -> Option<&Entity<ProjectCard>> {
-        let shown = self.title_fit.read(cx).step().shows_path() && !self.projects(cx).is_empty();
-        shown.then_some(&self.project_card)
-    }
-
     /// The folders the session works in, by their index into the
     /// workspaces: its own and those added, or for a subagent, those of the
     /// session it runs under.
@@ -4065,8 +4035,7 @@ impl SessionView {
             above.push(view);
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
-        let card = &self.project_card;
-        let mut bar = TitleBar::new(&self.projects(cx), self.title(), card, machine)
+        let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
