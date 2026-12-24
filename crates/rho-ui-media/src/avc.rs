@@ -224,7 +224,7 @@ fn refuses_a_stream_beyond_what_it_may_be() {
     impl Writer {
         fn bits(&mut self, value: u32, count: usize) {
             for i in (0..count).rev() {
-                if self.1 % 8 == 0 {
+                if self.1.is_multiple_of(8) {
                     self.0.push(0);
                 }
                 let last = self.0.last_mut().unwrap();

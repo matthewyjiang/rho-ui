@@ -166,16 +166,15 @@ impl<'a> Track<'a> {
         let mut sizes = rows(sizes, 8, 4)?;
         check(payload, sizes.len(), limit)?;
         // Android also counts its chunks from the start in 64 bits.
-        let (chunks, at): (_, fn(&[u8], usize) -> Result<usize>) =
-            match optional(cancel, self.table, b"co64")? {
-                Some(chunks) => (rows(chunks, 4, 8)?, long),
-                None => (rows(child(cancel, self.table, b"stco")?, 4, 4)?, word),
-            };
+        let (chunks, width) = match optional(cancel, self.table, b"co64")? {
+            Some(chunks) => (chunks, 8),
+            None => (child(cancel, self.table, b"stco")?, 4),
+        };
         let mut runs = rows(child(cancel, self.table, b"stsc")?, 4, 12)?.peekable();
         let mut packets = Vec::with_capacity(sizes.len());
         let mut count = 0;
         let mut end = 0;
-        for (i, offset) in chunks.enumerate() {
+        for (i, offset) in rows(chunks, 4, width)?.enumerate() {
             checkpoint(cancel)?;
             if let Some(run) = runs.peek() {
                 if word(run, 0)? == i + 1 {
@@ -186,7 +185,12 @@ impl<'a> Track<'a> {
                     runs.next();
                 }
             }
-            let mut pos = at(offset, 0)?.checked_sub(base).ok_or(Invalid)?;
+            let offset = if width == 8 {
+                long(offset, 0)?
+            } else {
+                word(offset, 0)?
+            };
+            let mut pos = offset.checked_sub(base).ok_or(Invalid)?;
             if pos < end || count == 0 || count > sizes.len() {
                 return Err(Invalid);
             }
