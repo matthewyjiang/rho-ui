@@ -88,14 +88,16 @@ struct ModalBody {
 }
 
 impl Render for ModalBody {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let content = self.panel.upgrade().and_then(|panel| {
             let panel = panel.read(cx);
             let content = panel.modal_content(&self.target)?;
             // The lightbox can't open over a dialog. Keep Mermaid as readable
             // code here, with the usual formula rendering.
             let canvas = super::render::Canvas {
+                window,
                 panel: &self.panel,
+                in_dialog: true,
                 markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
             };
             let watch = panel.pointer.watch_dialog(&self.scroll);

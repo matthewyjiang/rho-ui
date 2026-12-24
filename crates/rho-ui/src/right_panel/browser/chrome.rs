@@ -29,7 +29,7 @@ use rho_ui_core::{BrowserDestination, BrowserDriver, BrowserState, BrowserTab};
 
 use super::{takes_address, BrowserSurface};
 use crate::{
-    design::{space, IconLine, OnIconLine as _, TOOL},
+    design::{self, space, IconLine, OnIconLine as _, TOOL},
     keys,
 };
 
@@ -170,18 +170,10 @@ impl Room {
     }
 }
 
-/// How wide `text` draws on the switch or a tab: the UI font at
-/// `text_xs`, an xsmall button's. Measured, not a constant: the font is the
-/// user's choice.
+/// How wide `text` draws on the switch or a tab, at `text_xs`, an xsmall
+/// button's.
 pub(super) fn text_width(text: &str, window: &Window) -> Pixels {
-    let text = SharedString::from(text.replace('\n', " "));
-    let run = window.text_style().to_run(text.len());
-    let size = rems(0.75).to_pixels(window.rem_size());
-    window
-        .text_system()
-        .shape_line(text, size, &[run], None)
-        .width
-        .ceil()
+    design::text_width(text, rems(0.75), window)
 }
 
 /// The button that says who drives, handing the browser to the other. Its

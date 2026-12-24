@@ -89,7 +89,7 @@ fn wait_for_place(ui: &mut Harness) {
 
 /// Going through many sessions keeps the views of the last few, and of one
 /// with a message typed in it. A session whose view went opens again where
-/// it was scrolled.
+/// it was scrolled, with the sections opened in its surfaces.
 #[test]
 fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
@@ -113,7 +113,19 @@ fn only_the_sessions_shown_last_keep_their_view() {
 
     open_saved(&mut ui, "s1", "first");
     ui.type_in("half a thought");
-    for id in &visits {
+    let (sections, visits) = visits.split_first().expect("a visit");
+    let title = element_id("details", Part::Control(&Target::new("short")));
+    open_saved(&mut ui, sections, sections);
+    ui.send("sections");
+    ui.wait_until("the section", |window, _, _| {
+        is_visible(window, title.clone())
+    });
+    ui.wait_for_session("the sections turn", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.settle();
+    ui.act(|window, cx| window.click(title.clone(), cx));
+    for id in visits {
         open_saved(&mut ui, id, id);
     }
 
@@ -121,7 +133,9 @@ fn only_the_sessions_shown_last_keep_their_view() {
         old.upgrade().is_none()
     });
     let kept = viewed(&mut ui);
-    assert!(!kept.contains(&"old".to_owned()), "kept: {kept:?}");
+    for gone in ["old", sections.as_str()] {
+        assert!(!kept.contains(&gone.to_owned()), "kept: {kept:?}");
+    }
     assert!(kept.contains(&"s1".to_owned()), "kept: {kept:?}");
     // The one on screen, the last few, and the one with the message.
     assert!(kept.len() <= KEPT + 2, "kept: {kept:?}");
@@ -129,6 +143,10 @@ fn only_the_sessions_shown_last_keep_their_view() {
     open_saved(&mut ui, "old", "b");
     wait_for_place(&mut ui);
     assert_eq!(read_from(&mut ui), reading, "back where it was scrolled");
+    open_saved(&mut ui, sections, sections);
+    ui.wait_until("the section still open", |window, _, _| {
+        (window.try_find(title.clone())).is_some_and(|title| title.expanded() == Some(true))
+    });
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");
 }

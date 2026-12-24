@@ -7,11 +7,12 @@ use std::collections::HashMap;
 use gpui_kit::{App, Context, Window};
 
 use super::{Pace, SessionView};
-use crate::{machines::SessionKey, transcript::Viewport};
+use crate::{machines::SessionKey, surface_view, transcript::Viewport};
 
 /// Where the user left a session whose view went.
 pub(crate) struct LeftAt {
-    receipts: crate::surface_view::Receipts,
+    /// What they opened and answered in its surfaces.
+    surfaces: surface_view::Left,
     /// Where its transcript was scrolled.
     viewport: Viewport,
     /// How large the pictures in it were, so they come back in the room
@@ -61,7 +62,7 @@ impl SessionView {
         let viewport = (self.history.left.take())
             .unwrap_or_else(|| self.transcript.lasting_viewport(entries, cx));
         LeftAt {
-            receipts: std::mem::take(&mut self.surfaces.receipts),
+            surfaces: self.surfaces.leave(cx),
             viewport,
             pictures: self.transcript.pictures().read(cx).sizes(),
             opened_from: self.opened_from.clone(),
@@ -72,12 +73,12 @@ impl SessionView {
     /// session's rows are there.
     pub(crate) fn take_up(&mut self, left: LeftAt, cx: &mut Context<'_, Self>) {
         let LeftAt {
-            receipts,
+            surfaces,
             viewport,
             pictures,
             opened_from,
         } = left;
-        self.surfaces.receipts = receipts;
+        self.surfaces.take_up(surfaces);
         self.transcript
             .pictures()
             .update(cx, |shown, _| shown.expect(pictures));

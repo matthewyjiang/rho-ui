@@ -1,6 +1,19 @@
 //! The app's icons for the A2UI basic catalog's icon names.
 
 use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::{App, Styled as _};
+
+pub(super) fn status(name: Option<&str>, cx: &App) -> Icon {
+    Icon::new(name.map_or(Lucide::SquareDashed, lucide))
+        .small()
+        .text_color(match name {
+            Some("error") => cx.theme().danger,
+            Some("warning") => cx.theme().warning,
+            Some("check") => cx.theme().success,
+            _ => cx.theme().muted_foreground,
+        })
+}
 
 /// The app's icon for an A2UI icon name; a name it has none for draws as
 /// a dashed square.

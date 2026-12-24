@@ -1922,8 +1922,12 @@ impl SessionView {
                 // A replay of the whole conversation placed its surfaces
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
-                let from = if kept == 0 {
+                if kept == 0 {
+                    self.surfaces.replay_all();
+                } else {
                     self.surfaces.replay();
+                }
+                let from = if kept == 0 {
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1962,7 +1966,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay();
+                self.surfaces.replay_all();
                 Loading::Attaching
             }
         };
@@ -2395,6 +2399,7 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.transcript.let_go();
         if self.link != Link::Following || !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {
@@ -3009,6 +3014,11 @@ impl SessionView {
     ) {
         let surface = panel.read(cx).surface().to_owned();
         match event {
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.toggle(target, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());

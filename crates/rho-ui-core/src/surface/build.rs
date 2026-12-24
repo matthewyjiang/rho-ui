@@ -1,7 +1,7 @@
 //! Reads a surface out of the A2UI processor into a [`SurfaceTree`]. A
 //! component this module does not know reads as a placeholder.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use a2ui::{
     resolve_path, Action, ChildRef, Expr, MessageProcessor, Pointer, Property, Resolved,
@@ -13,9 +13,9 @@ use serde_json::Value;
 use super::{
     field::FieldKind,
     tree::{
-        Axis, Button, Card, CheckBox, Child, ChoiceOption, ChoiceStyle, Choices, Failure, Field,
-        Icon, Input, Justify, Label, Media, MediaKind, Modal, Node, Placeholder, Slider,
-        SliderRange, Stack, SurfaceTree, Tab, Tabs, Target, Text,
+        Axis, Button, Card, CheckBox, Child, ChoiceOption, ChoiceStyle, Choices, Collapsible,
+        Failure, Field, Icon, Input, Justify, Label, Media, MediaKind, Modal, Node, Placeholder,
+        Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs, Target, Text,
     },
 };
 
@@ -38,6 +38,7 @@ pub(super) fn build(processor: &MessageProcessor, surface: &str) -> Option<Surfa
         processor,
         surface,
         nodes: 0,
+        list: None,
     };
     Some(SurfaceTree {
         root: builder.node(&root, 0).node,
@@ -49,6 +50,8 @@ struct Builder<'a> {
     surface: &'a str,
     /// How many nodes it has read.
     nodes: usize,
+    /// The data of the outermost list it is reading the rows of.
+    list: Option<Arc<Value>>,
 }
 
 /// A resolved component's properties, read by name.
@@ -134,6 +137,10 @@ impl Builder<'_> {
     /// surface is cut off.
     fn nodes_of(&mut self, children: &[ChildRef], depth: usize) -> Vec<Child> {
         let mut nodes = Vec::new();
+        let outermost = self.list.is_none();
+        if outermost {
+            self.list = children.first().and_then(|row| self.list_of(&row.scope));
+        }
         for child in children {
             let past_limits = self.is_past_limits(depth + 1);
             nodes.push(self.node(child, depth + 1));
@@ -141,7 +148,18 @@ impl Builder<'_> {
                 break;
             }
         }
+        if outermost {
+            self.list = None;
+        }
         nodes
+    }
+
+    /// The data of the list `row` is an item of, if it is one.
+    fn list_of(&self, row: &Scope) -> Option<Arc<Value>> {
+        row.index()?;
+        let (list, _) = row.path().rsplit_once('/')?;
+        let data = self.processor.surface(self.surface)?.data();
+        data.get(&Pointer::parse(list).ok()?).cloned().map(Arc::new)
     }
 
     fn component(
@@ -198,6 +216,18 @@ impl Builder<'_> {
                 tabs: self.tabs(resolved, depth),
             }),
             "Modal" => self.modal(target, resolved, properties, depth),
+            "Collapsible" => Node::Collapsible(Collapsible {
+                target,
+                list: self.list.clone(),
+                title: properties.text("title"),
+                icon: properties
+                    .value("icon")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                open: properties.flag("open"),
+                actions: self.nodes_of(properties.children("actions"), depth),
+                content: self.child_at(properties, "content", depth).map(Box::new),
+            }),
             "Button" => self.button(target, resolved, properties, depth),
             "CheckBox" => Node::CheckBox(CheckBox {
                 input: self.input(target, resolved, properties),

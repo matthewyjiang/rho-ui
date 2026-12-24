@@ -194,6 +194,16 @@ pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
 /// its text still reads at full contrast's 80%.
 pub(crate) const HOVER_OPACITY: f32 = 0.8;
 
+/// How wide `text` draws on one line in the UI font at `size`. Measured,
+/// not a constant: the font is the user's choice.
+pub(crate) fn text_width(text: &str, size: Rems, window: &Window) -> Pixels {
+    let text = SharedString::from(text.replace('\n', " "));
+    let run = window.text_style().to_run(text.len());
+    let size = size.to_pixels(window.rem_size());
+    let line = window.text_system().shape_line(text, size, &[run], None);
+    line.width.ceil()
+}
+
 /// What a control that takes no change fades to, where Kit's disabled
 /// state only stops clicks: half, the alpha Kit gives a disabled outline
 /// button's, radio's or switch's colors (gpui-component 1.1.0's

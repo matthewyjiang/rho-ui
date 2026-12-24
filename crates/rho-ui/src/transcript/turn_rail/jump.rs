@@ -58,6 +58,7 @@ impl Transcript {
     /// Goes to the turn of prompt `id`, once it is loaded.
     pub(crate) fn go_to_turn(&self, id: SharedString, entries: &[Entry], cx: &App) {
         self.let_scroll();
+        self.let_go();
         let stage = if self.prompt_item(&id, entries).is_some() {
             Stage::Landing(None)
         } else {

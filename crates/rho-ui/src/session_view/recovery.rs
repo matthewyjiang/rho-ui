@@ -201,6 +201,7 @@ impl SessionView {
             None => return,
         };
         self.transcript.call_off_jump();
+        self.transcript.let_go();
         self.submit(prompt, window, cx);
     }
 }

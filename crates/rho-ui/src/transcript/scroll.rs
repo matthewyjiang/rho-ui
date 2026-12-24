@@ -142,6 +142,9 @@ pub(super) struct Scroll {
     reading: Rc<Cell<Option<Reading>>>,
     /// Whether the user scrolled since the list was laid out.
     scrolled: Rc<Cell<bool>>,
+    /// Whether the view stays where it is, as the reader opened or shut a
+    /// section, until they scroll.
+    held: Rc<Cell<bool>>,
     /// The texts being parsed in the background, empty until then.
     empty: Rc<RefCell<Vec<WeakEntity<TextViewState>>>>,
     wheel: Rc<Cell<Wheel>>,
@@ -171,6 +174,7 @@ impl Scroll {
             put: Rc::default(),
             reading: Rc::default(),
             scrolled: Rc::default(),
+            held: Rc::default(),
             empty: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
@@ -367,7 +371,7 @@ impl Scroll {
         }
     }
 
-    /// The user scrolls from the place that was held.
+    /// The list scrolls from the place that was held.
     fn leaves_place(&self) {
         self.scrolled.set(true);
         if matches!(self.reading.get(), Some(Reading::Place(_))) {
@@ -478,6 +482,7 @@ impl Scroll {
     /// Scrolls to `place`, for the user to read what is there; whether there
     /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
+        self.held.set(false);
         self.reading.set(None);
         self.scrolled.set(false);
         self.list_at(place, cx)
@@ -530,8 +535,22 @@ impl Scroll {
             .collect();
     }
 
+    /// Items are about to grow, shrink, come or go. A list held where it is
+    /// follows its end again by itself once that is in view, as it is while
+    /// a long text just opened is still empty. What then grows would move
+    /// the section's title.
+    pub(super) fn keep_held(&self, cx: &mut App) {
+        if self.held.get() && self.follows(cx) {
+            // An item on its way to its place still goes there.
+            let at = self.listed(cx);
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_offset(at, cx));
+        }
+    }
+
     /// Measures `items` again.
     pub(super) fn remeasure(&self, items: Range<usize>, cx: &mut App) {
+        self.keep_held(cx);
         self.heights.borrow_mut().remeasure(items.clone());
         self.scroller
             .update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
@@ -569,12 +588,19 @@ impl Scroll {
         self.scroller.read(cx).is_scrolled_up()
     }
 
+    /// Whether the reader reads what is in view: scrolled up, or in a section
+    /// they opened, also with the transcript's end in view.
+    pub(super) fn is_read(&self, cx: &App) -> bool {
+        self.held.get() || self.is_scrolled_up(cx)
+    }
+
     /// Where the scroller shows the items.
     pub(super) fn view(&self) -> Bounds<Pixels> {
         self.view.get()
     }
 
     pub(super) fn to_end(&self, cx: &mut App) {
+        self.held.set(false);
         self.reading.set(None);
         self.put.set(None);
         self.scroller
@@ -610,6 +636,7 @@ impl Scroll {
         if self.view().size.height == Pixels::ZERO {
             return;
         }
+        self.held.set(false);
         let rest = self.rest();
         let turned = self.take_turned(cx).turned;
         self.put(rest.item, rest.down - distance + turned, cx);
@@ -627,6 +654,7 @@ impl Scroll {
         let ends = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
         if ends || delta.y.abs() >= delta.x.abs() {
             if delta.y != Pixels::ZERO {
+                self.held.set(false);
                 self.leaves_place();
             }
             let mut wheel = self.wheel.get();
@@ -742,6 +770,23 @@ impl Transcript {
     pub(crate) fn jump_to_end(&self, cx: &mut App) {
         self.let_scroll();
         self.scroll.to_end(cx);
+    }
+
+    /// A section is about to open or shut: its title stays under the
+    /// pointer, whatever grows below it, until the reader scrolls.
+    pub(crate) fn hold_still(&self, cx: &mut App) {
+        self.scroll.settle_wheel(cx);
+        self.let_scroll();
+        if self.scroll.follows(cx) {
+            self.scroll.to(self.scroll.top(cx), cx);
+        }
+        self.scroll.held.set(true);
+    }
+
+    /// The reader sends a message or goes to a turn, so is done with what
+    /// they opened: at its end, the transcript follows it again.
+    pub(crate) fn let_go(&self) {
+        self.scroll.held.set(false);
     }
 
     /// Scrolls as `key` says.

@@ -5,8 +5,11 @@
 //! [`super::build`] reads them once into [`Node`]s, so a view matches on
 //! types and never looks a property up by name.
 
+use std::sync::Arc;
+
 use a2ui::{Action, Pointer, Scope, Severity};
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::field::FieldKind;
 
@@ -70,6 +73,8 @@ pub enum Node {
     Tabs(Tabs),
     /// A dialog its trigger opens.
     Modal(Modal),
+    /// A section the reader can open in place.
+    Collapsible(Collapsible),
     /// A button.
     Button(Button),
     /// A checkbox.
@@ -285,6 +290,35 @@ pub struct Label {
     pub icon: Option<String>,
 }
 
+/// A section with actions available even when its content is hidden.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Collapsible {
+    /// The view keeps the reader's choice by this key.
+    pub target: Target,
+    /// The data of the list a template repeats this section for, the
+    /// outermost if lists nest.
+    pub(super) list: Option<Arc<Value>>,
+    /// Inline Markdown.
+    pub title: String,
+    /// Optional status icon in front of the title.
+    pub icon: Option<String>,
+    /// Initially expanded, until the reader chooses otherwise.
+    pub open: bool,
+    /// Always visible, beside the title.
+    pub actions: Vec<Child>,
+    /// Shown below the title when open.
+    pub content: Option<Box<Node>>,
+}
+
+impl Collapsible {
+    /// Whether this is the section `other` of the same target was. A row's
+    /// target names its place in the list, so with other data it can be
+    /// another row.
+    pub fn is_same_row(&self, other: &Self) -> bool {
+        self.list == other.list
+    }
+}
+
 /// A dialog its trigger opens.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Modal {
@@ -470,6 +504,12 @@ impl Node {
                 .filter_map(|tab| tab.body.as_ref())
                 .collect(),
             Self::Modal(modal) => modal.content.as_deref().into_iter().collect(),
+            Self::Collapsible(section) => section
+                .actions
+                .iter()
+                .map(|action| &action.node)
+                .chain(section.content.as_deref())
+                .collect(),
             Self::Text(_)
             | Self::Icon(_)
             | Self::Media(_)
