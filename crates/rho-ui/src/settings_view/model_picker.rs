@@ -16,7 +16,10 @@ use gpui_kit::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Subscription, Window,
 };
-use rho_ui_core::agent_settings::{selection_name, ModelList, ModelRuntime, ModelSelection};
+use rho_ui_core::{
+    agent_settings::{selection_name, ModelList, ModelRuntime, ModelSelection},
+    shared_setup::plain,
+};
 
 use super::SettingsView;
 
@@ -30,6 +33,16 @@ pub(super) struct ModelItem {
     value: Option<ModelSelection>,
     /// Its row's element ID, which tests find it by.
     id: SharedString,
+}
+
+impl ModelItem {
+    /// Called by its provider and name, which a label may leave out.
+    pub(super) fn in_full(mut self) -> Self {
+        if let Some(value) = &self.value {
+            self.title = plain(&selection_name(value)).into();
+        }
+        self
+    }
 }
 
 impl SelectItem for ModelItem {
@@ -84,7 +97,8 @@ pub(super) fn model_items(
             .as_ref()
             .map_or_else(|| "default".to_owned(), selection_name);
         ModelItem {
-            title: title.into(),
+            // The labels may be another machine's.
+            title: plain(&title).into(),
             value,
             id: format!("{}{name}", listing.ids).into(),
         }
@@ -127,7 +141,7 @@ pub(super) fn model_items(
     for item in &mut items {
         if let Some(value) = &item.value {
             if duplicates.contains(&item.title) {
-                item.title = format!("{} · {}", item.title, selection_name(value)).into();
+                item.title = plain(&format!("{} · {}", item.title, selection_name(value))).into();
             }
         }
     }

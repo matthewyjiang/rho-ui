@@ -20,7 +20,7 @@ use crate::machines::MachineId;
 
 /// The setting that names the model rho's Auto permission mode asks, unset
 /// until someone chooses one.
-const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
+pub(crate) const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
 
 /// Whether the machine's rho has a conversation model, which rho leaves
 /// unchosen until someone picks one.
@@ -112,10 +112,50 @@ type Answer = oneshot::Sender<Result<(), SharedString>>;
 /// Why the user's last change to a setting didn't land as made, until the
 /// next one.
 pub(crate) struct Problem {
-    machine: MachineId,
-    key: SettingKey,
+    pub(crate) key: SettingKey,
     pub(crate) why: SharedString,
-    tried: Tried,
+    pub(crate) tried: Tried,
+}
+
+/// The [`Problem`]s of settings, at most one for each setting of each `K`:
+/// whose it is.
+pub(crate) struct Problems<K>(Vec<(K, Problem)>);
+
+impl<K> Default for Problems<K> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<K: Clone + PartialEq> Problems<K> {
+    pub(crate) fn get(&self, of: &K, key: &SettingKey) -> Option<&Problem> {
+        let mut problems = self.0.iter();
+        problems
+            .find(|(on, problem)| on == of && problem.key == *key)
+            .map(|(_, problem)| problem)
+    }
+
+    pub(crate) fn set(&mut self, of: &K, problem: Problem) {
+        self.drop(of, &problem.key);
+        self.0.push((of.clone(), problem));
+    }
+
+    pub(crate) fn drop(&mut self, of: &K, key: &SettingKey) {
+        self.retain(|on, problem| on != of || problem.key != *key);
+    }
+
+    /// Drops what was typed for `key` and isn't saved; whether there was any.
+    pub(crate) fn give_up(&mut self, of: &K, key: &SettingKey) -> bool {
+        let typed = self.get(of, key).and_then(Problem::typed).is_some();
+        if typed {
+            self.drop(of, key);
+        }
+        typed
+    }
+
+    pub(crate) fn retain(&mut self, keep: impl Fn(&K, &Problem) -> bool) {
+        self.0.retain(|(on, problem)| keep(on, problem));
+    }
 }
 
 /// What the user tried to make of a setting.
@@ -127,6 +167,9 @@ pub(crate) enum Tried {
     Clamped(SettingValue),
     /// A change that wasn't saved.
     Change(SettingChange),
+    /// An answer about a setting that syncs, such as removing its override,
+    /// which these machines didn't take; none if it wasn't sent.
+    Answer(Vec<MachineId>),
 }
 
 impl Problem {
@@ -139,7 +182,9 @@ impl Problem {
                 SettingValue::Integer(number) => Some(number.to_string().into()),
                 _ => None,
             },
-            Tried::Change(SettingChange::Reset { .. }) | Tried::Clamped(_) => None,
+            Tried::Change(SettingChange::Reset { .. }) | Tried::Clamped(_) | Tried::Answer(_) => {
+                None
+            }
         }
     }
 
@@ -147,19 +192,19 @@ impl Problem {
     pub(crate) fn unsaved(&self) -> Option<&SettingChange> {
         match &self.tried {
             Tried::Change(change) => Some(change),
-            Tried::Text(_) | Tried::Clamped(_) => None,
+            Tried::Text(_) | Tried::Clamped(_) | Tried::Answer(_) => None,
         }
     }
 
     /// Whether `settings` have moved on from it: they hold what the user
     /// wanted after all, as when a write landed and its connection dropped
     /// before the answer, or no longer hold the number it was clamped to.
-    fn is_moot(&self, settings: &AgentSettings) -> bool {
+    pub(crate) fn is_moot(&self, settings: &AgentSettings) -> bool {
         match &self.tried {
             Tried::Change(SettingChange::Set { key, value }) => settings.value(key) == Some(value),
             Tried::Change(SettingChange::Reset { key }) => !settings.is_set(key),
             Tried::Clamped(kept) => settings.value(&self.key) != Some(kept),
-            Tried::Text(_) => false,
+            Tried::Text(_) | Tried::Answer(_) => false,
         }
     }
 }
@@ -177,7 +222,7 @@ pub(crate) struct ChangesLost {
 pub(crate) struct RhoSettings {
     machines: Vec<MachineSettings>,
     /// At most one per setting of a machine, connected or not.
-    problems: Vec<Problem>,
+    problems: Problems<MachineId>,
 }
 
 impl EventEmitter<ChangesLost> for RhoSettings {}
@@ -250,31 +295,20 @@ impl RhoSettings {
         self.entry(machine).map(|entry| entry.daemon.clone())
     }
 
-    /// Why the last change to setting `key` of `machine` didn't land as
-    /// made.
-    pub(crate) fn problem(&self, machine: &MachineId, key: &SettingKey) -> Option<&Problem> {
-        self.problems
-            .iter()
-            .find(|problem| problem.machine == *machine && problem.key == *key)
+    /// Why the last changes made here didn't land as made.
+    pub(crate) fn problems(&self) -> &Problems<MachineId> {
+        &self.problems
     }
 
-    /// Says `why` the user's change to setting `key` of `machine` didn't
-    /// land as made, until the next one.
+    /// Says why the user's change to a setting of `machine` didn't land as
+    /// made, until the next one.
     pub(crate) fn set_problem(
         &mut self,
         machine: &MachineId,
-        key: SettingKey,
-        why: SharedString,
-        tried: Tried,
+        problem: Problem,
         cx: &mut Context<'_, Self>,
     ) {
-        self.drop_problem(machine, &key);
-        self.problems.push(Problem {
-            machine: machine.clone(),
-            key,
-            why,
-            tried,
-        });
+        self.problems.set(machine, problem);
         cx.notify();
     }
 
@@ -286,18 +320,9 @@ impl RhoSettings {
         key: &SettingKey,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .problem(machine, key)
-            .is_some_and(|problem| problem.typed().is_some())
-        {
-            self.drop_problem(machine, key);
+        if self.problems.give_up(machine, key) {
             cx.notify();
         }
-    }
-
-    fn drop_problem(&mut self, machine: &MachineId, key: &SettingKey) {
-        self.problems
-            .retain(|problem| problem.machine != *machine || problem.key != *key);
     }
 
     /// Drops the problems `machine`'s settings have moved on from. Not
@@ -310,7 +335,7 @@ impl RhoSettings {
             .filter(|entry| !entry.stale && entry.queued.is_empty() && entry.in_flight.is_empty());
         if let Some(Loaded::Ready(settings)) = entry.map(|entry| &entry.loaded) {
             self.problems
-                .retain(|problem| problem.machine != *machine || !problem.is_moot(settings));
+                .retain(|on, problem| on != machine || !problem.is_moot(settings));
         }
     }
 
@@ -359,7 +384,7 @@ impl RhoSettings {
     /// `machine` is gone from the settings: drops all that is known of it.
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         self.machines.retain(|entry| entry.id != *machine);
-        self.problems.retain(|problem| problem.machine != *machine);
+        self.problems.retain(|on, _| on != machine);
         cx.notify();
     }
 
@@ -533,7 +558,7 @@ impl RhoSettings {
     /// Sends `write` to `machine` once the write before it, if any,
     /// returns. It replaces one to the same setting still waiting.
     fn queue(&mut self, machine: &MachineId, write: Write, cx: &mut Context<'_, Self>) {
-        self.drop_problem(machine, write.change.key());
+        self.problems.drop(machine, write.change.key());
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
@@ -673,7 +698,12 @@ impl RhoSettings {
                 let _ = answer.send(Err(why.clone()));
             } else {
                 let key = change.key().clone();
-                self.set_problem(machine, key, why.clone(), Tried::Change(change), cx);
+                let problem = Problem {
+                    key,
+                    why: why.clone(),
+                    tried: Tried::Change(change),
+                };
+                self.set_problem(machine, problem, cx);
             }
         }
     }

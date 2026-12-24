@@ -559,9 +559,14 @@ fn machine_picker(
             this.focus_view(window, cx);
         });
     });
+    picker_row(dropdown)
+}
+
+/// `dropdown` in a page's header; its choice alone where there is no other.
+fn picker_row(dropdown: MachineDropdown) -> impl Fn(&mut Window, &mut App) -> Div {
     move |_, cx| {
         let row = h_flex().min_w_0().gap(space::SIBLING);
-        let row = if dropdown.choices.len() > 1 {
+        let row = if dropdown.choices.len() > 1 || dropdown.all.is_some() {
             // Beside other tools in a narrow window, its label gives way.
             let button = dropdown.render_button(&RenderOptions::new(), None);
             row.child(div().min_w_0().child(button))
@@ -582,6 +587,9 @@ fn machine_picker(
     }
 }
 
+/// What the Rho page calls the machines that sync, together.
+const ALL_MACHINES: &str = "All machines";
+
 /// The target in a page header, or one side of the Machines sync row.
 struct MachineDropdown {
     id: SharedString,
@@ -592,7 +600,18 @@ struct MachineDropdown {
     label: SharedString,
     icon: Icon,
     pick: Pick,
+    /// The choice of all machines, above them.
+    all: Option<AllMachines>,
 }
+
+/// What a [`MachineDropdown`] that offers all machines does with that choice.
+struct AllMachines {
+    shown: bool,
+    pick: PickAll,
+}
+
+/// What a [`MachineDropdown`] does with the choice of all machines.
+type PickAll = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What a [`MachineDropdown`] does with the machine chosen.
 type Pick = Rc<dyn Fn(MachineId, &mut Window, &mut App)>;
@@ -620,7 +639,19 @@ impl MachineDropdown {
             label,
             icon: Icon::new(machines.icon(shown)),
             pick: Rc::new(pick),
+            all: None,
         }
+    }
+
+    /// Offers `all` machines above each one.
+    fn with_all(mut self, all: AllMachines) -> Self {
+        if all.shown {
+            self.label = ALL_MACHINES.into();
+            self.name = format!("Machine: {ALL_MACHINES}").into();
+            self.icon = Icon::new(Lucide::Server);
+        }
+        self.all = Some(all);
+        self
     }
 
     /// The button, sized and enabled as `options` say.
@@ -637,6 +668,9 @@ impl MachineDropdown {
             self.shown.clone(),
             Rc::clone(&self.pick),
         );
+        let all = self.all.as_ref();
+        let all = all.map(|all| (all.shown, Rc::clone(&all.pick)));
+        let shows_one = all.as_ref().is_none_or(|(shown, _)| !shown);
         Button::new(self.id.clone())
             .outline()
             .with_size(options.size())
@@ -666,18 +700,25 @@ impl MachineDropdown {
             .accessibility_label(self.name.clone())
             .dropdown_caret(true)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                choices.iter().fold(
-                    menu.scrollable(true).check_side(Side::Right),
-                    |menu, (machine, label, icon)| {
-                        let (machine, pick) = (machine.clone(), Rc::clone(&pick));
-                        menu.item(
-                            PopupMenuItem::new(label.clone())
-                                .icon(icon.clone())
-                                .checked(machine == shown)
-                                .on_click(move |_, window, cx| pick(machine.clone(), window, cx)),
-                        )
-                    },
-                )
+                let menu = menu.scrollable(true).check_side(Side::Right);
+                let menu = match all.clone() {
+                    None => menu,
+                    Some((shown, pick)) => menu.item(
+                        PopupMenuItem::new(ALL_MACHINES)
+                            .icon(Lucide::Server)
+                            .checked(shown)
+                            .on_click(move |_, window, cx| pick(window, cx)),
+                    ),
+                };
+                choices.iter().fold(menu, |menu, (machine, label, icon)| {
+                    let (machine, pick) = (machine.clone(), Rc::clone(&pick));
+                    menu.item(
+                        PopupMenuItem::new(label.clone())
+                            .icon(icon.clone())
+                            .checked(shows_one && machine == shown)
+                            .on_click(move |_, window, cx| pick(machine.clone(), window, cx)),
+                    )
+                })
             })
     }
 }
@@ -1135,6 +1176,7 @@ const APP_PAGES: usize = 5;
 // pages in declaration order, including hidden pages.
 const MACHINES_PAGE: usize = 2;
 const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
+const RHO_PAGE: usize = APP_PAGES;
 const PROVIDERS_PAGE: usize = APP_PAGES + 1;
 const WORKTREES_PAGE: usize = APP_PAGES + 3;
 

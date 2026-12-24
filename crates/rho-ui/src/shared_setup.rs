@@ -15,7 +15,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subs
 use rho_ui_core::{
     shared_setup::{
         plain, sync, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending, Reach,
-        Reading, Refusal, Standing, Stopped, Trouble, Unfinished,
+        Reading, Refusal, SharedItem, Standing, Stopped, Trouble, Unfinished,
     },
     Daemon, DaemonError,
 };
@@ -25,6 +25,7 @@ use crate::{
     machines::{KnownDaemons, MachineId, MachineStatus, Machines},
     rho_settings::RhoSettings,
     settings::Settings,
+    shared_changes::SharedChanges,
 };
 
 /// How long another program gets to finish saving `config.toml` before its
@@ -164,9 +165,12 @@ impl SharedSetup {
     }
 
     /// Whether restoring may turn Bypass on, as far as is known: also while
-    /// a machine whose settings changed is being read.
+    /// a machine whose settings changed is being read, or a change of the
+    /// permission mode made here is on its way.
     pub(crate) fn may_restore_bypass(&self, cx: &App) -> bool {
-        self.connected.values().any(|held| held.reading) || self.overview(cx).may_restore_bypass()
+        self.connected.values().any(|held| held.reading)
+            || SharedChanges::is_changing_mode(cx)
+            || self.overview(cx).may_restore_bypass()
     }
 
     /// The app's one, once Settings has opened it.
@@ -298,6 +302,25 @@ impl SharedSetup {
             .filter(|(_, held)| held.reach != Reach::NeedsUpdate)
             .map(|(machine, held)| (machine.clone(), held.daemon.clone()))
             .collect()
+    }
+
+    /// Shows a setting of `machine` as a call that changed it answered, and
+    /// reads the machine again.
+    pub(crate) fn took(
+        &mut self,
+        machine: &MachineId,
+        item: SharedItem,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(Reach::Read(reading)) = self
+            .connected
+            .get_mut(machine)
+            .map(|connected| &mut connected.reach)
+        {
+            reading.take(item);
+            cx.notify();
+        }
+        self.read(machine, cx);
     }
 
     /// Every machine as it is known now, in the order Rho UI lists them.

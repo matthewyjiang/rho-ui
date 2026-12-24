@@ -603,6 +603,40 @@ fn a_restore_asks_again_once_it_may_turn_bypass_on() {
     assert!(!node0.shares_settings() && !ui.fake().shares_settings());
 }
 
+/// A change of the permission mode that no machine has answered yet may have
+/// it leave Bypass, which restoring would turn on again, so the question
+/// says what that allows.
+#[test]
+fn a_restore_warns_of_bypass_while_the_mode_is_changing() {
+    let (local, node0) = two_in_bypass();
+    let mut ui = open("shared-setup-changing", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    let plan = "setting-behavior.permission_mode-plan";
+    ui.wait_until("the mode of all machines", |window, _, _| {
+        is_visible(window, "setting-behavior.permission_mode-menu") && is_usable(window, plan)
+    });
+    for fake in [ui.fake(), &node0] {
+        fake.hold(Answers::SharedWrites);
+    }
+    ui.click(plan);
+    open_settings_page(&mut ui, "Experimental");
+    ui.wait_until("both syncing", |window, _, _| {
+        is_usable(window, "sync-settings-restore")
+    });
+    ui.settle();
+    for fake in [ui.fake(), &node0] {
+        assert_eq!(fake.agent_setting(PERMISSION_MODE), Some(mode("bypass")));
+    }
+    ui.click("sync-settings-restore");
+    ui.settle();
+    let warning = ui.label("confirm-warning").unwrap_or_default();
+    assert!(warning.ends_with(BYPASS_ALLOWS), "{warning:?}");
+    for fake in [ui.fake(), &node0] {
+        fake.release(Answers::SharedWrites);
+    }
+}
+
 /// A machine that waited for approval and was stopped by another app while
 /// it was away waits for nothing any more.
 #[test]

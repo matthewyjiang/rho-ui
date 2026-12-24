@@ -97,6 +97,7 @@ mod session_view;
 mod settings;
 mod settings_sync;
 mod settings_view;
+mod shared_changes;
 mod shared_setup;
 mod sidebar;
 mod sign_in;
