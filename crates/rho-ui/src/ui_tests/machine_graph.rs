@@ -832,6 +832,8 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
 fn toolbar_panels_open_in_view() {
     let local = FakeDaemon::start(linking());
     let _bridge = FakeBridge::set_up(&local, TOKEN);
+    // The panel opens before this machine's devices and the code are there.
+    local.hold(Answers::DeviceLists);
     let remote = FakeDaemon::start(linking());
     let mut ui = open_machines(
         "graph-panels",
@@ -842,6 +844,12 @@ fn toolbar_panels_open_in_view() {
     );
     ui.wait_until("the graph", |window, _, _| is_visible(window, node("box")));
     ui.click("machines-pair");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "machine-inspector"), "the panel");
+        assert!(window.try_find("pairing-qr-local").is_none(), "no code yet");
+    });
+    local.release(Answers::DeviceLists);
     ui.wait_until("pairing", |window, _, _| {
         window.try_find("pairing-qr-local").is_some()
     });
