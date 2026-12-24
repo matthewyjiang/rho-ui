@@ -3,7 +3,8 @@
 //! only reads it, so rho-ui downloads it there from its own releases, when
 //! a person opens Share ([`Daemon::prepare_guest`]): with `install.sh` on a
 //! machine it reaches through a [`crate::Link`], and with `here.rs` on this
-//! one. A bridge runs no scripts, so there it is installed by hand.
+//! one. A bridge runs no scripts, so there a person runs `install.sh`, or
+//! `install.ps1` on Windows, which the docs site serves (`docs/public/`).
 //!
 //! Only a connection that may run scripts gets this far: this machine's
 //! own, ssh, or a page of `rho-ui serve` with its token. A guest's page
@@ -33,7 +34,8 @@ const OUTCOME: &str = "\nrho-ui-guest-pack\n";
 const CONNECT_SECS: &str = "15";
 /// How long a download may stand still, in seconds: a tripwire. GitHub
 /// sent the first byte within 0.3 s and the pack's 24 MB in 0.6 s here.
-/// One that moves at all has no limit.
+/// One that moves at all has no limit. `install.sh` and `install.ps1` repeat
+/// both for a person who runs them.
 const STALL_SECS: &str = "60";
 
 /// Which releases a build of rho-ui takes the guest pack from.
