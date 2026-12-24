@@ -537,8 +537,10 @@ fn the_session_reopened_at_launch_has_its_turns_without_joining() {
             ui.wait_until("every turn on the rail", |window, _, _| {
                 rail(window).is_some_and(|(_, turns)| turns == TURNS)
             });
-            ui.shot("started");
             let second = notch(&mut ui, 2);
+            ui.act(|window, cx| window.pointer_move(second, None, cx));
+            play(&mut ui);
+            ui.shot("started");
             click_at(&mut ui, second);
             ui.wait_for_daemon("the page asked for", |fake| {
                 fake.waiting(Answers::HistoryPages) == 1
