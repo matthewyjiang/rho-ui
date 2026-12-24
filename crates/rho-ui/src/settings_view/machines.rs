@@ -513,7 +513,7 @@ impl SettingsView {
             if let Some(fields) = self
                 .machines
                 .remote
-                .iter()
+                .iter_mut()
                 .find(|fields| fields.id == machine.id)
             {
                 fields.name.update(cx, |input, cx| {
@@ -523,9 +523,9 @@ impl SettingsView {
                     input.set_placeholder(machine.host(), window, cx);
                 });
                 if let (Reached::Bridge(bridge), Reach::Bridge { address, .. }) =
-                    (&fields.reached, &machine.reach)
+                    (&mut fields.reached, &machine.reach)
                 {
-                    bridge.show_address(&machine.id, address, window, cx);
+                    bridge.follow(address, window, cx);
                 }
                 continue;
             }

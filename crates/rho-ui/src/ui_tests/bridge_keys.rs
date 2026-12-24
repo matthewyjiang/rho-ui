@@ -15,8 +15,10 @@ use crate::{key_watch::KeyWatch, machines::AppKeychain};
 
 /// The token every bridge here takes, as one that moved with its machine.
 const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+/// Another token, to tell the one saved from the one devbox had.
+const OTHER: &str = "rho_daemon_ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
 const DEVBOX: &str = "devbox";
-/// What rho-ui before 0.31 kept devbox's token as, at whatever address.
+/// What rho-ui once kept devbox's token as, at whatever address.
 const BEFORE: &str = "bridge-token/devbox";
 
 /// What the apps of one user share.
@@ -27,7 +29,7 @@ struct Shared {
 }
 
 impl Shared {
-    /// devbox as rho-ui before 0.31 left it, and `N` bridges that reach it:
+    /// devbox as an older rho-ui left it, and `N` bridges that reach it:
     /// it is at the first.
     fn before<const N: usize>() -> (Self, [Arc<FakeBridge>; N]) {
         let shared = Self {
@@ -157,7 +159,7 @@ fn a_refused_change_leaves_the_machine_where_it_is() {
             ui.shot("stays");
             assert_eq!(kept_address(&mut ui, DEVBOX), first.address().as_str());
             // With the address the note is about, whatever else changes.
-            ui.cx.update(|cx| crate::settings::update(cx, |_| {}));
+            change_another_setting(&mut ui);
             assert_shown(&mut ui, &typed.address());
         }
         watch.assert_each_address_had_its_token();
@@ -171,6 +173,16 @@ fn a_refused_change_leaves_the_machine_where_it_is() {
 /// Whether the user can't save a token for devbox.
 fn save_waits(window: &Window) -> bool {
     window.find("machine-token-save-devbox").disabled() == Some(true)
+}
+
+fn change_another_setting(ui: &mut Harness) {
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            let machine = settings.machine_mut(DEVBOX).expect("it is listed");
+            machine.clone_folder = "/code".to_owned();
+        });
+    });
+    ui.settle();
 }
 
 /// Asserts that the address field shows `address`.
@@ -227,12 +239,7 @@ fn a_move_goes_on_whatever_else_changes() {
     let mut ui = open("bridge-keys-goes-on", &shared.settings(), &shared.keychain);
     let held = ui.cx.update(|cx| AppKeychain::hold(cx));
     type_address(&mut ui, &typed.address());
-    ui.cx.update(|cx| {
-        crate::settings::update(cx, |settings| {
-            let machine = settings.machine_mut(DEVBOX).expect("it is listed");
-            machine.clone_folder = "/code".to_owned();
-        });
-    });
+    change_another_setting(&mut ui);
     assert_shown(&mut ui, &typed.address());
     close_settings(&mut ui);
     drop(held);
@@ -296,6 +303,54 @@ fn a_token_saved_after_a_refused_move_is_for_the_address_shown() {
         assert!(shared.token(at).is_some_and(|token| at.takes(&token)));
         assert_eq!(shared.token(other), None);
     }
+}
+
+/// A token alone is for the address shown, so while the field holds none it
+/// can't be saved, by Enter neither. A code names its own address.
+#[test]
+fn a_token_alone_waits_for_an_address() {
+    let (shared, [first, paired]) = Shared::before();
+    let mut ui = open("bridge-keys-slip", &shared.settings(), &shared.keychain);
+    ui.click("machine-token-replace-devbox");
+    paste_into(&mut ui, "machine-token-devbox", OTHER);
+    ui.act(|window, _| assert!(!save_waits(window)));
+    paste_into(&mut ui, "machine-address-devbox", "http://127.0.0.1:8766");
+    ui.settle();
+    ui.shot("waits");
+    ui.act(|window, _| assert!(save_waits(window), "before the field is left"));
+    change_another_setting(&mut ui);
+    ui.act(|window, _| assert!(save_waits(window), "the slip stays"));
+    ui.click("machine-token-devbox");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.settle();
+    assert_eq!(shared.token(&first).as_deref(), Some(TOKEN));
+
+    let code = paired.pairing_code(paired.address().as_str(), DEVBOX);
+    paste_into(&mut ui, "machine-token-devbox", &code);
+    ui.click("machine-token-save-devbox");
+    wait_connected(&mut ui, DEVBOX);
+    assert_shown(&mut ui, &paired.address());
+    ui.act(|window, _| {
+        assert!(window.try_find("machine-address-note-devbox").is_none());
+    });
+}
+
+/// Save goes by the address in the field though the user hasn't left it, as a
+/// click on a button doesn't take the keyboard from it.
+#[test]
+fn a_token_alone_is_for_an_address_just_typed() {
+    let (shared, [first, typed]) = Shared::before();
+    let mut ui = open("bridge-keys-typed", &shared.settings(), &shared.keychain);
+    ui.click("machine-token-replace-devbox");
+    paste_into(&mut ui, "machine-token-devbox", OTHER);
+    let address = typed.address();
+    paste_into(&mut ui, "machine-address-devbox", address.as_str());
+    change_another_setting(&mut ui);
+    ui.click("machine-token-save-devbox");
+    ui.wait_until("it moves", |_, _, _| {
+        shared.text().contains(address.as_str()) && shared.token(&first).is_none()
+    });
+    assert_eq!(shared.token(&typed).as_deref(), Some(OTHER));
 }
 
 /// A keychain call given up as it waits, as when Settings closes, doesn't let

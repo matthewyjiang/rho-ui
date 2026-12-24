@@ -101,7 +101,8 @@ fn token(keychain: &Keychain, id: &str, address: &BridgeAddress) -> Option<Strin
     keychain.token(&account).expect("a memory keychain")
 }
 
-/// A keychain that keeps `token` for devbox, as rho-ui before 0.31 did.
+/// A keychain that keeps `token` for devbox, for whatever address, as
+/// rho-ui once did.
 fn keychain_with(token: &str) -> Keychain {
     let keychain = Keychain::memory();
     keychain

@@ -56,10 +56,10 @@ mod native {
     pub struct TokenAccount {
         /// The entry for the machine at this address.
         own: String,
-        /// The entry rho-ui before 0.31 kept, for whatever address the
-        /// machine had. It counts only while `own` is missing, and this
-        /// version changes nothing before it is gone, so the address is
-        /// still the one it is for.
+        /// The entry rho-ui once kept, for whatever address the machine had.
+        /// It counts only while `own` is missing, and this version changes
+        /// nothing before it is gone, so the address is still the one it is
+        /// for.
         before: String,
     }
 
@@ -236,8 +236,8 @@ mod native {
         }
 
         /// Has the token of a machine that the settings name at the address of
-        /// `account` kept for that address alone, where rho-ui before 0.31
-        /// kept it for any. Nothing about the machine may change before.
+        /// `account` kept for that address alone, where rho-ui once kept it
+        /// for any. Nothing about the machine may change before.
         ///
         /// # Errors
         ///
