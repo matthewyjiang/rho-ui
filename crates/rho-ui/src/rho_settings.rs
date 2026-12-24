@@ -7,6 +7,8 @@
 //! at a time per machine. A change that doesn't save leaves a [`Problem`]
 //! for its setting, which outlasts the connection.
 
+mod hook_trust;
+
 use std::collections::HashSet;
 
 use futures::channel::oneshot;
@@ -16,6 +18,7 @@ use rho_ui_core::{
     AgentSettings, AgentSettingsChanged, Daemon, DaemonError, CONVERSATION_MODEL,
 };
 
+pub(crate) use self::hook_trust::HookSwitch;
 use crate::machines::MachineId;
 
 /// The setting that names the model rho's Auto permission mode asks, unset

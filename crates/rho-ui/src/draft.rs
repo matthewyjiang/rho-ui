@@ -204,8 +204,8 @@ enum SessionState {
         daemon: Box<Daemon>,
         session: Box<Session>,
         /// Whether the session trusts its project's hooks, fixed as it
-        /// opened.
-        hook_trust: HookTrust,
+        /// opened; `None` until the machine's settings are read.
+        hook_trust: Option<HookTrust>,
         settings: Entity<SessionSettings>,
         /// The sign-in its model's auth profile needs, while it is signed
         /// out.
@@ -350,9 +350,24 @@ impl DraftView {
         rho_settings: Entity<RhoSettings>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        cx.observe(&rho_settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&rho_settings, |this, _, cx| {
+            // The settings of a session opened before they were read.
+            let now = this.hook_trust(cx);
+            if let SessionState::Open { hook_trust, .. } = &mut this.state {
+                *hook_trust = hook_trust.or(now);
+            }
+            cx.notify();
+        })
+        .detach();
         self.rho_settings = Some(rho_settings);
         self
+    }
+
+    /// Whether a session opened now on its machine trusts its project's
+    /// hooks, once known.
+    fn hook_trust(&self, cx: &App) -> Option<HookTrust> {
+        let settings = self.rho_settings.as_ref()?.read(cx);
+        settings.hook_switch(&self.cwd.machine).trust()
     }
 
     fn with_picker(
@@ -1075,7 +1090,7 @@ impl DraftView {
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
-        (session, hook_trust): (Session, HookTrust),
+        (session, hook_trust): (Session, Option<HookTrust>),
         dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -1139,7 +1154,8 @@ impl DraftView {
         self.state = SessionState::Open {
             daemon: Box::new(daemon),
             session: Box::new(session),
-            hook_trust,
+            // Settings read while it opened.
+            hook_trust: hook_trust.or_else(|| self.hook_trust(cx)),
             settings,
             sign_in,
             _subscription: subscription,
@@ -1503,7 +1519,8 @@ impl DraftView {
         // session opened.
         let outdated = matches!(
             &self.state,
-            SessionState::Open { daemon, hook_trust, .. } if daemon.hook_trust() != *hook_trust
+            SessionState::Open { hook_trust: Some(opened), .. }
+                if self.hook_trust(cx).is_some_and(|now| now != *opened)
         );
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including

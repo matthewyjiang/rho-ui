@@ -1,27 +1,32 @@
-//! Trust in projects' hooks, as rho keeps it: a session's is that of the
-//! environment it opened in, and a prompt from another is refused.
+//! Trust in projects' hooks, as rho keeps it: a session's is what the
+//! environment it opened in says, else the daemon's setting, and a prompt
+//! whose environment says otherwise than its session is refused.
 
 use rho_protocol::{ClientEnvironment, ErrorCode, ProjectTrustMismatch, RpcError};
 
 use super::{FakeDaemon, FakeSession};
-use crate::daemon::hook_trust::TRUST_PROJECT_HOOKS;
-use crate::HookTrust;
+use crate::{agent_settings::SettingValue, daemon::hook_trust::TRUST_PROJECT_HOOKS, HookTrust};
 
-/// How a client in `environment` trusts projects' hooks.
-pub(super) fn of(environment: &ClientEnvironment) -> HookTrust {
-    HookTrust::of(environment).unwrap_or(HookTrust::Untrusted)
+/// How a session a client in `environment` opens trusts its project's hooks,
+/// while the setting says `setting`: a client that doesn't know that trusts
+/// none.
+pub(super) fn of(environment: &ClientEnvironment, setting: HookTrust) -> HookTrust {
+    HookTrust::of(environment).unwrap_or(if environment.knows_hooks_setting() {
+        setting
+    } else {
+        HookTrust::Untrusted
+    })
 }
 
 impl FakeSession {
     /// Refuses a prompt from `environment` if its trust isn't the
-    /// session's, naming the variable as rho does; a session not open yet
-    /// opens with it.
+    /// session's, naming the variable as rho does.
     pub(super) fn refuse_other_hook_trust(
-        &mut self,
+        &self,
         environment: &ClientEnvironment,
     ) -> Result<(), RpcError> {
-        let theirs = of(environment);
-        let own = *self.hook_trust.get_or_insert(theirs);
+        let own = self.hook_trust.unwrap_or_default();
+        let theirs = of(environment, own);
         if own == theirs {
             return Ok(());
         }
@@ -45,5 +50,11 @@ impl FakeDaemon {
     /// How session `id` trusts its project's hooks, once it is open.
     pub fn session_hook_trust(&self, id: &str) -> Option<HookTrust> {
         self.service.lock().sessions.get(id)?.hook_trust
+    }
+
+    /// Has the daemon trust projects' hooks or not, as another client does.
+    pub fn trust_hooks(&self, trust: HookTrust) {
+        let value = SettingValue::Bool(trust == HookTrust::Trusted);
+        self.edit_agent_setting(HookTrust::SETTING, value);
     }
 }

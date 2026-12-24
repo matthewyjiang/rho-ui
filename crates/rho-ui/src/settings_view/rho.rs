@@ -414,7 +414,8 @@ impl SettingsView {
             .map(|category| {
                 let shown: Vec<&SettingSpec> = settings
                     .settings(&category.id)
-                    .filter(|spec| has_control(&spec.kind))
+                    // One changed another way has its place elsewhere.
+                    .filter(|spec| has_control(&spec.kind) && !spec.read_only)
                     .collect();
                 (category, shown)
             })

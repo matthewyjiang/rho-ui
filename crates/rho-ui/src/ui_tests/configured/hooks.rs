@@ -271,11 +271,8 @@ fn the_hooks_tab_leads_to_the_switch_that_trusts_projects_hooks() {
     keep(&daemon, &["s1"]);
     let target = daemon.target();
     let projects = Projects::of(["/w/a"]);
-    let dir = tempfile::tempdir().expect("a temporary folder");
     let machines = Machines {
         projects,
-        // The switch counts only as the settings file has it.
-        settings: Settings::load_from(dir.path().join("settings")),
         ..Machines::default()
     };
     let mut ui = Harness::open_with("hook-trust", target, Some(daemon), machines);

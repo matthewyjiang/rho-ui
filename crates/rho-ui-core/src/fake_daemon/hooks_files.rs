@@ -8,7 +8,7 @@
 //! Each file starts as a seed: the user's runs `notify` when a run ends; a
 //! project's runs `./scripts/fmt.sh` before an edit, but
 //! [`super::INVALID_HOOKS_WORKSPACE`]'s doesn't parse. Projects are
-//! trusted as the client says, but for that one, which always is, so its
+//! trusted as a session the client opens, but for that one, which always is, so its
 //! broken file stops the user's hooks.
 
 mod check;
