@@ -16,7 +16,7 @@ impl Turn {
     /// From a track header's matrix. Pictures that it scales or skews are
     /// shown as stored, like Chromium does.
     pub(super) fn parse(header: &[u8]) -> Self {
-        const ONE: i32 = 1 << 16;
+        const ONE: u32 = 1 << 16;
         // Version 1 has 64-bit times before it.
         let start = if header.first() == Some(&1) { 52 } else { 40 };
         let entry = |i: usize| {
@@ -29,7 +29,7 @@ impl Turn {
             [Some(0), Some(right), Some(down), Some(0)] => (true, right, down),
             _ => return Self::default(),
         };
-        if right.abs() != ONE || down.abs() != ONE {
+        if right.unsigned_abs() != ONE || down.unsigned_abs() != ONE {
             return Self::default();
         }
         Self {
@@ -84,6 +84,7 @@ fn turns_by_right_angles_and_mirrors() {
         ([0, -1, -1, 0], &[&[6, 3], &[5, 2], &[4, 1]]),
         // Twice as wide, skewed, and nothing at all: as stored.
         ([2, 0, 0, 1], &[&[1, 2, 3], &[4, 5, 6]]),
+        ([-32_768, 0, 0, 1], &[&[1, 2, 3], &[4, 5, 6]]), // `i32::MIN`.
         ([1, 1, 0, 1], &[&[1, 2, 3], &[4, 5, 6]]),
         ([0, 0, 0, 0], &[&[1, 2, 3], &[4, 5, 6]]),
     ] {
