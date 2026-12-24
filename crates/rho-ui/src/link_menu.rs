@@ -270,6 +270,10 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
 
 /// What a video that can't be played here offers instead, in the words of
 /// its file's menu, for `path` among the files `links` finds.
+#[cfg_attr(
+    target_family = "wasm",
+    expect(dead_code, reason = "a page plays no video")
+)]
 pub(crate) fn open_video(links: &PathLinks, path: &str) -> (&'static str, Act) {
     let path = links.absolute(path);
     if links.machine().is_local() {
