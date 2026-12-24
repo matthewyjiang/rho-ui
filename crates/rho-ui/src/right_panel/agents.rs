@@ -150,19 +150,21 @@ impl Agent {
         let pr_ended = self.pr.as_ref().map(|pr| ended(pr.state));
         match self.status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
-            Some(
-                Status::Working(_)
-                | Status::Asking
-                | Status::Background
-                | Status::Watching
-                | Status::Queued(_),
-            ) => Stage::InProgress,
             Some(Status::Ended(_)) => Stage::Finished,
             // Done for the user to read, and its PR goes on.
             Some(Status::Done) if self.watching => Stage::InProgress,
             Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
             Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
-            Some(Status::Failed | Status::Done) | None => Stage::InProgress,
+            Some(
+                Status::Working(_)
+                | Status::Asking
+                | Status::Background
+                | Status::Watching
+                | Status::Queued(_)
+                | Status::Failed
+                | Status::Done,
+            )
+            | None => Stage::InProgress,
         }
     }
 }

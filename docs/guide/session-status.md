@@ -11,6 +11,4 @@ Two states look like Done but aren't:
 - **Waiting.** The turn ended, but work it waits on runs on: a background task, a subagent or a workflow run. The session turns Done only once that work ends and any turn Rho starts to read its result is over. Whether that [notifies](./notifications) you depends on who prompted it. A process the agent started as a service, such as a dev server, doesn't count, so the session can be Done while it runs.
 - **Watching.** The agent watches a pull request, and Rho wakes the session when the pull request changes. The session reads Watching until the watch ends, except after a turn you prompted, which reads Done until you see it. Watching doesn't keep a session active, so you can still snooze or settle it.
 
-**Agents** says the same of each session as the inbox.
-
 See [Background work](./background-work) and [Pull requests](./pull-requests).
