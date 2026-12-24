@@ -216,7 +216,7 @@ impl DaemonTarget {
 pub struct Circumstances {
     /// The daemon stopped, as the user asked or a followed session heard,
     /// so the app starts it again only when asked. Whatever else failed,
-    /// that is what the user is told.
+    /// that is what the user is told, unless the server refuses the page.
     pub stopped: bool,
     /// The app restarted the daemon, which refused it for its older
     /// protocol, into the rho installed there, then connected again.
@@ -267,6 +267,8 @@ impl ConnectionFailure {
             restart_overdue,
         } = circumstances;
         match error {
+            // The server takes this page no more, whatever its daemon does.
+            DaemonError::Unreachable(why) if server::refused_page(why) => Self::Failed(why.clone()),
             _ if stopped => Self::Stopped,
             DaemonError::Incompatible(VersionMismatch {
                 fix: VersionFix::RestartDaemon,
@@ -314,9 +316,9 @@ mod tests {
     /// side's protocol says which side to update, the bridge's refusal
     /// what to fix there, and anything else why, in rho's words. What the
     /// app knew comes first where it changes that: a stopped daemon is
-    /// stopped whatever failed, an older one that still refuses after its
+    /// stopped whatever else failed, an older one that still refuses after its
     /// restart means the rho there is older too, and one that didn't come
-    /// back from a restart says so.
+    /// back from a restart says so. A page its server refuses hears only that.
     #[test]
     fn a_failed_connect_reads_as_what_the_user_is_told() {
         use ConnectionFailure::*;
@@ -330,6 +332,7 @@ mod tests {
         let refused = DaemonError::Bridge(BridgeRefusal::Token);
         let gone = DaemonError::Unreachable("no daemon".to_owned());
         let closed = DaemonError::Closed;
+        let refused_page = DaemonError::Unreachable(server::NO_KEY.to_owned());
         let plain = Circumstances::default();
         let stopped = Circumstances {
             stopped: true,
@@ -358,6 +361,8 @@ mod tests {
             (&gone, overdue, NotBack(why(&gone))),
             (&gone, stopped, Stopped),
             (&closed, plain, Failed(why(&closed))),
+            (&refused_page, overdue, Failed(why(&refused_page))),
+            (&refused_page, stopped, Failed(why(&refused_page))),
         ];
         for (error, circumstances, expected) in cases {
             assert_eq!(

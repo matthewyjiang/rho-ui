@@ -741,7 +741,8 @@ pub fn refused_start(cost: RestartCost) -> String {
 /// for tests that stand in a fake `rho` or the like. A handle written through
 /// this process would leak into the processes other tests spawn meanwhile,
 /// until they exec, and running the file then fails with "Text file busy"
-/// (ETXTBSY).
+/// (ETXTBSY). So does writing to a program that is running, so the new one
+/// is written beside `path` and renamed over it.
 ///
 /// # Panics
 ///
@@ -750,7 +751,10 @@ pub fn write_program(path: &Path, text: &str) {
     let status = std::process::Command::new("sh")
         .args([
             "-c",
-            r#"printf '%s' "$1" > "$2" && chmod 755 "$2""#,
+            r#"new=$2.$$
+printf '%s' "$1" > "$new" && chmod 755 "$new" && mv -f "$new" "$2" && exit
+rm -f "$new"
+exit 1"#,
             "sh",
             text,
         ])
@@ -4797,5 +4801,42 @@ impl State {
         self.sessions
             .get_mut(id.as_str())
             .ok_or_else(|| RpcError::new(ErrorCode::SessionNotFound, format!("no session {id}")))
+    }
+}
+
+// Linux alone: macOS and Windows have other rules for a running program.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Command, Stdio},
+    };
+
+    /// Tests put another fake `rho` where the app may still run the last.
+    #[test]
+    fn a_running_program_is_written_over() {
+        let dir = tempfile::tempdir().expect("a folder");
+        // Not a script, which is only busy while it starts.
+        let program = dir.path().join("cat");
+        let copied = Command::new("cp").arg("/bin/cat").arg(&program).status();
+        assert!(copied.is_ok_and(|copied| copied.success()), "cp");
+        let mut running = Command::new(&program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the old program runs");
+
+        super::write_program(&program, "#!/bin/sh\necho new\n");
+
+        let next = Command::new(&program).output().expect("the new one runs");
+        assert_eq!(next.stdout, b"new\n");
+        let mut input = running.stdin.take().expect("its input");
+        input.write_all(b"old").expect("the old one still reads");
+        drop(input);
+        let mut said = String::new();
+        let mut output = running.stdout.take().expect("its output");
+        output.read_to_string(&mut said).expect("its answer");
+        assert_eq!(said, "old");
+        assert!(running.wait().expect("it ends").success());
     }
 }

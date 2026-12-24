@@ -85,8 +85,20 @@ pub enum SshProblem {
 /// sends the script's input as one binary message; the server answers
 /// with what it prints to stdout as binary messages, then one text
 /// message, a [`ScriptEnd`] as JSON, and closes. Closing the WebSocket
-/// first kills the script.
+/// first kills the script. The query may say [`OnRestart`].
 pub const SCRIPT: &str = "/script";
+
+/// What the server does about a [`SCRIPT`] under way when it restarts into
+/// an update: `on_restart=ends` in the query for [`Self::Ends`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OnRestart {
+    /// It waits for the script, unless a page says not to.
+    #[default]
+    Waits,
+    /// It ends the script, which can as well run again.
+    Ends,
+}
 
 /// Relays the Unix socket at the query's `path` (`/socket?path=...`):
 /// binary messages each way carry its bytes, and either side closing
@@ -382,7 +394,8 @@ pub enum RestartState {
     Idle,
     /// The server tries the new program beside itself.
     Trying,
-    /// It waits for scripts to end, such as an install of Rho.
+    /// It waits for scripts to end, such as an install of Rho, but for
+    /// those that say [`OnRestart::Ends`].
     Waiting {
         /// How many still run.
         scripts: usize,

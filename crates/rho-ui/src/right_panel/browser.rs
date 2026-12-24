@@ -780,7 +780,11 @@ impl BrowserSurface {
             )
         });
         let ring = self.ring(window, cx).map(|ring| match placed {
-            Some((drawn, frame_box)) => on_page(drawn, frame_box).child(ring),
+            // On the page's edges, or the box's where it cuts the page off.
+            Some((drawn, frame_box)) => {
+                let size = drawn.size.min(&frame_box.size);
+                on_page(Drawn { size, ..drawn }, frame_box).child(ring)
+            }
             // The page's size isn't known yet.
             None => div().absolute().inset_0().child(ring),
         });

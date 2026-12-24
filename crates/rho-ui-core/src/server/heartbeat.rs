@@ -188,7 +188,7 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::{super::state::tests::accept, *};
-    use crate::exec::on_io;
+    use crate::{exec::on_io, link::ScriptError, DaemonError};
 
     /// How many looks a page makes in `time`.
     fn looks(time: Duration) -> u64 {
@@ -316,5 +316,34 @@ mod tests {
         };
         let ask = futures::executor::block_on(on_io(asked)).expect("the page's own task");
         assert!(ask.is_text() && !ask.is_empty(), "{ask:?}");
+    }
+
+    /// A script's own WebSocket may stay open though the way to the server is
+    /// gone, so one with no deadline, such as an install, fails once the
+    /// heartbeat's closes.
+    #[test]
+    fn a_script_fails_once_its_heartbeat_closes() {
+        let ran = async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
+            let address = listener.local_addr().expect("its address");
+            let target = ServerTarget::new(format!("http://{address}"), "token", "1.0.0");
+            let link = target.link().watched();
+            let heartbeat = accept(&listener, []).await;
+            let script = link.script(b"sleep 60".to_vec(), None, wire::OnRestart::Waits);
+            let server = async {
+                let script = accept(&listener, []).await;
+                drop(heartbeat);
+                script
+            };
+            let (ended, _open) = within(PATIENCE_MOST, async { tokio::join!(script, server) })
+                .await
+                .expect("it fails");
+            ended
+        };
+        let ended = futures::executor::block_on(on_io(ran)).expect("the page's own task");
+        assert!(
+            matches!(&ended, Err(ScriptError::Session(DaemonError::Offline(_)))),
+            "{ended:?}"
+        );
     }
 }

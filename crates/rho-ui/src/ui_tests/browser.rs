@@ -615,31 +615,43 @@ fn a_page_whose_connection_waits_takes_no_input() {
     assert_eq!(actions(ui.fake()), []);
 }
 
-/// An action or a URL waiting for its answer as the connection ends wasn't
-/// refused: the panel says the connection is down, and nothing beside it.
+/// An action, a URL or a resize waiting for its answer as the connection
+/// ends wasn't refused: the panel says the connection is down, and nothing
+/// beside it.
 #[test]
 fn an_action_the_connection_ends_under_is_not_refused() {
+    let actions = Answers::BrowserActions;
     let reload = |ui: &mut Harness| ui.click("browser-reload");
     let load = |ui: &mut Harness| {
         ui.click("browser-url");
         ui.act(|window, cx| window.input("held.test", cx));
         ui.act(|window, cx| window.press("enter", cx));
     };
-    ends_under("browser-crash-reload", reload, FakeDaemon::crash);
-    ends_under("browser-crash-url", load, FakeDaemon::crash);
-    ends_under("browser-stop-reload", reload, FakeDaemon::stop);
+    ends_under("browser-crash-reload", actions, reload, FakeDaemon::crash);
+    ends_under("browser-crash-url", actions, load, FakeDaemon::crash);
+    ends_under("browser-stop-reload", actions, reload, FakeDaemon::stop);
+    let resizes = Answers::BrowserViewports;
+    ends_under(
+        "browser-crash-resize",
+        resizes,
+        drag_panel_wide,
+        FakeDaemon::crash,
+    );
 }
 
 /// Has a person `act` on the page, and the connection `end` before the
-/// daemon answers.
-fn ends_under(name: &'static str, act: impl Fn(&mut Harness), end: impl Fn(&FakeDaemon)) {
+/// daemon gives the answer `held`.
+fn ends_under(
+    name: &'static str,
+    held: Answers,
+    act: impl Fn(&mut Harness),
+    end: impl Fn(&FakeDaemon),
+) {
     let (mut ui, _) = browse(name);
     take_over(&mut ui);
-    ui.fake().hold(Answers::BrowserActions);
+    ui.fake().hold(held);
     act(&mut ui);
-    ui.wait_for_daemon("the action held", |fake| {
-        fake.waiting(Answers::BrowserActions) == 1
-    });
+    ui.wait_for_daemon("the action held", |fake| fake.waiting(held) == 1);
     end(ui.fake());
     ui.wait_until("the connection down", |window, _, _| {
         is_visible(window, "browser-down")
@@ -692,7 +704,7 @@ fn sizes(fake: &FakeDaemon) -> Vec<BrowserViewport> {
 }
 
 /// The frame's box, as the surface measures it in every state, and its
-/// size as a viewport: whole CSS pixels, rounded down.
+/// size as a viewport: whole CSS pixels, rounded up.
 fn frame_box(ui: &mut Harness) -> (Bounds<Pixels>, BrowserViewport) {
     let bounds = ui.bounds_of("browser-box");
     #[expect(
@@ -701,7 +713,7 @@ fn frame_box(ui: &mut Harness) -> (Bounds<Pixels>, BrowserViewport) {
         clippy::as_conversions,
         reason = "a side of the panel, far inside u32"
     )]
-    let whole = |side: Pixels| side.as_f32().floor() as u32;
+    let whole = |side: Pixels| side.as_f32().ceil() as u32;
     let viewport = BrowserViewport::new(whole(bounds.size.width), whole(bounds.size.height));
     (bounds, viewport)
 }
@@ -718,15 +730,16 @@ fn wait_for_page_at(ui: &mut Harness, viewport: BrowserViewport) {
     });
 }
 
-/// Checks the frame fills its box at the top, at its own size.
+/// Checks the frame covers its box from the top left corner, at its own
+/// size.
 fn check_fills(ui: &mut Harness) {
     let (bounds, _) = frame_box(ui);
     let frame = ui.bounds_of("browser-frame");
     assert!(
         near(frame.origin, bounds.origin)
-            && (bounds.size.width - frame.size.width) < px(1.)
-            && (bounds.size.height - frame.size.height) < px(1.),
-        "the page fills its box: {frame:?} in {bounds:?}"
+            && (px(0.)..px(1.)).contains(&(frame.size.width - bounds.size.width))
+            && (px(0.)..px(1.)).contains(&(frame.size.height - bounds.size.height)),
+        "the page covers its box: {frame:?} in {bounds:?}"
     );
 }
 
@@ -1270,6 +1283,31 @@ fn a_person_drives_the_address_and_the_tabs() {
     ui.wait_until("the new tab's frame", |window, _, _| {
         is_visible(window, "browser-frame")
     });
+}
+
+/// A person's page covers its box at a display scale that ends the box
+/// within a CSS pixel too, and a click on the box's last device pixel lands
+/// on the page's point under it.
+#[test]
+fn a_persons_page_covers_its_box_at_fractional_display_scales() {
+    let (mut ui, _) = browse("browser-scaled");
+    take_over(&mut ui);
+    for (clicked, scale) in [1.25, 1.5].into_iter().enumerate() {
+        ui.cx.simulate_window_scale_factor_change(ui.window, scale);
+        ui.frame();
+        let (bounds, viewport) = frame_box(&mut ui);
+        assert!(
+            bounds.size.width.as_f32().fract() > 0. && bounds.size.height.as_f32().fract() > 0.,
+            "the box ends within a pixel at {scale}: {bounds:?}"
+        );
+        wait_for_page_at(&mut ui, viewport);
+        check_fills(&mut ui);
+        let last = bounds.size - size(px(0.5 / scale), px(0.5 / scale));
+        ui.act(|window, cx| window.click_at("browser-box", point(last.width, last.height), cx));
+        ui.wait_for_daemon("the click", |fake| inputs(fake).len() == 2 * (clicked + 1));
+        let at = (last.width.as_f32().into(), last.height.as_f32().into());
+        check_click(&inputs(ui.fake())[2 * clicked..], at);
+    }
 }
 
 /// Whether `a` and `b` are within a pixel of each other.

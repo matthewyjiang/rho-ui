@@ -11,14 +11,13 @@ use rho_ui_core::{server::wire::DEFAULT_PORT, MCP_CALLBACK_PATH};
 use wasm_bindgen::{closure::Closure, JsCast as _, JsValue};
 use web_sys::{BroadcastChannel, MessageEvent};
 
-use crate::mcp_return::{Device, Lands, ReturnPage, Returned};
+use crate::{
+    mcp_return::{Device, Lands, ReturnPage, Returned},
+    window_fit,
+};
 
 /// The channel's name, as `serve/oauth_return.js` has it.
 const CHANNEL: &str = "rho-ui-mcp-return";
-
-/// The most a phone's screen measures across its short side, in CSS pixels:
-/// the largest phones are about 480 and the smallest tablets about 600.
-const PHONE_SIDE: i32 = 540;
 
 pub(super) fn init(cx: &mut App) {
     let Some(window) = web_sys::window() else {
@@ -40,11 +39,7 @@ pub(super) fn init(cx: &mut App) {
         // its return registered needs this one alone.
         _ => (format!("127.0.0.1:{DEFAULT_PORT}"), Lands::Elsewhere),
     };
-    let short_side = window.screen().ok().and_then(|screen| {
-        let (width, height) = (screen.width().ok()?, screen.height().ok()?);
-        Some(width.min(height))
-    });
-    let phone = crate::keys::by_finger() && short_side.is_some_and(|side| side <= PHONE_SIDE);
+    let phone = window_fit::Device::here().is_some_and(window_fit::Device::is_phone);
     cx.set_global(ReturnPage {
         address: format!("http://{at}{MCP_CALLBACK_PATH}"),
         lands,

@@ -154,6 +154,7 @@ mod panel_focus;
 mod panel_menus;
 mod panel_room;
 mod path_links;
+mod phone_sideways;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;

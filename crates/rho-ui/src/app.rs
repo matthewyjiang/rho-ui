@@ -51,7 +51,7 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
+    server, Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
     NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing, Start,
     DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
@@ -1268,7 +1268,8 @@ impl RhoApp {
     /// Connecting to `machine` failed with `error`. A daemon rho-ui
     /// expects back may not answer yet: until its [`Awaited::until`] that is
     /// tried again, quietly, and then once more starting it, if it said
-    /// another daemon replaces it. A refusal for its protocol is final.
+    /// another daemon replaces it. A refusal for its protocol is final, and so
+    /// is one of this page.
     fn connect_failed(
         &mut self,
         machine: &MachineId,
@@ -1281,7 +1282,9 @@ impl RhoApp {
             .connection(machine)
             .and_then(|connection| connection.awaited);
         match awaited {
-            _ if matches!(error, DaemonError::Incompatible(_)) => {
+            _ if matches!(error, DaemonError::Incompatible(_))
+                || matches!(error, DaemonError::Unreachable(why) if server::refused_page(why)) =>
+            {
                 self.failed(machine, error, window, cx);
             }
             Some(awaited) if now < awaited.until => self.connect_again_soon(machine, window, cx),
@@ -4824,14 +4827,21 @@ impl RhoApp {
                 this.sidebar.read(cx).save_width();
             }))
     }
+
+    /// Tells the sidebar and the right panel what the window has room for.
+    fn set_room(&self, fits: Room, cx: &mut Context<'_, Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
+        PanelLayout::set_room(fits, cx);
+    }
 }
 
 impl Render for RhoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        crate::web::follow_focus(window, cx);
         let fits = Room::of(window);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
-        PanelLayout::set_room(fits, cx);
+        self.set_room(fits, cx);
         let root = self
             .action_root(cx)
             .relative()

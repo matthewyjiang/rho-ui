@@ -283,6 +283,17 @@ def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
 
 
 @on_a_phone
+def test_a_phone_on_its_side_keeps_the_phones_layout(page):
+    page.tab.set_viewport_size({"width": 844, "height": 390})
+    page.wait("the page on its side", lambda: page.find("toggle-sidebar") and page.tab.evaluate("innerWidth") == 844)
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    # The desktop's would stay beside it.
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+
+
+@on_a_phone
 def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
     open_session_on_a_phone(page)
     page.tap("input-state")
@@ -313,6 +324,26 @@ def test_a_word_composed_again_is_replaced(page):
     page.type(" word")
     page.wait("the text", lambda: page.value("composer").endswith("word"))
     assert page.value("composer") == "say the word"
+
+    # And one corrected and composed again before the browser's next frame,
+    # with which it says where the caret is.
+    page.tab.evaluate("""async () => {
+        const box = document.activeElement;
+        const send = (event, type, data) =>
+            box.dispatchEvent(new event(type, { data, inputType: "insertCompositionText", isComposing: true }));
+        box.setSelectionRange(4, 7);
+        await new Promise((heard) => document.addEventListener("selectionchange", () => setTimeout(heard), { once: true }));
+        document.execCommand("insertText", false, "hat");
+        box.setSelectionRange(4, 7);
+        send(CompositionEvent, "compositionstart", "hat");
+        send(CompositionEvent, "compositionupdate", "that");
+        send(InputEvent, "beforeinput", "that");
+        box.setRangeText("that", 4, 7, "end");
+        send(InputEvent, "input", "that");
+        send(CompositionEvent, "compositionend", "that");
+    }""")
+    page.wait("the word", lambda: "that" in page.value("composer"))
+    assert page.value("composer") == "say that word"
 
 
 def test_text_without_a_key_follows_pasted_windows_lines(page):
@@ -452,8 +483,98 @@ def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
 
     page.composes_on("start", "b")
     page.tap("browser-keyboard")
+    page.frame()
     page.composes_on("bc", "end", "start", "go", "end")
     typed("mat", "s3", "next", "la", "go")
+
+
+@pytest.mark.parametrize("browser", ["Safari", "Chromium"])
+def test_a_word_half_composed_stays_out_of_the_next_field(page, browser):
+    open_session(page)
+    if browser == "Safari":
+        page.composes_on("start", "sec")
+    else:
+        page.compose("sec")
+    page.wait("the word", lambda: page.value("composer") == "sec")
+    page.press("Mod+Shift+f")
+    page.wait("the search", lambda: page.value("dialog") == "")
+    if browser == "Safari":
+        page.composes_on("secret", "end")
+    else:
+        # The composition is over once the text box holds the search's text.
+        page.wait("the word to end", lambda: page.boxed() == "")
+    page.insert("y")
+    page.wait("the letter", lambda: "y" in page.value("dialog"))
+    assert page.value("dialog") == "y"
+    assert page.value("composer") == "sec"
+
+
+def test_a_word_half_composed_stays_out_of_the_next_file(page, machine):
+    for name in ("one", "two"):
+        (machine.folder / f"{name}.txt").write_text(name)
+
+    def show(name, text):
+        page.click(f"files-entry-{name}.txt")
+        page.wait(name, lambda: page.value("files-text") == text)
+        left, top, *_ = page.wait_still("its text", lambda: page.find("files-text"))["box"]
+        page.tab.mouse.click(left + 150, top + 12)
+        page.frame()
+
+    open_session(page, "files")
+    show("one", "one")
+    page.wait("the caret", lambda: page.boxed() == "one" and page.caret() == 3)
+    page.composes_on("start", "mat")
+    page.wait("the word", lambda: page.value("files-text") == "onemat")
+    show("two", "two")
+    page.composes_on("matt", "end")
+    page.insert("x")
+    page.wait("the letter", lambda: "x" in page.value("files-text"))
+    assert page.value("files-text") == "twox"
+    show("one", "onemat")
+
+
+@pytest.mark.parametrize("computer", ["ipad"], indirect=True)
+def test_a_word_begun_with_no_field_in_use_goes_on_in_the_message(page):
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    # From a keyboard of its own: the message box takes the focus as it begins.
+    page.composes_on("start", "k")
+    page.wait("the message box", page.keyboard_is_up)
+    page.frame()
+    page.composes_on("ka", "end")
+    page.wait("the word", lambda: page.value("composer") == "ka")
+
+
+@on_a_phone
+def test_a_tap_amid_a_word_keeps_it(page):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.type("one ")
+    page.compose("two")
+    page.wait("the word", lambda: page.value("composer") == "one two")
+    # No keyboard covers the page, as with a floating one.
+    left, top, *_ = page.find("composer")["box"]
+    page.tab.touchscreen.tap(left + 18, top + 24)
+    page.wait("the caret at the start", lambda: page.caret() == 0)
+    page.compose("new")
+    page.browser_tab.send("Input.insertText", {"text": "new"})
+    page.wait("the next word", lambda: "new" in page.value("composer"))
+    assert page.value("composer") == "newone two"
+
+
+def test_a_word_ends_as_the_text_it_was_converted_to(page):
+    open_session(page)
+    # Safari may tell of the text chosen only as the word ends.
+    page.tab.evaluate("""addEventListener("compositionupdate", (event) => {
+        if (event.data === "仮名") event.stopImmediatePropagation();
+    }, true)""")
+    page.compose("kana")
+    page.wait("the letters", lambda: page.value("composer") == "kana")
+    page.browser_tab.send("Input.insertText", {"text": "仮名"})
+    page.type("!")
+    page.wait("the end", lambda: page.value("composer").endswith("!"))
+    assert page.value("composer") == "仮名!"
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):

@@ -71,6 +71,16 @@ impl Wheel {
     }
 }
 
+/// What a turn of the wheel over the transcript does.
+#[derive(Clone, Copy)]
+pub(crate) enum WheelTurn {
+    /// The scroller is about to take it.
+    Begins,
+    /// It scrolled the transcript, which the next frame draws. One at the
+    /// end doesn't, nor what still glides there.
+    Scrolled,
+}
+
 /// Where an item goes: how far below the view's top it starts, or above it
 /// if that is negative.
 #[derive(Clone, Copy)]
@@ -546,6 +556,12 @@ impl Scroll {
         self.scroller.read(cx).logical_scroll_top()
     }
 
+    /// [`Self::listed`], unless the list is at its end, which the scroller
+    /// tells in two ways.
+    fn listed_above_end(&self, cx: &App) -> Option<ListOffset> {
+        self.is_scrolled_up(cx).then(|| self.listed(cx))
+    }
+
     pub(super) fn is_scrolled_up(&self, cx: &App) -> bool {
         self.scroller.read(cx).is_scrolled_up()
     }
@@ -739,7 +755,7 @@ impl Transcript {
 
     /// The transcript's list, about to be drawn anew, called `id`. `build`
     /// builds its items, and `holder` keeps those a selection ends in.
-    /// `on_wheel` is called as the wheel turns over it, and `near_top` while
+    /// `on_wheel` is told of the wheel's turns over it, and `near_top` while
     /// the user is near the top of what is loaded.
     ///
     /// What lays it out comes in order: [`Self::under`] before the scroller,
@@ -749,7 +765,7 @@ impl Transcript {
         id: SharedString,
         build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
         holder: Holder,
-        on_wheel: impl Fn(&mut Window, &mut App) + 'static,
+        on_wheel: impl Fn(WheelTurn, &mut Window, &mut App) + 'static,
         near_top: impl Fn(&mut Window, &mut App) + Clone + 'static,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -803,15 +819,15 @@ impl Transcript {
 
     /// What goes under the scroller, and before it: it keeps what is read in
     /// place as the scroller is about to be laid out, and hears the wheel,
-    /// which Kit keeps from everything around the scroller. `on_wheel` is
-    /// called then too.
+    /// which Kit keeps from everything around the scroller, for `on_wheel`.
     fn under(
         &self,
         build: BuildItem,
-        on_wheel: impl Fn(&mut Window, &mut App) + 'static,
+        on_wheel: impl Fn(WheelTurn, &mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let scroll = self.scroll.clone();
         let wheeled = self.scroll.clone();
+        let on_wheel = Rc::new(on_wheel);
         canvas(
             move |bounds, window, cx| {
                 // At another width the list is put where it was.
@@ -829,7 +845,14 @@ impl Transcript {
                     if phase.capture() && hitbox.should_handle_scroll(window) {
                         let delta = event.delta.pixel_delta(window.line_height());
                         wheeled.wheeled(delta, event.touch_phase, cx);
-                        on_wheel(window, cx);
+                        on_wheel(WheelTurn::Begins, window, cx);
+                        let before = wheeled.listed_above_end(cx);
+                        let (scroll, on_wheel) = (wheeled.clone(), Rc::clone(&on_wheel));
+                        window.defer(cx, move |window, cx| {
+                            if scroll.listed_above_end(cx) != before {
+                                on_wheel(WheelTurn::Scrolled, window, cx);
+                            }
+                        });
                     }
                 });
             },

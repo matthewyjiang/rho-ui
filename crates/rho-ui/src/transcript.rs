@@ -116,7 +116,7 @@ use crate::{
 };
 pub(crate) use ahead::BuildItem;
 pub(crate) use child_card::{Linked, LinkedPr};
-pub(crate) use scroll::pad_row;
+pub(crate) use scroll::{pad_row, WheelTurn};
 
 use find::{CardPart, Field, Find};
 pub(crate) use ix::Ix;
@@ -524,11 +524,12 @@ impl Transcript {
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let scroll = Scroll::new(scroller.clone());
+        let links = cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone()));
         Self {
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            videos: video::Source::new(cwd, workspaces, cx),
+            videos: video::Source::new(cwd, workspaces, &links, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
-            links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
+            links,
             sessions: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,

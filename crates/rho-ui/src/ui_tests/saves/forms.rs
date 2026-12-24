@@ -171,11 +171,13 @@ fn a_lost_save_of_a_forge_is_settled() {
     ui.fake()
         .set_forges(vec![gh_forge(HOST, ForgeSource::Config)]);
     open_settings_page(&mut ui, "Source control");
+    // Waits for the list too: a forge that comes or goes above a row closes
+    // the row's open menu.
     let refresh = |ui: &mut Harness| {
-        ui.wait_until("Refresh", |window, _, _| {
+        ui.click("source-control-refresh");
+        ui.wait_until("the forges listed again", |window, _, _| {
             is_usable(window, "source-control-refresh")
         });
-        ui.click("source-control-refresh");
     };
     refresh(&mut ui);
     let menu = "source-control-git.example.com-menu";

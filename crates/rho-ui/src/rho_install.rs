@@ -324,6 +324,19 @@ impl Installs {
         self.states.get(machine) == Some(&State::Changing(Change::Update))
     }
 
+    /// Whether rho-ui is installing or updating `machine`'s rho. One
+    /// installed, whose daemon only waits for its tasks to end, is neither:
+    /// that can take hours, and goes on without rho-ui.
+    pub(crate) fn is_changing(&self, machine: &MachineId) -> bool {
+        matches!(self.states.get(machine), Some(State::Changing(_)))
+            && !matches!(self.progress(machine), Some(Progress::Restarts { .. }))
+    }
+
+    /// Whether rho-ui is installing or updating some machine's rho.
+    pub(crate) fn any_changing(&self) -> bool {
+        self.states.keys().any(|machine| self.is_changing(machine))
+    }
+
     /// Whether a check of `machine`'s rho is under way.
     pub(crate) fn checking(&self, machine: &MachineId) -> bool {
         matches!(self.states.get(machine), Some(State::Checking { .. }))

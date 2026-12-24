@@ -137,6 +137,15 @@ impl Server {
         )
     }
 
+    /// Opens a WebSocket at `path` as a page does, and sends nothing.
+    fn silent(&self, path: &str) -> TcpStream {
+        let origin = format!("Origin: http://{}", self.address);
+        let offered = page_protocols(&self.token, self.version);
+        let (status, stream) = self.upgrade(&self.address, path, &[&origin, &offered]);
+        assert!(status.starts_with("HTTP/1.1 101"), "{status}");
+        stream
+    }
+
     fn request(&self, host: &str, request: &str) -> (String, TcpStream) {
         let mut stream = TcpStream::connect(&self.address).expect("the server listens");
         write!(stream, "{request}\r\nHost: {host}\r\n\r\n").expect("a request");
@@ -154,7 +163,7 @@ impl Server {
         )
     }
 
-    /// The same, with its body, once the server closes the connection.
+    /// [`Self::http`], with its body, once the server closes the connection.
     fn http_whole(&self, request: &str) -> String {
         let mut stream = TcpStream::connect(&self.address).expect("the server listens");
         let host = &self.address;
@@ -470,9 +479,7 @@ fn a_server_that_goes_silent_stalls_the_connection_until_it_answers() {
         &home.join("bin/curl"),
         "#!/bin/sh\necho >\"$HOME/began\"\nread -r _ <\"$HOME/gate\"\nexit 22\n",
     );
-    let (began, gate) = (home.join("began"), home.join("gate"));
-    let made = Command::new("mkfifo").args([&began, &gate]).status();
-    assert!(made.is_ok_and(|status| status.success()), "mkfifo");
+    let (began, gate) = (fifo(home.join("began")), fifo(home.join("gate")));
     let server = Server::start(&home);
     let signal = |signal: &str| {
         let sent = Command::new("kill")
@@ -1499,11 +1506,28 @@ async fn told(page: &mut ServerUpdate, wanted: impl Fn(&UpdateStatus) -> bool) {
     while !wanted(&page.next().await.expect("the server goes on")) {}
 }
 
+/// Until every page hears that the restart waits for `scripts` scripts.
+async fn all_wait_for(pages: &mut [ServerUpdate], scripts: usize) {
+    for page in pages {
+        told(page, |status| {
+            status.restart == RestartState::Waiting { scripts }
+        })
+        .await;
+    }
+}
+
 fn offers(status: &UpdateStatus, state: &OfferState) -> bool {
     status
         .offer
         .as_ref()
         .is_some_and(|offer| offer.latest == "99.0.0" && offer.state == *state)
+}
+
+/// Makes a named pipe at `path`.
+fn fifo(path: PathBuf) -> PathBuf {
+    let made = Command::new("mkfifo").arg(&path).status();
+    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    path
 }
 
 /// Opening the writer waits for the reader. Keep the test's deadline live
@@ -1519,17 +1543,11 @@ async fn hold_reader(path: PathBuf) -> std::fs::File {
 /// While a restart waits for one script, hold an alias lookup in the
 /// server's config and a sign-in in `ssh -G`. Only the sign-in counts.
 async fn wait_for_login(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
-    let origin = format!("Origin: http://{}", server.address);
-    let offered = page_protocols(&server.token, server.version);
-    let path = format!("{}?machine=workstation", wire::SSH);
-    let (status, _idle) = server.upgrade(&server.address, &path, &[&origin, &offered]);
-    assert!(status.starts_with("HTTP/1.1 101"), "{status}");
+    let _idle = server.silent(&format!("{}?machine=workstation", wire::SSH));
 
-    let config = home.join(".ssh/config");
-    let login = home.join("login");
     std::fs::create_dir_all(home.join(".ssh")).expect("an SSH directory");
-    let made = Command::new("mkfifo").args([&config, &login]).status();
-    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    let config = fifo(home.join(".ssh/config"));
+    let login = fifo(home.join("login"));
     write_program(
         &home.join("bin/ssh"),
         "#!/bin/sh\nexec cat \"$HOME/login\"\n",
@@ -1541,37 +1559,48 @@ async fn wait_for_login(server: &Server, home: &Path, pages: &mut [ServerUpdate]
     let attempt = std::thread::spawn(move || block_on(remote.ssh(None)));
     let signing_in = hold_reader(login).await;
 
-    for page in &mut *pages {
-        told(page, |status| {
-            status.restart == RestartState::Waiting { scripts: 2 }
-        })
-        .await;
-    }
+    all_wait_for(pages, 2).await;
     drop(signing_in);
     let signed_in = attempt.join().expect("sign-in");
     assert!(signed_in.is_err(), "`ssh -G` printed nothing");
-    for page in pages {
-        told(page, |status| {
-            status.restart == RestartState::Waiting { scripts: 1 }
-        })
-        .await;
-    }
+    all_wait_for(pages, 1).await;
     drop(listing);
     let listed = aliases.join().expect("alias lookup");
     assert_eq!(listed, Ok(Vec::new()), "the config is empty");
 }
 
-/// [`wait_for_login`], failing rather than hanging if it never ends.
-async fn count_only_logins(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
-    let login = Box::pin(wait_for_login(server, home, pages));
-    // timing-ok: failure bound for the SSH rendezvous, not synchronization
-    let deadline = async_io::Timer::after(DOWNLOAD_WAIT);
+/// Connects to `server`'s machine through a rho that hangs until the pipe
+/// this returns closes. The setup script runs it by then.
+async fn hanging_setup(home: &Path, server: &Server) -> std::fs::File {
+    let pipe = fifo(home.join("setup"));
+    let rho = home.join("bin/hangs");
+    write_program(&rho, "#!/bin/sh\ncat \"$HOME/setup\"\nexit 1\n");
+    let target = server.target().with_rho(rho.display().to_string());
+    std::thread::spawn(move || block_on(Daemon::connect(DaemonTarget::Server(target))).map(drop));
+    hold_reader(pipe).await
+}
+
+/// How long [`count_only_what_waits`] may take: less than the 30 s after
+/// which a setup is given up, as one that wrongly counts then no longer does.
+const COUNT_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// [`wait_for_login`] beside a setup that hangs and a WebSocket that sends no
+/// script, neither of which counts, failing rather than hanging if it never
+/// ends.
+async fn count_only_what_waits(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
+    let counted = Box::pin(async {
+        let _silent = server.silent(wire::SCRIPT);
+        let _setup = hanging_setup(home, server).await;
+        wait_for_login(server, home, pages).await;
+    });
+    // timing-ok: failure bound for the rendezvous, not synchronization
+    let deadline = async_io::Timer::after(COUNT_WAIT);
     assert!(
         matches!(
-            futures::future::select(login, deadline).await,
+            futures::future::select(counted, deadline).await,
             futures::future::Either::Left(_)
         ),
-        "restart didn't count just the script and the sign-in"
+        "the restart counted something else"
     );
 }
 
@@ -1603,9 +1632,7 @@ fn the_server_restarts_into_an_update_with_the_same_address_and_key() {
     let open = "ls /dev/fd | wc -l";
     let before = run(&daemon, open);
     let link = daemon.link().expect("the server's link").clone();
-    let running = home.path().join("running");
-    let made = Command::new("mkfifo").arg(&running).status();
-    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    let running = fifo(home.path().join("running"));
     let script = std::thread::spawn(move || {
         block_on(link.run_script("echo $$ >\"$HOME/running\"; exec sleep 1000", &[""; 0]))
     });
@@ -1643,11 +1670,8 @@ fn the_server_restarts_into_an_update_with_the_same_address_and_key() {
         for page in &pages {
             page.ask(UpdateAsk::Restart { now: false });
         }
-        for page in &mut pages {
-            let waiting = RestartState::Waiting { scripts: 1 };
-            told(page, |status| status.restart == waiting).await;
-        }
-        count_only_logins(&server, home.path(), &mut pages).await;
+        all_wait_for(&mut pages, 1).await;
+        count_only_what_waits(&server, home.path(), &mut pages).await;
         pages[0].ask(UpdateAsk::Restart { now: true });
         for page in &mut pages {
             told(page, |status| status.restart == RestartState::Restarting).await;
