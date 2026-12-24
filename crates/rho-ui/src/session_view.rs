@@ -2379,8 +2379,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        // The user is on to something else.
-        self.transcript.call_off_jump();
+        self.transcript.moves_on();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -2399,7 +2398,6 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.transcript.let_go();
         if self.link != Link::Following || !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {

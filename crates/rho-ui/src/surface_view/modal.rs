@@ -15,7 +15,12 @@ use gpui_kit::{
 };
 use rho_ui_core::surface::{Modal, Node, Target};
 
-use super::{icons::lucide, pointer::DialogScroll, Handle, Part, SurfacePanel};
+use super::{
+    icons::lucide,
+    pointer::DialogScroll,
+    render::{button_label, share_room, Fit},
+    Handle, Part, SurfacePanel,
+};
 
 impl SurfacePanel {
     pub(super) fn sync_dialogs(&mut self, call: Option<&str>, window: &mut Window, cx: &mut App) {
@@ -38,14 +43,23 @@ impl SurfacePanel {
     }
 
     /// The button that opens `modal`'s dialog.
-    pub(super) fn render_modal(&self, modal: &Modal, panel: &Handle) -> AnyElement {
+    pub(super) fn render_modal(
+        &self,
+        modal: &Modal,
+        panel: &Handle,
+        fit: Fit,
+        cx: &App,
+    ) -> AnyElement {
         let title = SharedString::from(modal.trigger.text.clone());
         let (opens, target) = (panel.clone(), modal.target.clone());
         let id = self.id(Part::Modal(&modal.target));
         Button::new(self.id(Part::Control(&modal.target)))
             .outline()
             .with_size(crate::design::FIELD)
-            .label(title.clone())
+            .map(|button| match fit {
+                Fit::Label => button.label(title.clone()),
+                Fit::Share => share_room(button).child(button_label(&modal.trigger, fit, None, cx)),
+            })
             .accessibility_label(modal.accessible_name.clone())
             .when_some(modal.trigger.icon.as_deref(), |button, icon| {
                 button.icon(Icon::new(lucide(icon)))

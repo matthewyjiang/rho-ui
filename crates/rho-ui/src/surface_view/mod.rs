@@ -195,38 +195,9 @@ impl SurfacePanel {
         let mut choices = HashSet::new();
         let mut images = HashSet::new();
         let moved = self.call.as_deref() != store.drawn_under(&self.surface);
-        let by_target = |tree| -> HashMap<_, _> {
-            collapsible::sections(tree)
-                .map(|section| (&section.target, section))
-                .collect()
-        };
-        let before = by_target(self.tree.as_ref());
-        let after = by_target(tree.as_ref());
-        let mut left = std::mem::take(&mut self.sections_left);
-        // Forget those a call took away, and rows of a list it changed.
-        self.sections.retain(|target, section| {
-            let keep = after.get(target).is_some_and(|item| {
-                !moved || before.get(target).is_some_and(|old| item.is_same_row(old))
-            });
-            if !keep && section.focus.is_focused(window) {
-                window.blur(cx);
-            }
-            keep
-        });
+        self.sync_sections(tree.as_ref(), moved, window, cx);
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
-                Node::Collapsible(section) => {
-                    self.sections
-                        .entry(section.target.clone())
-                        .and_modify(|shown| shown.update(section))
-                        .or_insert_with(|| {
-                            let mut shown = collapsible::Section::new(section, cx);
-                            if let Some(open) = left.remove(&section.target) {
-                                shown.open = open;
-                            }
-                            shown
-                        });
-                }
                 Node::Field(field) => {
                     self.sync_field(field, window, cx);
                     fields.insert(field.input.target.clone());
@@ -253,6 +224,7 @@ impl SurfacePanel {
                 | Node::Card(_)
                 | Node::Tabs(_)
                 | Node::Modal(_)
+                | Node::Collapsible(_)
                 | Node::Button(_)
                 | Node::CheckBox(_)
                 | Node::Placeholder(_) => {}

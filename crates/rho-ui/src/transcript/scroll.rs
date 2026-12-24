@@ -783,9 +783,16 @@ impl Transcript {
         self.scroll.held.set(true);
     }
 
-    /// The reader sends a message or goes to a turn, so is done with what
-    /// they opened: at its end, the transcript follows it again.
-    pub(crate) fn let_go(&self) {
+    /// The reader is on to something else, such as a message they send: no
+    /// jump goes on, and nothing they opened is held.
+    pub(crate) fn moves_on(&self) {
+        self.call_off_jump();
+        self.let_go();
+    }
+
+    /// The reader is done with what they opened: at its end, the transcript
+    /// follows it again.
+    pub(super) fn let_go(&self) {
         self.scroll.held.set(false);
     }
 

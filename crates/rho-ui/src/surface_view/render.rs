@@ -71,9 +71,14 @@ fn check(cx: &App) -> Icon {
     Icon::new(Lucide::Check).text_color(cx.theme().primary)
 }
 
+/// `button` as [`Fit::Share`] has it.
+pub(super) fn share_room(button: Button) -> Button {
+    button.w_full().h_auto().min_h_8().py_1()
+}
+
 /// What a button says, after its check once `status` is sent. One with an
 /// icon shows the check, and the spinner before it, in the icon's place.
-fn button_label(label: &Label, fit: Fit, status: Option<Status>, cx: &App) -> Div {
+pub(super) fn button_label(label: &Label, fit: Fit, status: Option<Status>, cx: &App) -> Div {
     let text = div()
         .min_w_0()
         .map(|text| match fit {
@@ -175,9 +180,9 @@ impl SurfacePanel {
             Node::Stack(stack) => self.render_stack(stack, CardPlace::Standalone, canvas, cx),
             Node::Card(card) => self.render_card(card, CardPlace::Standalone, canvas, cx),
             Node::Tabs(tabs) => self.render_tabs(tabs, canvas, cx),
-            Node::Modal(modal) => self.render_modal(modal, panel),
+            Node::Modal(modal) => self.render_modal(modal, panel, Fit::Label, cx),
             Node::Collapsible(section) => {
-                let block = Block::measure(iter::once(section), canvas.window);
+                let block = Block::measure(iter::once(section), canvas.window, cx);
                 self.render_section(section, &block, canvas, cx)
             }
             Node::Button(button) => self.render_button(button, panel, Fit::Label, cx),
@@ -315,7 +320,11 @@ impl SurfacePanel {
             }
             Align::End | Align::Stretch => layout.items_end(),
         };
-        let mut block = None;
+        let sections = stack.children.iter().filter_map(|child| match &child.node {
+            Node::Collapsible(section) => Some(section),
+            _ => None,
+        });
+        let block = Block::measure(sections, canvas.window, cx);
         layout
             .children(stack.children.iter().enumerate().map(|(i, child)| {
                 if row {
@@ -327,14 +336,7 @@ impl SurfacePanel {
                     return self.row_child(child, position, canvas, cx);
                 }
                 let item = if let Node::Collapsible(section) = &child.node {
-                    let block = block.get_or_insert_with(|| {
-                        let sections = stack.children.iter().filter_map(|c| match &c.node {
-                            Node::Collapsible(section) => Some(section),
-                            _ => None,
-                        });
-                        Block::measure(sections, canvas.window)
-                    });
-                    self.render_section(section, block, canvas, cx)
+                    self.render_section(section, &block, canvas, cx)
                 } else {
                     self.render_node(&child.node, canvas, cx)
                 };
@@ -457,9 +459,7 @@ impl SurfacePanel {
         let label = button_label(&button.label, fit, status, cx);
         let kit = Button::new(self.id(Part::Control(&button.target)))
             .with_size(design::FIELD)
-            .when(fit == Fit::Share, |button| {
-                button.w_full().h_auto().min_h_8().py_1()
-            })
+            .when(fit == Fit::Share, share_room)
             .track_focus(&control.focus)
             .accessibility_label(if sent {
                 format!("{}, sent", button.accessible_name)

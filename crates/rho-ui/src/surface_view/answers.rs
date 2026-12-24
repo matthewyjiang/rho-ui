@@ -166,27 +166,18 @@ fn alternatives<'a>(
     target: &'a Target,
 ) -> (Option<&'a Collapsible>, Vec<&'a Target>) {
     for node in root.descendants() {
-        if let Node::Collapsible(section) = node {
-            let buttons: Vec<_> = parts(section)
-                .filter_map(|part| match part {
-                    Node::Button(button) => Some(&button.target),
-                    _ => None,
-                })
-                .collect();
-            if buttons.contains(&target) {
-                return (Some(section), buttons);
-            }
-        }
-        let buttons: Vec<_> = node
-            .children()
-            .into_iter()
-            .filter_map(|child| match child {
+        let (section, group) = match node {
+            Node::Collapsible(section) => (Some(section), parts(section).collect()),
+            _ => (None, node.children()),
+        };
+        let buttons: Vec<_> = (group.into_iter())
+            .filter_map(|part| match part {
                 Node::Button(button) => Some(&button.target),
                 _ => None,
             })
             .collect();
         if buttons.contains(&target) {
-            return (None, buttons);
+            return (section, buttons);
         }
     }
     (None, vec![target])

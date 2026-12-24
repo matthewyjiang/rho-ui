@@ -45,12 +45,13 @@ impl Block {
     pub(super) fn measure<'a>(
         sections: impl Iterator<Item = &'a Details> + Clone,
         window: &Window,
+        cx: &App,
     ) -> Self {
         let limit = LIMIT.to_pixels(window.rem_size());
         let icon = (sections.clone()).find_map(|details| details.icon.as_deref());
         Self {
             width: sections
-                .map(|details| needed(&details.actions, window))
+                .map(|details| needed(&details.actions, window, cx))
                 .filter(|&width| width <= limit)
                 .max()
                 .unwrap_or_default(),
@@ -60,9 +61,9 @@ impl Block {
 }
 
 /// How wide `actions` are side by side, each as wide as the widest.
-fn needed(actions: &[Child], window: &Window) -> Pixels {
+fn needed(actions: &[Child], window: &Window, cx: &App) -> Pixels {
     let widest = (actions.iter())
-        .map(|action| width(&action.node, window))
+        .map(|action| width(&action.node, window, cx))
         .max()
         .unwrap_or_default();
     let gaps = space::PART.to_pixels(window.rem_size()) * actions.len().saturating_sub(1);
@@ -70,12 +71,15 @@ fn needed(actions: &[Child], window: &Window) -> Pixels {
 }
 
 /// How wide `action` is where nothing holds it in.
-fn width(action: &Node, window: &Window) -> Pixels {
+fn width(action: &Node, window: &Window, cx: &App) -> Pixels {
     match action {
         Node::Button(button) => button_width(&button.label, window),
         Node::Modal(modal) => button_width(&modal.trigger, window),
         // As drawn: a link's address isn't.
-        Node::Text(text) => design::text_width(&Title::parse(&text.text).text, rems(0.875), window),
+        Node::Text(text) => {
+            let mono = &cx.theme().mono_font_family;
+            Title::parse(&text.text).width(rems(0.875), mono, window)
+        }
         // It can't be told, so it gets a line of its own.
         _ => SURFACE_WIDTH.to_pixels(window.rem_size()),
     }
@@ -142,17 +146,12 @@ pub(super) struct Section {
 pub(super) type SectionsLeft = HashMap<Target, bool>;
 
 impl Section {
-    pub(super) fn new(details: &Details, cx: &App) -> Self {
+    fn new(details: &Details, cx: &App) -> Self {
         Self {
             title: Title::parse(&details.title),
             open: details.open,
             focus: cx.focus_handle(),
         }
-    }
-
-    /// Takes the section as the surface now has it.
-    pub(super) fn update(&mut self, details: &Details) {
-        self.title = Title::parse(&details.title);
     }
 }
 
@@ -162,6 +161,39 @@ impl SurfacePanel {
             .filter(|(target, _)| target.item().is_none())
             .map(|(target, section)| (target.clone(), section.open))
             .collect()
+    }
+
+    /// Takes the sections of `tree`, which the panel is about to show. What
+    /// the reader opened stays, but for rows of a list that a call, if this
+    /// is a `new_call`, changed.
+    pub(super) fn sync_sections(
+        &mut self,
+        tree: Option<&SurfaceTree>,
+        new_call: bool,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let before: HashMap<_, _> = sections(self.tree.as_ref())
+            .map(|details| (&details.target, details))
+            .collect();
+        let left = std::mem::take(&mut self.sections_left);
+        let mut shown = std::mem::take(&mut self.sections);
+        for details in sections(tree) {
+            let target = &details.target;
+            let is_same =
+                !new_call || (before.get(target)).is_some_and(|was| details.is_same_row(was));
+            let mut section = Section::new(details, cx);
+            if let Some(old) = is_same.then(|| shown.remove(target)).flatten() {
+                section.open = old.open;
+                section.focus = old.focus;
+            } else if let Some(&open) = left.get(target) {
+                section.open = open;
+            }
+            self.sections.insert(target.clone(), section);
+        }
+        if (shown.values()).any(|gone| gone.focus.is_focused(window)) {
+            window.blur(cx);
+        }
     }
 
     pub(crate) fn toggle(&mut self, target: &Target, cx: &mut Context<'_, Self>) {
@@ -179,7 +211,7 @@ impl SurfacePanel {
         cx: &App,
     ) -> AnyElement {
         let section = &self.sections[&details.target];
-        let needed = needed(&details.actions, canvas.window);
+        let needed = needed(&details.actions, canvas.window, cx);
         let beside = needed <= block.width;
         let room: Length = if beside {
             TITLE.into()
@@ -207,6 +239,9 @@ impl SurfacePanel {
                     let control = match &action.node {
                         Node::Button(button) => {
                             self.render_button(button, canvas.panel, Fit::Share, cx)
+                        }
+                        Node::Modal(modal) => {
+                            self.render_modal(modal, canvas.panel, Fit::Share, cx)
                         }
                         node => self.render_node(node, canvas, cx),
                     };

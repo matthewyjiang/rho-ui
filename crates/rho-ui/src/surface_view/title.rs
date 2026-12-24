@@ -2,8 +2,12 @@
 
 use std::ops::Range;
 
-use gpui_kit::{FontStyle, FontWeight, HighlightStyle, SharedString, StyledText};
+use gpui_kit::{
+    FontStyle, FontWeight, HighlightStyle, Pixels, Rems, SharedString, StyledText, Window,
+};
 use markdown::mdast::Node;
+
+use crate::design;
 
 /// Reads only inline Markdown. As a block, the number of "1. Which one?"
 /// would be a list marker, and not shown.
@@ -79,6 +83,24 @@ impl Title {
             }
             self.styles.push((range, style));
         }
+    }
+
+    /// How wide it draws on one line at `size`.
+    pub(super) fn width(&self, size: Rems, mono: &SharedString, window: &Window) -> Pixels {
+        let base = window.text_style();
+        let mut runs = Vec::new();
+        let mut at = 0;
+        for (range, style) in &self.styles {
+            let mut run = base.clone().highlight(*style).to_run(range.len());
+            if self.code.contains(range) {
+                run.font.family = mono.clone();
+            }
+            runs.extend([base.to_run(range.start - at), run]);
+            at = range.end;
+        }
+        runs.push(base.to_run(self.text.len().saturating_sub(at)));
+        runs.retain(|run| run.len > 0);
+        design::runs_width(&self.text, &runs, size, window)
     }
 
     pub(super) fn styled(&self, mono: &SharedString) -> StyledText {
