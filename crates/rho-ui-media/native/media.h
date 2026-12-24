@@ -21,6 +21,8 @@ struct Track {
     size_t shown; // Output frames.
     Packet config;
     Packet sps, pps;
+    // Sound only: the file's own, which the output keeps.
+    uint32_t rate, channels;
     const void *context;
     bool (*cancelled)(const void *);
     void (*entered)(const void *, const char *);
@@ -29,6 +31,7 @@ struct Track {
     void enter(const char *step) const { entered(context, step); }
 };
 
+constexpr size_t packet_samples = 1024; // Of each channel, in AAC-LC.
 constexpr size_t hidden = SIZE_MAX; // Decoded only because others need it.
 
 // Finds the output frame for each decoded picture. Every shown picture must
@@ -71,7 +74,8 @@ struct OutputError {
 };
 
 // All memory, including cancellation state, is borrowed until return.
-// Width zero selects audio (1024 signed samples per packet); otherwise each
-// shown picture yields one packed width x height NV12 frame.
+// Width zero selects audio: each packet yields `packet_samples` signed 16-bit
+// samples of each channel, interleaved. Otherwise each shown picture yields
+// one packed width x height NV12 frame.
 extern "C" int rho_media_decode(uint16_t width, uint16_t height, Track track,
                                 void *output, OutputError *error);

@@ -103,14 +103,18 @@ OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
     input.description.mDataByteSize = UInt32(packet.len);
     if (description) *description = &input.description;
     buffers->mNumberBuffers = 1;
-    buffers->mBuffers[0] = {1, UInt32(packet.len), const_cast<uint8_t *>(packet.data)};
+    buffers->mBuffers[0] = {input.track.channels, UInt32(packet.len), const_cast<uint8_t *>(packet.data)};
     return noErr;
 }
 
 int sound(Track track, int16_t *pcm) {
-    AudioStreamBasicDescription aac{48000, kAudioFormatMPEG4AAC, kMPEG4Object_AAC_LC, 0, 1024, 0, 1, 0, 0};
-    AudioStreamBasicDescription raw{48000, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-                                     2, 1, 2, 1, 16, 0};
+    // The same rate and channels on both sides: AudioToolbox only decodes. It
+    // would drop a channel, not mix it.
+    const Float64 rate = track.rate;
+    const UInt32 channels = track.channels, frame = channels * sizeof(int16_t), block = frame * packet_samples;
+    AudioStreamBasicDescription aac{rate, kAudioFormatMPEG4AAC, kMPEG4Object_AAC_LC, 0, packet_samples, 0, channels, 0, 0};
+    AudioStreamBasicDescription raw{rate, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                     frame, 1, frame, channels, 16, 0};
     AudioConverterRef decoder = nullptr;
     OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
     if (rc) return rc;
@@ -119,11 +123,11 @@ int sound(Track track, int16_t *pcm) {
     AudioInput input{track};
     for (size_t i = 0; !rc && i < track.count; ++i) {
         if (track.stopped()) { rc = failed; break; }
-        UInt32 frames = 1024;
-        AudioBufferList output{1, {{1, 2048, pcm + i * 1024}}};
+        UInt32 frames = packet_samples;
+        AudioBufferList output{1, {{channels, block, pcm + i * packet_samples * channels}}};
         rc = AudioConverterFillComplexBuffer(decoder, provide, &input, &frames, &output, nullptr);
-        if (!rc && (frames != 1024 || output.mNumberBuffers != 1 ||
-                    output.mBuffers[0].mDataByteSize != 2048)) rc = failed;
+        if (!rc && (frames != packet_samples || output.mNumberBuffers != 1 ||
+                    output.mBuffers[0].mDataByteSize != block)) rc = failed;
     }
     OSStatus cleanup = AudioConverterDispose(decoder);
     return rc ? rc : cleanup;

@@ -153,6 +153,48 @@ fn shows_each_reordered_picture_at_its_own_time() {
     assert!(clip.at(30_400).is_none(), "seek at end");
 }
 
+/// A second of 601 and 2,503 Hz, which together repeat only after that second,
+/// each at a quarter of full scale in the mix: `tones.mp4` at 44.1 kHz has one
+/// in each channel, and `low.mp4` both in mono at 22.05 kHz, where a decoder
+/// may take the sound for HE-AAC and double the rate. Both tones must be in
+/// step from start to end: one sample late already turns a third of the higher
+/// one's sine to cosine.
+/// `ffmpeg -f lavfi -i color=black:s=16x16:r=5:d=1 -f lavfi -i
+/// "aevalsrc=0.5*sin(2*PI*601*t)|0.5*sin(2*PI*2503*t):s=44100:d=1" -c:v libx264
+/// -bf 0 -c:a aac -aac_coder fast -b:a 128k -map_metadata -1 -fflags +bitexact
+/// tones.mp4`, and `0.25*sin(2*PI*601*t)+0.25*sin(2*PI*2503*t):s=22050` at 64k,
+/// less the `56e500` in its `esds` that says it isn't HE-AAC.
+#[test]
+fn mixes_and_converts_sound_at_other_rates() {
+    let _serial = started();
+    for (name, bytes) in [
+        ("tones", include_bytes!("tones.mp4").as_slice()),
+        ("low", include_bytes!("low.mp4")),
+    ] {
+        let Some(clip) = decoded(bytes) else {
+            return;
+        };
+        let pcm = clip.at(0).expect("start").pcm;
+        assert_eq!(pcm.len(), 48_000, "{name}");
+        for hertz in [601., 2503.] {
+            let mut n = 0.;
+            for (tenth, block) in pcm.as_chunks::<4800>().0.iter().enumerate() {
+                let (mut sine, mut cosine) = (0., 0.);
+                for &sample in block {
+                    let (sin, cos) = (std::f64::consts::TAU * hertz * n / 48_000.).sin_cos();
+                    sine += f64::from(sample) * sin / 2400. / 8192.;
+                    cosine += f64::from(sample) * cos / 2400. / 8192.;
+                    n += 1.;
+                }
+                assert!(
+                    (sine - 1.).abs() < 0.1 && cosine.abs() < 0.1,
+                    "{name}, {hertz} Hz in tenth {tenth}: {sine:.2} in step, {cosine:.2} not"
+                );
+            }
+        }
+    }
+}
+
 fn assert_timeline(clip: &Clip) {
     assert_eq!(clip.dimensions(), (128, 96), "coded frame size");
     for k in (0..8).chain([4, 2, 0]) {

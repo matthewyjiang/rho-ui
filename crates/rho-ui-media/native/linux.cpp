@@ -65,18 +65,21 @@ struct Codec {
     }
 };
 
-bool write_frame(const Picture &f, uint16_t w, uint16_t h, void *dest) {
-    if (!w) {
-        // Planar samples have one plane per channel: a second is not mono.
-        if (!f.data[0] || f.data[1] || f.linesize[0] < 1024 * int(sizeof(float)) || f.format != fltp || f.nb_samples != 1024) return false;
-        auto *source = reinterpret_cast<const float *>(f.data[0]);
-        auto *pcm = static_cast<int16_t *>(dest);
-        for (int n = 0; n < 1024; ++n) {
+bool write_sound(const Picture &f, size_t channels, int16_t *pcm) {
+    // Planar samples have one plane per channel, and none after the last.
+    if (f.data[channels] || f.linesize[0] < int(packet_samples * sizeof(float)) || f.format != fltp || f.nb_samples != int(packet_samples)) return false;
+    for (size_t channel = 0; channel < channels; ++channel) {
+        auto *source = reinterpret_cast<const float *>(f.data[channel]);
+        if (!source) return false;
+        for (size_t n = 0; n < packet_samples; ++n) {
             if (!std::isfinite(source[n])) return false;
-            pcm[n] = static_cast<int16_t>(std::fmin(32767, std::fmax(-32768, source[n]*32768)));
+            pcm[n * channels + channel] = static_cast<int16_t>(std::fmin(32767, std::fmax(-32768, source[n]*32768)));
         }
-        return true;
     }
+    return true;
+}
+
+bool write_picture(const Picture &f, uint16_t w, uint16_t h, void *dest) {
     if (f.width != w || f.height != h || (f.format != yuv420p && f.format != yuvj420p)) return false;
     for (int plane = 0; plane < 3; ++plane) {
         if (!f.data[plane] || f.linesize[plane] < (plane ? w/2 : w)) return false;
@@ -124,11 +127,11 @@ struct Decoder {
         memcpy(&value, reinterpret_cast<const uint8_t *>(frame) + offset, sizeof value);
         return value;
     }
-    bool write(uint16_t w, uint16_t h, void *dest) const {
-        if ((field<int>(version.flags) & corrupt) || field<int>(version.decode_error_flags)) return false;
+    bool intact() const { return !(field<int>(version.flags) & corrupt) && !field<int>(version.decode_error_flags); }
+    bool write_block(const Track &track, int16_t *pcm) const {
         int64_t rate = 0;
-        if (!w && (api.av_opt_get_int(context, "ar", 0, &rate) < 0 || rate != 48000)) return false;
-        return write_frame(field<Picture>(0), w, h, dest);
+        return intact() && api.av_opt_get_int(context, "ar", 0, &rate) >= 0 && rate == track.rate &&
+            write_sound(field<Picture>(0), track.channels, pcm);
     }
     // The decoder's setup data. FFmpeg copies it into the context itself.
     int configure(Packet config) const {
@@ -172,8 +175,8 @@ struct Decoder {
                     uint8_t *output;
                     auto result = frames.take(size_t(field<int64_t>(frame_pts)), output);
                     if (result == Frames::skip) continue;
-                    if (result == Frames::wrong || !write(w, h, output)) return failed;
-                } else if (blocks >= track.count || !write(0, 0, pcm + blocks++ * 1024)) {
+                    if (result == Frames::wrong || !intact() || !write_picture(field<Picture>(0), w, h, output)) return failed;
+                } else if (blocks >= track.count || !write_block(track, pcm + blocks++ * packet_samples * track.channels)) {
                     return failed;
                 }
             }

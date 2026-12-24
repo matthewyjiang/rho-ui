@@ -494,7 +494,12 @@ fn refusal(why: Refusal) -> SharedString {
         Refusal::Cuts => "This video’s edits can’t be played here.",
         Refusal::NoPicture => "This file has no picture.",
         Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
-        Refusal::Sound => "Only video with mono 48 kHz AAC-LC sound can be played here.",
+        Refusal::Sound(Some(name)) => {
+            return format!("{name} sound can’t be played here.").into();
+        }
+        Refusal::Sound(None) => {
+            "Only AAC-LC sound in mono or stereo, up to 48 kHz, can be played here."
+        }
         Refusal::SoundTiming => "This video’s sound timing can’t be played here.",
         Refusal::Layout => "This MP4’s layout can’t be played here.",
     }
@@ -503,19 +508,16 @@ fn refusal(why: Refusal) -> SharedString {
 
 fn over(payload: Payload, requested: usize, limit: usize) -> String {
     const MIB: usize = 1 << 20;
-    // Both in blocks of so many samples.
-    let lasts = |samples: usize| {
-        let seconds = (requested * samples).div_ceil(48_000);
-        let limit = limit * samples / 48_000;
-        format!("This video lasts {seconds} seconds. The limit is {limit}.")
-    };
     match payload {
         Payload::Input => format!("Video exceeds the {} MiB file limit.", limit / MIB),
         Payload::Pictures => {
             format!("This video has {requested} pictures. The limit is {limit}.")
         }
-        Payload::SoundPackets => lasts(1024),
-        Payload::Length => lasts(1),
+        Payload::Length => format!(
+            "This video lasts {} seconds. The limit is {}.",
+            requested.div_ceil(48_000),
+            limit / 48_000
+        ),
         Payload::Decoded => format!(
             "This video needs {} MiB of memory. The limit is {}.",
             requested.div_ceil(MIB),
