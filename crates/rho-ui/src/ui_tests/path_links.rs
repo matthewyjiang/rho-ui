@@ -112,7 +112,6 @@ fn paths_link_to_the_files_they_name() {
     });
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.toggle_turn("worked-0");
-    ui.click("work-summary");
     ui.wait_until("the edit's line linked", |window, _, _| {
         shows_label(window, "src/transcript.rs") && is_visible(window, "step-2")
     });

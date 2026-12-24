@@ -8,36 +8,74 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     spinner::Spinner,
     tab::{Tab, TabBar},
-    Disableable as _, Icon, Placement, Sizable as _,
+    Disableable as _, Icon, Placement, Sizable as _, Size,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, Context, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{BrowserDriver, BrowserTab, BrowserTabAction, SessionBrowser};
 
 use super::{
-    chrome::{text_width, whole},
+    chrome::{text_width, whole, Pointing},
     BrowserSurface,
 };
-use crate::design::{space, TOOL};
+use crate::design::space;
 
-/// The widest a tab gets, and the narrowest before the tabs scroll: 192 px,
-/// and 80, five letters beside a mark.
+/// The widest a tab gets: 192 px.
 const TAB_MOST: Rems = Rems(12.);
-const TAB_LEAST: Rems = Rems(5.);
 
-/// The narrowest a tab has room for a close button when it isn't selected:
-/// 128 px.
-const TAB_CLOSES: Rems = Rems(8.);
-
-/// What a tab has beside its title: its padding, 16 px and the 4 that the
-/// text and rounding may take, the mark before it with its gaps, 20, and
-/// the close button after it with its gap, 28.
-const TAB_PADDING: Rems = Rems(1.25);
+/// The mark before a tab's title with its gaps, 20 px.
 const TAB_MARK: Rems = Rems(1.25);
-const TAB_CLOSE: Rems = Rems(1.75);
+
+/// How large the tabs are, by what the person points with.
+#[derive(Clone, Copy)]
+struct TabSize {
+    bar: Size,
+    /// The narrowest a tab gets before the tabs scroll, and the narrowest
+    /// with room for a close button when it isn't selected.
+    least: Rems,
+    closes: Rems,
+    /// What a tab has beside its title: its padding, with the 4 px that the
+    /// text and rounding may take, and the close button after it with its
+    /// gap.
+    padding: Rems,
+    close: Rems,
+    /// The curves of the end tabs, and + with its margin.
+    ends: Rems,
+    add: Rems,
+}
+
+impl TabSize {
+    /// 80 px at the least, five letters beside a mark, and 128 to close.
+    const MOUSE: Self = Self {
+        bar: Size::Small,
+        least: Rems(5.),
+        closes: Rems(8.),
+        padding: Rems(1.25),
+        close: Rems(1.75),
+        ends: Rems(0.75),
+        add: Rems(3.),
+    };
+    /// Close and + as large as the toolbar's, the same title beside them.
+    const FINGER: Self = Self {
+        bar: Size::Large,
+        least: Rems(7.),
+        closes: Rems(10.),
+        padding: Rems(2.25),
+        close: Rems(2.25),
+        ends: Rems(1.),
+        add: Rems(3.),
+    };
+
+    fn of(cx: &App) -> Self {
+        match Pointing::of(cx) {
+            Pointing::Mouse => Self::MOUSE,
+            Pointing::Finger => Self::FINGER,
+        }
+    }
+}
 
 /// The widest a tab gets for tabs that need `needs` to share `room`: those
 /// that need less than an even share leave the rest to the others.
@@ -94,11 +132,11 @@ struct Entry<'browser> {
 
 impl Entry<'_> {
     /// How wide the tab is with its title whole.
-    fn needs(&self, closes: Closes, window: &Window) -> Pixels {
+    fn needs(&self, closes: Closes, size: TabSize, window: &Window) -> Pixels {
         let part = |has: bool, width: Rems| if has { width } else { Rems::ZERO };
-        let around = TAB_PADDING
+        let around = size.padding
             + part(self.mark.is_some(), TAB_MARK)
-            + part(self.tab.is_some() && closes.shows(self), TAB_CLOSE);
+            + part(self.tab.is_some() && closes.shows(self), size.close);
         text_width(&self.title, window) + around.to_pixels(window.rem_size())
     }
 
@@ -205,7 +243,8 @@ impl BrowserSurface {
                 mark: Some(Mark::Loads),
             });
         }
-        let (widest, closes) = self.fit(&row, browser.driver, window);
+        let size = TabSize::of(cx);
+        let (widest, closes) = self.fit(&row, browser.driver, size, window);
         let tabs = row.iter().enumerate().map(|(ix, entry)| {
             let close = entry
                 .tab
@@ -219,7 +258,7 @@ impl BrowserSurface {
         let ids: Vec<String> = listed.iter().map(|tab| tab.tab.clone()).collect();
         let bar = TabBar::new("browser-tabs")
             .folder()
-            .small()
+            .with_size(size.bar)
             .max_width(widest)
             .track_scroll(&self.tab_row)
             .children(tabs)
@@ -272,25 +311,30 @@ impl BrowserSurface {
 
     /// The widest each tab of `row` gets while `driver` drives, and which
     /// of them have a close button.
-    fn fit(&self, row: &[Entry<'_>], driver: BrowserDriver, window: &Window) -> (Pixels, Closes) {
+    fn fit(
+        &self,
+        row: &[Entry<'_>],
+        driver: BrowserDriver,
+        size: TabSize,
+        window: &Window,
+    ) -> (Pixels, Closes) {
         let rem = window.rem_size();
         let room = self.width.get().map_or(Pixels::MAX, |width| {
-            // The curves of the end tabs, and + with its margin.
-            let ends = Rems(if driver == BrowserDriver::User {
-                3.75
+            let ends = if driver == BrowserDriver::User {
+                size.ends + size.add
             } else {
-                0.75
-            });
+                size.ends
+            };
             let gaps = Rems(0.25) * f32::from(u16::try_from(row.len()).unwrap_or(u16::MAX));
             width - (ends + gaps).to_pixels(rem)
         });
         let widest = |closes: Closes| {
-            let needs = row.iter().map(|entry| entry.needs(closes, window));
+            let needs = row.iter().map(|entry| entry.needs(closes, size, window));
             share(room, needs.collect())
         };
         let (widest, closes) = if driver == BrowserDriver::User {
             let all = widest(Closes::All);
-            if all >= TAB_CLOSES.to_pixels(rem) {
+            if all >= size.closes.to_pixels(rem) {
                 (all, Closes::All)
             } else {
                 (widest(Closes::Selected), Closes::Selected)
@@ -298,7 +342,7 @@ impl BrowserSurface {
         } else {
             (widest(Closes::None), Closes::None)
         };
-        let widest = widest.clamp(TAB_LEAST.to_pixels(rem), TAB_MOST.to_pixels(rem));
+        let widest = widest.clamp(size.least.to_pixels(rem), TAB_MOST.to_pixels(rem));
         (widest, closes)
     }
 
@@ -307,9 +351,8 @@ impl BrowserSurface {
         let id = tab.tab.clone();
         Button::new(("browser-close-tab", ix))
             .ghost()
-            .xsmall()
-            .size_6()
-            .icon(Lucide::X)
+            .with_size(Pointing::of(cx).tool())
+            .icon(Icon::new(Lucide::X).xsmall())
             .accessibility_label(format!("Close {}", title(tab)))
             .tooltip("Close tab")
             // Below, it would cover the toolbar.
@@ -345,7 +388,7 @@ pub(super) fn title(tab: &BrowserTab) -> &str {
 fn new_tab_button(cx: &Context<'_, BrowserSurface>) -> Button {
     Button::new("browser-new-tab")
         .ghost()
-        .with_size(TOOL)
+        .with_size(Pointing::of(cx).tool())
         .icon(Lucide::Plus)
         .accessibility_label("New tab")
         .tooltip("New tab")

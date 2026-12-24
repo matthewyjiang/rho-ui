@@ -65,7 +65,7 @@ use crate::{
     machines::Place,
     path_links::{self, Located},
     row_keys::RowCursor,
-    unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Unsaved, UnsavedFiles, FILE_LIMIT},
+    unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles},
     web_gaps::Gap,
     words::size,
     workspaces::{tilde, Workspaces},
@@ -118,6 +118,8 @@ struct OpenFile {
     held: Option<Arc<Loaded>>,
     /// The editor's text, as last put there or taken from there.
     holds: Option<Rope>,
+    /// What the user has unsaved there, if anything.
+    typed: Typed,
     forms: Forms,
     /// Whether the user tried to type where they can't.
     tried: bool,
@@ -398,6 +400,7 @@ impl FilesSurface {
             shown: None,
             held: None,
             holds: None,
+            typed: Typed::Text,
             forms: Forms::default(),
             tried: false,
             difference: None,
@@ -756,8 +759,7 @@ impl FilesSurface {
                     limit(&open.path) >> 20
                 ),
                 None,
-                // One over an image's limit is over a download's too.
-                offer.filter(|_| limit(&open.path) == FILE_LIMIT),
+                offer,
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
                 // Kit has no uncropped, fit-to-pane image tile.

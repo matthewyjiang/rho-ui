@@ -314,9 +314,9 @@ fn export_after_a_stall() {
     let (_, picker) = prompts.picker.take().expect("picker pending");
     sshd.unreachable();
     sshd.stall();
-    ui.wait_until("stalled", |w, _, _| is_visible(w, "link-notice"));
+    ui.wait_until("stalled", |_, cx, app| reconnect::is_down(app, cx));
     sshd.resume();
-    ui.wait_until("recovered", |w, _, _| !is_visible(w, "link-notice"));
+    ui.wait_until("recovered", |_, cx, app| !reconnect::is_down(app, cx));
     assert_eq!(remote.attaches("old"), 1);
     assert!(
         picker.send(Some(path.clone())).is_err(),
@@ -336,7 +336,7 @@ fn export_after_a_stall() {
     let key = SessionKey::new(MachineId::remote("box"), SessionId::from("old"));
     for count in [1, 2] {
         sshd.stall();
-        ui.wait_until("stalled", |w, _, _| is_visible(w, "link-notice"));
+        ui.wait_until("stalled", |_, cx, app| reconnect::is_down(app, cx));
         ui.act(|window, cx| {
             app.update(cx, |app, cx| {
                 crate::app::export::detached(rho_ui_core::Detached::Behind, app, &key, window, cx);
@@ -346,7 +346,7 @@ fn export_after_a_stall() {
         if count == 2 {
             remote.release(Answers::Attaches);
         }
-        ui.wait_until("back online", |w, _, _| !is_visible(w, "link-notice"));
+        ui.wait_until("back online", |_, cx, app| !reconnect::is_down(app, cx));
         ui.wait_for_session("held replay settles", |session| !session.is_replaying());
         no_export(&mut ui);
         assert_eq!(remote.attaches("old"), count, "no implicit reattach");

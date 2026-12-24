@@ -17,7 +17,9 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    same_pr, BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
+    same_pr,
+    session_list::{PrTree, TreePr},
+    BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
     PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
     SessionPullRequests,
@@ -550,6 +552,10 @@ pub(crate) struct PullRequests {
     /// How to act on a machine's pull requests, and fetch their pictures.
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
+    /// The sets each machine's last connection left, until the next one's
+    /// first list: what the title bar and the sidebar say meanwhile, so a
+    /// link that drops for a moment takes no mark away.
+    left: HashMap<MachineId, HashMap<SessionId, SessionPullRequests>>,
     connections: u64,
     /// The sidebar's sessions, and the one on screen with those under it.
     listed: Vec<SessionKey>,
@@ -589,6 +595,7 @@ impl PullRequests {
             forges,
             workspaces,
             machines: HashMap::new(),
+            left: HashMap::new(),
             connections: 0,
             listed: Vec::new(),
             idle: HashMap::new(),
@@ -647,11 +654,15 @@ impl PullRequests {
     }
 
     /// `machine`'s connection is gone, or the machine is: what it said
-    /// goes with it. A `show` still waiting on that connection goes too,
-    /// as it would hold up the show of every machine's PRs.
+    /// goes with it, but for the marks ([`Self::left`]). A `show` still
+    /// waiting on that connection goes too, as it would hold up the show of
+    /// every machine's PRs.
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if self.machines.remove(machine).is_none() {
+        let Some(gone) = self.machines.remove(machine) else {
             return;
+        };
+        if !gone.sessions.is_empty() {
+            self.left.insert(machine.clone(), gone.sessions);
         }
         self.drop_show(|session| session.machine == *machine, cx);
         cx.notify();
@@ -904,7 +915,8 @@ impl PullRequests {
     /// bar: its branch's, else the last linked one read, which the Pull
     /// request surface opens on ([`Self::which`]).
     pub(crate) fn mark(&self, session: &SessionKey) -> Option<Mark<'_>> {
-        let set = self.of(session)?;
+        let left = || self.left.get(&session.machine)?.get(&session.id);
+        let set = self.of(session).or_else(left)?;
         let pr = set.branch_pull_request().or_else(|| {
             set.linked
                 .iter()
@@ -927,11 +939,12 @@ impl PullRequests {
     /// isn't done while it does. Of a session no longer listed, that is
     /// what its daemon said while it was.
     pub(crate) fn watching(&self) -> HashSet<SessionKey> {
-        self.machines
-            .iter()
-            .flat_map(|(machine, entry)| {
-                entry
-                    .sessions
+        let heard = self.machines.iter();
+        heard
+            .map(|(machine, entry)| (machine, &entry.sessions))
+            .chain(&self.left)
+            .flat_map(|(machine, sessions)| {
+                sessions
                     .iter()
                     .filter(|(_, set)| set.linked.iter().any(|linked| linked.watched))
                     .map(|(session, _)| SessionKey::new(machine.clone(), session.clone()))
@@ -949,16 +962,31 @@ impl PullRequests {
         Some(Selection::Linked(link.id.clone()))
     }
 
-    /// The PR at `url`, if it is one of `session`'s: a link to it opens in
-    /// the Pull request surface, and any other in the browser.
-    pub(crate) fn at_url(&self, session: &SessionKey, url: &str) -> Option<PullRequestId> {
-        let set = self.of(session)?;
+    /// The PRs of `tree`, each under its owner: those the Pull request
+    /// surface of its top session lists, and shows from a link.
+    pub(crate) fn of_tree(&self, tree: &PrTree) -> Vec<TreePr<'_>> {
+        tree.pull_requests(|session| self.of(session))
+    }
+
+    /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
+    /// Pull request surface, and any other in the browser.
+    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PullRequestId> {
         let at = |other: &str| web_link::same_page(other, url);
-        let linked = set.linked.iter().find(|link| at(&link.url));
-        let branch = set.branch_pull_request().filter(|pr| at(&pr.url));
-        linked
-            .map(|link| link.id.clone())
-            .or_else(|| branch.map(|pr| pr.id.clone()))
+        self.of_tree(tree)
+            .into_iter()
+            .find(|pr| {
+                pr.link.is_some_and(|link| at(&link.url))
+                    || pr.summary.is_some_and(|summary| at(&summary.url))
+            })
+            .map(|pr| pr.id.clone())
+    }
+
+    /// The session of `tree` that PR `id` shows under, if it is one of the
+    /// tree's.
+    pub(crate) fn owner<'t>(&self, tree: &'t PrTree, id: &PullRequestId) -> Option<&'t SessionKey> {
+        let prs = self.of_tree(tree);
+        let pr = prs.iter().find(|pr| same_pr(pr.id, id))?;
+        Some(&tree.members[pr.owner].id)
     }
 
     /// Links the PR `text` names to `session`, as the user typed it; the
@@ -1422,7 +1450,9 @@ impl PullRequests {
             }
         }
         let changed = gone || !stored.is_empty() || entry.health() != before;
+        let heard = entry.failed.is_none();
         let again = entry.list.finish();
+        let changed = (heard && self.left.remove(machine).is_some()) || changed;
         // Every notify redraws the sidebar and syncs the panel's tabs: only
         // when something changed.
         if changed {

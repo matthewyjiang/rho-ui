@@ -1,7 +1,9 @@
 //! The prompt box under the transcript. Enter sends, Shift+Enter or
 //! Alt+Enter starts a new line; with [`SendKey::ModEnter`], Enter starts a
 //! line too. Cmd+Enter or Ctrl+Enter ([`main_modifier`]) sends either way.
-//! While a turn runs Send becomes Stop, and the send key steers the turn.
+//! While a turn runs Send becomes Stop, and the send key steers the turn. A
+//! phone's keyboard may have no send key, so there Send stays beside Stop
+//! while there is a message to send.
 //! Its footer holds the attach button and the session settings on the
 //! left, then the context ring, the model, and the round Send button.
 //!
@@ -68,7 +70,7 @@ use crate::typed::{textarea, OnRestart};
 use crate::{
     attachments::{self, Picked, Preview},
     design::{space, CHROME},
-    keys::main_modifier,
+    keys::{by_touch, main_modifier},
     machines::MachineId,
     settings::{SendKey, Settings},
     updates::UpdateRho,
@@ -1105,8 +1107,8 @@ pub(crate) enum ComposerMode {
     /// The session is being created: the box is disabled and Send spins.
     Starting,
     Uploading,
-    /// A turn is running: Stop replaces Send, and the send key steers the
-    /// turn.
+    /// A turn is running: Stop replaces Send, but where only Send steers the
+    /// turn as the send key does ([`Composer::render_steer`]).
     Stop,
     /// The user stopped the turn, which has yet to end: Stop spins.
     Stopping,
@@ -1126,6 +1128,11 @@ impl ComposerMode {
     /// Whether the box takes what the user types and attaches.
     pub(crate) fn takes_input(self) -> bool {
         !matches!(self, ComposerMode::Starting | ComposerMode::Closed(_))
+    }
+
+    /// Whether a turn runs, which Stop ends.
+    fn stops(self) -> bool {
+        matches!(self, ComposerMode::Stop | ComposerMode::Stopping)
     }
 
     /// Why Send is off, whatever the box holds.
@@ -1248,46 +1255,58 @@ impl Composer {
 
     /// Send, or Stop while a turn runs, which ends the footer.
     fn render_action(&self, cx: &App) -> Button {
-        if matches!(self.mode, ComposerMode::Stop | ComposerMode::Stopping) {
-            let on_stop = Rc::clone(&self.on_stop);
-            let stopping = self.mode == ComposerMode::Stopping;
-            let label = if stopping { "Stopping…" } else { "Stop" };
-            Button::new("composer-stop")
-                .danger()
-                .with_size(CHROME)
-                .icon(IconName::Square)
-                .rounded(ButtonRounded::Large)
-                .accessibility_label(label)
-                .tooltip(if stopping { label } else { "Stop (Esc)" })
-                .loading(stopping)
-                .on_click(move |_, window, cx| on_stop(window, cx))
-        } else {
-            let on_send = Rc::clone(&self.on_send);
-            let send_key = cx.global::<Settings>().send_key.label(cx);
-            let send_tooltip = format!("Send ({send_key})");
-            let refuses = !self.state.read(cx).can_send(cx) || self.mode != ComposerMode::Send;
-            // Kit fades a disabled button's own color, which turns the
-            // primary's peach to brown on the composer: fade a neutral.
-            let variant = if refuses {
-                ButtonVariant::Custom(ghost_on_secondary(cx).color(cx.theme().foreground))
-            } else {
-                ButtonVariant::Primary
-            };
-            Button::new("composer-send")
-                .with_variant(variant)
-                .with_size(CHROME)
-                .icon(IconName::ArrowUp)
-                .rounded(ButtonRounded::Large)
-                .accessibility_label("Send")
-                .tooltip(
-                    self.mode
-                        .send_refusal()
-                        .map_or_else(|| send_tooltip.into(), SharedString::from),
-                )
-                .disabled(refuses)
-                .loading(self.mode == ComposerMode::Starting)
-                .on_click(move |_, window, cx| on_send(window, cx))
+        if !self.mode.stops() {
+            return self.render_send(cx);
         }
+        let on_stop = Rc::clone(&self.on_stop);
+        let stopping = self.mode == ComposerMode::Stopping;
+        let label = if stopping { "Stopping…" } else { "Stop" };
+        Button::new("composer-stop")
+            .danger()
+            .with_size(CHROME)
+            .icon(IconName::Square)
+            .rounded(ButtonRounded::Large)
+            .accessibility_label(label)
+            .tooltip(if stopping { label } else { "Stop (Esc)" })
+            .loading(stopping)
+            .on_click(move |_, window, cx| on_stop(window, cx))
+    }
+
+    /// Send before Stop, on a device whose own keyboard may have no key that
+    /// sends, while there is a message to. Stop keeps its place, so a second
+    /// tap on Send never stops the turn.
+    fn render_steer(&self, cx: &App) -> Option<Button> {
+        (self.mode.stops() && self.state.read(cx).can_send(cx) && by_touch(cx))
+            .then(|| self.render_send(cx))
+    }
+
+    fn render_send(&self, cx: &App) -> Button {
+        let on_send = Rc::clone(&self.on_send);
+        let send_key = cx.global::<Settings>().send_key.label(cx);
+        let send_tooltip = format!("Send ({send_key})");
+        let takes = self.mode == ComposerMode::Send || self.mode.stops();
+        let refuses = !takes || !self.state.read(cx).can_send(cx);
+        // Kit fades a disabled button's own color, which turns the
+        // primary's peach to brown on the composer: fade a neutral.
+        let variant = if refuses {
+            ButtonVariant::Custom(ghost_on_secondary(cx).color(cx.theme().foreground))
+        } else {
+            ButtonVariant::Primary
+        };
+        Button::new("composer-send")
+            .with_variant(variant)
+            .with_size(CHROME)
+            .icon(IconName::ArrowUp)
+            .rounded(ButtonRounded::Large)
+            .accessibility_label("Send")
+            .tooltip(
+                self.mode
+                    .send_refusal()
+                    .map_or_else(|| send_tooltip.into(), SharedString::from),
+            )
+            .disabled(refuses)
+            .loading(self.mode == ComposerMode::Starting)
+            .on_click(move |_, window, cx| on_send(window, cx))
     }
 
     /// The attachments as cards of one height, each with its remove
@@ -1653,6 +1672,7 @@ impl RenderOnce for Composer {
         let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
+        let steer = self.render_steer(cx);
         let action = self.render_action(cx);
         let drop_into = self.state.clone();
         // Kit's remove control rides 6px, 0.375 rem at the default rem,
@@ -1666,8 +1686,13 @@ impl RenderOnce for Composer {
         };
         let (leading, trailing) = (self.leading, self.trailing);
         let (status, usage) = (self.status, self.usage);
+        // Send beside Stop takes a button and a gap more.
+        let labeled = match steer {
+            Some(_) => LABELED_LEAST + FOOTER_HEIGHT + space::SIBLING,
+            None => LABELED_LEAST,
+        };
         let footer = container_query(move |size, window, cx| {
-            let (fit, gap) = if size.width < LABELED_LEAST.to_pixels(window.rem_size()) {
+            let (fit, gap) = if size.width < labeled.to_pixels(window.rem_size()) {
                 (FooterFit::Compact, space::PART)
             } else {
                 (FooterFit::Labeled, space::SIBLING)
@@ -1696,6 +1721,7 @@ impl RenderOnce for Composer {
                         .children(usage)
                         .children(trailing),
                 )
+                .children(steer)
                 .child(action)
         })
         .h(FOOTER_HEIGHT);

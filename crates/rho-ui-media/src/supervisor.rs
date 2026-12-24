@@ -42,7 +42,11 @@ impl Permit {
             permit: self,
         };
         progress::enter("decoder", "thread start");
-        crate::check("input bytes", request.bytes.len(), crate::INPUT_LIMIT)?;
+        crate::check(
+            crate::Payload::Input,
+            request.bytes.len(),
+            crate::INPUT_LIMIT,
+        )?;
         Decode::start(move |cancel| request.decode(cancel))
     }
 }
@@ -169,7 +173,8 @@ mod tests {
                 sound: crate::Sound::Silent,
                 width: 2,
                 height: 2,
-                samples_per_frame: 1,
+                turn: crate::turn::Turn::default(),
+                starts: vec![0],
                 _permit: permit,
             })
         })

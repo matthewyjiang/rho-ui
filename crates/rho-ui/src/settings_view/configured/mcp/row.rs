@@ -25,7 +25,7 @@ use super::tested::Tested;
 use super::{reach, McpPage};
 use crate::settings_view::configured::form::confirm_removal;
 use crate::{
-    configured::{ChangeState, Configured, McpChange},
+    configured::{ChangeState, Configured, Lacking, McpChange},
     design::space,
     machines::MachineId,
     settings_view::{detailed::DetailedRow, status_mark, CONTROL_REMS},
@@ -90,8 +90,8 @@ impl Target {
 pub(super) struct Edit {
     pub(super) target: Where,
     pub(super) draft: McpServerDraft,
-    /// The stored values a session found it lacks.
-    pub(super) missing: Vec<String>,
+    /// The stored values it lacks, as a session found or a save left it.
+    pub(super) missing: Lacking,
 }
 
 impl Edit {

@@ -10,7 +10,8 @@ use gpui_kit::{App, Entity};
 use crate::{
     configured::Configured,
     machines::MachineId,
-    settings_view::file_dialog::{FileDialog, FileText, DISCONNECTED},
+    settings_view::file_dialog::{FileDialog, FileText},
+    settings_view::settle::DISCONNECTED,
 };
 
 /// The dialog of the user's hooks file on `machine`, titled `title`.

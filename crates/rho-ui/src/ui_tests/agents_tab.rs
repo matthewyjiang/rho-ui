@@ -183,7 +183,10 @@ fn a_leads_agents_rows_share_one_height() {
         "the tree",
         &[&streams[..], std::slice::from_ref(&worker)].concat(),
     );
-    ui.wait_for_label("agents-item-local-w1-rollup", "0 of 1 merged · Working");
+    ui.wait_for_label(
+        "agents-item-local-w1-rollup",
+        "0 of 1 merged, checks passing · Working",
+    );
     ui.wait_for_label("agents-item-local-w3-rollup", "#14 · CI passed");
     ui.act(|window, _| {
         let height = design::LIST_ROW.to_pixels(window.rem_size());
@@ -201,12 +204,19 @@ fn a_leads_agents_rows_share_one_height() {
         );
     });
 
+    // Beside its worker's question, the first one's progress gives way too.
+    ui.fake().pose("w4", Pose::Question("Which tokens?"));
+    ui.wait_for_label(
+        "agents-item-local-w1-rollup",
+        "0 of 1 merged, checks passing · Working · 1 agent · 1 needs you",
+    );
     marks_give_way_only_when_narrow(&mut ui, &streams);
 }
 
 /// The panel's rows `rows`, at the default widths and at their narrowest,
-/// with the second on Claude Code: see [`rows_keep_their_titles`]. The
-/// shots are taken in both appearances.
+/// with the first's progress a mark and the second on Claude Code: see
+/// [`rows_keep_their_titles`]. The progress goes whole, its checks' dot
+/// with it. The shots are taken in both appearances.
 fn marks_give_way_only_when_narrow(ui: &mut Harness, rows: &[String]) {
     let rows: Vec<_> = rows.iter().map(|id| (id.clone(), "rollup")).collect();
     ui.act(|window, _| rows_keep_their_titles(window, &rows));
@@ -214,6 +224,13 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, rows: &[String]) {
         let w2 = format!("{}-runtime", rows[1].0);
         assert!(is_visible(window, w2), "room for the runtime's mark");
     });
+    let progress = |ui: &mut Harness| {
+        let shown = ["progress", "checks"].map(|part| format!("{}-{part}", rows[0].0));
+        let mut seen = [false; 2];
+        ui.act(|window, _| seen = shown.map(|id| is_visible(window, id)));
+        seen
+    };
+    assert_eq!(progress(ui), [true; 2], "room for the progress");
     for (shot, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
         ui.cx.update(|cx| {
             let mut settings = cx.global::<Settings>().clone();
@@ -230,6 +247,7 @@ fn marks_give_way_only_when_narrow(ui: &mut Harness, rows: &[String]) {
     });
     ui.frame();
     ui.act(|window, _| rows_keep_their_titles(window, &rows));
+    assert_eq!(progress(ui), [false; 2], "the progress gives way");
     ui.shot("narrow");
 }
 
@@ -247,7 +265,10 @@ fn rows_keep_their_titles(window: &Window, rows: &[(String, &str)]) {
         let row = window.find(id.clone()).bounds();
         let title = window.find(format!("{id}-title")).bounds();
         let mark = |part| shows(format!("{id}-{part}"));
-        let marks: Vec<_> = ["agent", "runtime"].into_iter().filter_map(mark).collect();
+        let marks: Vec<_> = ["agent", "runtime", "progress"]
+            .into_iter()
+            .filter_map(mark)
+            .collect();
         let after: Vec<_> = marks
             .iter()
             .copied()
@@ -302,7 +323,7 @@ fn a_queued_session_says_where_it_waits() {
         })
         .expect("the started session's card");
     let card: &'static str = Box::leak(format!("child-{ix}-status").into_boxed_str());
-    let status = format!("{}-status", agent_row(AGENTS_SESSION));
+    let status = format!("{}-rollup", agent_row(AGENTS_SESSION));
     let status: &'static str = Box::leak(status.into_boxed_str());
 
     ui.fake().queue_session(AGENTS_SESSION, 2);
@@ -317,12 +338,12 @@ fn a_queued_session_says_where_it_waits() {
     ui.wait_for_session("the queued session", |session| {
         session.id().as_str() == AGENTS_SESSION
     });
-    let header = |window: &Window| {
-        let found = window.try_find("worked-0");
+    let line = |window: &Window| {
+        let found = window.try_find("live-line");
         found.and_then(|found| found.label().map(str::to_owned))
     };
     ui.wait_until("its turn waiting", |window, _, _| {
-        header(window).is_some_and(|label| label.ends_with("· waiting for a slot"))
+        line(window).is_some_and(|label| label == "Waiting for a slot")
     });
     assert_eq!(ui.session().delay(), Some(Delay::Queued));
     // In search its row still says its place in line.
@@ -335,8 +356,7 @@ fn a_queued_session_says_where_it_waits() {
     // Its slot comes: it works, and its row says so.
     ui.fake().admit_session(AGENTS_SESSION);
     ui.wait_until("its turn running", |window, _, _| {
-        header(window)
-            .is_some_and(|label| label.starts_with("Working for ") && !label.contains('·'))
+        line(window).is_some_and(|label| label != "Waiting for a slot")
     });
     assert_eq!(ui.session().delay(), None);
     let working = format!("{row}-busy");

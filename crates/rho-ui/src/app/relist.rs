@@ -38,7 +38,7 @@ impl RhoApp {
     /// The window can be seen now, or can't, as while it is minimized or
     /// its page's tab is in the background: until it can, time alone has no
     /// list read. A change of the daemon's work still does
-    /// ([`Self::sessions_changed`]): a session it just began says Done, and
+    /// ([`Self::refresh_sessions`]): a session it just began says Done, and
     /// notifies, only once listed.
     pub(crate) fn set_visibility(
         &mut self,
@@ -76,8 +76,8 @@ impl RhoApp {
         }
     }
 
-    /// Whether a read of some machine's sessions is under way, or comes with
-    /// the first listing of its jobs, for UI tests.
+    /// Whether a read of some machine's sessions is under way, or may come
+    /// with the first listing of its jobs, for UI tests.
     #[cfg(test)]
     pub(crate) fn reads_sessions(&self) -> bool {
         self.connections.iter().any(|connection| {

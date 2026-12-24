@@ -1,5 +1,5 @@
 //! How a turn ended when it was cut short: someone stopped it, or it
-//! failed. The entry that opens the turn keeps it, for the turn's header,
+//! failed. The entry that opens the turn keeps it, for the turn's line,
 //! and it says how the person can go on from a failed one.
 
 use chrono::{DateTime, Utc};

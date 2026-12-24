@@ -3,15 +3,16 @@
 use std::time::Duration;
 
 use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-use gpui_kit::SharedString;
+use gpui_kit::{Modifiers, SharedString};
 use rho_ui_core::{
-    fake_daemon::{FakeCard, Script, CARDS},
+    fake_daemon::{FakeCard, Script, Started, CARDS},
     Entry, LinkedPullRequest, Notice, NoticeTone, NotificationId, PullRequestId,
     PullRequestLinkOrigin, RunState, Session, SessionId, Urgency,
 };
 
-use super::{is_visible, Harness};
+use super::{is_visible, linked_pr, select_past_view::clicks_at, Harness};
 use crate::{
+    desktop::Handed,
     machines::{MachineId, SessionKey},
     rail,
     right_panel::PanelLayout,
@@ -182,7 +183,7 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
     ui.frame();
     ui.shot("replayed");
 
-    // The chip opens the panel only for a PR the session links, as rho-ui
+    // The chip opens the panel only for a PR of the session's tree, as rho-ui
     // has it: opening the session followed it, which listed its PRs again.
     ui.wait_until("the session's linked PR", |_, cx, app| {
         let prs = app.pull_requests().read(cx);
@@ -206,7 +207,33 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
     ui.click("pr-back");
     ui.act(|window, cx| window.input("missing", cx));
     ui.wait_for_label("pr-no-match", "No matching pull requests");
+    check_childs_chip(&mut ui);
     check_narrow_rail(&mut ui);
+}
+
+/// The chip of a PR that only a session `old` started links opens in its
+/// panel too, and in the browser with a modifier held.
+fn check_childs_chip(ui: &mut Harness) {
+    let mut link = linked_pr("github.com", 103, "Wait less", PullRequestLinkOrigin::Agent);
+    "example".clone_into(&mut link.id.owner);
+    "distributed-notification-delivery-service-integration-tests".clone_into(&mut link.id.name);
+    let child = SessionKey::local("child");
+    ui.fake()
+        .start_session("old", "child", "Fix the review", Started::Idle);
+    ui.fake()
+        .edit_pull_requests(&child.id, |set| set.linked.push(link));
+    ui.wait_until("the child's PR", |_, cx, app| {
+        let prs = app.pull_requests().read(cx);
+        prs.of(&child).is_some_and(|set| !set.linked.is_empty())
+    });
+    ui.click("card-n-pr-103-chip-0");
+    ui.wait_for_label("pull-request-owner", "Fix the review");
+
+    let chip = ui.bounds_of("card-n-pr-103-chip-0").center();
+    assert_eq!(*ui.handed.borrow(), []);
+    clicks_at(ui, chip, Modifiers::control(), 1);
+    let page = "https://github.com/example/distributed-notification-delivery-service-integration-tests/pull/103";
+    assert_eq!(*ui.handed.borrow(), [Handed::Page(page.to_owned())]);
 }
 
 /// Beside the PR panel, even a long repository leaves room for news,

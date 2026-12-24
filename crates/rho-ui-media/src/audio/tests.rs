@@ -177,7 +177,8 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
         sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
-        samples_per_frame: 4,
+        turn: crate::turn::Turn::default(),
+        starts: vec![0],
         _permit: crate::reserve().unwrap(),
     });
     let (send, opens) = mpsc::channel();
@@ -262,7 +263,8 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
         sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
-        samples_per_frame: AHEAD + 1,
+        turn: crate::turn::Turn::default(),
+        starts: vec![0],
         _permit: crate::reserve().unwrap(),
     });
     let (entered, retiring) = mpsc::channel();

@@ -14,6 +14,7 @@ LIMIT = 60
 
 DESK = {"viewport": {"width": 1280, "height": 800}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
+TABLET = {"viewport": {"width": 1180, "height": 820}, "is_mobile": True, "has_touch": True}
 
 # What each computer's browser says it runs on, which picks the page's keys,
 # and its screen.
@@ -21,6 +22,7 @@ COMPUTERS = {
     "linux": ("X11; Linux x86_64", "Linux x86_64", DESK),
     "mac": ("Macintosh; Intel Mac OS X 10_15_7", "MacIntel", DESK),
     "phone": ("Linux; Android 10; K", "Linux armv81", PHONE),
+    "ipad": ("iPad; CPU OS 18_5 like Mac OS X", "iPad", TABLET),
 }
 
 # Waits for the browser's next frame, or about as long: it may draw none of a
@@ -65,11 +67,11 @@ class Page:
 
     def open(self, url):
         self.tab.goto(url)
-        self.wait("the page to open", lambda: self.find("open-settings"))
+        self.wait("the page to open", lambda: self.find("toggle-sidebar"))
 
     def reload(self):
         self.tab.reload()
-        self.wait("the page to open again", lambda: self.find("open-settings"))
+        self.wait("the page to open again", lambda: self.find("toggle-sidebar"))
 
     def _heard(self, kind, text, source=""):
         self.console.append(f"[{kind}] {text} {source}".rstrip())
@@ -159,11 +161,79 @@ class Page:
         """Whether a phone would show its keyboard for what has the focus."""
         return self.tab.evaluate("document.activeElement.inputMode") == "text"
 
+    def cover(self, height):
+        """Has an on-screen keyboard cover the page's last `height` pixels,
+        as Chromium shows none."""
+        self.tab.evaluate("""height => {
+            const shown = visualViewport;
+            Object.defineProperty(shown, "height", { value: innerHeight - height, configurable: true });
+            shown.dispatchEvent(new Event("resize"));
+        }""", height)
+
+    def boxed(self):
+        """The text of that hidden text box."""
+        return self.tab.evaluate("document.activeElement.value")
+
+    def insert(self, text):
+        """Types `text` as a phone's keyboard does, whose keys have no name."""
+        self.unnamed_key()
+        self.tab.keyboard.insert_text(text)
+
+    def unnamed_key(self):
+        """The key Android sends ahead of each edit."""
+        self.browser_tab.send("Input.dispatchKeyEvent", {
+            "type": "rawKeyDown", "key": "Unidentified", "windowsVirtualKeyCode": 229,
+        })
+
+    def replace_last(self, word, by):
+        """Corrects `word`, just typed, as a phone's keyboard does."""
+        self.tab.evaluate("n => { const box = document.activeElement;"
+                          " box.setSelectionRange(box.value.length - n, box.value.length); }", len(word))
+        self.insert(by)
+
+    def compose_over_last(self, word, by):
+        """The same, as an input method's composition over `word`."""
+        self.compose(by, over=word)
+        self.browser_tab.send("Input.insertText", {"text": by})
+
+    def compose(self, text, over=""):
+        """Has an input method compose `text`, and not commit it yet."""
+        end = len(self.boxed())
+        self.unnamed_key()
+        self.browser_tab.send("Input.imeSetComposition", {
+            "text": text, "selectionStart": len(text), "selectionEnd": len(text),
+            "replacementStart": end - len(over), "replacementEnd": end,
+        })
+
+    def composes_on(self, *steps):
+        """Composes as an iPhone does, by its events: "start", each text the
+        word grows to, and "end". Chromium ends a composition once its field
+        loses the focus, and WebKit goes on with it."""
+        self.tab.evaluate("""steps => {
+            const box = document.activeElement;
+            const compose = (type, data) => box.dispatchEvent(new CompositionEvent("composition" + type, { data, bubbles: true }));
+            const edit = (type, data) =>
+                box.dispatchEvent(new InputEvent(type, { data, inputType: "insertCompositionText", isComposing: true }));
+            for (const step of steps) {
+                if (step === "start") { compose("start", ""); globalThis.word = ""; continue; }
+                if (step === "end") { compose("end", word); continue; }
+                compose("update", step);
+                edit("beforeinput", step);
+                box.setRangeText(step, box.selectionEnd - word.length, box.selectionEnd, "end");
+                globalThis.word = step;
+                edit("input", step);
+            }
+        }""", steps)
+
     def selected(self):
         """The text selected in the hidden text box that GPUI gives the
         browser's keyboard, which follows the field in use."""
         return self.tab.evaluate("(({ value, selectionStart, selectionEnd }) =>"
                                  " value?.slice(selectionStart, selectionEnd))(document.activeElement)")
+
+    def caret(self):
+        """Where the caret is in that text box."""
+        return self.tab.evaluate("document.activeElement.selectionEnd")
 
     def leave(self):
         """Puts another tab in front of the page, which loses the focus."""
@@ -174,6 +244,19 @@ class Page:
         self.context.new_page().bring_to_front()
         # Not `wait`: a frame it asked for just before may never be drawn.
         self.tab.wait_for_function("!document.hasFocus()", polling=16, timeout=LIMIT * 1000)
+
+    def hold_waits(self):
+        """No wait that the page begins from now on ends, but the shortest, as
+        in a page the browser froze."""
+        self.tab.evaluate("""() => {
+            const wait = setTimeout;
+            globalThis.setTimeout = (then, time, ...given) => time > 100 ? 0 : wait(then, time, ...given);
+        }""")
+
+    def come_back(self):
+        """Tells the page that it shows again, as the browser does when its
+        user comes back from another tab. Playwright has every tab show."""
+        self.tab.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
     def allow_notifications(self):
         """Allows them, as in the browser's own settings, and keeps those the

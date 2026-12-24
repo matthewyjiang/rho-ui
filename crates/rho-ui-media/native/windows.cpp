@@ -56,8 +56,8 @@ bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &writ
         written += DWORD(nal.len);
     };
     size_t start = 0;
-    for (size_t i = 0; i < src.len;) {
-        if (track.stopped() || src.len - i < 4) return false;
+    for (size_t i = 0; src.len - i >= 4;) {
+        if (track.stopped()) return false;
         auto *p = src.data + i;
         size_t n = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
         i += 4;
@@ -70,12 +70,12 @@ bool annex_b(Packet src, const Track &track, bool first, BYTE *dest, DWORD &writ
         i += n;
     }
     if (keyframe || first) {
-        DWORD extra = DWORD(8 + track.sps.len + track.pps.len);
-        memmove(dest + start + extra, dest + start, written - start);
+        const DWORD nals = written, extra = DWORD(8 + track.sps.len + track.pps.len);
+        memmove(dest + start + extra, dest + start, nals - start);
         written = DWORD(start);
         append(track.sps);
         append(track.pps);
-        written = DWORD(src.len) + extra;
+        written = nals + extra;
     }
     return true;
 }
@@ -101,16 +101,23 @@ struct Nv12 {
     }
 };
 
+// The time a picture is fed with says its place, not when it is shown: each
+// has its own, and they rise evenly as at 30 a second. It comes back with the
+// picture, also from clips of 10 pictures and ones without reorder limits.
+constexpr LONGLONG period = 10000000 / 30;
+
 struct Decoder {
     const Platform &api;
     const Track &track;
     ComPtr<IMFTransform> transform;
+    Frames frames;
     uint8_t *dest;
     size_t capacity;
     size_t used = 0;
     uint16_t width, height;
     OutputError *error;
     Nv12 layout{};
+    bool as_stored = false; // The sound comes at the file's rate and channels.
     // Names the step for an error and for a call that doesn't return.
     void enter(const char *stage) const {
         error->stage = stage;
@@ -128,23 +135,20 @@ struct Decoder {
     }
     bool video() const { return width != 0; }
 
-    HRESULT configure(Packet config, size_t period) {
+    HRESULT configure(Packet config) {
         ComPtr<IMFMediaType> type;
         TRY(api.MFCreateMediaType(&type));
         TRY(type->SetGUID(MF_MT_MAJOR_TYPE, video() ? MFMediaType_Video : MFMediaType_Audio));
         if (video()) {
-            ComPtr<IMFAttributes> attributes;
-            TRY(transform->GetAttributes(&attributes));
-            TRY(attributes->SetUINT32(MF_LOW_LATENCY, TRUE));
             TRY(type->SetGUID(MF_MT_SUBTYPE, MFVideoFormat_H264));
-            TRY(type->SetUINT64(MF_MT_FRAME_RATE, (UINT64(48000)<<32) | period));
+            TRY(type->SetUINT64(MF_MT_FRAME_RATE, (UINT64(30)<<32) | 1));
             TRY(type->SetUINT64(MF_MT_FRAME_SIZE, (UINT64(width)<<32) | height));
             TRY(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
         } else {
             TRY(type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC));
-            TRY(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1));
+            TRY(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, track.channels));
             TRY(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
-            TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000));
+            TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, track.rate));
             // HEAACWAVEINFO extension: raw AAC, unspecified profile, then ASC.
             BYTE user[17] = {0,0,0xfe};
             if (config.len > sizeof(user)-12) return reject("AAC configuration");
@@ -213,9 +217,12 @@ struct Decoder {
             if (video()) {
                 if (subtype != MFVideoFormat_NV12) continue;
             } else {
-                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16 ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != 1 ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != 48000) continue;
+                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16) continue;
+                // At 24 kHz and below it first offers stereo at twice the
+                // rate, in case the packets turn out to be HE-AAC. Before the
+                // first samples it then changes to what they are.
+                as_stored = MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) == track.channels &&
+                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) == track.rate;
             }
             if (track.stopped()) return E_ABORT;
             track.enter("SetOutputType");
@@ -254,7 +261,7 @@ struct Decoder {
         TRY(buffer->SetCurrentLength(written));
         TRY(sample->AddBuffer(buffer.Get()));
         if (keyframe) TRY(sample->SetUINT32(MFSampleExtension_CleanPoint, TRUE));
-        if (time == 0) TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
+        if (index == 0) TRY(sample->SetUINT32(MFSampleExtension_Discontinuity, TRUE));
         TRY(sample->SetSampleTime(time));
         TRY(sample->SetSampleDuration(duration));
         if (track.stopped()) return E_ABORT;
@@ -262,15 +269,19 @@ struct Decoder {
         return transform->ProcessInput(0, sample.Get(), 0);
     }
 
-    HRESULT append(const BYTE *data, DWORD n) {
+    HRESULT append(const BYTE *data, DWORD n, LONGLONG time) {
         const size_t remaining = capacity - used;
         if (video()) {
+            if (time < 0 || time % period) return reject("picture time");
+            uint8_t *output;
+            auto result = frames.take(size_t(time / period), output);
+            if (result == Frames::skip) return S_OK;
+            if (result == Frames::wrong) return reject("picture time");
             if (n != layout.bytes()) return mismatch(layout.bytes(), n);
-            const size_t packed = size_t(width) * height * 3 / 2;
-            if (packed > remaining) return mismatch(remaining, packed);
-            layout.copy(dest + used, data, width, height);
-            used += packed;
+            layout.copy(output, data, width, height);
+            used += size_t(width) * height * 3 / 2;
         } else {
+            if (!as_stored) return reject("sound format");
             if (!n || n > remaining) return mismatch(remaining, n);
             memcpy(dest + used, data, n);
             used += n;
@@ -316,31 +327,34 @@ struct Decoder {
         }
         if (!sample) return reject("missing sample");
         enter("output sample");
+        LONGLONG time = 0;
+        if (video()) TRY(sample->GetSampleTime(&time));
         ComPtr<IMFMediaBuffer> buffer;
         TRY(sample->ConvertToContiguousBuffer(&buffer));
         BYTE *data;
         DWORD n;
         TRY(buffer->Lock(&data, nullptr, &n));
-        rc = append(data, n);
+        rc = append(data, n, time);
         TRY(buffer->Unlock());
         return rc;
     }
 
-    HRESULT decode(size_t period) {
+    HRESULT decode() {
         enter("configure");
         if (track.stopped()) return E_ABORT;
-        TRY(configure(track.config, period));
+        TRY(configure(track.config));
         enter("begin streaming");
         if (track.stopped()) return E_ABORT;
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0));
         enter("start of stream");
         if (track.stopped()) return E_ABORT;
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-        auto pts = [period](size_t i) { return LONGLONG(i * period) * 10000000 / 48000; };
+        auto block = [this](size_t i) { return LONGLONG(i * packet_samples) * 10000000 / track.rate; };
         for (size_t i = 0; i <= track.count; ++i) {
             if (track.stopped()) return E_ABORT;
             if (i < track.count) {
-                TRY(feed(i, pts(i), pts(i+1)-pts(i)));
+                if (video()) TRY(feed(i, LONGLONG(track.places[i]) * period, period));
+                else TRY(feed(i, block(i), block(i+1)-block(i)));
                 ++error->accepted;
             } else {
                 enter("end of stream");
@@ -375,16 +389,17 @@ struct Decoder {
     }
 };
 
-int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track track,
+int decode(const Platform &api, uint16_t w, uint16_t h, Track track,
            void *output, OutputError *error) {
-    size_t bytes = w ? size_t(w)*h*3/2 : 1024*sizeof(int16_t);
-    Decoder decoder{api, track, {}, static_cast<uint8_t *>(output), bytes*track.count, 0, w, h, error};
+    size_t bytes = w ? size_t(w)*h*3/2 : packet_samples * track.channels * sizeof(int16_t);
+    Decoder decoder{api, track, {}, Frames(track, output, bytes), static_cast<uint8_t *>(output),
+                    bytes * (w ? track.shown : track.count), 0, w, h, error};
     const CLSID &cls = w ? __uuidof(CMSH264DecoderMFT) : __uuidof(CMSAACDecMFT);
     track.enter("CoCreateInstance");
     HRESULT rc = CoCreateInstance(cls, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&decoder.transform));
     if (rc == REGDB_E_CLASSNOTREG) return w ? no_avc : no_aac;
     TRY(rc);
-    rc = decoder.decode(period);
+    rc = decoder.decode();
     if (FAILED(rc) && !error->requested && !error->received) {
         error->requested = decoder.capacity;
         error->received = decoder.used;
@@ -394,7 +409,7 @@ int decode(const Platform &api, uint16_t w, uint16_t h, size_t period, Track tra
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *output, OutputError *error) {
+int rho_media_decode(uint16_t w, uint16_t h, Track track, void *output, OutputError *error) {
     track.enter("load mfplat.dll");
     Platform api;
     if (!api.module) return api.load_failure();
@@ -404,7 +419,7 @@ int rho_media_decode(uint16_t w, uint16_t h, size_t period, Track track, void *o
     track.enter("MFStartup");
     int rc = track.stopped() ? E_ABORT : api.MFStartup(MF_VERSION, MFSTARTUP_LITE);
     if (SUCCEEDED(rc)) {
-        rc = track.stopped() ? E_ABORT : decode(api, w, h, period, track, output, error);
+        rc = track.stopped() ? E_ABORT : decode(api, w, h, track, output, error);
         track.enter("MFShutdown");
         HRESULT cleanup = api.MFShutdown();
         if (rc == ok && FAILED(cleanup)) {

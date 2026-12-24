@@ -10,10 +10,11 @@
 use rho_protocol::{ConfigTable, TableChange, TableEntry};
 
 use super::{Daemon, DaemonError, TableRead};
+use crate::became::Became;
 use crate::forge_draft::{ForgeDraft, ForgeProblem};
 
-/// Why a change to a forge didn't land. Nothing was written.
-#[derive(Debug, thiserror::Error)]
+/// Why a change to a forge didn't land.
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum ForgeEditError {
     /// The daemon predates `rho/config/table/*`.
     #[error("Rho there is too old to change its forges.")]
@@ -35,6 +36,9 @@ pub enum ForgeEditError {
     /// The draft lacks something; the form says what first.
     #[error("the forge lacks something: {0:?}")]
     Draft(Vec<ForgeProblem>),
+    /// The table couldn't be read first, so nothing was sent.
+    #[error(transparent)]
+    Unread(DaemonError),
     /// The daemon refused it, or the connection is gone.
     #[error(transparent)]
     Daemon(DaemonError),
@@ -45,6 +49,57 @@ impl From<DaemonError> for ForgeEditError {
         match error {
             DaemonError::Conflict(_) => Self::Raced,
             error => Self::Daemon(error),
+        }
+    }
+}
+
+impl ForgeDraft {
+    /// Whether a save of it as `put` may write over `held`, the entries of
+    /// `config.toml`: the one it edits is as it was read, and another host
+    /// is free.
+    fn may_replace(&self, put: &TableEntry, held: &[TableEntry]) -> Result<(), ForgeEditError> {
+        let at = |host: &str| held.iter().find(|entry| entry.key == host);
+        if let Some(origin) = self.origin() {
+            match at(&origin.key) {
+                None => return Err(ForgeEditError::Missing(origin.key.clone())),
+                Some(now) if now != origin => {
+                    return Err(ForgeEditError::Changed(origin.key.clone()));
+                }
+                Some(_) => {}
+            }
+        }
+        let own = self.origin().is_some_and(|origin| origin.key == put.key);
+        if !own && at(&put.key).is_some() {
+            return Err(ForgeEditError::Taken(put.key.clone()));
+        }
+        Ok(())
+    }
+
+    /// The host its entry had, if `put` moves it to another.
+    fn renamed_from(&self, put: &TableEntry) -> Option<&String> {
+        let own = self.origin().map(|origin| &origin.key);
+        own.filter(|own| **own != put.key)
+    }
+
+    /// What became of its save to `config.toml`, which holds `held` now. A
+    /// renamed one landed only if its old host is gone.
+    pub fn became(&self, held: &[TableEntry]) -> Became<Self, ForgeEditError> {
+        let put = match self.write() {
+            Ok(put) => put,
+            Err(problems) => return Became::Conflict(ForgeEditError::Draft(problems)),
+        };
+        let at = |host: &str| held.iter().find(|entry| entry.key == host);
+        // Compared as the form writes it.
+        let now = at(&put.key)
+            .and_then(Self::from_entry)
+            .filter(|now| now.write().is_ok_and(|now| now == put));
+        let moved = self.renamed_from(&put).is_none_or(|own| at(own).is_none());
+        match now {
+            Some(now) if moved => Became::Landed(now),
+            _ => match self.may_replace(&put, held) {
+                Ok(()) => Became::Untouched,
+                Err(why) => Became::Conflict(why),
+            },
         }
     }
 }
@@ -71,24 +126,12 @@ impl Daemon {
     pub async fn save_forge(&self, draft: &ForgeDraft) -> Result<(), ForgeEditError> {
         let put = draft.write().map_err(ForgeEditError::Draft)?;
         let read = self.forges_table().await?;
-        let held = |host: &str| read.entries.iter().find(|entry| entry.key == host);
-        let mut changes = Vec::new();
-        if let Some(origin) = draft.origin() {
-            match held(&origin.key) {
-                None => return Err(ForgeEditError::Missing(origin.key.clone())),
-                Some(now) if now != origin => {
-                    return Err(ForgeEditError::Changed(origin.key.clone()));
-                }
-                Some(_) => {}
-            }
-        }
-        let own = draft.origin().map(|origin| &origin.key);
-        if own != Some(&put.key) {
-            if held(&put.key).is_some() {
-                return Err(ForgeEditError::Taken(put.key));
-            }
-            changes.extend(own.cloned().map(|key| TableChange::Remove { key }));
-        }
+        draft.may_replace(&put, &read.entries)?;
+        let old = draft.renamed_from(&put).cloned();
+        let mut changes: Vec<TableChange> = old
+            .map(|key| TableChange::Remove { key })
+            .into_iter()
+            .collect();
         changes.push(TableChange::Put {
             key: put.key,
             value: put.value,
@@ -122,8 +165,8 @@ impl Daemon {
     }
 
     async fn forges_table(&self) -> Result<TableRead, ForgeEditError> {
-        self.config_table(ConfigTable::Forges)
-            .await?
+        let read = self.config_table(ConfigTable::Forges).await;
+        read.map_err(ForgeEditError::Unread)?
             .ok_or(ForgeEditError::TooOld)
     }
 }

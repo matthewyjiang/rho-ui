@@ -29,7 +29,7 @@ use crate::{
     live_diff::LiveDiff,
     machines::MachineId,
     path_links,
-    unsaved_files::{same_text, FileKey, Loaded, Now, Over, Saved, Trouble, Unsaved},
+    unsaved_files::{same_text, FileKey, Loaded, Now, Over, Saved, Trouble, Typed, Unsaved},
     updates::UpdateRho,
 };
 
@@ -159,9 +159,14 @@ impl FilesSurface {
             return;
         };
         let text = editor.read(cx).text();
+        let composing = editor.read(cx).is_composing();
         // It may only have scrolled, or its caret moved.
         if open.holds.as_ref() == Some(text) {
-            if open.shown != latest && !editor.read(cx).is_composing() {
+            if !composing {
+                // A word that ended as it was is text like any other.
+                open.typed = Typed::Text;
+            }
+            if open.shown != latest && !composing {
                 // It takes what came while a word was composed.
                 cx.notify();
             }
@@ -169,6 +174,17 @@ impl FilesSurface {
         }
         let text = text.clone();
         open.holds = Some(text.clone());
+        // Before this change, which may cancel the word.
+        let typed = open.typed;
+        let edit = self.unsaved.read(cx).get(&open.key);
+        let asked = edit
+            .and_then(|edit| edit.trouble.as_ref())
+            .is_some_and(Trouble::asks);
+        open.typed = if composing && (edit.is_none() || typed == Typed::Word) {
+            Typed::Word
+        } else {
+            Typed::Text
+        };
         let now = open.now.as_ref().and_then(Now::text);
         let held = open.held.as_ref();
         // A read may have landed that isn't drawn yet. An edit made before it
@@ -177,7 +193,7 @@ impl FilesSurface {
         let revision = self.unsaved.update(cx, |files, cx| {
             let behind = behind && files.get(&open.key).is_none();
             let from = (held, &open.forms);
-            let revision = files.typed(&open.key, &self.place.path, from, &text, cx);
+            let revision = files.typed(&open.key, &self.place.path, from, &text, typed, cx);
             if let Some(now) = open.now.as_ref().filter(|_| behind) {
                 files.found(&open.key, now, cx);
             }
@@ -191,6 +207,11 @@ impl FilesSurface {
                 Shown::Older
             }
         });
+        if asked && revision.is_none() {
+            // A save may have found the change, and no read has.
+            let path = open.path.clone();
+            self.read_file(path, cx);
+        }
     }
 
     /// A save landed, here or in another tab.

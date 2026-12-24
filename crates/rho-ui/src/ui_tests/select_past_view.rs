@@ -855,7 +855,7 @@ fn a_selection_dropped_at_once_leaves_no_anchor() {
     click_at(&mut ui, to, Modifiers::shift());
     let text = copied(&mut ui);
     assert!(
-        text.contains("First 13") && !text.contains("Third"),
+        text.contains("First 14") && !text.contains("Third"),
         "copied {text:?}"
     );
 }

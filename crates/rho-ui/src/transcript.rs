@@ -1,17 +1,18 @@
 //! The transcript: a session's entries as rows in a scroller. Messages are
 //! drawn here; runs of tool calls and thoughts by [`crate::work`]; and on a
 //! rail by [`crate::rail`], the cards rho sends between replies, with the
-//! user messages the person didn't write. Under each prompt, a header says
-//! "Working for 38s" while the turn runs; when it finishes, the same line
-//! says "Worked for", or "Stopped after" or "Failed after" for a turn cut
-//! short, and the turn's working folds behind it. This owns what the user
-//! opened and folded, the turns' lengths, and the user messages'
-//! attachments, ready to draw.
+//! user messages the person didn't write. When a turn finishes, its working
+//! folds behind a line under its prompt that sums it up ([`finished`]);
+//! what a running one does stands at the end ([`crate::live`]). This owns
+//! what the user opened and folded, the turns' lengths, and the user
+//! messages' attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
 //! the column the rail's times make, and a user message left of its
-//! bubble.
+//! bubble. On a phone's page ([`Room::Page`]) that column would take a fifth
+//! of the text's width for what a finger can't hover, so what a message
+//! shows when reached for is on a line under it ([`reach_line`]).
 //!
 //! A prompt's message also offers what the session's tree lets it do, to
 //! ask it again, rewind to before it, or show its other versions, and the
@@ -25,6 +26,7 @@
 mod ahead;
 mod child_card;
 pub(crate) mod find;
+mod finished;
 mod handoff;
 mod heights;
 mod ix;
@@ -37,14 +39,15 @@ mod scrollbar;
 pub(crate) mod streaming;
 mod texts;
 pub(crate) mod turn_rail;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
+pub(crate) use scroll::Foot;
 use scroll::Scroll;
 use streaming::Release;
 mod viewport;
 mod web_icons;
 
+use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
 pub(crate) use turn_rail::{Beside, RailSource};
@@ -78,16 +81,16 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, px, relative, rems, AnyElement, App, AppContext as _, ClipboardItem, ElementId, Entity,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
+    surface::SurfaceRef, ChildCall, Compaction, Entry, Handoff, HandoffState, ModelChoice,
     ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent, TurnChange,
     TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
-use crate::design::{CONTENT_WIDTH, PROSE_WIDTH};
+use crate::design::{space, CONTENT_WIDTH, PROSE_WIDTH};
 use crate::previews;
 use crate::session_settings::Availability;
 use crate::{
@@ -104,17 +107,18 @@ use crate::{
     settings::Settings,
     surface_view::Surfaces,
     usage,
+    window_fit::Room,
     words::counted,
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
-        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, Lines, Step, WorkRow,
+        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Lines, Step, WorkRow,
     },
     workspaces::Workspaces,
 };
 pub(crate) use ahead::BuildItem;
 pub(crate) use child_card::{Linked, LinkedPr};
-pub(crate) use scroll::pad_row;
+pub(crate) use scroll::{pad_row, WheelTurn};
 
 use find::{CardPart, Field, Find};
 pub(crate) use ix::Ix;
@@ -227,11 +231,20 @@ pub(crate) fn message_style(body: Pixels, cx: &App) -> TextViewStyle {
 /// [`reply_style`] can undo it for code and tables at any pane width.
 const PROSE_SHARE: f32 = PROSE_WIDTH.0 / (CONTENT_WIDTH.0 - TIME_LANE_REMS);
 
-/// [`message_style`] for a reply, whose text is [`PROSE_SHARE`] of its
+/// How much of a reply's column its prose takes in `room`: all of it on a
+/// phone's page, which has no time lane.
+fn prose_share(room: Room) -> f32 {
+    match room {
+        Room::Sides => PROSE_SHARE,
+        Room::Page => 1.,
+    }
+}
+
+/// [`message_style`] for a reply, whose text is [`prose_share`] of its
 /// column: code blocks and tables run past it, to the whole column.
-fn reply_style(cx: &App) -> TextViewStyle {
+fn reply_style(room: Room, cx: &App) -> TextViewStyle {
     let mut style = message_style(cx.theme().font_size, cx);
-    let column = relative(1. / PROSE_SHARE);
+    let column = relative(1. / prose_share(room));
     style.code_block = style.code_block.w(column);
     style.table = style.table.w(column);
     style
@@ -438,13 +451,15 @@ pub(crate) struct Transcript {
     /// Per message on the rail, by its ID: its first words, read once
     /// rather than each frame and each search.
     leads: RefCell<HashMap<String, SharedString>>,
-    /// Per turn: whether its folded working is open.
-    worked: Vec<Disclosure>,
+    /// Per turn: how its working shows once it finished.
+    worked: Vec<Working>,
     /// The running turn, and since when. A finished turn's time is the
     /// daemon's ([`Timeline::worked`]).
     clock: TurnClock,
-    /// What holds up the running turn, which its header says.
-    delay: Option<Delay>,
+    /// While the session is followed again and has yet to catch up: how long
+    /// the attach says its turn had run, and when it said so. Until then the
+    /// clock runs the turn from before.
+    followed_again: Option<(Option<Duration>, TurnInstant)>,
     /// What the session's running browser calls do.
     browsing: Browsing,
     /// Diff viewers, made when a step with patches first opens.
@@ -458,7 +473,6 @@ pub(crate) struct Transcript {
     /// Per entry: a user message's attachments, or a tool's images, ready
     /// to draw.
     attachments: Vec<Vec<Preview>>,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     videos: video::Source,
     /// The images the session's messages show by path.
     pictures: Entity<Pictures>,
@@ -520,11 +534,11 @@ impl Transcript {
     ) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         let scroll = Scroll::new(scroller.clone());
+        let links = cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone()));
         Self {
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            videos: video::Source::new(cwd, workspaces, cx),
+            videos: video::Source::new(cwd, workspaces, &links, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
-            links: cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone())),
+            links,
             sessions: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
@@ -543,7 +557,7 @@ impl Transcript {
             leads: RefCell::default(),
             worked: Vec::new(),
             clock: TurnClock::default(),
-            delay: None,
+            followed_again: None,
             browsing: Browsing::default(),
             diffs: Vec::new(),
             bodies: Vec::new(),
@@ -979,13 +993,13 @@ impl Transcript {
             .extend(entries.iter().skip(seen).map(previews));
         self.steps.resize(rows, Disclosure::Folded);
         self.details.resize(entries.len(), Disclosure::Folded);
-        self.worked.resize(turns, Disclosure::Folded);
+        self.worked.resize(turns, Working::Folded);
         self.clock.extend(turns.saturating_sub(known));
         for turn in known..turns {
             let opener = self.timeline.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
             if steer || matches!(opener, Some(Entry::Wake(_))) {
-                self.split(turn, cx);
+                self.split(turn, entries, cx);
             }
         }
         // A finished turn that grows, as history replays, folds more rows.
@@ -1057,9 +1071,8 @@ impl Transcript {
     }
 
     /// Whether `row` keeps a gap below it. Rows do, but a rail row only at
-    /// the end of its run, and not above a wake it explains: that wake's
-    /// turn header keeps the gap above itself, so the gap folds away with
-    /// the header of a turn that has no working. A child's card keeps none
+    /// the end of its run, and not above a wake it explains, whose own
+    /// row, which draws nothing else, is the gap. A child's card keeps none
     /// above another in its box.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
         if self.child_at(row, entries).is_some() {
@@ -1072,10 +1085,10 @@ impl Transcript {
 
     /// Whether `row` is a wake under a card: the run of rail rows right
     /// above it holds one. The card says why rho continued, so the wake
-    /// draws no line of its own: only its turn's header. A plain notice,
-    /// the daemon's or rho-ui's own, sits on the rail too, but says nothing
-    /// of why rho went on, so a wake with no card above it keeps its line,
-    /// and no turn starts unexplained. It costs the run's length.
+    /// draws no line of its own: only its turn's, once it finished. A plain
+    /// notice, the daemon's or rho-ui's own, sits on the rail too, but says
+    /// nothing of why rho went on, so a wake with no card above it keeps its
+    /// line, and no turn starts unexplained. It costs the run's length.
     fn is_explained_wake(&self, row: usize, entries: &[Entry]) -> bool {
         self.is_wake_row(row, entries)
             && (0..row)
@@ -1094,7 +1107,6 @@ impl Transcript {
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
     pub(crate) fn truncate(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.leave_videos(cx);
         self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
@@ -1318,15 +1330,9 @@ impl Transcript {
     /// Whether part `part` of entry `ix` may show a video. Kit parses a text
     /// again when its plugins change, which drops a selection in it, so only
     /// a part with a video gets the video plugin as its turn ends.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn has_video(&self, ix: usize, part: usize) -> bool {
         let part = self.markdown.get(ix).and_then(|parts| parts.get(part));
         part.is_some_and(|part| part.shown.contains("```video"))
-    }
-
-    /// What holds up the running turn, if anything: its header says so.
-    pub(crate) fn set_delay(&mut self, delay: Option<Delay>) {
-        self.delay = delay;
     }
 
     /// What the session's browser says for its browser calls: while a
@@ -1346,13 +1352,29 @@ impl Transcript {
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
-        self.clock.attached(elapsed, now);
+        match &mut self.followed_again {
+            Some(attach) => *attach = (elapsed, now),
+            None => self.clock.attached(elapsed, now),
+        }
+    }
+
+    /// The session is followed again at `now`. The turn that ran shows as
+    /// running until it has caught up ([`Self::caught_up`]): the attach says
+    /// whether a turn runs, and since when.
+    pub(crate) fn follow_again(&mut self, now: TurnInstant) {
+        self.followed_again = Some((None, now));
+    }
+
+    /// Whether the session is followed again and has yet to catch up.
+    pub(crate) fn is_followed_again(&self) -> bool {
+        self.followed_again.is_some()
     }
 
     /// The session caught up with its daemon at `now`, in `state`
     /// ([`TurnClock::caught_up`]). A turn the attach found under way is the
     /// newest one, which unfolds; a long one may have opened before the
-    /// rows loaded. A turn that ended folds.
+    /// rows loaded. A turn that ended folds, unless the person reads there
+    /// ([`Self::finish`]).
     pub(crate) fn caught_up(
         &mut self,
         state: TurnState,
@@ -1360,13 +1382,46 @@ impl Transcript {
         entries: &[Entry],
         cx: &mut App,
     ) -> Option<TurnChange> {
-        let change = self.clock.caught_up(state, now)?;
+        let ran = self.followed_again.take().and_then(|(elapsed, at)| {
+            let ran = self.clock.forget();
+            self.clock.attached(elapsed, at);
+            ran
+        });
+        let change = self.clock.caught_up(state, now);
+        // It ended meanwhile, and so did those between it and the one that
+        // runs now.
+        let running = self.clock.running_turn();
+        if let Some(ran) = ran.filter(|ran| running != Some(*ran)) {
+            self.turns_ended(ran..running.unwrap_or(self.worked.len()), entries, cx);
+        }
+        let change = change?;
         match change {
             TurnChange::Began => {}
             TurnChange::Resumed(newest) => self.remeasure(self.timeline.turn_rows(newest), cx),
-            TurnChange::Ended(timed) => self.turn_ended(timed, entries, cx),
+            TurnChange::Ended(timed) => self.turns_ended(timed, entries, cx),
         }
         Some(change)
+    }
+
+    /// Those of `entries` that are the running turn's, its opener first; none
+    /// before that came. One so long that its opener isn't loaded yet has all.
+    pub(crate) fn running<'a>(&self, entries: &'a [Entry]) -> &'a [Entry] {
+        if self.timeline.turns().is_empty() {
+            return entries;
+        }
+        let opener = (self.clock.running_turn())
+            .and_then(|turn| self.timeline.turns().get(turn))
+            .and_then(|&row| self.timeline.rows().get(row));
+        match opener {
+            Some(&Row::Message(entry)) => entries.get(entry..).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// Whether the running turn's prompt is in older history
+    /// ([`TurnClock::began_in_older_history`]).
+    pub(crate) fn began_in_older_history(&self) -> bool {
+        self.clock.began_in_older_history()
     }
 
     /// When the running turn began.
@@ -1374,28 +1429,34 @@ impl Transcript {
         self.clock.running_since()
     }
 
-    /// Forgets the running turn without ending it, as when the session is
-    /// followed again: the attach says whether a turn runs, and since
-    /// when. The newest entry's paths are found now, as no end of the turn
-    /// may come to find them; if it is still written, they show as written
-    /// until it ends ([`PathLinks::shown`]).
+    /// Forgets the running turn without ending it, as when the session can't
+    /// be followed again. The newest entry's paths are found now, as no end
+    /// of the turn may come to find them; if it is still written, they show
+    /// as written until it ends ([`PathLinks::shown`]).
     pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
+        self.followed_again = None;
         if let Some(turn) = self.clock.forget() {
-            self.remeasure(self.timeline.turn_rows(turn), cx);
+            // It may have ended meanwhile, which nothing says then.
+            self.finish(turn, entries, cx);
         }
         if let Some(last) = entries.len().checked_sub(1) {
             self.scan(last, entries, cx);
         }
     }
 
-    /// The running turn finished, `turn` unless its opening row never
-    /// came, and folds.
-    fn turn_ended(&mut self, turn: Option<usize>, entries: &[Entry], cx: &mut App) {
+    /// The running turn finished: `turns` has it, unless its opening row never
+    /// came, and those that began and finished unseen since.
+    fn turns_ended(
+        &mut self,
+        turns: impl IntoIterator<Item = usize>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
-        if let Some(turn) = turn {
-            self.remeasure(self.timeline.turn_rows(turn), cx);
+        for turn in turns {
+            self.finish(turn, entries, cx);
         }
         // It may have written files its messages and calls named before:
         // the paths that weren't are checked again, and the newest
@@ -1410,12 +1471,16 @@ impl Transcript {
     /// A steer or a wake opened `turn` while another ran: the turn it
     /// joined finishes, and the new one runs ([`TurnClock::split`]).
     ///
-    /// A steer that came while the session was being attached arrives
+    /// A steer that came while the session was first attached arrives
     /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
-    /// once caught up, the steer's runs, counted from the turn's start.
-    fn split(&mut self, turn: usize, cx: &mut App) {
+    /// once caught up, the steer's runs, counted from the turn's start. So
+    /// does an earlier steer's once the session is attached again.
+    fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
-            self.remeasure(self.timeline.turn_rows(joined), cx);
+            // With those that came and went since, as a replay may bring.
+            for ended in joined..turn {
+                self.finish(ended, entries, cx);
+            }
         }
     }
 
@@ -1458,8 +1523,11 @@ impl Transcript {
                 row..row + 1
             }
             Action::Worked { turn } => {
-                let worked = self.worked.get_mut(turn)?;
-                worked.toggle();
+                if self.worked.get(turn)?.is_open() {
+                    self.worked[turn] = Working::Folded;
+                } else {
+                    self.open_working(turn);
+                }
                 self.timeline.turn_rows(turn)
             }
             Action::Card { entry } => {
@@ -1483,7 +1551,7 @@ impl Transcript {
         })
     }
 
-    /// How long `turn` worked, as its header says once it finishes.
+    /// How long `turn` worked, as its line says once it finishes.
     #[cfg(test)]
     pub(crate) fn took(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
         self.clock
@@ -1560,7 +1628,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row);
         let folds = turn.filter(|&turn| self.timeline.folds_in_working(turn, row, entries));
         let shows = match folds {
-            Some(turn) if self.clock.is_finished(turn) => self.worked[turn],
+            Some(turn) if self.clock.is_finished(turn) => self.worked[turn].disclosure(),
             _ => Disclosure::Open,
         };
         // Every row is in a fold, also one that stays open: a turn's working
@@ -1576,68 +1644,20 @@ impl Transcript {
             })
             // Growing, it is so short that the list takes a scroll to a
             // match in it as one to the end, and stays there.
-            .when(folds.is_none() || self.find.open, Folding::at_once)
+            .when(
+                self.find.open || folds.is_none_or(|turn| self.worked[turn] == Working::Past),
+                Folding::at_once,
+            )
         });
         let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
         measure
+            // Sets its turn apart from the last. The first has it too, as
+            // older turns may come above it.
+            .when(opened.is_some() && row_content.is_some(), Styled::pt_4)
             .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
-            .children(opened.map(|turn| self.render_header(turn, entries, &handlers.act, cx)))
+            .children(opened.map(|turn| self.render_finished(turn, entries, &handlers.act, cx)))
             .into_any_element()
-    }
-
-    /// `turn`'s header, under its opening row. It counts up while the turn
-    /// runs, then folds the turn's working. A turn with no working has no
-    /// header once it finishes, so the running one's folds away, unless it
-    /// was cut short, which the header says.
-    fn render_header(
-        &self,
-        turn: usize,
-        entries: &[Entry],
-        act: &ActionHandler,
-        cx: &App,
-    ) -> AnyElement {
-        let finished = self.clock.is_finished(turn);
-        let has_working = self.timeline.working(turn).is_some();
-        let cut = self.timeline.cut_short(turn, entries);
-        let header = match self.clock.running_since() {
-            Some(since) if !finished => Header::Working {
-                running: since.elapsed(),
-                delay: self.delay,
-            },
-            _ => Header::Worked {
-                took: self.timeline.worked(turn, entries),
-                cut,
-                fold: has_working.then_some(self.worked[turn]),
-            },
-        };
-        let act = Rc::clone(act);
-        let line = div()
-            .pt_3()
-            .child(work::turn_header(
-                self.turn_ix(turn),
-                header,
-                move |window, cx| act(Action::Worked { turn }, window, cx),
-                &self.keys,
-                cx,
-            ))
-            .into_any_element();
-        if finished && (has_working || cut.is_some()) {
-            // Held still: a finished turn's history may replay its working
-            // after its prompt, which shouldn't animate in.
-            return line;
-        }
-        let shows = if finished {
-            Disclosure::Folded
-        } else {
-            Disclosure::Open
-        };
-        Folding::new(
-            ElementId::Name(format!("turn-header-{}", self.turn_ix(turn)).into()),
-            shows,
-            move |_, _| line,
-        )
-        .into_any_element()
     }
 
     /// The row of `message`, which rises into place if it is the user's
@@ -1692,9 +1712,9 @@ impl Transcript {
         place: Place,
         entries: &[Entry],
         handlers: &Handlers,
+        window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let act = &handlers.act;
         let Place {
             row,
             part,
@@ -1703,6 +1723,7 @@ impl Transcript {
         let Some(drawn) = self.timeline.rows().get(row) else {
             return div().into_any_element();
         };
+        let room = Room::of(window);
         let turn = self.timeline.turn_of(row);
         let running = turn.is_some() && turn == self.clock.running_turn();
         let phase = if running && ends_row && row + 1 == self.timeline.rows().len() {
@@ -1713,7 +1734,7 @@ impl Transcript {
         match drawn {
             Row::Message(entry) => match &entries[*entry] {
                 railed if self.railed(railed).is_some() => {
-                    self.render_card(row, *entry, entries, handlers, cx)
+                    self.render_card(row, *entry, entries, handlers, room, cx)
                 }
                 Entry::Wake(wake) => {
                     let titles: Vec<_> = (wake.children(entries))
@@ -1721,7 +1742,7 @@ impl Transcript {
                         .collect();
                     wake_line(self.ix(*entry), wake.returned(), &titles, cx)
                 }
-                Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, cx),
+                Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())
@@ -1733,9 +1754,12 @@ impl Transcript {
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
-                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         // A long running turn can start on a page we haven't loaded.
-                        videos: (self.feed == Feed::Live && !running && (turn.is_some() || self.clock.running_turn().is_none()) && self.has_video(*entry, part)).then_some(&self.videos),
+                        videos: (self.feed == Feed::Live
+                            && !running
+                            && (turn.is_some() || self.clock.running_turn().is_none())
+                            && self.has_video(*entry, part))
+                        .then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
@@ -1744,6 +1768,7 @@ impl Transcript {
                         pictures: &self.pictures,
                         links: &self.links,
                         phase,
+                        room,
                     };
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let text = &handlers.reply_text;
@@ -1753,7 +1778,7 @@ impl Transcript {
                 }
             },
             Row::Work(run) => {
-                let act = Rc::clone(act);
+                let act = Rc::clone(&handlers.act);
                 let on_fold: FoldHandler = Rc::new(move |fold, window, cx| {
                     act(Action::Fold { row, fold }, window, cx);
                 });
@@ -1780,6 +1805,7 @@ impl Transcript {
                         },
                         whole: &handlers.whole,
                         lines: Lines::new(&self.keys, row),
+                        said_above: self.is_said_above(row),
                         on_fold,
                     },
                     cx,
@@ -1806,6 +1832,7 @@ impl Transcript {
         ix: usize,
         handoff: &Handoff,
         handlers: &Handlers,
+        room: Room,
         cx: &App,
     ) -> AnyElement {
         handoff::Notice {
@@ -1820,6 +1847,7 @@ impl Transcript {
                 .filter(|(at, _)| *at == ix)
                 .map(|(_, model)| model),
             links: &self.links,
+            room,
             act: &handlers.act,
             retry: &handlers.retry_handoff,
         }
@@ -1864,6 +1892,7 @@ impl Transcript {
         ix: usize,
         entries: &[Entry],
         handlers: &Handlers,
+        room: Room,
         cx: &App,
     ) -> AnyElement {
         let Handlers { act, open, .. } = handlers;
@@ -1958,6 +1987,7 @@ impl Transcript {
                     on_open: Rc::clone(open),
                     moves,
                     versions,
+                    room,
                 }
                 .render(cx)
             }
@@ -2056,7 +2086,6 @@ fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> Any
 
 /// What a message row draws besides its entry.
 struct Shown<'a> {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     videos: Option<&'a video::Source>,
     /// The message's text, if it has any: for a reply, its part `part`.
     text: Option<&'a Entity<TextViewState>>,
@@ -2069,6 +2098,7 @@ struct Shown<'a> {
     pictures: &'a Entity<Pictures>,
     links: &'a Entity<PathLinks>,
     phase: Phase,
+    room: Room,
 }
 
 /// The Markdown `entry` shows, each part to draw as an item of its own: a
@@ -2115,7 +2145,7 @@ fn markdown_parts<'a>(
 /// Compaction `ix`: a dashed rule across the transcript, since the model
 /// now sees what came before it only as a summary, with how far the context
 /// shrank. The counts are rho's: messages, and tokens it estimates locally.
-fn compaction_divider(ix: Ix, compaction: Compaction, cx: &App) -> AnyElement {
+fn compaction_divider(ix: Ix, compaction: Compaction, room: Room, cx: &App) -> AnyElement {
     let Compaction { before, after } = compaction;
     let label = if before == after {
         "Context unchanged by compaction".to_owned()
@@ -2132,7 +2162,7 @@ fn compaction_divider(ix: Ix, compaction: Compaction, cx: &App) -> AnyElement {
         .xsmall()
         .flex_shrink_0()
         .into_any_element();
-    let text = div().min_w_0().truncate().child(label.clone());
+    let text = centered_line(room).child(label.clone());
     let color = cx.theme().muted_foreground;
     div()
         .id(SharedString::from(format!("compaction-{ix}")))
@@ -2141,6 +2171,16 @@ fn compaction_divider(ix: Ix, compaction: Compaction, cx: &App) -> AnyElement {
         .w_full()
         .child(rule_line(mark, text, None, color))
         .into_any_element()
+}
+
+/// A line of text in the middle of the transcript: cut off where it doesn't
+/// fit, or on a phone's page, where few do, going on below.
+fn centered_line(room: Room) -> gpui_kit::Div {
+    let line = div().min_w_0();
+    match room {
+        Room::Sides => line.truncate(),
+        Room::Page => line.text_center(),
+    }
 }
 
 /// A dashed rule across the transcript in `color`, with `mark`, `text`
@@ -2185,7 +2225,8 @@ const TIME_LANE_REMS: f32 = 4.25;
 /// and a lane at its end holding Copy and the time on the first part, centered on
 /// the first line and ending on the rail's column of times. Every part
 /// keeps the lane, time or not, so a reply's text and code blocks end on
-/// one edge while the time fits it, and the time never covers them.
+/// one edge while the time fits it, and the time never covers them. On a
+/// phone's page there is no lane: the last part has a [`reach_line`].
 fn reply_part(
     ix: Ix,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
@@ -2198,15 +2239,15 @@ fn reply_part(
         text,
         part,
         ends_message,
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         videos,
         attachments: _,
         search,
         pictures,
         links,
         phase,
+        room,
     } = *shown;
-    let style = reply_style(cx);
+    let style = reply_style(room, cx);
     // The gap Kit would leave after the part's last block, were the reply
     // one text.
     let gap = style.paragraph_gap;
@@ -2215,26 +2256,9 @@ fn reply_part(
         part => format!("reply-{ix}-{part}"),
     };
     let reach = Reach::new(MESSAGE_GROUP);
-    let time = arrived
-        .filter(|_| part == 0)
-        .map(|at| hover_time("reply", ix, at, cx));
-    let copy = (part == 0).then(|| copy_reply(ix, &reach, Rc::clone(reply_text)));
-    // On the first part, under where the time shows.
-    let continues = offer
-        .filter(|_| part == 0)
-        .map(|offer| moves::continue_button(ix, &reach, offer));
     let text = text.map(|text| {
         let extensions = message_extensions(pictures, links, ix.now, search);
-        let page = crate::keys::in_page(cx);
-        let extensions = if page {
-            extensions.plugin(video_block::InPage {
-                links: links.clone(),
-            })
-        } else {
-            extensions
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let extensions = match videos.filter(|_| !page) {
+        let extensions = match videos {
             Some(source) => extensions.plugin(source.plugin(ix.now, text, pictures)),
             None => extensions,
         };
@@ -2249,7 +2273,36 @@ fn reply_part(
                 Phase::Settled => TextViewMotion::default(),
             })
     });
-    let text_id = SharedString::from(format!("{id}-text"));
+    let text = div()
+        .id(SharedString::from(format!("{id}-text")))
+        .test_support()
+        .min_w_0()
+        .children(text.map(|text| div().w(relative(prose_share(room))).child(text)));
+    // The part they are on: the first, beside its first line and under that,
+    // or on a phone's page the last, under its text.
+    let holds = match room {
+        Room::Sides => part == 0,
+        Room::Page => ends_message,
+    };
+    let arrived = arrived.filter(|_| holds);
+    let copy = holds.then(|| copy_reply(ix, &reach, Rc::clone(reply_text)));
+    let continues = offer
+        .filter(|_| holds)
+        .map(|offer| moves::continue_button(ix, &reach, offer));
+    if room == Room::Page {
+        let buttons = [copy.map(IntoElement::into_any_element), continues];
+        let row = v_flex()
+            .id(SharedString::from(&id))
+            .test_support()
+            .w_full()
+            .when(!ends_message, |this| this.pb(gap))
+            .child(text)
+            .when(ends_message, |this| {
+                this.mb(-REACH_LINE_IN_GAP)
+                    .child(reach_line("reply", ix, &reach, buttons, arrived, cx))
+            });
+        return reach.row(id, row).into_any_element();
+    }
     // Only the first part's lane takes a line's height, so a blank part
     // stays as short as its text.
     let lane = v_flex()
@@ -2262,7 +2315,7 @@ fn reply_part(
                 .pl_1()
                 .when(part == 0, |lane| lane.h(first_line(cx)))
                 .children(copy)
-                .children(time),
+                .children(arrived.map(|at| hover_time("reply", ix, at, cx))),
         )
         .children(continues);
     let row = h_flex()
@@ -2271,16 +2324,40 @@ fn reply_part(
         .w_full()
         .items_start()
         .when(!ends_message, |this| this.pb(gap))
-        .child(
-            div()
-                .id(text_id)
-                .test_support()
-                .flex_1()
-                .min_w_0()
-                .children(text.map(|text| div().w(relative(PROSE_SHARE)).child(text))),
-        )
+        .child(text.flex_1())
         .child(lane);
     reach.row(id, row).into_any_element()
+}
+
+/// The least height of a [`reach_line`]: its buttons', and a little more to
+/// set them off from the text above.
+const REACH_LINE: Rems = Rems(1.5);
+
+/// How much of a [`reach_line`] lies in the gap below its row, all of it:
+/// `pb_3`. The row's own margin, so a tap on the line is one on the row.
+const REACH_LINE_IN_GAP: Rems = space::GROUP;
+
+/// On a phone's page, what `kind` message `ix` shows once it is reached for:
+/// its `buttons`, then the time it `arrived`. A line under its text, whose
+/// width it leaves alone. It keeps its place while it is hidden, so a tap
+/// moves nothing.
+fn reach_line(
+    kind: &str,
+    ix: Ix,
+    reach: &Reach,
+    buttons: impl IntoIterator<Item = Option<AnyElement>>,
+    arrived: Option<chrono::DateTime<chrono::Utc>>,
+    cx: &App,
+) -> gpui_kit::Div {
+    let time = arrived.map(|at| {
+        let time = rail::time_label(format!("{kind}-{ix}-time"), Some(at), cx);
+        OnReach::new(format!("{kind}-{ix}-time-reach"), reach, time)
+    });
+    h_flex()
+        .min_h(REACH_LINE)
+        .gap(space::SIBLING)
+        .children(buttons.into_iter().flatten())
+        .children(time)
 }
 
 /// When a message arrived, shown while the pointer is on it, as faint as
@@ -2324,6 +2401,51 @@ fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyE
         .into_any_element()
 }
 
+/// User message `ix`'s `bubble`, with its moves and its time, which show once
+/// it is reached for. They sit left of the bubble, where the row is empty: a
+/// bubble is at most 80% of it wide. (`MessageContent::bubble` only marks a
+/// ghost bubble; this one is muted.) On a phone's page, where that leaves
+/// them no room, they are on a [`reach_line`], under the `switcher`.
+fn user_bubble(
+    ix: Ix,
+    message: &UserMessage,
+    (bubble, switcher): (Bubble, Option<AnyElement>),
+    offer: Option<&Offer<'_>>,
+    room: Room,
+    cx: &App,
+) -> AnyElement {
+    let reach = Reach::new(MESSAGE_GROUP);
+    let actions = offer.and_then(|offer| moves::user_actions(ix, &reach, offer));
+    let arrived = message.arrived();
+    let row = match room {
+        Room::Sides => h_flex()
+            .justify_end()
+            .items_center()
+            .gap_2()
+            // Together, as the time pushes what is before it in its row to
+            // the far side.
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .children(actions)
+                    .children(arrived.map(|at| hover_time("user", ix, at, cx))),
+            )
+            .child(bubble),
+        // The line is there with nothing on it too: a prompt that has no
+        // time gets its moves only once the tree is read.
+        Room::Page => v_flex()
+            .items_end()
+            .child(bubble)
+            .children(switcher)
+            .mb(-REACH_LINE_IN_GAP)
+            .child(reach_line("user", ix, &reach, [actions], arrived, cx)),
+    };
+    reach
+        .row(format!("user-{ix}"), row.w_full())
+        .into_any_element()
+}
+
 /// Builds the row for a user message, a reply, or a compaction:
 /// entry `ix`, with what `shown` holds, and the moves `offer` holds along the
 /// session's tree; `reply_text` is what a reply's Copy takes. Tool calls and thoughts are drawn
@@ -2344,6 +2466,7 @@ fn render_message(
         search,
         pictures,
         links,
+        room,
         ..
     } = *shown;
     let key = ElementId::Name(format!("row-{ix}").into());
@@ -2379,36 +2502,15 @@ fn render_message(
                         ),
                 )
             });
-            // The time, and the moves before it, sit left of the bubble,
-            // where the row is empty: a bubble is at most 80% of it wide.
-            // (`MessageContent::bubble` only marks a ghost bubble; this one
-            // is muted.)
-            let text = text.map(|text| {
-                let reach = Reach::new(MESSAGE_GROUP);
-                let row = h_flex()
-                    .w_full()
-                    .justify_end()
-                    .items_center()
-                    .gap_2()
-                    // Together, as the time pushes what is before it in
-                    // its row to the far side.
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .children(
-                                offer.and_then(|offer| moves::user_actions(ix, &reach, offer)),
-                            )
-                            .children(message.arrived().map(|at| hover_time("user", ix, at, cx))),
-                    )
-                    .child(text);
-                reach.row(format!("user-{ix}"), row)
-            });
-            let switcher = offer.and_then(|offer| {
+            let mut switcher = offer.and_then(|offer| {
                 offer
                     .marks
                     .version
                     .map(|version| moves::switcher(ix, version, offer, cx))
+            });
+            let text = text.map(|bubble| {
+                let under = (room == Room::Page).then(|| switcher.take()).flatten();
+                user_bubble(ix, message, (bubble, under), offer, room, cx)
             });
             let content = MessageContent::new()
                 .children(images)
@@ -2422,7 +2524,7 @@ fn render_message(
                 .into_any_element()
         }
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, reply_text, cx),
-        Entry::Compaction(compaction) => compaction_divider(ix, *compaction, cx),
+        Entry::Compaction(compaction) => compaction_divider(ix, *compaction, room, cx),
         // The timeline puts thoughts and tools in work rows, never message
         // rows, and the transcript draws notices, handoffs, surfaces,
         // children and wakes itself.

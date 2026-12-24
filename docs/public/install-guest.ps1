@@ -1,0 +1,1 @@
+../../crates/rho-ui-core/src/guest_pack/install.ps1

@@ -7784,6 +7784,7 @@ dependencies = [
  "tokio",
  "two-face",
  "typed-path",
+ "unicode-segmentation",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

@@ -12,13 +12,16 @@
 //!   connection too ([`Redial`]). A machine that couldn't be reached to
 //!   begin with is tried again too, waiting twice as long each time, up to
 //!   [`RETRY_WAIT_MOST`].
+//! - [`DaemonTarget::redial`] says the same of one machine: a page's own
+//!   server is tried on until its daemon answers.
 //! - [`CONNECT_TIMEOUT`] bounds how long reaching a remote machine may take.
+//! - [`RESTART_DEADLINE`] bounds how long a restarting daemon is waited for.
 
 use std::time::Duration;
 
 use crate::{
     bridge::BridgeRefusal,
-    daemon::{DaemonError, RestartCost, VersionFix, VersionMismatch},
+    daemon::{DaemonError, DaemonTarget, RestartCost, VersionFix, VersionMismatch, UNREADABLE},
     server,
 };
 
@@ -51,7 +54,21 @@ pub const RETRY_WAIT_MOST: Duration = Duration::from_secs(180);
 /// is far past any host that answers.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// What a redial does after a try fails ([`DaemonError::redial`]): an app
+/// How long rho's own clients wait for a daemon that restarts, or that
+/// another replaces: a copy of `rho_protocol::DAEMON_RESTART_TIMEOUT_SECS`,
+/// which replaces it once rho-ui is on `rho-protocol` 1.33. It covers the up
+/// to 10 s a restart gives its sessions to close
+/// (`RESTART_DRAIN_TIMEOUT`), and a few seconds before that for the requests
+/// the daemon had already read, which have no limit of their own.
+pub const DAEMON_RESTART_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long an app waits for a daemon it expects back from a restart before
+/// it says the daemon didn't come back: a tripwire just past
+/// [`DAEMON_RESTART_TIMEOUT`], so that it never gives up before rho does.
+pub const RESTART_DEADLINE: Duration =
+    DAEMON_RESTART_TIMEOUT.saturating_add(Duration::from_secs(5));
+
+/// What a redial does after a try fails ([`DaemonTarget::redial`]): an app
 /// dials a machine again while its connection stalls or drops by itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Redial {
@@ -59,6 +76,10 @@ pub enum Redial {
     /// plane's wifi is back: try again, [`REDIAL_WAIT`] after this one
     /// began.
     Again,
+    /// The machine answered and its daemon didn't, as while it restarts or
+    /// the machine is slow: try again as after [`Self::Again`], and don't
+    /// start the daemon.
+    Later,
     /// The daemon, the machine or the user must fix what failed, and
     /// trying again won't help: stop, and say why. A stalled connection,
     /// still there, is left to recover by itself. So is one whose bridge's
@@ -86,6 +107,7 @@ impl DaemonError {
             Self::Unreachable(why) if server::refused_page(why) => Redial::Cut,
             Self::Bridge(BridgeRefusal::Certificate { .. })
             | Self::Unreachable(_)
+            | Self::NotRunning(_)
             | Self::SessionMissing(_)
             | Self::Refused(_)
             | Self::Busy(_)
@@ -156,6 +178,37 @@ impl SshFailure {
     }
 }
 
+impl DaemonTarget {
+    /// Whether an app tries this machine until a connection gets through:
+    /// a page does its own server's, which costs its user nothing. Another
+    /// machine's, the server's over ssh included, may ask the user to
+    /// approve a key each time.
+    pub fn is_tried_on(&self) -> bool {
+        matches!(self, Self::Server(server) if server.is_own())
+    }
+
+    /// What a redial of this machine does after a try fails with `error`:
+    /// as the error says ([`DaemonError::redial`]), but where
+    /// [`Self::is_tried_on`], a daemon that doesn't answer yet is tried
+    /// again later.
+    pub fn redial(&self, error: &DaemonError) -> Redial {
+        match error {
+            // As a Rho newer than the app sent it, so the next will too.
+            DaemonError::Unreachable(why) if why == UNREADABLE => Redial::Stop,
+            DaemonError::Unreachable(_)
+            | DaemonError::NotRunning(_)
+            | DaemonError::Closed
+            | DaemonError::Stopping(_)
+            | DaemonError::Busy(_)
+                if self.is_tried_on() && error.redial() == Redial::Stop =>
+            {
+                Redial::Later
+            }
+            _ => error.redial(),
+        }
+    }
+}
+
 /// What the app knew of a daemon when connecting to it failed, which the
 /// error alone doesn't say ([`ConnectionFailure::of`]). The default knows
 /// nothing, as for a plain connect.
@@ -163,7 +216,7 @@ impl SshFailure {
 pub struct Circumstances {
     /// The daemon stopped, as the user asked or a followed session heard,
     /// so the app starts it again only when asked. Whatever else failed,
-    /// that is what the user is told.
+    /// that is what the user is told, unless the server refuses the page.
     pub stopped: bool,
     /// The app restarted the daemon, which refused it for its older
     /// protocol, into the rho installed there, then connected again.
@@ -214,6 +267,8 @@ impl ConnectionFailure {
             restart_overdue,
         } = circumstances;
         match error {
+            // The server takes this page no more, whatever its daemon does.
+            DaemonError::Unreachable(why) if server::refused_page(why) => Self::Failed(why.clone()),
             _ if stopped => Self::Stopped,
             DaemonError::Incompatible(VersionMismatch {
                 fix: VersionFix::RestartDaemon,
@@ -240,7 +295,7 @@ mod tests {
     use rho_protocol::{ProtocolVersion, PROTOCOL_VERSION};
 
     use super::*;
-    use crate::{bridge::CertificateProblem, keychain::KeychainError};
+    use crate::{bridge::CertificateProblem, keychain::KeychainError, ServerTarget};
 
     /// The daemon's refusal of this crate's protocol, which `fix` names,
     /// with what a restart would cost.
@@ -261,9 +316,9 @@ mod tests {
     /// side's protocol says which side to update, the bridge's refusal
     /// what to fix there, and anything else why, in rho's words. What the
     /// app knew comes first where it changes that: a stopped daemon is
-    /// stopped whatever failed, an older one that still refuses after its
+    /// stopped whatever else failed, an older one that still refuses after its
     /// restart means the rho there is older too, and one that didn't come
-    /// back from a restart says so.
+    /// back from a restart says so. A page its server refuses hears only that.
     #[test]
     fn a_failed_connect_reads_as_what_the_user_is_told() {
         use ConnectionFailure::*;
@@ -277,6 +332,7 @@ mod tests {
         let refused = DaemonError::Bridge(BridgeRefusal::Token);
         let gone = DaemonError::Unreachable("no daemon".to_owned());
         let closed = DaemonError::Closed;
+        let refused_page = DaemonError::Unreachable(server::NO_KEY.to_owned());
         let plain = Circumstances::default();
         let stopped = Circumstances {
             stopped: true,
@@ -305,6 +361,8 @@ mod tests {
             (&gone, overdue, NotBack(why(&gone))),
             (&gone, stopped, Stopped),
             (&closed, plain, Failed(why(&closed))),
+            (&refused_page, overdue, Failed(why(&refused_page))),
+            (&refused_page, stopped, Failed(why(&refused_page))),
         ];
         for (error, circumstances, expected) in cases {
             assert_eq!(
@@ -337,6 +395,35 @@ mod tests {
         ];
         for (error, redial) in cases {
             assert_eq!(error.redial(), redial, "{error:?}");
+        }
+    }
+
+    /// A page tries its own server on while the daemon there doesn't answer,
+    /// and stops for what trying can't fix. A machine the server reaches over
+    /// ssh stops as any ssh machine does, as each try may ask for a key.
+    #[test]
+    fn a_page_tries_its_own_server_until_the_daemon_answers() {
+        use Redial::{Again, Cut, Later, Stop};
+
+        let server = ServerTarget::new("http://127.0.0.1:8765", "token", "1.0.0");
+        let over_ssh = DaemonTarget::Server(server.clone().with_machine("box"));
+        let own = DaemonTarget::Server(server);
+        let unreachable = |why: &str| DaemonError::Unreachable(why.to_owned());
+        // (what failed, its own server, one over ssh)
+        let cases = [
+            (DaemonError::Offline("no route".to_owned()), Again, Again),
+            (unreachable("Rho isn't answering there yet"), Later, Stop),
+            (DaemonError::NotRunning("none".to_owned()), Later, Stop),
+            (DaemonError::Closed, Later, Stop),
+            (DaemonError::Stopping("restarting".to_owned()), Later, Stop),
+            (DaemonError::Busy("busy".to_owned()), Later, Stop),
+            (unreachable(server::NO_KEY), Cut, Cut),
+            (unreachable(UNREADABLE), Stop, Stop),
+            (mismatch(VersionFix::UpdateClient, None), Stop, Stop),
+        ];
+        for (error, of_own, of_ssh) in cases {
+            assert_eq!(own.redial(&error), of_own, "its own: {error:?}");
+            assert_eq!(over_ssh.redial(&error), of_ssh, "over ssh: {error:?}");
         }
     }
 }

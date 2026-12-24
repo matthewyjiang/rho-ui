@@ -1,13 +1,17 @@
-//! A window under 720 px wide, as a phone's: the sidebar and the right panel
-//! lie over the page, and Settings shows its list, then a page.
+//! A window under 720 px wide, as a phone's: the page has all of it, the
+//! sidebar and the right panel lie over the page, and Settings shows its
+//! list, then a page.
 
 use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
 
 use super::*;
+use crate::keys::AsPage;
 
 const PHONE: (f32, f32) = (390., 844.);
 const ROW: &str = "session-local-s1";
 const BESIDE: &str = "beside-side";
+/// How long a finger's tap is.
+const TAP: Duration = Duration::from_millis(50);
 
 /// A phone's window, with a session listed.
 fn start(name: &'static str) -> Harness {
@@ -15,6 +19,37 @@ fn start(name: &'static str) -> Harness {
     ui.wait_until("saved sessions", |window, _, _| is_visible(window, ROW));
     scale_window(&mut ui, 100, PHONE);
     ui
+}
+
+/// Opens the sidebar with the button on the page, which has nothing under
+/// it: the page's own first control or text, `first`, starts right of it.
+fn open_sidebar_from(ui: &mut Harness, first: &'static str) {
+    let (button, first) = (ui.bounds_of("toggle-sidebar"), ui.bounds_of(first));
+    assert_eq!((button.left(), button.right()), (px(8.), px(40.)));
+    assert!(button.right() < first.left(), "{button:?} on {first:?}");
+    ui.toggle_pane("toggle-sidebar");
+    assert!(shows(ui, "sidebar") && shows(ui, BESIDE));
+}
+
+/// A finger on the middle of `id` for `held`: a tap, or from half a second
+/// on, a long press.
+fn finger(ui: &mut Harness, id: &'static str, held: Duration) {
+    let position = ui.bounds_of(id).center();
+    let touch = |ui: &mut Harness, phase| {
+        ui.act(|window, cx| {
+            let touch = TouchEvent {
+                phase,
+                position,
+                ..TouchEvent::default()
+            };
+            window.dispatch_event(touch.to_platform_input(), cx);
+        });
+    };
+    touch(ui, TouchPhase::Started);
+    ui.cx.advance_clock(held);
+    ui.frame();
+    touch(ui, TouchPhase::Ended);
+    ui.settle();
 }
 
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -48,22 +83,81 @@ fn composer_has_keyboard(ui: &mut Harness) -> bool {
     focused
 }
 
+/// On a phone, whose keyboard may have no key that sends, a tap on Send
+/// sends, and steers a running turn, which Stop can still end. The return
+/// key does as Send with says. A computer keeps Stop alone.
+#[test]
+fn a_phone_sends_by_tap_whichever_key_sends() {
+    let send_with = |ui: &mut Harness, send_key| {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.send_key = send_key;
+            settings.apply(cx);
+        });
+    };
+    let mut ui = start("narrow-send");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    send_with(&mut ui, SendKey::ModEnter);
+    ui.toggle_pane("toggle-sidebar");
+    ui.click(ROW);
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+
+    // The turn "flaky" starts runs on until it is stopped.
+    ui.type_in("");
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.input("flaky", cx);
+    });
+    assert_eq!(ui.composer_text(), "\nflaky");
+    finger(&mut ui, "composer-send", TAP);
+    ui.wait_until("the turn", |window, _, _| {
+        is_visible(window, "composer-stop")
+    });
+    assert_eq!(ui.fake().prompts("s1"), 1);
+    assert!(!shows(&mut ui, "composer-send"), "nothing to send");
+
+    // The fake's model never reads the steer "wait", so the turn goes on.
+    ui.cx.update(App::remove_global::<AsPage>);
+    ui.type_in("wa");
+    assert!(!shows(&mut ui, "composer-send"), "on a computer");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    ui.type_in("it");
+    let stop = ui.bounds_of("composer-stop");
+    shots(&mut ui, "steer");
+    finger(&mut ui, "composer-send", TAP);
+    ui.wait_for_daemon("the steer", |fake| fake.steers("s1") == ["wait".into()]);
+    assert_eq!(ui.composer_text(), "");
+    assert_eq!(ui.bounds_of("composer-stop"), stop);
+
+    send_with(&mut ui, SendKey::Enter);
+    ui.type_in("wait");
+    assert!(shows(&mut ui, "composer-send"));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the steer by key", |fake| fake.steers("s1").len() == 2);
+
+    ui.type_in("later");
+    finger(&mut ui, "composer-stop", TAP);
+    ui.wait_for_session("the turn stopped", |session| !session.state().is_busy());
+    assert_eq!(ui.fake().steers("s1").len(), 2, "Stop sends nothing");
+}
+
 /// The open sidebar lies over the page, which keeps its place, and picking
 /// a session shows that on the page.
 #[test]
 fn the_sidebar_lies_over_a_narrow_page_until_a_session_is_picked() {
     let mut ui = start("narrow-sidebar");
-    assert!(shows(&mut ui, "sidebar-rail"), "the page comes first");
+    assert!(!shows(&mut ui, "sidebar"), "the page comes first");
+    shots(&mut ui, "start");
     ui.toggle_pane("toggle-sidebar");
     assert_eq!(ui.bounds_of("sidebar").size.width, px(342.));
     shots(&mut ui, "sidebar");
 
     ui.click(ROW);
     ui.settle();
-    assert!(shows(&mut ui, "sidebar-rail") && !shows(&mut ui, BESIDE));
+    assert!(!shows(&mut ui, "sidebar") && !shows(&mut ui, BESIDE));
     assert!(!composer_has_keyboard(&mut ui));
     let page = ui.bounds_of("session-view");
-    assert_eq!((page.left(), page.right()), (px(48.), px(390.)));
+    assert_eq!((page.left(), page.right()), (px(0.), px(390.)));
     shots(&mut ui, "page");
     ui.toggle_pane("toggle-sidebar");
     assert_eq!(ui.bounds_of("session-view"), page, "under the sidebar");
@@ -73,9 +167,69 @@ fn the_sidebar_lies_over_a_narrow_page_until_a_session_is_picked() {
     assert!(!shows(&mut ui, BESIDE));
 }
 
-/// One side at a time lies over the page and keeps the keyboard. A press
-/// beside it and Escape each shut it, the keyboard goes back to the page,
-/// and none of it is saved.
+/// Every page has the button that opens the sidebar, clear of its own
+/// controls, down to the smallest phone's; from Limits and a draft too,
+/// where the sidebar is the only way to the sessions.
+#[test]
+fn every_narrow_page_opens_the_sidebar() {
+    let mut ui = start("narrow-pages");
+    scale_window(&mut ui, 100, (320., 568.));
+    open_sidebar_from(&mut ui, "empty-new-session");
+    for (open, first, name) in [
+        ("new-session", "title-project", "draft"),
+        ("open-limits", "limits-back", "limits"),
+        (ROW, "title-project", "session"),
+    ] {
+        ui.click(open);
+        ui.settle();
+        shots(&mut ui, name);
+        open_sidebar_from(&mut ui, first);
+    }
+}
+
+/// The page's button tells what the rail beside a wider one does, as it
+/// changes.
+#[test]
+fn the_narrow_pages_button_tells_what_the_sessions_do() {
+    let mut ui = start("narrow-marks");
+    ui.wait_for_label("toggle-sidebar", "Expand sidebar");
+    ui.fake().pose("s1", Pose::Approval("make deploy"));
+    ui.wait_for_label("toggle-sidebar", "Expand sidebar: 1 session needs you");
+    shots(&mut ui, "needs-you");
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_for_label("toggle-sidebar", "Collapse sidebar");
+}
+
+/// A finger held on a row opens its menu, on a shelf's rows too: the
+/// details a pointer gets beside the sidebar would lie on them.
+#[test]
+fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
+    const HOLD: Duration = Duration::from_millis(700);
+    let mut ui = start("narrow-row-menu");
+    ui.toggle_pane("toggle-sidebar");
+    finger(&mut ui, ROW, HOLD);
+    shots(&mut ui, "menu");
+    click_menu_item(&mut ui, "Settle");
+    ui.wait_until("the row on its shelf", |window, _, _| {
+        !is_visible(window, ROW) && is_visible(window, "toggle-settled")
+    });
+
+    finger(&mut ui, "toggle-settled", TAP);
+    ui.wait_until("the shelf's rows", |window, _, _| is_visible(window, ROW));
+    // A pointer rests where the finger was, on a row the shelf put there.
+    ui.act(|window, cx| window.hover(ROW, cx));
+    ui.settle();
+    finger(&mut ui, ROW, HOLD);
+    shots(&mut ui, "shelf-menu");
+    click_menu_item(&mut ui, "Restore");
+    ui.wait_for_daemon("the row back", |fake| {
+        matches!(fake.mark("s1"), Some(SessionMark::Kept { .. }))
+    });
+}
+
+/// One side at a time lies over the page and keeps the keyboard. Its own
+/// toggle, a press beside it and Escape each shut it, the keyboard goes
+/// back to the page, and none of it is saved.
 #[test]
 fn a_side_over_a_narrow_page_shuts_beside_it_and_on_escape() {
     let mut ui = start("narrow-panel");
@@ -84,8 +238,11 @@ fn a_side_over_a_narrow_page_shuts_beside_it_and_on_escape() {
     ui.settle();
     ui.toggle_panel_key();
     let panel = ui.bounds_of("right-panel");
-    assert_eq!((panel.left(), panel.right()), (px(48.), px(390.)));
+    assert_eq!((panel.left(), panel.right()), (px(0.), px(390.)));
     shots(&mut ui, "panel");
+    ui.toggle_pane("toggle-right-panel");
+    assert!(!shows(&mut ui, "right-panel"), "its toggle shuts it");
+    ui.toggle_panel_key();
     ui.act(|window, cx| window.press("secondary-b", cx));
     ui.settle();
     assert!(shows(&mut ui, ROW) && !shows(&mut ui, "right-panel"));
@@ -114,12 +271,12 @@ fn a_narrow_page_says_why_it_has_no_connection() {
     let mut ui = start("narrow-lost");
     ui.fake().crash();
     ui.wait_until("the crash", |window, _, _| {
-        is_visible(window, "sidebar-rail") && is_visible(window, "server-notice-retry")
+        is_visible(window, "toggle-sidebar") && is_visible(window, "server-notice-retry")
     });
     shots(&mut ui, "page");
     let notice = ui.bounds_of("server-notice");
     assert!(
-        notice.left() >= px(48.) && notice.right() <= px(390.),
+        notice.left() >= px(0.) && notice.right() <= px(390.),
         "{notice:?}"
     );
     let hellos = ui.fake().hellos();
@@ -188,6 +345,7 @@ pub(super) fn is_in_settings(window: &Window, id: &'static str) -> bool {
 #[test]
 fn settings_shows_the_list_then_the_page_in_a_narrow_window() {
     let mut ui = start("narrow-settings");
+    ui.toggle_pane("toggle-sidebar");
     ui.click("open-settings");
     ui.settle();
     let rows = |ui: &mut Harness, page: &str| {
@@ -273,6 +431,10 @@ fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
     ui.click("settings-back");
     ui.settle();
     open_settings_page(&mut ui, "Agents");
+    // The page has its project once its machine is connected.
+    ui.wait_until("the page's project", |window, _, _| {
+        is_visible(window, "configured-project")
+    });
     ui.settle();
     ui.act(|window, _| {
         let machine = window.find("machine-picker-machine").bounds();

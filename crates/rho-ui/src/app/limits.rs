@@ -79,7 +79,6 @@ impl RhoApp {
         if self.limits.is_some() {
             return;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.leave_session(cx);
         let on_message = match &self.pane {
             Pane::Session(view) => view.read(cx).on_message(window, cx),

@@ -16,7 +16,7 @@ use web_sys::{Event, Storage, VisibilityState};
 use super::files::{document, listen_to, page_app};
 use crate::{
     app::{Kept, Tab},
-    store::{Key, StateDb, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
+    store::{Key, StateDb, UNSENT, UNSENT_MESSAGES, UNSENT_TEXT},
 };
 
 /// The key the tab keeps the database under, as base64.
@@ -148,7 +148,7 @@ fn keep_all(cx: &mut App) {
 /// Keeps all of `own`, or as much as the tab has room for: attachments go
 /// first, then what was typed in files.
 fn keep(own: &StateDb) -> Kept {
-    if put(own, "") {
+    if put(own, UNSENT) {
         tell(Kept::All)
     } else {
         keep_text(own)
@@ -157,9 +157,9 @@ fn keep(own: &StateDb) -> Kept {
 
 /// Keeps what was typed in `own`, without the attachments.
 fn keep_text(own: &StateDb) -> Kept {
-    tell(if put(own, WITHOUT_ATTACHMENTS) {
+    tell(if put(own, UNSENT_TEXT) {
         Kept::WithoutFiles
-    } else if put(own, WITHOUT_LARGE) {
+    } else if put(own, UNSENT_MESSAGES) {
         Kept::WithoutEdits
     } else {
         Kept::Nothing
@@ -184,13 +184,13 @@ fn tell(kept: Kept) -> Kept {
     kept
 }
 
-/// Puts `own` in the tab's storage but for what `leave_out` deletes, in
-/// place of what was there. Says whether there was room.
-fn put(own: &StateDb, leave_out: &str) -> bool {
+/// Puts `own` in the tab's storage, with only the tables in `unsent` of what
+/// isn't sent, in place of what was there. Says whether there was room.
+fn put(own: &StateDb, unsent: &[&str]) -> bool {
     let Some(storage) = storage() else {
         return false;
     };
-    match own.image(leave_out) {
+    match own.image(unsent) {
         Ok(image) => storage.set_item(KEY, &STANDARD.encode(image)).is_ok(),
         Err(error) => {
             log::error!("rho-ui: couldn't keep what isn't sent: {error}");
@@ -211,7 +211,7 @@ fn settled() {
     }
 }
 
-fn is_hidden() -> bool {
+pub(super) fn is_hidden() -> bool {
     document().is_some_and(|page| page.visibility_state() == VisibilityState::Hidden)
 }
 

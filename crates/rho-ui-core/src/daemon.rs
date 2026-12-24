@@ -278,6 +278,10 @@ pub enum DaemonError {
     /// which is meant for people.
     #[error("{0}")]
     Unreachable(String),
+    /// The machine answered that no daemon runs there. Holds the reason,
+    /// which is meant for people.
+    #[error("{0}")]
+    NotRunning(String),
     /// The machine couldn't be reached over the network, or the link to it
     /// failed while connecting: trying again may get through, as once a
     /// plane's wifi is back. Holds the reason, which is meant for people.
@@ -338,8 +342,17 @@ pub enum DaemonError {
 
 /// Why a request failed whose answer this client can't read, or a
 /// connection ended on an event it can't.
-const UNREADABLE: &str = "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
+pub(crate) const UNREADABLE: &str =
+    "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
                           Update Rho UI.";
+
+impl DaemonError {
+    /// Whether the connection went before the daemon answered, so it may
+    /// have done what it was asked.
+    pub fn lost_answer(&self) -> bool {
+        matches!(self, Self::Closed | Self::Stopping(_))
+    }
+}
 
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {

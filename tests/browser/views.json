@@ -56,11 +56,12 @@
   "settings-agents": { "from": "settings-skill-edit", "open": ["skill-file-cancel", "Agents"], "shows": "agent-def-new" },
   "themes": { "from": "settings-agents", "open": ["Appearance", "change-dark-theme"], "shows": "command" },
 
-  "phone": { "open": [], "window": [390, 844], "shows": "sidebar-rail" },
+  "phone": { "open": [], "window": [390, 844], "shows": "toggle-sidebar" },
   "phone-sidebar": { "from": "phone", "open": ["toggle-sidebar"], "shows": "session-local-tally" },
   "phone-session": { "from": "phone-sidebar", "open": ["session-local-tally"], "shows": "reply-1" },
   "phone-panel": { "from": "phone-session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "phone-file": { "from": "phone-panel", "open": ["open-surface-files", "files-entry-tally.py"], "shows": "files-text" },
+  "phone-limits": { "from": "phone-sidebar", "open": ["open-limits"], "shows": "Limits not supported" },
   "phone-settings": { "from": "phone-sidebar", "open": ["open-settings"], "shows": "settings-view" },
   "phone-settings-page": { "from": "phone-settings", "open": ["Machines"], "shows": "machines-toolbar" }
 }

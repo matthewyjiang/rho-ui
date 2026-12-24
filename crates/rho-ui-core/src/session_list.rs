@@ -42,10 +42,10 @@ pub mod shelf;
 use family::{Agents, Families, Rank};
 pub use family::{Audience, Counts, Family, FamilyMarks, Fold};
 pub use lead_tree::{
-    AskLine, LeadSummary, LeadTree, Phase, PrState, Progress, Rollup, Stream, StreamKind,
+    AskLine, LeadSummary, LeadTree, Phase, PrState, Progress, Rollup, Says, Stream, StreamKind,
 };
 pub use pr_tree::{
-    Check, EndedPrs, FoldEnded, Listing, Naming, PrList, PrMember, PrTree, Standing, TreePr,
+    Check, EndedPrs, FoldEnded, Listing, Naming, Note, PrList, PrMember, PrTree, Standing, TreePr,
     Urgency,
 };
 pub use remote::{Heard, Origin, RemoteSession, StartedBy};
@@ -906,6 +906,38 @@ impl SessionList {
                 .then_with(|| a.id.machine.cmp(&b.id.machine))
         });
         self.listed.insert(machine.clone());
+    }
+
+    /// Whether `machine`'s jobs have a session at work that its saved list
+    /// lacks. That list never has a subagent's.
+    pub fn lacks_job(&self, machine: &MachineId) -> bool {
+        self.rows.iter().any(|row| {
+            row.id.machine == *machine
+                && !row.saved
+                && !row.is_delegated()
+                && self.jobs.contains_key(&row.id)
+        })
+    }
+
+    /// Has `saved`, a list its daemon may have made before the user renamed
+    /// or marked the sessions in `changed` and deleted those in `deleted`,
+    /// say of the first what their own rows do, and nothing of the others.
+    /// One in `changed` may have no row of its own by now, as once its turn
+    /// ended before any list had it.
+    pub fn keep_changed(
+        &self,
+        changed: &HashSet<SessionKey>,
+        deleted: &HashSet<SessionKey>,
+        saved: &mut Vec<SavedSession>,
+    ) {
+        saved.retain(|session| !deleted.contains(&session.id));
+        for session in saved {
+            let own = changed.contains(&session.id).then_some(&session.id);
+            if let Some(ix) = own.and_then(|id| self.own_row(id)) {
+                session.title.clone_from(&self.rows[ix].title);
+                session.mark = self.rows[ix].mark;
+            }
+        }
     }
 
     /// `machine`'s daemon refused to list its saved sessions: the sessions

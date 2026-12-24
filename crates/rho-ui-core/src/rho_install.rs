@@ -219,7 +219,8 @@ impl RhoInstall {
     ///
     /// # Errors
     ///
-    /// Fails, with what the installer printed, if it fails or can't run.
+    /// Fails, with what the installer printed, if it fails or can't run; or
+    /// with [`DaemonError::Offline`] once the link there went quiet.
     pub async fn install(&self) -> Result<(), DaemonError> {
         match self.place().await? {
             #[cfg(local)]
@@ -227,7 +228,10 @@ impl RhoInstall {
                 let rho = rho.to_owned();
                 on_own_thread(move || install_here(&rho)).await?
             }
-            Place::There(link, rho) => link.run_long_script(INSTALL_SCRIPT, &[rho]).await.map(drop),
+            Place::There(link, rho) => {
+                let link = link.watched();
+                link.run_long_script(INSTALL_SCRIPT, &[rho]).await.map(drop)
+            }
         }
     }
 
@@ -269,7 +273,7 @@ impl RhoInstall {
     /// a daemon that listens couldn't be asked, as one that didn't answer
     /// its hello in time, or one newer than rho-ui
     /// ([`DaemonError::Incompatible`]); or with [`DaemonError::Offline`]
-    /// once the link there went quiet while the daemon updates.
+    /// once the link there went quiet.
     pub async fn update(
         &self,
         progress: UnboundedSender<UpdateProgress>,
@@ -288,8 +292,9 @@ impl RhoInstall {
                     .map(|()| None)
             }
             Place::There(link, rho) => {
+                let link = link.watched();
                 let update =
-                    through_daemon::update_through_link(link.watched(), rho.to_owned(), progress);
+                    through_daemon::update_through_link(link.clone(), rho.to_owned(), progress);
                 if let Some(update) = update.await? {
                     return Ok(Some(update));
                 }

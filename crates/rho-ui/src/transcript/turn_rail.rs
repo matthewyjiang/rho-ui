@@ -9,7 +9,9 @@
 //! Its turns are those of the session's tree, loaded or not ([`turns`]).
 //!
 //! In a window with no gutter beside the content the rail is only ticks at
-//! the edge, which take no clicks; nor does it take a finger's taps.
+//! the edge, which take no clicks; nor does it take a finger's taps. On a
+//! phone's page, whose text starts right beside the ticks, it shows only with
+//! the keyboard on it.
 //!
 //! It is painted over the scroller after that is laid out, so it reads where
 //! this frame put the rows, and asks for a frame only while something of it
@@ -50,7 +52,7 @@ use super::{scroll::Scroll, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::parts::{Edit, Items};
 use crate::settings::Settings;
-use crate::{plain, words};
+use crate::{plain, window_fit, words};
 
 /// Fewer turns than this need no rail.
 const LEAST_TURNS: usize = 3;
@@ -596,7 +598,9 @@ impl Rail {
     fn prepaint(&self, window: &mut Window, cx: &mut App) -> Drawn {
         let pane = self.scroll.view();
         let now = cx.background_executor().now();
-        let visible = self.shows(now, cx);
+        let visible = self.shows(now, cx)
+            && (window_fit::Room::of(window) == window_fit::Room::Sides
+                || self.focus.is_focused(window));
         let rem = window.rem_size();
         let count = self.turns.all.len();
         let full = self.has_room(pane.size.width, now, window);

@@ -6,7 +6,6 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 
 ## Only in the desktop app
 
-- Videos in replies play only in the desktop app.
 - PDF previews work only in the desktop app.
 - Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app, which keeps their tokens in your keychain.
 - A browser can't open files in your computer's apps or folders. [Download](./file-links#opening-in-another-app) the file instead.
@@ -19,6 +18,7 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 - The browser keeps [some shortcuts](./browser#keyboard) for itself.
 - On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.
 - An animated WebP shows only its first frame.
+- Which [videos in replies](./attachments#videos-in-replies) play depends on the browser, so the page and the desktop app may not play the same ones.
 - On a phone, [signing in to an MCP server](./mcp-sign-in) fails if the phone closes the connection while you approve. Finish it on a computer.
 
 ## Text and touch

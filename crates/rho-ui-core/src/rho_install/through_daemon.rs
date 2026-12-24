@@ -46,6 +46,7 @@ use super::{CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
 #[cfg(not(target_family = "wasm"))]
 use crate::{bridge, BridgeTarget};
 use crate::{
+    connection::RESTART_DEADLINE,
     daemon::{self, DaemonStream, Start},
     exec,
     host::{self, HostError, READ_BYTES},
@@ -57,10 +58,10 @@ use crate::{platform, DaemonTarget};
 
 /// How long the update waits for a daemon that said it restarts now to
 /// close the connection, so that rho-ui then connects to the new one,
-/// not the old: as long as rho-ui waits for a restarted daemon to answer
-/// again (the app's `RESTART_DEADLINE`). A daemon that takes longer is
-/// connected to anyway, as after any restart.
-const RESTART_CLOSE: Duration = Duration::from_secs(15);
+/// not the old: as long as an app waits for a restarted daemon to answer
+/// again. A daemon that takes longer is connected to anyway, as after any
+/// restart.
+const RESTART_CLOSE: Duration = RESTART_DEADLINE;
 
 /// How a daemon answered on a connection of its own, and what resolves once
 /// that closes; `None` when none answers there.

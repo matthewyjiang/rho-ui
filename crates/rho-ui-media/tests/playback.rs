@@ -4,7 +4,7 @@
 //! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
 //! `long.mp4`, for `rho-ui`'s tests: 20 s of white in silence, encoded alike.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
-use rho_ui_media::{progress, reserve, Clip, Error, INPUT_LIMIT};
+use rho_ui_media::{progress, reserve, Clip, Error, Payload, Refusal, INPUT_LIMIT};
 use std::io::Write as _;
 use std::sync::Arc;
 
@@ -20,7 +20,7 @@ fn refuses_concurrent_reads_and_releases_after_rejection() {
     assert_eq!(
         permit.decode(vec![0; INPUT_LIMIT + 1]).unwrap_err(),
         Error::Budget {
-            payload: "input bytes",
+            payload: Payload::Input,
             requested: INPUT_LIMIT + 1,
             limit: INPUT_LIMIT,
         }
@@ -29,14 +29,7 @@ fn refuses_concurrent_reads_and_releases_after_rejection() {
     let mut bytes = BARS.to_vec();
     let entry = bytes.windows(4).rposition(|name| name == b"avc1").unwrap() + 4;
     bytes[entry + 24..entry + 26].copy_from_slice(&65534u16.to_be_bytes());
-    assert_eq!(
-        decode(&bytes).unwrap_err(),
-        Error::Budget {
-            payload: "long edge pixels",
-            requested: 65534,
-            limit: 1920,
-        }
-    );
+    assert_eq!(decode(&bytes).unwrap_err(), Refusal::Size(65534, 96).into());
     assert!(reserve().is_ok());
 }
 
@@ -46,7 +39,7 @@ fn rejects_external_references_instead_of_resolving_them() {
     let mut bytes = BARS.to_vec();
     let url = bytes.windows(4).position(|name| name == b"url ").unwrap();
     bytes[url + 7] = 0;
-    assert_eq!(decode(&bytes).unwrap_err(), Error::Unsupported);
+    assert_eq!(decode(&bytes).unwrap_err(), Refusal::Layout.into());
 }
 
 #[test]
@@ -132,6 +125,83 @@ fn packs_visible_rows_of_both_nv12_planes() {
     }
 }
 
+/// `reordered.mp4`: 20 pictures whose 8 bars (column x/16) spell their number
+/// in binary, three ninetieths of a second apart but for every fourth, which
+/// is two late. Encoded with libx264's default B-frames, cut behind the first
+/// picture with `ffmpeg -ss 0.034 -c copy`. Its SPS says nothing of reordering
+/// and marks the values as full range, like some recorders' and most phones'.
+/// A decoder that returns fewer pictures, or an adapter that counts them,
+/// shows others from there on.
+#[test]
+fn shows_each_reordered_picture_at_its_own_time() {
+    let _serial = started();
+    let Some(clip) = decoded(include_bytes!("reordered.mp4")) else {
+        return;
+    };
+    let start = |n: usize| (3 * n + if n % 4 == 2 { 2 } else { 0 } - 3) * 48_000 / 90;
+    for n in 1..20 {
+        // The last one lasts three ninetieths.
+        let end = if n == 19 { 30_400 } else { start(n + 1) };
+        for sample in [start(n), end - 1] {
+            let row = &clip.at(sample).expect("inside the clip").nv12[128 * 48..];
+            let shown = (0..8).fold(0, |bits, bar| {
+                bits | usize::from(row[16 * bar + 8] > 128) << bar
+            });
+            assert_eq!(shown, n, "at sample {sample}");
+        }
+    }
+    assert!(clip.at(30_400).is_none(), "seek at end");
+}
+
+/// `tones.mp4` has 601 Hz on the left and 2,503 Hz on the right, at 44.1 kHz.
+/// `ffmpeg -f lavfi -i color=black:s=128x96:r=5:d=1 -f lavfi -i
+/// "aevalsrc=0.5*sin(2*PI*601*t)|0.5*sin(2*PI*2503*t):s=44100:d=1" -c:v libx264
+/// -bf 0 -c:a aac -aac_coder fast -b:a 128k -map_metadata -1 -fflags +bitexact
+/// tones.mp4`
+#[test]
+fn mixes_and_converts_stereo() {
+    let _serial = started();
+    if let Some(clip) = decoded(include_bytes!("tones.mp4")) {
+        assert_tones(&clip);
+    }
+}
+
+/// `low.mp4` is encoded alike, but in mono at 22.05 kHz, where a decoder may
+/// take the sound for HE-AAC and double the rate: 64 kbit/s of
+/// `0.25*sin(2*PI*601*t)+0.25*sin(2*PI*2503*t):s=22050`, less the `56e500` in
+/// its `esds` that says it isn't HE-AAC.
+#[test]
+fn keeps_a_low_rate_as_the_file_has_it() {
+    let _serial = started();
+    if let Some(clip) = decoded(include_bytes!("low.mp4")) {
+        assert_tones(&clip);
+    }
+}
+
+/// A second of 601 and 2,503 Hz, which together repeat only after that second,
+/// each at a quarter of full scale. Both must be in step from start to end:
+/// one sample late already turns a third of the higher one's sine to cosine.
+fn assert_tones(clip: &Clip) {
+    let pcm = clip.at(0).expect("start").pcm;
+    assert_eq!(pcm.len(), 48_000, "samples in a second");
+    for hertz in [601., 2503.] {
+        let mut n = 0.;
+        for (tenth, block) in pcm.as_chunks::<4800>().0.iter().enumerate() {
+            let (mut sine, mut cosine) = (0., 0.);
+            for &sample in block {
+                let (sin, cos) = (std::f64::consts::TAU * hertz * n / 48_000.).sin_cos();
+                sine += f64::from(sample) * sin / 2400. / 8192.;
+                cosine += f64::from(sample) * cos / 2400. / 8192.;
+                n += 1.;
+            }
+            assert!(
+                (sine - 1.).abs() < 0.1 && cosine.abs() < 0.1,
+                "{hertz} Hz in tenth {tenth}: {sine:.2} in step, {cosine:.2} not"
+            );
+        }
+    }
+}
+
 fn assert_timeline(clip: &Clip) {
     assert_eq!(clip.dimensions(), (128, 96), "coded frame size");
     for k in (0..8).chain([4, 2, 0]) {
@@ -181,7 +251,7 @@ fn refuses_fragmented_media_even_with_a_flat_lead_in() {
     let _serial = serial();
     let mut bytes = BARS.to_vec();
     bytes.extend_from_slice(b"\0\0\0\x08moof");
-    assert!(matches!(decode(&bytes), Err(Error::Unsupported)));
+    assert_eq!(decode(&bytes).unwrap_err(), Refusal::Fragmented.into());
 }
 
 /// Excluded tracks must not become visible or audible just because they decode.
@@ -198,8 +268,9 @@ fn rejects_disabled_or_non_movie_tracks() {
         for flag in [1, 2] {
             let mut bytes = BARS.to_vec();
             bytes[header + 7] &= !flag;
-            assert!(
-                matches!(decode(&bytes), Err(Error::Unsupported)),
+            assert_eq!(
+                decode(&bytes).unwrap_err(),
+                Refusal::Tracks.into(),
                 "accepted track at {header} without flag {flag}"
             );
         }

@@ -11,7 +11,7 @@ use super::{OpenDraft, OpenSession, RhoApp, Standing};
 use crate::typed::restart_loses_text;
 use crate::{
     draft::SavedDraft,
-    machines::{MachineId, SessionKey},
+    machines::{AddAttempt, MachineId, SessionKey},
     session_view::SessionView,
     unsent::{DraftId, KeptDraft, Owner, Unsent, Whose},
     updates::Hold,
@@ -119,10 +119,11 @@ impl RhoApp {
         self.restore_drafts(window, cx);
         let app = cx.weak_entity();
         self.updates.update(cx, |updates, _| {
-            updates.wait_while(move |cx| {
-                let held = app.update(cx, Self::holds_restart);
-                held.ok().flatten()
-            });
+            let holds = app.clone();
+            updates.wait_while(
+                move |cx| holds.update(cx, Self::holds_restart).ok().flatten(),
+                move |cx| app.upgrade()?.read(cx).work_held(cx),
+            );
         });
         cx.on_app_quit(|this, cx| {
             this.save_unsent(cx);
@@ -272,6 +273,8 @@ impl RhoApp {
                     .then_some(Hold::Message),
             )
             .chain(restart_loses_text(cx).then_some(Hold::Text))
+            .chain(AddAttempt::is_under_way(cx).then_some(Hold::Machine))
+            .chain((self.installs.read(cx).any_changing()).then_some(Hold::Rho))
             .min()
     }
 }

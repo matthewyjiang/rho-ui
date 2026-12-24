@@ -74,8 +74,11 @@ fn an_orchestrator_on_claude_code_is_one_before_it_has_workers() {
     ui.act(|window, cx| window.right_click("session-local-lead", cx));
     click_menu_item(&mut ui, "Open Agents");
     ui.wait_for_panel();
-    ui.wait_for_label("agents-item-local-orch-rollup", "No workers yet · Idle");
-    ui.wait_for_label("agents-item-local-plain-rollup", "Idle");
+    ui.wait_for_label("agents-item-local-orch-rollup", "No workers yet");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "agents-item-local-plain"));
+        assert!(!is_visible(window, "agents-item-local-plain-rollup"));
+    });
     shots(&mut ui, "agents");
 }
 
@@ -160,16 +163,29 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
 /// Child sessions on rho's loop are offered Auto only while rho has a
 /// permission classifier model, which rho refuses it without, whichever of
 /// the two runs the session that starts them. Auto chosen before the model
-/// went stays, and says what it needs.
+/// went stays, and says what it needs. So it is on a rho before 3.32 too,
+/// which lists Auto either way.
 #[test]
 fn child_sessions_on_rho_are_offered_auto_only_with_a_classifier() {
-    offers_auto_with_a_classifier("claude-child-auto", Runtime::ClaudeCode);
-    offers_auto_with_a_classifier("rho-child-auto", Runtime::Rho);
+    offers_auto_with_a_classifier(
+        "claude-child-auto",
+        Runtime::ClaudeCode,
+        PermissionClassifier::Listed,
+    );
+    offers_auto_with_a_classifier(
+        "rho-child-auto",
+        Runtime::Rho,
+        PermissionClassifier::ListedWithAuto,
+    );
 }
 
-fn offers_auto_with_a_classifier(name: &'static str, starter: Runtime) {
+fn offers_auto_with_a_classifier(
+    name: &'static str,
+    starter: Runtime,
+    permission_classifier: PermissionClassifier,
+) {
     let script = Script {
-        permission_classifier: PermissionClassifier::Listed,
+        permission_classifier,
         ..delegating()
     };
     let mut ui = Harness::start(name, script);
@@ -222,6 +238,39 @@ fn offers_auto_with_a_classifier(name: &'static str, starter: Runtime) {
     click_menu_item(&mut ui, "Plan");
     ui.wait_until("no more to say", |window, _, _| !is_visible(window, needs));
     assert_eq!(mode_choices(&mut ui), without);
+}
+
+/// A classifier model chosen while the app still reads rho's settings
+/// counts once they are read.
+#[test]
+fn a_classifier_chosen_during_the_first_read_counts() {
+    let daemon = FakeDaemon::start(Script {
+        permission_classifier: PermissionClassifier::Listed,
+        ..Script::default()
+    });
+    keep(&daemon, &["s1", "old"]);
+    // The settings are read, but wait for the models a setting may take.
+    daemon.hold(Answers::ModelLists);
+    let target = daemon.target();
+    let mut ui = Harness::open("child-auto-race", target, Some(daemon), Projects::default());
+    ui.wait_for_daemon("the settings read", |fake| {
+        fake.waiting(Answers::ModelLists) > 0
+    });
+    let reads = ui.fake().agent_settings_reads();
+    let small = SettingValue::Model(ModelSelection::Rho {
+        provider: "fake".to_owned(),
+        model: "small".to_owned(),
+    });
+    ui.fake().edit_agent_setting(PERMISSION_CLASSIFIER, small);
+    ui.wait_for_daemon("the settings read again", |fake| {
+        fake.agent_settings_reads() > reads
+    });
+    ui.fake().release(Answers::ModelLists);
+    open_started_tab(&mut ui);
+    ui.wait_until("rho's settings", |window, _, _| {
+        label_of(window, "model-started-default").as_deref() == Some("Default · Small")
+    });
+    assert!(mode_choices(&mut ui).contains(&"Auto".to_owned()));
 }
 
 /// On a session on rho's loop too, the modes are those of the runtime its

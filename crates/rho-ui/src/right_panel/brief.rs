@@ -11,8 +11,8 @@ use gpui_kit::component::{
     Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window,
+    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 
 use rho_ui_core::HostFile;
@@ -20,9 +20,7 @@ use rho_ui_core::HostFile;
 use super::{links::TabLinks, message};
 use crate::{
     folders::{self, ReadError},
-    link_menu,
     machines::Place,
-    web_link,
     workspaces::Workspaces,
 };
 
@@ -53,23 +51,6 @@ enum Shown {
     TooLarge,
     /// The last read failed with no text to show, and why.
     Failed(SharedString),
-}
-
-/// Opens `url`, a link of the brief, as one in the lead's messages does;
-/// a click with a modifier held takes a pull request to the browser.
-fn open_link(
-    links: &TabLinks,
-    url: &SharedString,
-    event: &ClickEvent,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let modified = event.modifiers().modified() && web_link::opens(event);
-    if modified && !link_menu::is_loopback(url) {
-        web_link::open(url, event, window, cx);
-    } else {
-        links.open(url, event, window, cx);
-    }
 }
 
 /// The Brief surface of [`super::RightPanel`], for one lead.
@@ -198,7 +179,7 @@ fn render_text(
                         div().text_sm().child(
                             crate::decoded::text_view(view)
                                 .on_link_click(move |url, event, window, cx| {
-                                    open_link(&links, url, event, window, cx);
+                                    links.open(url, event, window, cx);
                                 })
                                 .selectable(true),
                         ),

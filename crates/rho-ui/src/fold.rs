@@ -1,5 +1,5 @@
 //! A block that folds away and back with a spring: a finished turn's
-//! working collapses under its "Worked for" header instead of vanishing.
+//! working collapses under the line that sums it up instead of vanishing.
 //!
 //! Kit's `Collapsible::motion_id` does this too, but its reveal learns the
 //! content's height a frame late. That puts a one-frame flash at the start
@@ -46,8 +46,9 @@ impl Folding {
         }
     }
 
-    /// Opens and folds at once, with no spring: what scrolls to something in
-    /// it needs its whole height from the first frame.
+    /// Opens and folds at once: what scrolls to something in it needs its whole
+    /// height from the first frame, and out of view, the list measures it only
+    /// that once.
     pub(crate) fn at_once(mut self) -> Self {
         self.at_once = true;
         self
@@ -57,11 +58,13 @@ impl Folding {
 impl RenderOnce for Folding {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let target = if self.shows.is_open() { 1. } else { 0. };
+        // The spring follows a fold at once too, so the next one that moves
+        // starts from here.
+        let policy = cx.theme().motion_tokens().spring_control;
+        let shown: f32 = spring((self.id.clone(), "fold"), target, policy, window, cx);
         let shown = if self.at_once {
             target
         } else {
-            let policy = cx.theme().motion_tokens().spring_control;
-            let shown: f32 = spring((self.id.clone(), "fold"), target, policy, window, cx);
             shown.clamp(0., 1.)
         };
         // Faded faster than it folds: clipped mid-line, text at full

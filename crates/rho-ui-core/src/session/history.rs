@@ -2,10 +2,15 @@
 //! saved entries ([`crate::Daemon::attach`] sends a window): what came
 //! before them, a page at a time, newest page first.
 
-use rho_protocol::methods::SessionHistoryResponse;
-use rho_protocol::{EntryId, SessionEvent};
+use std::collections::{HashMap, HashSet};
 
-use super::{unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, Wake};
+use chrono::{DateTime, Utc};
+use rho_protocol::methods::SessionHistoryResponse;
+use rho_protocol::{EntryId, SessionEvent, ToolCallUpdate};
+
+use super::{
+    unix_millis, Entry, Opening, Origin, Seq, Session, SessionUpdate, Sync, ToolCall, Wake,
+};
 
 /// The newest saved entry a session doesn't show, as it opened with only
 /// the ones after it: the next page of its history ends with it.
@@ -114,6 +119,24 @@ impl HistoryPage {
     }
 }
 
+/// An update of a call, and when it came.
+type TimedUpdate = (ToolCallUpdate, Option<DateTime<Utc>>);
+
+/// The calls that opened in one page of history, or before the window, and
+/// went on in a later one. An update of a call says only what it changes, so
+/// neither part shows the call whole.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SplitCalls {
+    /// The updates, with when they came, of each call whose opening isn't
+    /// loaded: it alone names the call.
+    pub(super) unopened: HashMap<String, Vec<TimedUpdate>>,
+    /// Each joined call as its older page left it, for a resume that sends
+    /// only the rest of it again.
+    pub(super) opened: HashMap<String, Box<ToolCall>>,
+    /// The entries a page changed: see [`Session::take_joined`].
+    joined: Vec<usize>,
+}
+
 impl Session {
     /// The newest saved entry the session doesn't show yet, as it opened
     /// with only the ones after it: [`crate::Daemon::history`] pages back
@@ -129,7 +152,9 @@ impl Session {
     /// the session is as it was, and a view asks again once caught up.
     ///
     /// A surface the page shows is placed ([`Self::take_placed_surfaces`])
-    /// unless a later entry shows it already, whose state is newer.
+    /// unless a later entry shows it already, whose state is newer. A call
+    /// the page opened and the session shows the rest of stays the one entry
+    /// it has, now whole ([`Self::take_joined`]).
     pub fn prepend_history(&mut self, page: HistoryPage) -> Option<usize> {
         let live = matches!(self.sync, Sync::Live);
         if !live || self.earlier.as_ref() != Some(&page.through) {
@@ -151,6 +176,7 @@ impl Session {
             older.entries.push(Entry::Wake(wake));
         }
         self.place_cut(&mut older.entries);
+        self.join_calls(&mut older);
         self.fetched = std::mem::take(&mut older.fetched);
         let added = older.entries.len();
         let shown = &self.entries;
@@ -165,6 +191,79 @@ impl Session {
         self.entries = older.entries;
         self.shift_entries(added);
         Some(added)
+    }
+
+    /// The entries the last page changed, which showed the rest of a call it
+    /// opened: a view draws them again.
+    pub fn take_joined(&mut self) -> Vec<usize> {
+        std::mem::take(&mut self.split.joined)
+    }
+
+    /// Keeps `update`, which doesn't name its call, if the call's opening isn't
+    /// loaded, for the page that has it.
+    pub(super) fn keep_unopened(
+        &mut self,
+        update: &ToolCallUpdate,
+        arrived: Option<DateTime<Utc>>,
+    ) {
+        // With nothing older left, there is no opening to come.
+        if self.earlier.is_none() && !matches!(self.sync, Sync::Older) {
+            return;
+        }
+        let id = update.id.as_str();
+        let named = |entry: &Entry| matches!(entry, Entry::Tool(tool) if tool.id == id && !tool.title.is_empty());
+        if self.entries.iter().rev().any(named) {
+            return;
+        }
+        let updates = self.split.unopened.entry(id.to_owned()).or_default();
+        updates.push((update.clone(), arrived));
+    }
+
+    /// Joins each call `older`, the page before the entries shown, has a part
+    /// of to the entry that shows the rest, and takes it out of the page. The
+    /// entry stays where it is, as the user may be reading it.
+    fn join_calls(&mut self, older: &mut Session) {
+        let calls = |entries: &[Entry]| -> HashMap<String, usize> {
+            let calls = entries.iter().enumerate().filter_map(|(ix, entry)| {
+                let Entry::Tool(tool) = entry else {
+                    return None;
+                };
+                Some((tool.id.clone(), ix))
+            });
+            calls.collect()
+        };
+        let shown = calls(&self.entries);
+        let mut split = calls(&older.entries);
+        split.retain(|call, _| shown.contains_key(call));
+        let paged = older.entries.len();
+        for (call, &at) in &split {
+            if let Entry::Tool(opened) = &older.entries[at] {
+                self.split.opened.insert(call.clone(), opened.clone());
+            }
+            let Some(updates) = self.split.unopened.remove(call) else {
+                continue;
+            };
+            for (update, arrived) in updates {
+                older.update_tool(update, arrived);
+            }
+            let ix = shown[call];
+            std::mem::swap(&mut self.entries[ix], &mut older.entries[at]);
+            self.split.joined.push(ix);
+        }
+        // The cards and surfaces the updates placed again are shown already.
+        older.entries.truncate(paged);
+        let surfaces: HashSet<&str> = (self.entries.iter())
+            .filter_map(|entry| match entry {
+                Entry::Surface(shown) => Some(shown.call.as_str()),
+                _ => None,
+            })
+            .collect();
+        older.entries.retain(|entry| match entry {
+            Entry::Tool(tool) => !split.contains_key(&tool.id),
+            Entry::Surface(shown) => !surfaces.contains(shown.call.as_str()),
+            _ => true,
+        });
+        self.split.unopened.extend(older.split.unopened.drain());
     }
 
     /// The wake that opens the turn `shown`, the entries after these, start
@@ -213,6 +312,9 @@ impl Session {
         let mut saved = self.saved.as_mut().map(|saved| &mut saved.mark);
         if let Some(mark) = &mut saved {
             mark.entries += added;
+        }
+        for joined in &mut self.split.joined {
+            *joined += added;
         }
         let indices = [
             self.removed.as_mut(),

@@ -481,6 +481,14 @@ impl ToolCall {
         }
     }
 
+    /// The run of the subagent an `agent` call started, once it finished.
+    pub(crate) fn subagent(&self) -> Option<&str> {
+        match self.link.as_ref()? {
+            CallLink::Subagent { run, .. } => Some(run),
+            CallLink::Started(_) | CallLink::Named(_) => None,
+        }
+    }
+
     /// The file a read names, as its one location from the daemon, which
     /// joins the path the model wrote onto the session's folder, with `.`
     /// and `..` taken by name ([`platform::lexical_path`]); `None` for
@@ -1300,6 +1308,8 @@ pub struct Session {
     earlier: Option<Earlier>,
     /// The deferred items fetched so far ([`Self::fill_output`]).
     fetched: output::Fetched,
+    /// The calls a page of history splits: see [`history::SplitCalls`].
+    split: history::SplitCalls,
 }
 
 /// What [`Session`] follows of the turn under way, all of which goes when
@@ -1422,6 +1432,7 @@ impl Session {
             saved: None,
             placed_surfaces: Vec::new(),
             fetched: output::Fetched::new(),
+            split: history::SplitCalls::default(),
             earlier: None,
         }
     }
@@ -1613,6 +1624,7 @@ impl Session {
         self.answered = answered;
         self.start = start;
         if kept == 0 {
+            self.split = history::SplitCalls::default();
             // Until the replay ends a turn: the conversation may have moved
             // to before the one that failed.
             self.last_turn = ending::LastTurn::Nothing;
@@ -2934,20 +2946,23 @@ impl Session {
             .iter()
             .rposition(|entry| matches!(entry, Entry::Tool(tool) if tool.id == id));
         let at = found.unwrap_or_else(|| {
-            self.entries.push(Entry::Tool(Box::new(ToolCall {
-                id: id.to_owned(),
-                title: String::new(),
-                kind: ToolKind::Other,
-                status: ToolStatus::Pending,
-                content: Vec::new(),
-                card: None,
-                link: None,
-                file: None,
-                moved_to: None,
-                browser: None,
-                unfetched: None,
-                updated: None,
-            })));
+            let tool = self.split.opened.get(id).cloned().unwrap_or_else(|| {
+                Box::new(ToolCall {
+                    id: id.to_owned(),
+                    title: String::new(),
+                    kind: ToolKind::Other,
+                    status: ToolStatus::Pending,
+                    content: Vec::new(),
+                    card: None,
+                    link: None,
+                    file: None,
+                    moved_to: None,
+                    browser: None,
+                    unfetched: None,
+                    updated: None,
+                })
+            });
+            self.entries.push(Entry::Tool(tool));
             self.entries.len() - 1
         });
         match &mut self.entries[at] {
@@ -2960,6 +2975,9 @@ impl Session {
         use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
 
         let moved_to = moved_to(&update, self.workspace.as_deref());
+        if update.title.is_none() {
+            self.keep_unopened(&update, arrived);
+        }
         let (at, tool) = self.tool_mut(update.id.as_str());
         tool.updated = tool.updated.max(arrived);
         if moved_to.is_some() {
