@@ -370,7 +370,6 @@ fn message(error: Error) -> Failure {
     Failure::Other(match error {
         Error::Unavailable(component) => return Failure::Unavailable(component),
         Error::Unsupported => "This video format isn’t supported.".into(),
-        Error::LengthMismatch => "The video’s sound and picture have different lengths.".into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
