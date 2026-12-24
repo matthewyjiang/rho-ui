@@ -1,12 +1,14 @@
-"""Each view of views.json opens and is drawn. Also the page's half of the
-check that it lacks no control the desktop app has: `ui_tests/same_controls.rs`
-is the desktop's, and compare_views.py compares them."""
+"""Each view of views.json opens and is drawn, and a small phone reaches all
+the controls of a phone's. Also the page's half of the check that it lacks no
+control the desktop app has: `ui_tests/same_controls.rs` is the desktop's, and
+compare_views.py compares them."""
 
 import json
 from pathlib import Path
 
 import pytest
 
+from reach import Reach
 from rho import ROOT
 
 VIEWS = json.loads(Path(__file__).with_name("views.json").read_text())
@@ -17,16 +19,21 @@ OUT = ROOT / "target/views-page"
 ENDS = VIEWS.keys() - {view.get("from") for view in VIEWS.values()}
 
 
-def walk(page, name):
-    """Opens each view on the way to `name`, and writes down its controls."""
+def walk(page, name, opened, window=None):
+    """Opens each view on the way to `name`, and calls `opened` with the name
+    of each once it shows. All in a `window` of that size, or their own."""
     view = VIEWS[name]
     if "from" in view:
-        walk(page, view["from"])
+        walk(page, view["from"], opened, window)
     else:
-        width, height = view.get("window", [1200, 1600])  # As the desktop's, TALL.
-        page.tab.set_viewport_size({"width": width, "height": height})
-        page.wait(f"{name} at its size", lambda: (page.find("page-and-sides") or {"box": [0] * 4})["box"][2:] == [width, height])
+        page.resize(*window or view.get("window", [1200, 1600]))  # As the desktop's, TALL.
+    open_view(page, name)
+    opened(name)
 
+
+def open_view(page, name):
+    """Opens view `name` from the one before it."""
+    view = VIEWS[name]
     within = {view["within"]} if "within" in view else set()
 
     def shows():
@@ -43,15 +50,94 @@ def walk(page, name):
     page.wait(f"{name} to show {view['shows']}", shows)
     page.wait_drawn(view["shows"])
 
+
+@pytest.mark.parametrize("end", sorted(ENDS))
+def test_views_open(page, end):
     def drawn():
         shown = ((e["path"][-1], e["label"] or "", bool(e["disabled"])) for e in page.seen()["elements"])
         return sorted(shown)
 
-    controls = [dict(zip(("id", "label", "disabled"), c)) for c in page.wait_still(name, drawn)]
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / f"{name}.json").write_text(json.dumps(controls))
+    def write_down(name):
+        controls = [dict(zip(("id", "label", "disabled"), c)) for c in page.wait_still(name, drawn)]
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / f"{name}.json").write_text(json.dumps(controls))
+
+    walk(page, end, write_down)
 
 
-@pytest.mark.parametrize("end", sorted(ENDS))
-def test_views_open(page, end):
-    walk(page, end)
+# The windows of small iPhones, a first SE's screen upright and a later one's on
+# its side less Safari's bars, and what is left of them above the keyboard: as
+# #738, #779 and #780 fit them.
+SMALL = {"upright": ((320, 568), (320, 228)), "on-its-side": ((667, 320), (667, 149))}
+
+
+@pytest.mark.parametrize("computer", ["phone"], indirect=True)
+@pytest.mark.parametrize("size", SMALL)
+def test_a_small_phone_reaches_every_control(page, logs, size):
+    """None is out of the window for good, in any view of a phone's."""
+    window, typing = SMALL[size]
+    reach = Reach(page, logs)
+    # Or a click while the sidebar slides in lands beside it, and shuts it.
+    page.tab.emulate_media(reduced_motion="reduce")
+
+    def opened(name):
+        reach.look(name)
+        if name == "phone-session":
+            page.resize(*typing)
+            # A page as short but narrower may have no room for the settings.
+            for menu in ["phone-session-menu", *(["phone-modes", "phone-models"] if size == "on-its-side" else [])]:
+                open_view(page, menu)
+                reach.look(menu)
+            page.press("Escape")
+            page.wait("the menu to go", lambda: not page.find(VIEWS[menu]["shows"]))
+            page.resize(*window)
+
+    try:
+        for end in sorted(filter(on_a_phone, ENDS)):
+            reach.reload()
+            walk(page, end, opened, window)
+        reach.reload()
+        type_on_a_phone(page, reach.look, window, typing)
+    finally:  # Also where a view didn't open, maybe as its button is one.
+        reach.check()
+
+
+def on_a_phone(name):
+    view = VIEWS[name]
+    return on_a_phone(view["from"]) if "from" in view else name == "phone"
+
+
+def type_on_a_phone(page, look, window, typing):
+    """What views.json can't open, as its steps are clicks alone: a request
+    for a secret, find, and a long message."""
+    page.resize(*window)
+    page.click("toggle-sidebar")
+    page.click("new-session")
+    page.wait("the sidebar to go", lambda: not page.find("sidebar"))
+    page.click("input-state")
+    # Only the page that began a session is asked for its secrets.
+    page.type("secret")
+    page.wait("the text", lambda: page.value("composer") == "secret")
+    page.click("composer-send")
+    page.wait("the request", lambda: page.find("secret-save"))
+    page.resize(*typing)
+    look("secret")
+    page.resize(*window)
+    page.click("approval-decline")
+    page.wait("the reply", lambda: page.says("you declined"))
+
+    page.press("Mod+f")
+    page.wait("find", lambda: page.find("find-bar"))
+    page.resize(*typing)
+    look("find")
+    page.press("Escape")
+    page.wait("find to go", lambda: not page.find("find-bar"))
+    page.resize(*window)
+
+    page.click("input-state")
+    page.resize(*typing)
+    for _ in range(12):
+        page.type("line")
+        page.press("Shift+Enter")
+    page.wait("the message", lambda: (page.value("composer") or "").count("line") == 12)
+    look("long-message")
