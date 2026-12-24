@@ -28,10 +28,10 @@ use std::collections::HashSet;
 
 use super::{Limits, MachineId, Pane, RhoApp, Source, State};
 use crate::{
-    design::CONTENT_WIDTH,
+    design::{space, CONTENT_WIDTH},
     logos,
     machines::Machines,
-    title_bar::TOP_ROW_REMS,
+    title_bar::{self, TOP_ROW_REMS},
     window_chrome::{self, DragArea, MovesWindow as _},
 };
 
@@ -50,6 +50,9 @@ impl RhoApp {
         };
         let bar = h_flex()
             .px_2()
+            .when_some(title_bar::page_row_start(window), |bar, start| {
+                bar.pl(start + space::PART)
+            })
             .h(rems(TOP_ROW_REMS))
             .flex_shrink_0()
             .child(
