@@ -1,6 +1,7 @@
 #include "media.h"
 #include <AudioToolbox/AudioToolbox.h>
 #include <VideoToolbox/VideoToolbox.h>
+#include <memory>
 
 namespace {
 template <typename T> struct Owned {
@@ -8,87 +9,91 @@ template <typename T> struct Owned {
     ~Owned() { if (value) CFRelease(value); }
 };
 
-struct DecodedImage {
-    size_t width, height;
-    Frames frames;
-    bool received = false;
-};
-
-// `place` is the packet's own: pictures come back in the order they are
-// stored, not shown.
-void receive(void *ctx, void *place, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
-             CMTime, CMTime) {
-    auto &picture = *static_cast<DecodedImage *>(ctx);
-    uint8_t *dest;
-    if (picture.frames.take(reinterpret_cast<uintptr_t>(place), dest) != Frames::show) return;
-    if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
-        CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
-        CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
-    bool valid = CVPixelBufferGetPlaneCount(image) == 2;
-    for (size_t plane = 0; valid && plane < 2; ++plane) {
-        auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
-        size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
-        const size_t rows = picture.height >> plane;
-        if (!data || stride < picture.width || CVPixelBufferGetHeightOfPlane(image, plane) != rows) {
-            valid = false;
-            break;
-        }
-        for (size_t y = 0; y < rows; ++y) {
-            memcpy(dest, data + y * stride, picture.width);
-            dest += picture.width;
-        }
-    }
-    picture.received = !CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly) && valid;
-}
-
-int pictures(Track track, DecodedImage &picture) {
-    Packet sps = track.sps, pps = track.pps;
-    const uint8_t *sets[] = {sps.data, pps.data};
-    const size_t sizes[] = {sps.len, pps.len};
+// One picture is out at a time: neither asynchronous nor temporal processing
+// is enabled, so a packet's picture comes back inside the call that feeds it.
+// Pictures come in the order they are stored, not shown.
+struct Decoder {
+    const Pictures stream;
     Owned<CMVideoFormatDescriptionRef> format;
-    OSStatus rc = CMVideoFormatDescriptionCreateFromH264ParameterSets(nullptr, 2, sets, sizes, 4, &format.value);
-    if (rc) return rc;
-    auto dimensions = CMVideoFormatDescriptionGetDimensions(format.value);
-    if (size_t(dimensions.width) != picture.width || size_t(dimensions.height) != picture.height) return failed;
-    Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
-    int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-    Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
-    Owned<CFMutableDictionaryRef> spec{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
-    if (!output.value || !pixel.value || !spec.value) return failed;
-    CFDictionarySetValue(output.value, kCVPixelBufferPixelFormatTypeKey, pixel.value);
-    CFDictionarySetValue(spec.value, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanFalse);
-    VTDecompressionOutputCallbackRecord callback{receive, &picture};
-    struct Session : Owned<VTDecompressionSessionRef> {
-        ~Session() { if (value) VTDecompressionSessionInvalidate(value); }
-    } session;
-    if (track.stopped()) return failed;
-    rc = VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session.value);
-    if (rc) return rc;
-    // Neither asynchronous nor temporal processing is enabled. The callback
-    // and all uses of the borrowed packet finish inside DecodeFrame.
-    for (size_t i = 0; i < track.count; ++i) {
-        if (track.stopped()) return failed;
-        const Packet &packet = track.packets[i];
+    VTDecompressionSessionRef session = nullptr;
+    CVImageBufferRef image = nullptr;
+    size_t place = 0;
+    bool given = false; // `next` has said that `image` is there.
+    bool finished = false;
+
+    explicit Decoder(const Pictures &s) : stream(s) {}
+    ~Decoder() {
+        if (session) {
+            VTDecompressionSessionInvalidate(session);
+            CFRelease(session);
+        }
+        drop();
+    }
+    void drop() {
+        if (image) CFRelease(image);
+        image = nullptr;
+    }
+    static void receive(void *context, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime) {
+        auto &decoder = *static_cast<Decoder *>(context);
+        decoder.drop();
+        if (!status && image) decoder.image = CVBufferRetain(image);
+    }
+    int open() {
+        const uint8_t *sets[] = {stream.sps.data, stream.pps.data};
+        const size_t sizes[] = {stream.sps.len, stream.pps.len};
+        OSStatus rc = CMVideoFormatDescriptionCreateFromH264ParameterSets(nullptr, 2, sets, sizes, 4, &format.value);
+        if (rc) return rc;
+        auto dimensions = CMVideoFormatDescriptionGetDimensions(format.value);
+        if (dimensions.width != stream.width || dimensions.height != stream.height) return failed;
+        Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+        int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+        Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
+        Owned<CFMutableDictionaryRef> spec{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
+        if (!output.value || !pixel.value || !spec.value) return failed;
+        CFDictionarySetValue(output.value, kCVPixelBufferPixelFormatTypeKey, pixel.value);
+        CFDictionarySetValue(spec.value, kVTVideoDecoderSpecification_EnableHardwareAcceleratedVideoDecoder, kCFBooleanFalse);
+        VTDecompressionOutputCallbackRecord callback{receive, this};
+        if (stream.host.stopped()) return failed;
+        return VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session);
+    }
+    int feed(Packet packet, size_t at) {
+        drop();
+        if (!packet.data) {
+            finished = true;
+            return ok;
+        }
         Owned<CMBlockBufferRef> block;
-        rc = CMBlockBufferCreateWithMemoryBlock(nullptr, const_cast<uint8_t *>(packet.data), packet.len,
+        OSStatus rc = CMBlockBufferCreateWithMemoryBlock(nullptr, const_cast<uint8_t *>(packet.data), packet.len,
             kCFAllocatorNull, nullptr, 0, packet.len, 0, &block.value);
         if (rc) return rc;
         Owned<CMSampleBufferRef> sample;
         rc = CMSampleBufferCreateReady(nullptr, block.value, format.value, 1, 0, nullptr, 1, &packet.len, &sample.value);
         if (rc) return rc;
-        if (track.stopped()) return failed;
-        picture.received = false;
-        const size_t place = track.places[i];
-        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, reinterpret_cast<void *>(place), nullptr);
-        if (track.slots[place] == hidden) continue; // Even one that failed.
-        if (rc) return rc;
-        if (!picture.received) return failed;
+        place = at;
+        given = false;
+        return VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
     }
-    return picture.frames.missing() ? failed : ok;
-}
+    int copy(uint8_t *dest) const {
+        const size_t width = stream.width;
+        if (!image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+            CVPixelBufferGetWidth(image) != width || CVPixelBufferGetHeight(image) != stream.height ||
+            CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return failed;
+        bool valid = CVPixelBufferGetPlaneCount(image) == 2;
+        for (size_t plane = 0; valid && plane < 2; ++plane) {
+            auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
+            const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane), rows = stream.height >> plane;
+            if (!data || stride < width || CVPixelBufferGetHeightOfPlane(image, plane) != rows) {
+                valid = false;
+                break;
+            }
+            for (size_t y = 0; y < rows; ++y, dest += width) memcpy(dest, data + y * stride, width);
+        }
+        return !CVPixelBufferUnlockBaseAddress(image, kCVPixelBufferLock_ReadOnly) && valid ? ok : failed;
+    }
+};
 
 struct AudioInput {
-    Track track;
+    const Sound &track;
     size_t next = 0;
     AudioStreamPacketDescription description{};
 };
@@ -96,7 +101,7 @@ struct AudioInput {
 OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
                  AudioStreamPacketDescription **description, void *context) {
     auto &input = *static_cast<AudioInput *>(context);
-    if (input.track.stopped()) { *count = 0; return failed; }
+    if (input.track.host.stopped()) { *count = 0; return failed; }
     if (input.next == input.track.count) { *count = 0; return noErr; }
     auto packet = input.track.packets[input.next++];
     *count = 1;
@@ -107,7 +112,7 @@ OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
     return noErr;
 }
 
-int sound(Track track, int16_t *pcm) {
+int sound(const Sound &track, int16_t *pcm) {
     // The same rate and channels on both sides: AudioToolbox only decodes. It
     // would drop a channel, not mix it.
     const Float64 rate = track.rate;
@@ -118,11 +123,11 @@ int sound(Track track, int16_t *pcm) {
     AudioConverterRef decoder = nullptr;
     OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
     if (rc) return rc;
-    rc = track.stopped() ? failed : AudioConverterSetProperty(decoder,
+    rc = track.host.stopped() ? failed : AudioConverterSetProperty(decoder,
             kAudioConverterDecompressionMagicCookie, UInt32(track.config.len), track.config.data);
     AudioInput input{track};
     for (size_t i = 0; !rc && i < track.count; ++i) {
-        if (track.stopped()) { rc = failed; break; }
+        if (track.host.stopped()) { rc = failed; break; }
         UInt32 frames = packet_samples;
         AudioBufferList output{1, {{channels, block, pcm + i * packet_samples * channels}}};
         rc = AudioConverterFillComplexBuffer(decoder, provide, &input, &frames, &output, nullptr);
@@ -134,9 +139,31 @@ int sound(Track track, int16_t *pcm) {
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, Track track, void *output, OutputError *) {
-    if (track.stopped()) return failed;
-    if (!w) return sound(track, static_cast<int16_t *>(output));
-    DecodedImage picture{w, h, Frames(track, output, size_t(w) * h * 3 / 2)};
-    return pictures(track, picture);
+int rho_sound_decode(const Sound *track, int16_t *pcm, OutputError *) {
+    return track->host.stopped() ? failed : sound(*track, pcm);
 }
+
+int rho_pictures_open(const Pictures *stream, void **handle, OutputError *) {
+    auto decoder = std::make_unique<Decoder>(*stream);
+    int rc = decoder->open();
+    if (!rc) *handle = decoder.release();
+    return rc;
+}
+
+int rho_pictures_feed(void *handle, Packet packet, size_t place, OutputError *) {
+    return static_cast<Decoder *>(handle)->feed(packet, place);
+}
+
+int rho_pictures_next(void *handle, size_t *place, OutputError *) {
+    auto &decoder = *static_cast<Decoder *>(handle);
+    if (!decoder.image || decoder.given) return decoder.finished ? ended : hungry;
+    decoder.given = true;
+    *place = decoder.place;
+    return ok;
+}
+
+int rho_pictures_copy(void *handle, uint8_t *output, OutputError *) {
+    return static_cast<Decoder *>(handle)->copy(output);
+}
+
+void rho_pictures_close(void *handle) { delete static_cast<Decoder *>(handle); }
