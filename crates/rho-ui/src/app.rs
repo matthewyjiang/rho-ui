@@ -2149,6 +2149,7 @@ impl RhoApp {
         self.views.forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
+        self.prs.update(cx, |prs, cx| prs.deleted(id, cx));
         self.refresh_sessions(&id.machine, cx);
     }
 
