@@ -259,6 +259,16 @@ struct Patches {
     headers: bool,
 }
 
+/// The rows a one-file `patch` takes below its header: its hunks' lines, a
+/// removed `-- x` too, which reads `--- x` there as a header does.
+fn patch_rows(patch: &str) -> usize {
+    patch
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| !line.starts_with('\\'))
+        .count()
+}
+
 /// The files in `tool`'s patches, and the rows they take. A patch Kit can't
 /// parse is left out, and shows as plain text instead.
 fn parse_patches(tool: &ToolCall) -> Patches {
@@ -271,15 +281,7 @@ fn parse_patches(tool: &ToolCall) -> Patches {
         };
         files.extend(parsed);
         shown.push(ix);
-        rows += patch
-            .lines()
-            .filter(|line| {
-                line.starts_with("@@")
-                    || (line.starts_with([' ', '+', '-'])
-                        && !line.starts_with("+++")
-                        && !line.starts_with("---"))
-            })
-            .count();
+        rows += patch_rows(patch);
     }
     let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
     let from_card = match tool.card().map(rho_ui_core::ToolCard::body) {
@@ -1747,6 +1749,14 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// A changed line that reads like a file header still takes a row, so
+    /// the diff isn't drawn too short for it.
+    #[test]
+    fn a_changed_line_like_a_header_takes_a_row() {
+        let patch = "diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -1,2 +1,1 @@\n a\n--- c\n\\ No newline at end of file\n+++ d\n";
+        assert_eq!(patch_rows(patch), 4);
+    }
 
     #[test]
     fn tail_keeps_the_last_lines() {
