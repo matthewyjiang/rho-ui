@@ -65,7 +65,9 @@ use crate::{
     machines::Place,
     path_links::{self, Located},
     row_keys::RowCursor,
-    unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Unsaved, UnsavedFiles, FILE_LIMIT},
+    unsaved_files::{
+        same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles, FILE_LIMIT,
+    },
     web_gaps::Gap,
     words::size,
     workspaces::{tilde, Workspaces},
@@ -118,6 +120,8 @@ struct OpenFile {
     held: Option<Arc<Loaded>>,
     /// The editor's text, as last put there or taken from there.
     holds: Option<Rope>,
+    /// What the user has unsaved there, if anything.
+    typed: Typed,
     forms: Forms,
     /// Whether the user tried to type where they can't.
     tried: bool,
@@ -398,6 +402,7 @@ impl FilesSurface {
             shown: None,
             held: None,
             holds: None,
+            typed: Typed::Text,
             forms: Forms::default(),
             tried: false,
             difference: None,

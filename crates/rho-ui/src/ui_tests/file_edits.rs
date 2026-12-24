@@ -310,6 +310,37 @@ fn a_change_under_a_word_being_composed_asks() {
     assert_eq!(read(&file), "newest\n");
 }
 
+/// A word canceled after another program changed the file leaves nothing
+/// unsaved, so the new version shows. One that ended is text like any other:
+/// deleted again, the panel still asks.
+#[test]
+fn a_canceled_word_makes_way_for_a_change() {
+    let (_dir, file, mut ui) = open("edit-canceled", NOTES.as_bytes(), Script::default());
+    type_in(&mut ui, "");
+    compose(&mut ui, None, "w");
+    std::fs::write(&file, "theirs\n").unwrap();
+    // Found by the save itself, as nothing read the file since.
+    save(&mut ui);
+    wait_shown(&mut ui, "files-load");
+    compose(&mut ui, None, "");
+    wait_saved(&mut ui);
+    ui.wait_until("the new version", |_, cx, app| {
+        app.open_file(cx)
+            .is_some_and(|(_, text)| text == "theirs\n")
+    });
+
+    type_in(&mut ui, "");
+    compose(&mut ui, None, "w");
+    std::fs::write(&file, "newest\n").unwrap();
+    ui.click("files-refresh");
+    wait_shown(&mut ui, "files-load");
+    commit(&mut ui, "w");
+    press(&mut ui, "backspace");
+    ui.settle();
+    assert_eq!(text(&mut ui), "theirs\n");
+    wait_shown(&mut ui, "files-load");
+}
+
 /// The key that saves is the shown file's wherever the keyboard is, but not in
 /// a dialog over it.
 #[test]
