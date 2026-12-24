@@ -17,12 +17,12 @@ The new machine is [linked](./linked-machines) with that machine first, then wit
 
 ## Settings
 
-The copy is the one [Sync settings](./machines#syncing-settings) makes, once, with the same limits. Some items start unchecked, in **Choose items…**:
+The copy is the one [Copy settings…](./machines#copying-settings) makes, once, with the same limits. Some items start unchecked, in **Choose items…**:
 
 - What would let agents on the new machine do more without asking: a more permissive permission mode, or another model to decide in Auto.
 - What belongs to one machine, such as the shell.
 - What would remove something from the new machine, or replace its own instructions or prompt templates.
 
-If the copy stops part way, what was copied stays, and **Retry** copies the rest. **Revert**, in **Sync settings**, undoes it.
+If the copy stops part way, what was copied stays, and **Retry** copies the rest. **Revert**, in **Copy settings…**, undoes it.
 
 A login, or a key that comes from an environment variable, can't be copied. Sign in on the new machine instead, from the list at the end.

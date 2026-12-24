@@ -138,7 +138,6 @@ fn without_linking_the_page_is_the_list() {
             !is_visible(window, "machines-view-graph"),
             "no view to pick"
         );
-        assert!(!is_visible(window, "machines-link"));
         assert!(!is_visible(window, node("local")));
     });
 }
@@ -659,7 +658,7 @@ fn find_a_machine_and_inspect_it() {
     ui.settle();
     ui.shot("selected");
     assert_eq!(ui.label("settings-scope").as_deref(), Some("lab-gpu-2"));
-    ui.click("machines-link");
+    super::machines_page::pick_advanced(&mut ui, "Link machines…");
     ui.wait_until("the second machine picker", |window, _, _| {
         is_visible(window, "link-to")
     });
@@ -783,7 +782,7 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
-    ui.click("machines-sync");
+    super::machines_page::pick_advanced(&mut ui, "Copy settings…");
     ui.settle();
     let panel = ui.bounds_of("machine-inspector");
     assert!(
@@ -860,7 +859,7 @@ fn toolbar_panels_open_in_view() {
         );
     };
     in_view(&mut ui, "pairing-qr-local");
-    ui.click("machines-sync");
+    super::machines_page::pick_advanced(&mut ui, "Copy settings…");
     ui.wait_until("sync", |window, _, _| {
         window.try_find("machine-picker-from").is_some()
     });

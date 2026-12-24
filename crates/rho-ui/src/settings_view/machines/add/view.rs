@@ -154,7 +154,7 @@ impl SettingsView {
             .gap_2()
             .justify_between()
             .child(reach)
-            .child(advanced);
+            .children((fields.adding != Adding::Address).then_some(advanced));
         let host = fields.host.read(cx).value().trim().to_owned();
         let (mut body, note) = fields.form(&host, cx);
         if let Some(note) = &note {

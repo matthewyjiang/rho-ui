@@ -11,7 +11,7 @@ use rho_ui_core::{BridgePaste, LocalNetwork};
 use self::connect::{Action, Problem};
 use super::bridge::{keychain_note, read_paste, Note, Unkept};
 use super::{ssh_host_problem, Inspected, SettingsView};
-use crate::machines::{AddError, MachineId, Setups};
+use crate::machines::{AddError, MachineId, Machines, Setups};
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
@@ -204,6 +204,24 @@ impl SettingsView {
         }
         self.machines.add.also_add = !self.machines.add.also_add;
         cx.notify();
+    }
+
+    /// The page's Add machine: the form as it was left, but for one by
+    /// address, which has its own way in.
+    pub(super) fn add_machine(&mut self, cx: &mut Context<'_, Self>) {
+        let add = &mut self.machines.add;
+        if add.adding == Adding::Address && add.connecting.is_none() {
+            add.adding = Adding::Ssh;
+            add.problem = None;
+        }
+        self.machine_list.update(cx, Machines::refresh_join_choices);
+        self.inspect(Some(Inspected::AddMachine), cx);
+    }
+
+    /// The Advanced menu's Add by address….
+    pub(super) fn add_by_address(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.machine_list.update(cx, Machines::refresh_join_choices);
+        self.add_over(Adding::Address, window, cx);
     }
 
     pub(super) fn pair_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {

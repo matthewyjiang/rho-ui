@@ -4228,7 +4228,8 @@ impl RhoApp {
 
     /// What the app follows of the onboarding: its steps, which it draws,
     /// and each machine set up, whose drafts rho refused for want of a
-    /// model open again, with a new session on an agent chosen there.
+    /// model open again, with a new session on an agent chosen there, and
+    /// Settings at Add machine when the user goes on to add another.
     fn onboarding_subscriptions(
         onboarding: &Entity<Onboarding>,
         window: &mut Window,
@@ -4247,6 +4248,9 @@ impl RhoApp {
                     }
                     OnboardingEvent::AgentChosen(machine) => {
                         this.start_on_agent(machine, window, cx);
+                    }
+                    OnboardingEvent::AddMachine => {
+                        this.open_settings_at(settings_view::Start::AddMachine, window, cx);
                     }
                 },
             ),
