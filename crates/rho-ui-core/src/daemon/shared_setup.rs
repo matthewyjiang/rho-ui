@@ -109,11 +109,12 @@ impl Daemon {
     ///
     /// # Errors
     ///
-    /// [`DaemonError::Conflict`] if what is shared, or this machine's own
-    /// value where the change publishes it, isn't as it was read, and
-    /// [`DaemonError::Refused`] for a value wrong on every machine.
-    pub(crate) async fn share(&self, params: &SharedSetParams) -> Result<SharedItem, DaemonError> {
-        Ok(self.client.request::<methods::SharedSet>(params).await?)
+    /// [`Refusal::Moved`] if what is shared, or this machine's own value
+    /// where the change publishes it, isn't as it was read, and
+    /// [`Refusal::Unusable`] for a value wrong on every machine.
+    pub(crate) async fn share(&self, params: &SharedSetParams) -> Result<SharedItem, Refusal> {
+        let shared = self.client.request::<methods::SharedSet>(params).await;
+        shared.map_err(refusal)
     }
 
     /// Has this machine use the shared value, as

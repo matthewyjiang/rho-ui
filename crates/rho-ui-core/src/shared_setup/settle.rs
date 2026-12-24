@@ -16,7 +16,7 @@ use super::{
     allows, current, pending, rules::Specs, seen, Allows, Difference, Effect, Moved, Overview,
     Pending, Reach, Refusal, Shared, SharedValue, Side,
 };
-use crate::{Daemon, DaemonError, MachineId};
+use crate::{Daemon, MachineId};
 
 /// The machines' connections, by the client's name for each.
 pub type Daemons = BTreeMap<MachineId, Daemon>;
@@ -69,7 +69,7 @@ struct Party<'a> {
 
 impl Party<'_> {
     /// Takes in `record`, unless the machine has it.
-    async fn deliver(&mut self, record: &SharedRecord) -> Result<(), DaemonError> {
+    async fn deliver(&mut self, record: &SharedRecord) -> Result<(), Refusal> {
         if self.item.records.iter().any(|held| held.covers(record)) {
             return Ok(());
         }
@@ -191,10 +191,7 @@ async fn publish(
         value: wanted.value.clone(),
         local: local.filter(|local| local.value == wanted.value),
     };
-    party.item = match party.daemon.share(&edit).await {
-        Err(DaemonError::Conflict(_)) => return Err(Refusal::Moved(Moved::Shared)),
-        item => item?,
-    };
+    party.item = party.daemon.share(&edit).await?;
     // It covers every change the machine held, so it is the only one left.
     match party.item.records.as_slice() {
         [made] if made.value == wanted.value => Ok(made.clone()),
