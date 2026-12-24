@@ -4,6 +4,8 @@ stops, or puts an error in the console. How to add one: docs/testing.md."""
 import hashlib
 import io
 import random
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -201,6 +203,23 @@ def test_a_file_is_edited_and_saved(page, machine):
     page.press("Mod+s")
     page.wait("the save", lambda: not page.find("files-unsaved"))
     assert file.read_bytes() == before.replace(b"one", b"one+")
+
+
+def test_a_reload_shows_the_sessions_before_they_are_listed(page, machine, daemon):
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    state = machine.home / ".local/state/rho-ui/state.sqlite3"
+
+    def kept():
+        with closing(sqlite3.connect(state)) as db:
+            return db.execute("SELECT 1 FROM listed_sessions WHERE session = 'tally'").fetchall()
+
+    page.wait("the server to keep them", kept)
+    daemon.hold_lists()
+    page.reload()
+    page.wait("the list asked for", daemon.waiting_lists)
+    page.wait("the sessions before it", lambda: page.find("session-local-tally"))
+    assert daemon.waiting_lists()
+    daemon.release_lists()
 
 
 def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):

@@ -75,6 +75,7 @@ mod page;
 pub(crate) use page::Kept;
 pub(crate) use page::Tab;
 mod relist;
+mod remembered;
 mod restore;
 mod server_notice;
 mod side_chat;
@@ -86,6 +87,7 @@ use attention::Attention;
 use relist::relist_after;
 #[cfg(test)]
 pub(crate) use relist::RELIST;
+use remembered::Remembered;
 
 use crate::machines::RemoteMachine;
 use crate::{
@@ -305,6 +307,9 @@ struct Connection {
     /// it be; `None` once a change made here, by the daemon's work, or that
     /// an open session told of, may have moved it on.
     listed: Option<SessionListing>,
+    /// The daemon whose sessions the sidebar has for it, listed in this run
+    /// or remembered ([`remembered`]).
+    lists_from: Option<rho_ui_core::DaemonId>,
     /// How many renames and marks made here its daemon hasn't answered.
     /// The sidebar shows them already, and a list read meanwhile may not:
     /// none is read until the last is answered.
@@ -479,6 +484,7 @@ impl Connection {
             sessions_task: Task::ready(()),
             sessions_read: SessionsRead::Idle,
             listed: None,
+            lists_from: None,
             saving: 0,
             starting: Vec::new(),
         }
@@ -573,6 +579,9 @@ struct OpenSession {
     /// A restored conversation stays on the same daemon even after the
     /// user joins: a lost prompt acknowledgement can lead to a retry.
     restored_from: Option<rho_ui_core::DaemonId>,
+    /// The app opened it by itself ([`RhoApp::reopen`]), and neither the
+    /// daemon has it yet nor did the user ask for it since.
+    reopened: bool,
     /// The draft it started from, which its first message is kept as until
     /// the daemon takes it: a session without one isn't saved.
     draft: Option<(DraftId, SavedDraft)>,
@@ -606,6 +615,7 @@ pub(crate) struct RhoApp {
     /// what was on screen. The desktop's state database, or a page's own,
     /// as the one it shares is the desktop's and other tabs' too.
     own: crate::store::StateDb,
+    remembered: Remembered,
     /// A page's part in its server's update; `None` on the desktop.
     page: Option<page::Page>,
     /// The page's last export, to say whether it goes on.
@@ -741,6 +751,7 @@ impl RhoApp {
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
+        let remembered = Remembered::new(db.clone());
         let unsaved_files =
             cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
         let sidebar = cx.new(|cx| {
@@ -770,6 +781,7 @@ impl RhoApp {
         let mut app = Self {
             launch,
             own,
+            remembered,
             page,
             export: None,
             restore: None,
@@ -955,6 +967,7 @@ impl RhoApp {
                 self.set_daemon(&machine, None, cx);
             }
         }
+        self.remembered.keep_machines(&wanted);
         self.machines.update(cx, |machines, cx| {
             machines.set(wanted);
             cx.notify();
@@ -1250,6 +1263,7 @@ impl RhoApp {
         // Which daemon it is, so the sessions other machines name by
         // address are this machine's.
         self.set_daemon(machine, info.identity(), cx);
+        self.show_remembered(machine, daemon, window, cx);
         let jobs_task = Self::follow_jobs(machine, daemon, cx);
         let links_task = Self::follow_links(machine, daemon, cx);
         if let Some(connection) = self.connection_mut(machine) {
@@ -2160,8 +2174,12 @@ impl RhoApp {
             return;
         };
         let id = &attempt.id;
+        // Deleted since it was remembered, and nobody asked for it.
+        let gone = matches!(attached, Err(DaemonError::SessionMissing(_)))
+            && open.reopened
+            && open.view.read(cx).unsent(cx).is_none();
         if attached.is_err()
-            && open.view.read(cx).untouched_replay(cx)
+            && (gone || open.view.read(cx).untouched_replay(cx))
             && !self
                 .sessions
                 .iter()
@@ -2171,6 +2189,11 @@ impl RhoApp {
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.forget_live(id, cx));
             return;
+        }
+        if attached.is_ok() {
+            if let Some(open) = self.sessions.iter_mut().find(|open| open.id == *id) {
+                open.reopened = false;
+            }
         }
         self.attached(daemon, attempt.epoch, id, attached, window, cx);
     }
@@ -2185,6 +2208,7 @@ impl RhoApp {
         self.forget_session(id, window, cx);
         self.forget_unsent(id);
         self.views.forget(id);
+        self.remembered.forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.prs.update(cx, |prs, cx| prs.deleted(id, cx));
@@ -2317,6 +2341,7 @@ impl RhoApp {
             connection.listed = Some(listing.clone());
         }
         self.listed_for_unsent(machine, &listing, cx);
+        self.remember_listing(machine, &listing);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_saved(machine, listing, cx));
     }
@@ -3372,6 +3397,10 @@ impl RhoApp {
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.rename_session(&id.id, &title).await;
             let _ = this.update_in(cx, |this, window, cx| {
+                if result.is_ok() {
+                    this.remembered
+                        .change(&id, &daemon, |session| session.set_title(title.to_string()));
+                }
                 if let Err(error) = result {
                     failure::tell("Couldn't rename the session", error.to_string(), window, cx);
                     // An open session's own title comes back over the new
@@ -3457,13 +3486,20 @@ impl RhoApp {
         let machine = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
+            let mut marked = Vec::new();
             for (id, mark) in marks {
-                result = daemon.mark_session(&id.id, mark).await;
+                result = daemon.mark_session(&id.id, mark.clone()).await;
                 if result.is_err() {
                     break;
                 }
+                marked.push((id, mark));
             }
             let _ = this.update_in(cx, |this, window, cx| {
+                let now = u64::try_from(crate::time::now_unix()).unwrap_or(0);
+                for (id, mark) in marked {
+                    this.remembered
+                        .change(&id, &daemon, |session| session.set_mark(&mark, now));
+                }
                 if let Err(error) = result {
                     failure::tell(title, error.to_string(), window, cx);
                 }
@@ -3914,6 +3950,9 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(open) = self.sessions.iter_mut().find(|open| open.id == id) {
+            open.reopened = false;
+        }
         let carried = match self.opened(&id) {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
@@ -4253,6 +4292,7 @@ impl RhoApp {
             follow: Rc::new(()),
             deletion: Rc::new(()),
             restored_from: None,
+            reopened: false,
             draft: None,
             view,
             let_go: None,
@@ -4614,6 +4654,25 @@ impl RhoApp {
     pub(crate) fn listed_busy(&self, id: &SessionKey, cx: &App) -> bool {
         let list = self.sidebar.read(cx).list();
         list.row(id).is_some_and(|row| !row.activity.is_idle())
+    }
+    /// What the sidebar's list shows, from the top, for UI tests.
+    pub(crate) fn sidebar_items(&self, cx: &App) -> Vec<String> {
+        use crate::session_list::Item;
+        let list = self.sidebar.read(cx).list();
+        let items = list.items().iter();
+        items
+            .map(|item| match *item {
+                Item::Lead(ix) => format!("lead {}", list.row_at(ix).id),
+                Item::Session(ix) => format!("session {}", list.row_at(ix).id),
+                other => format!("{other:?}"),
+            })
+            .collect()
+    }
+    /// Whether every connection has listed its jobs, for UI tests.
+    pub(crate) fn jobs_read(&self) -> bool {
+        self.connections
+            .iter()
+            .all(|connection| connection.jobs.is_some())
     }
     /// Every session the sidebar lists, with the session it folds under,
     /// for UI tests.
