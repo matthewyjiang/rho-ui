@@ -74,6 +74,7 @@ use crate::{
     path_links::PathLinks,
     scroll_keys::{ScrollKey, LINES_CONTEXT},
     sign_in,
+    typed::{waits_while, Waits},
     workspaces::tilde,
     StopTurn,
 };
@@ -196,6 +197,8 @@ pub(crate) struct InputCard {
     sending: bool,
     /// A hold went out for this request.
     held: bool,
+    /// For an answer half typed.
+    _waits: Waits,
     _subscriptions: Vec<Subscription>,
     /// Redraws the countdown.
     tick: Option<Task<()>>,
@@ -302,6 +305,7 @@ impl InputCard {
             toggle_focus: cx.focus_handle(),
             sending: false,
             held: false,
+            _waits: waits_while(cx, Self::is_typed_in),
             _subscriptions: subscriptions,
             tick: None,
         };
@@ -429,6 +433,27 @@ impl InputCard {
             cx.emit(InputCardEvent::Answer(self.request.id(), answer));
             cx.notify();
         }
+    }
+
+    /// Whether the user typed an answer, or a denial's reason, not sent yet.
+    /// A secret isn't counted.
+    fn is_typed_in(&self, cx: &App) -> bool {
+        let Body::Questions { state, .. } = &self.body else {
+            return !self.typed(cx).trim().is_empty();
+        };
+        let Form::Questions(questions) = self.request.form() else {
+            return false;
+        };
+        questions.questions.iter().any(|question| {
+            // Kit's field of one line leaves these out.
+            let suggested = (question.picked())
+                .and_then(|picked| picked.own.as_deref())
+                .map(|own| own.replace(['\n', '\r', '\t'], ""));
+            (state.read(cx).input_state(&question.id)).is_some_and(|input| {
+                let typed = input.read(cx).value();
+                !typed.trim().is_empty() && Some(typed.as_ref()) != suggested.as_deref()
+            })
+        })
     }
 
     /// The text the user typed for the choices that carry it.

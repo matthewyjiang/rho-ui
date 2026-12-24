@@ -18,6 +18,7 @@ use gpui_kit::{
 };
 
 use crate::themes::{self, custom::Problem, CustomText};
+use crate::typed::{waits_while, Waits};
 
 /// The paste field's height in lines while it grows.
 const ROWS: (usize, usize) = (8, 16);
@@ -48,6 +49,7 @@ pub(super) struct Import {
     adding: Option<Task<()>>,
     /// The file being read; a newer one, or pasting, drops it.
     reading: Option<Task<()>>,
+    waits: Waits,
     _edits: Subscription,
 }
 
@@ -74,6 +76,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
             trouble: None,
             adding: None,
             reading: None,
+            waits: waits_while(cx, Import::has_pasted),
             _edits: edits,
         }
     });
@@ -89,6 +92,10 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
 }
 
 impl Import {
+    fn has_pasted(&self, cx: &App) -> bool {
+        self.file.is_none() && self.text(cx).is_some()
+    }
+
     /// The text to add: the file's, else what's pasted.
     fn text(&self, cx: &App) -> Option<Result<String, String>> {
         match &self.file {

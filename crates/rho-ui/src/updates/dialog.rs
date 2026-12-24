@@ -23,6 +23,7 @@ use gpui_kit::{
 use super::{
     AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, UpdateRho, Updates,
 };
+use crate::typed::restart_loses_text;
 use crate::{
     app::RESTART_DEADLINE,
     design,
@@ -213,6 +214,7 @@ fn cuts(hold: Hold) -> &'static str {
             "This update can't keep messages you haven't sent. Send or copy them first."
         }
         Hold::Files => "Restarting now would lose files you haven't sent.",
+        Hold::Text => "Restarting now would lose text you haven't sent or saved.",
         Hold::Upload => "Restarting now would cancel an upload.",
         Hold::Message => "Restarting now would leave a waiting message unsent.",
         Hold::SideChat => "Restarting now would close a side chat you're using.",
@@ -246,7 +248,10 @@ impl UpdatesDialog {
             Phase::Held(hold) => Some(cuts(hold).into()),
             // Restart rho-ui is then in reach without a countdown to wait.
             Phase::Choosing | Phase::Running | Phase::Settled if installed => {
-                updates.server_hold(cx).map(|hold| cuts(hold).into())
+                let hold = updates.server_hold(cx);
+                // The desktop app, which has no server, loses it too.
+                hold.or_else(|| restart_loses_text(cx).then_some(Hold::Text))
+                    .map(|hold| cuts(hold).into())
             }
             Phase::Settled if rows.is_empty() => Some(updates.none_out(cx).into()),
             Phase::Choosing | Phase::Running | Phase::Restarting | Phase::Settled => None,

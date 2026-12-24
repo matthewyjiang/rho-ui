@@ -24,7 +24,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     h_flex,
-    input::{InputEvent, InputState, Textarea, TextareaState},
+    input::{InputEvent, InputState, TextareaState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -41,6 +41,7 @@ use super::{
 use crate::configured::{Configured, Unsaved};
 use crate::design::space;
 use crate::failure;
+use crate::typed::{textarea, waits_while, OnRestart, Waits};
 
 /// The dialog's width, in rems: a hook's `command` line, or an agent's
 /// frontmatter line, without wrapping.
@@ -283,6 +284,7 @@ struct FileEditor<R> {
     /// Whether there was no file yet when the dialog opened, nor since.
     is_new: bool,
     exit: Exit,
+    waits: Waits,
     _follows: Vec<Subscription>,
 }
 
@@ -338,6 +340,7 @@ impl<R: Clone + PartialEq + 'static> FileDialog<R> {
                 checking: None,
                 check_again: false,
                 exit: Exit::default(),
+                waits: waits_while(cx, FileEditor::holds_restart),
                 _follows: back.into_iter().chain(enter).collect(),
             }
         });
@@ -439,6 +442,13 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
 
     fn is_edited(&self, cx: &App) -> bool {
         self.text_edited(cx) || self.beside_edited(cx)
+    }
+
+    /// Whether a restart would lose what leaving asks about: a save on its
+    /// way too, as its answer may bring the text back to the user. One who
+    /// left already agreed to that.
+    fn holds_restart(&self, cx: &App) -> bool {
+        !self.exit.is_closed() && (self.is_saving() || self.unsaved(cx).is_some())
     }
 
     /// Whether the last save the daemon got may have landed.
@@ -1014,7 +1024,7 @@ impl<R: Clone + PartialEq + 'static> Render for FileEditor<R> {
             .id(self.id("-text"))
             .test_support()
             .child(
-                Textarea::new(&self.text)
+                textarea(&self.text, OnRestart::Waits(&self.waits))
                     .disabled(!editing)
                     .readonly(!editable),
             )
