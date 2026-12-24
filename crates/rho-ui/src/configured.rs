@@ -26,8 +26,8 @@ use std::{
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEvent, HookTrust,
-    HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
+    AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError, HookEvent,
+    HookTrust, HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
     InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
     Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
     PluginsUpdateResponse, PromptTemplatesListResponse, SkillsListResponse,
@@ -51,7 +51,7 @@ pub(crate) use mcp::{McpChange, Notice as McpNotice};
 pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
 pub(crate) use skills::{Deletable, OwnSkill, Place, SkillKey};
 
-/// Why a file's daemon didn't write it.
+/// Why a file, or an entry of one, isn't known to be saved.
 pub(crate) enum Unsaved {
     /// The daemon refused the revision sent (`ConfigConflict`): the file
     /// changed since, or, for an agent's, another rho holds its edit lock.
@@ -62,11 +62,34 @@ pub(crate) enum Unsaved {
     Refused(SharedString),
 }
 
+impl Unsaved {
+    /// Why, where nothing offers a way on from it.
+    pub(crate) fn why(&self) -> SharedString {
+        match self {
+            Self::Changed => {
+                "It changed after you opened it, or another Rho is changing it.".into()
+            }
+            Self::Unanswered => "The connection dropped first.".into(),
+            Self::Refused(why) => why.clone(),
+        }
+    }
+}
+
 impl From<DaemonError> for Unsaved {
     fn from(error: DaemonError) -> Self {
         match error {
             DaemonError::Conflict(_) => Self::Changed,
-            DaemonError::Closed | DaemonError::Stopping(_) => Self::Unanswered,
+            error if error.lost_answer() => Self::Unanswered,
+            error => Self::Refused(error.to_string().into()),
+        }
+    }
+}
+
+/// An entry's conflict says which entry it is about, so its words stay.
+impl From<HookEditError> for Unsaved {
+    fn from(error: HookEditError) -> Self {
+        match error {
+            HookEditError::Daemon(error) if error.lost_answer() => Self::Unanswered,
             error => Self::Refused(error.to_string().into()),
         }
     }

@@ -22,9 +22,8 @@ use crate::{
     machines::MachineId,
     settings_view::configured::form::{lined, Tried},
     settings_view::controls::Open,
-    settings_view::file_dialog::{
-        Beside, FileDialog, FileText, Read, Save, Target, TextBox, DISCONNECTED,
-    },
+    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, Target, TextBox},
+    settings_view::settle::DISCONNECTED,
 };
 
 /// The width of a form's labels, in rems, as the hook form's.
