@@ -55,12 +55,11 @@ pub const RETRY_WAIT_MOST: Duration = Duration::from_secs(180);
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How long rho's own clients wait for a daemon that restarts, or that
-/// another replaces: a copy of `rho_protocol::DAEMON_RESTART_TIMEOUT_SECS`,
-/// which replaces it once rho-ui is on `rho-protocol` 1.33. It covers the up
-/// to 10 s a restart gives its sessions to close
-/// (`RESTART_DRAIN_TIMEOUT`), and a few seconds before that for the requests
-/// the daemon had already read, which have no limit of their own.
-pub const DAEMON_RESTART_TIMEOUT: Duration = Duration::from_secs(20);
+/// another replaces. It covers the up to 10 s a restart gives its sessions to
+/// close (`RESTART_DRAIN_TIMEOUT`), and a few seconds before that for the
+/// requests the daemon had already read, which have no limit of their own.
+pub const DAEMON_RESTART_TIMEOUT: Duration =
+    Duration::from_secs(rho_protocol::DAEMON_RESTART_TIMEOUT_SECS);
 
 /// How long an app waits for a daemon it expects back from a restart before
 /// it says the daemon didn't come back: a tripwire just past
