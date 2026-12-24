@@ -1,17 +1,18 @@
 //! Deleting one of the user's skills. Its folder goes with every file in it
 //! and can't be brought back, so the question says what is there now, read
 //! again as it is asked, and rho deletes only what still is just that. One
-//! that is only a link loses the link, and the question says what stays.
+//! that is only a link loses the link, and the question says what stays. One
+//! that rho wouldn't delete isn't asked about: the page says why.
 
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{App, Context, SharedString, WeakEntity, Window};
-use rho_ui_core::{DaemonError, SkillFolder, SkillInfo};
+use rho_ui_core::{DaemonError, SkillFolder};
 
 use super::{super::configured::Shown, place};
 use crate::{
-    configured::{Deletable, OwnSkill},
+    configured::{Deletable, OwnSkill, Place},
     confirm::{Confirmation, Stakes},
     failure,
     machines::MachineId,
@@ -109,7 +110,15 @@ impl SettingsView {
             home: home.as_deref(),
         };
         let label = shown.label.to_owned();
-        let consequence = consequence(&found.skill, skill.folder, &shown);
+        let Some(consequence) = consequence(&found, skill.folder, &shown) else {
+            let path = place(&found.skill, shown.home);
+            let why = format!(
+                "Rho can't read everything in {path}, or another file system is mounted in it, \
+                 so it doesn't delete it."
+            );
+            tell(&skill, why.into(), window, cx);
+            return;
+        };
         let configured = self.configured.configured.clone();
         let (title, machine) = (format!("Delete {}?", skill.name), machine.clone());
         Confirmation {
@@ -140,46 +149,58 @@ impl SettingsView {
     }
 }
 
-/// What deleting `skill` of the user's `folder` loses. rho counts the files of
-/// a real folder alone, so one with a link and a count is a folder whose
-/// `SKILL.md` is the link; so is one it couldn't count, by the link's target.
-fn consequence(skill: &SkillInfo, folder: SkillFolder, shown: &Shown<'_>) -> String {
-    let (path, machine) = (place(skill, shown.home), shown.place());
-    let link = skill.link.as_ref().map(|link| tilde(link, shown.home));
-    let what = match (link, skill.files) {
-        (Some(target), None) if !target.ends_with("SKILL.md") => format!(
-            "This deletes only the link {path} on {machine}. The folder it links to, {target}, \
-             stays."
+/// What deleting `found` of the user's `folder` loses; `None` when rho
+/// refuses to.
+fn consequence(found: &Deletable, folder: SkillFolder, shown: &Shown<'_>) -> Option<String> {
+    let (path, machine) = (place(&found.skill, shown.home), shown.place());
+    let what = match &found.place {
+        Place::Link(target) => format!(
+            "This deletes only the link {path} on {machine}. The folder it links to, {}, stays.",
+            tilde(target, shown.home)
         ),
-        (link, files) => {
+        Place::Folder(files) => {
             let files = match files {
-                Some(0) => "which holds no files".to_owned(),
-                Some(files) => format!("with the {} in it", counted(files, "file")),
-                None => "with every file in it".to_owned(),
+                0 => "which holds no files".to_owned(),
+                files => format!("with the {} in it", counted(*files, "file")),
             };
-            // Not that the link's target stays: it may be in this folder.
-            let stays = link.map_or("", |_| " Files outside it that it links to stay.");
+            // Not that the target of its `SKILL.md` stays: it may be in this
+            // folder.
+            let stays = match found.skill.link {
+                Some(_) => " Files outside it that it links to stay.",
+                None => "",
+            };
             format!(
                 "This deletes the folder {path} on {machine}, {files}. This can't be undone.{stays}"
             )
         }
+        Place::Unknown => format!(
+            "Rho UI can't tell whether {path} on {machine} is a link or a folder. If it's a link, \
+             only the link goes. If it's a folder, Rho won't delete it."
+        ),
+        Place::Undeletable => return None,
     };
-    match folder {
+    Some(match folder {
         SkillFolder::Agents => {
             format!("{what} Other agents that use ~/.agents/skills lose it too.")
         }
         _ => what,
-    }
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::path::Path;
 
-    use rho_ui_core::{DaemonError, SkillAccess, SkillFolder, SkillInfo, SkillSource, SkillStatus};
+    use rho_ui_core::{
+        agent_settings::ConfigRevision, DaemonError, SkillAccess, SkillFolder, SkillInfo,
+        SkillSource, SkillStatus,
+    };
 
     use super::{super::super::configured::Shown, consequence, undeleted};
-    use crate::{configured::OwnSkill, machines::MachineId};
+    use crate::{
+        configured::{Deletable, OwnSkill, Place},
+        machines::MachineId,
+    };
 
     /// The question is the last word before files go for good: it tells a
     /// folder, whose files are lost, from a link, whose target stays.
@@ -191,7 +212,7 @@ mod tests {
             label: "local",
             home: Some(Path::new("/home/me")),
         };
-        let asked = |link: Option<&str>, files| {
+        let asked = |link: Option<&str>, place| {
             let source = SkillSource::User {
                 folder: SkillFolder::Rho,
             };
@@ -201,36 +222,44 @@ mod tests {
                 source,
                 Some("/home/me/.rho/skills/a/SKILL.md".into()),
                 link.map(Into::into),
-                files,
+                None,
                 SkillAccess::ReadOnly,
                 None,
                 SkillStatus::Used,
             );
-            consequence(&skill, SkillFolder::Rho, &shown)
+            let found = Deletable {
+                skill,
+                place,
+                revision: ConfigRevision::new("1"),
+            };
+            consequence(&found, SkillFolder::Rho, &shown)
         };
         let lost = "can't be undone";
-        for (link, files, says, never) in [
-            (None, Some(4), vec!["~/.rho/skills/a", "4 files", lost], ""),
-            (None, None, vec!["every file", lost], ""),
-            (Some("/home/me/b"), None, vec!["only the link", "~/b"], lost),
+        for (link, place, says, never) in [
+            (
+                None,
+                Place::Folder(4),
+                vec!["~/.rho/skills/a", "4 files", lost],
+                "links to",
+            ),
+            (
+                Some("/home/me/b"),
+                Place::Link("/home/me/b".into()),
+                vec!["only the link", "~/b"],
+                lost,
+            ),
             (
                 Some("/home/me/b.md"),
-                Some(2),
+                Place::Folder(2),
                 vec!["2 files", lost, "outside it"],
                 "b.md",
             ),
-            (
-                Some("/home/me/b/SKILL.md"),
-                None,
-                vec!["every file", lost, "outside it"],
-                "~/b",
-            ),
         ] {
-            let asked = asked(link, files);
+            let asked = asked(link, place).expect("asked");
             for part in says {
                 assert!(asked.contains(part), "{part:?} in {asked:?}");
             }
-            assert!(never.is_empty() || !asked.contains(never), "{asked:?}");
+            assert!(!asked.contains(never), "{asked:?}");
         }
     }
 

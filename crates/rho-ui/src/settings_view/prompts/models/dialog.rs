@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Window,
 };
 use rho_ui_core::{
     agent_settings::ListedModels, ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus,
@@ -30,7 +30,9 @@ use crate::{
     settings_view::{
         configured::form::{lined, Tried},
         controls::Open,
-        file_dialog::{Beside, FileDialog, FileText, TextBox, Unsent},
+        file_dialog::{
+            Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox, DISCONNECTED,
+        },
         prompts::dialogs::form,
     },
 };
@@ -95,29 +97,32 @@ pub(super) fn model_prompt(
         let file = prompt.as_ref().map(|prompt| prompt.file.clone());
         let form = Rc::new(ModelForm {
             adds: prompt.is_none(),
+            machine: machine.clone(),
+            configured: configured.clone(),
             fields: cx
                 .new(|cx| Fields::new(prompt.as_ref(), machine.clone(), &rho_settings, window, cx)),
         });
-        let reads = (machine.clone(), configured.clone());
-        let saves = (machine.clone(), configured.clone(), Rc::clone(&form));
-        FileDialog {
-            ids: "model-prompt-file",
-            title: title.to_owned(),
-            read: Rc::new(move |cx| read(&reads.0, file.clone(), &reads.1, cx)),
-            save: Some(Rc::new(move |over, text, cx| {
-                let (machine, configured, form) = &saves;
+        let save: Save<Found> = {
+            let form = Rc::clone(&form);
+            Rc::new(move |over, text, cx| {
                 let fields = form.fields.read(cx);
                 let (Some(model), Some(mode)) = (fields.model(cx), fields.mode) else {
-                    let why = "Pick a model, and what the prompt does.";
-                    return Err(Unsent::Because(why.into()));
+                    return Err("Pick a model, and what the prompt does.".into());
                 };
                 let draft = ModelPromptDraft { model, mode, text };
                 let replaces = over.revision.file();
-                let write = configured.update(cx, |configured, cx| {
-                    configured.save_model_prompt(machine, replaces, draft, cx)
+                let write = form.configured.update(cx, |configured, cx| {
+                    configured.save_model_prompt(&form.machine, replaces, draft, cx)
                 });
-                write.ok_or(Unsent::Disconnected)
-            })),
+                write.ok_or_else(|| DISCONNECTED.into())
+            })
+        };
+        let which = file.map_or(Which::New, Which::File);
+        FileDialog {
+            ids: "model-prompt-file",
+            title: title.to_owned(),
+            read: read(&machine, which, &configured),
+            save: Some((configured.clone(), save)),
             beside: Some(form),
         }
         .open(window, cx);
@@ -143,36 +148,63 @@ fn listed(rho_settings: &RhoSettings, machine: &MachineId) -> Vec<Offer> {
         .collect()
 }
 
-/// Reads per-model prompt `file`, or for a new one only what the others
-/// name.
-fn read(
-    machine: &MachineId,
-    file: Option<String>,
-    configured: &Entity<Configured>,
-    cx: &mut App,
-) -> Option<Task<Result<FileText<Found>, SharedString>>> {
-    let read = configured.update(cx, |configured, cx| {
-        configured.read_model_prompts(machine, file.clone(), cx)
-    })?;
-    Some(cx.spawn(async move |_| {
-        let prompts = read.await.map_err(|error| error.to_string())?;
-        let (own, others): (Vec<_>, Vec<_>) = prompts
-            .into_iter()
-            .partition(|prompt| Some(&prompt.file) == file.as_ref());
-        let prompt = own.into_iter().next();
-        let text = match &prompt {
-            Some(prompt) => Some(prompt.text.clone().ok_or_else(|| unreadable(prompt))?),
-            None => None,
+/// Which file a read is for; it says what the others name too.
+#[derive(Clone)]
+enum Which {
+    /// None yet.
+    New,
+    File(String),
+    /// The one rho uses for a model: it names a new file itself.
+    For(ModelRef),
+}
+
+impl Which {
+    fn is(&self, prompt: &ModelPrompt) -> bool {
+        match self {
+            Self::New => false,
+            Self::File(file) => prompt.file == *file,
+            Self::For(model) => is_used(prompt) && named_model(prompt).as_ref() == Some(model),
+        }
+    }
+}
+
+/// Whether sessions use `prompt`, which a file that is broken, or one of two
+/// for a model, may look like but for this.
+fn is_used(prompt: &ModelPrompt) -> bool {
+    matches!(prompt.status, ModelPromptStatus::Used)
+}
+
+/// Reads per-model prompt `which` of `machine`.
+fn read(machine: &MachineId, which: Which, configured: &Entity<Configured>) -> Read<Found> {
+    let (machine, configured) = (machine.clone(), configured.clone());
+    Rc::new(move |cx| {
+        let which = which.clone();
+        let file = match &which {
+            Which::File(file) => Some(file.clone()),
+            Which::New | Which::For(_) => None,
         };
-        let taken = others
-            .into_iter()
-            .filter_map(|prompt| Some((named_model(&prompt)?, prompt.file)))
-            .collect();
-        Ok(FileText {
-            text,
-            revision: Found { prompt, taken },
-        })
-    }))
+        let read = configured.update(cx, |configured, cx| {
+            configured.read_model_prompts(&machine, file, cx)
+        })?;
+        Some(cx.spawn(async move |_| {
+            let prompts = read.await.map_err(|error| error.to_string())?;
+            let (own, others): (Vec<_>, Vec<_>) =
+                prompts.into_iter().partition(|prompt| which.is(prompt));
+            let prompt = own.into_iter().next();
+            let text = match &prompt {
+                Some(prompt) => Some(prompt.text.clone().ok_or_else(|| unreadable(prompt))?),
+                None => None,
+            };
+            let taken = others
+                .into_iter()
+                .filter_map(|prompt| Some((named_model(&prompt)?, prompt.file)))
+                .collect();
+            Ok(FileText {
+                text,
+                revision: Found { prompt, taken },
+            })
+        }))
+    })
 }
 
 /// Why `prompt`, listed without its text, can't be edited.
@@ -315,6 +347,8 @@ impl Fields {
 /// A prompt's model and mode, beside its text.
 struct ModelForm {
     adds: bool,
+    machine: MachineId,
+    configured: Entity<Configured>,
     fields: Entity<Fields>,
 }
 
@@ -407,6 +441,55 @@ impl Beside<Found> for ModelForm {
         });
         let fields = self.fields.read(cx);
         fields.model(cx).is_some() && fields.mode.is_some() && !text.trim().is_empty()
+    }
+
+    fn target(&self, over: &FileText<Found>, _: &str, cx: &App) -> Option<Target<Found>> {
+        let fields = self.fields.read(cx);
+        let (model, mode) = (fields.model(cx)?, fields.mode);
+        let which = match &over.revision.prompt {
+            Some(prompt) => Which::File(prompt.file.clone()),
+            None => Which::For(model.clone()),
+        };
+        Some(Target {
+            read: read(&self.machine, which, &self.configured),
+            holds: Rc::new(move |now| {
+                now.prompt.as_ref().is_some_and(|now| {
+                    is_used(now) && named_model(now).as_ref() == Some(&model) && now.mode == mode
+                })
+            }),
+        })
+    }
+
+    /// The file keeps its model from now on, unless the user has picked
+    /// another since, for a prompt of its own.
+    fn saved(&self, file: &FileText<Found>, window: &mut Window, cx: &mut App) {
+        let Found { prompt, taken } = file.revision.clone();
+        self.fields.update(cx, |fields, cx| {
+            let said = Said::by(prompt.as_ref());
+            fields.opened = Said {
+                fixed: said.fixed && said.model == fields.model(cx),
+                ..said
+            };
+            fields.taken = taken;
+            fields.offer(window, cx);
+        });
+    }
+
+    /// A valid file keeps its model. One opened valid shows that model
+    /// fixed, so only a prompt added or repaired here can have landed for
+    /// another.
+    fn another(&self, over: &FileText<Found>, _: &str, cx: &App) -> Option<Another<Found>> {
+        let prompt = over.revision.prompt.as_ref()?;
+        let fields = self.fields.read(cx);
+        let (saved, model) = (named_model(prompt)?, fields.model(cx)?);
+        (!fields.opened.fixed && is_used(prompt) && saved != model).then(|| Another {
+            saved: format!("the prompt for {saved}"),
+            adds: format!("one for {model}"),
+            absent: Found {
+                prompt: None,
+                taken: over.revision.taken.clone(),
+            },
+        })
     }
 
     fn draw(&self, text: TextBox<'_>, window: &mut Window, cx: &mut App) -> AnyElement {

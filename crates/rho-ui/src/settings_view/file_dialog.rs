@@ -11,30 +11,36 @@
 //! closing the dialog over it asks first. A file that changed meanwhile is
 //! read again to say what happened to it, and the dialog offers its new
 //! text or to write over it.
+//!
+//! A save whose answer was lost with its connection may have landed. The
+//! dialog remembers what it sent, and once the machine is back it reads the
+//! file to find out ([`FileEditor::settled`]).
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    dialog::{DialogEntrance, DialogFooter, DialogId},
+    dialog::DialogFooter,
     h_flex,
     input::{InputEvent, InputState, Textarea, TextareaState},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, AsyncApp, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::agent_settings::ConfigRevision;
 
-use super::configured::form::alerted;
-use crate::configured::Unsaved;
-use crate::confirm::{open_dialog, Confirmation, Stakes};
+use super::{
+    configured::form::alerted,
+    exit::{self, Exit, Leaves, Loss},
+};
+use crate::configured::{Configured, Unsaved};
 use crate::design::space;
+use crate::failure;
 
 /// The dialog's width, in rems: a hook's `command` line, or an agent's
 /// frontmatter line, without wrapping.
@@ -44,7 +50,7 @@ const WIDTH_REMS: f32 = 40.;
 const ROWS: (usize, usize) = (8, 20);
 
 /// Why nothing was read or sent.
-const DISCONNECTED: &str = "The machine isn't connected.";
+pub(super) const DISCONNECTED: &str = "The machine isn't connected.";
 
 /// A file as read: its text, `None` when there is no file, and the
 /// revision `R` a write over it sends back.
@@ -54,25 +60,37 @@ pub(super) struct FileText<R = ConfigRevision> {
     pub(super) revision: R,
 }
 
-/// Reads the file, or says why it can't be; `None` while its machine isn't
-/// connected.
-pub(super) type Read<R = ConfigRevision> =
-    Rc<dyn Fn(&mut App) -> Option<Task<Result<FileText<R>, SharedString>>>>;
+/// A read of the file on its way: what it holds, or why it can't be read.
+type Reading<R> = Task<Result<FileText<R>, SharedString>>;
 
-/// Why a [`Save`] sent nothing.
-pub(super) enum Unsent {
-    /// The machine isn't connected, so what became of an earlier save whose
-    /// answer was lost is still unknown.
-    Disconnected,
-    Because(SharedString),
-}
+/// Reads the file; `None` while its machine isn't connected.
+pub(super) type Read<R = ConfigRevision> = Rc<dyn Fn(&mut App) -> Option<Reading<R>>>;
 
 /// Writes the text over the file as read; `Err` says why nothing was sent.
 pub(super) type Save<R = ConfigRevision> =
-    Rc<dyn Fn(&FileText<R>, String, &mut App) -> Result<Task<Result<(), Unsaved>>, Unsent>>;
+    Rc<dyn Fn(&FileText<R>, String, &mut App) -> Result<Task<Result<(), Unsaved>>, SharedString>>;
 
-/// What a dialog asks for beside the text, which its [`Save`] sends too. That
-/// [`Save`] also says whether a write it was refused had landed before.
+/// Where a save puts the file, when not just where the dialog read it.
+pub(super) struct Target<R> {
+    /// Reads it there if the save landed, else as it is where the dialog had
+    /// it.
+    pub(super) read: Read<R>,
+    /// Whether the file read, whose text is the one sent, also says the rest
+    /// of what was sent.
+    pub(super) holds: Rc<dyn Fn(&R) -> bool>,
+}
+
+/// Another file that a save would add beside the one the dialog has.
+pub(super) struct Another<R> {
+    /// What the one it has is saved as.
+    pub(super) saved: String,
+    /// What a save adds.
+    pub(super) adds: String,
+    /// The revision of a file that isn't there yet.
+    pub(super) absent: R,
+}
+
+/// What a dialog asks for beside the text, which its [`Save`] sends too.
 pub(super) trait Beside<R> {
     /// Its text field, if it has one; Enter in it saves.
     fn field(&self) -> Option<&Entity<InputState>>;
@@ -91,6 +109,17 @@ pub(super) trait Beside<R> {
     /// Whether it and `text` can be sent; once asked, [`Self::draw`] says
     /// what is missing.
     fn ready(&self, text: &str, cx: &mut App) -> bool;
+    /// Where a save of `text` over `over` puts the file; `None` for where
+    /// the dialog read it, with nothing sent but the text.
+    fn target(&self, over: &FileText<R>, text: &str, cx: &App) -> Option<Target<R>>;
+    /// `file` holds what the user saved, though they may have changed more
+    /// since: they edit that file from now on.
+    fn saved(&self, file: &FileText<R>, window: &mut Window, cx: &mut App);
+    /// The file a save of `text` would add beside `over`, for one that can't
+    /// be renamed.
+    fn another(&self, _over: &FileText<R>, _text: &str, _: &App) -> Option<Another<R>> {
+        None
+    }
     /// The form, around the text box.
     fn draw(&self, text: TextBox<'_>, window: &mut Window, cx: &mut App) -> AnyElement;
 }
@@ -112,8 +141,9 @@ pub(super) struct FileDialog<R = ConfigRevision> {
     /// The file's path, `~` for its home, or what the dialog does.
     pub(super) title: String,
     pub(super) read: Read<R>,
-    /// Writes it, where the user may; `None` shows it read-only.
-    pub(super) save: Option<Save<R>>,
+    /// Writes it, where the user may, through the machines' daemons that
+    /// `Configured` has; `None` shows it read-only.
+    pub(super) save: Option<(Entity<Configured>, Save<R>)>,
     pub(super) beside: Option<Rc<dyn Beside<R>>>,
 }
 
@@ -125,8 +155,53 @@ enum Trouble {
     Changed,
     /// The file edited isn't there any more.
     Gone,
-    /// The connection went before the daemon said whether it saved it.
-    Unanswered,
+    /// The connection went before the daemon said whether it saved it:
+    /// [`FileEditor::lost`], until the file says. With why it can't, once
+    /// the user asked to save again.
+    Unanswered(Option<SharedString>),
+}
+
+/// A save as it was sent.
+struct Sent<R> {
+    /// The file it was to replace.
+    over: FileText<R>,
+    /// The file's text.
+    text: String,
+    /// The text box's.
+    shown: SharedString,
+    target: Target<R>,
+}
+
+/// What a file says of a save sent to it.
+enum Became {
+    Landed,
+    /// The file is as it was before.
+    Untouched,
+    Changed,
+    Gone,
+}
+
+impl<R: PartialEq> Sent<R> {
+    fn became(&self, now: &FileText<R>) -> Became {
+        if now.text.as_ref() == Some(&self.text) && (self.target.holds)(&now.revision) {
+            Became::Landed
+        } else if now.revision == self.over.revision {
+            Became::Untouched
+        } else if now.text.is_none() {
+            Became::Gone
+        } else {
+            Became::Changed
+        }
+    }
+}
+
+/// What follows once a save whose answer was lost is settled.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    /// The user goes on editing.
+    Wait,
+    /// The user asked to save what they have now.
+    Save,
 }
 
 /// Where the dialog stands.
@@ -136,8 +211,14 @@ enum Phase<R> {
     Unread(SharedString),
     /// Read; why the last save failed, if it did.
     Editing(FileText<R>, Option<Trouble>),
-    /// Saving, or reading it again.
-    Busy(FileText<R>),
+    /// Reading it again, to act on that. Nothing is sent before it's in, so
+    /// a way out drops the read, back to why the last save failed.
+    Rereading(
+        FileText<R>,
+        Trouble,
+        #[expect(dead_code, reason = "held for its drop, which ends the read")] Task<()>,
+    ),
+    Saving(FileText<R>),
 }
 
 /// How a file ends its lines. The text box types `\n`, so it shows a file
@@ -192,12 +273,17 @@ struct FileEditor<R> {
     /// The text box's text as the file was read into it.
     opened: SharedString,
     phase: Phase<R>,
-    /// The dialog it is in, once open; closing it by this, a late answer
-    /// closes no other.
-    dialog: Option<DialogId>,
-    /// Whether the dialog closed, so a late read doesn't take the keyboard.
-    closed: bool,
-    _enter: Option<Subscription>,
+    /// The last save whose answer was lost, until the file shows that it
+    /// landed: one read too early may still land.
+    lost: Option<Sent<R>>,
+    /// The read that finds out about it while the user goes on editing.
+    checking: Option<Task<()>>,
+    /// Whether the machine's connection changed during that read.
+    check_again: bool,
+    /// Whether there was no file yet when the dialog opened, nor since.
+    is_new: bool,
+    exit: Exit,
+    _follows: Vec<Subscription>,
 }
 
 impl<R: Clone + PartialEq + 'static> FileDialog<R> {
@@ -215,9 +301,19 @@ impl<R: Clone + PartialEq + 'static> FileDialog<R> {
         } else {
             format!("{title} · Read only")
         };
+        let (configured, save) = save.unzip();
         let view = cx.new(|cx| {
             let text = cx.new(|cx| TextareaState::new(window, cx).auto_grow(ROWS.0, ROWS.1));
             let field = beside.as_ref().and_then(|beside| beside.field());
+            let back = configured.map(|configured| {
+                cx.observe_in(
+                    &configured,
+                    window,
+                    |this: &mut FileEditor<R>, _, window, cx| {
+                        this.check(window, cx);
+                    },
+                )
+            });
             let enter = field.map(|field| {
                 cx.subscribe_in(
                     field,
@@ -230,6 +326,7 @@ impl<R: Clone + PartialEq + 'static> FileDialog<R> {
                 )
             });
             FileEditor {
+                is_new: beside.as_ref().is_some_and(|beside| beside.adds()),
                 ids,
                 read,
                 save,
@@ -237,37 +334,43 @@ impl<R: Clone + PartialEq + 'static> FileDialog<R> {
                 text,
                 opened: SharedString::default(),
                 phase: Phase::Reading,
-                dialog: None,
-                closed: false,
-                _enter: enter,
+                lost: None,
+                checking: None,
+                check_again: false,
+                exit: Exit::default(),
+                _follows: back.into_iter().chain(enter).collect(),
             }
         });
         view.update(cx, |this, cx| this.start(window, cx));
-        let opened = view.downgrade();
-        let id = open_dialog(window, cx, move |dialog, window, cx| {
-            let (content, closing, leaving) = (view.clone(), view.downgrade(), view.downgrade());
-            // A save under way can't be cancelled: it closes the dialog
-            // itself, or says why it failed there.
-            let busy = matches!(view.read(cx).phase, Phase::Busy(_));
+        exit::open(view, window, cx, move |dialog, window, _| {
             dialog
-                .keyboard(!busy)
-                .overlay_closable(!busy)
-                .close_button(!busy)
-                .entrance(DialogEntrance::Fade)
                 .title(title.clone())
                 .w(window.rem_size() * WIDTH_REMS)
-                // Escape, the × and a click outside; Cancel says it discards.
-                .on_cancel(move |_, window, cx| {
-                    leaving
-                        .update(cx, |this, cx| this.may_close(window, cx))
-                        .unwrap_or(true)
-                })
-                .on_close(move |_, _, cx| {
-                    let _ = closing.update(cx, |this, _| this.closed = true);
-                })
-                .content(move |body, _, _| body.child(content.clone()))
         });
-        let _ = opened.update(cx, |this, _| this.dialog = Some(id));
+    }
+}
+
+impl<R: Clone + PartialEq + 'static> Leaves for FileEditor<R> {
+    fn exit(&mut self) -> &mut Exit {
+        &mut self.exit
+    }
+
+    fn is_saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving(_))
+    }
+
+    fn unsaved(&self, cx: &App) -> Option<Loss> {
+        // Even as it was before a save that may have landed, the text isn't
+        // known to be the file's.
+        let unsaved = self.is_edited(cx) || self.unanswered();
+        (self.base().is_some() && unsaved).then(|| self.edits())
+    }
+
+    fn stop(&mut self) {
+        self.phase = match std::mem::replace(&mut self.phase, Phase::Reading) {
+            Phase::Rereading(base, trouble, _) => Phase::Editing(base, Some(trouble)),
+            phase => phase,
+        };
     }
 }
 
@@ -288,7 +391,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
                     }
                     Ok(read) => {
                         this.show(read, window, cx);
-                        if this.save.is_some() && !this.closed {
+                        if this.save.is_some() && !this.exit.is_closed() {
                             let beside = this.beside.as_ref().and_then(|it| it.focus(cx));
                             let focus = beside.unwrap_or_else(|| this.text.focus_handle(cx));
                             focus.focus(window, cx);
@@ -315,10 +418,13 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         self.phase = Phase::Editing(read, None);
     }
 
-    /// The file as the text was read from it.
+    /// The file as the text was read from it, or as the user agreed to
+    /// replace it since: what the next save goes over.
     fn base(&self) -> Option<&FileText<R>> {
         match &self.phase {
-            Phase::Editing(base, _) | Phase::Busy(base) => Some(base),
+            Phase::Editing(base, _) | Phase::Rereading(base, ..) | Phase::Saving(base) => {
+                Some(base)
+            }
             Phase::Reading | Phase::Unread(_) => None,
         }
     }
@@ -331,55 +437,36 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         self.beside.as_ref().is_some_and(|it| it.edited(cx))
     }
 
-    /// Whether the dialog may close now: with edits not saved it asks
-    /// first, and closes once the user discards them. While it saves it may
-    /// not, as the save may fail.
-    fn may_close(&self, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
-        if matches!(self.phase, Phase::Busy(_)) {
-            return false;
-        }
-        let edited = matches!(self.phase, Phase::Editing(..))
-            && (self.text_edited(cx) || self.beside_edited(cx));
-        if edited {
-            self.ask_to_discard(window, cx, Self::close);
-        }
-        !edited
+    fn is_edited(&self, cx: &App) -> bool {
+        self.text_edited(cx) || self.beside_edited(cx)
     }
 
     /// Whether the last save the daemon got may have landed.
     fn unanswered(&self) -> bool {
-        matches!(self.phase, Phase::Editing(_, Some(Trouble::Unanswered)))
+        matches!(
+            self.phase,
+            Phase::Editing(_, Some(Trouble::Unanswered(_)))
+                | Phase::Rereading(_, Trouble::Unanswered(_), _)
+        )
     }
 
-    /// Asks before the user's edits are lost; `then` runs once they agree.
-    fn ask_to_discard(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-        then: fn(&mut Self, &mut Window, &mut Context<'_, Self>),
-    ) {
-        let view = cx.entity().downgrade();
-        Confirmation {
-            icon: Lucide::Trash,
-            stakes: Stakes::Loss,
-            title: "Discard changes?".into(),
+    /// The user's edits, as a question before they are lost says it.
+    fn edits(&self) -> Loss {
+        Loss {
+            title: "Discard changes?",
             consequence: if self.unanswered() {
-                "Your edits to this file may not have been saved.".into()
+                "Your edits to this file may not have been saved."
             } else {
-                "Your edits to this file haven't been saved.".into()
+                "Your edits to this file haven't been saved."
             },
-            confirm: "Discard".into(),
+            confirm: "Discard",
         }
-        .ask(window, cx, move |window, cx| {
-            let _ = view.update(cx, |this, cx| then(this, window, cx));
-        });
     }
 
-    fn close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.closed = true;
-        if let Some(dialog) = self.dialog {
-            window.close_dialog_by_id(dialog, cx);
-        }
+    /// The file a save now would add beside the one the dialog has.
+    fn another(&self, over: &FileText<R>, cx: &App) -> Option<Another<R>> {
+        let text = self.text.read(cx).value();
+        self.beside.as_ref()?.another(over, &text, cx)
     }
 
     /// Whether there is nothing to write: no file, and no text for one.
@@ -389,13 +476,141 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             && self.text.read(cx).value().is_empty()
     }
 
-    /// Writes the text over the file it was read from.
+    /// Writes the text over the file it was read from, once it is known
+    /// what became of a save whose answer was lost.
     fn save(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Phase::Editing(base, _) = &self.phase else {
+        let Phase::Editing(base, trouble) = &self.phase else {
             return;
         };
         let base = base.clone();
-        self.write(base, window, cx);
+        if !matches!(trouble, Some(Trouble::Unanswered(_))) {
+            self.write(base, window, cx);
+            return;
+        }
+        let read = self.lost.as_ref().and_then(|lost| (lost.target.read)(cx));
+        let Some(read) = read else {
+            let away = Trouble::Unanswered(Some(DISCONNECTED.into()));
+            self.edit_again(away, window, cx);
+            return;
+        };
+        self.checking = None;
+        self.reread(Some(read), window, cx, |this, now, window, cx| {
+            this.settled(now, Then::Save, window, cx);
+        });
+    }
+
+    /// Reads the file, if the machine is back, to find out what became of a
+    /// save whose answer was lost, while the user goes on editing.
+    fn check(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if !matches!(self.phase, Phase::Editing(_, Some(Trouble::Unanswered(_)))) {
+            return;
+        }
+        if self.checking.is_some() {
+            self.check_again = true;
+            return;
+        }
+        let read = self.lost.as_ref().and_then(|lost| (lost.target.read)(cx));
+        let Some(read) = read else {
+            return;
+        };
+        self.check_again = false;
+        self.checking = Some(cx.spawn_in(window, async move |this, cx| {
+            let now = read.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.checking = None;
+                let why = match now {
+                    Ok(now) => {
+                        this.settled(Ok(now), Then::Wait, window, cx);
+                        return;
+                    }
+                    Err(why) => why,
+                };
+                if this.check_again {
+                    this.check(window, cx);
+                } else if let Phase::Editing(_, Some(Trouble::Unanswered(Some(said)))) =
+                    &mut this.phase
+                {
+                    // What a Save said of it may no longer be why.
+                    *said = why;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// The file is as `now` reads it, which says what became of the save
+    /// whose answer was lost; one that can't be read says nothing.
+    fn settled(
+        &mut self,
+        now: Result<FileText<R>, SharedString>,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (Some(lost), Some(base)) = (self.lost.take(), self.base().cloned()) else {
+            return;
+        };
+        let now = match now {
+            Ok(now) => now,
+            Err(why) => {
+                self.lost = Some(lost);
+                self.edit_again(Trouble::Unanswered(Some(why)), window, cx);
+                return;
+            }
+        };
+        match lost.became(&now) {
+            Became::Landed => self.landed(now, lost, then, window, cx),
+            Became::Untouched => {
+                self.lost = Some(lost);
+                let dropped = "The connection dropped before Rho wrote it. Save again.";
+                self.edit_again(Trouble::Said(dropped.into()), window, cx);
+                if then == Then::Save {
+                    self.write(base, window, cx);
+                }
+            }
+            Became::Changed => self.conflicts(&lost, Trouble::Changed, window, cx),
+            Became::Gone => self.conflicts(&lost, Trouble::Gone, window, cx),
+        }
+    }
+
+    /// The file `sent` was for isn't as it was: the ways on from there are
+    /// about that one, which may not be where the dialog read its own.
+    fn conflicts(
+        &mut self,
+        sent: &Sent<R>,
+        trouble: Trouble,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.read = Rc::clone(&sent.target.read);
+        self.edit_again(trouble, window, cx);
+    }
+
+    /// `sent` landed, as `now` shows. Without a change since, all is saved;
+    /// else the user goes on from there.
+    fn landed(
+        &mut self,
+        now: FileText<R>,
+        sent: Sent<R>,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.read = sent.target.read;
+        self.opened = sent.shown;
+        self.is_new = false;
+        if let Some(beside) = &self.beside {
+            beside.saved(&now, window, cx);
+        }
+        self.phase = Phase::Editing(now.clone(), None);
+        if !self.is_edited(cx) {
+            exit::close(self, window, cx);
+        } else if then == Then::Save && self.another(&now, cx).is_none() {
+            self.write(now, window, cx);
+        } else {
+            exit::take_back(self, window, cx);
+        }
+        cx.notify();
     }
 
     /// Writes the text over the file as `over` found it. Unless it lands,
@@ -410,71 +625,168 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             .as_ref()
             .is_none_or(|beside| beside.ready(&shown, cx));
         if !ready || self.nothing_to_save(cx) {
+            exit::take_back(self, window, cx);
             self.phase = Phase::Editing(base, None);
             cx.notify();
             return;
         }
+        // Whether this lands or not, the user goes on from the version they
+        // agreed to replace. A file made anew keeps the old one's text here,
+        // to end its lines as that did.
+        let base = FileText {
+            text: over.text.clone().or(base.text),
+            revision: over.revision.clone(),
+        };
+        let over = match self.another(&over, cx) {
+            Some(another) => FileText {
+                text: None,
+                revision: another.absent,
+            },
+            None => over,
+        };
         let ends = over.text.as_deref().or(base.text.as_deref());
         let text = ends.map_or(LineEnds::Lf, LineEnds::of).saved(&shown);
+        let target = self
+            .beside
+            .as_ref()
+            .and_then(|beside| beside.target(&over, &shown, cx))
+            .unwrap_or_else(|| Target {
+                read: Rc::clone(&self.read),
+                holds: Rc::new(|_| true),
+            });
         let task = match save(&over, text.clone(), cx) {
             Ok(task) => task,
-            Err(unsent) => {
-                let trouble = match unsent {
-                    Unsent::Disconnected if self.unanswered() => Trouble::Unanswered,
-                    Unsent::Disconnected => Trouble::Said(DISCONNECTED.into()),
-                    Unsent::Because(why) => Trouble::Said(why),
-                };
-                self.phase = Phase::Editing(base, Some(trouble));
+            Err(why) => {
+                exit::take_back(self, window, cx);
+                self.phase = Phase::Editing(base, Some(Trouble::Said(why)));
                 cx.notify();
                 return;
             }
         };
-        self.phase = Phase::Busy(base);
+        let sent = Sent {
+            over,
+            text,
+            shown,
+            target,
+        };
+        self.phase = Phase::Saving(base);
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let saved = match task.await {
-                Ok(()) => Ok(()),
-                Err(Unsaved::Refused(why)) => Err(Trouble::Said(why)),
-                Err(Unsaved::Unanswered) => Err(Trouble::Unanswered),
-                Err(Unsaved::Changed) => {
-                    let now = read_again(&this, cx).await;
-                    this.read_with(cx, |this, _| this.landed(now, &over, &text))
-                        .unwrap_or(Err(Trouble::Changed))
+        // Kit drops the dialog's content once it closes; the save still
+        // answers to it.
+        let view = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let refused = match task.await {
+                Ok(()) => {
+                    let _ = view.update_in(cx, exit::close);
+                    return;
                 }
+                Err(Unsaved::Unanswered) => {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        // The question before it closed said as much.
+                        if this.exit.is_closed() {
+                            return;
+                        }
+                        this.lost = Some(sent);
+                        this.edit_again(Trouble::Unanswered(None), window, cx);
+                        this.check(window, cx);
+                    });
+                    return;
+                }
+                Err(refused) => refused,
             };
-            let _ = this.update_in(cx, |this, window, cx| match saved {
-                Ok(()) => this.close(window, cx),
-                Err(trouble) => this.edit_again(trouble, cx),
-            });
+            Self::refused(&view, &sent, refused, cx).await;
         })
         .detach();
     }
 
-    /// Whether the file, as `now` reads it, holds `text` after all, though
-    /// the daemon refused to write it over `over`: as when the answer to an
-    /// earlier save was lost with its connection. If not, what became of it.
-    fn landed(
-        &self,
-        now: Result<FileText<R>, SharedString>,
-        over: &FileText<R>,
-        text: &str,
-    ) -> Result<(), Trouble> {
-        let now = now.map_err(Trouble::Said)?;
-        // With more than text to save, only its `Save` can tell.
-        if now.text.as_deref() == Some(text) && self.beside.is_none() {
-            Ok(())
-        } else if now.revision == over.revision {
-            let busy = "Another Rho is changing the file. Save again in a moment.";
-            Err(Trouble::Said(busy.into()))
-        } else if now.text.is_none() {
-            Err(Trouble::Gone)
-        } else {
-            Err(Trouble::Changed)
+    /// Whether the dialog closed before its save was `refused`: then a
+    /// notice says so, and nothing more is sent.
+    fn left(&self, refused: &Unsaved, window: &mut Window, cx: &mut App) -> bool {
+        if self.exit.is_closed() {
+            let why = match refused {
+                Unsaved::Refused(why) => why.clone(),
+                Unsaved::Changed | Unsaved::Unanswered => {
+                    "It changed after you opened it, or another Rho is changing it.".into()
+                }
+            };
+            failure::tell("Couldn't save the file", why, window, cx);
         }
+        self.exit.is_closed()
+    }
+
+    /// Finds out why `sent` was refused, and says so.
+    async fn refused(
+        view: &Entity<Self>,
+        sent: &Sent<R>,
+        refused: Unsaved,
+        cx: &mut AsyncWindowContext,
+    ) {
+        // Perhaps since an earlier save, whose answer was lost, landed
+        // only now.
+        let read = view.update_in(cx, |this, window, cx| {
+            if this.left(&refused, window, cx) {
+                return Err(());
+            }
+            let lost = this.lost.as_ref();
+            Ok(lost.and_then(|lost| (lost.target.read)(cx)))
+        });
+        let Ok(Ok(read)) = read else {
+            return;
+        };
+        if let Some(read) = read {
+            let now = read.await;
+            let went_on = view.update_in(cx, |this, window, cx| {
+                if this.left(&refused, window, cx) {
+                    return true;
+                }
+                let Ok(now) = now else {
+                    return false;
+                };
+                let Some(lost) = this.lost.take() else {
+                    return false;
+                };
+                if !matches!(lost.became(&now), Became::Landed) {
+                    this.lost = Some(lost);
+                    return false;
+                }
+                this.landed(now, lost, Then::Save, window, cx);
+                true
+            });
+            if went_on.unwrap_or(true) {
+                return;
+            }
+        }
+        let now = match &refused {
+            Unsaved::Refused(why) => Err(why.clone()),
+            Unsaved::Changed | Unsaved::Unanswered => {
+                match view.update_in(cx, |_, _, cx| (sent.target.read)(cx)) {
+                    Ok(read) => answered(read).await,
+                    Err(_) => return,
+                }
+            }
+        };
+        let _ = view.update_in(cx, |this, window, cx| {
+            if this.left(&refused, window, cx) {
+                return;
+            }
+            let trouble = match now.map(|now| sent.became(&now)) {
+                // It holds the text all the same, whoever wrote it.
+                Ok(Became::Landed) => return exit::close(this, window, cx),
+                Ok(Became::Untouched) => {
+                    let busy = "Another Rho is changing the file. Save again in a moment.";
+                    Trouble::Said(busy.into())
+                }
+                Ok(Became::Gone) => return this.conflicts(sent, Trouble::Gone, window, cx),
+                Ok(Became::Changed) => return this.conflicts(sent, Trouble::Changed, window, cx),
+                Err(why) => Trouble::Said(why),
+            };
+            this.edit_again(trouble, window, cx);
+        });
     }
 
     /// Back to editing the text as it is, with why it wasn't saved.
-    fn edit_again(&mut self, trouble: Trouble, cx: &mut Context<'_, Self>) {
+    fn edit_again(&mut self, trouble: Trouble, window: &mut Window, cx: &mut Context<'_, Self>) {
+        exit::take_back(self, window, cx);
         if let Some(base) = self.base().cloned() {
             self.phase = Phase::Editing(base, Some(trouble));
         }
@@ -486,57 +798,72 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     fn load_new(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let beside_lost = self.beside.as_ref().is_some_and(|it| it.load_loses(cx));
         if self.text_edited(cx) || beside_lost {
-            self.ask_to_discard(window, cx, Self::load);
+            let edits = self.edits();
+            exit::ask(self, edits, window, cx, Self::load);
         } else {
             self.load(window, cx);
         }
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.reread(window, cx, |this, now, window, cx| {
-            if now.text.is_some() {
+        let read = (self.read)(cx);
+        self.reread(read, window, cx, |this, now, window, cx| match now {
+            Ok(now) if now.text.is_some() => {
+                this.is_new = false;
+                this.lost = None;
                 this.show(now, window, cx);
                 cx.notify();
-            } else {
-                this.edit_again(Trouble::Gone, cx);
             }
+            Ok(_) => this.edit_again(Trouble::Gone, window, cx),
+            Err(why) => this.edit_again(Trouble::Said(why), window, cx),
         });
     }
 
     /// Writes the user's text over the file as it is now.
     fn overwrite(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let gone = matches!(self.phase, Phase::Editing(_, Some(Trouble::Gone)));
-        self.reread(window, cx, move |this, now, window, cx| {
+        let read = (self.read)(cx);
+        self.reread(read, window, cx, move |this, now, window, cx| match now {
             // The user agreed to make the file anew, not to replace one.
-            if gone && now.text.is_some() {
-                this.edit_again(Trouble::Changed, cx);
-            } else {
-                this.write(now, window, cx);
+            Ok(now) if gone && now.text.is_some() => {
+                this.edit_again(Trouble::Changed, window, cx);
             }
+            Ok(now) => match this.another(&now, cx) {
+                // Someone's own by now, which a save can't rename.
+                Some(Another { saved, adds, .. }) => {
+                    let kept = format!("The file is {saved} now, so {adds} can't replace it.");
+                    this.edit_again(Trouble::Said(kept.into()), window, cx);
+                }
+                None => this.write(now, window, cx),
+            },
+            Err(why) => this.edit_again(Trouble::Said(why), window, cx),
         });
     }
 
-    /// Reads the file again, and hands it to `then`; when it can't be read,
-    /// says why over the user's text.
+    /// Hands what `read`, of the file again, finds to `then`.
     fn reread(
         &mut self,
+        read: Option<Reading<R>>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-        then: impl FnOnce(&mut Self, FileText<R>, &mut Window, &mut Context<'_, Self>) + 'static,
+        then: impl FnOnce(
+                &mut Self,
+                Result<FileText<R>, SharedString>,
+                &mut Window,
+                &mut Context<'_, Self>,
+            ) + 'static,
     ) {
-        let Phase::Editing(base, _) = &self.phase else {
-            return;
+        self.phase = match std::mem::replace(&mut self.phase, Phase::Reading) {
+            Phase::Editing(base, Some(trouble)) => {
+                let task = cx.spawn_in(window, async move |this, cx| {
+                    let now = answered(read).await;
+                    let _ = this.update_in(cx, |this, window, cx| then(this, now, window, cx));
+                });
+                Phase::Rereading(base, trouble, task)
+            }
+            phase => phase,
         };
-        self.phase = Phase::Busy(base.clone());
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let now = read_again(&this, cx).await;
-            let _ = this.update_in(cx, |this, window, cx| match now {
-                Ok(now) => then(this, now, window, cx),
-                Err(why) => this.edit_again(Trouble::Said(why), cx),
-            });
-        })
-        .detach();
     }
 
     fn id(&self, part: &str) -> SharedString {
@@ -554,15 +881,23 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             }
             Phase::Unread(why) => ("Not read", why),
             Phase::Editing(_, Some(Trouble::Said(why))) => ("Not saved", why),
-            Phase::Editing(_, Some(Trouble::Unanswered)) => {
+            Phase::Editing(_, Some(Trouble::Unanswered(why))) => {
                 let title = Some("This may not have saved");
-                let why = "The connection dropped first. Save again once it's back.";
+                let dropped = || "The connection dropped first.".into();
+                let why = why.clone().unwrap_or_else(dropped);
                 let unsure = alerted(id, AlertVariant::Warning, title, why);
                 return Some(unsure.into_any_element());
             }
             Phase::Editing(_, Some(Trouble::Changed)) => return Some(self.changed(cx)),
             Phase::Editing(_, Some(Trouble::Gone)) => return Some(self.gone(cx)),
-            Phase::Editing(_, None) | Phase::Busy(_) => return None,
+            Phase::Editing(base, None) => {
+                let another = self.another(base, cx)?;
+                let title = format!("Already saved as {}", another.saved);
+                let why = format!("Save adds {} beside it.", another.adds);
+                let beside = alerted(id, AlertVariant::Warning, Some(&title), why);
+                return Some(beside.into_any_element());
+            }
+            Phase::Rereading(..) | Phase::Saving(_) => return None,
         };
         Some(alerted(id, AlertVariant::Error, Some(title), why.clone()).into_any_element())
     }
@@ -574,11 +909,12 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             .label("Load new version")
             .on_click(cx.listener(|this, _, window, cx| this.load_new(window, cx)));
         let overwrite = self.overwriter("Overwrite", cx);
-        self.conflict(
-            "The file changed after you opened it.",
-            vec![load, overwrite],
-            cx,
-        )
+        let text = if self.is_new {
+            "There is another file in its place now."
+        } else {
+            "The file changed after you opened it."
+        };
+        self.conflict(text, vec![load, overwrite], cx)
     }
 
     fn gone(&self, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -642,30 +978,17 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
 }
 
 /// What `read` found, or why it couldn't.
-async fn answered<R: 'static>(
-    read: Option<Task<Result<FileText<R>, SharedString>>>,
-) -> Result<FileText<R>, SharedString> {
+async fn answered<R: 'static>(read: Option<Reading<R>>) -> Result<FileText<R>, SharedString> {
     match read {
         Some(read) => read.await,
         None => Err(DISCONNECTED.into()),
     }
 }
 
-/// The file `editor` edits, as it is now.
-async fn read_again<R: Clone + PartialEq + 'static>(
-    editor: &WeakEntity<FileEditor<R>>,
-    cx: &mut AsyncApp,
-) -> Result<FileText<R>, SharedString> {
-    let read = editor
-        .update(cx, |this, cx| (this.read)(cx))
-        .unwrap_or(None);
-    answered(read).await
-}
-
 impl<R: Clone + PartialEq + 'static> Render for FileEditor<R> {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let editable = self.save.is_some();
-        let busy = matches!(self.phase, Phase::Busy(_));
+        let busy = matches!(self.phase, Phase::Rereading(..) | Phase::Saving(_));
         let editing = matches!(self.phase, Phase::Editing(..));
         // A file shown read-only closes as any dialog does.
         let footer = editable.then(|| {
@@ -674,8 +997,9 @@ impl<R: Clone + PartialEq + 'static> Render for FileEditor<R> {
                     Button::new(self.id("-cancel"))
                         .outline()
                         .label("Cancel")
-                        .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.close(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            exit::cancel(this, window, cx);
+                        })),
                 )
                 .child(
                     Button::new(self.id("-save"))

@@ -10,7 +10,7 @@ use gpui_kit::{App, Entity};
 use crate::{
     configured::Configured,
     machines::MachineId,
-    settings_view::file_dialog::{FileDialog, FileText, Unsent},
+    settings_view::file_dialog::{FileDialog, FileText, DISCONNECTED},
 };
 
 /// The dialog of the user's hooks file on `machine`, titled `title`.
@@ -43,10 +43,9 @@ pub(super) fn dialog(
             });
             saved.ok_or_else(|| {
                 if configured.read(cx).hooks_busy(&machine) {
-                    let why = "A change to a hook is on its way; save once it lands.";
-                    Unsent::Because(why.into())
+                    "A change to a hook is on its way; save once it lands.".into()
                 } else {
-                    Unsent::Disconnected
+                    DISCONNECTED.into()
                 }
             })
         })
@@ -55,7 +54,7 @@ pub(super) fn dialog(
         ids: "hooks-file",
         title,
         read,
-        save: Some(save),
+        save: Some((configured.clone(), save)),
         beside: None,
     }
 }

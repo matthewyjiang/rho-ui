@@ -49,7 +49,7 @@ use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
 pub(crate) use mcp::{McpChange, Notice as McpNotice};
 pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
-pub(crate) use skills::{Deletable, OwnSkill, SkillKey};
+pub(crate) use skills::{Deletable, OwnSkill, Place, SkillKey};
 
 /// Why a file's daemon didn't write it.
 pub(crate) enum Unsaved {

@@ -1,8 +1,12 @@
 //! Settings → Skills: the skills a machine's sessions find
 //! (`fake_daemon/skills.rs`), and what the page changes of the user's own.
 
-use rho_ui_core::{fake_daemon::SkillMethods, SkillFolder};
+use rho_ui_core::{
+    fake_daemon::{SkillMethods, SkillPlace},
+    SkillFolder,
+};
 
+use super::ask_first::question;
 use super::configured::{retype, reveal, scroll_page, wait_gone, End};
 use super::narrow_window::is_in_settings;
 use super::prompts::{editable, narrow, open_file, save_fails};
@@ -13,7 +17,7 @@ const TEXT: &str = "skill-file-text";
 const AGENTS: SkillFolder = SkillFolder::Agents;
 
 /// Opens Settings → Skills, against `script`, with project /w/a to pick.
-fn open_skills(name: &'static str, script: Script) -> Harness {
+pub(super) fn open_skills(name: &'static str, script: Script) -> Harness {
     let daemon = FakeDaemon::start(script);
     let projects = Projects::of(["/w/a"]);
     let mut ui = Harness::open(name, daemon.target(), Some(daemon), projects);
@@ -28,7 +32,7 @@ fn open_skills(name: &'static str, script: Script) -> Harness {
 }
 
 /// The `SKILL.md` of the user's shared skill `name`.
-fn skill_md(ui: &Harness, name: &str) -> Option<String> {
+pub(super) fn skill_md(ui: &Harness, name: &str) -> Option<String> {
     let bytes = ui.fake().skill_files(AGENTS, name)?.remove("SKILL.md")?;
     Some(String::from_utf8(bytes).expect("UTF-8"))
 }
@@ -221,6 +225,50 @@ fn a_skill_is_deleted_only_as_it_was_shown() {
     ask_to_delete(&mut ui, "skill/agents/release-notes/menu");
     ui.click("confirm-ok");
     told(&mut ui, "Couldn't delete release-notes", "halfway");
+}
+
+/// The question claims no more than the machine says of the folder: a link to
+/// a folder is told from a real one whose `SKILL.md` is a link, which Rho
+/// refuses to delete where it can't list it whole, and so isn't asked about.
+#[test]
+fn a_skills_delete_says_only_what_is_known_of_its_folder() {
+    const MENU: &str = "skill/agents/pdf-tools/menu";
+    let asked = |ui: &mut Harness| {
+        let said = question(ui);
+        ["can't tell", "only the link", "deletes the folder"]
+            .into_iter()
+            .find(|part| said.contains(part))
+            .unwrap_or_else(|| panic!("no question in {said:?}"))
+    };
+    let mut ui = open_skills("skills-delete-known", Script::default());
+    ask_to_delete(&mut ui, "skill/agents/team-style/menu");
+    assert_eq!(asked(&mut ui), "only the link");
+    ui.click("confirm-cancel");
+    ui.settle();
+
+    // Its target is named as a folder might be.
+    let target = PathBuf::from("/home/me/dotfiles/pdf-tools");
+    let unlistable = [None, Some(target.clone())].map(SkillPlace::Unlistable);
+    for (step, place) in ["unlistable", "unlistable-linked"]
+        .into_iter()
+        .zip(unlistable)
+    {
+        ui.fake().place_skill(AGENTS, "pdf-tools", place);
+        reveal(&mut ui, MENU);
+        ui.click(MENU);
+        click_menu_item(&mut ui, "Delete…");
+        told(&mut ui, "Couldn't delete pdf-tools", step);
+        ui.act(|window, _| assert!(!is_visible(window, "confirm-ok"), "isn't asked"));
+    }
+
+    let broken = SkillPlace::BrokenLink(target);
+    ui.fake().place_skill(AGENTS, "pdf-tools", broken);
+    ask_to_delete(&mut ui, MENU);
+    shots(&mut ui, "unknown");
+    assert_eq!(asked(&mut ui), "can't tell");
+    ui.click("confirm-cancel");
+    ui.settle();
+    assert!(ui.fake().skill_files(AGENTS, "pdf-tools").is_some());
 }
 
 /// A delete whose answer is lost, as Rho restarts, may have landed, as this

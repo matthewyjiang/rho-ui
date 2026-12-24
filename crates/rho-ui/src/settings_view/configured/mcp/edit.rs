@@ -16,20 +16,15 @@ mod view;
 
 use std::cell::Cell;
 
-use gpui_kit::component::{
-    dialog::DialogEntrance,
-    input::{InputEvent, InputState},
-    WindowExt as _,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Task, Window,
 };
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
-use crate::failure;
 use crate::settings_view::configured::form::Tried;
+use crate::settings_view::exit::{self, Exit, Leaves};
 use crate::{
     auths::Auths,
     configured::{Configured, Outcome},
@@ -129,8 +124,7 @@ pub(super) struct ServerForm {
     /// Whether Save or Test connection was tried, after which every
     /// problem shows.
     tried: Tried,
-    /// Whether the dialog closed, so a late answer doesn't close another.
-    closed: bool,
+    exit: Exit,
     test: Test,
     _edits: Vec<Subscription>,
 }
@@ -144,26 +138,24 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
     let view = cx.new(|cx| ServerForm::new(target, opened, window, cx));
     let focus = view.read(cx).first_focus(cx);
     let initial_focus = Cell::new(true);
-    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
+    exit::open(view, window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
-        let (content, closing) = (view.clone(), view.downgrade());
-        // A save under way can't be cancelled: it closes the dialog
-        // itself, or says why it failed there.
-        let saving = matches!(view.read(cx).phase, Phase::Saving);
         dialog
-            .keyboard(!saving)
-            .overlay_closable(!saving)
-            .close_button(!saving)
-            .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
-            .on_close(move |_, _, cx| {
-                let _ = closing.update(cx, |this, _| this.closed = true);
-            })
-            .content(move |body, _, _| body.child(content.clone()))
     });
+}
+
+impl Leaves for ServerForm {
+    fn exit(&mut self) -> &mut Exit {
+        &mut self.exit
+    }
+
+    fn is_saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving)
+    }
 }
 
 impl ServerForm {
@@ -214,7 +206,7 @@ impl ServerForm {
             headers,
             phase: Phase::Editing(None),
             tried: Tried::Not,
-            closed: false,
+            exit: Exit::default(),
             test: Test::Idle,
             _edits: edits,
         }
@@ -344,25 +336,24 @@ impl ServerForm {
         cx.spawn_in(window, async move |_, cx| {
             let outcome = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                match outcome {
-                    Outcome::Done(_) if this.closed => {}
+                let saved = match outcome {
+                    Outcome::Done(_) if this.exit.is_closed() => return,
                     // The notice heads the group with what it did.
                     Outcome::Done(_) => {
-                        this.closed = true;
                         crate::view_focus::secret_over(cx);
-                        window.close_dialog(cx);
                         if let Some(identity) = sign_in {
                             let target = this.target.clone();
                             window.defer(cx, move |window, cx| {
                                 target.sign_in(&identity, window, cx);
                             });
                         }
+                        Ok(())
                     }
-                    Outcome::Failed(why) if this.closed => {
-                        // The dialog is gone; say it somewhere.
-                        failure::tell("Couldn't save the server", why, window, cx);
-                    }
-                    Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
+                    Outcome::Failed(why) => Err(why),
+                };
+                let title = "Couldn't save the server";
+                if let Some(why) = exit::answered(this, saved, title, window, cx) {
+                    this.phase = Phase::Editing(Some(why));
                 }
                 cx.notify();
             });
@@ -405,11 +396,6 @@ impl ServerForm {
         });
         self.test = Test::Running { _task: task };
         cx.notify();
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.closed = true;
-        window.close_dialog(cx);
     }
 
     fn set_runs(&mut self, runs: McpRuns, cx: &mut Context<'_, Self>) {
