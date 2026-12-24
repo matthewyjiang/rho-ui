@@ -398,12 +398,21 @@ impl Overview {
 
     /// Only the machines that sync: what one that stopped last had isn't
     /// shared any more.
-    #[must_use]
-    pub fn only_syncing(&self) -> Self {
+    fn only_syncing(&self) -> Self {
         let syncing = self.syncing();
         self.only(|machine| {
             let mut ids = syncing.iter().map(|syncing| syncing.machine.as_ref());
             ids.any(|id| id == Some(&machine.id))
+        })
+    }
+
+    /// All but the machines that don't answer and are known to have stopped
+    /// since they were read.
+    #[must_use]
+    pub fn without_stopped(&self) -> Self {
+        self.only(|machine| {
+            let stopped = || machine.daemon().is_some_and(|id| self.stopped(id));
+            matches!(machine.reach, Reach::Read(_)) || !stopped()
         })
     }
 

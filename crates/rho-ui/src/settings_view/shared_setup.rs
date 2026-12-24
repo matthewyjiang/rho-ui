@@ -857,7 +857,8 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         [one] => format!(" {one} keeps its current settings."),
         several => format!(" {} keep their current settings.", listed(several)),
     };
-    let warned = overview.may_restore_bypass();
+    let setup = entity.read(cx).shared_setup.setup.clone();
+    let warned = setup.read(cx).may_restore_bypass(cx);
     let bypass = warned
         .then(|| format!("A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}").into());
     let consequence = format!("Machines stop syncing and get back their previous settings.{kept}");
@@ -870,10 +871,9 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         confirm: "Restore".into(),
     }
     .ask_warning(bypass, window, cx, move |window, cx| {
-        // A machine left Bypass while the question was open, so restoring
-        // would turn it on again, which the question didn't say.
-        let now = view.upgrade().map(|entity| entity.read(cx).overview(cx));
-        if !warned && now.is_some_and(|now| now.may_restore_bypass()) {
+        // Something changed while the question was open, so restoring may
+        // turn Bypass on, which the question didn't say.
+        if !warned && setup.read(cx).may_restore_bypass(cx) {
             ask_to_restore(&view, window, cx);
             return;
         }

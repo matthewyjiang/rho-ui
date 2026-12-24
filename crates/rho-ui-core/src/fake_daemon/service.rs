@@ -2826,6 +2826,8 @@ impl SettingsService for Fake {
         &self,
         _: SharedGetParams,
     ) -> Result<(SharedSetup, tokio::sync::watch::Receiver<()>), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedReads).arrive();
+        hold::released(wait).await?;
         self.lock().shared_get()
     }
 

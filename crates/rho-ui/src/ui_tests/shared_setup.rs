@@ -488,12 +488,20 @@ fn a_restore_that_lost_a_machine_changes_nothing() {
     ui.wait_until("nothing left to say", |window, _, _| {
         !is_visible(window, "sync-settings-left")
     });
+    // Nobody asked for another restore since.
+    node0.stop();
+    ui.wait_until("node0 stopped again", |_, cx, app| {
+        app.machine_status(&MachineId::remote("node0"), cx) == Some(MachineStatus::Stopped)
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left")));
 }
 
-/// Restoring may turn Bypass on where a machine left it while the question
-/// was open, so the question is asked again, with what Bypass allows.
+/// A machine changed while the restore question was open, and hasn't said yet
+/// whether it left Bypass, which restoring would turn on again: the question
+/// is asked again, with what Bypass allows.
 #[test]
-fn a_restore_asks_again_once_it_would_turn_bypass_on() {
+fn a_restore_asks_again_once_it_may_turn_bypass_on() {
     let (local, node0) = (
         machine(SharedSettings::Served),
         machine(SharedSettings::Served),
@@ -505,18 +513,19 @@ fn a_restore_asks_again_once_it_would_turn_bypass_on() {
     futures::executor::block_on(sync_both(&local, &node0));
     let mut ui = open("shared-setup-anew", local, &[("node0", Some(&node0))]);
     open_experimental(&mut ui);
-    ui.wait_until("both syncing", |window, _, _| {
-        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    let may_restore_bypass =
+        |cx: &App| SharedSetup::opened(cx).map(|setup| setup.may_restore_bypass(cx));
+    ui.wait_until("both read", |window, cx, _| {
+        is_usable(window, "sync-settings-restore") && may_restore_bypass(cx) == Some(false)
     });
     ui.click("sync-settings-restore");
     ui.settle();
     ui.act(|window, _| assert!(!is_visible(window, "confirm-warning")));
 
+    node0.hold(Answers::SharedReads);
     node0.edit_agent_setting(PERMISSION_MODE, mode("plan"));
-    // Has it read again.
-    node0.set_file_trouble(None);
-    ui.wait_until("node0 read in Plan", |_, cx, _| {
-        SharedSetup::known(cx).is_some_and(|known| known.may_restore_bypass())
+    ui.wait_until("node0 being read", |_, cx, _| {
+        may_restore_bypass(cx) == Some(true)
     });
     ui.click("confirm-ok");
     ui.wait_until("the question with its warning", |window, _, _| {
@@ -524,6 +533,7 @@ fn a_restore_asks_again_once_it_would_turn_bypass_on() {
     });
     ui.settle();
     assert!(node0.shares_settings() && ui.fake().shares_settings());
+    node0.release(Answers::SharedReads);
     ui.click("confirm-ok");
     ui.wait_until("both stopped", |window, _, _| {
         !is_visible(window, "sync-settings-status")
