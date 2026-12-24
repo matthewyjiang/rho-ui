@@ -2,6 +2,7 @@
 //! comparing machines, having them sync, stopping and restoring. The rules
 //! behind it are tested in rho-ui-core (`tests/shared_setup.rs`).
 
+use gpui_kit::{point, ScrollDelta};
 use rho_ui_core::{
     agent_settings::SettingValue,
     fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
@@ -11,6 +12,7 @@ use rho_ui_core::{
 
 use super::configured::{scroll_page, End};
 use super::remote_machines::socket;
+use super::short_dialogs::{is_in_dialog, STRIP};
 use super::*;
 use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS, shared_setup::SharedSetup};
 
@@ -425,6 +427,49 @@ fn a_machine_lost_during_the_stop_can_be_given_up() {
     ui.wait_until("nothing left to say", |window, _, _| {
         !is_visible(window, "sync-settings-left-node0")
     });
+}
+
+/// Above a phone's keyboard the question scrolls to what sharing Bypass
+/// does, and on to its buttons.
+#[test]
+fn a_question_before_a_sync_scrolls_to_its_warning_and_buttons() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    local.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+    node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    local.link_with(&node0);
+    let mut ui = open("shared-setup-short", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("sync-settings-open");
+    ui.wait_until("node0 compared", |window, _, _| {
+        tick(window, "sync-machine-node0") == (Some(true), true)
+    });
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Bypass");
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    scale_window(&mut ui, 100, STRIP);
+    shots(&mut ui, "strip");
+
+    let mut seen = [false; 2];
+    for _ in 0..20 {
+        for (seen, id) in seen
+            .iter_mut()
+            .zip(["sync-bypass", "sync-settings-confirm"])
+        {
+            *seen |= is_in_dialog(&mut ui, id);
+        }
+        let down = ScrollDelta::Pixels(point(px(0.), px(-15.)));
+        // Settings is the dialog under it.
+        ui.act(|window, cx| window.within("dialog-1").scroll("surface", down, cx));
+        ui.settle();
+    }
+    shots(&mut ui, "strip-end");
+    assert_eq!(seen, [true; 2], "the warning, then the button");
 }
 
 /// A machine that was away when the others stopped still syncs until it

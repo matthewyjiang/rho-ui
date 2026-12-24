@@ -195,7 +195,7 @@ impl SessionView {
                 .centered()
                 .title(title.clone())
                 .w(window.rem_size() * 34.)
-                .content(move |body, _, _| body.child(content.clone()))
+                .child(content)
         });
         // Else Kit focuses the first control, which is Revoke if the status
         // arrives before the first frame.

@@ -165,14 +165,14 @@ pub(crate) fn open(
             state.update(cx, |state, cx| state.focus(window, cx));
         }
         let view = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .w(window.rem_size() * WIDTH_REMS)
-            .p_0()
-            .content(move |content, _, _| {
-                let search = v_flex().id("session-search").test_support().min_h_0();
-                content.child(search.child(view.clone()))
-            })
+            .p_0();
+        crate::confirm::holding(dialog, move || {
+            let search = v_flex().id("session-search").test_support().min_h_0();
+            search.child(view.clone())
+        })
     });
     Some(palette)
 }

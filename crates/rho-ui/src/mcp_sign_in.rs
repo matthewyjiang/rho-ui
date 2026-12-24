@@ -180,7 +180,7 @@ pub(crate) fn open(
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, McpSignIn::cancel);
             })
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     // Subscribed first, so a sign-in refused at once still closes it.
     let back = match cx.try_global::<ReturnPage>() {

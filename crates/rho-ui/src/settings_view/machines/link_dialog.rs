@@ -123,7 +123,7 @@ pub(super) fn open(
             .entrance(DialogEntrance::Fade)
             .title(title)
             .w(window.rem_size() * WIDTH_REMS)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     if let Some(confirm) = confirm {
         confirm.focus(window, cx);

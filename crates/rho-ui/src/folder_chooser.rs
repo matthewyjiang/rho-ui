@@ -58,6 +58,7 @@ use crate::{
     },
     menus::DropdownMenu as _,
     repo,
+    window_fit::Room,
     workspaces::{self, Workspaces},
 };
 
@@ -126,6 +127,9 @@ const ADDS_NAME: (f32, f32) = (0.6, 6.);
 /// The narrowest the Adds line's folder shows, in rems: enough for more
 /// than its last segment.
 const ADDS_PARENT_REMS: f32 = 10.;
+/// The narrowest the Adds line beside the buttons, in rems: its parts at
+/// theirs. With less, the buttons go under it.
+const ADDS_REMS: f32 = 20.;
 /// The room the path bar keeps to type in, however long the path.
 const TYPING_REMS: f32 = 8.;
 /// The nav buttons and their gaps before the path bar: three 2 rem
@@ -242,7 +246,7 @@ pub(crate) fn open(
             .entrance(DialogEntrance::Fade)
             .w(dialog_width(window, cx))
             .close_button(false)
-            .content(move |content, _, _| content.child(view.clone()))
+            .child(view)
     });
 }
 
@@ -917,6 +921,7 @@ impl FolderChooser {
     fn render_folders_heading(&self, window: &Window, cx: &App) -> impl IntoElement {
         let delegate = self.list.read(cx).delegate();
         let count = delegate.count();
+        let on_phone = Room::of(window) == Room::Page && crate::keys::by_touch(cx);
         let hint = |action: &dyn gpui_kit::Action, what: &'static str| {
             h_flex()
                 .gap_1()
@@ -937,8 +942,11 @@ impl FolderChooser {
             .mr(rems(GUTTER_REMS))
             .gap(space::SIBLING)
             .justify_between()
-            .children((delegate.folder_rows() > 0).then(|| {
+            // A phone has no keys to press, nor the room.
+            .children((delegate.folder_rows() > 0 && !on_phone).then(|| {
                 h_flex()
+                    .id("folder-keys")
+                    .test_support()
                     .flex_shrink_0()
                     .gap_3()
                     .child(hint(&Open, "Open"))
@@ -956,7 +964,8 @@ impl FolderChooser {
             .aria_label(SharedString::from(
                 target.map_or_else(String::new, |path| path.display().to_string()),
             ))
-            .flex_1()
+            .flex_grow(1.)
+            .flex_basis(rems(ADDS_REMS))
             .min_w_0()
             .gap(space::PART)
             .text_sm()
@@ -999,6 +1008,8 @@ impl FolderChooser {
         let theme = cx.theme();
         let on_primary = theme.primary_foreground;
         h_flex()
+            .flex_wrap()
+            .justify_end()
             .gap_3()
             .child(self.render_adds(target.as_deref(), cx))
             .child(

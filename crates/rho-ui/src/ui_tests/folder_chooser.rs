@@ -115,6 +115,16 @@ fn enter_on_up(ui: &mut Harness, shown: &Path) {
     ui.wait_until("back from it", adds_path(shown));
 }
 
+/// A narrow window with a mouse has keys to press, unlike a phone.
+fn keeps_its_keys_when_narrow(ui: &mut Harness) {
+    let mut whole = Size::default();
+    ui.act(|window, _| whole = window.viewport_size());
+    scale_window(ui, 100, (700., 800.));
+    ui.shot("narrow");
+    ui.act(|window, _| assert!(is_visible(window, "folder-keys")));
+    scale_window(ui, 100, (whole.width.into(), whole.height.into()));
+}
+
 /// The app's projects' folders, on any machine.
 fn added(ui: &mut Harness) -> Vec<Place> {
     ui.cx.update(|cx| ui.app.read(cx).projects(cx))
@@ -221,6 +231,7 @@ fn the_folder_chooser_adds_a_project_on_this_machine() {
         assert_eq!(row_label(window, &notes).as_deref(), Some("notes"));
     });
     ui.shot("here");
+    keeps_its_keys_when_narrow(&mut ui);
 
     paste_a_path(&mut ui, &work, &work_copy);
     ui.wait_until("code again", adds_path(&code));

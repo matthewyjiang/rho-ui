@@ -111,7 +111,7 @@ pub(super) fn open(
             .entrance(DialogEntrance::Fade)
             .title("Add skill")
             .w(window.rem_size() * WIDTH_REMS)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     view.update(cx, |this, _| this.dialog = Some(id));
     name.focus_handle(cx).focus(window, cx);

@@ -53,13 +53,13 @@ pub(crate) enum Room {
 
 impl Room {
     pub(crate) fn of(window: &Window) -> Self {
-        Self::fitting(window.viewport_size().width, Device::here)
+        Self::fitting(window.viewport_size().width, Screen::here)
     }
 
-    /// What a window `width` wide has room for on `device`. A phone held on
+    /// What a window `width` wide has room for on `screen`. A phone held on
     /// its side is wide enough for the sides, and too short for them.
-    fn fitting(width: Pixels, device: impl FnOnce() -> Option<Device>) -> Self {
-        if width < DESKTOP_LEAST || device().is_some_and(Device::is_phone) {
+    fn fitting(width: Pixels, screen: impl FnOnce() -> Option<Screen>) -> Self {
+        if width < DESKTOP_LEAST || screen().is_some_and(Screen::is_phone) {
             Self::Page
         } else {
             Self::Sides
@@ -67,18 +67,18 @@ impl Room {
     }
 }
 
-/// What the browser that shows the page runs on.
+/// The screen of the device whose browser shows the page.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Device {
-    /// The screen's short side, in CSS pixels: the same whichever way the
+pub(crate) struct Screen {
+    /// Its short side, in CSS pixels: the same whichever way the
     /// device is held, and while its on-screen keyboard leaves the window
     /// a strip.
     short_side: i32,
-    /// Whether it is mostly used with fingers ([`crate::keys::by_finger`]).
+    /// Whether the device is mostly used with fingers ([`crate::keys::by_finger`]).
     by_finger: bool,
 }
 
-impl Device {
+impl Screen {
     #[cfg(target_family = "wasm")]
     pub(crate) fn here() -> Option<Self> {
         let screen = web_sys::window()?.screen().ok()?;
@@ -96,7 +96,7 @@ impl Device {
 
     #[cfg(test)]
     fn here() -> Option<Self> {
-        on_phone::DEVICE.get()
+        on_phone::SCREEN.get()
     }
 
     pub(crate) fn is_phone(self) -> bool {
@@ -108,10 +108,10 @@ impl Device {
 pub(crate) mod on_phone {
     use std::cell::Cell;
 
-    use super::Device;
+    use super::Screen;
 
     thread_local! {
-        pub(super) static DEVICE: Cell<Option<Device>> = const { Cell::new(None) };
+        pub(super) static SCREEN: Cell<Option<Screen>> = const { Cell::new(None) };
     }
 
     /// Has a headless test's app run on a phone, until this is dropped.
@@ -120,7 +120,7 @@ pub(crate) mod on_phone {
 
     impl OnPhone {
         pub(crate) fn new() -> Self {
-            DEVICE.set(Some(Device {
+            SCREEN.set(Some(Screen {
                 short_side: 402,
                 by_finger: true,
             }));
@@ -130,7 +130,7 @@ pub(crate) mod on_phone {
 
     impl Drop for OnPhone {
         fn drop(&mut self) {
-            DEVICE.set(None);
+            SCREEN.set(None);
         }
     }
 }
@@ -140,6 +140,28 @@ pub(crate) mod on_phone {
 pub(crate) fn over_width(most: f32, window: &Window) -> Rems {
     let room = window.viewport_size().width - BESIDE;
     rems((room / window.rem_size()).min(most))
+}
+
+/// Under this a phone's page is short: held on its side, or upright above its
+/// keyboard. The smallest phone's whole page upright, 35.5 rem, is not.
+const SHORT: Rems = Rems(32.);
+
+/// The most a phone's keyboard leaves of a page held on its side.
+const STRIP: Rems = Rems(14.);
+
+/// Whether `window` is a phone's page held on its side, or upright above its
+/// keyboard: too short for what is laid out for a whole page upright. The one
+/// rule for a short page.
+pub(crate) fn is_short(window: &Window) -> bool {
+    Room::of(window) == Room::Page
+        && window.viewport_size().height < SHORT.to_pixels(window.rem_size())
+}
+
+/// Whether a phone's keyboard leaves `window` a strip: room for what is typed
+/// in, or for a question and its buttons, and nothing around them.
+pub(crate) fn is_strip(window: &Window) -> bool {
+    Room::of(window) == Room::Page
+        && window.viewport_size().height < STRIP.to_pixels(window.rem_size())
 }
 
 /// Keeps Kit's notices, all of them, as wide as they fit in `window`, whose
@@ -291,7 +313,7 @@ impl Squeeze {
         toward == Toward::Open
     }
 
-    pub(crate) fn is_narrow(self) -> bool {
+    pub(crate) fn is_page(self) -> bool {
         self.over.is_some()
     }
 
@@ -304,7 +326,7 @@ impl Squeeze {
     /// wide again puts it back as the user left it. Returns whether either
     /// happened.
     pub(crate) fn set_room(&mut self, room: Room) -> bool {
-        let changed = self.is_narrow() != (room == Room::Page);
+        let changed = self.is_page() != (room == Room::Page);
         if changed {
             self.over = (room == Room::Page).then_some(Toward::Shut);
             self.held = false;
@@ -316,11 +338,11 @@ impl Squeeze {
     /// Opens or shuts the side over the page, in a narrow window; returns
     /// false in a wider one, where it is the user's choice to save.
     pub(crate) fn turn_over(&mut self, toward: Toward) -> bool {
-        if self.is_narrow() {
+        if self.is_page() {
             self.over = Some(toward);
             self.pace = Pace::Moves;
         }
-        self.is_narrow()
+        self.is_page()
     }
 
     /// How the side's last opening or shutting plays: a move the user made,
@@ -374,7 +396,7 @@ impl Squeeze {
 mod tests {
     use gpui_kit::px;
 
-    use super::{loose, push, Choice, Device, Loose, Push, Pushes, Room, Side};
+    use super::{loose, push, Choice, Loose, Push, Pushes, Room, Screen, Side};
 
     /// A phone has room for the page alone whichever way it is held; a
     /// tablet and a computer have what the window's width leaves, however
@@ -382,30 +404,30 @@ mod tests {
     #[test]
     #[expect(clippy::disallowed_methods, reason = "a window's width is in pixels")]
     fn a_phone_on_its_side_has_room_for_the_page_alone() {
-        let device = |short_side, by_finger| {
-            Some(Device {
+        let screen = |short_side, by_finger| {
+            Some(Screen {
                 short_side,
                 by_finger,
             })
         };
         let cases = [
-            // (width, device) -> room
-            (402., device(402, true), Room::Page),
-            (750., device(402, true), Room::Page),
-            (956., device(440, true), Room::Page),
-            (744., device(744, true), Room::Sides),
-            (1133., device(744, true), Room::Sides),
-            (960., device(600, true), Room::Sides),
-            (600., device(600, true), Room::Page),
-            (853., device(480, false), Room::Sides),
+            // (width, screen) -> room
+            (402., screen(402, true), Room::Page),
+            (750., screen(402, true), Room::Page),
+            (956., screen(440, true), Room::Page),
+            (744., screen(744, true), Room::Sides),
+            (1133., screen(744, true), Room::Sides),
+            (960., screen(600, true), Room::Sides),
+            (600., screen(600, true), Room::Page),
+            (853., screen(480, false), Room::Sides),
             (750., None, Room::Sides),
             (719., None, Room::Page),
         ];
-        for (width, device, room) in cases {
+        for (width, screen, room) in cases {
             assert_eq!(
-                Room::fitting(px(width), || device),
+                Room::fitting(px(width), || screen),
                 room,
-                "{width} {device:?}"
+                "{width} {screen:?}"
             );
         }
     }

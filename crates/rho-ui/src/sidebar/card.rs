@@ -144,7 +144,7 @@ impl SidebarView {
     ) -> AnyElement {
         let line = div().h(height).px_2().py(rems(GUTTER_REMS)).child(inner);
         let slot = div().w_full().h(height);
-        if self.layout.squeeze().is_narrow() {
+        if self.layout.squeeze().is_page() {
             return slot.child(line).into_any_element();
         }
         let shown = match &self.key_card {
@@ -189,7 +189,7 @@ impl SidebarView {
     /// `menu`, a menu on `row`, with the row's card first in a narrow window,
     /// where nothing else shows it.
     pub(super) fn card_head(&self, menu: PopupMenu, row: &RowId, cx: &App) -> PopupMenu {
-        if !self.layout.squeeze().is_narrow() {
+        if !self.layout.squeeze().is_page() {
             return menu;
         }
         let Some(card) = self.card(row, cx) else {

@@ -12,7 +12,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    dialog::{DialogEntrance, DialogFooter},
+    dialog::{Dialog, DialogEntrance, DialogFooter},
     group_box::GroupBoxVariant,
     h_flex,
     menu::PopupMenuItem,
@@ -24,9 +24,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, Axis, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Subscription, WeakEntity, Window,
+    div, rems, Anchor, AnyElement, App, Axis, Context, Div, Entity, FontWeight,
+    InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::shared_setup::{
     Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges, Obstacle,
@@ -51,6 +51,7 @@ use crate::{
     settings::update,
     shared_setup::{Leftover, RestoreQuestion, SharedSetup},
     updates::UpdateRho,
+    window_fit,
     words::{counted, listed},
 };
 
@@ -951,6 +952,23 @@ fn ask_to_sync(
         let cancel = Button::new("sync-settings-cancel")
             .label("Cancel")
             .on_click(|_, window, cx| window.close_dialog(cx));
+        let footer = DialogFooter::new()
+            .child(opened_on(cancel, &opens_on, window, cx))
+            .child(sync);
+        // Buttons under the body leave it no height above a phone's
+        // keyboard, so there they scroll with it, below the warning.
+        let strip = window_fit::is_strip(window);
+        let list = all_changes(&changes, &later, cx);
+        let list = if strip {
+            list.into_any_element()
+        } else {
+            list.max_h(height).overflow_y_scrollbar().into_any_element()
+        };
+        let (within, below) = if strip {
+            (Some(footer), None)
+        } else {
+            (None, Some(footer))
+        };
         dialog
             .entrance(DialogEntrance::Fade)
             .width(window.rem_size() * CONFIRM_WIDTH_REMS)
@@ -960,20 +978,7 @@ fn ask_to_sync(
                     .gap(space::GROUP)
                     .text_sm()
                     .when(!changes.is_empty() || !later.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .max_h(height)
-                                .gap(space::GROUP)
-                                .overflow_y_scrollbar()
-                                .children(changes.iter().map(|changes| changed(changes, cx)))
-                                .children(later.iter().enumerate().map(|(ix, later)| {
-                                    div()
-                                        .id(("sync-changes-later", ix))
-                                        .test_support()
-                                        .aria_label(later.clone())
-                                        .child(later.clone())
-                                })),
-                        )
+                        this.child(list)
                     })
                     // Below the list, so that it shows however long that is.
                     .children(bypass.clone().map(|text| {
@@ -988,15 +993,26 @@ fn ask_to_sync(
                         div()
                             .text_color(muted)
                             .child("Later changes sync both ways."),
-                    ),
+                    )
+                    .children(within),
             )
-            .footer(
-                DialogFooter::new()
-                    .child(opened_on(cancel, &opens_on, window, cx))
-                    .child(sync),
-            )
+            .when_some(below, Dialog::footer)
     });
     cancel.focus(window, cx);
+}
+
+/// What a sync changes on each machine, now and `later`.
+fn all_changes(changes: &[MachineChanges], later: &[SharedString], cx: &App) -> Div {
+    v_flex()
+        .gap(space::GROUP)
+        .children(changes.iter().map(|changes| changed(changes, cx)))
+        .children(later.iter().enumerate().map(|(ix, later)| {
+            div()
+                .id(("sync-changes-later", ix))
+                .test_support()
+                .aria_label(later.clone())
+                .child(later.clone())
+        }))
 }
 
 /// What changes on machines that sync but aren't compared now, or don't

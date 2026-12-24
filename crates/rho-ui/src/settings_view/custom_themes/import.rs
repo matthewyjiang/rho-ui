@@ -86,7 +86,7 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
         dialog
             .entrance(DialogEntrance::Fade)
             .title("Import a theme")
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     importer.update(cx, |this, _| this.dialog = Some(dialog));
 }

@@ -2239,7 +2239,7 @@ impl Render for RightPanel {
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the panel sits in. Over the page, its width is the
             // window's to say.
-            .children((!cx.global::<PanelLayout>().squeeze.is_narrow()).then(|| {
+            .children((!cx.global::<PanelLayout>().squeeze.is_page()).then(|| {
                 resize_handle::<ResizeRightPanel, ResizeRightPanel>(
                     "right-panel-edge",
                     Axis::Horizontal,

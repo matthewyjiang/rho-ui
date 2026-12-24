@@ -77,6 +77,7 @@ use crate::keys::main_modifier;
 use crate::{
     auths::Auths,
     configured::Configured,
+    confirm::holding,
     forge::Forges,
     machines::{unreachable_note, MachineId, MachineStatus, Machines, Place},
     menus::DropdownMenu as _,
@@ -177,12 +178,12 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     let shown = view.clone();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         let view = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .centered()
             .w(dialog_size(window, cx).width + DIALOG_BORDER * 2.)
-            .p_0()
-            .content(move |content, _, _| content.min_h_0().child(view.clone()))
+            .p_0();
+        holding(dialog, move || view.clone())
     });
     if Room::of(window) == Room::Page {
         // Kit would open it in the search box, which raises a phone's keyboard.
