@@ -40,26 +40,20 @@ struct Drawn {
 }
 
 impl Surfaces {
-    pub(crate) fn take_receipts(&mut self, cx: &App) -> Receipts {
-        for drawn in self.panels.values() {
-            self.receipts.remember(drawn.panel.read(cx));
-        }
-        std::mem::take(&mut self.receipts)
-    }
-
-    pub(crate) fn replay(&mut self, cx: &App) {
+    pub(crate) fn replay(&mut self) {
         *self = Self {
-            receipts: self.take_receipts(cx),
+            receipts: std::mem::take(&mut self.receipts),
             pending: self.pending,
             ..Self::default()
         };
     }
 
-    pub(crate) fn watch_pointer(
-        &self,
-        scroller: &Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
-    ) -> impl gpui_kit::IntoElement + use<> {
-        self.pointer.watch(scroller)
+    pub(crate) fn wheel(&self) {
+        self.pointer.wheel();
+    }
+
+    pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
+        self.pointer.watch()
     }
 
     /// Marks stale the surface the daemon refused `action` on, as it
@@ -101,10 +95,12 @@ impl Surfaces {
     }
 
     fn release_answers(&mut self, session: &Session, cx: &mut App) {
-        if !session.is_replaying() && self.receipts.turn_finished(session, self.pending) {
-            for drawn in self.panels.values() {
-                drawn.panel.update(cx, SurfacePanel::unlock);
-            }
+        if !session.is_replaying() {
+            self.receipts.release(session, |surface| {
+                if let Some(drawn) = self.panels.get(surface) {
+                    drawn.panel.update(cx, |_, cx| cx.notify());
+                }
+            });
         }
     }
 

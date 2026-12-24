@@ -3,14 +3,10 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::component::{
-    button::Button, message_scroller::MessageScrollerState, notification::Notification,
-    WindowExt as _,
-};
+use gpui_kit::component::{button::Button, notification::Notification, WindowExt as _};
 use gpui_kit::{
-    canvas, div, Bounds, DispatchPhase, Entity, GestureTuning, InteractiveElement as _,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent,
-    Styled as _, Window,
+    canvas, div, Bounds, DispatchPhase, GestureTuning, InteractiveElement as _, IntoElement,
+    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, Styled as _,
 };
 use web_time::Instant;
 
@@ -23,65 +19,33 @@ use super::answers;
 )]
 const TREMOR: Pixels = gpui_kit::px(2.);
 
-#[derive(Clone)]
-pub(super) struct Position {
-    created: usize,
-    last: Cell<Option<(Bounds<Pixels>, Instant)>>,
-}
+#[derive(Default)]
+pub(super) struct Position(Cell<Option<(Bounds<Pixels>, Instant)>>);
 
 #[derive(Default)]
 pub(super) struct PointerIntent {
     blocked: Cell<Option<Point<Pixels>>>,
-    frame: Cell<usize>,
-    scrolled: Cell<Pixels>,
+    wheeled: Cell<bool>,
 }
 
 impl PointerIntent {
-    pub(super) fn position(&self) -> Position {
-        Position {
-            created: self.frame.get(),
-            last: Cell::default(),
-        }
+    pub(super) fn wheel(&self) {
+        self.blocked.set(None);
+        self.wheeled.set(true);
     }
 
-    // The session watches even while a wheel scroll brings a surface into
-    // view. Kit has no window-wide listener for moves outside a control.
-    pub(super) fn watch(
-        self: &Rc<Self>,
-        scroller: &Entity<MessageScrollerState>,
-    ) -> impl IntoElement + use<> {
+    // Painted after the transcript. The wheel step's layout becomes the
+    // new baseline, including buttons scrolled into view for the first time.
+    pub(super) fn watch(self: &Rc<Self>) -> impl IntoElement + use<> {
         let pointer = Rc::clone(self);
-        let scroller = scroller.clone();
         canvas(
             |_, _, _| (),
             move |_, (), window, _| {
-                pointer.scrolled.set(Pixels::ZERO);
-                pointer.frame.set(pointer.frame.get().wrapping_add(1));
-                let wheel = Rc::clone(&pointer);
-                window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
-                    if !phase.capture() {
-                        return;
-                    }
-                    let before = scroller.read(cx).logical_scroll_top();
-                    let delta = event.delta.pixel_delta(window.line_height()).y;
-                    let scroller = scroller.clone();
-                    let wheel = Rc::clone(&wheel);
-                    cx.defer(move |cx| {
-                        let after = scroller.read(cx).logical_scroll_top();
-                        // Offsets within one row include clamping at either end.
-                        // Across rows the offsets don't share an origin: use the
-                        // wheel's travel, but never authorize additional reflow.
-                        let moved = if before.item_ix == after.item_ix {
-                            before.offset_in_item - after.offset_in_item
-                        } else {
-                            delta
-                        };
-                        wheel.scrolled.set(wheel.scrolled.get() + moved);
-                    });
-                });
+                pointer.finish_layout();
+                // Kit has no listener for moves outside a control.
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture {
-                        pointer.moved(event.position);
+                        pointer.accepts(event.position);
                     }
                 });
             },
@@ -90,7 +54,11 @@ impl PointerIntent {
         .inset_0()
     }
 
-    fn moved(&self, point: Point<Pixels>) {
+    fn finish_layout(&self) {
+        self.wheeled.set(false);
+    }
+
+    fn accepts(&self, point: Point<Pixels>) -> bool {
         if let Some(at) = self.blocked.get() {
             let by = point - at;
             // Measure from the landing, so slow deliberate moves count too.
@@ -98,30 +66,19 @@ impl PointerIntent {
                 self.blocked.set(None);
             }
         }
+        self.blocked.get().is_none()
     }
 
-    fn painted(&self, position: &Position, bounds: Bounds<Pixels>, window: &Window) {
-        let last = position.last.get();
+    fn painted(&self, position: &Position, bounds: Bounds<Pixels>, mouse: Point<Pixels>) {
+        let last = position.0.get();
         if last.is_some_and(|(old, _)| old == bounds) {
             return;
         }
-        position.last.set(Some((bounds, Instant::now())));
-        let mouse = window.mouse_position();
-        if !bounds.dilate(TREMOR).contains(&mouse) {
-            return;
-        }
-        let scroll = self.scrolled.get();
-        // A pre-existing row may be drawn for the first time by the scroll.
-        if scroll != Pixels::ZERO
-            && position.created != self.frame.get()
-            && last.is_none_or(|(old, _)| {
-                old.size == bounds.size
-                    && old.left() == bounds.left()
-                    && (bounds.top() - old.top() - scroll).abs() <= TREMOR
-            })
+        position.0.set(Some((bounds, Instant::now())));
+        if !self.wheeled.get()
+            && bounds.dilate(TREMOR).contains(&mouse)
+            && !last.is_some_and(|(old, _)| old.dilate(TREMOR).contains(&mouse))
         {
-            self.blocked.set(None);
-        } else if !last.is_some_and(|(old, _)| old.dilate(TREMOR).contains(&mouse)) {
             self.blocked.set(Some(mouse));
         }
     }
@@ -141,7 +98,7 @@ impl PointerIntent {
             let message = if window.last_input_was_touch() {
                 // GPUI delivers a tap as down/up together. Give the new target
                 // one double-tap interval to settle before accepting a tap.
-                if pressed.position.last.get().is_some_and(|(_, at)| {
+                if pressed.position.0.get().is_some_and(|(_, at)| {
                     at.elapsed() >= GestureTuning::default().multi_tap_interval
                 }) {
                     pressed.down.set(true);
@@ -149,8 +106,7 @@ impl PointerIntent {
                 }
                 "Nothing sent. The button moved. Check your choice and tap again."
             } else {
-                pointer.moved(event.position);
-                if pointer.blocked.get().is_none() {
+                if pointer.accepts(event.position) {
                     pressed.down.set(true);
                     return;
                 }
@@ -165,11 +121,35 @@ impl PointerIntent {
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    pointer.painted(&painted.position, bounds, window);
+                    pointer.painted(&painted.position, bounds, window.mouse_position());
                 },
             )
             .absolute()
             .inset_0(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{point, size};
+
+    /// Scrolling to a button aims at it, but not at its replacement next frame.
+    #[test]
+    fn wheel_aims_only_at_the_layout_it_brings_into_view() {
+        let pointer = PointerIntent::default();
+        let spot = Bounds::new(Point::default(), size(TREMOR * 10., TREMOR * 10.));
+        let mouse = spot.center();
+        pointer.wheel();
+        pointer.painted(&Position::default(), spot, mouse);
+        pointer.finish_layout();
+        assert!(pointer.accepts(mouse));
+
+        pointer.painted(&Position::default(), spot, mouse);
+        pointer.finish_layout();
+        assert!(!pointer.accepts(mouse));
+        assert!(!pointer.accepts(mouse + point(TREMOR, TREMOR)));
+        assert!(pointer.accepts(mouse + point(TREMOR * 2., Pixels::ZERO)));
     }
 }

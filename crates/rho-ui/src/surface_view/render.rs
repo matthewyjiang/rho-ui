@@ -27,8 +27,8 @@ use super::{
 };
 use crate::{
     design::{self, space},
-    transcript::{code_actions, message_style},
     status_mark::{Mark, StatusMark},
+    transcript::{code_actions, message_style},
     web_link,
 };
 

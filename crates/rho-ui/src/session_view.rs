@@ -1626,7 +1626,7 @@ impl SessionView {
                 }
                 // Ready once the replay has caught up; see `after_change`.
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
-                    self.replaced(shown, kept, cx);
+                    self.replaced(shown, kept);
                 } else if matches!(self.loading, Loading::Ready) {
                     if let Some(from) = self.session.take_removed() {
                         self.transcript.truncate(from, self.session.entries(), cx);
@@ -1860,7 +1860,7 @@ impl SessionView {
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
                 let from = if kept == 0 {
-                    self.surfaces.replay(cx);
+                    self.surfaces.replay();
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1884,7 +1884,7 @@ impl SessionView {
     /// showed, `shown`, or all of it after its first `kept` entries: its
     /// rows stay until it is all there (see [`Loading::Replaying`]). The
     /// composer, and what only this client knows, stay.
-    fn replaced(&mut self, shown: Vec<Entry>, kept: usize, cx: &App) {
+    fn replaced(&mut self, shown: Vec<Entry>, kept: usize) {
         self.loading = match std::mem::replace(&mut self.loading, Loading::Attaching) {
             Loading::Ready => Loading::Replaying { shown, kept },
             // Its rows still draw the entries they were built from, not the
@@ -1899,7 +1899,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay(cx);
+                self.surfaces.replay();
                 Loading::Attaching
             }
         };
@@ -2995,11 +2995,12 @@ impl SessionView {
         }
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let Ok(pending) = panel.update(cx, |panel, cx| panel.sending(target, cx)) else {
+        let Ok(pending) = panel.update(cx, |panel, cx| {
+            panel.sending(target, &mut self.surfaces.receipts, &self.session, cx)
+        }) else {
             self.surfaces.finished(&self.session, cx);
             return;
         };
-        self.surfaces.receipts.pressed(&self.session);
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3436,7 +3437,10 @@ impl SessionView {
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
         let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
+            let _ = view.update(cx, |this, _| {
+                this.surfaces.wheel();
+                this.transcript.let_scroll();
+            });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
@@ -4370,7 +4374,7 @@ impl Render for SessionView {
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
-            .child(self.surfaces.watch_pointer(self.transcript.scroller()))
+            .child(self.surfaces.watch_pointer())
             .child(self.render_footer(cx))
             .child(self.focus.first_letter())
             .on_prepaint({

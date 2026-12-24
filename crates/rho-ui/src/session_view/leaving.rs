@@ -61,7 +61,7 @@ impl SessionView {
         let viewport = (self.history.left.take())
             .unwrap_or_else(|| self.transcript.lasting_viewport(entries, cx));
         LeftAt {
-            receipts: self.surfaces.take_receipts(cx),
+            receipts: std::mem::take(&mut self.surfaces.receipts),
             viewport,
             pictures: self.transcript.pictures().read(cx).sizes(),
             opened_from: self.opened_from.clone(),
