@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 use web_time::Instant;
 
-use crate::design::{self, space, tabular, CONTENT_WIDTH};
+use crate::design::{self, space, tabular};
 use crate::session_view::SessionView;
 use crate::transcript::Foot;
 
@@ -41,10 +41,7 @@ pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
     (path == RING).then_some(include_bytes!("../../../assets/live-ring.svg"))
 }
 
-/// The room the live line has at the end of the transcript, kept when no
-/// turn runs, so nothing moves as one starts or ends.
-pub(crate) const FOOT: Rems = Rems(2.25);
-/// The line in it.
+/// The line, in the room the transcript has for it at its end ([`Foot`]).
 const LINE: Rems = Rems(1.25);
 /// From the transcript's last row to the line.
 const ABOVE_LINE: Rems = Rems(0.25);
@@ -56,7 +53,7 @@ const DWELL: Duration = Duration::from_millis(700);
 /// call ends a moment before the next starts.
 const LULL: Duration = Duration::from_millis(500);
 
-/// What the running turn does, as its newest entries say. The daemon doesn't
+/// What the running turn does, as its entries say. The daemon doesn't
 /// say when the model is asked or a reply is whole, so a turn that waits for
 /// the model after a call reads "Thinking", and after a reply still
 /// "Writing".
@@ -72,11 +69,12 @@ pub(crate) enum Doing {
 }
 
 impl Doing {
+    /// What a turn of `entries` does.
     pub(crate) fn of(entries: &[Entry]) -> Self {
         let mut leads = entries
             .iter()
             .rev()
-            .map_while(Entry::as_step)
+            .filter_map(Entry::as_step)
             .filter_map(|step| match step {
                 Step::Tool(tool) => Some(tool),
                 Step::Thought(_) => None,
@@ -108,14 +106,14 @@ impl Doing {
             return format!("Running {count} tools").into();
         };
         let (one, verb, many) = match lead {
-            Lead::Sessions => return "Working with sessions".into(),
             Lead::Tool(ToolKind::Edit) => return "Editing files".into(),
             Lead::Tool(ToolKind::Search) => return "Searching code".into(),
             Lead::Tool(ToolKind::Think) => return "Thinking".into(),
             Lead::Tool(ToolKind::Read) => ("Reading a file", "Reading", "files"),
             Lead::Tool(ToolKind::Execute) => ("Running a command", "Running", "commands"),
             Lead::Tool(ToolKind::Fetch) => ("Fetching a page", "Fetching", "pages"),
-            Lead::Tool(ToolKind::Other) => ("Using a tool", "Using", "tools"),
+            // rho names the session of a call only once it finished.
+            Lead::Tool(ToolKind::Other) | Lead::Sessions => ("Using a tool", "Using", "tools"),
         };
         match count {
             1 => one.into(),
@@ -192,6 +190,11 @@ impl Live {
             said: None,
             wake: None,
         }
+    }
+
+    /// Whether the line was on screen as last drawn.
+    pub(crate) fn is_in_sight(&self) -> bool {
+        self.in_sight.get()
     }
 
     /// What to say of `doing`, and how long until it may say something else:
@@ -595,16 +598,35 @@ impl Render for Live {
     }
 }
 
-/// Where the live line goes, in a last row at `row`.
-pub(crate) fn foot_of(row: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
-    let rem = window.rem_size();
-    let wide = row.size.width.min(CONTENT_WIDTH.to_pixels(rem));
-    let high = FOOT.to_pixels(rem);
-    Bounds::new(
-        point(
-            row.left() + (row.size.width - wide) / 2.,
-            row.bottom() - high,
-        ),
-        size(wide, high),
-    )
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Quick steps don't flicker: a word stays a while, and "Thinking" comes
+    /// only once nothing else has for a moment.
+    #[test]
+    fn a_word_stays_a_while() {
+        const RUNS: Doing = Doing::Calls {
+            lead: Some(Lead::Tool(ToolKind::Execute)),
+            count: 1,
+        };
+        let start = Instant::now();
+        let mut live = Live::new(WeakEntity::new_invalid());
+        // What the turn does at each time, and what is said then.
+        for (ms, does, says) in [
+            (0, RUNS, RUNS),
+            (100, Doing::Writing, RUNS),
+            (300, RUNS, RUNS),
+            (400, Doing::Writing, RUNS),
+            (700, Doing::Writing, Doing::Writing),
+            (2000, Doing::Thinking, Doing::Writing),
+            (2300, RUNS, RUNS),
+            (4000, Doing::Thinking, RUNS),
+            (4499, Doing::Thinking, RUNS),
+            (4500, Doing::Thinking, Doing::Thinking),
+        ] {
+            let (said, _) = live.steadied(does, start + Duration::from_millis(ms));
+            assert_eq!(said, says, "at {ms} ms");
+        }
+    }
 }

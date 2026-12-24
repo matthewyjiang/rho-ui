@@ -6,16 +6,14 @@ use std::{ops::Range, rc::Rc};
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _};
 use gpui_kit::{
-    div, AnyElement, App, Bounds, ElementId, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{presentation, CutShort, Entry, Row};
 
-use super::{scroll::Scroll, Action, ActionHandler, Feed, Transcript};
+use super::{Action, ActionHandler, Feed, Transcript};
 use crate::design::{space, tabular};
 use crate::fold::Folding;
-use crate::live;
-use crate::parts::Items;
 use crate::work::{self, Disclosure};
 
 /// How a finished turn's working shows.
@@ -24,6 +22,8 @@ pub(super) enum Working {
     /// Behind the turn's line.
     #[default]
     Folded,
+    /// The same, folded out of the person's sight.
+    Past,
     /// The person opened it.
     Open,
     /// The turn ended as the person read there: it stays as it was, under
@@ -36,12 +36,17 @@ pub(super) enum Working {
 
 impl Working {
     pub(super) fn is_open(self) -> bool {
-        self != Self::Folded
+        !matches!(self, Self::Folded | Self::Past)
     }
 
     /// Whether the turn's line shows.
     pub(super) fn is_said(self) -> bool {
         self != Self::Unsaid
+    }
+
+    /// Whether it came to be so at once, with nothing to see move.
+    pub(super) fn is_still(self) -> bool {
+        matches!(self, Self::Past | Self::Kept | Self::Unsaid)
     }
 
     pub(super) fn disclosure(self) -> Disclosure {
@@ -53,41 +58,7 @@ impl Working {
     }
 }
 
-/// Where the live line goes: the end of the transcript's last item.
-#[derive(Clone)]
-pub(crate) struct Foot {
-    scroll: Scroll,
-    items: Rc<std::cell::RefCell<Items>>,
-}
-
-impl Foot {
-    /// Where it was last drawn, if its item was on screen.
-    pub(crate) fn at(&self, window: &Window) -> Option<Bounds<Pixels>> {
-        let last = self.items.borrow().len().checked_sub(1)?;
-        let row = *self.scroll.drawn().get(&last)?;
-        Some(live::foot_of(row, window))
-    }
-
-    /// Where the transcript shows.
-    pub(crate) fn view(&self) -> Bounds<Pixels> {
-        self.scroll.view()
-    }
-}
-
 impl Transcript {
-    pub(crate) fn foot(&self) -> Foot {
-        Foot {
-            scroll: self.scroll.clone(),
-            items: Rc::clone(&self.items),
-        }
-    }
-
-    /// Goes to the end, as the button that jumps there does.
-    pub(crate) fn jump_to_end(&self, cx: &mut App) {
-        self.let_scroll();
-        self.scroll.to_end(cx);
-    }
-
     /// `turn` finished: its working folds, unless the person reads there.
     pub(super) fn finish(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         let rows = self.timeline.turn_rows(turn);
@@ -106,7 +77,7 @@ impl Transcript {
             {
                 Working::Kept
             } else {
-                Working::Folded
+                Working::Past
             };
             self.worked[turn] = working;
         }
@@ -148,7 +119,7 @@ impl Transcript {
     pub(super) fn is_said_above(&self, row: usize) -> bool {
         self.timeline.turn_of(row).is_some_and(|turn| {
             self.clock.is_finished(turn)
-                && matches!(self.worked[turn], Working::Folded | Working::Open)
+                && !matches!(self.worked[turn], Working::Kept | Working::Unsaid)
                 && self.steps[row].is_open()
                 && self.timeline.working(turn) == Some(row..row + 1)
         })
@@ -201,7 +172,7 @@ impl Transcript {
             move |_, _| line,
         );
         // A replay's working comes after its prompt, and is not news.
-        if self.feed == Feed::Replay {
+        if self.feed == Feed::Replay || self.worked[turn].is_still() {
             fold.at_once().into_any_element()
         } else {
             fold.into_any_element()

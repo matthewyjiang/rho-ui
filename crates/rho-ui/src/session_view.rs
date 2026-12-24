@@ -94,7 +94,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{Copy, InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
+    input::{Copy, InputEvent, TextareaState},
     menu::PopupMenu,
     message_scroller::MessageScrollerState,
     notification::Notification,
@@ -153,8 +153,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
-    scroll_keys::ScrollKey,
+    right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -166,16 +165,14 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
-        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
-        Transcript,
+        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
+        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
-    CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
 /// How often what counts whole seconds redraws.
@@ -573,8 +570,8 @@ pub(crate) struct SessionView {
     mcp: Option<Entity<McpStatus>>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
-    /// A turn ended well as the person read above its end, and they have not
-    /// gone there since.
+    /// A turn ended well out of the person's sight, below what they read, and
+    /// they have not gone there since.
     ended_above: bool,
     /// Redraws what counts up while a prompt or the link waits.
     _tick: Task<()>,
@@ -1715,6 +1712,7 @@ impl SessionView {
         // says: it may have ended meanwhile, or another begun. So may a
         // question, which nothing dates.
         self.busy_since = None;
+        self.ended_above = false;
         self.waits = Waits::Unseen;
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.forget_turn(drawn, cx);
@@ -2095,17 +2093,22 @@ impl SessionView {
             .caught_up(state, now, self.session.entries(), cx);
         match change {
             // Attached with a turn under way: it runs on.
-            Some(TurnChange::Resumed(_)) => self.busy_since = self.transcript.running_since(),
+            Some(TurnChange::Resumed(_)) => {
+                self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
+            }
             // A turn began, from here or from another client.
             Some(TurnChange::Began) => {
                 self.busy_since = self.transcript.running_since();
                 self.ended_above = false;
                 self.history_turn_began();
             }
-            Some(TurnChange::Ended(_)) => {
+            Some(TurnChange::Ended(turn)) => {
                 self.busy_since = None;
-                self.ended_above = matches!(self.session.state(), RunState::Idle)
-                    && self.transcript.scroller().read(cx).is_scrolled_up();
+                self.ended_above = turn.is_some()
+                    && matches!(self.session.state(), RunState::Idle)
+                    && self.transcript.scroller().read(cx).is_scrolled_up()
+                    && !self.live.read(cx).is_in_sight();
                 self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
@@ -4157,7 +4160,6 @@ impl SessionView {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_reparsed(drawn, cx);
         self.older_scrolled(cx);
-        self.transcript.say_finished(cx);
         if !self.transcript.scroller().read(cx).is_scrolled_up() {
             self.ended_above = false;
         }
@@ -4301,67 +4303,13 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
         v_flex()
             .id("session-view")
             .test_support()
-            .key_context("SessionView")
             .track_focus(self.focus.quiet())
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
-            .on_action(cx.listener(|_, _: &CycleStreaming, window, cx| {
-                let mode = cx.global_mut::<Settings>().cycle_streaming();
-                window.push_notification(
-                    Notification::info(format!("Output streaming: {}", mode.label())),
-                    cx,
-                );
-            }))
-            // Escape calls off a jump first, then closes the find bar, then leaves the card, then
-            // cancels an untouched edit or stops the turn.
-            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.transcript.call_off_jump() {
-                    cx.notify();
-                } else if this.find.is_some() {
-                    this.close_find(window, cx);
-                } else if this.leave_card(window, cx) {
-                    // The card keeps what the user filled in.
-                } else if this.edit_untouched(cx) && !this.is_busy() {
-                    this.undo_history(window, cx);
-                } else {
-                    // An idle side chat leaves the key to the panel it is
-                    // in, where that shuts on it.
-                    if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
-                        cx.propagate();
-                    }
-                    this.stop(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
-                this.open_find(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
-                this.step_turn(Beside::Previous, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
-                this.step_turn(Beside::Next, window, cx);
-            }))
-            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
-                this.scroll_key(*key, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
-                this.page_from_composer(ScrollKey::PageUp, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
-                this.page_from_composer(ScrollKey::PageDown, window, cx);
-            }))
-            // Kit's text fields, such as the composer, take the same keys
-            // for their own search, which they pass up when they have none.
-            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
-            // From a text field that had nothing of its own to copy.
-            .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                if !this.copy_past_view(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {

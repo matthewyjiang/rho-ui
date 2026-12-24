@@ -4409,8 +4409,7 @@ impl RhoApp {
         match (&self.pane, onboarding) {
             (_, Some(onboarding)) => untitled(onboarding),
             (Pane::Session(view), _) => {
-                let session = view.clone().cached(StyleRefinement::default().size_full());
-                let pane = under_live(session, view, cx);
+                let pane = under_live(view, window, cx);
                 gpui_kit::base::StyledExt::refine_style(pane, &style).into_any_element()
             }
             (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),

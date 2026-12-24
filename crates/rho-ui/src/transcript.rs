@@ -40,12 +40,12 @@ pub(crate) mod turn_rail;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
+pub(crate) use scroll::Foot;
 use scroll::Scroll;
 use streaming::Release;
 mod viewport;
 mod web_icons;
 
-pub(crate) use finished::Foot;
 use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
@@ -1361,6 +1361,21 @@ impl Transcript {
         Some(change)
     }
 
+    /// Those of `entries` that are the running turn's, its opener first; none
+    /// before that came. One so long that its opener isn't loaded yet has all.
+    pub(crate) fn running<'a>(&self, entries: &'a [Entry]) -> &'a [Entry] {
+        if self.timeline.turns().is_empty() {
+            return entries;
+        }
+        let opener = (self.clock.running_turn())
+            .and_then(|turn| self.timeline.turns().get(turn))
+            .and_then(|&row| self.timeline.rows().get(row));
+        match opener {
+            Some(&Row::Message(entry)) => entries.get(entry..).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
     /// When the running turn began.
     pub(crate) fn running_since(&self) -> Option<TurnInstant> {
         self.clock.running_since()
@@ -1373,7 +1388,8 @@ impl Transcript {
     /// until it ends ([`PathLinks::shown`]).
     pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
         if let Some(turn) = self.clock.forget() {
-            self.remeasure(self.timeline.turn_rows(turn), cx);
+            // It may have ended meanwhile, which nothing says then.
+            self.finish(turn, entries, cx);
         }
         if let Some(last) = entries.len().checked_sub(1) {
             self.scan(last, entries, cx);
@@ -1571,7 +1587,10 @@ impl Transcript {
             })
             // Growing, it is so short that the list takes a scroll to a
             // match in it as one to the end, and stays there.
-            .when(folds.is_none() || self.find.open, Folding::at_once)
+            .when(
+                self.find.open || folds.is_none_or(|turn| self.worked[turn] == Working::Past),
+                Folding::at_once,
+            )
         });
         let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
         measure

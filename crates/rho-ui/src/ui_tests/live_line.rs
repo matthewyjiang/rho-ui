@@ -112,6 +112,11 @@ fn what_is_read_stays_as_its_turn_ends() {
             ui.settle();
             assert_eq!(passed, places(&mut ui), "the line came out of view");
             wheel(&mut ui, 300.);
+            assert!(is_seen(&mut ui, "worked-1"));
+            // The message, by how many entries there are from it on.
+            let message = ui.session().entries().len() - 3;
+            let back = places(&mut ui);
+            assert_eq!(back[&message], was[&message], "and moved nothing below");
         }
         if matches!(reads, Reads::Prompt | Reads::Steps) {
             wheel(&mut ui, 300.);
@@ -120,6 +125,27 @@ fn what_is_read_stays_as_its_turn_ends() {
             assert!(!is_seen(&mut ui, "reply-3"), "{reads:?}: folded");
         }
     }
+}
+
+/// What is read in a running turn stays where it is as the session is followed
+/// again, which doesn't say at first whether the turn still runs.
+#[test]
+fn what_is_read_stays_as_the_session_is_followed_again() {
+    let mut ui = working("live-line-again");
+    wheel(&mut ui, 300.);
+    let was = places(&mut ui);
+    let id = SessionId::from(SESSION);
+    let attached = ui.fake().attaches(SESSION);
+    ui.fake().fall_behind(&id);
+    ui.wait_for_daemon("the session attached again", |fake| {
+        fake.attaches(SESSION) > attached
+    });
+    ui.wait_for_session("the session caught up", |session| {
+        !session.is_replaying() && session.state().is_busy()
+    });
+    ui.settle();
+    ui.settle();
+    assert_eq!(places(&mut ui), was);
 }
 
 /// An open step's output stays scrolled as its turn ends.

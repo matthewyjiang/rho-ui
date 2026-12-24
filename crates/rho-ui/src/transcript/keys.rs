@@ -1,6 +1,6 @@
 //! The transcript from the keyboard: what folds in it is one list, whose
 //! rows are the lines a click opens or folds, each known by the [`Action`]
-//! the click asks for. A turn's header, a run of work, its steps, a card on
+//! the click asks for. A finished turn's line, a run of work, its steps, a card on
 //! the rail and the row that folds cards are such lines; what else takes the
 //! keyboard, such as a reply's Copy, stays a Tab stop of its own.
 
@@ -195,7 +195,7 @@ impl Transcript {
     fn line_item(&self, line: Action, entries: &[Entry]) -> Option<usize> {
         let row = self.shown_row(line, entries)?;
         let Range { start, end } = self.items.borrow().of(row..row + 1);
-        // A turn's header is under the last part of its prompt.
+        // A turn's line is under the last part of its prompt.
         Some(match line {
             Action::Worked { .. } => end.checked_sub(1)?,
             _ => start,

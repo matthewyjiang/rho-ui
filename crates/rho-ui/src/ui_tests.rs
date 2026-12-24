@@ -1062,7 +1062,7 @@ impl Harness {
         self.settle();
     }
 
-    /// Clicks turn header `id`, and lets its working spring open or shut
+    /// Clicks turn line `id`, and lets its working spring open or shut
     /// ([`Self::settle`]).
     fn toggle_turn(&mut self, id: &'static str) {
         self.click(id);
@@ -5987,9 +5987,6 @@ fn a_steer_ends_the_turn_it_joined() {
     });
     ui.wait_for_session("the steer in the conversation", |session| {
         matches!(session.entries().last(), Some(Entry::User(m)) if m.text() == "keep going")
-    });
-    ui.wait_until("the live line, under the steer", |window, _, _| {
-        is_visible(window, "live-line")
     });
     let joined = turn_took(&mut ui, 0).expect("the steered turn is timed");
     assert_eq!(turn_took(&mut ui, 1), None, "the steer's turn still runs");
