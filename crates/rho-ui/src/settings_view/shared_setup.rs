@@ -109,7 +109,11 @@ fn is_ready(reach: &Reach) -> bool {
 
 /// What the list says of a machine, beside its name: `away` for one that
 /// isn't connected.
-fn note(overview: &Overview, machine: &Machine, away: &'static str) -> Option<SharedString> {
+pub(super) fn note(
+    overview: &Overview,
+    machine: &Machine,
+    away: &'static str,
+) -> Option<SharedString> {
     let trouble = match &machine.reach {
         Reach::Loading => return Some("Reading…".into()),
         Reach::Asleep(_) => return Some(away.into()),
@@ -129,7 +133,7 @@ fn note(overview: &Overview, machine: &Machine, away: &'static str) -> Option<Sh
 
 /// Why `machine` isn't connected, in a word or two, as the Machines page has
 /// the rest.
-fn away(machines: &Machines, machine: &MachineId, cx: &App) -> &'static str {
+pub(super) fn away(machines: &Machines, machine: &MachineId, cx: &App) -> &'static str {
     if machines.status(machine) == Some(&MachineStatus::NewerDaemon) {
         return "Rho UI update required";
     }
