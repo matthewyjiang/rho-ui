@@ -29,6 +29,7 @@ use crate::design::CONTENT_WIDTH;
 use crate::parts::{Edit, Items};
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;
+use crate::window_fit::Room;
 
 /// How far past the view Kit's scroller lays items out (its
 /// `LIST_OVERDRAW`).
@@ -107,6 +108,7 @@ struct Wrap {
     width: Pixels,
     rem: Pixels,
     fonts: [SharedString; 2],
+    room: Room,
 }
 
 impl From<ListOffset> for Spot {
@@ -206,16 +208,17 @@ impl Scroll {
         }
     }
 
-    /// The list is about to be laid out `width` wide. At another width, or in
-    /// other fonts, its texts wrap elsewhere: the first item that starts in
-    /// view keeps its place, or in one taller than the view, about the same
-    /// text stays.
+    /// The list is about to be laid out `width` wide. At another width, in
+    /// other fonts or in another room, its texts wrap elsewhere: the first
+    /// item that starts in view keeps its place, or in one taller than the
+    /// view, about the same text stays.
     fn lays_out(&self, width: Pixels, window: &Window, cx: &mut App) {
         let theme = cx.theme();
         let wrap = Wrap {
             width,
             rem: window.rem_size(),
             fonts: [&theme.font_family, &theme.mono_font_family].map(SharedString::clone),
+            room: Room::of(window),
         };
         if self.wrap.borrow().as_ref() == Some(&wrap) {
             return;
