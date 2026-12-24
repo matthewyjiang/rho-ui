@@ -653,15 +653,18 @@ impl SidebarView {
 
     /// Replaces `machine`'s saved sessions, and the sessions they and its
     /// outside agents started on other machines, with a fresh
-    /// `list_sessions` result.
+    /// `list_sessions` result, which may be from before the user renamed or
+    /// marked those in `changed` and deleted those in `deleted`.
     pub(crate) fn set_saved(
         &mut self,
         machine: &MachineId,
         listing: SessionListing,
+        changed: &HashSet<SessionKey>,
+        deleted: &HashSet<SessionKey>,
         cx: &mut Context<'_, Self>,
     ) {
         let list = &self.list;
-        let (saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
+        let (mut saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
             let saved: Vec<SavedSession> = listing
                 .sessions
                 .into_iter()
@@ -730,6 +733,7 @@ impl SidebarView {
             }));
             (saved, remote)
         });
+        self.list.keep_changed(changed, deleted, &mut saved);
         self.list.set_saved(machine, saved);
         self.list.set_remote(machine, remote);
         self.rebuild(cx);

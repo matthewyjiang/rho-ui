@@ -2640,12 +2640,17 @@ impl Service for Fake {
     }
 
     async fn list_jobs(&self) -> JobListResponse {
+        let wait = self.lock().answer_holds.of(Answers::JobLists).arrive();
+        // Its connection is closing if the daemon stopped meanwhile.
+        let _ = hold::released(wait).await;
         let mut state = self.lock();
         state.job_lists += 1;
         job_list(&state)
     }
 
     async fn watch_jobs(&self) -> Option<JobWatch> {
+        let wait = self.lock().answer_holds.of(Answers::JobLists).arrive();
+        let _ = hold::released(wait).await;
         let mut state = self.lock();
         if state.job_pushes == JobLists::Polled {
             return None;
