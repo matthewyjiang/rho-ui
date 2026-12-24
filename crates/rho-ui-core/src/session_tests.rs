@@ -890,9 +890,11 @@ fn a_handoff_is_one_entry_that_its_compaction_ends() {
 }
 
 /// Only `/handoff`'s reply, which says again what its handoff did, stays
-/// out: its handoff arrives live and stays on the session's model. A turn
-/// that hands off to its model first, after a replayed conversation, keeps
-/// its reply.
+/// out: its handoff arrives live, after its prompt, and stays on the
+/// session's model. A turn that hands off to its model first, after a
+/// replayed conversation, keeps its reply. So does the turn after a quiet
+/// session compacted, which hands off to the same model with no turn, also
+/// one that began just before and waited for it.
 #[test]
 fn only_a_handoff_commands_reply_stays_out() {
     let side = |model: &str| json!({"runtime": "rho", "model": {"provider": "a", "model": model}});
@@ -922,11 +924,16 @@ fn only_a_handoff_commands_reply_stays_out() {
         reply("said"),
         ended("end_turn"),
     ]);
-    let command = [user("/handoff")]
+    let running = json!({"type": "state", "state": "running", "turn": "t2"});
+    let quiet = || handoff("sonnet", "sonnet").into_iter();
+    let next = [user("next"), reply("said"), ended("end_turn")];
+    let after_quiet = quiet().chain([running.clone()]).chain(next.clone());
+    let waited_for_quiet = [running.clone()].into_iter().chain(quiet()).chain(next);
+    let command = [running, user("/handoff")]
         .into_iter()
         .chain(handoff("sonnet", "sonnet"))
         .chain([reply("handed off"), ended("command")]);
-    let cases: [(&str, Vec<serde_json::Value>, Vec<&str>); 2] = [
+    let cases: [(&str, Vec<serde_json::Value>, Vec<&str>); 4] = [
         (
             "a handoff before the turn",
             before_turn.collect(),
@@ -936,6 +943,16 @@ fn only_a_handoff_commands_reply_stays_out() {
             "/handoff",
             command.collect(),
             vec!["user", "agent", "user", "handoff"],
+        ),
+        (
+            "a turn after a quiet compaction",
+            after_quiet.collect(),
+            vec!["user", "agent", "handoff", "user", "agent"],
+        ),
+        (
+            "a turn that waited for a quiet compaction",
+            waited_for_quiet.collect(),
+            vec!["user", "agent", "handoff", "user", "agent"],
         ),
     ];
     for (name, live, want) in cases {
