@@ -155,7 +155,7 @@ async fn settle_all(
     daemons: &Daemons,
     agreed: &Comparison,
 ) -> Vec<Unfinished> {
-    let label = |key| {
+    let label = |key: &SettingKey| {
         let mut readings = overview.machines().iter().filter_map(|m| m.reach.reading());
         readings
             .find(|reading| reading.spec(key).is_some())
