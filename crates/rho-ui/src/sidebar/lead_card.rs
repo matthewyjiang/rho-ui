@@ -17,7 +17,7 @@ use super::{
     inbox::row_height, project_line, status, status_icon, surface, title_line, Clock, SidebarEvent,
     SidebarView, LINE_REMS, MACHINE_LABEL_REMS,
 };
-use crate::design::space;
+use crate::design::{pill, space};
 use crate::machines::{MachineTag, SessionKey};
 use crate::pr_mark::{dot, state_shown};
 use crate::project_stack::stacked_width;
@@ -267,8 +267,8 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
-/// muted, with a dot for its checks as a pull request's mark has, then what
-/// it does, in its color with its icon. A pull request's number is a
+/// muted, with its pull request's state's icon and a dot for its checks as
+/// a pull request's mark has them, then what it does, in its color with its icon. A pull request's number is a
 /// button, `id`'s `-pr`, which does `open_pr`. `None` when it says nothing.
 pub(crate) fn rollup_line(
     id: &str,
@@ -326,6 +326,13 @@ pub(crate) fn rollup_line(
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
+        .children(rollup.state.map(|state| {
+            let (_, icon, color) = state_shown(state, theme);
+            Icon::new(icon)
+                .with_size(pill::ICON)
+                .text_color(color)
+                .flex_shrink_0()
+        }))
         .children(progress)
         .children(rollup.check.map(|check| dot(check, theme)))
         .children(says);

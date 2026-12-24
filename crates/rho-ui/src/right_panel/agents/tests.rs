@@ -20,8 +20,10 @@ fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Ag
         id: SessionKey::local(id),
         title: id.into(),
         status,
+        watching: status == Some(Status::Watching),
         rollup: Rollup {
             progress: None,
+            state: None,
             check: None,
             says: status.map(Says::Status),
         },
@@ -85,6 +87,11 @@ fn agents_fall_in_parts_by_what_they_need() {
             assert_eq!(stage, InProgress, "{status:?}, {pr:?}");
         }
     }
+    let unread = Agent {
+        watching: true,
+        ..started("s10", Some(Status::Done), merged)
+    };
+    assert_eq!(unread.stage(), InProgress, "Done, and watching another PR");
 }
 
 /// What a session does for its row to say `status`: its activity, whether

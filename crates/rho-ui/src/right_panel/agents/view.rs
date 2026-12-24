@@ -206,8 +206,8 @@ impl AgentsSurface {
     }
 
     /// What session `id` comes to, `rollup`, in its row `row_id`, if it says
-    /// anything. The number it says, `pr`'s, opens that pull request; Tab goes to it from the
-    /// row the keyboard is at.
+    /// anything. The number it says, `pr`'s, opens that pull request; Tab
+    /// goes to it from the row the keyboard is at.
     fn rollup(
         &self,
         id: &SessionKey,
@@ -333,19 +333,17 @@ impl AgentsSurface {
         }
         if lead && !self.board && !self.filters.active() {
             let leads = list.leads_started_by(&self.session);
-            rows.leads.extend(leads.map(|row| Self::lead_row(row, cx)));
+            rows.leads.extend(leads.map(|row| self.lead_row(row, cx)));
         }
         rows
     }
 
     /// The row of `lead`, which this lead started: its title and what it
     /// does itself, whatever is under it. It opens the lead.
-    fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> Item {
+    fn lead_row(&self, lead: &Row, cx: &Context<'_, Self>) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
         let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
-        let state = lead
-            .status()
-            .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
+        let state = self.rollup(&lead.id, &row_id, lead.rollup(None), None, cx);
         let id = lead.id.clone();
         let title = SharedString::from(lead.display_title());
         let row = row(&row_id, glyph, title.clone(), Vec::new(), state, cx)
@@ -427,7 +425,11 @@ impl AgentsSurface {
                 ),
                 None => (glyph_mark(Lucide::Circle, cx), None),
             };
-            let rollup = worker.rollup(sidebar::pr_state(prs, &worker.id));
+            let rollup = Rollup {
+                // Its row leads with it.
+                state: None,
+                ..worker.rollup(sidebar::pr_state(prs, &worker.id))
+            };
             self.tree_row(worker, lead, rollup, pr, cx).nested()
         });
         std::iter::once(head_row).chain(workers).collect()

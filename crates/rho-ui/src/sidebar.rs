@@ -3094,8 +3094,7 @@ fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -
 }
 
 /// What a child is doing, as element `id`'s `-status`: [`status_icon`]
-/// and its word, as its card says it, and a lead's row in the Agents tab
-/// of the lead that started it.
+/// and its word, as its card says it.
 pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
     let (icon, color) = status_icon(status, theme);
     let word = SharedString::from(status.word());

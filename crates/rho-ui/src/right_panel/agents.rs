@@ -101,6 +101,8 @@ struct Agent {
     title: SharedString,
     /// What its row in the sidebar says it does.
     status: Option<Status>,
+    /// Whether it watches a PR, which its status leaves out while Done.
+    watching: bool,
     /// What its row says: `status`, and its PR.
     rollup: Rollup,
     child: Child,
@@ -129,6 +131,7 @@ impl Agent {
             id: row.id.clone(),
             title: row.display_title().into(),
             status: row.status(),
+            watching: row.watching,
             rollup: row.rollup(sidebar::pr_state(prs, &row.id).filter(|_| own)),
             child,
             runtime: row.runtime,
@@ -153,6 +156,8 @@ impl Agent {
                 | Status::Queued(_),
             ) => Stage::InProgress,
             Some(Status::Ended(_)) => Stage::Finished,
+            // Done for the user to read, and its PR goes on.
+            Some(Status::Done) if self.watching => Stage::InProgress,
             Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
             Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
             Some(Status::Failed | Status::Done) | None => Stage::InProgress,

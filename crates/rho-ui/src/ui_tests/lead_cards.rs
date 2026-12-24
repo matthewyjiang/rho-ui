@@ -392,6 +392,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     assert!(!before.contains(&Progress::Merged { merged: 0, of: 1 }.label()));
     let linked = Rollup {
         progress: Some(progress),
+        state: None,
         check: Some(Check::Passed),
         says: Some(Says::Status(Status::Working(None))),
     }
