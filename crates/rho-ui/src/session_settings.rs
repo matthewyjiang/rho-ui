@@ -20,7 +20,8 @@
 //! and tells its owner, a session or a new session's draft, what the daemon
 //! answered; options the daemon pushes come in through [`SessionSettings::sync`].
 //! The controls show the daemon's values with every change on its way on
-//! top, and take more changes meanwhile: they go one at a time, in order
+//! top, and take more changes meanwhile: the session's own go one at a
+//! time, in order, and so do those for the sessions it starts
 //! ([`changes`]), so nothing else on screen changes while the daemon
 //! answers. Only the reasoning and fast mode wait for a switch of the
 //! model, whose answer says what the new model offers. A session's next
@@ -36,7 +37,8 @@
 //! saying so. An open session's
 //! button names the model the daemon runs until it answers a switch,
 //! after any handoff the switch makes. Changes for child sessions apply
-//! immediately on daemons with live inheritance. Their choice comes back
+//! immediately on daemons with live inheritance, and take none while the
+//! session switches to another runtime. Their choice comes back
 //! through [`SessionSettings::sync_started`], not in the answer.
 
 mod bypass;
@@ -1386,10 +1388,15 @@ impl SessionSettings {
         Some((levels, self.changes.effort().or(carried)))
     }
 
-    /// Until removal brings the inherited choice, a pick would edit
-    /// settings other than those on screen, possibly even a looser mode.
+    /// Until removal brings the inherited choice, a pick for child sessions
+    /// would edit settings other than those on screen, possibly even a
+    /// looser mode. While the session switches to another runtime, the
+    /// daemon refuses one.
     fn panel_availability(&self) -> Availability {
-        if self.picking == Picking::Started && self.changes.removing_override() {
+        let leaves_runtime = (self.changes.switching_to())
+            .is_some_and(|model| self.named(model).0 != self.runtime());
+        if self.picking == Picking::Started && (leaves_runtime || self.changes.removing_override())
+        {
             Availability::Disabled
         } else {
             self.allowed
@@ -1496,7 +1503,11 @@ impl SessionSettings {
             !matches!(change, Change::Own(OptionChange::Model(_))),
             "a model goes as Change::Model, which Session::switch_to cleared"
         );
-        if self.allowed == Availability::Disabled {
+        let allowed = match Whose::of(&change) {
+            Whose::Session => self.allowed,
+            Whose::Children => self.panel_availability(),
+        };
+        if allowed == Availability::Disabled {
             return;
         }
         // The daemon can't take back a switch it was sent: one picked
@@ -1532,6 +1543,8 @@ impl SessionSettings {
     fn send_changes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         while let Some(change) = self.changes.next() {
             self.send(change, window, cx);
+            // A switch on its way can disable the list.
+            self.show_catalog(window, cx);
         }
     }
 

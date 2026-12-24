@@ -208,16 +208,25 @@ impl Changes {
         }
     }
 
-    /// A change to send now, which is then on its way. While the daemon
-    /// switches the session's model it refuses other changes, so those for
-    /// the sessions it starts wait too.
+    /// A change to send now, which is then on its way. A switch of the
+    /// session's model goes after the changes for the sessions it starts:
+    /// one to another runtime has the daemon refuse them.
     pub(super) fn next(&mut self) -> Option<Change> {
-        self.pending.send().or_else(|| {
-            if matches!(self.pending.on_way(), Some(Change::Model(_))) {
+        self.pending_children.send().or_else(|| {
+            let switch = matches!(self.pending.changes.front(), Some(Change::Model(_)));
+            if switch && !self.pending_children.changes.is_empty() {
                 return None;
             }
-            self.pending_children.send()
+            self.pending.send()
         })
+    }
+
+    /// The model a switch on its way goes to.
+    pub(super) fn switching_to(&self) -> Option<&ModelRef> {
+        match self.pending.on_way()? {
+            Change::Model(switch) => Some(switch.model()),
+            _ => None,
+        }
     }
 
     /// Ends the change of `whose` on its way as the daemon answered it.
@@ -476,8 +485,8 @@ mod tests {
 
     /// The daemon answers a change of the session's own only once its turn
     /// ends: one for the sessions the turn starts goes without waiting for
-    /// that, and each answer ends its own. A switch, during which the daemon
-    /// refuses other changes, holds it back.
+    /// that, and each answer ends its own, whichever comes first. A switch
+    /// waits for it instead.
     #[test]
     fn a_change_for_child_sessions_passes_the_sessions_own() {
         let options = BTreeMap::from([("platform".to_owned(), "macos".to_owned())]);
@@ -486,26 +495,33 @@ mod tests {
             name: "platform".to_owned(),
         };
         let plan = Change::Started(mode(PermissionMode::Plan));
-        for first in [Whose::Session, Whose::Children] {
+        let orders = [
+            [Whose::Session, Whose::Children],
+            [Whose::Children, Whose::Session],
+        ];
+        for (order, refused) in orders
+            .into_iter()
+            .flat_map(|order| order.map(|refused| (order, refused)))
+        {
             let mut changes = Changes::default();
             changes.sync_started(Some(&StartedSessionDefaults::default()), None);
             changes.push(own.clone());
             assert_eq!(changes.next().as_ref(), Some(&own));
             changes.push(plan.clone());
             assert_eq!(changes.next().as_ref(), Some(&plan), "sent at once");
-            for whose in [Whose::Session, Whose::Children] {
-                let answer = if whose == first {
+            for whose in order {
+                let answer = if whose == refused {
                     Answer::Refused
                 } else {
                     Answer::Took
                 };
                 changes.answered(whose, answer);
             }
-            let (kept, chosen) = match first {
+            let (kept, chosen) = match refused {
                 Whose::Session => (None, StartedMode::Chosen(PermissionMode::Plan)),
                 Whose::Children => (Some(options.clone()), StartedMode::Default),
             };
-            assert_eq!(changes.runtime_shown(), kept, "{first:?} refused");
+            assert_eq!(changes.runtime_shown(), kept, "{refused:?} refused");
             assert_eq!(changes.started_shown(), Some(defaults(chosen, None)));
         }
 
@@ -513,12 +529,14 @@ mod tests {
         changes.sync_started(Some(&StartedSessionDefaults::default()), None);
         let switch = Session::new(SessionId::from("s")).switch_to(ModelRef::new("fake", "five"));
         let switch = Change::Model(ModelSwitch::from(switch.agreed()));
-        changes.pending.changes.push_back(switch.clone());
-        assert_eq!(changes.next(), Some(switch));
         changes.push(plan.clone());
-        assert_eq!(changes.next(), None, "behind the switch");
-        changes.answered(Whose::Session, Answer::Took);
         assert_eq!(changes.next(), Some(plan));
+        changes.pending.changes.push_back(switch.clone());
+        assert_eq!(changes.next(), None, "the switch waits");
+        changes.answered(Whose::Children, Answer::Took);
+        assert_eq!(changes.next(), Some(switch));
+        changes.push(Change::Started(model("large")));
+        assert!(changes.next().is_some(), "one on its way holds nothing");
     }
 
     /// What the sessions it starts show, as changes go and their answers
