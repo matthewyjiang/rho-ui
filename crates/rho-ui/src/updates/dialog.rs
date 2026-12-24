@@ -20,12 +20,13 @@ use gpui_kit::{
     Subscription, TestSupportExt as _, Window,
 };
 
+use rho_ui_core::RESTART_DEADLINE;
+
 use super::{
     AppUpdates, Chosen, Hold, Item, OlderFix, Phase, Row, RowState, Together, UpdateRho, Updates,
 };
 use crate::typed::restart_loses_text;
 use crate::{
-    app::RESTART_DEADLINE,
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},

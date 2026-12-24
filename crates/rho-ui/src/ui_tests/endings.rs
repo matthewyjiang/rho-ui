@@ -2,7 +2,9 @@
 //! (`RhoApp::disconnected`), which a daemon from rho 3.8 on says before it
 //! closes the connection, though no open session would hear it.
 
-use crate::app::{EXITED, REPLACE_WAIT, RESTART_DEADLINE, RESTART_RETRY};
+use rho_ui_core::RESTART_DEADLINE;
+
+use crate::app::{EXITED, REPLACE_WAIT, RESTART_RETRY};
 
 use super::*;
 
