@@ -17,20 +17,66 @@ pub(super) enum Status {
 pub(super) struct Button {
     pub focus: FocusHandle,
     pub position: Position,
-    pub status: Cell<Option<Status>>,
+    pub status: Receipt,
+    pub down: Cell<bool>,
+}
+
+type Receipt = Rc<Cell<Option<Status>>>;
+
+/// Only the receipts travel with a session when its view is rebuilt.
+#[derive(Default)]
+pub(crate) struct Receipts(HashMap<String, Saved>);
+
+struct Saved {
+    call: String,
+    answers: HashMap<Target, Receipt>,
+}
+
+impl Receipts {
+    pub(super) fn remember(&mut self, panel: &SurfacePanel) {
+        let Some(call) = &panel.call else { return };
+        let answers: HashMap<_, _> = panel
+            .buttons
+            .iter()
+            .filter(|(_, button)| button.status.get().is_some())
+            .map(|(target, button)| (target.clone(), Rc::clone(&button.status)))
+            .collect();
+        if !answers.is_empty() {
+            self.0.insert(
+                panel.surface.clone(),
+                Saved {
+                    call: call.clone(),
+                    answers,
+                },
+            );
+        }
+    }
+
+    pub(super) fn restore(&mut self, panel: &mut SurfacePanel) {
+        let Some(saved) = self.0.remove(&panel.surface) else {
+            return;
+        };
+        if panel.call.as_ref() == Some(&saved.call) {
+            for (target, status) in saved.answers {
+                if let Some(button) = panel.buttons.get_mut(&target).and_then(Rc::get_mut) {
+                    button.status = status;
+                }
+            }
+        }
+    }
 }
 
 /// Keep the actual controls, not just their IDs: a late reply must never
 /// lock or unlock the same names in a newer call.
-pub(crate) struct Pending(Vec<Rc<Button>>);
+pub(crate) struct Pending(Vec<Receipt>);
 
 impl Pending {
     pub(crate) fn finish(self, result: Result<(), &rho_ui_core::SurfaceActionError>) {
-        for button in self.0 {
+        for status in self.0 {
             if result.is_err() {
-                button.status.set(None);
-            } else if button.status.get() == Some(Status::Sending) {
-                button.status.set(Some(Status::Sent));
+                status.set(None);
+            } else if status.get() == Some(Status::Sending) {
+                status.set(Some(Status::Sent));
             }
         }
     }
@@ -65,7 +111,7 @@ impl SurfacePanel {
                 } else {
                     Status::Alternative
                 }));
-                pending.push(Rc::clone(button));
+                pending.push(Rc::clone(&button.status));
             }
         }
         cx.notify();
@@ -83,13 +129,19 @@ impl SurfacePanel {
         let mut buttons = HashMap::new();
         for node in self.tree.iter().flat_map(|tree| tree.root.descendants()) {
             let Node::Button(button) = node else { continue };
-            let previous = self.buttons.remove(&button.target);
+            // A template's scope identifies a slot, not the item in it.
+            let previous = if changed && button.target.item().is_some() {
+                None
+            } else {
+                self.buttons.remove(&button.target)
+            };
             let control = match previous {
                 Some(control) if !changed => control,
                 old => Rc::new(Button {
                     focus: old.map_or_else(|| cx.focus_handle(), |button| button.focus.clone()),
                     position: Position::default(),
-                    status: Cell::new(None),
+                    status: Receipt::default(),
+                    down: Cell::new(false),
                 }),
             };
             buttons.insert(button.target.clone(), control);

@@ -1626,7 +1626,7 @@ impl SessionView {
                 }
                 // Ready once the replay has caught up; see `after_change`.
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
-                    self.replaced(shown, kept);
+                    self.replaced(shown, kept, cx);
                 } else if matches!(self.loading, Loading::Ready) {
                     if let Some(from) = self.session.take_removed() {
                         self.transcript.truncate(from, self.session.entries(), cx);
@@ -1860,7 +1860,7 @@ impl SessionView {
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
                 let from = if kept == 0 {
-                    self.surfaces = Surfaces::default();
+                    self.surfaces.replay(cx);
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1884,7 +1884,7 @@ impl SessionView {
     /// showed, `shown`, or all of it after its first `kept` entries: its
     /// rows stay until it is all there (see [`Loading::Replaying`]). The
     /// composer, and what only this client knows, stay.
-    fn replaced(&mut self, shown: Vec<Entry>, kept: usize) {
+    fn replaced(&mut self, shown: Vec<Entry>, kept: usize, cx: &App) {
         self.loading = match std::mem::replace(&mut self.loading, Loading::Attaching) {
             Loading::Ready => Loading::Replaying { shown, kept },
             // Its rows still draw the entries they were built from, not the
@@ -1899,7 +1899,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces = Surfaces::default();
+                self.surfaces.replay(cx);
                 Loading::Attaching
             }
         };
@@ -2987,6 +2987,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.finished();
             self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
@@ -2995,15 +2996,17 @@ impl SessionView {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| panel.sending(target, cx)) else {
+            self.surfaces.finished();
             return;
         };
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 pending.finish(sent.as_ref().copied());
+                this.surfaces.finished();
                 let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => this.surfaces.sent(&action),
+                    Ok(()) => (),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
@@ -3432,7 +3435,10 @@ impl SessionView {
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
         let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
+            let _ = view.update(cx, |this, cx| {
+                this.surfaces.wheel(this.transcript.scroller(), cx);
+                this.transcript.let_scroll();
+            });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(

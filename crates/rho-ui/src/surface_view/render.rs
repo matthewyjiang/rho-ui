@@ -425,7 +425,10 @@ impl SurfacePanel {
             })
             .when_some(pressed, |kit, (target, action)| {
                 let original = Rc::clone(control);
-                kit.on_click(move |_, _, cx| {
+                kit.on_click(move |event, _, cx| {
+                    if matches!(event, gpui_kit::ClickEvent::Mouse(_)) && !original.down.take() {
+                        return;
+                    }
                     // A second event can arrive before the disabled button paints.
                     if original.status.get().is_some()
                         || !panel.upgrade().is_some_and(|panel| {

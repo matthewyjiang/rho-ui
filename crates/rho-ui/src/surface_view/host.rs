@@ -1,7 +1,10 @@
 //! The surfaces of the session a session view shows: its store, and the
 //! panel that draws each surface.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{
@@ -10,7 +13,7 @@ use rho_ui_core::{
 };
 use serde_json::Value;
 
-use super::{pointer::PointerIntent, Carries, SurfacePanel};
+use super::{pointer::PointerIntent, Carries, Receipts, SurfacePanel};
 use crate::session_view::SessionView;
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
@@ -26,16 +29,9 @@ pub(crate) struct Surfaces {
     panels: HashMap<String, Drawn>,
     /// The surfaces, by ID, the user gave something the session hasn't
     /// taken.
-    given: HashMap<String, Given>,
-}
-
-/// Where what the user gave a surface is.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Given {
-    /// In the surface alone.
-    Unsent,
-    /// In an action on its way to the session.
-    Sending,
+    given: HashSet<String>,
+    pending: usize,
+    pub(crate) receipts: Receipts,
 }
 
 struct Drawn {
@@ -44,6 +40,36 @@ struct Drawn {
 }
 
 impl Surfaces {
+    pub(crate) fn wheel(
+        &self,
+        scroller: &Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
+        cx: &mut App,
+    ) {
+        let before = scroller.read(cx).logical_scroll_top();
+        let scroller = scroller.clone();
+        let pointer = Rc::clone(&self.pointer);
+        cx.defer(move |cx| {
+            if before != scroller.read(cx).logical_scroll_top() {
+                pointer.scrolled();
+            }
+        });
+    }
+
+    pub(crate) fn take_receipts(&mut self, cx: &App) -> Receipts {
+        for drawn in self.panels.values() {
+            self.receipts.remember(drawn.panel.read(cx));
+        }
+        std::mem::take(&mut self.receipts)
+    }
+
+    pub(crate) fn replay(&mut self, cx: &App) {
+        *self = Self {
+            receipts: self.take_receipts(cx),
+            pending: self.pending,
+            ..Self::default()
+        };
+    }
+
     pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
         self.pointer.watch()
     }
@@ -58,12 +84,12 @@ impl Surfaces {
     /// [`Self::redraw`] after.
     pub(crate) fn fill_in(&mut self, surface: &str, binding: &Pointer, value: Value) {
         self.store.write(surface, binding, value);
-        self.given.insert(surface.to_owned(), Given::Unsent);
+        self.given.insert(surface.to_owned());
     }
 
     /// Runs `action` of `target`, which the user pressed in `surface`, and
     /// which `carries` what they gave or not. Call [`Self::redraw`] after,
-    /// and [`Self::sent`] or [`Self::unsent`] once what it sends came back.
+    /// and [`Self::finished`] once what it sends came back.
     pub(crate) fn act(
         &mut self,
         surface: &str,
@@ -73,32 +99,28 @@ impl Surfaces {
     ) -> Acted {
         let acted = self.store.act(surface, target, action);
         if acted.send.is_some() {
-            let given = self.given.entry(surface.to_owned());
-            match carries {
-                Carries::Input => _ = given.insert_entry(Given::Sending),
-                Carries::Nothing => _ = given.or_insert(Given::Sending),
+            self.pending += 1;
+            if matches!(carries, Carries::Input) {
+                self.given.remove(surface);
             }
         }
         acted
     }
 
-    /// The session took `action`, and what was given with it.
-    pub(crate) fn sent(&mut self, action: &SurfaceAction) {
-        if self.given.get(action.surface()) == Some(&Given::Sending) {
-            self.given.remove(action.surface());
-        }
+    pub(crate) fn finished(&mut self) {
+        self.pending -= 1;
     }
 
     /// `action` didn't get to the session.
     pub(crate) fn unsent(&mut self, action: &SurfaceAction) {
-        self.given
-            .insert(action.surface().to_owned(), Given::Unsent);
+        self.given.insert(action.surface().to_owned());
     }
 
     /// Whether the user gave a surface something the session hasn't taken,
     /// or that its input refuses.
     pub(crate) fn is_filled_in(&self, cx: &App) -> bool {
-        !self.given.is_empty()
+        self.pending != 0
+            || !self.given.is_empty()
             || (self.panels.values()).any(|drawn| drawn.panel.read(cx).has_problem())
     }
 
@@ -138,9 +160,10 @@ impl Surfaces {
                 .entry(surface)
                 .or_insert_with_key(|surface| draw(surface, &self.pointer, window, cx));
             let store = &self.store;
-            drawn
-                .panel
-                .update(cx, |panel, cx| panel.show(store, window, cx));
+            drawn.panel.update(cx, |panel, cx| {
+                panel.show(store, window, cx);
+                self.receipts.restore(panel);
+            });
         }
     }
 }

@@ -6,12 +6,18 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::component::{button::Button, notification::Notification, WindowExt as _};
 use gpui_kit::{
     canvas, div, Bounds, DispatchPhase, GestureTuning, InteractiveElement as _, IntoElement,
-    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent, Styled as _,
-    Window,
+    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, Styled as _, Window,
 };
 use web_time::Instant;
 
 use super::answers;
+
+// A hand's tremor of a pixel or two can land just inside either edge.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "pointer motion is in window pixels"
+)]
+const TREMOR: Pixels = gpui_kit::px(2.);
 
 #[derive(Default)]
 pub(super) struct Position(Cell<Option<(Bounds<Pixels>, Instant)>>);
@@ -23,21 +29,18 @@ pub(super) struct PointerIntent {
 }
 
 impl PointerIntent {
+    pub(super) fn scrolled(&self) {
+        self.scrolling.set(true);
+    }
+
     // The session watches even while a wheel scroll brings a surface into
     // view. Kit has no window-wide listener for moves outside a control.
     pub(super) fn watch(self: &Rc<Self>) -> impl IntoElement + use<> {
         let pointer = Rc::clone(self);
         canvas(
             |_, _, _| (),
-            move |bounds, (), window, _| {
+            move |_, (), window, _| {
                 pointer.scrolling.set(false);
-                let wheel = Rc::clone(&pointer);
-                window.on_mouse_event(move |event: &ScrollEvent, phase, _, _| {
-                    if phase == DispatchPhase::Capture && bounds.contains(&event.position) {
-                        wheel.scrolling.set(true);
-                        wheel.blocked.set(None);
-                    }
-                });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture {
                         pointer.moved(event.position);
@@ -52,9 +55,8 @@ impl PointerIntent {
     fn moved(&self, point: Point<Pixels>) {
         if let Some(at) = self.blocked.get() {
             let by = point - at;
-            // Ignore a hand's one- or two-pixel tremor in either direction.
             // Measure from the landing, so slow deliberate moves count too.
-            if f32::from(by.x).abs().max(f32::from(by.y).abs()) > 2. {
+            if by.x.abs().max(by.y.abs()) > TREMOR {
                 self.blocked.set(None);
             }
         }
@@ -67,10 +69,14 @@ impl PointerIntent {
         }
         position.0.set(Some((bounds, Instant::now())));
         let mouse = window.mouse_position();
-        if !self.scrolling.get()
-            && bounds.contains(&mouse)
-            && !last.is_some_and(|(old, _)| old.contains(&mouse))
+        if !bounds.dilate(TREMOR).contains(&mouse) {
+            return;
+        }
+        if self.scrolling.get()
+            && last.is_some_and(|(old, _)| old.size == bounds.size && old.left() == bounds.left())
         {
+            self.blocked.set(None);
+        } else if !last.is_some_and(|(old, _)| old.dilate(TREMOR).contains(&mouse)) {
             self.blocked.set(Some(mouse));
         }
     }
@@ -86,18 +92,21 @@ impl PointerIntent {
             if event.button != MouseButton::Left {
                 return;
             }
+            pressed.down.set(false);
             let message = if window.last_input_was_touch() {
                 // GPUI delivers a tap as down/up together. Give the new target
                 // one double-tap interval to settle before accepting a tap.
                 if pressed.position.0.get().is_some_and(|(_, at)| {
                     at.elapsed() >= GestureTuning::default().multi_tap_interval
                 }) {
+                    pressed.down.set(true);
                     return;
                 }
                 "Nothing sent. The button moved. Check your choice and tap again."
             } else {
                 pointer.moved(event.position);
                 if pointer.blocked.get().is_none() {
+                    pressed.down.set(true);
                     return;
                 }
                 "Nothing sent. The button moved. Move the pointer and click again."
