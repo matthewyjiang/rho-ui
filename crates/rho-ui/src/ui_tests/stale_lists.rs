@@ -18,7 +18,7 @@ use rho_ui_core::{
 use super::{
     advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
 };
-use crate::app::RELIST;
+use crate::{app::RELIST, machines::SessionKey};
 
 /// Whether element `id` is in sight.
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -93,8 +93,10 @@ fn a_session_list_refused_once_is_read_again_quietly() {
 
 /// A list read page by page lands though the jobs change before every
 /// page: a lead at rest, which only that list has, holds the workers its
-/// orchestrator started, rather than each standing on its own. A change
-/// the read came too late for shows once it is read again.
+/// orchestrator started, rather than each standing on its own, and until
+/// it lands they wait for it out of sight, but for one that asks for an
+/// approval. A change the read came too late for shows once it is read
+/// again.
 #[test]
 fn a_list_lands_while_the_jobs_keep_changing() {
     let daemon = FakeDaemon::start(Script::default());
@@ -127,15 +129,28 @@ fn a_list_lands_while_the_jobs_keep_changing() {
         });
         title = format!("Plain, {worker} working: {starts}");
         ui.fake().retitle("plain", &title);
-        if starts {
+        // The first worker asks for an approval, which never waits.
+        let asks = starts && worker == "w1";
+        if asks {
+            ui.fake().pose(worker, Pose::Approval("cargo test"));
+        } else if starts {
             ui.fake().pose(worker, Pose::Working);
         } else {
             ui.fake().finish(worker);
         }
-        let busy = format!("session-local-{worker}-busy");
+        let key = SessionKey::local(worker);
         advance_until(&mut ui, JobFeed::POLL, "the worker's turn", |ui| {
-            ui.label(busy.clone()).is_some() == starts
+            let app = ui.app.clone();
+            ui.cx.update(|cx| app.read(cx).listed_busy(&key, cx)) == starts
         });
+        if !listed(&mut ui) {
+            let row = format!("session-local-{worker}");
+            if asks {
+                assert!(ui.label(row).is_some(), "{worker} asks, so shows");
+            } else {
+                assert_eq!(ui.label(row), None, "{worker} waits for its lead");
+            }
+        }
         let asked = ui.fake().detailed_lists();
         ui.fake().release(Answers::SessionLists);
         ui.fake().hold(Answers::SessionLists);

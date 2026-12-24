@@ -2242,7 +2242,11 @@ impl RhoApp {
                     }
                     // The event pump reports the connection's end.
                     Err(DaemonError::Closed) => return None,
-                    Err(error) => (Some(error.to_string().into()), 0),
+                    Err(error) => {
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.list_refused(&id, cx));
+                        (Some(error.to_string().into()), 0)
+                    }
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
                 Some((read, relist_after(sessions, took)))
@@ -4564,6 +4568,12 @@ impl RhoApp {
         workspaces
             .find(&[place])
             .and_then(|ix| workspaces.get(ix).icon.clone())
+    }
+    /// Whether the sidebar's list has session `id` at work, shown or not,
+    /// for UI tests.
+    pub(crate) fn listed_busy(&self, id: &SessionKey, cx: &App) -> bool {
+        let list = self.sidebar.read(cx).list();
+        list.row(id).is_some_and(|row| !row.activity.is_idle())
     }
     /// Every session the sidebar lists, with the session it folds under,
     /// for UI tests.
