@@ -195,6 +195,7 @@ fn compare_row(
     let idle = sync.busy().is_none();
     let (swap, reread) = (entity.clone(), entity.clone());
     let buttons = h_flex()
+        .flex_wrap()
         .gap_2()
         .child(
             Button::new("sync-swap")
