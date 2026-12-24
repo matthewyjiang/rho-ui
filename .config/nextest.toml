@@ -1,0 +1,8 @@
+# These two sweeps take over a minute each on a runner. Started in their
+# turn, near the end, they ran on alone for up to 40 s (run 51590662014).
+[[profile.default.overrides]]
+filter = '''
+test(=ui_tests::turn_rail::a_selection_out_of_view_changes_nothing_on_the_rail)
+| test(=ui_tests::select_past_view::a_drag_from_a_side_chat_adds_no_message)
+'''
+priority = 100
