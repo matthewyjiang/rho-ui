@@ -17,6 +17,7 @@ use gpui_kit::{
 use rho_ui_core::usage::{Metric, Range, Report, Selection};
 
 use super::{chart, MachineId, RhoApp, Usage};
+use crate::words::counted;
 
 const RANGES: [(Range, &str); 4] = [
     (Range::Day, "24h"),
@@ -329,27 +330,25 @@ fn details(s: &Selection<'_>, metric: Metric, cx: &Context<'_, RhoApp>) -> Div {
                             })
                     }),
             );
-    let mut facts = vec![if t.requests == 1 {
-        "1 request".to_owned()
-    } else {
-        format!("{} requests", t.requests)
-    }];
+    let mut facts = vec![counted(t.requests, "request")];
     if metric == Metric::Cost {
         if t.unpriced < t.requests {
             facts.push(format!("{} reported", chart::amount(t.reported, metric)));
             facts.push(format!("{} estimated", chart::amount(t.estimated, metric)));
         }
-        for (n, why) in [
-            (t.incomplete, "incomplete estimates"),
-            (t.borrowed, "borrowed rates"),
-            (t.unpriced, "unpriced"),
+        for (n, one) in [
+            (t.incomplete, "incomplete estimate"),
+            (t.borrowed, "borrowed rate"),
         ] {
             if n > 0 {
-                facts.push(format!("{n} {why}"));
+                facts.push(counted(n, one));
             }
         }
+        if t.unpriced > 0 {
+            facts.push(format!("{} unpriced", t.unpriced));
+        }
     } else if t.tokens.missing > 0 {
-        facts.push(format!("{} missing totals", t.tokens.missing));
+        facts.push(counted(t.tokens.missing, "missing total"));
     }
     if !s.total.complete(metric) {
         facts.push("Incomplete series omitted from chart".to_owned());

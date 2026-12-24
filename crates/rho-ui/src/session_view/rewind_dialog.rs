@@ -31,6 +31,7 @@ use rho_ui_core::{
 use super::SessionView;
 use crate::confirm::opened_on;
 use crate::design::{space, Pill as _};
+use crate::words::counted;
 
 /// The dialog's width: the file list's paths read best on a wide line,
 /// as wide as the Add plugin dialog's.
@@ -69,15 +70,6 @@ pub(super) fn snippet(text: &str) -> String {
         Some((end, _)) => format!("{}…", line[..end].trim_end()),
         None if text.trim() != line => format!("{line}…"),
         None => line.to_owned(),
-    }
-}
-
-/// "1 file" or "{n} files".
-pub(super) fn files(n: usize) -> String {
-    if n == 1 {
-        "1 file".to_owned()
-    } else {
-        format!("{n} files")
     }
 }
 
@@ -148,7 +140,7 @@ fn title(shown: &Shown) -> String {
         None => format!(
             "Put back {} of {}?",
             written(&shown.preview),
-            files(shown.preview.plan().files.len())
+            counted(shown.preview.plan().files.len(), "file")
         ),
     }
 }
@@ -232,19 +224,19 @@ fn what(shown: &Shown, written: usize, goes_back: Option<bool>) -> String {
     let does = match goes_back {
         Some(true) => format!(
             "Reverts {} and continues before “{}”.",
-            files(written),
+            counted(written, "file"),
             snippet(shown.asked.prompt.text())
         ),
         Some(false) => format!(
             "No checkpoint on that turn. Reverts {} from later turns.",
-            files(written)
+            counted(written, "file")
         ),
         None if written == 0 => {
             "Some files can't go back, so the conversation stays here.".to_owned()
         }
         None => format!(
             "Some files can't go back, so the conversation stays here. Puts back {}.",
-            files(written)
+            counted(written, "file")
         ),
     };
     if written == 0 {
@@ -260,7 +252,7 @@ fn confirm(shown: &Rc<Shown>, written: usize, goes_back: Option<bool>) -> Button
     let shown = Rc::clone(shown);
     let label = match goes_back {
         Some(_) => "Rewind".to_owned(),
-        None => format!("Put back {}", files(written)),
+        None => format!("Put back {}", counted(written, "file")),
     };
     Button::new("rewind-confirm")
         .danger()

@@ -51,6 +51,7 @@ use crate::{
         streaming::Release,
         Action, Ix, Keys, Linked, Phase, IMAGE_HEIGHT,
     },
+    words::counted,
 };
 
 pub(crate) mod deferred;
@@ -1737,7 +1738,7 @@ fn tailed(hidden: usize, copy: CopyAll<'_>, body: impl IntoElement) -> impl Into
                 h_flex()
                     .gap(space::SIBLING)
                     .text_xs()
-                    .child(format!("{hidden} earlier lines hidden"))
+                    .child(format!("{} hidden", counted(hidden, "earlier line")))
                     .child(copy.button()),
             )
         })

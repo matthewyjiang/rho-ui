@@ -8,7 +8,7 @@ use gpui_kit::{
 };
 use rho_ui_core::usage::{Count, Grid, Metric, Selection, UsageProvider};
 
-use crate::logos;
+use crate::{logos, words::counted};
 
 // Only the final, rounded labels and Kit coordinates use floating point.
 #[expect(
@@ -88,14 +88,12 @@ fn headline(s: &Selection<'_>, metric: Metric, width: f32, cx: &App) -> Div {
         (Metric::Cost, false) => "API cost · partial",
     };
     let sessions = match s.sessions {
-        Count {
-            known: 1,
-            missing: 0,
-        } => "1 session".into(),
-        Count { known, missing: 0 } => format!("{known} sessions"),
-        Count { known, missing } => {
-            format!("{known} known sessions · {missing} requests without ID")
-        }
+        Count { known, missing: 0 } => counted(known, "session"),
+        Count { known, missing } => format!(
+            "{} · {} without ID",
+            counted(known, "known session"),
+            counted(missing, "request")
+        ),
     };
     v_flex()
         .min_w_0()

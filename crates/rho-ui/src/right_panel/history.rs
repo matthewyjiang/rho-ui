@@ -44,6 +44,7 @@ use crate::session_view::{HistoryShown, Moves, SessionView};
 use crate::time::{now_unix, relative_age};
 use crate::transcript::{Label, Marks, ModelLabels, Move, MoveKind};
 use crate::updates::UpdateRho;
+use crate::words::counted;
 
 /// How far in each branch of the outline goes, about as far as the dot is
 /// wide and its gap.
@@ -534,8 +535,8 @@ fn summary(tree: &SessionTree, lines: &[Line]) -> SharedString {
     let branches = lines.iter().filter(|line| line.branches).count();
     format!(
         "{} · {}",
-        count(turns, "turn", "turns"),
-        count(branches, "branch", "branches")
+        counted(turns, "turn"),
+        counted(branches, "branch")
     )
     .into()
 }
@@ -558,8 +559,9 @@ fn whole(row: TreeRow<'_>) -> Option<SharedString> {
 fn title(row: TreeRow<'_>) -> SharedString {
     match &row.wire().content {
         TreeRowContent::Compaction(counts) => format!(
-            "Compacted context · {} → {} messages",
-            counts.previous_messages, counts.current_messages
+            "Compacted context · {} → {}",
+            counts.previous_messages,
+            counted(counts.current_messages, "message")
         )
         .into(),
         TreeRowContent::Turn(_) => {
@@ -600,13 +602,7 @@ fn changes(row: TreeRow<'_>) -> Option<String> {
             tools.push(tool);
         }
     }
-    let files = (files > 0).then(|| {
-        count(
-            usize::try_from(files).unwrap_or(usize::MAX),
-            "file change",
-            "file changes",
-        )
-    });
+    let files = (files > 0).then(|| counted(files, "file change"));
     let tools = (!tools.is_empty()).then(|| format!("also ran {}", tools.join(", ")));
     match (files, tools) {
         (Some(files), Some(tools)) => Some(format!("{files} · {tools}")),
@@ -647,15 +643,6 @@ fn dot(row: TreeRow<'_>, shown: Shown, cx: &Context<'_, HistorySurface>) -> AnyE
         .justify_center()
         .child(dot)
         .into_any_element()
-}
-
-/// "1 turn" or "{n} turns".
-fn count(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
-    }
 }
 
 /// `body` in place of the outline.
