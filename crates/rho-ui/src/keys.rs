@@ -75,7 +75,13 @@ fn in_app_window() -> bool {
 /// screen, over half of a phone's: in a page, after a tap, on a device used
 /// with fingers. A tap on a field asks for that; any other doesn't.
 pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
-    in_page(cx) && window.last_input_was_touch() && by_finger()
+    by_touch(cx) && window.last_input_was_touch()
+}
+
+/// Whether the person uses the page with fingers, on a device whose keyboard
+/// is on its screen.
+pub(crate) fn by_touch(cx: &App) -> bool {
+    in_page(cx) && by_finger()
 }
 
 /// Whether the device is mostly used with fingers, as a laptop with a touch
@@ -88,7 +94,7 @@ pub(crate) fn by_finger() -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn by_finger() -> bool {
+pub(crate) fn by_finger() -> bool {
     true
 }
 

@@ -1114,6 +1114,53 @@ fn a_persons_tabs_take_the_panels_size() {
     ui.shot("handed-back");
 }
 
+/// What the address field says.
+fn address(ui: &mut Harness) -> Option<String> {
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            let field = window.find("browser-url-field");
+            field.value().map(str::to_owned)
+        })
+        .expect("window is open")
+}
+
+/// Enter in the address gives the page the keyboard, a refused URL staying
+/// to correct; Esc does too, and puts the page's own address back.
+#[test]
+fn the_address_gives_the_page_the_keyboard() {
+    let (mut ui, _key) = browse("browser-address-keys");
+    take_over(&mut ui);
+    ui.click("browser-url");
+    ui.act(|window, cx| window.input("refused.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    assert!(page_focused(&mut ui), "after Enter");
+    ui.wait_until("why the URL was refused", |window, _, _| {
+        is_visible(window, "browser-url-refused")
+    });
+    assert_eq!(address(&mut ui).as_deref(), Some("refused.test"));
+
+    ui.click("browser-url");
+    ui.act(|window, cx| window.input("half typ", cx));
+    ui.act(|window, cx| window.press("escape", cx));
+    assert!(page_focused(&mut ui), "after Esc");
+    assert_eq!(address(&mut ui).as_deref(), Some(BROWSE_URL));
+
+    // Typed before the browser lists the tab it is for.
+    ui.fake().hold(Answers::BrowserActions);
+    ui.click("browser-more");
+    click_menu_item(&mut ui, "New tab");
+    ui.act(|window, cx| window.input("refused.test", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.fake().release(Answers::BrowserActions);
+    ui.wait_until("why the new tab's was refused", |window, _, _| {
+        is_visible(window, "browser-url-refused")
+    });
+    assert_eq!(address(&mut ui).as_deref(), Some("refused.test"));
+    assert!(page_focused(&mut ui), "once the tab shows");
+    ui.click("browser-url-refused-close");
+    assert_eq!(address(&mut ui).as_deref(), Some(""), "the page's own");
+}
+
 /// While the person drives, a click on the address selects it all, for a
 /// URL typed over it (one the daemon refuses says why over the page, until
 /// the tab shows another), back goes back, the tabs switch and close,
@@ -1132,7 +1179,7 @@ fn a_person_drives_the_address_and_the_tabs() {
             .browser()
             .is_some_and(|browser| browser.tabs[0].url == "https://example.test")
     });
-    ui.act(|window, cx| window.press("secondary-a", cx));
+    ui.click("browser-url");
     ui.act(|window, cx| window.input("refused.test", cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("why the URL was refused", |window, _, _| {

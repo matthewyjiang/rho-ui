@@ -18,7 +18,7 @@ use gpui_kit::{
     SharedString, Styled as _,
 };
 
-use super::{BrowserSurface, Down};
+use super::{drive::Entered, BrowserSurface, Down};
 use crate::design::space;
 
 /// A notice over the page: `mark`, the whole of `text`, then `action`.
@@ -91,10 +91,13 @@ impl BrowserSurface {
 
     /// Why the address typed was refused, under it.
     pub(super) fn url_notice(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let why = self.driving.url_refused.clone()?;
+        let Some(Entered::Refused { why, .. }) = &self.driving.entered else {
+            return None;
+        };
+        let why = why.clone();
         let close = Self::close_notice(
             "browser-url-refused-close",
-            |this| this.driving.url_refused = None,
+            |this| this.driving.entered = None,
             cx,
         );
         let said = notice("browser-url-refused", problem(cx), why, Some(close), cx);
