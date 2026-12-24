@@ -226,7 +226,9 @@ async fn is_real(daemon: &Daemon, skill: &SkillInfo) -> Option<bool> {
     };
     let (folder, user) = futures::join!(real(folder), real(user));
     let (folder, user) = (folder?, user?);
-    let within = folder.as_str().strip_prefix(user.as_str());
+    // Asked for with its separator, it may be answered with it.
+    let user = user.as_str().trim_end_matches(SEPARATORS);
+    let within = folder.as_str().strip_prefix(user);
     let name = within.and_then(|name| name.strip_prefix(SEPARATORS));
     Some(name.is_some_and(|name| name == skill.name))
 }
