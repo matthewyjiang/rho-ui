@@ -393,7 +393,7 @@ impl Scroll {
             Some(Reading::Item(kept)) => {
                 let down = self.down(kept, cx);
                 let in_view = down >= Pixels::ZERO && down < self.view().size.height;
-                let pushed = item < kept && in_view && self.is_scrolled_up(cx);
+                let pushed = item < kept && in_view && self.is_read(cx);
                 self.remeasure(item..item + 1, cx);
                 if pushed {
                     self.put(kept, down, cx);

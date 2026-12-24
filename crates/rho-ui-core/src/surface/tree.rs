@@ -295,9 +295,8 @@ pub struct Label {
 pub struct Collapsible {
     /// The view keeps the reader's choice by this key.
     pub target: Target,
-    /// The data of the list a template repeats this section for, the
-    /// outermost if lists nest.
-    pub(super) list: Option<Arc<Value>>,
+    /// The lists a template repeats this section for.
+    pub(super) lists: Lists,
     /// Inline Markdown.
     pub title: String,
     /// Optional status icon in front of the title.
@@ -310,12 +309,15 @@ pub struct Collapsible {
     pub content: Option<Box<Node>>,
 }
 
+/// Lists that templates repeat, each by its path, with its data.
+pub(super) type Lists = Vec<(String, Arc<Value>)>;
+
 impl Collapsible {
     /// Whether this is the section `other` of the same target was. A row's
     /// target names its place in the list, so with other data it can be
     /// another row.
     pub fn is_same_row(&self, other: &Self) -> bool {
-        self.list == other.list
+        self.lists == other.lists
     }
 }
 

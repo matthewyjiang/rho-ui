@@ -2,11 +2,15 @@
 
 use gpui_kit::{point, InputEvent as _, MouseDownEvent, MouseUpEvent, ScrollDelta, ScrollEvent};
 use rho_ui_core::{
-    fake_daemon::StreamPart::{Done, Reply, Surface},
+    fake_daemon::{
+        Answers,
+        StreamPart::{Done, Reply, Surface},
+    },
     surface::Target,
 };
 use serde_json::json;
 
+use super::older::open_long_session;
 use super::surfaces::{BASIC_CATALOG, RHO_CATALOG};
 use super::*;
 use crate::surface_view::{element_id, Part};
@@ -199,4 +203,29 @@ fn a_title_stays_as_its_turn_ends() {
     ui.settle();
     ui.settle();
     assert!((ui.bounds_of(title("root")).top() - at).abs() <= px(1.));
+}
+
+/// With the start and the end of what is loaded in view, a page of older
+/// history still goes above a section the reader opened.
+#[test]
+fn a_section_stays_in_view_as_older_history_lands() {
+    let mut ui = open_long_session("open-older");
+    ui.send("sections");
+    ui.wait_until("the title", |window, _, _| {
+        is_visible(window, title("short"))
+    });
+    scale_window(&mut ui, 100, (1200., 4000.));
+    ui.wait_until("the start", |window, _, _| {
+        is_visible(window, "older-history")
+    });
+    ui.wait_for_daemon("a page asked for", |fake| {
+        fake.waiting(Answers::HistoryPages) == 1
+    });
+    toggle(&mut ui, "short");
+    assert!(follows(&mut ui), "the end is in view");
+    let loaded = ui.session().entries().len();
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("a page", |session| session.entries().len() > loaded);
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, title("short"))));
 }

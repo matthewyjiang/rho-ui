@@ -252,6 +252,38 @@ fn a_templated_input_is_bound_to_its_item() {
     );
 }
 
+/// A row's target names only its place, so with other data in its list, or
+/// in one around that, it may be another row.
+#[test]
+fn a_row_is_another_once_a_list_it_is_in_changes() {
+    let rho = a2ui::Catalog::rho();
+    let mut store = store_of(vec![
+        create(),
+        components(&json!([
+            {"id": "root", "component": "List", "children": {"componentId": "group", "path": "/groups"}},
+            {"id": "group", "component": "List", "children": {"componentId": "pr", "path": "/prs"}},
+            {"id": "pr", "component": "Collapsible", "@catalogId": rho.id(), "title": "Ready?", "content": "body"},
+            {"id": "body", "component": "Text", "text": "All checks passed."},
+        ])),
+    ]);
+    let mut show = |groups: &Value, prs: &Value| {
+        let data = json!({"version": "1.0", "updateDataModel":
+            {"surfaceId": "s", "value": {"groups": groups, "prs": prs}}});
+        store.show(placed("next", "s", vec![data]));
+        let tree = store.tree("s").expect("the surface");
+        let mut nodes = tree.root.descendants();
+        let row = nodes.find_map(|node| match node {
+            Node::Collapsible(row) => Some(row.clone()),
+            _ => None,
+        });
+        row.expect("a row")
+    };
+    let row = show(&json!(["a"]), &json!([1, 2]));
+    assert!(show(&json!(["a"]), &json!([1, 2])).is_same_row(&row));
+    assert!(!show(&json!(["a"]), &json!([2, 3])).is_same_row(&row));
+    assert!(!show(&json!(["b"]), &json!([1, 2])).is_same_row(&row));
+}
+
 /// A template over a list longer than a surface draws stops at one
 /// placeholder where it is cut off.
 #[test]

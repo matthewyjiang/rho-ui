@@ -14,8 +14,8 @@ use super::{
     field::FieldKind,
     tree::{
         Axis, Button, Card, CheckBox, Child, ChoiceOption, ChoiceStyle, Choices, Collapsible,
-        Failure, Field, Icon, Input, Justify, Label, Media, MediaKind, Modal, Node, Placeholder,
-        Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs, Target, Text,
+        Failure, Field, Icon, Input, Justify, Label, Lists, Media, MediaKind, Modal, Node,
+        Placeholder, Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs, Target, Text,
     },
 };
 
@@ -38,7 +38,7 @@ pub(super) fn build(processor: &MessageProcessor, surface: &str) -> Option<Surfa
         processor,
         surface,
         nodes: 0,
-        list: None,
+        lists: Lists::new(),
     };
     Some(SurfaceTree {
         root: builder.node(&root, 0).node,
@@ -50,8 +50,9 @@ struct Builder<'a> {
     surface: &'a str,
     /// How many nodes it has read.
     nodes: usize,
-    /// The data of the outermost list it is reading the rows of.
-    list: Option<Arc<Value>>,
+    /// The data of the lists it is reading the rows of, outermost first. One
+    /// inside another's data is in that already.
+    lists: Lists,
 }
 
 /// A resolved component's properties, read by name.
@@ -137,10 +138,9 @@ impl Builder<'_> {
     /// surface is cut off.
     fn nodes_of(&mut self, children: &[ChildRef], depth: usize) -> Vec<Child> {
         let mut nodes = Vec::new();
-        let outermost = self.list.is_none();
-        if outermost {
-            self.list = children.first().and_then(|row| self.list_of(&row.scope));
-        }
+        let outer = self.lists.len();
+        let list = children.first().and_then(|row| self.list_of(&row.scope));
+        self.lists.extend(list);
         for child in children {
             let past_limits = self.is_past_limits(depth + 1);
             nodes.push(self.node(child, depth + 1));
@@ -148,18 +148,25 @@ impl Builder<'_> {
                 break;
             }
         }
-        if outermost {
-            self.list = None;
-        }
+        self.lists.truncate(outer);
         nodes
     }
 
-    /// The data of the list `row` is an item of, if it is one.
-    fn list_of(&self, row: &Scope) -> Option<Arc<Value>> {
+    /// The path and data of the list `row` is an item of, if it is one whose
+    /// data [`Self::lists`] lacks.
+    fn list_of(&self, row: &Scope) -> Option<(String, Arc<Value>)> {
         row.index()?;
         let (list, _) = row.path().rsplit_once('/')?;
+        let is_in = |(outer, _): &(String, _)| {
+            (list.strip_prefix(outer.as_str()))
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        if self.lists.iter().any(is_in) {
+            return None;
+        }
         let data = self.processor.surface(self.surface)?.data();
-        data.get(&Pointer::parse(list).ok()?).cloned().map(Arc::new)
+        let value = data.get(&Pointer::parse(list).ok()?)?.clone();
+        Some((list.to_owned(), Arc::new(value)))
     }
 
     fn component(
@@ -218,7 +225,7 @@ impl Builder<'_> {
             "Modal" => self.modal(target, resolved, properties, depth),
             "Collapsible" => Node::Collapsible(Collapsible {
                 target,
-                list: self.list.clone(),
+                lists: self.lists.clone(),
                 title: properties.text("title"),
                 icon: properties
                     .value("icon")
