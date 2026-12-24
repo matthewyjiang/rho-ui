@@ -56,6 +56,15 @@ const LIST_HEIGHT: Rems = Rems(22.);
 /// button rather than hide a bar.
 const LIST_LEAST: Rems = Rems(8.);
 
+/// The least it takes over the choice of a daemon with live inheritance,
+/// whose source and note take two rows more: its search field and one row.
+const LIVE_LIST_LEAST: Rems = Rems(4.);
+
+/// The least the panel takes with a source: the switch and the source
+/// (4½), [`LIVE_LIST_LEAST`], both controls and the note (6½), and room for
+/// rounding. At 175% in 720×480 it covers the panel's button.
+const SOURCE_PANEL_LEAST: Rems = Rems(16.);
+
 /// The gap Kit's popover leaves between its button and the panel, by
 /// default.
 const POPOVER_OFFSET: Rems = space::PART;
@@ -207,15 +216,12 @@ pub(super) fn render_panel(
         && panel.applies == Applies::NewChildren;
     let mut height = panel.room.most_height(window);
     if source.is_some() {
-        // Keep the tabs and source (4½ rem), search and one result (4),
-        // both controls and the note (6½), plus room for rounding. At
-        // 175% in 720×480 this means covering the panel's button.
         let clear = kept_clear(window);
         let room = window.viewport_size().height
             - clear.top
             - clear.bottom
             - (PANEL_INSET * 2.).to_pixels(window.rem_size());
-        let least = rems(16.).to_pixels(window.rem_size()).min(room);
+        let least = SOURCE_PANEL_LEAST.to_pixels(window.rem_size()).min(room);
         height = height.map(|above| above.max(least));
     }
     let band = match &panel.started {
@@ -254,7 +260,7 @@ pub(super) fn render_panel(
             // The one part that gives way to a short window.
             div()
                 .h(LIST_HEIGHT)
-                .min_h(if live { rems(4.) } else { LIST_LEAST })
+                .min_h(if live { LIVE_LIST_LEAST } else { LIST_LEAST })
                 .child(
                     List::new(models).search_placeholder("Search models, providers or runtimes"),
                 ),

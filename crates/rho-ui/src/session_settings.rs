@@ -96,7 +96,7 @@ use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
-use changes::{Answer, Changes, Push};
+use changes::{Answer, Changes, Whose};
 pub(crate) use groups::ModelGroups;
 #[cfg(test)]
 pub(crate) use install::Failure;
@@ -133,8 +133,8 @@ pub(crate) enum Turn {
 /// What became of a change: what the daemon answered, or that none waits;
 /// or what the owner is to do for one.
 pub(crate) enum SettingsEvent {
-    /// The daemon took it, with the options it returned. Removing an
-    /// override returns none: the choice comes in a session event.
+    /// The daemon took it, with the session's options now. A change for the
+    /// sessions it starts brings none: their choice comes in a session event.
     Changed(Option<SessionOptions>),
     /// The daemon refused it, in these words; the controls show the old
     /// values again. `switch` is a model switch it refused, where more
@@ -1489,7 +1489,7 @@ impl SessionSettings {
         }
     }
 
-    /// Sends a change once those before it are answered, unless it shows
+    /// Sends a change once those it waits for are answered, unless it shows
     /// nothing new. Until the daemon answers, the controls show it.
     fn request(&mut self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
         debug_assert!(
@@ -1522,22 +1522,22 @@ impl SessionSettings {
                 return;
             }
         }
-        match self.changes.push(change) {
-            Push::Nothing => {}
-            Push::Later => self.reshow(window, cx),
-            Push::Now => {
-                self.reshow(window, cx);
-                self.send_next(window, cx);
-            }
+        if self.changes.push(change) {
+            self.reshow(window, cx);
+            self.send_changes(window, cx);
         }
     }
 
-    /// Sends the change on its way, and the next once the daemon answers
-    /// it.
-    fn send_next(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(change) = self.changes.on_way().cloned() else {
-            return;
-        };
+    /// Sends the changes that wait for no answer.
+    fn send_changes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        while let Some(change) = self.changes.next() {
+            self.send(change, window, cx);
+        }
+    }
+
+    /// Sends `change`, and those that waited for it once the daemon answers.
+    fn send(&self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let whose = Whose::of(&change);
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         let mode = self.changes.mode();
@@ -1551,8 +1551,9 @@ impl SessionSettings {
         };
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
-            // session's own options, unchanged; what the panel shows stays
-            // until the session's event brings the choice.
+            // session's own options, which a change of theirs may have
+            // moved on from by now. What the panel shows stays until the
+            // session's event brings the choice.
             let result = match change {
                 Change::Own(change) => daemon
                     .set_option(&session, change)
@@ -1568,7 +1569,7 @@ impl SessionSettings {
                 Change::Started(change) => daemon
                     .set_started_session_default(&session, change)
                     .await
-                    .map(Some)
+                    .map(|_| None)
                     .map_err(Unswitched::from),
                 Change::RuntimeOptions { options, .. } => daemon
                     .set_runtime_options(&session, options)
@@ -1579,7 +1580,7 @@ impl SessionSettings {
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(options) => {
-                        this.changes.answered(Answer::Took);
+                        this.changes.answered(whose, Answer::Took);
                         if let Some(options) = &options {
                             this.changes.sync(Some(options));
                         }
@@ -1588,7 +1589,7 @@ impl SessionSettings {
                     }
                     Err(Unswitched { error, left_in }) => {
                         // What the daemon still has shows again.
-                        this.changes.answered(Answer::Refused);
+                        this.changes.answered(whose, Answer::Refused);
                         this.reshow(window, cx);
                         let left = left_in.map_or_else(String::new, |mode| {
                             format!(". The session may still be in {}.", mode.label())
@@ -1601,7 +1602,7 @@ impl SessionSettings {
                         });
                     }
                 }
-                this.send_next(window, cx);
+                this.send_changes(window, cx);
             });
         })
         .detach();
