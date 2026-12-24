@@ -1004,6 +1004,33 @@ fn tool_diffs_become_git_patches() {
     );
 }
 
+/// A replayed move's card counts both paths as files and names neither, so
+/// its change is named by the path it moved to, which can come before it.
+#[test]
+fn a_replayed_move_changes_its_new_path() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 0));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "title": "apply_patch",
+        "kind": "move", "locations": [{"path": "/w/old.rs"}, {"path": "/w/new.rs"}]}),
+    ));
+    session.apply(update(
+        json!({"type": "tool_call", "id": "c1", "status": "completed",
+        "content": [{"type": "text", "text": "Success."}],
+        "display": {"card": {"status": "ok", "family": "file_diff",
+            "header": {"kind": "call", "verb": "apply_patch", "primary": "2 files"},
+            "facts": [{"kind": "diff_stat", "added": 1, "removed": 0}],
+            "body": {"kind": "diff", "lines": [{"kind": "added", "line": 1, "text": "x"}]}}}}),
+    ));
+    let Entry::Tool(tool) = &session.entries()[0] else {
+        unreachable!()
+    };
+    let paths: Vec<_> = crate::presentation::shown_patches(tool)
+        .map(|(path, _)| path)
+        .collect();
+    assert_eq!(paths, [Path::new("new.rs")]);
+}
+
 /// Calls from a real rho 3 daemon, streamed and finished: each keeps the
 /// daemon's last card, which says what to show a person, while its content
 /// stays what the model read.
@@ -1043,7 +1070,7 @@ fn recorded_tool_cards_say_what_to_show() {
             }][..]
         )
     );
-    assert_eq!(edit.card().map(ToolCard::body), Some(&ToolBody::None));
+    assert_eq!(crate::presentation::shown_patches(edit).count(), 1);
     assert!(matches!(&edit.content()[0], ToolContent::Text(text) if text.starts_with("edited ")));
     assert!(
         matches!(&edit.content()[1], ToolContent::Diff { patch, .. }
