@@ -200,7 +200,8 @@ impl SettingsView {
         if front == Front::Both {
             return view;
         }
-        let back = (front == Front::Page).then(|| {
+        // The comparison of Sync settings has its own way back.
+        let back = (front == Front::Page && !self.is_comparing()).then(|| {
             div().absolute().top_3p5().left_2().child(
                 Button::new("settings-back")
                     .ghost()

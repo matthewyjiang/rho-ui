@@ -178,6 +178,7 @@ mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
 mod setup_install;
+mod shared_setup;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;

@@ -182,3 +182,5 @@
 /rho-ui/guide/devin.html
 /rho-ui/guide/kiro
 /rho-ui/guide/kiro.html
+/rho-ui/guide/sync-settings
+/rho-ui/guide/sync-settings.html

@@ -352,7 +352,7 @@ fn a_value_for_all_settles_a_conflict_and_spares_an_override() {
         let both = wanted(&apart, COMPACT_THRESHOLD, threshold(70), &[0, 1]);
         let settled = use_on(&apart, &fleet.daemons, &both).await;
         let left: Vec<_> = settled.iter().map(|settled| &settled.left).collect();
-        assert_eq!(left[..2], [&None, &None]);
+        assert_eq!(left, [&None, &None, &None], "an override is no failure");
         assert_eq!(
             standings(&fleet.read().await),
             [Standing::Synced, Standing::Synced, Standing::Override]

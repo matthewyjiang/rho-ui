@@ -1,0 +1,33 @@
+---
+title: Sync settings
+---
+
+Sync settings keeps Rho's settings the same on several machines: change one on any of them, and the others follow. It is a preview, and needs [Rho 3.33](./versions) on every machine that takes part.
+
+Switch it on under [**Settings → Experimental**](./settings#experimental), then choose **Set up…**. To copy settings from one machine to another once instead, see [Syncing settings](./machines#syncing-settings).
+
+## Setting it up
+
+Rho UI compares the machines you tick. Settings that match are synced from then on. For each one that differs, choose a value for all the machines, or **Keep separate**. Nothing changes until you confirm the list of changes.
+
+- **A machine that is asleep can't be compared.** Add it later under **Edit…**.
+- **A machine with a [restricted link](./machine-access) starts unticked.** Tick it to let it take part: it then gets the same settings as the others.
+
+## What syncs
+
+Everything on the **Rho** page of Settings, but for what belongs to one machine, such as its shell. Sign-ins, API keys, MCP servers, hooks, skills, prompts and global instructions don't sync.
+
+Machines pass changes on to each other directly, so they must be [linked](./linked-machines). A change waits for a machine that is asleep. Rho UI doesn't have to be running.
+
+## When a machine doesn't follow
+
+- **Approval required.** A change that lets agents do more, such as a looser permission mode, waits on each other machine until you approve it there.
+- **Not signed in.** A model waits until the machine is signed in to its provider.
+- **Rho update required.** The machine's Rho is too old for the setting.
+- **A setting changed on that machine alone**, as in its `config.toml`, stays as it is there.
+
+## Stopping
+
+Switching it off stops every machine, and each keeps the settings it has. One that is asleep stops when it wakes. The links stay.
+
+For seven days after a machine started, **Restore previous settings…** also puts back what it had before. A setting you changed since stays, and Rho UI names it. A machine that is asleep can't be restored later: it keeps its current settings.

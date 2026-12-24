@@ -1,0 +1,917 @@
+//! Settings → Experimental → Sync settings: its entry on that page, and the
+//! page behind "Set up…", which compares the machines' settings and asks
+//! which value each difference gets. Comparing only reads: what was picked
+//! here is gone when the page closes, and nothing changes anywhere until
+//! the person confirms. [`crate::shared_setup`] holds what the machines say
+//! and runs what is confirmed.
+
+use std::collections::BTreeMap;
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    checkbox::Checkbox,
+    dialog::{DialogEntrance, DialogFooter},
+    group_box::GroupBoxVariant,
+    h_flex,
+    menu::{DropdownMenu as _, PopupMenuItem},
+    scroll::ScrollableElement as _,
+    setting::{SelectIndex, SettingField, SettingItem, SettingPage},
+    switch::Switch,
+    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _, Size,
+    WindowExt as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    div, rems, Anchor, AnyElement, App, Axis, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
+};
+use rho_ui_core::shared_setup::{
+    AfterStop, Answer, Comparison, Difference, Machine, MachineChanges, Overview, Reach, Trouble,
+};
+
+use super::{
+    experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, MACHINES_PAGE,
+};
+use crate::{
+    confirm::{open_dialog, opened_on, Confirmation, Stakes},
+    design::space,
+    experimental::SYNC_SETTINGS,
+    machines::{KnownDaemons, MachineId, Machines},
+    rho_settings::RhoSettings,
+    settings::update,
+    shared_setup::{Leftover, SharedSetup},
+    updates::UpdateRho,
+    words::{counted, listed},
+};
+
+/// How much of the window's height the list of changes takes before it
+/// scrolls, as a list of losses does.
+const CHANGES_SHARE: f32 = 0.4;
+/// The dialog's width: room for a setting's name and both its values on a
+/// line.
+const CONFIRM_WIDTH_REMS: f32 = 28.;
+
+/// Which value each difference gets, as the person picks them.
+struct Compare {
+    /// The machines the person ticked or unticked; the others are ticked as
+    /// [`Compare::is_ticked`] says.
+    picked: BTreeMap<MachineId, bool>,
+    comparison: Comparison,
+    matching_open: bool,
+}
+
+pub(super) struct SharedSetupFields {
+    setup: Entity<SharedSetup>,
+    /// While the comparison's page is open.
+    compare: Option<Compare>,
+    _subscription: Subscription,
+}
+
+impl SharedSetupFields {
+    pub(super) fn new(
+        machines: &Entity<Machines>,
+        rho_settings: &Entity<RhoSettings>,
+        cx: &mut Context<'_, SettingsView>,
+    ) -> Self {
+        let setup = SharedSetup::shared(machines, rho_settings, cx);
+        let subscription = cx.observe(&setup, |this, _, cx| {
+            this.compare_again(cx);
+            cx.notify();
+        });
+        Self {
+            setup,
+            compare: None,
+            _subscription: subscription,
+        }
+    }
+}
+
+/// Where a row's control goes: under its text where they don't fit side by
+/// side.
+fn axis(front: Front) -> Axis {
+    match front {
+        Front::Page => Axis::Vertical,
+        Front::Both | Front::List => Axis::Horizontal,
+    }
+}
+
+/// Whether `machine` can be compared and start to sync.
+fn is_ready(reach: &Reach) -> bool {
+    matches!(reach, Reach::Read(reading) if reading.trouble().is_none())
+}
+
+/// What the list says of a machine, beside its name.
+fn note(overview: &Overview, machine: &Machine) -> Option<SharedString> {
+    let trouble = match &machine.reach {
+        Reach::Loading => return Some("Reading…".into()),
+        Reach::Asleep(_) => return Some("Asleep".into()),
+        Reach::NeedsUpdate => return Some("Rho update required".into()),
+        Reach::Unreadable(why) => return Some(why.into()),
+        Reach::Read(reading) => reading.trouble(),
+    };
+    match trouble {
+        Some(Trouble::Saving) => Some("Reading…".into()),
+        Some(Trouble::Unreadable(why)) => Some(why.into()),
+        Some(Trouble::UpdateRequired) => Some("Rho UI update required".into()),
+        None => overview
+            .is_restricted(&machine.id)
+            .then(|| "Restricted link".into()),
+    }
+}
+
+/// Whether `machine` syncs already, so its tick stays.
+fn syncs(overview: &Overview, machine: &MachineId) -> bool {
+    overview
+        .syncing()
+        .iter()
+        .any(|syncing| syncing.machine.as_ref() == Some(machine))
+}
+
+impl Compare {
+    /// Whether `machine` is ticked: one that syncs is, one that can't be
+    /// compared isn't, and before any syncs every other one is but those
+    /// with a restricted link, unless the person chose.
+    fn is_ticked(&self, overview: &Overview, machine: &MachineId) -> bool {
+        let ready = overview
+            .machines()
+            .iter()
+            .any(|listed| listed.id == *machine && is_ready(&listed.reach));
+        if !ready {
+            return false;
+        }
+        if syncs(overview, machine) {
+            return true;
+        }
+        self.picked
+            .get(machine)
+            .copied()
+            .unwrap_or_else(|| overview.syncing().is_empty() && !overview.is_restricted(machine))
+    }
+
+    /// Compares the ticked machines of `overview`, keeping the answers that
+    /// still read as they did.
+    fn again(&mut self, overview: &Overview) {
+        let ticked = overview.only(|machine| self.is_ticked(overview, &machine.id));
+        let mut comparison = Comparison::new(&ticked);
+        comparison.keep_answers(&self.comparison);
+        self.comparison = comparison;
+    }
+}
+
+impl SettingsView {
+    /// Settings → Experimental, or the comparison opened from it.
+    pub(super) fn experimental_page(&self, front: Front, cx: &Context<'_, Self>) -> SettingPage {
+        match &self.shared_setup.compare {
+            Some(compare) => self.compare_page(compare, front, cx),
+            None => front.page(experimental::page(front, self.sync_items(front, cx))),
+        }
+    }
+
+    pub(super) fn is_comparing(&self) -> bool {
+        self.shared_setup.compare.is_some()
+    }
+
+    fn overview(&self, cx: &App) -> Overview {
+        self.shared_setup.setup.read(cx).overview(cx)
+    }
+
+    fn compare_again(&mut self, cx: &mut Context<'_, Self>) {
+        let overview = self.overview(cx);
+        if let Some(compare) = &mut self.shared_setup.compare {
+            compare.again(&overview);
+        }
+    }
+
+    fn open_compare(&mut self, cx: &mut Context<'_, Self>) {
+        self.shared_setup.compare = Some(Compare {
+            picked: BTreeMap::new(),
+            comparison: Comparison::default(),
+            matching_open: false,
+        });
+        self.compare_again(cx);
+        cx.notify();
+    }
+
+    /// Leaves the comparison, with nothing changed.
+    pub(super) fn close_compare(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.shared_setup.compare = None;
+        self.focus_view(window, cx);
+        cx.notify();
+    }
+
+    /// Ticks `machine`, or unticks it.
+    fn toggle_compared(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
+        let overview = self.overview(cx);
+        if let Some(compare) = &mut self.shared_setup.compare {
+            let ticked = compare.is_ticked(&overview, &machine);
+            compare.picked.insert(machine, !ticked);
+        }
+        self.compare_again(cx);
+        cx.notify();
+    }
+
+    fn answer(&mut self, difference: &Difference, answer: Answer, cx: &mut Context<'_, Self>) {
+        let Some(compare) = &mut self.shared_setup.compare else {
+            return;
+        };
+        let mut shown = compare.comparison.differences.iter_mut();
+        // The menu may show a difference that was read anew since.
+        if let Some(shown) =
+            shown.find(|shown| shown.item == difference.item && shown.choices == difference.choices)
+        {
+            shown.answer = answer;
+            cx.notify();
+        }
+    }
+
+    /// The entry on the Experimental page: the feature with its switch, then
+    /// how it is doing.
+    fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
+        let overview = self.overview(cx);
+        let setup = self.shared_setup.setup.read(cx);
+        let busy = setup.is_busy();
+        let on = SharedSetup::is_on(cx);
+        let syncing = overview.syncing();
+        let several = overview.machines().len() > 1;
+        let view = cx.weak_entity();
+        let entry = {
+            let view = view.clone();
+            let action = match (on && several, syncing.is_empty()) {
+                (false, _) => None,
+                (true, true) => Some("Set up…"),
+                (true, false) => Some("Edit…"),
+            };
+            let stops = !syncing.is_empty();
+            let name = SYNC_SETTINGS.name;
+            SettingField::<SharedString>::render(move |options, _, _| {
+                let (open, toggle) = (view.clone(), view.clone());
+                h_flex()
+                    .gap(space::SIBLING)
+                    .child(experimental::guide(&SYNC_SETTINGS, options.size()))
+                    .children(action.map(|label| {
+                        Button::new("sync-settings-open")
+                            .outline()
+                            .with_size(options.size())
+                            .label(label)
+                            .loading(busy)
+                            .disabled(busy)
+                            .on_click(move |_, _, cx| {
+                                let _ = open.update(cx, Self::open_compare);
+                            })
+                    }))
+                    .child(
+                        Switch::new("experimental-sync")
+                            .accessibility_label(name)
+                            .checked(on)
+                            .disabled(busy)
+                            .with_size(options.size())
+                            .on_click(move |on: &bool, window, cx| {
+                                if !*on && stops {
+                                    ask_to_stop(toggle.clone(), window, cx);
+                                    return;
+                                }
+                                update(cx, |settings| match on {
+                                    true => settings.switch_on(&SYNC_SETTINGS),
+                                    false => settings.switch_off(&SYNC_SETTINGS),
+                                });
+                            }),
+                    )
+            })
+        };
+        let entry = SettingItem::new(SYNC_SETTINGS.name, entry)
+            .description(SYNC_SETTINGS.about)
+            .keywords(["preview", "share", "all machines"])
+            .layout(axis(front));
+        let mut items = vec![entry];
+        if !syncing.is_empty() {
+            items.push(self.syncing_item(&overview, cx));
+        } else if on && !several {
+            items.push(alone_item(view));
+        }
+        items.extend(
+            setup
+                .leftovers()
+                .iter()
+                .map(|left| leftover_item(left, &overview)),
+        );
+        items
+    }
+
+    /// Which machines sync, and what puts an end to it.
+    fn syncing_item(&self, overview: &Overview, cx: &Context<'_, Self>) -> SettingItem {
+        let on = SharedSetup::is_on(cx);
+        let busy = self.shared_setup.setup.read(cx).is_busy();
+        let syncing = overview.syncing();
+        let text = if on {
+            let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
+            format!("Synced: {}", names.join(", "))
+        } else {
+            let count = u64::try_from(syncing.len()).unwrap_or(u64::MAX);
+            format!("Syncing {}", counted(count, "machine"))
+        };
+        let restorable = overview.machines().iter().any(|machine| {
+            matches!(&machine.reach, Reach::Read(reading)
+                if reading.is_syncing() && reading.can_restore())
+        });
+        let reachable = syncing.iter().any(|machine| machine.awake);
+        let view = cx.weak_entity();
+        SettingItem::render(move |options, _, cx| {
+            let muted = cx.theme().muted_foreground;
+            let (restore, stop) = (view.clone(), view.clone());
+            h_flex()
+                .w_full()
+                .flex_wrap()
+                .gap(space::SIBLING)
+                .child(
+                    h_flex()
+                        .id("sync-settings-status")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .min_w_0()
+                        .gap(space::PART)
+                        .text_sm()
+                        .text_color(muted)
+                        .when(on, |this| {
+                            let done = Icon::new(Lucide::CircleCheck).small();
+                            this.child(done.flex_shrink_0().text_color(cx.theme().success))
+                        })
+                        .child(div().min_w_0().child(text.clone())),
+                )
+                .when(on && restorable, |this| {
+                    this.child(
+                        Button::new("sync-settings-restore")
+                            .outline()
+                            .with_size(options.size())
+                            .label("Restore previous settings…")
+                            .disabled(busy)
+                            .on_click(move |_, window, cx| {
+                                ask_to_restore(&restore, window, cx);
+                            }),
+                    )
+                })
+                .when(!on, |this| {
+                    this.child(
+                        Button::new("sync-settings-stop")
+                            .outline()
+                            .with_size(options.size())
+                            .label("Stop syncing")
+                            .loading(busy)
+                            .disabled(busy || !reachable)
+                            .on_click(move |_, _, cx| stop_all(&stop, AfterStop::Current, cx)),
+                    )
+                })
+        })
+        .keywords(["Sync settings"])
+    }
+
+    fn compare_page(&self, compare: &Compare, front: Front, cx: &Context<'_, Self>) -> SettingPage {
+        let page = "Experimental";
+        let overview = self.overview(cx);
+        let heading = SettingItem::render({
+            let view = cx.weak_entity();
+            move |_, _, _| compare_title(view.clone())
+        });
+        let machines = self.compared_machines(compare, &overview, cx);
+        let mut groups = vec![
+            front
+                .group(page, [heading])
+                .variant(GroupBoxVariant::Normal),
+            front.group(page, machines),
+        ];
+        let comparison = &compare.comparison;
+        if !comparison.matching.is_empty() {
+            groups.push(front.group(page, [matching_item(compare, cx)]));
+        }
+        if !comparison.differences.is_empty() {
+            let count = u64::try_from(comparison.differences.len()).unwrap_or(u64::MAX);
+            let conflicts = comparison
+                .differences
+                .iter()
+                .map(|difference| conflict_item(difference, front, cx.weak_entity()));
+            let title = section_title(counted(count, "conflict"));
+            groups.push(front.group(page, [title].into_iter().chain(conflicts)));
+        }
+        let ticked: Vec<MachineId> = overview
+            .machines()
+            .iter()
+            .filter(|machine| compare.is_ticked(&overview, &machine.id))
+            .map(|machine| machine.id.clone())
+            .collect();
+        let view = cx.weak_entity();
+        let submit = SettingItem::render(move |_, _, _| {
+            let (view, ticked) = (view.clone(), ticked.clone());
+            h_flex().w_full().justify_end().child(
+                Button::new("sync-settings-sync")
+                    .primary()
+                    .label("Sync…")
+                    .disabled(ticked.len() < 2)
+                    .on_click(move |_, window, cx| ask_to_sync(&view, &ticked, window, cx)),
+            )
+        });
+        groups.push(front.group(page, [submit]).variant(GroupBoxVariant::Normal));
+        // Kit names the page's button in the list by its title, so the page
+        // draws its own title in place of Kit's.
+        SettingPage::new(page)
+            .icon(Lucide::FlaskConical)
+            .resettable(false)
+            .header_style(&StyleRefinement::default().hidden())
+            .groups(groups)
+    }
+
+    fn compared_machines(
+        &self,
+        compare: &Compare,
+        overview: &Overview,
+        cx: &Context<'_, Self>,
+    ) -> Vec<SettingItem> {
+        let mut rows = vec![section_title("Machines".to_owned())];
+        rows.extend(overview.machines().iter().map(|machine| {
+            let row = MachineRow {
+                id: machine.id.clone(),
+                name: machine.name.clone().into(),
+                ticked: compare.is_ticked(overview, &machine.id),
+                fixed: !is_ready(&machine.reach) || syncs(overview, &machine.id),
+                note: note(overview, machine),
+                update: machine.reach == Reach::NeedsUpdate,
+                machines: self.machine_list.clone(),
+                view: cx.weak_entity(),
+            };
+            SettingItem::render(move |_, _, cx| row.draw(cx))
+        }));
+        rows
+    }
+}
+
+/// One of the machines to compare.
+struct MachineRow {
+    id: MachineId,
+    name: SharedString,
+    ticked: bool,
+    /// Its tick can't change.
+    fixed: bool,
+    note: Option<SharedString>,
+    /// Its Rho is too old.
+    update: bool,
+    machines: Entity<Machines>,
+    view: WeakEntity<SettingsView>,
+}
+
+impl MachineRow {
+    fn draw(&self, cx: &App) -> AnyElement {
+        let machines = self.machines.read(cx);
+        let presence = machines.presence(&self.id, KnownDaemons::of(&self.id, cx).as_ref());
+        let icon = machines
+            .icon(&self.id)
+            .with_status(Size::Small, presence.color(cx));
+        let spoken = match &self.note {
+            Some(note) => format!("{}, {note}", self.name),
+            None => self.name.to_string(),
+        };
+        let (id, view) = (self.id.clone(), self.view.clone());
+        h_flex()
+            .w_full()
+            .gap(space::GROUP)
+            .text_sm()
+            .child(
+                Checkbox::new(SharedString::from(format!("sync-machine-{}", self.id)))
+                    .accessibility_label(spoken)
+                    .checked(self.ticked)
+                    .disabled(self.fixed)
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| this.toggle_compared(id.clone(), cx));
+                    }),
+            )
+            .child(icon)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .flex_wrap()
+                    .gap_x(space::GROUP)
+                    .child(div().min_w_0().truncate().child(self.name.clone()))
+                    .children(self.note.clone().map(|note| {
+                        let muted = cx.theme().muted_foreground;
+                        div().min_w_0().text_color(muted).child(note)
+                    })),
+            )
+            .when(self.update, |row| {
+                row.child(UpdateRho::new(
+                    &format!("sync-machine-{}", self.id),
+                    &self.id,
+                ))
+            })
+            .into_any_element()
+    }
+}
+
+/// The comparison's title, after the way back.
+fn compare_title(view: WeakEntity<SettingsView>) -> AnyElement {
+    h_flex()
+        .w_full()
+        .gap(space::SIBLING)
+        .pr(rems(CLOSE_ROOM_REMS))
+        .text_xl()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(
+            Button::new("sync-settings-back")
+                .ghost()
+                .icon(Lucide::ArrowLeft)
+                .accessibility_label("Experimental")
+                .on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |this, cx| this.close_compare(window, cx));
+                }),
+        )
+        .child(SYNC_SETTINGS.name)
+        .into_any_element()
+}
+
+fn section_title(title: String) -> SettingItem {
+    let title = SharedString::from(title);
+    SettingItem::render(move |_, _, _| {
+        div()
+            .text_sm()
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(title.clone())
+    })
+}
+
+/// How many settings match, which opens to their names.
+fn matching_item(compare: &Compare, cx: &Context<'_, SettingsView>) -> SettingItem {
+    let open = compare.matching_open;
+    let count = u64::try_from(compare.comparison.matching.len()).unwrap_or(u64::MAX);
+    let label = SharedString::from(counted(count, "matching setting"));
+    let names = SharedString::from(compare.comparison.matching.join(", "));
+    let view = cx.weak_entity();
+    SettingItem::render(move |_, _, cx| {
+        let view = view.clone();
+        v_flex()
+            .w_full()
+            .gap(space::SIBLING)
+            .text_sm()
+            .child(
+                h_flex().child(
+                    Button::new("sync-settings-matching")
+                        .ghost()
+                        .small()
+                        // Its icon over the text of the rows around it.
+                        .ml_neg_2()
+                        .font_weight(FontWeight::NORMAL)
+                        .icon(if open {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        })
+                        .label(label.clone())
+                        .aria_expanded(open)
+                        .on_click(move |_, _, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                if let Some(compare) = &mut this.shared_setup.compare {
+                                    compare.matching_open = !open;
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                ),
+            )
+            .when(open, |this| {
+                let muted = cx.theme().muted_foreground;
+                this.child(div().text_color(muted).child(names.clone()))
+            })
+    })
+}
+
+/// A setting that differs: what each machine has, and what it gets.
+fn conflict_item(
+    difference: &Difference,
+    front: Front,
+    view: WeakEntity<SettingsView>,
+) -> SettingItem {
+    let text = |choice: usize| {
+        let choice = difference.choices.get(choice);
+        choice.map(|choice| choice.text.clone()).unwrap_or_default()
+    };
+    let held: Vec<String> = difference
+        .machines
+        .iter()
+        .map(|machine| format!("{}: {}", machine.name, text(machine.choice)))
+        .collect();
+    let shown = SharedString::from(match difference.answer {
+        Answer::KeepSeparate => KEEP_SEPARATE.to_owned(),
+        Answer::Use(choice) => text(choice),
+    });
+    let asked = difference.clone();
+    let field = SettingField::<SharedString>::render(move |options, _, _| {
+        let (asked, view) = (asked.clone(), view.clone());
+        let id = SharedString::from(format!("sync-setting-{}", asked.item));
+        let wide = options.layout().is_vertical();
+        Button::new(id)
+            .outline()
+            .with_size(options.size())
+            .map(|button| {
+                if wide {
+                    button.w_full()
+                } else {
+                    button.w(rems(CONTROL_REMS))
+                }
+            })
+            .justify_between()
+            .child(div().min_w_0().truncate().child(shown.clone()))
+            .accessibility_label(format!("{}: {shown}", asked.label))
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let answers = (0..asked.choices.len())
+                    .map(Answer::Use)
+                    .chain([Answer::KeepSeparate]);
+                answers.fold(
+                    menu.scrollable(true).check_side(Side::Right),
+                    |menu, answer| {
+                        let label = match answer {
+                            Answer::Use(choice) => asked
+                                .choices
+                                .get(choice)
+                                .map(|choice| choice.text.clone())
+                                .unwrap_or_default(),
+                            Answer::KeepSeparate => KEEP_SEPARATE.to_owned(),
+                        };
+                        let (asked, view) = (asked.clone(), view.clone());
+                        menu.item(
+                            PopupMenuItem::new(label)
+                                .checked(answer == asked.answer)
+                                .on_click(move |_, _, cx| {
+                                    let _ =
+                                        view.update(cx, |this, cx| this.answer(&asked, answer, cx));
+                                }),
+                        )
+                    },
+                )
+            })
+    });
+    SettingItem::new(difference.label.clone(), field)
+        .description(held.join(" · "))
+        .layout(axis(front))
+}
+
+const KEEP_SEPARATE: &str = "Keep separate";
+
+/// With one machine alone, there is nothing to sync it with.
+fn alone_item(view: WeakEntity<SettingsView>) -> SettingItem {
+    SettingItem::render(move |options, _, cx| {
+        let view = view.clone();
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("Add another machine to sync settings")
+            .child(
+                Button::new("sync-settings-add-machine")
+                    .outline()
+                    .with_size(options.size())
+                    .label("Add machine")
+                    .on_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.panel.update(cx, |panel, cx| {
+                                let machines = SelectIndex {
+                                    page_ix: MACHINES_PAGE,
+                                    group_ix: None,
+                                };
+                                panel.set_selected_index(machines, cx);
+                            });
+                        });
+                    }),
+            )
+    })
+}
+
+/// What a sync, a stop or a restore left undone.
+fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
+    let name = |id: &MachineId| {
+        let mut machines = overview.machines().iter();
+        machines
+            .find(|machine| machine.id == *id)
+            .map_or_else(|| id.to_string(), |machine| machine.name.clone())
+    };
+    let (id, text) = match left {
+        Leftover::Changed => {
+            let text = "Nothing synced. Settings changed. Check them again.";
+            (None, text.to_owned())
+        }
+        Leftover::Failed { machine, why } => {
+            let text = format!("Nothing synced. {}: {why}", name(machine));
+            (Some(machine), text)
+        }
+        Leftover::NotSynced {
+            machine,
+            settings,
+            why,
+        } => {
+            let text = format!("{why} on {}: {}", name(machine), settings.join(", "));
+            (Some(machine), text)
+        }
+        Leftover::StillSyncing { machine, why } => (
+            Some(machine),
+            format!("{} still syncs: {why}", name(machine)),
+        ),
+        Leftover::NotRestored { machine, settings } => (
+            Some(machine),
+            format!(
+                "Changed since on {}, not restored: {}",
+                name(machine),
+                listed(settings)
+            ),
+        ),
+    };
+    let id = SharedString::from(match id {
+        Some(id) => format!("sync-settings-left-{id}"),
+        None => "sync-settings-left".to_owned(),
+    });
+    let text = SharedString::from(text);
+    SettingItem::render(move |_, _, cx| {
+        h_flex()
+            .id(id.clone())
+            .test_support()
+            .aria_label(text.clone())
+            .w_full()
+            .gap(space::PART)
+            .text_sm()
+            .text_color(cx.theme().warning)
+            .child(Icon::new(Lucide::TriangleAlert).small().flex_shrink_0())
+            .child(div().min_w_0().child(text.clone()))
+    })
+}
+
+fn stop_all(view: &WeakEntity<SettingsView>, after: AfterStop, cx: &mut App) {
+    let _ = view.update(cx, |this, cx| {
+        this.shared_setup
+            .setup
+            .update(cx, |setup, cx| setup.stop(after, cx));
+    });
+}
+
+/// Asks before the switch goes off while machines sync.
+fn ask_to_stop(view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut App) {
+    Confirmation {
+        icon: Lucide::RefreshCw,
+        stakes: Stakes::Change,
+        title: "Stop syncing settings?".into(),
+        consequence: "Each machine keeps its current settings.".into(),
+        confirm: "Stop syncing".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        stop_all(&view, AfterStop::Current, cx);
+        update(cx, |settings| settings.switch_off(&SYNC_SETTINGS));
+    });
+}
+
+/// Asks before machines stop syncing and get back what they had, and names
+/// those that can't.
+fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut App) {
+    let Some(entity) = view.upgrade() else {
+        return;
+    };
+    let overview = entity.read(cx).overview(cx);
+    let restores = |id: &MachineId| {
+        overview.machines().iter().any(|machine| {
+            machine.id == *id
+                && matches!(&machine.reach, Reach::Read(reading) if reading.can_restore())
+        })
+    };
+    let keep: Vec<SharedString> = overview
+        .syncing()
+        .iter()
+        .filter(|syncing| !syncing.machine.as_ref().is_some_and(&restores))
+        .map(|syncing| syncing.name.clone().into())
+        .collect();
+    let kept = match keep.as_slice() {
+        [] => String::new(),
+        [one] => format!(" {one} keeps its current settings."),
+        several => format!(" {} keep their current settings.", listed(several)),
+    };
+    let consequence = format!("Machines stop syncing and get back their previous settings.{kept}");
+    let view = view.clone();
+    Confirmation {
+        icon: Lucide::Undo2,
+        stakes: Stakes::Change,
+        title: "Restore previous settings?".into(),
+        consequence: consequence.into(),
+        confirm: "Restore".into(),
+    }
+    .ask(window, cx, move |_, cx| {
+        stop_all(&view, AfterStop::Previous, cx);
+    });
+}
+
+/// Asks before `ticked` sync, with everything that changes on each.
+fn ask_to_sync(
+    view: &WeakEntity<SettingsView>,
+    ticked: &[MachineId],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let Some(entity) = view.upgrade() else {
+        return;
+    };
+    let Some(compare) = &entity.read(cx).shared_setup.compare else {
+        return;
+    };
+    // What the person sees now is what is agreed to, whatever is read
+    // meanwhile.
+    let comparison = compare.comparison.clone();
+    let changes = comparison.changes();
+    let count = ticked.len();
+    let (view, ticked) = (view.clone(), ticked.to_vec());
+    let cancel = cx.focus_handle();
+    let opens_on = cancel.clone();
+    open_dialog(window, cx, move |dialog, window, cx| {
+        let (view, ticked, comparison) = (view.clone(), ticked.clone(), comparison.clone());
+        let height = window.viewport_size().height * CHANGES_SHARE;
+        let muted = cx.theme().muted_foreground;
+        let sync = Button::new("sync-settings-confirm")
+            .primary()
+            .label("Sync")
+            .on_click(move |click, window, cx| {
+                // The second click of a double-click on "Sync…".
+                if click.click_count() > 1 {
+                    return;
+                }
+                window.close_dialog(cx);
+                let _ = view.update(cx, |this, cx| {
+                    this.shared_setup.setup.update(cx, |setup, cx| {
+                        setup.sync(&ticked, comparison.clone(), cx);
+                    });
+                    this.close_compare(window, cx);
+                });
+            });
+        let cancel = Button::new("sync-settings-cancel")
+            .label("Cancel")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        dialog
+            .entrance(DialogEntrance::Fade)
+            .width(window.rem_size() * CONFIRM_WIDTH_REMS)
+            .title(format!("Sync {count} machines?"))
+            .child(
+                v_flex()
+                    .gap(space::GROUP)
+                    .text_sm()
+                    .when(!changes.is_empty(), |this| {
+                        this.child(
+                            v_flex()
+                                .max_h(height)
+                                .gap(space::GROUP)
+                                .overflow_y_scrollbar()
+                                .children(changes.iter().map(|changes| changed(changes, cx))),
+                        )
+                    })
+                    .child(
+                        div()
+                            .text_color(muted)
+                            .child("Later changes sync both ways."),
+                    ),
+            )
+            .footer(
+                DialogFooter::new()
+                    .child(opened_on(cancel, &opens_on, window, cx))
+                    .child(sync),
+            )
+    });
+    cancel.focus(window, cx);
+}
+
+/// What changes on one machine, a line each.
+fn changed(machine: &MachineChanges, cx: &App) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .id(SharedString::from(format!(
+            "sync-changes-{}",
+            machine.machine
+        )))
+        .test_support()
+        .gap(space::PART)
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child(format!("Changes on {}", machine.name)),
+        )
+        .children(machine.changes.iter().enumerate().map(|(ix, change)| {
+            let values = format!("{} → {}", change.from, change.to);
+            h_flex()
+                .id(("sync-change", ix))
+                .test_support()
+                .aria_label(format!("{}: {values}", change.label))
+                .flex_wrap()
+                .gap_x(space::GROUP)
+                .child(
+                    div()
+                        .w(rems(10.))
+                        .flex_shrink_0()
+                        .text_color(muted)
+                        .child(change.label.clone()),
+                )
+                .child(div().min_w_0().child(values))
+        }))
+        .into_any_element()
+}

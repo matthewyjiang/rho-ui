@@ -1,0 +1,289 @@
+//! Settings → Experimental → Sync settings (`settings_view/shared_setup.rs`):
+//! comparing machines, having them sync, stopping and restoring. The rules
+//! behind it are tested in rho-ui-core (`tests/shared_setup.rs`).
+
+use rho_ui_core::{
+    agent_settings::SettingValue,
+    fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
+    Folders, Grant,
+};
+
+use super::configured::{scroll_page, End};
+use super::remote_machines::socket;
+use super::*;
+
+const PERMISSION_MODE: &str = "behavior.permission_mode";
+
+fn mode(mode: &str) -> SettingValue {
+    SettingValue::Text(mode.to_owned())
+}
+
+/// A machine that links others, and syncs settings if `shared` says so.
+fn machine(shared: SharedSettings) -> FakeDaemon {
+    FakeDaemon::start(Script {
+        mesh: MeshMethods::JoinOnce,
+        shared_settings: shared,
+        ..Script::default()
+    })
+}
+
+/// The app on `workstation`, with `others` reached at their sockets, or
+/// asleep without a daemon.
+fn open(name: &'static str, local: FakeDaemon, others: &[(&str, Option<&FakeDaemon>)]) -> Harness {
+    let mut settings = Settings::default();
+    settings.local_label = "workstation".into();
+    settings.smooth_scroll = SmoothScroll::Off;
+    settings.machines = others
+        .iter()
+        .map(|(at, _)| RemoteMachine::new(at))
+        .collect();
+    let sockets = others
+        .iter()
+        .filter_map(|(at, daemon)| Some(((*at).to_owned(), socket((*daemon)?))));
+    let machines = Machines {
+        settings,
+        remote_sockets: sockets.collect(),
+        ..Machines::default()
+    };
+    Harness::open_with(name, local.target(), Some(local), machines)
+}
+
+fn open_experimental(ui: &mut Harness) {
+    open_settings(ui);
+    open_settings_page(ui, "Experimental");
+}
+
+/// Whether the checkbox of machine `id` is ticked and can change.
+fn tick(window: &Window, id: &'static str) -> (Option<bool>, bool) {
+    let found = window.try_find(id);
+    let ticked = found.and_then(|element| element.checked());
+    (ticked, is_usable(window, id))
+}
+
+/// Picks `choice` for the setting whose control is `id`.
+fn pick(ui: &mut Harness, id: &'static str, choice: &'static str) {
+    ui.click(id);
+    ui.settle();
+    click_label(ui, choice);
+    ui.settle();
+}
+
+fn setting(fake: &FakeDaemon, key: &str) -> Option<SettingValue> {
+    fake.agent_setting(key)
+}
+
+/// Machines are listed as they are and only those that can sync are ticked,
+/// a restricted one not by itself; nothing changes until the list of changes
+/// is confirmed; then they sync, and stopping leaves what they have.
+#[test]
+fn machines_are_compared_then_sync_then_stop() {
+    let local = machine(SharedSettings::Served);
+    let (node0, lab) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    let old = machine(SharedSettings::Missing);
+    local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    for fake in [&node0, &lab] {
+        fake.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+        local.link_with(fake);
+    }
+    node0.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+    let limited = Grant {
+        folders: Folders::Only(vec!["/srv".into()]),
+        ..Grant::default()
+    };
+    lab.allow(&local, &limited);
+    let mut ui = open(
+        "shared-setup",
+        local,
+        &[
+            ("node0", Some(&node0)),
+            ("lab-gpu", Some(&lab)),
+            ("old-nuc", Some(&old)),
+            ("mac", None),
+        ],
+    );
+    open_experimental(&mut ui);
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-open")));
+    ui.click("experimental-sync");
+    ui.settle();
+    shots(&mut ui, "on");
+    ui.click("sync-settings-open");
+    ui.wait_until("the machines compared", |window, _, _| {
+        tick(window, "sync-machine-node0") == (Some(true), true)
+            && tick(window, "sync-machine-lab-gpu") == (Some(false), true)
+    });
+    ui.act(|window, _| {
+        for gone in ["sync-machine-old-nuc", "sync-machine-mac"] {
+            assert_eq!(tick(window, gone), (Some(false), false), "{gone}");
+        }
+    });
+    ui.settle();
+    shots(&mut ui, "compare");
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Bypass");
+    ui.click("sync-settings-matching");
+    ui.settle();
+    shots(&mut ui, "compare-open");
+    ui.click("sync-settings-matching");
+    scale_window(&mut ui, 100, (390., 844.));
+    shots(&mut ui, "compare-phone");
+    scale_window(&mut ui, 175, (1200., 800.));
+    shots(&mut ui, "compare-175");
+    scale_window(&mut ui, 100, (1200., 800.));
+
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    shots(&mut ui, "confirm");
+    let changes = "Permission mode: Supervised → Bypass";
+    ui.act(|window, _| assert!(labels(window).iter().any(|label| label == changes)));
+    ui.click("sync-settings-cancel");
+    ui.settle();
+    assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("supervised")));
+    assert!(!node0.shares_settings());
+
+    ui.click("sync-settings-sync");
+    ui.settle();
+    scale_window(&mut ui, 100, (390., 844.));
+    shots(&mut ui, "confirm-phone");
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.click("sync-settings-confirm");
+    ui.wait_until("the machines synced", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    });
+    ui.settle();
+    shots(&mut ui, "synced");
+    assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("bypass")));
+    assert_eq!(
+        setting(&node0, COMPACT_THRESHOLD),
+        Some(SettingValue::Integer(70)),
+        "kept separate"
+    );
+    assert!(!lab.shares_settings());
+    scale_window(&mut ui, 100, (390., 844.));
+    shots(&mut ui, "synced-phone");
+    scale_window(&mut ui, 100, (1200., 800.));
+
+    ui.click("experimental-sync");
+    ui.settle();
+    shots(&mut ui, "stop");
+    ui.click("confirm-ok");
+    ui.wait_until("both stopped", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    assert!(!node0.shares_settings() && !ui.fake().shares_settings());
+    assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("bypass")));
+}
+
+/// With the switch off, as another app may have started it, the page still
+/// says that machines sync and stops them; restoring puts back what each had
+/// and names what changed since.
+#[test]
+fn machines_that_sync_say_so_with_the_switch_off() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    local.link_with(&node0);
+    for (key, theirs) in [
+        (PERMISSION_MODE, mode("plan")),
+        (COMPACT_THRESHOLD, SettingValue::Integer(70)),
+    ] {
+        node0.edit_agent_setting(key, theirs);
+    }
+    let mut ui = open("shared-setup-off", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.click("sync-settings-open");
+    ui.wait_until("node0 compared", |window, _, _| {
+        tick(window, "sync-machine-node0") == (Some(true), true)
+    });
+    ui.settle();
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Bypass");
+    pick(
+        &mut ui,
+        "sync-setting-compaction.compact_threshold_percent",
+        "85%",
+    );
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    ui.click("sync-settings-confirm");
+    ui.wait_until("the machines synced", |window, _, _| {
+        is_usable(window, "sync-settings-restore")
+    });
+
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            settings.switch_off(&crate::experimental::SYNC_SETTINGS);
+        });
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        let says = label_of(window, "sync-settings-status");
+        assert_eq!(says.as_deref(), Some("Syncing 2 machines"));
+        assert!(is_usable(window, "sync-settings-stop"));
+    });
+    shots(&mut ui, "off");
+
+    // Changed on node0 alone since.
+    node0.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(60));
+    ui.click("experimental-sync");
+    ui.click("sync-settings-restore");
+    ui.settle();
+    shots(&mut ui, "restore");
+    ui.click("confirm-ok");
+    ui.wait_until("what wasn't restored", |window, _, _| {
+        label_of(window, "sync-settings-left-node0").as_deref()
+            == Some("Changed since on node0, not restored: Compact threshold")
+    });
+    ui.settle();
+    shots(&mut ui, "restored");
+    assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("plan")));
+    assert_eq!(
+        setting(&node0, COMPACT_THRESHOLD),
+        Some(SettingValue::Integer(60))
+    );
+}
+
+/// A machine whose settings can't be read says so and can't be ticked,
+/// rather than counting as one with no settings.
+#[test]
+fn a_machine_with_an_unreadable_file_is_not_compared() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    node0.set_file_trouble(Some(FileTrouble::Broken));
+    let mut ui = open("shared-setup-broken", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.click("sync-settings-open");
+    ui.wait_until("node0's trouble", |window, _, _| {
+        label_of(window, "sync-machine-node0").as_deref()
+            == Some("node0, check config.toml before sharing settings")
+    });
+    ui.act(|window, _| {
+        assert_eq!(tick(window, "sync-machine-node0"), (Some(false), false));
+        assert!(!is_usable(window, "sync-settings-sync"));
+    });
+    shots(&mut ui, "page");
+}
+
+/// Alone, there is nothing to compare, and the page leads to adding a
+/// machine.
+#[test]
+fn one_machine_alone_is_told_to_add_another() {
+    let local = machine(SharedSettings::Served);
+    let mut ui = open("shared-setup-alone", local, &[]);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.settle();
+    shots(&mut ui, "page");
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-open")));
+    ui.click("sync-settings-add-machine");
+    ui.wait_until("the Machines page", |window, _, _| {
+        is_visible(window, "machines-add")
+    });
+}

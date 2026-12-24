@@ -26,9 +26,9 @@ use std::collections::BTreeSet;
 
 use rho_protocol::{
     methods::{
-        SharedCount, SharedFollowParams, SharedItem, SharedLocal, SharedOnlyHereParams,
-        SharedRecord, SharedSettings, SharedSetup, SharedStatus, SharedStopParams,
-        SharedUnavailable, SharedWriter,
+        SharedCount, SharedFollowParams, SharedLocal, SharedOnlyHereParams, SharedRecord,
+        SharedSettings, SharedSetup, SharedStatus, SharedStopParams, SharedUnavailable,
+        SharedWriter,
     },
     SettingChange, SettingKey, SettingSpec, SettingValue,
 };
@@ -38,7 +38,7 @@ use crate::{DaemonId, Grant, MachineId, MachineLink};
 pub use compare::{Answer, Change, Choice, Comparison, Difference, MachineChanges, MachineValue};
 pub use join::{sync, NotSynced, Unfinished};
 pub use rho_protocol::methods::{
-    SharedClassifier as Classifier, SharedEffect as Effect, SharedValue,
+    SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedValue,
 };
 pub use rules::plain;
 use rules::{current, Specs};
@@ -101,6 +101,13 @@ impl Reading {
     /// The label of setting `key`, or of the group it leads.
     pub fn label(&self, key: &SettingKey) -> String {
         self.specs.label(key)
+    }
+
+    /// `value`, one of the whole group `item`, in words: the leading setting,
+    /// then each other one on which it differs from `others`, as in
+    /// `85%, target 50%`.
+    pub fn text(&self, item: &SettingKey, value: &SharedValue, others: &[&SharedValue]) -> String {
+        self.specs.text(item, value, others)
     }
 
     /// The value `value`, one of a whole group, gives setting `key`; `None`

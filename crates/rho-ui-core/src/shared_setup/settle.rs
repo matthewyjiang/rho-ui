@@ -40,7 +40,8 @@ pub struct Settled {
     /// The setting as it stands there now, for [`super::Reading::take`];
     /// `None` when the machine didn't say.
     pub item: Option<SharedItem>,
-    /// What keeps the value from being in use there; `None` once it is.
+    /// What keeps the value from being in use there; `None` once it is, and
+    /// for a machine that [`Wanted::on`] left its own.
     pub left: Option<Left>,
 }
 
@@ -230,7 +231,9 @@ async fn bring(
         .iter()
         .find(|(machine, _)| machine == party.machine)
     else {
-        return Ok(waits(&party.item));
+        // It keeps a value of its own, as the screen left it.
+        let keeps = party.item.status == SharedStatus::Override;
+        return Ok(if keeps { None } else { waits(&party.item) });
     };
     let Some(local) = party.item.local.clone() else {
         return Ok(Some(Left::Pending(Pending::UpdateRequired)));

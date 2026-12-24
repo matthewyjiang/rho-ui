@@ -121,6 +121,7 @@ use crate::{
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
+    shared_setup::SharedSetup,
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
     transcript::Beside,
     unsent::DraftId,
@@ -1621,6 +1622,7 @@ impl RhoApp {
             DaemonEvent::AgentSettingsChanged(changed) => {
                 self.invalidate_limits(machine, cx);
                 SettingsSync::settings_changed(machine, &changed, cx);
+                SharedSetup::changed(machine, cx);
                 self.rho_settings
                     .update(cx, |settings, cx| settings.changed(machine, changed, cx));
             }
