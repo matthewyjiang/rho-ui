@@ -157,17 +157,18 @@ fn a_title_stays_as_what_is_below_it_grows() {
     assert!((ui.bounds_of(title("tall")).top() - tall).abs() <= px(1.));
     toggle(&mut ui, "tall");
     // In a view too low for all of it, the end goes out of view, not the
-    // title up: at another width, and at the same.
+    // title up: at another width, and at the same. A window under 720 px
+    // wide has a taller message above it, which would move the title.
     let short = ui.bounds_of(title("short")).top();
     for (height, fits) in [(360., false), (1000., true), (360., false)] {
-        scale_window(&mut ui, 100, (700., height));
+        scale_window(&mut ui, 100, (760., height));
         assert_eq!(follows(&mut ui), fits, "at {height} px");
         assert!((ui.bounds_of(title("short")).top() - short).abs() <= px(1.));
     }
 
     ui.send("stream");
     ui.wait_for_session("streaming", |session| session.state().is_busy());
-    scale_window(&mut ui, 100, (700., 420.));
+    scale_window(&mut ui, 100, (760., 420.));
     toggle(&mut ui, "short");
     assert!(!follows(&mut ui), "the end is below the fold");
     // Another width makes the app scroll to keep the place, here to where
@@ -300,7 +301,7 @@ fn a_title_stays_in_view_as_a_tall_surface_gets_narrower() {
     new_session_with(&mut ui, "stream");
     ui.wait_for_session("streaming", |session| session.state().is_busy());
     let above = "A result.\n\n".repeat(12);
-    let below = format!("{}\n\n", "Every file is read twice. ".repeat(30)).repeat(2);
+    let below = format!("{}\n\n", "Every file is read twice. ".repeat(30)).repeat(3);
     let surface = json!({"version":"1.0", "createSurface":{
     "surfaceId":"details", "catalogId":BASIC_CATALOG, "components":[
         {"id":"root","component":"Column","children":["above","why","below"]},
@@ -313,14 +314,29 @@ fn a_title_stays_in_view_as_a_tall_surface_gets_narrower() {
         &SessionId::from("new-1"),
         Surface("ask", "details", &[surface]),
     );
-    ui.wait_until("the title", |window, _, _| is_visible(window, title("why")));
+    ui.wait_until("the surface", |window, _, _| {
+        window.try_find(title("why")).is_some()
+    });
     ui.settle();
+    // A window tall enough for all of the surface but its first 40 px, in
+    // any fonts: at another width the view starts the same share of the way
+    // down the surface, which must be well above the title.
+    let view = ui.bounds_of("transcript");
+    let panel = ui.bounds_of(element_id("details", Part::Panel));
+    let height = 800. + f32::from(view.top() - px(40.) - panel.top());
+    scale_window(&mut ui, 100, (1200., height));
     toggle(&mut ui, "why");
     toggle(&mut ui, "why");
     assert!(follows(&mut ui), "the end is in view");
-    let view = ui.bounds_of("transcript");
     let panel = ui.bounds_of(element_id("details", Part::Panel));
     assert!(panel.top() < view.top(), "{panel:?} {view:?}");
-    scale_window(&mut ui, 100, (320., 800.));
-    assert!(ui.bounds_of(title("why")).top() >= view.top());
+    scale_window(&mut ui, 100, (320., height));
+    let title = ui.bounds_of(title("why"));
+    let panel = ui.bounds_of(element_id("details", Part::Panel));
+    let view = ui.bounds_of("transcript");
+    assert!(
+        panel.bottom() - title.top() > view.size.height,
+        "at the end the title is out of view: {title:?} {panel:?} {view:?}"
+    );
+    assert!(title.top() >= view.top(), "{title:?} {view:?}");
 }
