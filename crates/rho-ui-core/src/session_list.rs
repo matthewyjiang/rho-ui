@@ -908,6 +908,38 @@ impl SessionList {
         self.listed.insert(machine.clone());
     }
 
+    /// Whether `machine`'s jobs have a session at work that its saved list
+    /// lacks. That list never has a subagent's.
+    pub fn lacks_job(&self, machine: &MachineId) -> bool {
+        self.rows.iter().any(|row| {
+            row.id.machine == *machine
+                && !row.saved
+                && !row.is_delegated()
+                && self.jobs.contains_key(&row.id)
+        })
+    }
+
+    /// Has `saved`, a list its daemon may have made before the user renamed
+    /// or marked the sessions in `changed` and deleted those in `deleted`,
+    /// say of the first what their own rows do, and nothing of the others.
+    /// One in `changed` may have no row of its own by now, as once its turn
+    /// ended before any list had it.
+    pub fn keep_changed(
+        &self,
+        changed: &HashSet<SessionKey>,
+        deleted: &HashSet<SessionKey>,
+        saved: &mut Vec<SavedSession>,
+    ) {
+        saved.retain(|session| !deleted.contains(&session.id));
+        for session in saved {
+            let own = changed.contains(&session.id).then_some(&session.id);
+            if let Some(ix) = own.and_then(|id| self.own_row(id)) {
+                session.title.clone_from(&self.rows[ix].title);
+                session.mark = self.rows[ix].mark;
+            }
+        }
+    }
+
     /// `machine`'s daemon refused to list its saved sessions: the sessions
     /// only its jobs name show as they say, without waiting for their
     /// starters. Returns whether it hadn't listed them yet; the list needs

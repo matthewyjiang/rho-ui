@@ -80,6 +80,9 @@ pub enum Answers {
     /// daemon's list comes late: it says what was saved when it was asked.
     /// A daemon from before `list_detailed` refuses that at once.
     SessionLists,
+    /// `rho/job/list`, answered once released with the jobs of then, as by
+    /// a busy daemon. The changes it pushes after go out at once.
+    JobLists,
     /// The end of `rho/daemon/update`'s output, which comes once released,
     /// as a long build's does: the update is under way meanwhile.
     Updates,
