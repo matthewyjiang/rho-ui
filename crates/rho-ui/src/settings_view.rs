@@ -14,8 +14,8 @@
 //! [`plugins`] manages, the skills its sessions find, in [`skills`], the
 //! user's global instructions and prompt templates, in [`prompts`], and the
 //! agents its sessions load, in [`agents`].
-//! Last, [`about`]
-//! shows the versions of rho-ui and of Rho on each machine.
+//! [`about`] shows the versions of rho-ui and of Rho on each machine, and
+//! [`experimental`] switches the previews rho-ui offers.
 
 mod about;
 mod agents;
@@ -24,6 +24,7 @@ mod configured;
 mod controls;
 mod custom_themes;
 mod detailed;
+mod experimental;
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -1109,10 +1110,12 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
         .group(front.group(page, in_browser::items(choice, cx)))
 }
 
+/// How many pages the App group has, before those of By machine.
+const APP_PAGES: usize = 5;
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
-const PROVIDERS_PAGE: usize = 5;
-const WORKTREES_PAGE: usize = 7;
+const PROVIDERS_PAGE: usize = APP_PAGES + 1;
+const WORKTREES_PAGE: usize = APP_PAGES + 3;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1131,7 +1134,14 @@ impl Render for SettingsView {
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
-        let app = [appearance, notifications, machines, finish(about)];
+        let experimental = front.page(experimental::page(front));
+        let app: [_; APP_PAGES] = [
+            appearance,
+            notifications,
+            machines,
+            finish(about),
+            experimental,
+        ];
         let by_machine = [
             finish(rho),
             finish(providers),

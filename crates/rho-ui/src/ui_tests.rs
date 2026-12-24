@@ -96,6 +96,7 @@ mod draft_settings;
 mod ended_background;
 mod endings;
 mod everywhere;
+mod experimental;
 pub(crate) mod export;
 mod failed_turns;
 mod filter;
@@ -3686,6 +3687,7 @@ fn the_settings_search_finds_each_page_by_its_title() {
         "Notifications",
         "Machines",
         "About",
+        "Experimental",
         "Rho",
         "Providers",
         "Source control",
