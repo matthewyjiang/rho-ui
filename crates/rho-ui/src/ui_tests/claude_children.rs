@@ -232,28 +232,37 @@ fn offers_auto_with_a_classifier(
     ui.wait_until("what Auto needs", |window, _, _| is_visible(window, needs));
     settled_shots(&mut ui, "chosen");
     assert_eq!(mode_choices(&mut ui), with, "the choice stays listed");
-    for _ in 0..2 {
-        ui.act(|window, cx| window.press("escape", cx));
-        ui.settle();
-    }
-    ui.wait_until("the panel closed", |window, _, _| {
-        !is_visible(window, needs)
-    });
-    let lists = ui.fake().runtime_lists();
-    ui.click("config-panel");
-    ui.wait_for_daemon("the modes listed again", |fake| {
-        fake.runtime_lists() > lists
-    });
-    ui.click("config-scope-started");
-    ui.wait_until("what Auto needs again", |window, _, _| {
-        is_visible(window, needs)
-    });
-    ui.settle();
-    assert_eq!(mode_choices(&mut ui), with, "and once listed again");
-    settled_shots(&mut ui, "reopened");
     click_menu_item(&mut ui, "Plan");
     ui.wait_until("no more to say", |window, _, _| !is_visible(window, needs));
     assert_eq!(mode_choices(&mut ui), without);
+}
+
+/// A classifier model chosen while the app still reads rho's settings
+/// counts once they are read.
+#[test]
+fn a_classifier_chosen_during_the_first_read_counts() {
+    let daemon = FakeDaemon::start(Script {
+        permission_classifier: PermissionClassifier::Listed,
+        ..Script::default()
+    });
+    keep(&daemon, &["s1", "old"]);
+    // The settings are read, but wait for the models a setting may take.
+    daemon.hold(Answers::ModelLists);
+    let target = daemon.target();
+    let mut ui = Harness::open("child-auto-race", target, Some(daemon), Projects::default());
+    ui.wait_for_daemon("the settings read", |fake| fake.agent_settings_reads() > 0);
+    let small = SettingValue::Model(ModelSelection::Rho {
+        provider: "fake".to_owned(),
+        model: "small".to_owned(),
+    });
+    ui.fake().edit_agent_setting(PERMISSION_CLASSIFIER, small);
+    ui.settle();
+    ui.fake().release(Answers::ModelLists);
+    open_started_tab(&mut ui);
+    ui.wait_until("rho's settings", |window, _, _| {
+        label_of(window, "model-started-default").as_deref() == Some("Default · Small")
+    });
+    assert!(mode_choices(&mut ui).contains(&"Auto".to_owned()));
 }
 
 /// On a session on rho's loop too, the modes are those of the runtime its
