@@ -47,6 +47,15 @@ async fn draw(blob: Result<Blob, JsValue>) -> Result<Arc<RenderImage>, JsValue> 
     let context: OffscreenCanvasRenderingContext2d = context.dyn_into()?;
     context.draw_image_with_image_bitmap(&bitmap, 0., 0.)?;
     bitmap.close();
+    read(&context, width, height)
+}
+
+/// The picture on a canvas, from its top left corner.
+pub(super) fn read(
+    context: &OffscreenCanvasRenderingContext2d,
+    width: u32,
+    height: u32,
+) -> Result<Arc<RenderImage>, JsValue> {
     // An extension that guards canvases may give something else.
     let read: JsValue = context
         .get_image_data(0., 0., width.into(), height.into())?

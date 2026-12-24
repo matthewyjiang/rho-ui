@@ -1,28 +1,156 @@
-//! Present the picture at the sound output's played-through sample.
+//! Reads and decodes a clip whole, then presents the picture at the sound
+//! output's played-through sample.
 
-use super::{button, Failure, Viewer};
-use crate::design::space;
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::Button,
-    h_flex,
-    slider::{Slider, SliderEvent, SliderState},
-    v_flex, ActiveTheme as _,
+use super::{
+    bar::{Now, Stage},
+    Command, Failure, File, Viewer,
 };
+use crate::folders::{self, NoHost, ReadError};
 use gpui_kit::{
-    img, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderImage, SharedString, Styled as _, StyledImage as _, Subscription,
-    Window,
+    img, App, BackgroundExecutor, Context, IntoElement as _, RenderImage, SharedString,
+    Styled as _, StyledImage as _, Window,
 };
+use rho_ui_core::HostFile;
 use rho_ui_media::{
     audio::{AudioError, Playback, State},
-    Clip,
+    reserve, Clip, Component, Error, Payload, Permit, Refusal, INPUT_LIMIT,
 };
 use std::sync::Arc;
 use std::time::Duration;
 
-const RATE: usize = 48_000;
+/// A clip decoded whole, and its first picture.
+type Loaded = (Arc<Clip>, Arc<RenderImage>);
+
+/// Reserves the one presentation slot, before anything is read.
+pub(super) fn claim() -> Result<Permit, Failure> {
+    reserve().map_err(message)
+}
+
+/// Reads and decodes `file`. Dropping this cancels both.
+pub(super) async fn load(
+    permit: Permit,
+    file: File,
+    executor: &BackgroundExecutor,
+) -> Result<Loaded, Failure> {
+    let bytes = match folders::read_file(file.host, &file.folder, &file.path, INPUT_LIMIT).await {
+        Ok(HostFile::Bytes(bytes)) => bytes,
+        Ok(HostFile::Gone) => return Err(Failure::Missing),
+        Ok(HostFile::TooLarge) => {
+            let text = over(Payload::Input, INPUT_LIMIT + 1, INPUT_LIMIT);
+            return Err(Failure::Refused(text.into()));
+        }
+        Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
+            return Err(Failure::Other(why.to_string().into()))
+        }
+        Err(_) => {
+            return Err(Failure::Other(
+                "Couldn’t read this file on the session’s machine.".into(),
+            ))
+        }
+    };
+    let clip = permit
+        .decode(bytes)
+        .map_err(message)?
+        .await
+        .map_err(message)?;
+    let first = frame(&clip, 0, executor).await;
+    Ok((clip, first))
+}
+
+/// What to install, where that helps. The next Play finds it.
+fn lacking(component: Component) -> &'static str {
+    match component {
+        Component::Ffmpeg => {
+            "Videos need FFmpeg’s libraries, version 4 to 9, on this computer. Install FFmpeg, then play again."
+        }
+        Component::H264 if cfg!(target_os = "linux") => {
+            "This computer’s FFmpeg can’t decode H.264. Install OpenH264 or an FFmpeg with H.264, then play again."
+        }
+        Component::Aac if cfg!(target_os = "linux") => {
+            "This computer’s FFmpeg can’t decode AAC. Install an FFmpeg with AAC, then play again."
+        }
+        Component::Adapter | Component::H264 | Component::Aac | Component::MediaFoundation => {
+            "Video playback is unavailable on this system."
+        }
+    }
+}
+
+fn message(error: Error) -> Failure {
+    let decode_failure = |reason: &str| {
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr(),
+            "rho-ui: couldn’t decode video: {error:?}"
+        );
+        format!("Couldn’t decode this video ({reason}).").into()
+    };
+    Failure::Refused(match error {
+        Error::Unavailable(component) => return Failure::Unavailable(lacking(component).into()),
+        Error::Busy | Error::Cancelled => return Failure::Other(error.to_string().into()),
+        Error::Unsupported(why) => refusal(why),
+        Error::Budget {
+            payload,
+            requested,
+            limit,
+        } => over(payload, requested, limit).into(),
+        Error::Invalid => "Invalid or incomplete MP4.".into(),
+        Error::Output { stage, .. } => decode_failure(stage),
+        Error::Decode(code) => decode_failure(&format!("error {code}")),
+        Error::Worker => decode_failure(&error.to_string()),
+        Error::Allocation => error.to_string().into(),
+    })
+}
+
+/// Only the reason: the button beside it says what to do.
+fn refusal(why: Refusal) -> SharedString {
+    match why {
+        Refusal::Container => "Only MP4 video can be played here.",
+        Refusal::Fragmented => "Fragmented MP4 video can’t be played here.",
+        Refusal::Codec(Some(name)) => {
+            return format!("{name} video can’t be played here.").into();
+        }
+        Refusal::Codec(None) => "This video’s codec can’t be played here.",
+        Refusal::Size(width, height) => {
+            return format!("This video is {width}×{height}. The limit is 1920×1080.").into();
+        }
+        Refusal::Color => "Only video with 8-bit 4:2:0 color can be played here.",
+        Refusal::Interlaced => "Interlaced video can’t be played here.",
+        Refusal::Changes => "Video that changes its format midway can’t be played here.",
+        Refusal::NoStart => "This video has no keyframe to start from.",
+        Refusal::Cuts => "This video’s edits can’t be played here.",
+        Refusal::NoPicture => "This file has no picture.",
+        Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
+        Refusal::Sound(Some(name)) => {
+            return format!("{name} sound can’t be played here.").into();
+        }
+        Refusal::Sound(None) => {
+            "Only AAC-LC sound in mono or stereo, up to 48 kHz, can be played here."
+        }
+        Refusal::SoundTiming => "This video’s sound timing can’t be played here.",
+        Refusal::Layout => "This MP4’s layout can’t be played here.",
+    }
+    .into()
+}
+
+fn over(payload: Payload, requested: usize, limit: usize) -> String {
+    const MIB: usize = 1 << 20;
+    match payload {
+        Payload::Input => format!("Video exceeds the {} MiB file limit.", limit / MIB),
+        Payload::Pictures => {
+            format!("This video has {requested} pictures. The limit is {limit}.")
+        }
+        Payload::Length => format!(
+            "This video lasts {} seconds. The limit is {}.",
+            requested.div_ceil(48_000),
+            limit / 48_000
+        ),
+        Payload::Decoded => format!(
+            "This video needs {} MiB of memory. The limit is {}.",
+            requested.div_ceil(MIB),
+            limit / MIB
+        ),
+    }
+}
 
 pub(super) struct Player {
     clip: Arc<Clip>,
@@ -31,49 +159,25 @@ pub(super) struct Player {
     sample: usize,
     pending: bool,
     seek: u64,
-    progress: f32,
-    length: usize,
-    slider: Entity<SliderState>,
-    _events: Subscription,
+    samples: usize,
 }
 
 impl Player {
     pub(super) fn new(
-        clip: Arc<Clip>,
-        image: Arc<RenderImage>,
-        w: &Window,
-        cx: &mut Context<'_, Viewer>,
-    ) -> Result<Self, SharedString> {
-        let length = clip
+        (clip, image): Loaded,
+        _: &Window,
+        _: &mut Context<'_, Viewer>,
+    ) -> Result<Self, Failure> {
+        let samples = clip
             .at(0)
             .expect("a supervised clip has a first picture")
             .pcm
             .len();
-        let slider = cx.new(|_| {
-            SliderState::new()
-                .min(0.)
-                .max(milliseconds(length))
-                .step(1.)
-        });
-        let events = cx.subscribe_in(&slider, w, |view, _, event, _, cx| {
-            if !view.valid(view.generation, cx) {
-                return;
-            }
-            let super::State::Showing(player) = &mut view.state else {
-                return;
-            };
-            if let SliderEvent::Release(value) = event {
-                player.progress = value.start();
-                player.seek += 1;
-                player.output.seek(sample_at(value.start()));
-                cx.notify();
-            }
-        });
         #[cfg(not(test))]
         let output = Playback::play(Arc::clone(&clip));
         #[cfg(test)]
         let output = Playback::offline(Arc::clone(&clip), |_, _| {});
-        let output = output.map_err(|e| SharedString::from(e.to_string()))?;
+        let output = output.map_err(|e| Failure::Other(e.to_string().into()))?;
         Ok(Self {
             clip,
             output,
@@ -81,11 +185,28 @@ impl Player {
             sample: 0,
             pending: false,
             seek: 0,
-            progress: 0.,
-            length,
-            slider,
-            _events: events,
+            samples,
         })
+    }
+
+    /// How long the clip is, in milliseconds.
+    pub(super) fn length(&self) -> f32 {
+        milliseconds(self.samples)
+    }
+
+    pub(super) fn control(&mut self, command: Command) {
+        match command {
+            Command::Pause => self.output.pause(),
+            Command::Resume => self.output.resume(),
+            Command::Replay => {
+                self.seek += 1;
+                self.output.replay();
+            }
+            Command::Seek(at) => {
+                self.seek += 1;
+                self.output.seek(sample_at(at));
+            }
+        }
     }
 
     pub(super) fn close(self, cx: &mut App) {
@@ -126,7 +247,7 @@ impl Player {
         w: &Window,
         cx: &mut Context<'_, Viewer>,
     ) {
-        let sample = sample.min(self.length - 1);
+        let sample = sample.min(self.samples - 1);
         if !self.pending && !self.same_frame(self.sample, sample) {
             let render = frame(&self.clip, sample, cx.background_executor());
             self.pending = true;
@@ -137,12 +258,12 @@ impl Player {
                     if !view.valid(generation, cx) {
                         return;
                     }
-                    let super::State::Showing(player) = &mut view.state else {
+                    let super::State::Showing(player, _) = &mut view.state else {
                         return;
                     };
                     player.pending = false;
                     let now = player.output.snapshot();
-                    let current = now.sample.min(player.length - 1);
+                    let current = now.sample.min(player.samples - 1);
                     // A slow conversion still advances a playing movie. A seek
                     // retires work for the previous position, even on replay.
                     if player.seek == seek
@@ -162,13 +283,13 @@ impl Player {
         }
     }
 
-    pub(super) fn draw(
+    /// Draws the picture for now, and says where the clip stands.
+    pub(super) fn show(
         &mut self,
-        close: Button,
         generation: u64,
-        w: &mut Window,
+        w: &Window,
         cx: &mut Context<'_, Viewer>,
-    ) -> Result<AnyElement, Failure> {
+    ) -> Result<Now, Failure> {
         let now = self.output.snapshot();
         if matches!(now.state, State::Playing | State::Preparing) {
             w.request_animation_frame();
@@ -176,86 +297,28 @@ impl Player {
         if now.state != State::Preparing {
             self.update_picture(now.sample, generation, w, cx);
         }
-        // Kit can draw between moving the thumb and delivering its Change
-        // event. Don't overwrite a user's uncommitted seek on that frame.
-        let thumb = self.slider.read(cx).value().start();
-        let progress = milliseconds(now.sample);
-        if thumb.to_bits() == self.progress.to_bits()
-            && progress.to_bits() != self.progress.to_bits()
-        {
-            self.progress = progress;
-            self.slider.update(cx, |slider, cx| {
-                slider.set_value(progress, w, cx);
-            });
-        }
-        let (id, label, icon, action): (_, _, _, fn(&Playback)) = match now.state {
-            State::Ended => ("video-replay", "Replay", Lucide::RotateCw, Playback::replay),
-            State::Paused => ("video-resume", "Resume", Lucide::Play, Playback::resume),
-            State::Playing | State::Preparing => {
-                ("video-pause", "Pause", Lucide::Pause, Playback::pause)
-            }
+        let stage = match now.state {
+            State::Ended => Stage::Ended,
+            State::Paused => Stage::Paused,
+            State::Playing | State::Preparing => Stage::Playing,
             State::Failed(AudioError::Library) => {
                 return Err(Failure::Refused("The video’s sound needs PulseAudio’s client library, libpulse, on this computer. Install it, then play again.".into()))
             }
             State::Failed(why) => return Err(Failure::Refused(why.to_string().into())),
             State::Closed => return Err(Failure::Other("Playback stopped.".into())),
         };
-        let toggle = button(id, label, icon).on_click(cx.listener(move |view, _, _, cx| {
-            if !view.valid(generation, cx) {
-                return;
-            }
-            if let super::State::Showing(p) = &mut view.state {
-                if now.state == State::Ended {
-                    p.seek += 1;
-                }
-                action(&p.output);
-                cx.notify();
-            }
-        }));
         let (width, height) = self.clip.dimensions();
-        let track = gpui_kit::div()
-            .id("video-track")
-            .test_support()
-            .flex_1()
-            .min_w_0()
-            .child(Slider::new(&self.slider).accessibility_label("Seek"));
-        let time = gpui_kit::div()
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
-            .child(format!(
-                "{} / {}",
-                timestamp(now.sample),
-                timestamp(self.length)
-            ));
         // Kit has no video element. Keep only the current decoded texture.
-        Ok(v_flex()
-            .w_full()
-            .gap(space::PART)
-            .child(
-                gpui_kit::div()
-                    .id("video-frame")
-                    .test_support()
-                    .w_full()
-                    .aspect_ratio(f32::from(width) / f32::from(height))
-                    .max_h(gpui_kit::rems(24.))
-                    .child(
-                        img(Arc::clone(&self.image))
-                            .size_full()
-                            .object_fit(gpui_kit::ObjectFit::Contain),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("video-bar")
-                    .test_support()
-                    .w_full()
-                    .gap(space::SIBLING)
-                    .child(toggle)
-                    .child(track)
-                    .child(time)
-                    .child(close),
-            )
-            .into_any_element())
+        let picture = img(Arc::clone(&self.image))
+            .size_full()
+            .object_fit(gpui_kit::ObjectFit::Contain);
+        Ok(Now {
+            stage,
+            at: milliseconds(now.sample),
+            length: self.length(),
+            picture: picture.into_any_element(),
+            ratio: f32::from(width) / f32::from(height),
+        })
     }
 }
 
@@ -277,10 +340,6 @@ fn milliseconds(samples: usize) -> f32 {
 )]
 fn sample_at(ms: f32) -> usize {
     (ms * 48.).round() as usize
-}
-
-fn timestamp(samples: usize) -> String {
-    format!("0:{:02}", samples / RATE)
 }
 
 pub(super) fn frame(

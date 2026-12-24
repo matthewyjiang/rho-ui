@@ -34,6 +34,12 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         fake.set_browser(&SessionId::from("tally"), browser);
         return Value::Null;
     }
+    // Has session "tally" run a turn that ends with this reply, as JSON.
+    if let Some(reply) = question.strip_prefix("reply ") {
+        let reply: String = serde_json::from_str(reply).expect("a reply");
+        fake.deliver(&SessionId::from("tally"), &reply);
+        return Value::Null;
+    }
     let words: Vec<&str> = question.split(' ').collect();
     match words[..] {
         // How many prompts session `id` got.

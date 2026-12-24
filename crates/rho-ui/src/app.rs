@@ -3739,7 +3739,6 @@ impl RhoApp {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
             view.update(cx, |view, cx| {
@@ -3761,7 +3760,6 @@ impl RhoApp {
         let active = session
             .as_ref()
             .and_then(|view| view.read(cx).visible_root(cx));
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
             self.leave_session(cx);
         }

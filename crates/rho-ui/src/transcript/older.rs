@@ -218,7 +218,6 @@ impl Transcript {
         self.links.update(cx, |links, _| links.prepend(added));
         self.pictures
             .update(cx, |pictures, _| pictures.prepend(added));
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.prepend_videos(added, cx);
     }
 

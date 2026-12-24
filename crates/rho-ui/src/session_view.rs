@@ -761,7 +761,6 @@ impl SessionView {
         self.sync_link_dirs(cx);
         self.transcript
             .sync(self.session.entries(), Feed::Replay, cx);
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -1323,7 +1322,6 @@ impl SessionView {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn leave_videos(&self, cx: &mut App) {
         self.transcript.leave_videos(cx);
     }
@@ -1333,7 +1331,6 @@ impl SessionView {
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
@@ -1717,7 +1714,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
@@ -1819,7 +1815,6 @@ impl SessionView {
             self.drop_said = DropSaid::No;
             self.refused = None;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         if self.awaiting_join() {
             self.reported = None;
@@ -2071,7 +2066,6 @@ impl SessionView {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn sync_video_link(&self, cx: &mut App) {
         // A replacement replay keeps the previous rows on screen. Never
         // authorize those old paths against the replacement connection.
@@ -2121,7 +2115,6 @@ impl SessionView {
             self.surfaces.sync(&mut self.session, window, cx);
             self.sync_browsing();
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);

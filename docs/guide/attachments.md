@@ -32,7 +32,7 @@ The model gets text under the resource URI or a lone image. Text beyond 200 KiB 
 
 ## Videos in replies
 
-A desktop reply can name a video relative to the session folder:
+Replies name videos relative to the session folder:
 
 ````md
 ```video
@@ -40,8 +40,10 @@ artifacts/preview.mp4
 ```
 ````
 
-Play reads the file on the session’s machine, following symlinks beyond the folder. Sound plays in mono on your local default output. Unplugging headphones can switch to speakers.
+Play reads it on the session’s machine, following symlinks beyond the folder. Unplugging headphones can switch to speakers.
 
-Rho UI plays one clip at a time using system codecs, and stops it out of view. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and, for sound, libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
+One clip plays at a time, pausing out of view. [A browser](./browser) plays the formats it knows, up to 48 MiB.
 
-Use self-contained MP4: progressive 8-bit H.264, and mono or stereo AAC-LC up to 48 kHz. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded, under three seconds at 1080p24.
+The desktop app uses system codecs and mono sound. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and, for sound, libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
+
+There, use self-contained MP4: progressive 8-bit H.264, and mono or stereo AAC-LC up to 48 kHz. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded, under three seconds at 1080p24.
