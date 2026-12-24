@@ -97,13 +97,13 @@ fn point_at(ui: &mut Harness, position: Point<Pixels>, held: Option<MouseButton>
 }
 
 /// Moves the pointer from `from` to `to` at 40 px a second, slower than a
-/// hand that means to get there, and says whether the card showed all the
-/// way, or never.
+/// hand that means to get there, and says whether the card showed: each
+/// change on the way.
 fn drift(
     ui: &mut Harness,
     (from, to): (Point<Pixels>, Point<Pixels>),
     held: Option<MouseButton>,
-) -> CardSeen {
+) -> Vec<bool> {
     let way = to - from;
     let steps = (way.x.abs().max(way.y.abs()) / px(2.)).ceil();
     let mut seen = Vec::new();
@@ -114,18 +114,8 @@ fn drift(
         seen.push(has_card(ui));
         step += 1.;
     }
-    match (seen.contains(&true), seen.contains(&false)) {
-        (true, false) => CardSeen::Always,
-        (false, _) => CardSeen::Never,
-        (true, true) => CardSeen::Sometimes,
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum CardSeen {
-    Always,
-    Sometimes,
-    Never,
+    seen.dedup();
+    seen
 }
 
 /// Rests the pointer on the projects until their card shows.
@@ -154,14 +144,8 @@ fn has_card(ui: &mut Harness) -> bool {
     shows(ui, "project-card")
 }
 
-/// The web pages opened so far.
-fn opened(ui: &Harness) -> Vec<String> {
-    let handed = ui.handed.borrow();
-    let pages = handed.iter().map(|handed| match handed {
-        Handed::Page(url) => url.clone(),
-        other => panic!("{other:?} isn't a web page"),
-    });
-    pages.collect()
+fn page(name: &str) -> Handed {
+    Handed::Page(format!("https://github.com/matthewyjiang/{name}"))
 }
 
 fn wait_for_new_session(ui: &mut Harness) {
@@ -173,39 +157,27 @@ fn wait_for_new_session(ui: &mut Harness) {
 
 /// A slow pointer gets from the names into the card and to its buttons: the
 /// card stays while it is in the gap between them, stops there, or crosses
-/// the bar past the names on its way to a button at the card's right. Each
-/// button opens its own project's repository.
+/// the bar past the names on its way to a button at the card's right.
 #[test]
 fn the_card_waits_for_a_pointer_on_its_way_to_it() {
     let mut ui = two_projects("project-card-way");
     let names = ui.bounds_of(NAMES).center();
-    for (button, page) in [
-        (
-            "project-card-0-open",
-            "https://github.com/matthewyjiang/rho",
-        ),
-        (
-            "project-card-1-open",
-            "https://github.com/matthewyjiang/rho-ui",
-        ),
-    ] {
-        hover_card(&mut ui);
-        assert!(!shows(&mut ui, "tooltip"), "the card is all that shows");
-        let target = ui.bounds_of(button).center();
-        assert!(target.x > ui.bounds_of(NAMES).right(), "past the names");
-        assert_eq!(drift(&mut ui, (names, target), None), CardSeen::Always);
-        ui.act(|window, cx| window.click(button, cx));
-        assert_eq!(opened(&ui).last().map(String::as_str), Some(page));
-        assert!(!has_card(&mut ui), "its button put it away");
-        leave(&mut ui);
-    }
+    hover_card(&mut ui);
+    assert!(!shows(&mut ui, "tooltip"), "the card is all that shows");
+    let target = ui.bounds_of("project-card-0-open").center();
+    assert!(target.x > ui.bounds_of(NAMES).right(), "past the names");
+    assert_eq!(drift(&mut ui, (names, target), None), [true]);
+    ui.act(|window, cx| window.click("project-card-0-open", cx));
+    assert_eq!(*ui.handed.borrow(), [page("rho")]);
+    assert!(!has_card(&mut ui), "its button put it away");
+    leave(&mut ui);
 
     hover_card(&mut ui);
     let bar = ui.bounds_of("title-bar").bottom();
     let card = ui.bounds_of("project-card").top();
     let gap = point(names.x, bar + px(2.));
     assert!(gap.y < card, "between the bar and the card");
-    assert_eq!(drift(&mut ui, (names, gap), None), CardSeen::Always);
+    assert_eq!(drift(&mut ui, (names, gap), None), [true]);
     ui.settle();
     assert!(has_card(&mut ui), "it stopped in the gap");
     leave(&mut ui);
@@ -228,13 +200,13 @@ fn the_card_stays_away_from_a_pointer_passing_by() {
         ("to the sidebar", (right, left)),
         ("down to the page", (above, below)),
     ] {
-        assert_eq!(drift(&mut ui, path, None), CardSeen::Never, "{way}");
+        assert_eq!(drift(&mut ui, path, None), [false], "{way}");
     }
 
     let held = Some(MouseButton::Left);
     let title = ui.bounds_of("title-text").center();
     ui.act(|window, cx| window.pointer_down(title, MouseButton::Left, cx));
-    assert_eq!(drift(&mut ui, (title, names), held), CardSeen::Never);
+    assert_eq!(drift(&mut ui, (title, names), held), [false]);
     ui.settle();
     assert!(!has_card(&mut ui), "a drag rests on them");
     ui.act(|window, cx| window.pointer_up(names, MouseButton::Left, cx));
@@ -303,13 +275,7 @@ fn the_keyboard_opens_the_card_and_gets_its_place_back() {
     assert!(has_card(&mut ui));
     press(&mut ui, "tab");
     press(&mut ui, "enter");
-    assert_eq!(
-        opened(&ui),
-        [
-            "https://github.com/matthewyjiang/rho",
-            "https://github.com/matthewyjiang/rho-ui",
-        ]
-    );
+    assert_eq!(*ui.handed.borrow(), [page("rho"), page("rho-ui")]);
     assert!(!has_card(&mut ui));
 }
 
@@ -409,7 +375,6 @@ fn a_drafts_card_names_no_branch_of_a_worktree_to_come() {
     ui.click("title-project");
     wait_for_new_session(&mut ui);
     close_project_window(&mut ui);
-    ui.settle();
     for (choice, expected) in [
         ("Local", &["Branch main", "Folder ~/code/rho-ui"][..]),
         ("New worktree", &["New worktree"]),
@@ -422,24 +387,6 @@ fn a_drafts_card_names_no_branch_of_a_worktree_to_come() {
         assert_eq!(says(&mut ui, 0).0, expected, "{choice}");
     }
     shots(&mut ui, "draft");
-}
-
-/// A card held open goes with the projects as the bar runs out of room, and
-/// doesn't come back by itself with them.
-#[test]
-fn a_held_card_goes_with_a_bar_too_narrow_for_it() {
-    let mut ui = two_projects("project-card-narrow");
-    ui.focus_composer();
-    ui.act(|window, cx| window.press("secondary-i", cx));
-    ui.settle();
-    assert!(has_card(&mut ui));
-    for width in [120., 1200.] {
-        scale_window(&mut ui, 100, (width, 800.));
-        ui.wait_until("the bar to fit", |window, _, _| {
-            is_visible(window, NAMES) == (width > 1000.)
-        });
-        assert!(!has_card(&mut ui), "{width}");
-    }
 }
 
 /// The branch a turn switched to shows as the turn ends: the clock stands

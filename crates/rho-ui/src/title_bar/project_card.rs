@@ -214,7 +214,8 @@ impl ProjectCard {
                 });
                 if !rests {
                     *rest = Some(at);
-                    self.after(OPENS_AFTER, Self::rested, window, cx);
+                    let left = Some(at);
+                    self.after(OPENS_AFTER, Shown::Hovered { left }, window, cx);
                 }
             }
             Shown::Hovered { left } => match over {
@@ -231,7 +232,7 @@ impl ProjectCard {
                         .zip(self.card.as_ref())
                         .is_some_and(|(left, card)| heads_for(left, card.bounds, at, stray));
                     if nears || self.due.is_none() {
-                        self.after(CLOSES_AFTER, Self::strayed, window, cx);
+                        self.after(CLOSES_AFTER, Shown::Closed { rest: None }, window, cx);
                     }
                 }
             },
@@ -241,36 +242,29 @@ impl ProjectCard {
     /// The pointer left the window.
     fn exited(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         if !self.is_held() {
-            self.after(CLOSES_AFTER, Self::strayed, window, cx);
+            self.after(CLOSES_AFTER, Shown::Closed { rest: None }, window, cx);
         }
     }
 
-    /// Runs `then` once `delay` is over, in place of what was due.
+    /// Shows the card as `shown` once `delay` is over, in place of what was
+    /// due.
     fn after(
         &mut self,
         delay: Duration,
-        then: fn(&mut Self, &Window, &mut Context<'_, Self>),
+        shown: Shown,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.due = Some(cx.spawn_in(window, async move |this, cx| {
             cx.background_executor().timer(delay).await;
-            let _ = this.update_in(cx, |this, window, cx| then(this, window, cx));
+            let _ = this.update_in(cx, |this, window, cx| {
+                let opens = matches!(shown, Shown::Hovered { .. });
+                // Something may cover the projects by now.
+                if !opens || this.over(window) == Over::Projects {
+                    this.show(shown, cx);
+                }
+            });
         }));
-    }
-
-    /// The pointer rested on the projects: shows the card, unless something
-    /// covers them by now.
-    fn rested(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        self.due = None;
-        if let (Shown::Closed { rest }, Over::Projects) = (self.shown, self.over(window)) {
-            self.show(Shown::Hovered { left: rest }, cx);
-        }
-    }
-
-    /// The pointer has been off the projects and the card.
-    fn strayed(&mut self, _: &Window, cx: &mut Context<'_, Self>) {
-        self.show(Shown::Closed { rest: None }, cx);
     }
 
     /// A button or finger went down, anywhere: a press on the projects is
@@ -311,7 +305,7 @@ pub(super) struct Facts {
     mark: Mark,
     /// With its owner, as the bar beside it leaves that out.
     name: SharedString,
-    short_name: SharedString,
+    pub(super) short_name: SharedString,
     head: Option<Head>,
     place: Where,
     /// Its repository's web page.
@@ -355,76 +349,59 @@ impl Facts {
         self.place = Where::NewWorktree;
     }
 
-    /// Its lines under its name, as the icon, the words, and what
-    /// assistive technology reads.
-    fn lines(&self) -> Vec<Line> {
+    /// The lines under its name, whose ids start with `of`.
+    fn lines(&self, of: &str, cx: &App) -> Vec<AnyElement> {
         let head = self.head.as_ref().map(|head| match head {
-            Head::Branch(name) => Line::new("branch", Lucide::GitBranch, name, Some("Branch")),
+            Head::Branch(name) => {
+                let id = format!("{of}-branch");
+                line(id, Lucide::GitBranch, name, Some("Branch"), cx)
+            }
             Head::Detached(hash) => {
-                Line::new("commit", Lucide::GitCommitHorizontal, hash, Some("Commit"))
+                let id = format!("{of}-commit");
+                line(id, Lucide::GitCommitHorizontal, hash, Some("Commit"), cx)
             }
         });
-        let place = match &self.place {
-            Where::Folder(path) => Line::new("place", Lucide::Folder, path, Some("Folder")),
-            Where::Worktree => Line::new("place", Lucide::FolderGit2, "Worktree", None),
-            Where::NewWorktree => Line::new("place", Lucide::FolderGit2, "New worktree", None),
+        let (icon, text, kind) = match &self.place {
+            Where::Folder(path) => (Lucide::Folder, path.as_str(), Some("Folder")),
+            Where::Worktree => (Lucide::FolderGit2, "Worktree", None),
+            Where::NewWorktree => (Lucide::FolderGit2, "New worktree", None),
         };
+        let place = line(format!("{of}-place"), icon, text, kind, cx);
         head.into_iter().chain([place]).collect()
     }
 }
 
-struct Line {
-    id: &'static str,
-    icon: Lucide,
-    text: SharedString,
-    spoken: SharedString,
-}
-
-impl Line {
-    /// `kind` says what `text` is where the icon alone does, to assistive
-    /// technology.
-    fn new(id: &'static str, icon: Lucide, text: &str, kind: Option<&str>) -> Self {
-        Self {
-            id,
-            icon,
-            text: text.to_owned().into(),
-            spoken: match kind {
-                Some(kind) => format!("{kind} {text}").into(),
-                None => text.to_owned().into(),
-            },
-        }
-    }
-
-    fn render(self, of: &str, cx: &App) -> AnyElement {
-        h_flex()
-            .id(SharedString::from(format!("{of}-{}", self.id)))
-            .test_support()
-            .aria_label(self.spoken)
-            .items_start()
-            .gap(space::SIBLING)
-            .child(
-                // As tall as a line of the text, so a wrapped one keeps its
-                // icon on its first.
-                h_flex()
-                    .flex_shrink_0()
-                    .w(rems(BADGE_REMS))
-                    .h(rems(LINE_REMS))
-                    .justify_center()
-                    .child(
-                        Icon::new(self.icon)
-                            .small()
-                            .text_color(cx.theme().muted_foreground),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .line_height(rems(LINE_REMS))
-                    .child(self.text),
-            )
-            .into_any_element()
-    }
+/// A line of the card. `kind` says what `text` is where the icon alone
+/// does, to assistive technology.
+fn line(id: String, icon: Lucide, text: &str, kind: Option<&str>, cx: &App) -> AnyElement {
+    h_flex()
+        .id(SharedString::from(id))
+        .test_support()
+        .aria_label(kind.map_or_else(|| text.to_owned(), |kind| format!("{kind} {text}")))
+        .items_start()
+        .gap(space::SIBLING)
+        .child(
+            // As tall as a line of the text, so a wrapped one keeps its icon
+            // on its first.
+            h_flex()
+                .flex_shrink_0()
+                .w(rems(BADGE_REMS))
+                .h(rems(LINE_REMS))
+                .justify_center()
+                .child(
+                    Icon::new(icon)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .line_height(rems(LINE_REMS))
+                .child(text.to_owned()),
+        )
+        .into_any_element()
 }
 
 /// A line of a project's name: as tall as the button beside it
@@ -507,13 +484,12 @@ impl RenderOnce for Body {
                         .with_size(size)
                         .when_some(first.take(), |button, first| button.track_focus(&first))
                 });
-                let lines = facts.lines().into_iter().map(|line| line.render(&id, cx));
                 v_flex()
                     .id(SharedString::from(id.clone()))
                     .test_support()
                     .gap(space::PART)
                     .child(name_line(facts, name_height, open))
-                    .children(lines)
+                    .children(facts.lines(&id, cx))
                     // One project's machine is a line of its own facts.
                     .when(!several, |project| project.children(self.machine_line(cx)))
                     .into_any_element()
@@ -551,7 +527,6 @@ impl Body {
         let card = self.card.clone();
         h_flex()
             .id("title-project-card")
-            .test_support()
             .relative()
             // As tall as the bar, so the card hangs from its edge and the
             // pointer finds it from anywhere in its height.
@@ -612,7 +587,8 @@ impl Body {
 
     /// The card held open, hung where the pointer's is.
     fn held(&self, shown: Shown, cx: &App) -> impl IntoElement {
-        let first = self.has_button().then(|| self.card.read(cx).first.clone());
+        let has_button = self.facts.iter().any(|facts| facts.page.is_some());
+        let first = has_button.then(|| self.card.read(cx).first.clone());
         let (card, body) = (self.card.clone(), self.clone());
         Popover::new("project-card-held")
             .anchor(Anchor::TopLeft)
@@ -627,14 +603,16 @@ impl Body {
             .content(move |_, _, _| body.clone())
     }
 
-    fn has_button(&self) -> bool {
-        self.facts.iter().any(|facts| facts.page.is_some())
-    }
-
     fn machine_line(&self, cx: &App) -> Option<AnyElement> {
         let machine = self.machine.as_ref()?;
-        let line = Line::new("machine", machine.icon.lucide(), &machine.label, Some("On"));
-        Some(line.render("project-card", cx))
+        let id = "project-card-machine".to_owned();
+        Some(line(
+            id,
+            machine.icon.lucide(),
+            &machine.label,
+            Some("On"),
+            cx,
+        ))
     }
 
     /// The button that opens `page`, the web page of the repository of

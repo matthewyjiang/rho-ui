@@ -156,10 +156,8 @@ struct Path {
 struct Project {
     stack: ProjectStack,
     names: SharedString,
-    /// What their card says of each.
+    /// What their card says of each; a new session starts in the first.
     facts: Vec<Facts>,
-    /// The first project's name: the one a new session starts in.
-    first: SharedString,
 }
 
 impl TitleBar {
@@ -170,16 +168,14 @@ impl TitleBar {
         title: impl Into<SharedString>,
         machine: Option<MachineTag>,
     ) -> Self {
-        let first = projects.first();
         Self {
             back: None,
             path: Path {
-                project: first.map(|first| Project {
+                project: (!projects.is_empty()).then(|| Project {
                     stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS))
                         .untipped(),
                     names: project_stack::names(projects, Naming::Short),
                     facts: projects.iter().copied().map(Facts::of).collect(),
-                    first: first.short_name.clone(),
                 }),
                 machine,
                 on_project: None,
@@ -406,7 +402,7 @@ impl Path {
                 machine,
                 click: on_project,
             };
-            project_step(project.stack, project.names, &project.first, body, line, cx)
+            project_step(project.stack, project.names, body, line, cx)
         });
         h_flex()
             .relative()
@@ -630,7 +626,6 @@ enum ProjectClick {
 fn project_step(
     stack: ProjectStack,
     names: SharedString,
-    first: &SharedString,
     body: Body,
     line: IconLine,
     cx: &App,
@@ -660,7 +655,9 @@ fn project_step(
             .id("title-project")
             .test_support()
             .aria_label(match click {
-                ProjectClick::NewSession => format!("New session in {first}"),
+                ProjectClick::NewSession => {
+                    format!("New session in {}", body.facts[0].short_name)
+                }
                 ProjectClick::Change => "Change project".to_owned(),
             })
             .cursor_pointer()

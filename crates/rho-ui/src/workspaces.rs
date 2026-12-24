@@ -305,8 +305,7 @@ impl Workspaces {
         }
     }
 
-    pub(crate) fn path_style(&self, machine: &MachineId) -> crate::folders::PathStyle {
-        use crate::folders::PathStyle;
+    pub(crate) fn path_style(&self, machine: &MachineId) -> PathStyle {
         if reads_here(machine) {
             PathStyle::Native
         } else {
@@ -449,7 +448,7 @@ impl Workspaces {
         }
         self.remotes.retain(|remote| remote.machine != *machine);
         self.remotes.push(Remote {
-            style: crate::folders::PathStyle::remote(daemon.info().paths()),
+            style: PathStyle::remote(daemon.info().paths()),
             machine: machine.clone(),
             home,
         });
