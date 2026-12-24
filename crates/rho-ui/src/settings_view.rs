@@ -63,7 +63,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
+    div, px, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window,
@@ -122,6 +122,12 @@ const MAX_WIDTH_REMS: f32 = 64.;
 /// The page list on the panel's left: room for "Source control" beside
 /// its icon and submenu caret.
 const PAGES_REMS: f32 = 12.;
+/// The border Kit's dialog draws inside its width, on each side.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "border_1's one pixel, whatever the text size"
+)]
+const DIALOG_BORDER: Pixels = px(1.);
 /// Every control's width, so they line up in one column.
 const CONTROL_REMS: f32 = 14.;
 /// Room on the right of the page title for the dialog's close button.
@@ -167,7 +173,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         dialog
             .entrance(DialogEntrance::Fade)
             .centered()
-            .w(dialog_size(window, cx).width)
+            .w(dialog_size(window, cx).width + DIALOG_BORDER * 2.)
             .p_0()
             .content(move |content, _, _| content.min_h_0().child(view.clone()))
     });
@@ -180,11 +186,11 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
 }
 
-/// The dialog's size in `window`: [`VIEWPORT_SHARE`] of it, within the rem
-/// bounds above, and no wider than Kit's dialog lets it be, the window's
-/// frame less the dialog's margin on each side. Kit rebuilds the dialog
-/// every frame, so it follows a resize. In a narrow window it takes that
-/// much of the height too.
+/// The dialog's size in `window`, inside its border: [`VIEWPORT_SHARE`] of
+/// the window, within the rem bounds above, and no wider than Kit's dialog
+/// lets it be, the window's frame less the dialog's margin on each side.
+/// Kit rebuilds the dialog every frame, so it follows a resize. In a narrow
+/// window it takes that much of the height too.
 pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
@@ -192,11 +198,12 @@ pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let margins = cx.theme().spacing_tokens().lg * 2.;
     let room = viewport.width - frame.left - frame.right - margins;
     let width = (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS);
+    let inside = |length: Pixels| (length - DIALOG_BORDER * 2.).max(Pixels::ZERO);
     let height = match Room::of(window) {
         Room::Sides => (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
-        Room::Page => (viewport.height - frame.top - frame.bottom - margins).max(Pixels::ZERO),
+        Room::Page => inside(viewport.height - frame.top - frame.bottom - margins),
     };
-    size(width.min(room.max(Pixels::ZERO)), height)
+    size(inside(width.min(room)), height)
 }
 
 /// What Settings reads of each machine, from the app.
@@ -634,8 +641,11 @@ impl MachineDropdown {
             .outline()
             .with_size(options.size())
             .disabled(options.is_disabled())
-            .when_some(width, gpui_kit::Styled::w)
-            .max_w(rems(CONTROL_REMS))
+            // At a large text size a phone's row is narrower than a control.
+            .map(|button| match width {
+                Some(width) => button.w(width).max_w_full(),
+                None => button.max_w(rems(CONTROL_REMS)),
+            })
             .tooltip(self.name.clone())
             .justify_between()
             // One child, so the caret alone goes to the end; a long label

@@ -760,17 +760,8 @@ impl RhoApp {
         let machines_subscription = follow_machines(&machines, window, cx);
         let auths = cx.new(|_| Auths::default());
         crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, &db, cx);
-        let onboarding = cx.new(|cx| {
-            Onboarding::new(
-                rho_settings.clone(),
-                auths.clone(),
-                installs.clone(),
-                machines.clone(),
-                window,
-                cx,
-            )
-        });
-        let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, window, cx);
+        let (onboarding, onboarding_subscriptions) =
+            Self::follow_onboarding(&rho_settings, &auths, &installs, &machines, window, cx);
         let notifier = launch.notifier.clone();
         let panel =
             cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
@@ -4228,19 +4219,32 @@ impl RhoApp {
         })
     }
 
-    /// What the app follows of the onboarding: its steps, which it draws,
-    /// and each machine set up, whose drafts rho refused for want of a
-    /// model open again, with a new session on an agent chosen there, and
+    /// The onboarding, and what the app follows of it: its steps, which it
+    /// draws, and each machine set up, whose drafts rho refused for want of
+    /// a model open again, with a new session on an agent chosen there, and
     /// Settings at Add machine when the user goes on to add another.
-    fn onboarding_subscriptions(
-        onboarding: &Entity<Onboarding>,
+    fn follow_onboarding(
+        rho_settings: &Entity<RhoSettings>,
+        auths: &Entity<Auths>,
+        installs: &Entity<Installs>,
+        machines: &Entity<Machines>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) -> [Subscription; 2] {
-        [
-            cx.observe(onboarding, |_, _, cx| cx.notify()),
+    ) -> (Entity<Onboarding>, [Subscription; 2]) {
+        let onboarding = cx.new(|cx| {
+            Onboarding::new(
+                rho_settings.clone(),
+                auths.clone(),
+                installs.clone(),
+                machines.clone(),
+                window,
+                cx,
+            )
+        });
+        let subscriptions = [
+            cx.observe(&onboarding, |_, _, cx| cx.notify()),
             cx.subscribe_in(
-                onboarding,
+                &onboarding,
                 window,
                 |this, _, event, window, cx| match event {
                     OnboardingEvent::SetUp(machine) => {
@@ -4256,7 +4260,8 @@ impl RhoApp {
                     }
                 },
             ),
-        ]
+        ];
+        (onboarding, subscriptions)
     }
 
     /// The machine whose setup the pane shows, while it needs one: a
