@@ -18,7 +18,6 @@
 
 use std::rc::Rc;
 
-use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::alert::AlertVariant;
 use gpui_kit::component::{

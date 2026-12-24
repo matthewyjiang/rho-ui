@@ -416,7 +416,7 @@ fn open_other(
                 })
             }))
         }),
-        save: None::<Save<()>>,
+        save: None,
         beside: None,
     }
     .open(window, cx);

@@ -5,8 +5,8 @@
 use gpui_kit::{Context, Task};
 use rho_ui_core::{
     agent_settings::ConfigRevision, Daemon, DaemonError, InstructionsFileGetResponse, ModelPrompt,
-    ModelPromptFile, ModelPromptMode, ModelPromptStatus, ModelRef, PromptTemplate,
-    PromptTemplateFile, PromptTemplateSource,
+    ModelPromptFile, ModelPromptMode, ModelRef, PromptTemplate, PromptTemplateFile,
+    PromptTemplateSource,
 };
 
 use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};

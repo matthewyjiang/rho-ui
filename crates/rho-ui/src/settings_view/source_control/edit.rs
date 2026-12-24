@@ -17,8 +17,7 @@ use std::cell::Cell;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
-    Subscription, Window,
+    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
 };
 use rho_ui_core::{forge_host, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable};
 

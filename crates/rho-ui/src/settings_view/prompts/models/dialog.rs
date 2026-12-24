@@ -15,7 +15,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _,
-    Subscription, Task, Window,
+    Subscription, Window,
 };
 use rho_ui_core::{
     agent_settings::ListedModels, ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus,

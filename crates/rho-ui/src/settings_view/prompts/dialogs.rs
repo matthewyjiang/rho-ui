@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Entity, FocusHandle, Focusable as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Task, Window,
+    ParentElement as _, Styled as _, Task, Window,
 };
 use rho_ui_core::{PromptTemplate, PromptTemplateFile, PromptTemplateSource};
 
@@ -65,6 +65,7 @@ pub(super) fn instructions(
             saved.ok_or_else(|| DISCONNECTED.into())
         })
     };
+    let configured = configured.clone();
     Rc::new(move |window, cx| {
         FileDialog {
             ids: "instructions-file",
@@ -202,7 +203,7 @@ pub(super) fn view(title: String, text: String) -> Open {
                     revision: (),
                 })))
             }),
-            save: None::<Save<()>>,
+            save: None,
             beside: None,
         }
         .open(window, cx);
