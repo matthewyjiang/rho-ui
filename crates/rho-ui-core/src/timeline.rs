@@ -199,9 +199,9 @@ impl Timeline {
     /// its prompt or wake says, to the last time the daemon sent of its
     /// replies, thoughts or calls, or to when it was cut short
     /// ([`Self::cut_short`]). Live and replayed alike, whoever began the turn
-    /// and whichever client watched it; a replay's times are to the second. `None` when the daemon said
-    /// no time for its start, as one from before it timed its events does
-    /// in a replay.
+    /// and whichever client watched it; a replay's times are to the second.
+    /// `None` when the daemon said no time for its start, as one from before
+    /// it timed its events does in a replay.
     #[must_use]
     pub fn worked(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
         let opener = self.opener(turn, entries)?;

@@ -2088,6 +2088,7 @@ impl SessionView {
         } else {
             TurnState::Idle
         };
+        let unopened = self.transcript.began_in_older_history();
         let change = self
             .transcript
             .caught_up(state, now, self.session.entries(), cx);
@@ -2105,9 +2106,9 @@ impl SessionView {
             }
             Some(TurnChange::Ended(turn)) => {
                 self.busy_since = None;
-                // A prompt that never came leaves no turn; one in older
-                // history does.
-                self.ended_above = (turn.is_some() || !self.transcript.has_turns())
+                // No turn ended if its prompt never came, but one did if its
+                // prompt is only in older history.
+                self.ended_above = (turn.is_some() || unopened)
                     && matches!(self.session.state(), RunState::Idle)
                     && self.transcript.scroller().read(cx).is_scrolled_up()
                     && !self.live.read(cx).is_in_sight();

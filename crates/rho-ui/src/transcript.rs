@@ -1345,7 +1345,8 @@ impl Transcript {
     /// The session caught up with its daemon at `now`, in `state`
     /// ([`TurnClock::caught_up`]). A turn the attach found under way is the
     /// newest one, which unfolds; a long one may have opened before the
-    /// rows loaded. A turn that ended folds.
+    /// rows loaded. A turn that ended folds, unless the person reads there
+    /// ([`Self::finish`]).
     pub(crate) fn caught_up(
         &mut self,
         state: TurnState,
@@ -1362,15 +1363,10 @@ impl Transcript {
         Some(change)
     }
 
-    /// Whether the opener of any turn is loaded.
-    pub(crate) fn has_turns(&self) -> bool {
-        !self.timeline.turns().is_empty()
-    }
-
     /// Those of `entries` that are the running turn's, its opener first; none
     /// before that came. One so long that its opener isn't loaded yet has all.
     pub(crate) fn running<'a>(&self, entries: &'a [Entry]) -> &'a [Entry] {
-        if !self.has_turns() {
+        if self.timeline.turns().is_empty() {
             return entries;
         }
         let opener = (self.clock.running_turn())
@@ -1380,6 +1376,12 @@ impl Transcript {
             Some(&Row::Message(entry)) => entries.get(entry..).unwrap_or_default(),
             _ => &[],
         }
+    }
+
+    /// Whether the running turn's prompt is in older history
+    /// ([`TurnClock::began_in_older_history`]).
+    pub(crate) fn began_in_older_history(&self) -> bool {
+        self.clock.began_in_older_history()
     }
 
     /// When the running turn began.
@@ -1402,8 +1404,8 @@ impl Transcript {
         }
     }
 
-    /// The running turn finished, `turn` unless its opening row never
-    /// came, and folds.
+    /// The running turn finished: `turn`, unless its opening row never
+    /// came.
     fn turn_ended(&mut self, turn: Option<usize>, entries: &[Entry], cx: &mut App) {
         // The turn may have written files its messages showed before
         // they were there.
@@ -1426,7 +1428,8 @@ impl Transcript {
     ///
     /// A steer that came while the session was being attached arrives
     /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
-    /// once caught up, the steer's runs, counted from the turn's start.
+    /// once caught up, the steer's runs, counted from the turn's start. So
+    /// does an earlier steer's once the session is attached again.
     fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
             self.finish(joined, entries, cx);
