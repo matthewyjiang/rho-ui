@@ -143,6 +143,7 @@ mod older;
 mod onboarding;
 mod origins;
 mod outputs;
+mod page_update;
 mod panel_focus;
 mod panel_menus;
 mod panel_room;
@@ -150,7 +151,9 @@ mod path_links;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;
+mod pr_tree;
 mod pr_under_way;
+mod project_card;
 mod project_icons;
 mod prompts;
 mod provider_mark;
@@ -1339,7 +1342,7 @@ struct Machines {
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
     /// The tab's own database, for a page: see [`LaunchConfig::tab`].
-    tab: Option<StateDb>,
+    tab: Option<crate::app::Tab>,
 }
 
 /// A keychain in memory, empty unless a test fills it.
@@ -6288,34 +6291,6 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     assert_eq!(count(&mut ui), 1, "the title counts it all the same");
     // The box's daemon lasts the test.
     drop(remote);
-}
-
-/// A project with an origin remote gets a button beside its name in the
-/// title bar that opens the repository's page; `repo::web_url` owns which
-/// page. Headless GPUI records no opened URL, so this checks the button.
-#[test]
-fn a_projects_title_bar_links_its_repository() {
-    let checkout = tempfile::tempdir().unwrap();
-    let repo = rho_ui_core::platform::canonicalize(checkout.path()).unwrap();
-    let git = |args: &[&str]| crate::local::test::git(&repo, args);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
-    let daemon = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
-        "title-repo",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            dir: Some(LaunchDir::Given(repo.clone())),
-            ..Machines::default()
-        },
-    );
-    ui.click("new-session");
-    ui.wait_until("the repository's link", |window, _, _| {
-        is_visible(window, "draft-view") && is_visible(window, "title-repo")
-    });
-    ui.act(|window, cx| window.hover("title-repo", cx));
-    ui.shot("hover");
 }
 
 /// The title bar's ⋯ menu lists the directories a session reaches

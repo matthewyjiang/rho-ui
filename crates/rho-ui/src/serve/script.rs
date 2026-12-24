@@ -5,10 +5,7 @@
 use std::process::{ExitStatus, Stdio};
 
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        Query,
-    },
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
 };
 use futures::{SinkExt as _, StreamExt as _};
@@ -21,12 +18,18 @@ use tokio::{
     process::{Child, Command},
 };
 
+use super::update::Count;
+
 /// How much of stdout one message carries at most. The client gathers it
 /// all, so this only bounds a message: 64 KiB, as a pipe holds on Linux.
 const CHUNK: usize = 64 * 1024;
 
-pub(crate) async fn open(Query(at): Query<super::At>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| run(socket, at.machine))
+/// Runs the script the client sends, one of `scripts` meanwhile.
+pub(super) fn open(at: super::At, upgrade: WebSocketUpgrade, scripts: Count) -> Response {
+    upgrade.on_upgrade(async move |socket| {
+        let _running = scripts.one();
+        run(socket, at.machine).await;
+    })
 }
 
 /// Reads the script's input, runs it here or on the remote machine at ssh

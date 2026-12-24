@@ -44,6 +44,7 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod hang_point;
 mod held_menu;
 mod in_view;
 mod input_card;
@@ -220,6 +221,8 @@ fn bind_app_keys(cx: &mut App) {
     cx.bind_keys([
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
+        // Finder's Get Info.
+        shortcut("secondary-i", ShowProject, Some("RhoApp"), cx),
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
         shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
         shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
@@ -243,6 +246,8 @@ gpui_kit::actions!(
         FilterSessions,
         /// Go back to the session above the one on screen.
         GoBack,
+        /// Show the card of the projects in the title bar, or close it.
+        ShowProject,
         /// Return to the main prompt.
         FocusPrompt,
         /// Stop the running turn in the focused session.
@@ -830,6 +835,8 @@ fn bind_platform_keys(cx: &mut App) {
             cx.bind_keys(
                 [
                     "ctrl-b",
+                    // The shell's Tab.
+                    "ctrl-i",
                     "ctrl-n",
                     "ctrl-f",
                     "ctrl-shift-n",

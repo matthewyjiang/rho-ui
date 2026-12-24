@@ -1,6 +1,8 @@
 //! A newer rho-ui on offer, and how installing it is going, as plain data:
 //! `release.rs` finds and installs it, the app shows it.
 
+use serde::{Deserialize, Serialize};
+
 use crate::DaemonError;
 
 /// A release newer than the running rho-ui, as a check finds it.
@@ -14,7 +16,7 @@ pub struct NewerRelease {
 }
 
 /// A newer rho-ui, and how installing it is going.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppOffer {
     /// The release.
     pub latest: String,
@@ -25,42 +27,49 @@ pub struct AppOffer {
 }
 
 /// How installing an [`AppOffer`] is going.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
 pub enum OfferState {
     /// It's out: install it.
     Available,
     /// It's installing.
     Installing,
-    /// Installing it failed: try again.
+    /// Installing it, or restarting `rho-ui serve` into it, failed: install
+    /// it again.
     Failed {
-        /// Why, in the script's words.
+        /// Why, in the script's words if it was the install.
         why: String,
+        /// The shell command that puts the version that still runs back on
+        /// disk, if what failed left another program there, or none.
+        command: Option<String>,
     },
     /// It's installed: restart into it.
     Installed,
 }
 
 impl AppOffer {
-    /// Puts what a check found in `offer`, and says whether it did. It
-    /// replaces an offer to install, or one that failed to, but not one
-    /// installing or installed. When only the Rho the release needs couldn't
-    /// be read, the offer keeps what it knew of that, if it is of the same
-    /// release.
-    pub fn check_found(offer: &mut Option<Self>, newer: Option<NewerRelease>) -> bool {
+    /// Puts what a check found in `offer`. It replaces an offer to install,
+    /// or one that failed to, but not one installing or installed. When only
+    /// the Rho the release needs couldn't be read, the offer keeps what it
+    /// knew of that, if it is of the same release. So does one that says why
+    /// installing that release failed. One of a later release starts anew,
+    /// without the command that puts the old version back.
+    pub fn check_found(offer: &mut Option<Self>, newer: Option<NewerRelease>) {
         if offer.as_ref().is_some_and(|offer| !offer.installable()) {
-            return false;
+            return;
         }
         let before = offer.take();
-        *offer = newer.map(|newer| Self {
-            needs_rho: newer.needs_rho.unwrap_or_else(|_| {
-                before
-                    .filter(|before| before.latest == newer.version)
-                    .and_then(|before| before.needs_rho)
-            }),
-            latest: newer.version,
-            state: OfferState::Available,
+        *offer = newer.map(|newer| {
+            let before = before.filter(|before| before.latest == newer.version);
+            let (known, state) = before.map_or((None, OfferState::Available), |before| {
+                (before.needs_rho, before.state)
+            });
+            Self {
+                needs_rho: newer.needs_rho.unwrap_or(known),
+                latest: newer.version,
+                state,
+            }
         });
-        true
     }
 
     /// Whether it can be installed now: it's out, or installing it failed.
@@ -94,7 +103,10 @@ mod tests {
                 needs_rho,
             })
         };
-        let failed = OfferState::Failed { why: "why".into() };
+        let failed = OfferState::Failed {
+            why: "why".into(),
+            command: None,
+        };
         let available = |latest, needs| Some(offer(latest, needs, OfferState::Available));
 
         let installing = Some(offer("0.2.0", None, OfferState::Installing));
@@ -104,6 +116,11 @@ mod tests {
                 None,
                 newer("0.2.0", Ok(Some(rho(8)))),
                 available("0.2.0", Some(rho(8))),
+            ),
+            (
+                Some(offer("0.2.0", None, failed.clone())),
+                newer("0.2.0", Ok(None)),
+                Some(offer("0.2.0", None, failed.clone())),
             ),
             (
                 Some(offer("0.2.0", Some(rho(8)), failed)),

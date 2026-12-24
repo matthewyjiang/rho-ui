@@ -37,12 +37,14 @@ const DIFF: &[&str] = &[
 const FILE_START: &[u8] = b"\ndiff --git ";
 
 /// A git checkout on the fake's machine that isn't on the test's disk, as
-/// on another machine: `/home/me/code/rho-ui`. It is its own project, on
-/// `main`, with `origin` at `origin_url`.
+/// on another machine: `/home/me/code/rho-ui`. `project` is its
+/// repository's main checkout: itself, unless it is a linked worktree.
 #[derive(Clone, Debug)]
 pub(super) struct Checkout {
     pub(super) dir: PathBuf,
-    pub(super) origin_url: String,
+    pub(super) project: PathBuf,
+    pub(super) head: GitHead,
+    pub(super) origin_url: Option<String>,
 }
 
 /// What the fake knows of its machine's checkouts besides its disk: the
@@ -76,15 +78,15 @@ impl Known {
             .iter()
             .find(|out| asked.starts_with(&out.dir))
         {
-            let repo = GitRepo::new(Some(branch("main")), Some(checkout.origin_url.clone()));
-            return GitFolder::new(Some(repo), host_path(&checkout.dir), None);
+            let repo = GitRepo::new(Some(checkout.head.clone()), checkout.origin_url.clone());
+            return GitFolder::new(Some(repo), host_path(&checkout.project), None);
         }
         folder(asked, candidates)
     }
 }
 
 /// `HEAD` on branch `name`.
-fn branch(name: &str) -> GitHead {
+pub(super) fn branch(name: &str) -> GitHead {
     GitHead::Branch {
         reference: format!("refs/heads/{name}"),
     }

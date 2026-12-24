@@ -27,7 +27,7 @@ pub(crate) fn write_atomic(path: &Path, text: &str) -> io::Result<()> {
 /// database of another version starts over empty, as rho-ui writes no
 /// migrations. A new table goes in [`ADDED`] instead, with no bump, so a
 /// database keeps its data.
-const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 15;
 
 /// The tables as of [`SCHEMA_VERSION`]; see also [`ADDED`]. Each belongs
 /// to the module that reads and writes it.
@@ -141,6 +141,11 @@ pub(crate) enum Key {
     LastSession,
     /// The draft on screen, by its ID, in a page's own database.
     LastDraft,
+    /// The version of the page that last loaded itself anew for its server's
+    /// update, in a page's own database.
+    Reloaded,
+    /// What that lost, in words, for the page after it to say; as above.
+    LostInUpdate,
     /// `open` or `collapsed`; see [`crate::sidebar::SidebarLayout`].
     SidebarLayout,
     /// The open sidebar's width in rems; see
@@ -195,6 +200,8 @@ impl Key {
             Key::WindowGeometry => "window-geometry",
             Key::LastSession => "last-session",
             Key::LastDraft => "last-draft",
+            Key::Reloaded => "reloaded",
+            Key::LostInUpdate => "lost-in-update",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
             Key::LeadsFold => "leads-fold",
@@ -323,7 +330,7 @@ impl StateDb {
     }
 
     /// [`image`] of it.
-    #[cfg(target_family = "wasm")]
+    #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn image(&self, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
         image(&mut self.connection.borrow_mut(), leave_out)
     }
@@ -445,10 +452,6 @@ impl StateDb {
 /// sent yet. SQLite makes the files beside it with its mode; those another
 /// rho-ui has open are there already.
 #[cfg(unix)]
-#[expect(
-    clippy::print_stderr,
-    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-)]
 fn keep_private(path: &Path) {
     use std::os::unix::fs::PermissionsExt as _;
 
@@ -458,7 +461,10 @@ fn keep_private(path: &Path) {
         let private = std::fs::Permissions::from_mode(0o600);
         match std::fs::set_permissions(&file, private) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                eprintln!("rho-ui: couldn't make {} private: {error}", file.display());
+                rho_ui_core::platform::say(format_args!(
+                    "rho-ui: couldn't make {} private: {error}",
+                    file.display()
+                ));
             }
             Ok(()) | Err(_) => {}
         }
@@ -501,7 +507,7 @@ pub(crate) const WITHOUT_UNSENT: &str = "DELETE FROM unsent; DELETE FROM unsent_
 
 /// Leaves out of an [`image`] what is attached to messages not sent, which
 /// can come to megabytes, and the messages that are nothing else.
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", test))]
 pub(crate) const WITHOUT_ATTACHMENTS: &str =
     "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = '';";
 

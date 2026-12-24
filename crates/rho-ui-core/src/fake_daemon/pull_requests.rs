@@ -12,7 +12,7 @@
 //! session's set as a read would. Each change tells the session's
 //! followers, as rho's `pull_requests` event does.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rho_protocol::{
     BranchLookup, BranchPullRequest, ErrorCode, LinkedPullRequest, ListedSessionPullRequests,
@@ -66,6 +66,10 @@ pub(super) struct FakePullRequests {
     details: HashMap<PullRequestId, PullRequestDetail>,
     /// How many `list` requests clients sent, the unserved ones too.
     lists: usize,
+    /// How many of them asked for each session.
+    listed: HashMap<String, usize>,
+    /// The sessions deleted, which a `list` leaves out.
+    deleted: BTreeSet<String>,
     /// Each `show` clients sent, the unserved ones too: its session and
     /// how it read.
     shows: Vec<(String, PullRequestRead)>,
@@ -83,6 +87,8 @@ impl FakePullRequests {
             sets: BTreeMap::new(),
             details: HashMap::new(),
             lists: 0,
+            listed: HashMap::new(),
+            deleted: BTreeSet::new(),
             shows: Vec::new(),
             shown: Vec::new(),
             links: 0,
@@ -225,11 +231,16 @@ impl State {
         params: &SessionPullRequestListParams,
     ) -> Result<SessionPullRequestListResponse, RpcError> {
         self.pull_requests.lists += 1;
+        for id in &params.sessions {
+            let listed = &mut self.pull_requests.listed;
+            *listed.entry(id.as_str().to_owned()).or_default() += 1;
+        }
         self.pull_requests.served(SESSION_PULL_REQUEST_LIST)?;
         let sessions = params
             .sessions
             .iter()
             .filter(|id| self.sessions.contains_key(id.as_str()))
+            .filter(|id| !self.pull_requests.deleted.contains(id.as_str()))
             .map(|id| {
                 ListedSessionPullRequests::new(id.clone(), self.pull_requests.set(id.as_str()))
             })
@@ -250,6 +261,10 @@ impl State {
             .push((session.to_owned(), params.read));
         self.pull_requests.served(SESSION_PULL_REQUEST_SHOW)?;
         self.session(&params.session)?;
+        if self.pull_requests.deleted.contains(session) {
+            let missing = format!("no session {session}");
+            return Err(RpcError::new(ErrorCode::SessionNotFound, missing));
+        }
         let set = self.pull_requests.set(session);
         let id = match &params.target {
             PullRequestTarget::Branch => {
@@ -431,6 +446,21 @@ impl FakeDaemon {
     /// those answered `MethodNotFound` too.
     pub fn pull_request_lists(&self) -> usize {
         self.service.lock().pull_requests.lists
+    }
+
+    /// How many of those asked for `session`.
+    pub fn pull_request_lists_of(&self, session: &UiSessionId) -> usize {
+        let state = self.service.lock();
+        let listed = &state.pull_requests.listed;
+        listed.get(session.as_str()).copied().unwrap_or_default()
+    }
+
+    /// Deletes session `id` as rho does once its worktree is gone: only its
+    /// job is still listed, and nothing says what it linked.
+    pub fn delete_keeping_job(&self, id: &str) {
+        self.take_folder(id);
+        let mut state = self.service.lock();
+        state.pull_requests.deleted.insert(id.to_owned());
     }
 
     /// How each `rho/session/pull_request/show` for `session` read, oldest

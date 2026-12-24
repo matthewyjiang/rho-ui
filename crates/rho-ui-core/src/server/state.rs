@@ -74,10 +74,20 @@ pub struct SharedState {
 /// server applied what was sent.
 #[derive(Clone, Debug)]
 pub struct StateWriter {
-    queue: mpsc::UnboundedSender<Change>,
+    queue: mpsc::UnboundedSender<Queued>,
     /// How many of them were the settings.
     settings: Arc<AtomicU64>,
+    /// [`Outbox::saved_settings`].
+    saved_settings: Arc<AtomicU64>,
     trust: HookTrustNow,
+}
+
+/// What a [`StateWriter`] passes on.
+#[derive(Debug)]
+enum Queued {
+    Change(Change),
+    /// Told once the server answered every change before it.
+    Synced(oneshot::Sender<()>),
 }
 
 /// What the page has for the server.
@@ -107,7 +117,18 @@ impl StateWriter {
             self.settings.fetch_add(1, Ordering::Relaxed);
             *trust_offs = self.trust.offs();
         }
-        self.queue.unbounded_send(write.into()).is_ok()
+        self.queue
+            .unbounded_send(Queued::Change(write.into()))
+            .is_ok()
+    }
+
+    /// Waits until the server has answered every change so far, or refused
+    /// a new connection. While it can't be reached, this waits on.
+    pub async fn synced(&self) {
+        let (tell, synced) = oneshot::channel();
+        if self.queue.unbounded_send(Queued::Synced(tell)).is_ok() {
+            let _ = synced.await;
+        }
     }
 
     /// Adds a custom theme file, `text`, on the server's machine, which
@@ -125,10 +146,10 @@ impl StateWriter {
         text: String,
     ) -> impl Future<Output = Result<(), String>> + Send + 'static {
         let (answer, answered) = oneshot::channel();
-        let _ = self.queue.unbounded_send(Change {
+        let _ = self.queue.unbounded_send(Queued::Change(Change {
             write: StateWrite::Theme { text },
             answer: Some(answer),
-        });
+        }));
         async move { answered.await.unwrap_or_else(|_| Err(LOST.to_owned())) }
     }
 
@@ -136,6 +157,12 @@ impl StateWriter {
     /// [`SharedNews::Settings`] knows of, which would undo it.
     pub fn wrote_since(&self, writes: u64) -> bool {
         self.settings.load(Ordering::Relaxed) != writes
+    }
+
+    /// Whether the server saved the page's last change to the settings, as
+    /// far as the page heard.
+    pub fn saved_settings(&self) -> bool {
+        !self.wrote_since(self.saved_settings.load(Ordering::Relaxed))
     }
 
     /// The settings file's lines that say which machines' Rho trusts
@@ -274,9 +301,9 @@ impl ServerTarget {
         on_io(async move {
             let failed = |why: &dyn std::fmt::Display| {
                 let name = server.name();
-                DaemonError::Unreachable(format!(
-                    "couldn't load Rho UI's state through {name}: {why}"
-                ))
+                let why = format!("couldn't load Rho UI's state through {name}: {why}");
+                // Some reasons are whole sentences, and this is part of one.
+                DaemonError::Unreachable(why.trim_end_matches('.').to_owned())
             };
             let (mut socket, snapshot) = Box::pin(open(&server, None, &[]))
                 .await
@@ -294,6 +321,7 @@ impl ServerTarget {
                 themes: snapshot.themes.clone(),
                 ..Outbox::default()
             };
+            let saved_settings = Arc::clone(&outbox.saved_settings);
             spawn_io(async move {
                 let saved = save(&server, socket, outbox, queued, tell, hears);
                 let saved = Box::pin(saved).await;
@@ -309,6 +337,7 @@ impl ServerTarget {
                 writer: StateWriter {
                     queue: writer,
                     settings: Arc::default(),
+                    saved_settings,
                     trust,
                 },
                 news,
@@ -402,8 +431,7 @@ async fn open(
     let themes = themes.join(",");
     let mut query = vec![("themes", themes.as_str())];
     query.extend(page.iter().map(|page| ("page", page.as_str())));
-    let (send, mut receive) =
-        ws::open(&server.url(wire::STATE, &query), &server.target.token).await?;
+    let (send, mut receive) = ws::open(&server.url(wire::STATE, &query), &server.target).await?;
     let closed = || Unopened::Away("it closed before it sent the state".to_owned());
     let unread = |why: String| Unopened::Refused(why);
     let snapshot: StateSnapshot = match receive.recv().await.ok_or_else(closed)? {
@@ -443,6 +471,10 @@ struct Outbox {
     trust_offs: u64,
     /// How many changes of the settings came, ever.
     settings: u64,
+    /// How many of those had come when it last had them all saved.
+    saved_settings: Arc<AtomicU64>,
+    /// Who waits until [`Self::is_empty`].
+    waiters: Vec<oneshot::Sender<()>>,
     /// The custom theme files the page has.
     themes: Vec<ThemeFile>,
     /// Why settings, then why anything else, isn't saved.
@@ -450,6 +482,26 @@ struct Outbox {
 }
 
 impl Outbox {
+    fn take(&mut self, queued: Queued) {
+        match queued {
+            Queued::Change(change) => self.add(change),
+            Queued::Synced(waiter) => self.waiters.push(waiter),
+        }
+    }
+
+    /// Says what the server saved, and tells those that wait if it has
+    /// answered all.
+    fn tell_synced(&mut self) {
+        if let (Some(settings), None) = (self.settled(), &self.problems[0]) {
+            self.saved_settings.store(settings, Ordering::Relaxed);
+        }
+        if self.is_empty() {
+            for waiter in self.waiters.drain(..) {
+                let _ = waiter.send(());
+            }
+        }
+    }
+
     /// There is no connection: themes aren't kept for the next one. Whoever
     /// waits for one hears so ([`LOST`]).
     fn lose_themes(&mut self) {
@@ -600,7 +652,7 @@ impl Outbox {
 /// What [`save`] waited for.
 enum Next {
     /// A change to send, or `None` once no writer is left.
-    Write(Option<Change>),
+    Write(Option<Queued>),
     /// The server said something.
     News(StateNews),
     /// The database again, which only a server from before 0.27 sends to a
@@ -626,7 +678,7 @@ async fn save(
     server: &ServerLink,
     socket: Socket,
     mut outbox: Outbox,
-    mut writes: mpsc::UnboundedReceiver<Change>,
+    mut writes: mpsc::UnboundedReceiver<Queued>,
     tell: mpsc::UnboundedSender<SharedNews>,
     trust: HookTrustNow,
 ) -> Result<(), Unopened> {
@@ -646,8 +698,8 @@ async fn save(
             )
             .await;
             // What changed meanwhile was for the connection that went.
-            while let Some(Some(change)) = writes.next().now_or_never() {
-                outbox.add(change);
+            while let Some(Some(queued)) = writes.next().now_or_never() {
+                outbox.take(queued);
             }
             match resumed.unwrap_or_else(|_| Err(Unopened::Away("no answer".to_owned()))) {
                 Ok((opened, _)) => {
@@ -665,7 +717,7 @@ async fn save(
                         writes.next().await
                     };
                     match within(REDIAL_WAIT, next).await {
-                        Ok(Some(change)) => outbox.add(change),
+                        Ok(Some(queued)) => outbox.take(queued),
                         Ok(None) => writers_left = false,
                         Err(_) => {}
                     }
@@ -686,6 +738,7 @@ async fn save(
                 continue;
             }
         }
+        outbox.tell_synced();
         if !writers_left && outbox.is_empty() {
             break;
         }
@@ -708,7 +761,7 @@ async fn save(
         };
         match next {
             Next::Write(None) => writers_left = false,
-            Next::Write(Some(change)) => outbox.add(change),
+            Next::Write(Some(queued)) => outbox.take(queued),
             Next::News(news) => heard(news, &mut outbox, &trust, &tell),
             Next::Database => {}
             Next::Gone(garbled) => {
@@ -974,7 +1027,9 @@ mod tests {
         let (stream, _) = listener.accept().await.expect("a page connects");
         #[expect(clippy::result_large_err, reason = "tungstenite's own callback")]
         let name_token = |request: &Request, mut response: Response| {
-            let token = request.headers()[SEC_WEBSOCKET_PROTOCOL].clone();
+            let offered = request.headers()[SEC_WEBSOCKET_PROTOCOL].to_str();
+            let token = offered.expect("a token").split(',').next();
+            let token = token.expect("a token").parse().expect("a header");
             response.headers_mut().insert(SEC_WEBSOCKET_PROTOCOL, token);
             Ok(response)
         };
@@ -1002,7 +1057,7 @@ mod tests {
         let page = async move {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
             let address = listener.local_addr().expect("its address");
-            let target = ServerTarget::new(format!("http://{address}"), "token");
+            let target = ServerTarget::new(format!("http://{address}"), "token", "1.0.0");
             let old = [
                 state(""),
                 Message::binary(Vec::new()),

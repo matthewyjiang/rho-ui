@@ -2,7 +2,13 @@
 //! and, where a release is built, the repository's own `scripts/install.sh`
 //! on a made-up release, which a fake `curl` hands it.
 
-use std::{fs, path::Path, sync::mpsc, thread};
+use std::{
+    fs::{self, File},
+    path::Path,
+    sync::mpsc,
+    thread,
+    time::UNIX_EPOCH,
+};
 
 use super::{lock_file, Installation};
 use crate::platform;
@@ -26,14 +32,14 @@ fn installed(dir: &Path, text: &str) -> Installation {
 
 /// An install that finds another under way in its folder waits for it, then
 /// takes the program that one put there, and installs only if that one
-/// failed.
+/// failed, or put back what it had replaced.
 #[test]
 fn an_install_waits_for_the_one_under_way() {
-    for (first_installs, second_runs) in [(true, false), (false, true)] {
+    for (first, second_runs) in [("installs", false), ("fails", true), ("puts back", true)] {
         let dir = tempfile::tempdir().expect("a folder");
         let installation = installed(dir.path(), "old");
-        let first = lock_file(dir.path()).expect("the folder opens");
-        first.lock().expect("no other install");
+        let lock = lock_file(dir.path()).expect("the folder opens");
+        lock.lock().expect("no other install");
         // Fails if it runs.
         let mut script = platform::background_command(dir.path().join("no-such-script"));
         let (waiting, waits) = mpsc::channel();
@@ -41,16 +47,21 @@ fn an_install_waits_for_the_one_under_way() {
             let folder = dir.path();
             scope.spawn(move || {
                 waits.recv().expect("the second waits");
-                if first_installs {
-                    installed(folder, "the new one");
+                if first != "fails" {
+                    installed(folder, "another one");
                 }
-                first.unlock().expect("the first install ends");
+                if first == "puts back" {
+                    let program = File::options().write(true).open(program_in(folder));
+                    let program = program.expect("the program");
+                    program.set_modified(UNIX_EPOCH).expect("an older one");
+                }
+                lock.unlock().expect("the first install ends");
             });
             installation.install_with(&mut script, move || {
                 waiting.send(()).expect("the first is under way");
             })
         });
-        assert_eq!(second.is_err(), second_runs, "{second:?}");
+        assert_eq!(second.is_err(), second_runs, "{first}: {second:?}");
     }
 }
 
@@ -199,7 +210,7 @@ exit 2
         let mut script = install(release_dir.path(), apps.path(), home.path());
         let first = installation.install_with(&mut script, || panic!("nothing else installs"));
 
-        assert!(first.is_ok(), "{first:?}");
+        first.expect("it installed").accept();
         let second = home.path().join("second");
         let said = fs::read_to_string(second.join("said"));
         assert!(second.join("installed").exists(), "{said:?}");
@@ -209,15 +220,45 @@ exit 2
         assert_eq!(entries(apps.path()).len(), 2, "{:?}", entries(apps.path()));
     }
 
-    /// A build that doesn't run here, a script told to stop, and a new
-    /// rho-ui that can't take the old one's place leave the one that was
-    /// there, and nothing beside it.
+    /// An install that isn't accepted is undone, and leaves one whole rho-ui:
+    /// the old one, or what someone else put there meanwhile.
+    #[test]
+    fn an_install_not_accepted_is_undone() {
+        let new = "#!/bin/sh\nexit 2\n";
+        for (replaced_since, left) in [(false, "old"), (true, "another")] {
+            let release_dir = tempfile::tempdir().expect("a folder");
+            let (apps, home) = (
+                tempfile::tempdir().expect("apps"),
+                tempfile::tempdir().expect("home"),
+            );
+            release(release_dir.path(), new);
+            let installation = installed(apps.path(), "old");
+            let mut script = install(release_dir.path(), apps.path(), home.path());
+            let replaced = installation
+                .install_with(&mut script, || panic!("nothing else installs"))
+                .expect("it installs");
+            let now = fs::read_to_string(program_in(apps.path())).expect("the program");
+            assert_eq!(now, new);
+            if replaced_since {
+                installed(apps.path(), left);
+            }
+            drop(replaced);
+            let now = fs::read_to_string(program_in(apps.path())).expect("the program");
+            assert_eq!(now, left);
+            assert_eq!(entries(apps.path()).len(), 1, "{:?}", entries(apps.path()));
+        }
+    }
+
+    /// A build that doesn't run here, a script told to stop, a new rho-ui
+    /// that can't take the old one's place, and a script that fails after it
+    /// did leave the one that was there, and nothing beside it.
     #[test]
     fn an_install_that_doesnt_finish_leaves_the_old_one_alone() {
         for (case, ends) in [
             ("doesn't run", "exit 1"),
             ("stopped", "kill -TERM 0"),
             ("doesn't move", "exit 2"),
+            ("fails once it moved", "exit 2"),
         ] {
             let release_dir = tempfile::tempdir().expect("a folder");
             let (apps, home) = (
@@ -227,6 +268,12 @@ exit 2
             release(release_dir.path(), &format!("#!/bin/sh\n{ends}\n"));
             if case == "doesn't move" {
                 write_program(&release_dir.path().join("mv"), MV);
+            }
+            if case == "fails once it moved" {
+                // What it runs last: on Linux, and on macOS.
+                for last in ["sed", "ln"] {
+                    write_program(&release_dir.path().join(last), "#!/bin/sh\nexit 1\n");
+                }
             }
             let installation = installed(apps.path(), "old");
 
@@ -244,7 +291,8 @@ exit 2
             );
             let left = entries(home.path());
             assert!(
-                left.iter().all(|path| path.ends_with("bin")),
+                left.iter()
+                    .all(|path| path.ends_with("bin") || path.ends_with("data")),
                 "{case}: {left:?}"
             );
         }

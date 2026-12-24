@@ -1,5 +1,6 @@
-//! Scrolling something the keyboard went to into view, inside a scroll area
-//! that draws all it holds: [`InView`] notes where each thing is drawn.
+//! Scrolling something the keyboard went to into view ([`scroll_to`]). In a
+//! scroll area that draws all it holds, [`InView`] notes where each thing
+//! is drawn.
 
 use std::{cell::RefCell, collections::HashMap, hash::Hash, rc::Rc};
 
@@ -31,6 +32,25 @@ impl<K> Default for InView<K> {
     }
 }
 
+/// Scrolls the area of `scroll` the least that shows what is drawn `at`
+/// whole with room for its focus ring, or its top if it is taller than the
+/// area. Says whether it scrolled.
+pub(crate) fn scroll_to(scroll: &ScrollHandle, at: Bounds<Pixels>) -> bool {
+    let mut offset = scroll.offset();
+    let shown = scroll.bounds();
+    let (first, last) = (shown.top() + RING_ROOM, shown.bottom() - RING_ROOM);
+    if at.top() < first || at.size.height > last - first {
+        offset.y += first - at.top();
+    } else if at.bottom() > last {
+        offset.y -= at.bottom() - last;
+    } else {
+        return false;
+    }
+    // GPUI keeps the offset within the content as it lays it out.
+    scroll.set_offset(offset);
+    true
+}
+
 impl<K: Eq + Hash + 'static> InView<K> {
     /// `element`, which holds `key`, noting where it is drawn.
     pub(crate) fn note<E: ParentElement>(&self, element: E, key: K) -> E {
@@ -49,20 +69,8 @@ impl<K: Eq + Hash + 'static> InView<K> {
         let Some(at) = self.drawn.borrow().get(key).copied() else {
             return false;
         };
-        let mut offset = self.scroll.offset();
-        let (top, bottom) = (at.top() + offset.y, at.bottom() + offset.y);
-        let shown = self.scroll.bounds();
-        let (first, last) = (shown.top() + RING_ROOM, shown.bottom() - RING_ROOM);
-        if top < first || at.size.height > last - first {
-            offset.y += first - top;
-        } else if bottom > last {
-            offset.y -= bottom - last;
-        } else {
-            return false;
-        }
-        // GPUI keeps the offset within the content as it lays it out.
-        self.scroll.set_offset(offset);
-        true
+        let at = Bounds::new(at.origin + self.scroll.offset(), at.size);
+        scroll_to(&self.scroll, at)
     }
 
     /// Scrolls `distance` down, or up if it is negative. Says whether it

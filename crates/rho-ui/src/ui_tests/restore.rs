@@ -81,7 +81,7 @@ fn a_page_that_reloads_is_as_it_was() {
     let page = |own: &StateDb| {
         let machines = Machines {
             dir: Some(LaunchDir::Default(None)),
-            tab: Some(own.clone()),
+            tab: Some(page_update::browser_tab(own.clone()).0),
             ..Machines::default()
         };
         Harness::open_on("reload", daemon.target(), None, machines, shared.clone())
