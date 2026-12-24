@@ -585,7 +585,7 @@ mod tests {
     /// as the one that knows of a conflict.
     #[test]
     fn a_shared_pull_request_belongs_to_one_session() {
-        use PullRequestRollup::Passing;
+        use PullRequestRollup::{Passing, Pending};
         use PullRequestState::{Merged, Open};
         let tree = list().pr_tree(&id("lead"));
         let pr = summary("widgets", 1, Open, Passing, "2026-01-01T00:00:00Z");
@@ -645,19 +645,27 @@ mod tests {
             assert_eq!(found.owner, owner_of(&tree, owner), "{case}");
             assert_eq!(found.standing.urgency, Urgency::Ended, "{case}");
         }
-        // A base that moves changes no timestamp.
-        let read = |mergeable| {
+        // A base that moves changes no timestamp, nor do checks.
+        let read = |rollup, mergeable| {
             let mut pr = pr.clone();
-            pr.mergeable = mergeable;
+            (pr.rollup, pr.mergeable) = (rollup, mergeable);
             linking(vec![link_at(&pr, 1)])
         };
-        for known in [None, Some(PullRequestMergeable::Clean)] {
-            let sets = HashMap::from([
-                (id("lead"), read(known)),
-                (id("solo"), read(Some(PullRequestMergeable::Conflicting))),
-            ]);
-            let prs = tree.pull_requests(|session| sets.get(session));
-            assert_eq!(prs[0].standing.urgency, Urgency::Conflicting, "{known:?}");
+        let clean = Some(PullRequestMergeable::Clean);
+        for (rollup, mergeable) in [(Passing, None), (Passing, clean), (Pending, None)] {
+            for (one, other) in [("lead", "solo"), ("solo", "lead")] {
+                let sets = HashMap::from([
+                    (id(one), read(rollup, mergeable)),
+                    (
+                        id(other),
+                        read(Passing, Some(PullRequestMergeable::Conflicting)),
+                    ),
+                ]);
+                let prs = tree.pull_requests(|session| sets.get(session));
+                let urgency = prs[0].standing.urgency;
+                let case = (rollup, mergeable, one);
+                assert_eq!(urgency, Urgency::Conflicting, "{case:?}");
+            }
         }
     }
 
