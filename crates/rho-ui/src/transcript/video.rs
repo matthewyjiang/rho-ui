@@ -1,6 +1,7 @@
 //! A reply may offer a file, never the contents of a movie. Only Play reserves
 //! the one presentation slot and reads the named file on this session's host.
 
+mod bar;
 mod player;
 
 use futures::{
@@ -23,20 +24,20 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::HostFile;
-use rho_ui_media::{reserve, Component, Error, Payload, Refusal, INPUT_LIMIT};
-use std::collections::HashMap;
+use rho_ui_core::Host;
+use std::{collections::HashMap, path::PathBuf};
 
 use super::video_block;
 use crate::{
     design::space,
-    folders::{self, NoHost, ReadError},
+    folders::NoHost,
     link_menu,
     machines::Place,
     path_links::PathLinks,
     pictures::{PictureRead, Pictures},
     workspaces::Workspaces,
 };
+use bar::Track;
 use player::Player;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -225,15 +226,32 @@ impl MarkdownPlugin for Plugin {
 enum State {
     Ready,
     Opening(oneshot::Sender<()>),
-    Showing(Player),
+    Showing(Player, Track),
     Failed(Failure),
+}
+
+/// What the bar asks of a player. A place in the clip is in milliseconds.
+#[derive(Clone, Copy)]
+enum Command {
+    Pause,
+    Resume,
+    Replay,
+    Seek(f32),
+}
+
+/// The file a viewer plays: `path` from `folder`, as the block names it, on
+/// the session's machine.
+struct File {
+    host: Result<Host, NoHost>,
+    folder: PathBuf,
+    path: SharedString,
 }
 
 enum Failure {
     Missing,
     /// The file is there and can be read, but this computer lacks something
     /// to play it, or it can't be played here at all: another app may.
-    Unavailable(Component),
+    Unavailable(SharedString),
     Refused(SharedString),
     Other(SharedString),
 }
@@ -242,7 +260,7 @@ impl Failure {
     fn description(&self) -> (&'static str, SharedString) {
         match self {
             Self::Missing => ("video-missing", "File not found.".into()),
-            Self::Unavailable(component) => ("video-unavailable", lacking(*component).into()),
+            Self::Unavailable(why) => ("video-unavailable", why.clone()),
             Self::Refused(why) | Self::Other(why) => ("video-failure", why.clone()),
         }
     }
@@ -272,7 +290,7 @@ impl Viewer {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let subscription = cx.observe(&source.binding, |view: &mut Self, _, cx| {
-            if matches!(view.state, State::Opening(_) | State::Showing(_)) {
+            if matches!(view.state, State::Opening(_) | State::Showing(..)) {
                 view.valid(view.generation, cx);
             }
         });
@@ -299,7 +317,7 @@ impl Viewer {
     fn retire(&mut self, cx: &mut App) {
         self.generation += 1;
         match std::mem::replace(&mut self.state, State::Ready) {
-            State::Showing(player) => player.close(cx),
+            State::Showing(player, _) => player.close(cx),
             State::Opening(cancel) => {
                 let _ = cancel.send(());
             }
@@ -311,7 +329,7 @@ impl Viewer {
     /// a selection ends in is drawn there too
     /// ([`crate::session_view::held_rows`]).
     fn pause_unseen(&mut self, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut Context<'_, Self>) {
-        let State::Showing(player) = &self.state else {
+        let State::Showing(player, _) = &self.state else {
             return;
         };
         if !bounds.intersects(&w.content_mask().bounds) && player.pause() {
@@ -355,72 +373,36 @@ impl Viewer {
         if !matches!(self.state, State::Ready) || !self.valid(self.generation, cx) {
             return;
         }
-        let permit = match reserve() {
-            Ok(p) => p,
-            Err(e) => {
-                self.fail(message(e), cx);
+        let claim = match player::claim() {
+            Ok(claim) => claim,
+            Err(why) => {
+                self.fail(why, cx);
                 return;
             }
         };
-        let host = self
-            .source
-            .workspaces
-            .read(cx)
-            .host(&self.source.place.machine);
-        let folder = self.source.place.path.clone();
-        let path = self.path.clone();
+        let place = &self.source.place;
+        let file = File {
+            host: self.source.workspaces.read(cx).host(&place.machine),
+            folder: place.path.clone(),
+            path: self.path.clone(),
+        };
         let (cancel, stop) = oneshot::channel();
         self.state = State::Opening(cancel);
         self.resize(cx);
         let generation = self.generation;
         cx.spawn_in(w, async move |this, cx| {
-            let read = folders::read_file(host, &folder, &path, INPUT_LIMIT);
-            let Either::Right((file, stop)) = select(stop, Box::pin(read)).await else {
+            let load = player::load(claim, file, cx.background_executor());
+            let Either::Right((loaded, _)) = select(stop, Box::pin(load)).await else {
                 return;
             };
-            let current = this.update(cx, |view, cx| view.valid(generation, cx));
-            if !matches!(current, Ok(true)) {
-                return;
-            }
-            let result = async {
-                let bytes = match file {
-                    Ok(HostFile::Bytes(bytes)) => bytes,
-                    Ok(HostFile::Gone) => return Err(Failure::Missing),
-                    Ok(HostFile::TooLarge) => {
-                        let text = over(Payload::Input, INPUT_LIMIT + 1, INPUT_LIMIT);
-                        return Err(Failure::Refused(text.into()));
-                    }
-                    Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
-                        return Err(Failure::Other(why.to_string().into()))
-                    }
-                    Err(_) => {
-                        return Err(Failure::Other(
-                            "Couldn’t read this file on the session’s machine.".into(),
-                        ))
-                    }
-                };
-                let mut job = permit.decode(bytes).map_err(message)?;
-                let clip = match select(stop, &mut job).await {
-                    Either::Right((result, _)) => result.map_err(message)?,
-                    Either::Left((_, job)) => {
-                        job.cancel();
-                        let _ = job.await;
-                        return Err(message(Error::Cancelled));
-                    }
-                };
-                let first = player::frame(&clip, 0, cx.background_executor()).await;
-                Ok((clip, first))
-            }
-            .await;
             let _ = this.update_in(cx, |view, w, cx| {
                 if !view.valid(generation, cx) {
                     return;
                 }
-                match result.and_then(|(clip, first)| {
-                    Player::new(clip, first, w, cx).map_err(Failure::Other)
-                }) {
+                match loaded.and_then(|loaded| Player::new(loaded, w, cx)) {
                     Ok(player) => {
-                        view.state = State::Showing(player);
+                        let track = Track::new(player.length(), w, cx);
+                        view.state = State::Showing(player, track);
                         view.resize(cx);
                     }
                     Err(why) => view.fail(why, cx),
@@ -429,98 +411,19 @@ impl Viewer {
         })
         .detach();
     }
-}
 
-/// What to install, where that helps. The next Play finds it.
-fn lacking(component: Component) -> &'static str {
-    match component {
-        Component::Ffmpeg => {
-            "Videos need FFmpeg’s libraries, version 4 to 9, on this computer. Install FFmpeg, then play again."
+    fn control(&mut self, generation: u64, command: Command, cx: &mut Context<'_, Self>) {
+        if !self.valid(generation, cx) {
+            return;
         }
-        Component::H264 if cfg!(target_os = "linux") => {
-            "This computer’s FFmpeg can’t decode H.264. Install OpenH264 or an FFmpeg with H.264, then play again."
+        let State::Showing(player, track) = &mut self.state else {
+            return;
+        };
+        if let Command::Seek(at) = command {
+            track.sought(at);
         }
-        Component::Aac if cfg!(target_os = "linux") => {
-            "This computer’s FFmpeg can’t decode AAC. Install an FFmpeg with AAC, then play again."
-        }
-        Component::Adapter | Component::H264 | Component::Aac | Component::MediaFoundation => {
-            "Video playback is unavailable on this system."
-        }
-    }
-}
-
-fn message(error: Error) -> Failure {
-    let decode_failure = |reason: &str| {
-        use std::io::Write as _;
-        let _ = writeln!(
-            std::io::stderr(),
-            "rho-ui: couldn’t decode video: {error:?}"
-        );
-        format!("Couldn’t decode this video ({reason}).").into()
-    };
-    Failure::Refused(match error {
-        Error::Unavailable(component) => return Failure::Unavailable(component),
-        Error::Busy | Error::Cancelled => return Failure::Other(error.to_string().into()),
-        Error::Unsupported(why) => refusal(why),
-        Error::Budget {
-            payload,
-            requested,
-            limit,
-        } => over(payload, requested, limit).into(),
-        Error::Invalid => "Invalid or incomplete MP4.".into(),
-        Error::Output { stage, .. } => decode_failure(stage),
-        Error::Decode(code) => decode_failure(&format!("error {code}")),
-        Error::Worker => decode_failure(&error.to_string()),
-        Error::Allocation => error.to_string().into(),
-    })
-}
-
-/// Only the reason: the button beside it says what to do.
-fn refusal(why: Refusal) -> SharedString {
-    match why {
-        Refusal::Container => "Only MP4 video can be played here.",
-        Refusal::Fragmented => "Fragmented MP4 video can’t be played here.",
-        Refusal::Codec(Some(name)) => {
-            return format!("{name} video can’t be played here.").into();
-        }
-        Refusal::Codec(None) => "This video’s codec can’t be played here.",
-        Refusal::Size(width, height) => {
-            return format!("This video is {width}×{height}. The limit is 1920×1080.").into();
-        }
-        Refusal::Color => "Only video with 8-bit 4:2:0 color can be played here.",
-        Refusal::Interlaced => "Interlaced video can’t be played here.",
-        Refusal::Changes => "Video that changes its format midway can’t be played here.",
-        Refusal::NoStart => "This video has no keyframe to start from.",
-        Refusal::Cuts => "This video’s edits can’t be played here.",
-        Refusal::NoPicture => "This file has no picture.",
-        Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
-        Refusal::Sound => "Only video with mono 48 kHz AAC-LC sound can be played here.",
-        Refusal::SoundTiming => "This video’s sound timing can’t be played here.",
-        Refusal::Layout => "This MP4’s layout can’t be played here.",
-    }
-    .into()
-}
-
-fn over(payload: Payload, requested: usize, limit: usize) -> String {
-    const MIB: usize = 1 << 20;
-    // Both in blocks of so many samples.
-    let lasts = |samples: usize| {
-        let seconds = (requested * samples).div_ceil(48_000);
-        let limit = limit * samples / 48_000;
-        format!("This video lasts {seconds} seconds. The limit is {limit}.")
-    };
-    match payload {
-        Payload::Input => format!("Video exceeds the {} MiB file limit.", limit / MIB),
-        Payload::Pictures => {
-            format!("This video has {requested} pictures. The limit is {limit}.")
-        }
-        Payload::SoundPackets => lasts(1024),
-        Payload::Length => lasts(1),
-        Payload::Decoded => format!(
-            "This video needs {} MiB of memory. The limit is {}.",
-            requested.div_ceil(MIB),
-            limit / MIB
-        ),
+        player.control(command);
+        cx.notify();
     }
 }
 
@@ -534,7 +437,7 @@ fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
 
 impl Render for Viewer {
     fn render(&mut self, w: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if matches!(self.state, State::Opening(_) | State::Showing(_)) && !self.connected(cx) {
+        if matches!(self.state, State::Opening(_) | State::Showing(..)) && !self.connected(cx) {
             self.fail(
                 Failure::Other("The session’s connection changed.".into()),
                 cx,
@@ -609,10 +512,10 @@ impl Render for Viewer {
                     .child(close)
                     .into_any_element()
             }
-            State::Showing(player) => match player.draw(close, self.generation, w, cx) {
-                Ok(body) => div()
+            State::Showing(player, track) => match player.show(self.generation, w, cx) {
+                Ok(now) => div()
                     .w_full()
-                    .child(body)
+                    .child(bar::draw(now, track, close, self.generation, w, cx))
                     .on_prepaint(cx.processor(Self::pause_unseen))
                     .into_any_element(),
                 Err(why) => {
