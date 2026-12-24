@@ -14,7 +14,10 @@ use gpui_kit::{
 };
 
 use super::{Pane, RhoApp};
+use crate::draft::DraftView;
+use crate::machines::MachineId;
 use crate::right_panel::{OpenSurface, Surface};
+use crate::settings::Settings;
 use crate::title_bar::ProjectCard;
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextTurn,
@@ -27,31 +30,54 @@ impl RhoApp {
             && match &self.pane {
                 Pane::Draft(view) => {
                     let draft = view.read(cx);
-                    draft.has_prompt()
-                        && self
-                            .onboarding
-                            .read(cx)
-                            .journey(&draft.cwd().machine)
-                            .is_none()
+                    draft.has_prompt() && self.shows_draft(draft, cx)
                 }
                 Pane::Session(view) => view.read(cx).has_prompt(),
                 Pane::Empty => false,
             }
     }
 
-    /// The card of the projects in the title bar on screen, if it names any.
-    pub(super) fn project_card(&self, cx: &App) -> Option<Entity<ProjectCard>> {
+    /// Whether `draft`'s page shows, rather than the setup of its machine.
+    fn shows_draft(&self, draft: &DraftView, cx: &App) -> bool {
         let onboarding = self.onboarding.read(cx);
-        let set_up = self
-            .pane_machine(cx)
-            .is_none_or(|machine| onboarding.journey(&machine).is_none());
-        if self.limits.is_some() || !set_up {
-            return None;
-        }
+        onboarding.journey(&draft.cwd().machine).is_none()
+    }
+
+    /// The card of the pane's projects, if its title bar names any, even
+    /// where the limits or a machine's setup show in the pane's place.
+    pub(super) fn pane_card(&self, cx: &App) -> Option<Entity<ProjectCard>> {
         match &self.pane {
             Pane::Draft(view) => view.read(cx).project_card(cx).cloned(),
             Pane::Session(view) => view.read(cx).project_card(cx).cloned(),
             Pane::Empty => None,
+        }
+    }
+
+    /// Whether the pane shows, with nothing in its place.
+    fn shows_pane(&self, cx: &App) -> bool {
+        // The setup of the only machine there is covers the whole window.
+        let window_set_up = !cx.global::<Settings>().machines.is_empty()
+            || self
+                .onboarding
+                .read(cx)
+                .journey(&MachineId::local())
+                .is_none();
+        self.limits.is_none()
+            && window_set_up
+            && match &self.pane {
+                Pane::Draft(view) => self.shows_draft(view.read(cx), cx),
+                Pane::Session(_) | Pane::Empty => true,
+            }
+    }
+
+    /// Puts the pane's card away while something shows in the pane's place,
+    /// so it doesn't come back with it.
+    pub(super) fn put_covered_card_away(&self, cx: &mut Context<'_, Self>) {
+        if self.shows_pane(cx) {
+            return;
+        }
+        if let Some(card) = self.pane_card(cx) {
+            card.update(cx, |card, _| card.undrawn());
         }
     }
 
@@ -61,7 +87,7 @@ impl RhoApp {
         if window.has_active_dialog(cx) {
             return;
         }
-        if let Some(card) = self.project_card(cx) {
+        if let Some(card) = self.pane_card(cx).filter(|_| self.shows_pane(cx)) {
             self.uncover(window, cx);
             card.update(cx, |card, cx| card.toggle(window, cx));
         }
@@ -98,7 +124,7 @@ impl RhoApp {
             commands.push(("Previous turn", Box::new(PreviousTurn)));
             commands.push(("Next turn", Box::new(NextTurn)));
         }
-        if self.project_card(cx).is_some() {
+        if self.shows_pane(cx) && self.pane_card(cx).is_some() {
             commands.push(("Show project", Box::new(ShowProject)));
         }
         if self.has_prompt(cx) {

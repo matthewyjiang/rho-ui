@@ -88,7 +88,8 @@ enum Shown {
     Closed {
         /// Where the pointer rests: it has to go further than [`STRAY`]
         /// from there to count as moved. Also where it was as the card was
-        /// put away, so it doesn't come back for a pointer that stays.
+        /// put away, or a drag passed, so it doesn't come back for a
+        /// pointer that stays.
         rest: Option<Point<Pixels>>,
     },
     /// While the pointer is on the projects or the card, or on its way
@@ -150,9 +151,9 @@ impl ProjectCard {
         self.show(Shown::Closed { rest }, cx);
     }
 
-    /// Closes the card as its bar shows no projects, so it doesn't come
+    /// Closes the card as nothing draws its projects, so it doesn't come
     /// back, and take the keyboard, when the bar does.
-    pub(super) fn undrawn(&mut self) {
+    pub(crate) fn undrawn(&mut self) {
         self.due = None;
         self.shown = Shown::Closed { rest: None };
     }

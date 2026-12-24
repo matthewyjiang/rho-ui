@@ -62,8 +62,9 @@ fn open(
         is_visible(window, row.clone())
     });
     ui.act(|window, cx| window.click(row, cx));
-    // The names are the folders' until the repositories are read. Leaves
-    // the clock alone, whose next read would count as another.
+    // The names are the folders' until the repositories are read. Doesn't
+    // move the clock, as `wait_for_label` does: the timed read would count
+    // as another.
     ui.wait_until("the projects, read", |window, cx, app| {
         let heading = window.try_find(NAMES);
         heading.is_some_and(|element| element.label() == Some(names))
@@ -326,7 +327,6 @@ fn the_keyboard_opens_the_card_and_gets_its_place_back() {
 fn a_tap_opens_the_card_which_offers_the_click() {
     let mut ui = one_project("project-card-touch");
     scale_window(&mut ui, 100, (390., 800.));
-    ui.settle();
     let names = SharedString::from(NAMES);
     for open in [true, false, true] {
         history::tap(&mut ui, &names);
@@ -465,11 +465,40 @@ fn a_held_card_goes_with_a_bar_too_narrow_for_it() {
     assert!(has_card(&mut ui));
     for width in [120., 1200.] {
         scale_window(&mut ui, 100, (width, 800.));
-        ui.settle();
-        ui.settle();
-        assert_eq!(shows(&mut ui, NAMES), width > 1000., "{width}");
+        ui.wait_until("the bar to fit", |window, _, _| {
+            is_visible(window, NAMES) == (width > 1000.)
+        });
         assert!(!has_card(&mut ui), "{width}");
     }
+}
+
+/// Waits for the open card to say that its first project is on `branch`.
+fn wait_for_branch(ui: &mut Harness, branch: &str) {
+    let label = format!("Branch {branch}");
+    ui.wait_until(&label, |window, _, _| {
+        window
+            .try_find("project-card-0-branch")
+            .is_some_and(|line| line.label() == Some(label.as_str()))
+    });
+}
+
+/// Runs a turn of session `one`, which switches rho-ui to `branch`.
+fn switch_in_a_turn(ui: &mut Harness, branch: &str) {
+    ui.fake().pose("one", Pose::Working);
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    // Its end is a change only once the view drew the turn.
+    ui.frame();
+    checkout(ui.fake(), "rho-ui", branch);
+    ui.fake().finish("one");
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    ui.frame();
+}
+
+/// Waits until `reads` of the repositories wait for their answer.
+fn wait_for_held_reads(ui: &mut Harness, reads: usize) {
+    ui.wait_for_daemon("the reads", move |fake| {
+        fake.waiting(Answers::Repos) == reads
+    });
 }
 
 /// The branch a turn switched to shows as the turn ends, with one read, and
@@ -477,51 +506,48 @@ fn a_held_card_goes_with_a_bar_too_narrow_for_it() {
 /// the card reads nothing.
 #[test]
 fn a_branch_switched_in_a_turn_shows_as_it_ends() {
-    let branch = |ui: &mut Harness, branch: &str| {
-        let label = format!("Branch {branch}");
-        ui.wait_until(&label, |window, _, _| {
-            window
-                .try_find("project-card-0-branch")
-                .is_some_and(|line| line.label() == Some(label.as_str()))
-        });
-    };
-    let turn = |ui: &mut Harness| {
-        ui.fake().pose("one", Pose::Working);
-        ui.wait_for_session("the turn", |session| session.state().is_busy());
-        // Its end is a change only once the view drew the turn.
-        ui.frame();
-    };
-    let end = |ui: &mut Harness| {
-        ui.fake().finish("one");
-        ui.wait_for_session("its end", |session| !session.state().is_busy());
-        ui.frame();
-    };
     let mut ui = one_project("project-card-turn");
     let before = ui.fake().repo_reads();
     hover_card(&mut ui);
     leave(&mut ui);
     hover_card(&mut ui);
-    branch(&mut ui, "main");
+    wait_for_branch(&mut ui, "main");
     assert_eq!(ui.fake().repo_reads(), before, "a look reads nothing");
 
-    turn(&mut ui);
-    checkout(ui.fake(), "rho-ui", "feat/one");
-    end(&mut ui);
-    branch(&mut ui, "feat/one");
+    switch_in_a_turn(&mut ui, "feat/one");
+    wait_for_branch(&mut ui, "feat/one");
     assert_eq!(ui.fake().repo_reads(), before + 1);
 
     ui.fake().hold(Answers::Repos);
-    turn(&mut ui);
-    end(&mut ui);
-    ui.wait_for_daemon("the read of that turn", |fake| {
-        fake.waiting(Answers::Repos) == 1
-    });
-    for name in ["feat/two", "feat/three"] {
-        turn(&mut ui);
-        checkout(ui.fake(), "rho-ui", name);
-        end(&mut ui);
+    switch_in_a_turn(&mut ui, "feat/two");
+    wait_for_held_reads(&mut ui, 1);
+    for branch in ["feat/three", "feat/four"] {
+        switch_in_a_turn(&mut ui, branch);
     }
     ui.fake().release(Answers::Repos);
-    branch(&mut ui, "feat/three");
+    wait_for_branch(&mut ui, "feat/four");
     assert_eq!(ui.fake().repo_reads(), before + 3);
+}
+
+/// A read that hangs, as of a folder on a network drive that is gone, is
+/// not asked for again and again, and holds up no later turn's end; its
+/// answer, once it comes, says nothing over the newer one.
+#[test]
+fn a_read_that_hangs_holds_up_no_turns_end() {
+    let mut ui = one_project("project-card-hung");
+    let before = ui.fake().repo_reads();
+    hover_card(&mut ui);
+    ui.fake().hold(Answers::Repos);
+    for _ in 0..3 {
+        ui.cx.advance_clock(Duration::from_secs(31));
+        wait_for_held_reads(&mut ui, 1);
+    }
+    switch_in_a_turn(&mut ui, "feat/one");
+    wait_for_held_reads(&mut ui, 2);
+    ui.fake().release(Answers::Repos);
+    wait_for_held_reads(&mut ui, 0);
+    wait_for_branch(&mut ui, "feat/one");
+    ui.settle();
+    wait_for_branch(&mut ui, "feat/one");
+    assert_eq!(ui.fake().repo_reads(), before + 2);
 }

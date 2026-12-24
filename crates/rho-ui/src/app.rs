@@ -3564,7 +3564,7 @@ impl RhoApp {
         self.set_pane(pane, cx);
         // Left open as another pane came over it, or the pointer rests where
         // it clicked to come here.
-        if let Some(card) = self.project_card(cx) {
+        if let Some(card) = self.pane_card(cx) {
             card.update(cx, |card, cx| card.put_away(window, cx));
         }
         if let Pane::Draft(view) = &self.pane {
@@ -4750,6 +4750,7 @@ impl Render for RhoApp {
 
         let root = self.cancel_restore_on_input(root, cx);
 
+        self.put_covered_card_away(cx);
         if let Some(onboarding) = self.render_window_onboarding(window, cx) {
             // It shows no side, nor the pane.
             if self.is_covered(cx) {
