@@ -83,6 +83,7 @@ impl Excerpt {
                 // It ends before that line.
                 None => length,
             },
+            Self::Size if text.len() == 1 => format!("{length}, 1 byte"),
             Self::Size => format!("{length}, {} bytes", text.len()),
         }
     }
