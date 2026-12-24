@@ -71,13 +71,15 @@ jobs:
       # hashes Cargo.lock and the member crates' manifests, so a dependency
       # edit restores main's last cache and rebuilds what changed. The root
       # manifest is in neither, so its [profile] sections, which change how
-      # every dependency builds, go into the prefix here. Bump `check`'s v to
-      # start every OS over from a cold build, and `browser`'s when xtask's
-      # `observe_elements` changes: cargo doesn't know to build Kit again. Only they do: the
+      # every dependency builds, go into the prefix here. Only they do: the
       # whole file sent every version bump or dependency edit to a cold
       # build on every OS. Their settings only, without blank or comment
       # lines: a comment above the next section, such as a [patch] after
       # them, falls in their span.
+      #
+      # Bump `check`'s v to start every OS over from a cold build, and
+      # `browser`'s when xtask's `observe_elements` changes: cargo doesn't
+      # know to build Kit again.
       - &cache-names
         name: Name the build caches
         id: caches
@@ -243,7 +245,7 @@ jobs:
           name: ui-shots-${{ runner.os == 'Linux' && 'ubuntu-24.04' || 'windows-2025' }}-${{ matrix.shard }}
           path: target/ui-shots/
           # The Linux ones are in the `gallery` job's artifact.
-          retention-days: ${{ runner.os == 'Linux' && 1 || 14 }}
+          retention-days: ${{ runner.os == 'Linux' && 3 || 14 }}
           if-no-files-found: ignore
       # The desktop's half of the `views` job, from the shard whose test
       # writes it. If none did, that job fails.
@@ -521,6 +523,8 @@ jobs:
   views:
     name: same controls on the web
     needs: [linux, browser]
+    # Without this a failed build job would skip it, though both halves are in.
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.browser.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
