@@ -867,5 +867,5 @@ fn a_file_has_its_own_find_and_leaves_the_apps_search() {
     press(&mut ui, "escape");
     type_in(&mut ui, "");
     press(&mut ui, "secondary-shift-f");
-    ui.act(|window, cx| assert!(window.has_active_dialog(cx), "the app's search"));
+    wait_shown(&mut ui, "session-search");
 }
