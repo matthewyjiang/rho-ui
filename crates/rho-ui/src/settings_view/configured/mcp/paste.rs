@@ -22,6 +22,7 @@ use rho_ui_core::{paste_mcp_config, McpRuns, McpServerDraft, PasteError};
 
 use super::edit::{self, Opened, Where};
 use crate::design::space;
+use crate::words::counted;
 
 /// The dialog's width, in rems: a README's snippet without wrapping.
 const WIDTH_REMS: f32 = 34.;
@@ -104,8 +105,7 @@ fn found(drafts: &[McpServerDraft]) -> String {
     let count = first.values.len();
     let plural = |noun: &str| match count {
         0 => format!("no {noun}s"),
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
+        n => counted(n, noun),
     };
     let how = match first.runs {
         McpRuns::Command => format!("a command with {}", plural("variable")),

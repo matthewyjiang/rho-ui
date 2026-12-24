@@ -588,10 +588,13 @@ impl Tried {
         let mut notes = Vec::new();
         match &self.agent {
             AgentState::Missing(why) => notes.push(why.clone()),
-            AgentState::Held(held) => notes.push(format!(
-                "the key agent offered {} of its {held} keys",
-                self.agent_offered
-            )),
+            AgentState::Held(held) => {
+                let keys = if *held == 1 { "key" } else { "keys" };
+                notes.push(format!(
+                    "the key agent offered {} of its {held} {keys}",
+                    self.agent_offered
+                ));
+            }
         }
         notes.extend(
             self.unsigned

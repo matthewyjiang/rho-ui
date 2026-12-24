@@ -16,8 +16,8 @@ use gpui_kit::component::{
 use gpui_kit::{
     assets::IconName as Lucide, div, prelude::FluentBuilder as _, AnyElement, App, AppContext as _,
     ClickEvent, ClipboardItem, Context, Entity, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, TestSupportExt as _,
-    Window,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, TestSupportExt as _, Window,
 };
 
 use super::{
@@ -28,6 +28,7 @@ use crate::{
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
     rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},
+    words::counted,
 };
 
 /// What a row says of a connected Rho older than this rho-ui needs.
@@ -115,13 +116,11 @@ fn key(item: &Item) -> String {
     }
 }
 
-/// "1 task" or "{n} tasks".
-pub(crate) fn tasks(n: u64) -> String {
-    if n == 1 {
-        "1 task".to_owned()
-    } else {
-        format!("{n} tasks")
-    }
+/// When what waits for `n` tasks restarts: "when 1 task ends" or
+/// "when {n} tasks end".
+pub(crate) fn when_tasks_end(n: u64) -> String {
+    let end = if n == 1 { "ends" } else { "end" };
+    format!("when {} {end}", counted(n, "task"))
 }
 
 impl Render for UpdatesDialog {
@@ -327,6 +326,9 @@ impl UpdatesDialog {
             });
         let said = self.said(row, phase, chosen, cx);
         let state = h_flex()
+            .id(SharedString::from(format!("update-state-{id}")))
+            .test_support()
+            .aria_label(said.text.clone())
             .gap_1()
             .flex_shrink_0()
             .text_xs()
@@ -420,7 +422,7 @@ impl UpdatesDialog {
             RowState::InTerminal { .. } => said(None, "In a terminal", muted),
             RowState::Installing if let Some(n) = self.waits_to_restart(&row.item, cx) => said(
                 Some(Lucide::Clock),
-                &format!("Restarts when {} end", tasks(n)),
+                &format!("Restarts {}", when_tasks_end(n)),
                 muted,
             ),
             RowState::Installing => Said {
@@ -437,10 +439,7 @@ impl UpdatesDialog {
             RowState::Installed => said(Some(Lucide::CircleCheck), "Installed", ok),
             RowState::Waits { tasks: n } => said(
                 Some(Lucide::Clock),
-                &match n {
-                    1 => "Restarts when 1 task ends".to_owned(),
-                    _ => format!("Restarts when {} end", tasks(*n)),
-                },
+                &format!("Restarts {}", when_tasks_end(*n)),
                 muted,
             ),
             RowState::Done => {
@@ -717,7 +716,7 @@ impl UpdatesDialog {
                 let on = machines.label(&MachineId::local());
                 let cut = format!(
                     "Restarting now stops {} on {on}, such as an install of Rho.",
-                    tasks(n)
+                    counted(n, "task")
                 );
                 (SharedString::from("Rho UI"), cut)
             }
@@ -726,7 +725,7 @@ impl UpdatesDialog {
                 let cut = format!(
                     "Restarting now cuts short {} on {label}. Running turns carry on after the \
                      restart; background processes stop.",
-                    tasks(n)
+                    counted(n, "task")
                 );
                 (label, cut)
             }
