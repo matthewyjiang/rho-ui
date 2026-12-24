@@ -404,7 +404,7 @@ pub(super) fn busy_marks(busy: Busy, theme: &Theme) -> impl Iterator<Item = Mark
         (
             "rail-waiting",
             busy.waiting,
-            (Icon::new(Lucide::CircleAlert), theme.warning),
+            (Lucide::CircleAlert, theme.warning),
             ["needs you", "need you"],
             Asks::Answer,
         ),
@@ -425,7 +425,7 @@ pub(super) fn busy_marks(busy: Busy, theme: &Theme) -> impl Iterator<Item = Mark
         (
             "rail-working",
             busy.working,
-            (Icon::new(Lucide::CircleDashed), muted),
+            (Lucide::CircleDashed, muted),
             ["working", "working"],
             Asks::Nothing,
         ),
@@ -439,7 +439,7 @@ pub(super) fn busy_marks(busy: Busy, theme: &Theme) -> impl Iterator<Item = Mark
         } else {
             format!("{count} sessions {many}").into()
         },
-        icon,
+        icon: Icon::new(icon),
         color,
         asks,
     })
