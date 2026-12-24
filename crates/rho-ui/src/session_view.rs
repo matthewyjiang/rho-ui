@@ -2999,6 +2999,7 @@ impl SessionView {
             self.surfaces.finished();
             return;
         };
+        self.surfaces.receipts.pressed(&self.session);
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {

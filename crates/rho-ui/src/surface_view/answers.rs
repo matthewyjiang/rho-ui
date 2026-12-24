@@ -3,7 +3,10 @@
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{Context, FocusHandle, Window};
-use rho_ui_core::surface::{Node, Target};
+use rho_ui_core::{
+    surface::{Node, Target},
+    Session, TurnId,
+};
 
 use super::{pointer::Position, SurfacePanel};
 
@@ -14,6 +17,7 @@ pub(super) enum Status {
     Alternative,
 }
 
+#[derive(Clone)]
 pub(super) struct Button {
     pub focus: FocusHandle,
     pub position: Position,
@@ -25,7 +29,18 @@ type Receipt = Rc<Cell<Option<Status>>>;
 
 /// Only the receipts travel with a session when its view is rebuilt.
 #[derive(Default)]
-pub(crate) struct Receipts(HashMap<String, Saved>);
+pub(crate) struct Receipts {
+    saved: HashMap<String, Saved>,
+    turn: Turn,
+}
+
+#[derive(Default)]
+enum Turn {
+    #[default]
+    None,
+    WaitingAfter(Option<TurnId>),
+    Running,
+}
 
 struct Saved {
     call: String,
@@ -33,6 +48,31 @@ struct Saved {
 }
 
 impl Receipts {
+    pub(crate) fn pressed(&mut self, session: &Session) {
+        self.turn = if session.state().is_busy() {
+            Turn::Running
+        } else {
+            Turn::WaitingAfter(session.ended_turn().cloned())
+        };
+    }
+
+    /// An entire turn can arrive in one batch. Idle alone isn't enough:
+    /// the session may not have started the answer's turn yet.
+    pub(super) fn turn_finished(&mut self, session: &Session) -> bool {
+        if matches!(self.turn, Turn::None) {
+            return false;
+        }
+        if session.state().is_busy() {
+            self.turn = Turn::Running;
+            return false;
+        }
+        if matches!(&self.turn, Turn::WaitingAfter(last) if last.as_ref() == session.ended_turn()) {
+            return false;
+        }
+        *self = Self::default();
+        true
+    }
+
     pub(super) fn remember(&mut self, panel: &SurfacePanel) {
         let Some(call) = &panel.call else { return };
         let answers: HashMap<_, _> = panel
@@ -42,7 +82,7 @@ impl Receipts {
             .map(|(target, button)| (target.clone(), Rc::clone(&button.status)))
             .collect();
         if !answers.is_empty() {
-            self.0.insert(
+            self.saved.insert(
                 panel.surface.clone(),
                 Saved {
                     call: call.clone(),
@@ -53,7 +93,7 @@ impl Receipts {
     }
 
     pub(super) fn restore(&mut self, panel: &mut SurfacePanel) {
-        let Some(saved) = self.0.remove(&panel.surface) else {
+        let Some(saved) = self.saved.remove(&panel.surface) else {
             return;
         };
         if panel.call.as_ref() == Some(&saved.call) {
@@ -101,6 +141,19 @@ fn alternatives<'a>(root: &'a Node, target: &'a Target) -> Vec<&'a Target> {
 }
 
 impl SurfacePanel {
+    pub(super) fn unlock(&mut self, cx: &mut Context<'_, Self>) {
+        let mut changed = false;
+        for button in self.buttons.values_mut() {
+            if button.status.get().is_some() {
+                Rc::make_mut(button).status = Receipt::default();
+                changed = true;
+            }
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+
     pub(crate) fn sending(&self, target: &Target, cx: &mut Context<'_, Self>) -> Pending {
         let mut pending = Vec::new();
         if let Some(tree) = &self.tree {

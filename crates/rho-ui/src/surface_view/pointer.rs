@@ -19,7 +19,7 @@ use super::answers;
 )]
 const TREMOR: Pixels = gpui_kit::px(2.);
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(super) struct Position(Cell<Option<(Bounds<Pixels>, Instant)>>);
 
 #[derive(Default)]

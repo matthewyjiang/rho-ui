@@ -144,6 +144,11 @@ impl Surfaces {
                 self.store.show(placed);
             }
         }
+        if !session.is_replaying() && self.receipts.turn_finished(session) {
+            for drawn in self.panels.values() {
+                drawn.panel.update(cx, SurfacePanel::unlock);
+            }
+        }
         self.redraw(window, cx);
     }
 

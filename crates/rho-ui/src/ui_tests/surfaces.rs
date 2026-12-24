@@ -60,11 +60,11 @@ fn scroll(
 /// until the form's check passes, and while a number field holds text
 /// that is not a number, which stays out of the data model. What the user
 /// types and picks reaches the session with the button's event. The form
-/// stays in the transcript with its answer locked after its turn folds;
+/// stays in the transcript and reopens when its turn ends;
 /// a later call changes it and lets it send again. It says so once the session
 /// refuses an action from it.
 #[test]
-fn a_form_sends_once_until_the_next_call_changes_it() {
+fn a_form_sends_once_until_the_turn_ends_or_the_form_changes() {
     let mut ui = Harness::start("surface-form", Script::default());
     let (name, deploy) = (control("deploy", "name"), control("deploy", "deploy"));
     new_session_with(&mut ui, "ui");
@@ -149,6 +149,8 @@ fn a_form_sends_once_until_the_next_call_changes_it() {
         !is_visible(window, "step-1") && is_visible(window, name.clone())
     });
 
+    ui.act(|window, _| assert!(is_enabled(window, &deploy)));
+    widen(&mut ui, &session);
     ui.wait_until("the answer receipt", |window, _, _| {
         window.find(deploy.clone()).label() == Some("Deploy, sent")
     });
@@ -158,7 +160,6 @@ fn a_form_sends_once_until_the_next_call_changes_it() {
         assert!(!is_enabled(window, &cancel));
     });
     shots(&mut ui, "sent");
-    widen(&mut ui, &session);
     refuse_answer(&mut ui, &session);
 }
 
