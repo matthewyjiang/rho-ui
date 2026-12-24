@@ -301,7 +301,9 @@ fn a_change_under_a_word_being_composed_asks() {
     compose(&mut ui, Some(0..6), "theirs");
     std::fs::write(&file, "newest\n").unwrap();
     ui.click("files-refresh");
-    ui.settle();
+    ui.wait_until("the read, which waits for the word", |_, cx, app| {
+        app.open_file(cx).is_none()
+    });
     commit(&mut ui, "theirs, mine");
     wait_shown(&mut ui, "files-load");
     assert_eq!(text(&mut ui), "theirs, mine\n");

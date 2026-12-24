@@ -823,8 +823,12 @@ impl FilesSurface {
         });
         let shown = open.shown;
         let takes = text.filter(|text| shown.is_none() || !same_text(editor.read(cx).text(), text));
-        // A word being composed ends in the text it began in.
-        let waits = takes.is_some() && shown.is_some() && editor.read(cx).is_composing();
+        // A word being composed ends in the text it began in, and what was typed
+        // since `edited` last heard is the user's.
+        let waits = takes.is_some() && shown.is_some() && {
+            let editor = editor.read(cx);
+            editor.is_composing() || open.holds.as_ref() != Some(editor.text())
+        };
         if !waits {
             open.shown = Some(latest);
         }
