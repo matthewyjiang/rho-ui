@@ -38,6 +38,19 @@ fn is_enabled(window: &Window, id: &SharedString) -> bool {
         .is_some_and(|button| button.disabled() != Some(true))
 }
 
+/// Presses Tab until `title`, a section's, has the keyboard.
+fn tab_to(ui: &mut Harness, title: &SharedString) {
+    ui.act(|window, cx| {
+        for _ in 0..200 {
+            if window.find(title.clone()).focused() == Some(true) {
+                return;
+            }
+            window.press("tab", cx);
+        }
+        panic!("Tab never reaches the title");
+    });
+}
+
 /// Scrolls the transcript to its first row, so the top of a surface taller
 /// than the window is in view.
 fn scroll_to_top(ui: &mut Harness) {
@@ -76,16 +89,10 @@ fn a_section_opens_from_the_keyboard_without_answering() {
     ui.wait_until("the title", |window, _, _| {
         is_visible(window, title.clone())
     });
-    ui.act(|window, cx| {
+    ui.act(|window, _| {
         assert_eq!(window.find(title.clone()).expanded(), Some(false));
-        for _ in 0..200 {
-            if window.find(title.clone()).focused() == Some(true) {
-                return;
-            }
-            window.press("tab", cx);
-        }
-        panic!("Tab never reaches the title");
     });
+    tab_to(&mut ui, &title);
     for (key, expanded) in [("space", true), ("enter", false)] {
         ui.act(|window, cx| window.press(key, cx));
         ui.wait_until("the section changed", |window, _, _| {
@@ -685,6 +692,54 @@ fn a_press_counts_on_a_button_the_wheel_brought() {
         wait_for_button_at(&mut ui, &plain, spot, run_on);
         press_counts(&mut ui, spot);
     }
+}
+
+/// A section's button too takes no press where a section opened above it
+/// pushed it, but one where the wheel brought it.
+#[test]
+fn a_press_misses_a_button_that_an_opened_section_pushed() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-pushed", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    ui.fake().stream(&session, StreamPart::Surface("ask", "plan", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"plan", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Column","children":["above","logs","merge","below"]},
+            {"id":"above","component":"Text","text":"A result.\n\n".repeat(40)},
+            {"id":"below","component":"Text","text":"A result.\n\n".repeat(8)},
+            {"id":"logs","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Logs","content":"log"},
+            {"id":"log","component":"Text","text":"A line.\n\n".repeat(4)},
+            {"id":"merge","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Merge it?","actions":["yes"],"content":"log"},
+            {"id":"yes","component":"Button","child":"yes_label","action":{"event":{"name":"yes"}}},
+            {"id":"yes_label","component":"Text","text":"Merge"}
+        ]}}
+    )]));
+    let (logs, yes) = (control("plan", "logs"), control("plan", "yes"));
+    ui.wait_until("the button", |window, _, _| {
+        window.try_find(yes.clone()).is_some()
+    });
+    ui.settle();
+    scroll_to_end(&mut ui);
+    tab_to(&mut ui, &logs);
+    ui.act(|window, cx| window.press("space", cx));
+    ui.settle();
+    let spot = ui.bounds_of(yes.clone()).center();
+    ui.act(|window, cx| window.press("space", cx));
+    ui.settle();
+    rest_at(&mut ui, spot);
+    assert!(!ui.bounds_of(yes.clone()).contains(&spot));
+    next_frame(&mut ui, |window, cx| window.press("space", cx));
+    press_misses(&mut ui, &yes, spot);
+
+    scroll_to_end(&mut ui);
+    let spot = ui.bounds_of(yes.clone()).center();
+    scroll_to_top(&mut ui);
+    rest_at(&mut ui, spot);
+    let far = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    wheel(&mut ui, spot, far);
+    wait_for_button_at(&mut ui, &yes, spot, None);
+    press_counts(&mut ui, spot);
 }
 
 /// So does one in a dialog that scrolls, but not one that Tab brings there, or
