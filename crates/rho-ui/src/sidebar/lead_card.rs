@@ -268,8 +268,9 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
 /// muted, with its pull request's state's icon and a dot for its checks as
-/// a pull request's mark has them, then what it does, in its color with its icon. A pull request's number is a
-/// button, `id`'s `-pr`, which does `open_pr`. `None` when it says nothing.
+/// a pull request's mark has them, then what it does, in its color with its
+/// icon. A pull request's number is a button, `id`'s `-pr`, which does
+/// `open_pr`. `None` when it says nothing.
 pub(crate) fn rollup_line(
     id: &str,
     rollup: Rollup,

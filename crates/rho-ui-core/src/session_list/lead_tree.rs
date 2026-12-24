@@ -164,7 +164,8 @@ pub struct Rollup {
     /// How the checks of the pull requests `progress` counts stand, unless
     /// `says` is that.
     pub check: Option<Check>,
-    /// What it does; `None` for one at rest with no pull request.
+    /// What it does; `None` for one at rest with no pull request, and for
+    /// an orchestrator at rest.
     pub says: Option<Says>,
 }
 
@@ -199,6 +200,8 @@ impl Row {
             (Some(Progress::Pr(_)), Some(Says::Status(_)), [pr]) => Some(pr.state),
             _ => None,
         };
+        // One not read yet has none to show.
+        let state = state.filter(|&state| state != PullRequestState::Unknown);
         Rollup {
             progress,
             state,
@@ -551,7 +554,7 @@ fn phase(prs: &[PrState]) -> Option<Phase> {
 }
 
 /// How the checks of `prs` stand together: as those of the one that
-/// presses most.
+/// presses most, and unknown only when none says anything else.
 fn check(prs: &[PrState]) -> Option<Check> {
     [
         Check::Failing,
@@ -782,7 +785,7 @@ mod tests {
     fn a_solo_worker_says_its_status_then_its_pr() {
         use JobActivity::{Waiting, Working};
         use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
-        use PullRequestState::{Closed, Draft, Merged, Open};
+        use PullRequestState::{Closed, Draft, Merged, Open, Unknown};
         let says = |phase| Some(Says::Pr(phase));
         let needs_you = Some(Says::Status(Status::NeedsYou(None)));
         let works = Some(Says::Status(Status::Working(None)));
@@ -808,6 +811,7 @@ mod tests {
                 works,
             ),
             (Some(Waiting), Some((Merged, Passing)), None, needs_you),
+            (Some(Working), Some((Unknown, NoChecks)), None, works),
         ];
         for (activity, read, check, says) in cases {
             let jobs = Vec::from_iter(activity.map(|activity| ("s1", activity)));
@@ -822,7 +826,8 @@ mod tests {
             let want = Rollup {
                 progress: pr.map(|pr| Progress::Pr(pr.number)),
                 // What it does leaves out that its PR merged or closed.
-                state: pr.filter(|_| activity.is_some()).map(|pr| pr.state),
+                state: (pr.filter(|pr| activity.is_some() && pr.state != Unknown))
+                    .map(|pr| pr.state),
                 check,
                 says,
             };
