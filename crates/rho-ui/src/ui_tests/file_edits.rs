@@ -4,22 +4,25 @@
 use rho_ui_core::fake_daemon::Answers;
 
 use super::*;
-use crate::{keys::AsPage, unsaved_files::FileKey};
+use crate::{keys::AsPage, path_links, unsaved_files::FileKey};
 
 const NOTES: &str = "one\ntwo\nthree\n";
 
-/// The app with a session in a folder that holds `src/notes.txt`, of
-/// `text`, its Files panel open.
-fn open(name: &'static str, text: &[u8], script: Script) -> (tempfile::TempDir, PathBuf, Harness) {
+/// A folder that holds `src/notes.txt`, of `text`: it, and the file.
+fn folder(text: &[u8]) -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let folder = platform::canonicalize(dir.path()).unwrap().join("tally");
     std::fs::create_dir_all(folder.join("src")).unwrap();
     let file = folder.join("src/notes.txt");
     std::fs::write(&file, text).unwrap();
     std::fs::write(folder.join("other.txt"), "other\n").unwrap();
-    let daemon = FakeDaemon::start(script);
+    (dir, folder, file)
+}
+
+/// The app, whose new sessions start in `folder`.
+fn launch(name: &'static str, folder: PathBuf, daemon: FakeDaemon) -> Harness {
     keep(&daemon, &["s1"]);
-    let mut ui = Harness::open_with(
+    Harness::open_with(
         name,
         daemon.target(),
         Some(daemon),
@@ -27,18 +30,35 @@ fn open(name: &'static str, text: &[u8], script: Script) -> (tempfile::TempDir, 
             dir: Some(LaunchDir::Given(folder)),
             ..Machines::default()
         },
-    );
+    )
+}
+
+/// Starts a session.
+fn start_session(ui: &mut Harness) {
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send("background");
     ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
+}
+
+/// Opens the session's Files, and `src/notes.txt` in it.
+fn show_notes(ui: &mut Harness) {
     ui.toggle_panel_key();
     ui.click("open-surface-files");
     ui.wait_until("the tree", |window, _, _| {
         is_visible(window, "files-entry-src")
     });
     ui.click("files-entry-src");
-    show(&mut ui, "files-entry-src/notes.txt");
+    show(ui, "files-entry-src/notes.txt");
+}
+
+/// The app with a session in a folder that holds `src/notes.txt`, of
+/// `text`, its Files panel open.
+fn open(name: &'static str, text: &[u8], script: Script) -> (tempfile::TempDir, PathBuf, Harness) {
+    let (dir, folder, file) = folder(text);
+    let mut ui = launch(name, folder, FakeDaemon::start(script));
+    start_session(&mut ui);
+    show_notes(&mut ui);
     (dir, file, ui)
 }
 
@@ -486,6 +506,10 @@ fn typing_goes_on_during_a_save() {
 #[test]
 fn a_lost_answer_settles_once_connected_again() {
     let (_dir, file, mut ui) = open("edit-lost", NOTES.as_bytes(), Script::default());
+    let notes = FileKey {
+        machine: MachineId::local(),
+        path: path_links::absolute(file.ancestors().nth(2).unwrap(), "src/notes.txt"),
+    };
     let cut_off = |ui: &mut Harness, meanwhile: &str| {
         ui.fake().hold(Answers::FileWrites);
         save(ui);
@@ -501,9 +525,7 @@ fn a_lost_answer_settles_once_connected_again() {
     type_in(&mut ui, " a");
     cut_off(&mut ui, " b");
     ui.wait_until("what landed", |_, cx, app| {
-        let (files, machine) = (app.unsaved_files().read(cx), MachineId::local());
-        let path = files.on(&machine).next().map(|(path, _)| path.to_owned());
-        path.and_then(|path| files.get(&FileKey { machine, path }))
+        (app.unsaved_files().read(cx).get(&notes))
             .is_some_and(|edit| !edit.is_saving() && edit.trouble.is_none())
     });
     assert_eq!(read(&file), "one a\ntwo\nthree\n");
@@ -654,4 +676,53 @@ fn a_refused_save_keeps_the_text() {
     save(&mut ui);
     wait_saved(&mut ui);
     assert_eq!(read(&file), "one mine\ntwo\nthree\n");
+}
+
+/// Unsaved text outlives the session it was typed in: Delete says so, and
+/// the next session in the folder has it.
+#[test]
+fn deleting_a_session_leaves_its_unsaved_text() {
+    let (_dir, folder, file) = folder(NOTES.as_bytes());
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("mine", &folder, "notes");
+    keep(&daemon, &["mine"]);
+    let mut ui = launch("edit-delete", folder, daemon);
+    ui.click("session-local-mine");
+    ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);
+    show_notes(&mut ui);
+    type_in(&mut ui, " mine");
+    wait_shown(&mut ui, "files-unsaved");
+
+    let ask = |ui: &mut Harness, row: &'static str| {
+        ui.act(|window, cx| window.right_click(row, cx));
+        click_label(ui, "Delete…");
+        shot_dialog(ui, "Delete", row);
+        let mut said = None;
+        ui.act(|window, _| {
+            said = (window.elements().iter())
+                .filter_map(|element| element.description())
+                .find(|said| said.contains("undone"))
+                .map(str::to_owned);
+        });
+        said.expect("what it loses")
+    };
+    assert_eq!(ask(&mut ui, "session-local-s1"), "This can't be undone.");
+    ui.click("confirm-cancel");
+    ui.wait_until("no question", |window, _, _| {
+        !is_visible(window, "confirm-cancel")
+    });
+    assert_eq!(
+        ask(&mut ui, "session-local-mine"),
+        "This can't be undone. Unsaved edits in 1 file stay, and show in any session in this folder."
+    );
+    ui.click("confirm-ok");
+    ui.wait_until("the session gone", |window, _, app| {
+        !is_visible(window, "session-local-mine") && app.active_session().is_none()
+    });
+
+    start_session(&mut ui);
+    show_notes(&mut ui);
+    wait_shown(&mut ui, "files-unsaved");
+    assert_eq!(text(&mut ui), "one mine\ntwo\nthree\n");
+    assert_eq!(read(&file), NOTES);
 }

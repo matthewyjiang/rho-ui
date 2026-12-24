@@ -732,6 +732,8 @@ impl RhoApp {
         let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
+        let own = launch.tab.clone().unwrap_or(db);
+        let unsaved_files = cx.new(|cx| UnsavedFiles::load(own.clone(), workspaces.clone(), cx));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -740,6 +742,7 @@ impl RhoApp {
                 updates: updates.clone(),
                 projects: projects.clone(),
                 prs: prs.clone(),
+                unsaved_files: unsaved_files.clone(),
             };
             SidebarView::new(models, sidebar, window, cx)
         });
@@ -760,8 +763,6 @@ impl RhoApp {
         });
         let onboarding_subscriptions = Self::onboarding_subscriptions(&onboarding, window, cx);
         let notifier = launch.notifier.clone();
-        let own = launch.tab.clone().unwrap_or(db);
-        let unsaved_files = cx.new(|cx| UnsavedFiles::load(own.clone(), workspaces.clone(), cx));
         let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
         let panel = cx.new(|cx| RightPanel::new(spaces, unsaved, prs.clone(), sidebar.clone(), cx));
         let mut app = Self {

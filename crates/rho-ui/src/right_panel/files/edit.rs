@@ -144,15 +144,7 @@ impl FilesSurface {
     /// The files in this session's folder, or typed in from it, that hold
     /// unsaved text, by their paths as the tree has them.
     pub(super) fn unsaved_here(&self, cx: &App) -> Vec<String> {
-        let folder = path_links::slashed_root(&self.place.path);
-        let files = self.unsaved.read(cx);
-        files
-            .on(&self.place.machine)
-            .filter_map(|(path, from)| match path_links::within(&folder, path) {
-                Some(inside) => Some(inside.to_owned()),
-                None => (*from == self.place.path).then(|| path.to_owned()),
-            })
-            .collect()
+        self.unsaved.read(cx).listed_in(&self.place)
     }
 
     /// Why the open file can't be typed in, if it can't. One with unsaved

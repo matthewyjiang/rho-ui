@@ -21,7 +21,8 @@ use rho_ui_core::{file_digest, FsWriteOver, Host, HostFile, HostWrite};
 use crate::{
     folders::{read_file, NoHost, ReadError},
     line_ends::LineEnds,
-    machines::MachineId,
+    machines::{MachineId, Place},
+    path_links,
     store::StateDb,
     workspaces::{HostConnected, Workspaces},
 };
@@ -456,16 +457,20 @@ impl UnsavedFiles {
         self.files.is_empty()
     }
 
-    /// The files with unsaved text on `machine`, each with the folder it was
-    /// typed in.
-    pub(crate) fn on<'a>(
-        &'a self,
-        machine: &'a MachineId,
-    ) -> impl Iterator<Item = (&'a str, &'a PathBuf)> {
-        self.files
+    /// The files with unsaved text that a session in `place` lists: those in
+    /// its folder, by their paths from it, and those typed in from it.
+    pub(crate) fn listed_in(&self, place: &Place) -> Vec<String> {
+        let root = path_links::slashed_root(&place.path);
+        let theirs = self
+            .files
             .iter()
-            .filter(move |(key, _)| key.machine == *machine)
-            .map(|(key, file)| (key.path.as_str(), &file.folder))
+            .filter(|(key, _)| key.machine == place.machine);
+        theirs
+            .filter_map(|(key, file)| match path_links::within(&root, &key.path) {
+                Some(inside) => Some(inside.to_owned()),
+                None => (file.folder == place.path).then(|| key.path.clone()),
+            })
+            .collect()
     }
 
     /// The user changed the text of `key` to `text`, in a session in
