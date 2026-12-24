@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for contributing. Keep changes small and focused on one concern.
+Thanks for contributing.
 
 ## Setup
 
@@ -38,13 +38,56 @@ Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rh
 - Do not commit benchmarks, timing scripts or one-off checks. Put their results in the PR body.
 - New or expanded tests follow [`.agents/skills/rho-ui-test-selection/SKILL.md`](.agents/skills/rho-ui-test-selection/SKILL.md). Test a failure mode, not copy. Interactive behavior uses the headless UI tests in `crates/rho-ui/src/ui_tests.rs`.
 
+## What we check before merging
+
+Most review rounds go to these points. Read them before you start, and go through them again before you mark a pull request ready.
+
+**Ask first.** Open an issue with the problem and your idea, a few lines are enough, before you build:
+
+- a setting or flag, a new look, or a new way to do something the app already does
+- anything that needs a change in Rho or GPUI Kit: that comes first, there
+
+Look through open and recently merged pull requests as well. If one covers the same ground, build on it or say how yours differs.
+
+**Size**
+
+- One change per pull request. A rule comes first, the places that use it after, in parts that can be reviewed one by one: [#736](https://github.com/matthewyjiang/rho-ui/pull/736) kept only the rule for a phone, and its menus became [#780](https://github.com/matthewyjiang/rho-ui/pull/780).
+- It is the smallest version that works. Work a value out where it is used instead of storing a copy, and measure a size instead of writing it down twice.
+- For each cache, limit, wrapper and new type, name the case that needs it today. If you can't, leave it out.
+
+**On every screen**
+
+- It works with a finger and with a mouse. A narrow window on a computer gets the phone's layout but has a mouse: all that hovering shows in a wide window can be reached there too.
+- Layout goes by the room there is. A side chat can be narrow in a wide window, and a phone's keyboard leaves a short page.
+- No control ends up outside the window, and no two areas to tap overlap.
+- What waits for the user, such as an approval, is always in sight.
+- Nothing moves under the reader when a turn ends, a list loads or a button appears.
+
+**When things go wrong**
+
+- Try it with a slow Rho, one that refuses, one that is gone, and an older one. The app says which of these it is, and goes on by itself when Rho is back.
+- An old answer that comes late doesn't undo what the user just did.
+
+**Proof**
+
+- A changed look has pictures from before and after, on a current `main`, in a wide window and at a phone's width (390 px).
+- A new test fails without your change, and for the reason its comment gives.
+- A pull request for speed has numbers from before and after, how they were measured, and on how much data.
+- Say what you ran and what you didn't, such as a real phone or macOS.
+- Before you mark it ready, merge `main` if it changed what you touch, and check that it still builds. CI doesn't run again when `main` moves.
+
+**What we don't take**
+
+- a setting for one particular setup, or a second way to do something the app already does
+- a workaround here for a fault in Rho or GPUI Kit
+- tests that read our own source code, and test tooling that is harder to understand than what it checks
+
 ## Code
 
 [AGENTS.md](AGENTS.md) has the full rules, for people as well as agents. The main ones:
 
 - `rho-ui-core` has no GUI code. Views and input go in `rho-ui`.
 - Use [GPUI Kit](https://gpui-kit.com/docs/)'s components instead of building an element it already has.
-- If `rho-protocol` or `rho-a2ui` lacks something you need, don't work around it. Open an issue or PR in [rho](https://github.com/matthewyjiang/rho) to add it there first.
 - Fix a lint rather than silencing it.
 
 ## License
