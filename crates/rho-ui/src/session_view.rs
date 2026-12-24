@@ -2061,7 +2061,7 @@ impl SessionView {
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
-            self.fetch_outputs(window, cx);
+            self.fetch_outputs(cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.sync_browsing();
         }
@@ -3877,8 +3877,8 @@ impl SessionView {
     fn transcript_handlers(view: &WeakEntity<Self>) -> Handlers {
         let act: ActionHandler = {
             let view = view.clone();
-            Rc::new(move |action, window, cx| {
-                let _ = view.update(cx, |this, cx| this.act(action, window, cx));
+            Rc::new(move |action, _, cx| {
+                let _ = view.update(cx, |this, cx| this.act(action, cx));
             })
         };
         let open: rail::OpenHandler = {
@@ -3914,8 +3914,8 @@ impl SessionView {
         };
         let retry_outputs: OutputRetry = {
             let view = view.clone();
-            Rc::new(move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
+            Rc::new(move |_, cx| {
+                let _ = view.update(cx, SessionView::retry_outputs);
             })
         };
         let whole: WholeText = {
@@ -4179,7 +4179,9 @@ impl SessionView {
     /// when its parse lands: find may have been waiting for that parse.
     fn scroller_changed(&mut self, _: Entity<MessageScrollerState>, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.find_reparsed(drawn, cx);
+        if self.transcript.find_reparsed(drawn, cx) {
+            self.fetch_outputs(cx);
+        }
         self.older_scrolled(cx);
         if !self.transcript.scroller().read(cx).is_scrolled_up() {
             self.ended_above = false;
@@ -4236,6 +4238,7 @@ impl SessionView {
         let from = at.and_then(|at| self.session.entry_at(&at)).unwrap_or(0);
         self.transcript
             .find_from(&query, self.session.entries(), from, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 
@@ -4249,6 +4252,8 @@ impl SessionView {
         let query = bar.query(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find(&query, drawn, cx);
+        // A match may open its step.
+        self.fetch_outputs(cx);
         self.seek_find(window, cx);
         cx.notify();
     }
@@ -4257,6 +4262,7 @@ impl SessionView {
     fn find_step(&mut self, direction: Direction, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_step(direction, drawn, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 

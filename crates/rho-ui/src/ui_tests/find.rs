@@ -206,7 +206,8 @@ fn find_stays_on_a_match_above_a_body_still_parsing() {
 }
 
 /// A remote machine's daemon keeps a big output until its step opens: find
-/// says it wasn't searched, and searches it once it came.
+/// says it wasn't searched, and searches it once it came, as it does when
+/// find itself opens the step.
 #[cfg(unix)]
 #[test]
 fn find_says_when_a_remote_output_was_not_loaded() {
@@ -219,12 +220,10 @@ fn find_says_when_a_remote_output_was_not_loaded() {
     ui.wait_for_label("find-count", "No results · hidden output not searched");
     assert_eq!(remote.output_reads(), 0, "find fetches nothing");
 
-    // A match in the step's line shows it, to open it.
+    // The second match is in the step's command, which opens the step.
     find(&mut ui, "cat src/count.rs");
-    ui.settle();
-    let step = SharedString::from(format!("step-{ix}"));
-    ui.wait_until("the step", |window, _, _| is_visible(window, step.clone()));
-    ui.act(|window, cx| window.within(step).click("step-line", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_label("find-count", "2 of 2 · hidden output not searched");
     ui.wait_for_session("its output", |session| {
         matches!(&session.entries()[ix], Entry::Tool(tool)
             if rho_ui_core::presentation::shown_texts(tool).next().is_some())
