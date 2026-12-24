@@ -489,6 +489,8 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         }
         let read = self.lost.as_ref().and_then(|lost| (lost.target.read)(cx));
         let Some(read) = read else {
+            let away = Trouble::Unanswered(Some(DISCONNECTED.into()));
+            self.edit_again(away, window, cx);
             return;
         };
         self.checking = None;
@@ -516,10 +518,21 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             let now = read.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.checking = None;
-                if now.is_ok() {
-                    this.settled(now, Then::Wait, window, cx);
-                } else if this.check_again {
+                let why = match now {
+                    Ok(now) => {
+                        this.settled(Ok(now), Then::Wait, window, cx);
+                        return;
+                    }
+                    Err(why) => why,
+                };
+                if this.check_again {
                     this.check(window, cx);
+                } else if let Phase::Editing(_, Some(Trouble::Unanswered(Some(said)))) =
+                    &mut this.phase
+                {
+                    // What a Save said of it may no longer be why.
+                    *said = why;
+                    cx.notify();
                 }
             });
         }));

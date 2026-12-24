@@ -243,6 +243,11 @@ fn a_save_cut_off_keeps_what_was_typed() {
     });
     ui.click("prompt-file-save");
     ui.act(|window, _| unsure(window));
+    let said = ui.label("prompt-file-said").unwrap_or_default();
+    assert!(
+        said.contains("isn't connected"),
+        "the click says why: {said}"
+    );
     assert!(prompt_file(&ui, "contrast.md").is_none(), "not written");
     let app = ui.app.clone();
     ui.cx.update(|cx| {
