@@ -1,47 +1,53 @@
 //! The Browser surface: the session's browser, which rho's daemon runs for
-//! its browser tools, as the agent drives it. Its tabs show as chips above
-//! a toolbar with the tab's address and who drives, then the tab itself,
-//! streamed from the daemon ([`rho_ui_core::BrowserWatch`]) and scaled to
-//! fit. While the browser starts, after it unloaded or crashed, or with no
-//! tab open, it says so instead.
+//! its browser tools, as the agent drives it. A toolbar has the tab's
+//! address and who drives, over the tab itself, streamed from the daemon
+//! ([`rho_ui_core::BrowserWatch`]) and scaled to fit; its tabs show above
+//! once there are two. With no tab to show, a few words say why.
 //!
-//! The surface shows the browser's current tab, or one a browser call's
-//! Show in the transcript asked for, until the agent moves, and marks where
-//! the agent's newest call acted ([`marks`]). While the agent drives, it
-//! is read-only: the person takes it over with Take over, or by typing an
-//! address while it isn't running, and then drives it from here
-//! ([`drive`]), the page rendered at the panel's size. The surface
-//! watches its tab only while it is on screen and the browser runs, as a
-//! watch keeps the daemon's browser from unloading; a watch never starts
-//! the browser.
+//! The surface shows the browser's current tab, or one the person picked,
+//! by its tab or a browser call's Show in the transcript, until the agent
+//! moves, and marks where the agent's newest call acted ([`marks`]). While
+//! the agent drives, the page is read-only: the person takes it over with
+//! Take over, or by typing an address while it isn't running, and then
+//! drives it from here ([`drive`]), the page rendered at the panel's size.
+//! The surface watches its tab only while it is on screen and the browser
+//! runs, as a watch keeps the daemon's browser from unloading; a watch
+//! never starts the browser.
+//!
+//! The page meets the panel's edges, and its box is as large in every state
+//! and for either driver, as the person's tabs are sized to it: what the
+//! surface says of the page ([`notice`], the loading bar, the ring) floats
+//! over it.
+//!
+//! While the person drives, a ring goes around the page: a thin one says it
+//! is theirs, a thick one that it has the keyboard too. It goes while the
+//! page takes no input: its connection down, or its watch refused.
 
 mod chrome;
 mod drive;
 mod frame;
 mod marks;
+mod notice;
+mod tabs;
 
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
-    h_flex,
+    button::Button,
     input::{InputState, Paste},
-    live_region::LiveRegion,
     progress::Progress,
-    skeleton::Skeleton,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, img, rems, size, transparent_black, AnyElement, App, AppContext as _, AsyncApp,
-    Bounds, Context, DevicePixels, DispatchPhase, Div, ElementInputHandler, Entity, ImageSource,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit,
-    ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString, Size,
-    StatefulInteractiveElement, Styled, StyledImage as _, Subscription, Task, WeakEntity, Window,
+    canvas, div, img, rems, AnyElement, App, AppContext as _, AsyncApp, Bounds, Context,
+    DevicePixels, DispatchPhase, ElementInputHandler, Entity, ImageSource, InteractiveElement as _,
+    IntoElement, MouseButton, MouseMoveEvent, MouseUpEvent, ObjectFit, ParentElement as _, Pixels,
+    Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledImage as _,
+    Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
     BrowserCursor, BrowserDriver, BrowserState, BrowserViewport, BrowserWatch, BrowserWatched,
@@ -50,10 +56,10 @@ use rho_ui_core::{
 
 pub(crate) use self::drive::KEY_CONTEXT;
 use self::frame::{decode, place, Ack, Drawn, Frame, Frames};
-use super::{followed, Visibility};
+use super::{followed, message_with_action, Visibility};
 use crate::{
-    design::{space, IconLine},
-    session_view::SessionView,
+    design::{IconLine, TOOL},
+    session_view::{Link, SessionView},
 };
 
 /// How much larger than its frames a tab may be drawn before the surface
@@ -72,11 +78,45 @@ const SHRINK: f64 = 0.5;
 /// apart at 60 Hz, so a quarter second without one means the drag stopped.
 const RESIZE_SETTLE: Duration = Duration::from_millis(250);
 
+/// How much of the panel's color covers the last frame while the connection
+/// is down: it reads as the past, still legible.
+const STALE_COVER: f32 = 0.6;
+
+/// How the session's connection is down.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Down {
+    /// The app connects again by itself.
+    Reconnecting,
+    /// Only the person can have it connect again, as the session's own
+    /// notice offers.
+    Lost,
+}
+
+impl Down {
+    fn says(self) -> &'static str {
+        match self {
+            Self::Reconnecting => "Reconnecting…",
+            Self::Lost => "Disconnected",
+        }
+    }
+
+    fn mark(self) -> AnyElement {
+        match self {
+            Self::Reconnecting => Spinner::new().into_any_element(),
+            Self::Lost => Icon::new(Lucide::Unplug).into_any_element(),
+        }
+    }
+}
+
 pub(crate) struct BrowserSurface {
     /// The session's view, whose session reports the browser.
     view: WeakEntity<SessionView>,
     visibility: Visibility,
     watch: Option<Watching>,
+    /// The tab whose last watch the daemon refused, and why, until it takes
+    /// one, another tab shows or the app connects again: a frame drawn
+    /// earlier is out of date meanwhile.
+    stopped: Option<(String, SharedString)>,
     frames: Frames,
     /// The ack the frame on screen is owed once painted.
     owed: Option<Ack>,
@@ -91,16 +131,20 @@ pub(crate) struct BrowserSurface {
     /// Syncs as the session view changes.
     observing: Option<Subscription>,
     driving: drive::Driving,
-    /// A tab a browser call's Show asked for, shown until the agent moves.
+    /// A tab the person looks at, by a click on it or a browser call's Show,
+    /// until the agent moves.
     viewing: Option<Viewing>,
     /// The address field while the person drives, made the first time.
     url: Option<Entity<InputState>>,
     url_typed: Option<Subscription>,
-    /// What fits in the toolbar at its width as last laid out.
-    toolbar_room: Rc<Cell<chrome::Room>>,
-    /// The tab chips' row, as scrolled.
+    /// Whether the field had the keyboard when it was last drawn.
+    url_typing: bool,
+    /// The toolbar's width as last laid out, which says what fits in it and
+    /// how wide the tabs above it are.
+    width: Rc<Cell<Option<Pixels>>>,
+    /// The tabs' row, as scrolled.
     tab_row: ScrollHandle,
-    revealed: Option<chrome::Revealed>,
+    revealed: Option<tabs::Revealed>,
 }
 
 /// A watch of one of the session's tabs, on one connection to its daemon.
@@ -118,8 +162,8 @@ struct Watching {
     _task: Task<()>,
 }
 
-/// A tab a browser call's Show asked for, and the agent's tab when it
-/// did: the panel follows the agent again once it moves.
+/// A tab the person looks at beside the agent's, and the agent's then: the
+/// panel follows the agent again once it moves.
 struct Viewing {
     tab: String,
     agent_on: Option<String>,
@@ -146,6 +190,7 @@ impl BrowserSurface {
             view: view.clone(),
             visibility: Visibility::Hidden,
             watch: None,
+            stopped: None,
             frames: Frames::default(),
             owed: None,
             area: Rc::default(),
@@ -156,7 +201,8 @@ impl BrowserSurface {
             viewing: None,
             url: None,
             url_typed: None,
-            toolbar_room: Rc::default(),
+            url_typing: false,
+            width: Rc::default(),
             tab_row: ScrollHandle::new(),
             revealed: None,
         }
@@ -168,6 +214,7 @@ impl BrowserSurface {
             return;
         }
         self.stop();
+        self.stopped = None;
         self.frames.release(cx);
         self.view = view.clone();
         self.observing = view
@@ -189,8 +236,8 @@ impl BrowserSurface {
     }
 
     /// The tab to show of `browser`, while it runs and no new tab the
-    /// person opened is on its way: the one a browser call's Show asked
-    /// for until the agent moves, else the agent's, else the first.
+    /// person opened is on its way: the one they look at until the agent
+    /// moves, else the agent's, else the first.
     fn shown_tab(&self, browser: &SessionBrowser) -> Option<String> {
         if browser.state != BrowserState::Running || self.driving.new_tab.is_some() {
             return None;
@@ -203,20 +250,14 @@ impl BrowserSurface {
             .or_else(|| browser.tabs.first().map(|tab| tab.tab.clone()))
     }
 
-    /// Follows the browser's current tab again, as the agent-elsewhere
-    /// note asks.
-    fn follow_agent(&mut self, cx: &mut Context<'_, Self>) {
-        self.viewing = None;
-        self.sync(cx);
-    }
-
-    /// Shows tab `tab`, as a browser call's Show asks, until the agent
-    /// moves to another tab. The agent's tab stays its own.
+    /// Shows tab `tab`, as a browser call's Show asks, or a click on it
+    /// while the agent drives, until the agent moves to another tab. The
+    /// agent's tab stays its own.
     pub(super) fn view_tab(&mut self, tab: String, cx: &mut Context<'_, Self>) {
         let agent_on = self.browser(cx).and_then(|browser| browser.current);
         self.viewing = Some(Viewing { tab, agent_on });
         // A tab picked after New tab replaces it: the new tab shows as its
-        // own chip once the browser lists it.
+        // own tab once the browser lists it.
         self.driving.new_tab = None;
         self.sync(cx);
     }
@@ -248,8 +289,20 @@ impl BrowserSurface {
         }
         self.settle_refusals(browser.as_ref());
         let tab = browser.and_then(|browser| self.shown_tab(&browser));
+        self.stopped
+            .take_if(|(stopped, _)| tab.as_ref() != Some(stopped));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
+        }
+        let followed = followed(&self.view, cx);
+        if let Some((daemon, _)) = &followed {
+            self.drop_held(daemon);
+            // What failed on another connection may have failed with it.
+            let reconnected =
+                (self.watch.as_ref()).is_some_and(|watch| !watch.daemon.is_same_connection(daemon));
+            if reconnected {
+                self.stopped = None;
+            }
         }
         let wanted = tab
             .filter(|_| self.visibility == Visibility::Shown)
@@ -258,7 +311,7 @@ impl BrowserSurface {
                     .get()
                     .filter(|&(width, height)| width > 0 && height > 0),
             )
-            .zip(followed(&self.view, cx));
+            .zip(followed);
         let Some(((tab, area), (daemon, session))) = wanted else {
             self.stop();
             cx.notify();
@@ -456,15 +509,19 @@ impl BrowserSurface {
 
     /// Notes the watch's new state; a live watch checks that its frames
     /// suit the area as it is now, which may have changed while it was
-    /// asked for. A refused one drops the frame of the watch before, which
-    /// would never change again, and says why until Retry or a resize.
+    /// asked for.
     fn set_state(&mut self, state: Watch, cx: &mut Context<'_, Self>) {
         if let Some(watch) = &mut self.watch {
+            // A refused watch waits for Retry or a resize: asking again by
+            // itself, it would be refused over and over.
             let refused = matches!(state, Watch::Failed(_));
+            match &state {
+                Watch::Live(_) => self.stopped = None,
+                Watch::Failed(why) => self.stopped = Some((watch.tab.clone(), why.clone())),
+                Watch::Asking | Watch::Ended => {}
+            }
             watch.state = state;
-            if refused {
-                self.frames.clear();
-            } else {
+            if !refused {
                 self.refit(cx);
             }
         }
@@ -503,9 +560,6 @@ impl BrowserSurface {
             window.scale_factor(),
         );
         let (entity, focus) = (cx.entity(), self.driving.focus.clone());
-        // Until the next draw the frame still has the keyboard after a
-        // refusal took it off screen: text is no input to a hidden page.
-        let hidden = self.cannot_show().is_some();
         canvas(
             move |bounds, _, cx| {
                 frame_box.set(Some(bounds));
@@ -522,10 +576,7 @@ impl BrowserSurface {
                 if driver != BrowserDriver::User {
                     return;
                 }
-                if !hidden {
-                    let handler = ElementInputHandler::new(bounds, entity.clone());
-                    window.handle_input(&focus, handler, cx);
-                }
+                window.handle_input(&focus, ElementInputHandler::new(bounds, entity.clone()), cx);
                 // Raw GPUI: a div hears only the pointer over it, and a
                 // drag goes on past the frame until its button comes up.
                 let moves = entity.clone();
@@ -545,96 +596,190 @@ impl BrowserSurface {
         .size_full()
     }
 
-    /// A new tab's page before the browser lists it: a skeleton of the
-    /// page, in the ring that says the person drives.
-    fn blank_page(cx: &Context<'_, Self>) -> AnyElement {
-        page_box(BrowserDriver::User, cx)
-            .id("browser-blank")
-            .test_support()
-            .child(Skeleton::new().size_full())
-            .into_any_element()
+    /// Watches the tab on screen again, as Retry asks.
+    fn retry(&mut self, cx: &mut Context<'_, Self>) {
+        self.stop();
+        self.sync(cx);
     }
 
-    /// Why the tab on screen can't be shown, if the daemon refused its watch.
-    fn cannot_show(&self) -> Option<SharedString> {
-        let watch = self.watch.as_ref()?;
-        match &watch.state {
-            Watch::Failed(why) => Some(why.clone()),
+    /// The session's connection, if it isn't up: what the panel shows is as
+    /// it was then.
+    fn down(&self, cx: &App) -> Option<Down> {
+        match self.view.upgrade()?.read(cx).link() {
+            Link::Following => None,
+            Link::Reconnecting | Link::Waiting(_) => Some(Down::Reconnecting),
+            Link::Lost | Link::Refused(_) => Some(Down::Lost),
+        }
+    }
+
+    /// Runs `act`, an overflow menu's item, unless the connection went down
+    /// with the menu open.
+    fn while_connected(
+        &mut self,
+        cx: &mut Context<'_, Self>,
+        act: impl FnOnce(&mut Self, &mut Context<'_, Self>),
+    ) {
+        if self.down(cx).is_none() {
+            act(self, cx);
+        }
+    }
+
+    /// Whether the page is on screen as it now is. Input to one that isn't,
+    /// its connection down or its watch refused, would act on it unseen,
+    /// some of it only once a stalled connection moves again.
+    fn is_live(&self, cx: &App) -> bool {
+        self.down(cx).is_none() && self.stopped.is_none()
+    }
+
+    /// Retry, which watches the page again.
+    fn retry_button(id: &'static str, cx: &Context<'_, Self>) -> Button {
+        Button::new(id)
+            .outline()
+            .with_size(TOOL)
+            .icon(Lucide::RotateCw)
+            .label("Retry")
+            .on_click(cx.listener(|this, _, _, cx| this.retry(cx)))
+    }
+
+    /// Why the daemon refused the watch of the tab on screen, if it did and
+    /// none is asked for anew.
+    fn watch_refused(&self) -> Option<&SharedString> {
+        match &self.watch.as_ref()?.state {
+            Watch::Failed(why) => Some(why),
             _ => None,
         }
     }
 
-    /// The tab's frame, placed as [`Self::drawn`] says, or while none has
-    /// come, a skeleton of it.
-    fn view(
-        &self,
-        tab: &str,
-        driver: BrowserDriver,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let state = self.watch.as_ref().map(|watch| &watch.state);
-        let placed = self.drawn(cx).zip(self.frame_box.get());
-        let content = match (self.frames.of(tab), state) {
-            (Some(frame), _) => match placed {
-                Some((drawn, frame_box)) => {
-                    let at = drawn.origin - frame_box.origin;
-                    div()
-                        .absolute()
-                        .left(at.x)
-                        .top(at.y)
-                        .w(drawn.size.width)
-                        .h(drawn.size.height)
-                        // Over the page alone: the bars beside it send no
-                        // input, so no cursor of theirs comes.
-                        .when_some(self.page_cursor(), Styled::cursor)
-                        // A mark ends at the page's edge.
-                        .overflow_hidden()
-                        .child(
-                            img(ImageSource::Render(Arc::clone(&frame.image)))
-                                .object_fit(ObjectFit::Fill)
-                                .size_full()
-                                .id("browser-frame")
-                                .test_support(),
-                        )
-                        .children(self.mark(tab, drawn, window, cx))
-                        .into_any_element()
-                }
-                // Not laid out yet: the next frame places it.
-                None => div().into_any_element(),
-            },
-            (None, Some(Watch::Live(viewport))) => {
-                let ratio = aspect(size(
-                    DevicePixels(i32::try_from(viewport.width).unwrap_or(i32::MAX)),
-                    DevicePixels(i32::try_from(viewport.height).unwrap_or(i32::MAX)),
-                ));
-                div()
-                    .id("browser-waiting")
-                    .test_support()
-                    .size_full()
-                    .flex()
-                    .items_start()
-                    .child(Skeleton::new().w_full().h_auto().aspect_ratio(ratio))
-                    .into_any_element()
-            }
-            (None, _) => div()
-                .id("browser-waiting")
+    /// In place of a page whose watch the daemon refused, `why` in its
+    /// tooltip.
+    fn cannot_show(why: SharedString, cx: &Context<'_, Self>) -> AnyElement {
+        div()
+            .id("browser-refused-why")
+            .flex_1()
+            .min_h_0()
+            .tooltip(chrome::whole(why))
+            .child(state_of(
+                "browser-refused",
+                Icon::new(Lucide::TriangleAlert),
+                "Can't show this page",
+                Some(Self::retry_button("browser-retry", cx).into_any_element()),
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    /// A new tab's page before the browser lists it: empty.
+    fn blank_page(&self, window: &Window, cx: &App) -> AnyElement {
+        div()
+            .id("browser-blank")
+            .test_support()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .children(self.ring(window, cx))
+            .into_any_element()
+    }
+
+    /// The ring over the edges of a page the person drives, twice as thick
+    /// while what they type goes to it. A line of the panel's color inside
+    /// sets it off from any page, as a theme's green can be as light as one.
+    fn ring(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
+        let theme = cx.theme();
+        let typing = self.driving.focus.is_focused(window);
+        (self.driving(cx) && self.is_live(cx)).then(|| {
+            let ring = div()
+                .id("browser-ring")
                 .test_support()
                 .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new())
-                .into_any_element(),
+                .map(|ring| {
+                    if typing {
+                        ring.border_2()
+                    } else {
+                        ring.border_1()
+                    }
+                })
+                .border_color(theme.success)
+                .child(div().size_full().border_1().border_color(theme.background));
+            // The panel's edge, which resizes it, draws a line over the
+            // page's first pixel: the ring starts after it.
+            div()
+                .absolute()
+                .inset_0()
+                .border_l_1()
+                .border_color(theme.border)
+                .child(ring)
+        })
+    }
+
+    /// The tab's page: its frame, placed as [`Self::drawn`] says, or while
+    /// none has come, nothing.
+    fn view(&self, tab: &str, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
+        let theme = cx.theme();
+        let placed = self.drawn(cx).zip(self.frame_box.get());
+        let on_page = |drawn: Drawn, frame_box: Bounds<Pixels>| {
+            let at = drawn.origin - frame_box.origin;
+            div()
+                .absolute()
+                .left(at.x)
+                .top(at.y)
+                .w(drawn.size.width)
+                .h(drawn.size.height)
         };
-        // Only the person's page takes keys. Shift+Tab from where Esc left
-        // the keyboard goes back past the page, not into it again.
-        let takes_keys = driver == BrowserDriver::User;
+        let frame = self.frames.of(tab).zip(placed);
+        let page = frame.map(|(frame, (drawn, frame_box))| {
+            on_page(drawn, frame_box)
+                // Over the page alone: the bars beside it send no input, so
+                // no cursor of theirs comes.
+                .when_some(
+                    self.page_cursor().filter(|_| self.is_live(cx)),
+                    Styled::cursor,
+                )
+                // A mark ends at the page's edge.
+                .overflow_hidden()
+                .child(
+                    img(ImageSource::Render(Arc::clone(&frame.image)))
+                        .object_fit(ObjectFit::Fill)
+                        .size_full()
+                        .id("browser-frame")
+                        .test_support(),
+                )
+                .children(self.mark(tab, drawn, window, cx))
+                .when(self.down(cx).is_some(), |page| {
+                    page.child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(theme.background.opacity(STALE_COVER)),
+                    )
+                })
+        });
+        // Where the page stops short of the panel, a line ends it: this
+        // one's other sides are past the edge.
+        let edge = frame.map(|(_, (drawn, frame_box))| {
+            on_page(drawn, frame_box).child(
+                div()
+                    .absolute()
+                    .inset_neg_px()
+                    .border_1()
+                    .border_color(theme.border),
+            )
+        });
+        let ring = self.ring(window, cx).map(|ring| match placed {
+            Some((drawn, frame_box)) => on_page(drawn, frame_box).child(ring),
+            // The page's size isn't known yet.
+            None => div().absolute().inset_0().child(ring),
+        });
+        // Only the person's page takes keys. It keeps them from the app while
+        // it isn't live, as what they type isn't for that. Shift+Tab from
+        // where Esc left the keyboard goes back past the page, not into it
+        // again.
+        let takes_keys = self.driving(cx);
         let released = &self.driving.released;
         let focus =
             (self.driving.focus.clone()).tab_stop(takes_keys && !released.is_focused(window));
-        let typing = takes_keys && focus.is_focused(window);
-        let page = page_box(driver, cx)
+        let view = div()
+            .flex_1()
+            .min_h_0()
             .id("browser-view")
             .test_support()
             .role(Role::Document)
@@ -642,10 +787,10 @@ impl BrowserSurface {
                 self.title_of(tab, cx),
                 StatefulInteractiveElement::aria_label,
             )
-            .when(takes_keys, |page| page.key_context(drive::KEY_CONTEXT))
+            .when(takes_keys, |view| view.key_context(drive::KEY_CONTEXT))
             .track_focus(&focus)
-            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .relative()
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::mouse_down))
@@ -659,13 +804,14 @@ impl BrowserSurface {
                     .relative()
                     .size_full()
                     .overflow_hidden()
-                    .child(content),
-            )
-            .when(typing, |page| page.child(keyboard_ring(cx)));
+                    .children(edge)
+                    .children(page)
+                    .children(ring),
+            );
         v_flex()
             .flex_1()
             .min_h_0()
-            .child(page)
+            .child(view)
             .child(div().absolute().size_0().track_focus(released))
             .into_any_element()
     }
@@ -674,52 +820,8 @@ impl BrowserSurface {
     fn title_of(&self, tab: &str, cx: &App) -> Option<String> {
         let browser = self.browser(cx)?;
         let tab = browser.tabs.iter().find(|listed| listed.tab == tab)?;
-        Some(chrome::title(tab).to_owned())
+        Some(tabs::title(tab).to_owned())
     }
-}
-
-/// Insets the tab's view from the body's edges, the same in every state
-/// and for either driver, so the frame's box keeps its size as the
-/// browser starts or the person takes over: the box a person's tabs are
-/// sized to.
-fn framed<E: Styled>(element: E) -> E {
-    element.p(space::SIBLING).border_2()
-}
-
-/// The box a tab's page fills, [`framed`], ringed while the person drives
-/// (`driver`) to say their input goes to the page.
-fn page_box(driver: BrowserDriver, cx: &App) -> Div {
-    let theme = cx.theme();
-    framed(div())
-        .flex_1()
-        .min_h_0()
-        .bg(theme.muted)
-        .border_color(if driver == BrowserDriver::User {
-            theme.success
-        } else {
-            transparent_black()
-        })
-}
-
-/// A second ring, between [`page_box`]'s and the page, while what the person
-/// types goes to the page.
-fn keyboard_ring(cx: &App) -> Div {
-    div()
-        .absolute()
-        .inset(rems(0.1875))
-        .border_2()
-        .border_color(cx.theme().ring)
-}
-
-/// The width over the height of a frame of `sides`.
-fn aspect(sides: Size<DevicePixels>) -> f32 {
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::as_conversions,
-        reason = "a frame's sides are far below 2^24"
-    )]
-    let side = |side: DevicePixels| side.0.max(1) as f32;
-    side(sides.width) / side(sides.height)
 }
 
 /// How large `area` draws a frame of `viewport`, scaled to fit: 1 at the
@@ -730,36 +832,27 @@ fn fit(area: (u32, u32), viewport: BrowserViewport) -> f64 {
     width.min(height)
 }
 
-/// A state of the browser with no tab to show: an icon and a title.
-fn state_of(id: &'static str, icon: impl IntoElement, title: &'static str) -> AnyElement {
-    acting_state(id, icon, title, None, None)
-}
-
-/// As [`state_of`], with optional detail, and `action` under the header.
-fn acting_state(
+/// What the surface shows in place of a page: an icon and a few words, over
+/// `action` if one helps.
+fn state_of(
     id: &'static str,
     icon: impl IntoElement,
-    title: &'static str,
-    text: Option<SharedString>,
+    text: &'static str,
     action: Option<AnyElement>,
+    cx: &App,
 ) -> AnyElement {
-    let header = EmptyHeader::new()
-        .media(EmptyMedia::new().child(icon))
-        .title(EmptyTitle::new().child(title));
-    let header = match text {
-        Some(text) => header.description(EmptyDescription::new().child(text)),
-        None => header,
-    };
-    let empty = Empty::new().h_full().header(header);
+    let icon = div().text_color(cx.theme().muted_foreground).child(icon);
     div()
         .id(id)
         .test_support()
         .flex_1()
         .min_h_0()
-        .child(match action {
-            Some(action) => empty.content(EmptyContent::new().child(action)),
-            None => empty,
-        })
+        .size_full()
+        .child(message_with_action(
+            text,
+            Some(icon.into_any_element()),
+            action,
+        ))
         .into_any_element()
 }
 
@@ -777,136 +870,34 @@ fn takes_address(browser: Option<&SessionBrowser>) -> bool {
 /// What the surface shows in place of a tab while `browser` has none to
 /// show: it isn't running, or has no tabs, when the person driving may
 /// open one with `new_tab`.
-fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>) -> AnyElement {
-    let not_started = || {
-        state_of(
-            "browser-not-started",
-            Icon::new(Lucide::Globe),
-            "No page open",
-        )
-    };
-    let Some(browser) = browser else {
-        return not_started();
-    };
-    match browser.state {
-        BrowserState::Running if browser.driver == BrowserDriver::User => acting_state(
-            "browser-no-tabs",
-            Icon::new(Lucide::AppWindow),
-            "No tabs open",
-            None,
-            new_tab,
-        ),
-        BrowserState::Running => state_of(
-            "browser-no-tabs",
-            Icon::new(Lucide::AppWindow),
-            "No tabs open",
-        ),
-        BrowserState::Starting => state_of("browser-starting", Spinner::new(), "Starting…"),
-        // How long it sat idle is rho's `[browser] unload_idle_after`,
-        // which nothing on the wire says.
-        BrowserState::Unloaded => state_of(
-            "browser-unloaded",
-            Icon::new(Lucide::Globe),
-            "Closed while idle",
-        ),
-        BrowserState::Crashed => state_of(
+fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &App) -> AnyElement {
+    let globe = || Icon::new(Lucide::Globe);
+    match browser.map(|browser| browser.state) {
+        Some(BrowserState::Running) => {
+            state_of("browser-no-tabs", globe(), "No tabs open", new_tab, cx)
+        }
+        Some(BrowserState::Starting) => {
+            state_of("browser-starting", Spinner::new(), "Starting…", None, cx)
+        }
+        Some(BrowserState::Unloaded) => {
+            state_of("browser-unloaded", globe(), "Closed while idle", None, cx)
+        }
+        Some(BrowserState::Crashed) => state_of(
             "browser-crashed",
             Icon::new(Lucide::TriangleAlert),
             "Browser crashed",
+            None,
+            cx,
         ),
         // Not started, or a state a newer daemon added.
-        _ => not_started(),
-    }
-}
-
-impl BrowserSurface {
-    /// Asks again for the watch the daemon refused.
-    fn retry_button(cx: &Context<'_, Self>) -> AnyElement {
-        Button::new("browser-retry")
-            .outline()
-            .small()
-            .label("Retry")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.stop();
-                this.sync(cx);
-            }))
-            .into_any_element()
-    }
-
-    /// The line under the tab, or a new one on its way, so the page's box
-    /// keeps its size: its stream, a refused action, and, on a tab Show
-    /// asked for, where the agent is meanwhile.
-    fn status_line(
-        &self,
-        running: Option<&SessionBrowser>,
-        shown: Option<&str>,
-        cx: &Context<'_, Self>,
-    ) -> Option<impl IntoElement> {
-        // The watch of the tab before outlasts the click on New tab.
-        let watch = self.watch.as_ref().filter(|_| shown.is_some());
-        let state = watch.map(|watch| &watch.state);
-        let theme = cx.theme();
-        let refused = self.driving.refused.clone().map(|why| {
-            div()
-                .id("browser-action-refused")
-                .test_support()
-                .min_w_0()
-                .tooltip(chrome::whole(why.clone()))
-                .child(
-                    LiveRegion::new("browser-action-refused-why", why)
-                        .truncate()
-                        .text_color(theme.danger),
-                )
-        });
-        // A tab Show asked for: where the agent is meanwhile.
-        let elsewhere = running.and_then(|browser| {
-            let current = browser.current.as_deref()?;
-            (shown? != current).then_some(())?;
-            let tab = browser.tabs.iter().find(|tab| tab.tab == current)?;
-            Some(chrome::title(tab).to_owned())
-        });
-        let on_page = shown.is_some() || self.driving.new_tab.is_some();
-        (on_page || refused.is_some()).then(|| {
-            let drawn = shown.is_some_and(|tab| self.frames.of(tab).is_some());
-            let said = match state {
-                Some(Watch::Live(_)) if drawn => Some("Live"),
-                Some(Watch::Ended) => Some("The stream stopped"),
-                // The page's place says it, and why.
-                Some(Watch::Failed(_)) => None,
-                _ => Some("Waiting for the page…"),
-            };
-            h_flex()
-                .id("browser-status")
-                .test_support()
-                .flex_shrink_0()
-                .h_7()
-                .px(space::GROUP)
-                .gap(space::SIBLING)
-                .border_t_1()
-                .border_color(theme.border)
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .children(said.filter(|_| on_page))
-                .children(refused)
-                .children(elsewhere.map(|title| {
-                    div().ml_auto().min_w_0().child(
-                        Button::new("browser-agent-elsewhere")
-                            .ghost()
-                            .xsmall()
-                            .icon(Lucide::Bot)
-                            .label(format!("The agent is on {title}"))
-                            .tooltip("Show the agent's tab")
-                            .on_click(cx.listener(|this, _, _, cx| this.follow_agent(cx))),
-                    )
-                }))
-        })
+        _ => state_of("browser-not-started", globe(), "No page open", None, cx),
     }
 }
 
 impl Render for BrowserSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let browser = self.browser(cx);
-        let line = IconLine::of(rems(0.875), window, cx);
+        let line = IconLine::of(rems(0.75), window, cx);
         let shown = browser.as_ref().and_then(|browser| self.shown_tab(browser));
         let tab = browser
             .as_ref()
@@ -916,6 +907,7 @@ impl Render for BrowserSurface {
             .as_ref()
             .filter(|browser| browser.state == BrowserState::Running);
         let driving = self.driving(cx);
+        let down = self.down(cx);
         // Who drives shows while the browser runs, and while the person
         // drives, which rho keeps through an unload or a crash: Hand back
         // lets the agent's waiting call go on.
@@ -924,33 +916,62 @@ impl Render for BrowserSurface {
             .filter(|browser| browser.state == BrowserState::Running || driving)
             .map(|browser| browser.driver);
         // A tab the person opened shows at once, before the browser lists
-        // it: its chip, an empty page and the address.
+        // it: its tab, an empty page and the address.
         let new_tab = self.driving.new_tab.is_some();
-        let loading = tab.is_some_and(|tab| self.loads(tab));
+        let drawn = shown
+            .as_deref()
+            .is_some_and(|tab| self.frames.of(tab).is_some());
+        // A watch that ended did so with its connection, which `down` says.
+        let refused = self.watch_refused().cloned();
+        let loading = down.is_none()
+            && (new_tab
+                || tab.is_some_and(|tab| self.loads(tab))
+                || shown.is_some() && !drawn && refused.is_none());
         let tab = tab.cloned();
-        let toolbar = self.toolbar(tab.as_ref(), driver, line, window, cx);
-        let chips = running
-            .filter(|browser| !browser.tabs.is_empty() || new_tab)
-            .map(|browser| self.chips(browser, shown.as_deref(), window, cx));
+        let tabs = running.and_then(|browser| self.tabs(browser, shown.as_deref(), window, cx));
+        // The selected tab opens into the toolbar, in one color.
+        let ground = if tabs.is_some() {
+            cx.theme().tab_active
+        } else {
+            cx.theme().background
+        };
+        let toolbar = self.toolbar(tab.as_ref(), driver, ground, line, window, cx);
         // Only a tab on screen takes the person's input.
         let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
-        let cannot_show = self.cannot_show();
-        let body = match (shown.as_deref(), cannot_show) {
-            // Outside the page's view, which takes the keys: Retry's are
-            // no input to a page the person can't see.
-            (Some(_), Some(why)) => acting_state(
-                "browser-refused",
-                Icon::new(Lucide::TriangleAlert),
-                "Can't show this page",
-                Some(why),
-                Some(Self::retry_button(cx)),
+        let stopped = (self.stopped.as_ref()).filter(|_| drawn);
+        let stopped = stopped.map(|(_, why)| why.clone());
+        let body = match (shown.as_deref(), down) {
+            (Some(tab), None) => match refused.filter(|_| !drawn) {
+                // Outside the page's view, which takes the keys: Retry's
+                // are no input to a page the person can't see.
+                Some(why) => Self::cannot_show(why, cx),
+                None => self.view(tab, window, cx),
+            },
+            (Some(tab), Some(_)) if drawn => self.view(tab, window, cx),
+            // Over the page's view, which keeps the keyboard if it has it.
+            (Some(tab), Some(down)) => v_flex()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(self.view(tab, window, cx))
+                .child(div().absolute().inset_0().child(state_of(
+                    "browser-down",
+                    down.mark(),
+                    down.says(),
+                    None,
+                    cx,
+                )))
+                .into_any_element(),
+            (None, Some(down)) => state_of("browser-down", down.mark(), down.says(), None, cx),
+            (None, None) if new_tab => self.blank_page(window, cx),
+            (None, None) => no_tab(
+                browser.as_ref(),
+                driving.then(|| Self::open_tab_button(cx)),
+                cx,
             ),
-            (Some(tab), None) => self.view(tab, driver.unwrap_or(BrowserDriver::Agent), window, cx),
-            (None, _) if new_tab => Self::blank_page(cx),
-            (None, _) => no_tab(browser.as_ref(), driving.then(|| Self::open_tab_button(cx))),
         };
-        // The frame's box, measured over whatever the body shows.
+        // The page's box, measured over whatever the body shows.
         let body = v_flex()
             .relative()
             .flex_1()
@@ -960,50 +981,34 @@ impl Render for BrowserSurface {
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
             .child(body)
             .child(
-                framed(div().absolute().inset_0())
-                    .border_color(transparent_black())
-                    .child(
-                        div()
-                            .id("browser-box")
-                            .test_support()
-                            .size_full()
-                            .child(measure),
-                    ),
+                div()
+                    .id("browser-box")
+                    .test_support()
+                    .absolute()
+                    .inset_0()
+                    .child(measure),
             )
-            // Over the body's top edge, so a page loading never resizes
-            // the frame's box, and with it the person's tabs; inside the
-            // ring that says the person drives.
             .when(loading, |body| {
+                // Along the toolbar's lower edge, clear of the ring.
                 body.child(
-                    div()
-                        .absolute()
-                        .inset_0()
-                        .border_2()
-                        .border_color(transparent_black())
-                        .child(
-                            Progress::new("browser-loading")
-                                .accessibility_label("Loading")
-                                .loading(true)
-                                .h_0p5()
-                                .rounded_none(),
-                        ),
+                    div().absolute().top_neg_0p5().left_0().right_0().child(
+                        Progress::new("browser-loading")
+                            .accessibility_label("Loading")
+                            .loading(true)
+                            .h_0p5()
+                            .rounded_none(),
+                    ),
                 )
             })
-            .children(
-                self.driving
-                    .url_refused
-                    .clone()
-                    .map(|why| chrome::refused_note(why, cx)),
-            );
-        let status = self.status_line(running, shown.as_deref(), cx);
+            .children(self.url_notice(cx))
+            .children(self.page_notices(stopped, down.filter(|_| drawn), cx));
         v_flex()
             .id("browser")
             .test_support()
             .size_full()
-            .children(chips)
+            .children(tabs)
             .child(toolbar)
             .child(body)
-            .children(status)
             // Drops replaced frames and acks in every state, a tab's or not.
             .child(self.frames.settle_on_paint(self.owed.take()))
     }
