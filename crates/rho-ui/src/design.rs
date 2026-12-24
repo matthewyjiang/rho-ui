@@ -12,13 +12,15 @@
 //! The scale follows Kit's design guide ("Spatial grammar"); the pixels in
 //! the comments are at the default 16 px rem.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::ButtonCustomVariant, h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, InteractiveElement as _, IntoElement,
+    div, font, AnyElement, App, Div, ElementId, FontFeatures, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Window,
 };
@@ -170,12 +172,16 @@ pub(crate) fn problem_line(
         .child(div().min_w_0().child(text))
 }
 
+/// Digits of one width, so a time that ticks doesn't twitch.
+pub(crate) fn tabular() -> FontFeatures {
+    FontFeatures(Arc::new(vec![("tnum".into(), 1)]))
+}
+
 /// A round button that floats over what scrolls under it: the
-/// transcript's Jump to latest (Kit's `MessageScroller`, through
-/// `with_jump_button_style`) and the PR page's Back to top. Kit draws Jump
-/// to latest in the page's own background, so over text it reads as a
-/// hole; this raises it onto the popover surface with Kit's small shadow.
-/// Both take this one style, so the two can't drift apart.
+/// transcript's Jump to latest ([`crate::live`]) and the PR page's Back to
+/// top. In the page's own background it would read as a hole over text;
+/// this raises it onto the popover surface with Kit's small shadow. Both
+/// take this one style, so the two can't drift apart.
 pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
     let theme = cx.theme();
     StyleRefinement::default()

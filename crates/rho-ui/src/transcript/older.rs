@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, Timeline};
 
+use super::finished::Working;
 use super::{previews, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::work::Disclosure;
@@ -94,7 +95,7 @@ impl Transcript {
         self.details
             .splice(0..0, std::iter::repeat_n(Disclosure::Folded, added));
         self.worked
-            .splice(0..0, std::iter::repeat_n(Disclosure::Folded, new_turns));
+            .splice(0..0, std::iter::repeat_n(Working::Folded, new_turns));
         self.clock.prepend(new_turns);
         self.line_moved(added, front - replaced, new_turns);
         self.placed.get_mut().clear();
@@ -152,7 +153,7 @@ impl Transcript {
         // The page's last turn finished, and folds now that its prompt is
         // here: not under the user, who reads its working.
         if let (Some(turn), Some((_, _, true))) = (joined_turn, read) {
-            self.worked[turn] = Disclosure::Open;
+            self.worked[turn] = Working::Kept;
         }
         let counts: Vec<usize> = (0..front).map(|row| self.item_count(row)).collect();
         let edit = self.items.borrow_mut().prepend(replaced, &counts);

@@ -113,7 +113,7 @@ use crate::{
     path_links::Located,
     pull_requests::PullRequests,
     row_keys::RowKey,
-    session_view::{SessionEvent, SessionView},
+    session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
     status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
@@ -2061,7 +2061,7 @@ impl RightPanel {
     }
 
     /// What `tab`'s surface shows of `set`'s session.
-    fn render_surface(set: &TabSet, tab: &Tab, cx: &App) -> AnyElement {
+    fn render_surface(set: &TabSet, tab: &Tab, window: &Window, cx: &App) -> AnyElement {
         match tab {
             // The session on screen is open.
             Tab::Background => set.view.upgrade().map_or_else(
@@ -2078,7 +2078,9 @@ impl RightPanel {
             Tab::History(history) => history.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
-            Tab::SideChat { view, .. } => view.clone().into_any_element(),
+            Tab::SideChat { view, .. } => {
+                under_live(view, window, cx).size_full().into_any_element()
+            }
         }
     }
 }
@@ -2201,7 +2203,7 @@ impl Render for RightPanel {
         let body = match self.set() {
             None => message("No session open.", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {
-                Some(tab) => Self::render_surface(set, tab, cx),
+                Some(tab) => Self::render_surface(set, tab, window, cx),
                 None => self.render_list(set, cx).into_any_element(),
             },
         };

@@ -119,7 +119,7 @@ use crate::{
     },
     session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
-    session_view::{Initial, Link, SessionEvent, SessionView},
+    session_view::{under_live, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
@@ -4492,7 +4492,10 @@ impl RhoApp {
         });
         match (&self.pane, onboarding) {
             (_, Some(onboarding)) => untitled(onboarding),
-            (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Session(view), _) => {
+                let pane = under_live(view, window, cx);
+                gpui_kit::base::StyledExt::refine_style(pane, &style).into_any_element()
+            }
             (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
             (Pane::Empty, _) => {
                 // A page's reader may take it for an app with no sessions;

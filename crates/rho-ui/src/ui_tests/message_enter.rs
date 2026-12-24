@@ -6,22 +6,19 @@ use rho_ui_core::{fake_daemon::Script, Entry};
 
 use super::{is_visible, Harness};
 
-/// The space between the user message `ix` and the header of its turn
-/// `turn` under it, which only the message's entrance changes.
-pub(super) fn gap(ui: &mut Harness, ix: usize, turn: usize) -> Pixels {
-    let (message, header) = (ui.entry_id("user", ix), ui.header_id(turn));
-    let (message, header) = (ui.bounds_of(message), ui.bounds_of(header));
-    header.top() - message.bottom()
+/// The space between the reply before the user message `ix` and the message,
+/// which only the message's entrance changes.
+pub(super) fn gap(ui: &mut Harness, ix: usize) -> Pixels {
+    let (reply, message) = (ui.entry_id("reply", ix - 1), ui.entry_id("user", ix));
+    let (reply, message) = (ui.bounds_of(reply), ui.bounds_of(message));
+    message.top() - reply.bottom()
 }
 
-/// The newest user message, by its entry, and its turn.
-pub(super) fn newest(ui: &mut Harness) -> (usize, usize) {
+/// The newest user message, by its entry.
+pub(super) fn newest(ui: &mut Harness) -> usize {
     let session = ui.session();
-    let users: Vec<usize> = (session.entries().iter().enumerate())
-        .filter(|(_, entry)| matches!(entry, Entry::User(_)))
-        .map(|(ix, _)| ix)
-        .collect();
-    (*users.last().expect("a user message"), users.len() - 1)
+    let user = |entry: &Entry| matches!(entry, Entry::User(_));
+    (session.entries().iter().rposition(user)).expect("a user message")
 }
 
 /// The message the user sends rises into place as it comes, by the
@@ -36,25 +33,22 @@ fn a_sent_message_rises_into_place() {
     };
     let mut ui = Harness::start("message-enter", script);
     ui.open_old_session();
-    let (ix, turn) = newest(&mut ui);
-    let replayed = gap(&mut ui, ix, turn);
+    let ix = newest(&mut ui);
+    let replayed = gap(&mut ui, ix);
     ui.settle();
-    assert_eq!(gap(&mut ui, ix, turn), replayed, "history is at rest");
+    assert_eq!(gap(&mut ui, ix), replayed, "history is at rest");
 
     ui.send("list files");
     ui.wait_for_session("the message", |session| {
-        let users = session.entries().iter();
-        users
-            .filter(|entry| matches!(entry, Entry::User(_)))
-            .count()
-            > turn + 1
+        let mut sent = session.entries().iter().rev();
+        sent.any(|entry| matches!(entry, Entry::User(user) if user.text() == "list files"))
     });
-    let (ix, turn) = newest(&mut ui);
-    let coming = gap(&mut ui, ix, turn);
+    let ix = newest(&mut ui);
+    let coming = gap(&mut ui, ix);
     ui.settle();
-    let rest = gap(&mut ui, ix, turn);
+    let rest = gap(&mut ui, ix);
     assert!(
-        (rest - coming - px(4.)).abs() < px(0.5),
+        (coming - rest - px(4.)).abs() < px(0.5),
         "it rises 4 px into place: {coming:?} became {rest:?}"
     );
 
@@ -77,6 +71,6 @@ fn a_sent_message_rises_into_place() {
         .update(|cx| scroller.update(cx, MessageScrollerState::scroll_to_end));
     ui.frame();
     // Older history paged in above it, so it moved down the entries.
-    let (ix, turn) = newest(&mut ui);
-    assert_eq!(gap(&mut ui, ix, turn), rest, "back, it is at rest");
+    let ix = newest(&mut ui);
+    assert_eq!(gap(&mut ui, ix), rest, "back, it is at rest");
 }

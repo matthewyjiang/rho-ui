@@ -562,7 +562,7 @@ fn open_from_step(ui: &mut Harness, step: usize, worker: &rho_ui_core::SessionId
     });
     let run = format!("work-{}", run.expect("the step's run of work shows"));
     let run: &'static str = Box::leak(run.into_boxed_str());
-    ui.act(|window, cx| window.within(run).click("work-summary", cx));
+    ui.list_steps(run);
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
     let step: &'static str = Box::leak(format!("step-{step}").into_boxed_str());

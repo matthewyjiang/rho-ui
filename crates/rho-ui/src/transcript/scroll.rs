@@ -19,14 +19,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity, HitboxBehavior,
-    IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point, ScrollEvent,
-    SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
+    canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity,
+    HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point,
+    Rems, ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
-use crate::design;
-use crate::parts::Edit;
+use crate::design::CONTENT_WIDTH;
+use crate::parts::{Edit, Items};
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;
 
@@ -144,6 +144,8 @@ pub(super) struct Scroll {
     pub(super) heights: Rc<RefCell<Heights>>,
     /// What its scrollbar asked for.
     pub(super) bar: Rc<Cell<Bar>>,
+    /// Whether it was scrolled up as it was about to be drawn.
+    up: Rc<Cell<bool>>,
     /// How far down it was scrolled as last drawn, for its scrollbar.
     pub(super) at: Rc<Cell<Pixels>>,
 }
@@ -164,13 +166,15 @@ impl Scroll {
             busy: Rc::default(),
             heights: Rc::default(),
             bar: Rc::default(),
+            up: Rc::default(),
             at: Rc::default(),
         }
     }
 
     /// The items are about to be drawn anew.
-    pub(super) fn redraws(&self) {
+    pub(super) fn redraws(&self, cx: &App) {
         self.drawn.borrow_mut().clear();
+        self.up.set(self.is_scrolled_up(cx));
     }
 
     /// `row`, what item `item` draws, noting where.
@@ -402,12 +406,18 @@ impl Scroll {
     }
 
     /// The list was laid out.
-    pub(super) fn laid_out(&self, cx: &App) {
+    pub(super) fn laid_out(&self, cx: &mut App) {
         self.scrolled.set(false);
         // The list scrolls to a match found by itself.
         self.hold_place(cx);
         self.at.set(self.scrolled(cx));
         self.rests(cx);
+        // The list may find only as it is laid out that it is at its end, and
+        // tells no one.
+        if self.is_scrolled_up(cx) != self.up.get() {
+            let scroller = self.scroller.clone();
+            cx.defer(move |cx| scroller.update(cx, |_, cx| cx.notify()));
+        }
     }
 
     /// Whether this frame lays out more than others do. Asked once a frame.
@@ -657,9 +667,64 @@ impl Scroll {
             self.by(at.bottom() - view.bottom() + clear, cx);
         }
     }
+
+    /// Whether [`Self::show`] leaves the list where it is for what is drawn at
+    /// `at`, wherever that is. For as the list is drawn, when it can't be
+    /// asked.
+    pub(super) fn is_clear(&self, at: Bounds<Pixels>, window: &Window) -> bool {
+        let clear = CLEAR.to_pixels(window.rem_size());
+        let view = self.view.get();
+        at.top() >= view.top() && at.bottom() <= view.bottom() - clear
+    }
+}
+
+/// The room kept at the transcript's end for the live line
+/// ([`crate::live`]), whether a turn runs or not, so nothing moves as one
+/// starts or ends.
+const FOOT: Rems = Rems(2.25);
+
+/// Where that room is.
+#[derive(Clone)]
+pub(crate) struct Foot {
+    scroll: Scroll,
+    items: Rc<RefCell<Items>>,
+}
+
+impl Foot {
+    /// Where it was last drawn, if its item was on screen.
+    pub(crate) fn at(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        let last = self.items.borrow().len().checked_sub(1)?;
+        let row = *self.scroll.drawn().get(&last)?;
+        let rem = window.rem_size();
+        let wide = row.size.width.min(CONTENT_WIDTH.to_pixels(rem));
+        let high = FOOT.to_pixels(rem);
+        let left = row.left() + (row.size.width - wide) / 2.;
+        Some(Bounds::new(
+            point(left, row.bottom() - high),
+            size(wide, high),
+        ))
+    }
+
+    /// Where the transcript shows.
+    pub(crate) fn view(&self) -> Bounds<Pixels> {
+        self.scroll.view()
+    }
 }
 
 impl Transcript {
+    pub(crate) fn foot(&self) -> Foot {
+        Foot {
+            scroll: self.scroll.clone(),
+            items: Rc::clone(&self.items),
+        }
+    }
+
+    /// Goes to the end, as the button that jumps there does.
+    pub(crate) fn jump_to_end(&self, cx: &mut App) {
+        self.let_scroll();
+        self.scroll.to_end(cx);
+    }
+
     /// Scrolls as `key` says.
     pub(crate) fn scroll(&self, key: ScrollKey, window: &Window, cx: &mut App) {
         self.let_scroll();
@@ -690,7 +755,7 @@ impl Transcript {
     ) -> impl IntoElement {
         self.scroll.settle_wheel(cx);
         self.scroll.follow_bar(cx);
-        self.scroll.redraws();
+        self.scroll.redraws(cx);
         self.keys.redraws();
 
         let items = Rc::clone(&self.items);
@@ -701,14 +766,13 @@ impl Transcript {
             div()
                 .w_full()
                 .when(item == 0, Styled::pt_2)
-                .when(last, Styled::pb_2)
+                .when(last, |this| this.pb(FOOT))
                 .child(build(item, window, cx))
                 .into_any_element()
         });
         let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
-        let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
-        let forget_jump = self.jump_forgetter();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let (noting, held) = (holder.clone(), Rc::clone(&build));
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
@@ -725,14 +789,8 @@ impl Transcript {
         // spaces its own rows, so a folded row can take no space.
         .with_row_style(StyleRefinement::default().pb_0())
         .with_bottom_fade(cx.theme().background)
-        .with_jump_button_style(design::floating_button(cx))
-        // Kit's own click leaves an item put somewhere to go there.
-        .with_jump_button_renderer(move |button| {
-            button.on_click(move |_, _, cx| {
-                forget_jump();
-                end.to_end(cx);
-            })
-        })
+        // [`crate::live::Live`] draws it, over the view.
+        .jump_button(false)
         .size_full();
         div()
             .relative()

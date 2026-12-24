@@ -1,12 +1,11 @@
 //! The transcript: a session's entries as rows in a scroller. Messages are
 //! drawn here; runs of tool calls and thoughts by [`crate::work`]; and on a
 //! rail by [`crate::rail`], the cards rho sends between replies, with the
-//! user messages the person didn't write. Under each prompt, a header says
-//! "Working for 38s" while the turn runs; when it finishes, the same line
-//! says "Worked for", or "Stopped after" or "Failed after" for a turn cut
-//! short, and the turn's working folds behind it. This owns what the user
-//! opened and folded, the turns' lengths, and the user messages'
-//! attachments, ready to draw.
+//! user messages the person didn't write. When a turn finishes, its working
+//! folds behind a line under its prompt that sums it up ([`finished`]);
+//! what a running one does stands at the end ([`crate::live`]). This owns
+//! what the user opened and folded, the turns' lengths, and the user
+//! messages' attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
@@ -25,6 +24,7 @@
 mod ahead;
 mod child_card;
 pub(crate) mod find;
+mod finished;
 mod handoff;
 mod heights;
 mod ix;
@@ -40,11 +40,13 @@ pub(crate) mod turn_rail;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
+pub(crate) use scroll::Foot;
 use scroll::Scroll;
 use streaming::Release;
 mod viewport;
 mod web_icons;
 
+use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
 pub(crate) use turn_rail::{Beside, RailSource};
@@ -82,7 +84,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
+    surface::SurfaceRef, ChildCall, Compaction, Entry, Handoff, HandoffState, ModelChoice,
     ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent, TurnChange,
     TurnClock, TurnInstant, TurnState, UserMessage,
 };
@@ -108,7 +110,7 @@ use crate::{
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
-        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Header, Lines, Step, WorkRow,
+        BodyView, Browsing, DiffView, Disclosure, Fold, FoldHandler, Lines, Step, WorkRow,
     },
     workspaces::Workspaces,
 };
@@ -438,13 +440,11 @@ pub(crate) struct Transcript {
     /// Per message on the rail, by its ID: its first words, read once
     /// rather than each frame and each search.
     leads: RefCell<HashMap<String, SharedString>>,
-    /// Per turn: whether its folded working is open.
-    worked: Vec<Disclosure>,
+    /// Per turn: how its working shows once it finished.
+    worked: Vec<Working>,
     /// The running turn, and since when. A finished turn's time is the
     /// daemon's ([`Timeline::worked`]).
     clock: TurnClock,
-    /// What holds up the running turn, which its header says.
-    delay: Option<Delay>,
     /// What the session's running browser calls do.
     browsing: Browsing,
     /// Diff viewers, made when a step with patches first opens.
@@ -543,7 +543,6 @@ impl Transcript {
             leads: RefCell::default(),
             worked: Vec::new(),
             clock: TurnClock::default(),
-            delay: None,
             browsing: Browsing::default(),
             diffs: Vec::new(),
             bodies: Vec::new(),
@@ -979,13 +978,13 @@ impl Transcript {
             .extend(entries.iter().skip(seen).map(previews));
         self.steps.resize(rows, Disclosure::Folded);
         self.details.resize(entries.len(), Disclosure::Folded);
-        self.worked.resize(turns, Disclosure::Folded);
+        self.worked.resize(turns, Working::Folded);
         self.clock.extend(turns.saturating_sub(known));
         for turn in known..turns {
             let opener = self.timeline.opener(turn, entries);
             let steer = matches!(opener, Some(Entry::User(prompt)) if prompt.is_steer());
             if steer || matches!(opener, Some(Entry::Wake(_))) {
-                self.split(turn, cx);
+                self.split(turn, entries, cx);
             }
         }
         // A finished turn that grows, as history replays, folds more rows.
@@ -1057,9 +1056,8 @@ impl Transcript {
     }
 
     /// Whether `row` keeps a gap below it. Rows do, but a rail row only at
-    /// the end of its run, and not above a wake it explains: that wake's
-    /// turn header keeps the gap above itself, so the gap folds away with
-    /// the header of a turn that has no working. A child's card keeps none
+    /// the end of its run, and not above a wake it explains, whose own
+    /// row, which draws nothing else, is the gap. A child's card keeps none
     /// above another in its box.
     fn keeps_gap_below(&self, row: usize, entries: &[Entry]) -> bool {
         if self.child_at(row, entries).is_some() {
@@ -1072,10 +1070,10 @@ impl Transcript {
 
     /// Whether `row` is a wake under a card: the run of rail rows right
     /// above it holds one. The card says why rho continued, so the wake
-    /// draws no line of its own: only its turn's header. A plain notice,
-    /// the daemon's or rho-ui's own, sits on the rail too, but says nothing
-    /// of why rho went on, so a wake with no card above it keeps its line,
-    /// and no turn starts unexplained. It costs the run's length.
+    /// draws no line of its own: only its turn's, once it finished. A plain
+    /// notice, the daemon's or rho-ui's own, sits on the rail too, but says
+    /// nothing of why rho went on, so a wake with no card above it keeps its
+    /// line, and no turn starts unexplained. It costs the run's length.
     fn is_explained_wake(&self, row: usize, entries: &[Entry]) -> bool {
         self.is_wake_row(row, entries)
             && (0..row)
@@ -1324,11 +1322,6 @@ impl Transcript {
         part.is_some_and(|part| part.shown.contains("```video"))
     }
 
-    /// What holds up the running turn, if anything: its header says so.
-    pub(crate) fn set_delay(&mut self, delay: Option<Delay>) {
-        self.delay = delay;
-    }
-
     /// What the session's browser says for its browser calls: while a
     /// person drives it they wait, and their steps say so; a call's Show
     /// shows its tab while the browser lists it.
@@ -1352,7 +1345,8 @@ impl Transcript {
     /// The session caught up with its daemon at `now`, in `state`
     /// ([`TurnClock::caught_up`]). A turn the attach found under way is the
     /// newest one, which unfolds; a long one may have opened before the
-    /// rows loaded. A turn that ended folds.
+    /// rows loaded. A turn that ended folds, unless the person reads there
+    /// ([`Self::finish`]).
     pub(crate) fn caught_up(
         &mut self,
         state: TurnState,
@@ -1369,6 +1363,27 @@ impl Transcript {
         Some(change)
     }
 
+    /// Those of `entries` that are the running turn's, its opener first; none
+    /// before that came. One so long that its opener isn't loaded yet has all.
+    pub(crate) fn running<'a>(&self, entries: &'a [Entry]) -> &'a [Entry] {
+        if self.timeline.turns().is_empty() {
+            return entries;
+        }
+        let opener = (self.clock.running_turn())
+            .and_then(|turn| self.timeline.turns().get(turn))
+            .and_then(|&row| self.timeline.rows().get(row));
+        match opener {
+            Some(&Row::Message(entry)) => entries.get(entry..).unwrap_or_default(),
+            _ => &[],
+        }
+    }
+
+    /// Whether the running turn's prompt is in older history
+    /// ([`TurnClock::began_in_older_history`]).
+    pub(crate) fn began_in_older_history(&self) -> bool {
+        self.clock.began_in_older_history()
+    }
+
     /// When the running turn began.
     pub(crate) fn running_since(&self) -> Option<TurnInstant> {
         self.clock.running_since()
@@ -1381,21 +1396,22 @@ impl Transcript {
     /// until it ends ([`PathLinks::shown`]).
     pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
         if let Some(turn) = self.clock.forget() {
-            self.remeasure(self.timeline.turn_rows(turn), cx);
+            // It may have ended meanwhile, which nothing says then.
+            self.finish(turn, entries, cx);
         }
         if let Some(last) = entries.len().checked_sub(1) {
             self.scan(last, entries, cx);
         }
     }
 
-    /// The running turn finished, `turn` unless its opening row never
-    /// came, and folds.
+    /// The running turn finished: `turn`, unless its opening row never
+    /// came.
     fn turn_ended(&mut self, turn: Option<usize>, entries: &[Entry], cx: &mut App) {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
         if let Some(turn) = turn {
-            self.remeasure(self.timeline.turn_rows(turn), cx);
+            self.finish(turn, entries, cx);
         }
         // It may have written files its messages and calls named before:
         // the paths that weren't are checked again, and the newest
@@ -1412,10 +1428,11 @@ impl Transcript {
     ///
     /// A steer that came while the session was being attached arrives
     /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
-    /// once caught up, the steer's runs, counted from the turn's start.
-    fn split(&mut self, turn: usize, cx: &mut App) {
+    /// once caught up, the steer's runs, counted from the turn's start. So
+    /// does an earlier steer's once the session is attached again.
+    fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
-            self.remeasure(self.timeline.turn_rows(joined), cx);
+            self.finish(joined, entries, cx);
         }
     }
 
@@ -1458,8 +1475,11 @@ impl Transcript {
                 row..row + 1
             }
             Action::Worked { turn } => {
-                let worked = self.worked.get_mut(turn)?;
-                worked.toggle();
+                if self.worked.get(turn)?.is_open() {
+                    self.worked[turn] = Working::Folded;
+                } else {
+                    self.open_working(turn);
+                }
                 self.timeline.turn_rows(turn)
             }
             Action::Card { entry } => {
@@ -1483,7 +1503,7 @@ impl Transcript {
         })
     }
 
-    /// How long `turn` worked, as its header says once it finishes.
+    /// How long `turn` worked, as its line says once it finishes.
     #[cfg(test)]
     pub(crate) fn took(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
         self.clock
@@ -1560,7 +1580,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row);
         let folds = turn.filter(|&turn| self.timeline.folds_in_working(turn, row, entries));
         let shows = match folds {
-            Some(turn) if self.clock.is_finished(turn) => self.worked[turn],
+            Some(turn) if self.clock.is_finished(turn) => self.worked[turn].disclosure(),
             _ => Disclosure::Open,
         };
         // Every row is in a fold, also one that stays open: a turn's working
@@ -1576,68 +1596,20 @@ impl Transcript {
             })
             // Growing, it is so short that the list takes a scroll to a
             // match in it as one to the end, and stays there.
-            .when(folds.is_none() || self.find.open, Folding::at_once)
+            .when(
+                self.find.open || folds.is_none_or(|turn| self.worked[turn] == Working::Past),
+                Folding::at_once,
+            )
         });
         let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
         measure
+            // Sets its turn apart from the last. The first has it too, as
+            // older turns may come above it.
+            .when(opened.is_some() && row_content.is_some(), Styled::pt_4)
             .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
-            .children(opened.map(|turn| self.render_header(turn, entries, &handlers.act, cx)))
+            .children(opened.map(|turn| self.render_finished(turn, entries, &handlers.act, cx)))
             .into_any_element()
-    }
-
-    /// `turn`'s header, under its opening row. It counts up while the turn
-    /// runs, then folds the turn's working. A turn with no working has no
-    /// header once it finishes, so the running one's folds away, unless it
-    /// was cut short, which the header says.
-    fn render_header(
-        &self,
-        turn: usize,
-        entries: &[Entry],
-        act: &ActionHandler,
-        cx: &App,
-    ) -> AnyElement {
-        let finished = self.clock.is_finished(turn);
-        let has_working = self.timeline.working(turn).is_some();
-        let cut = self.timeline.cut_short(turn, entries);
-        let header = match self.clock.running_since() {
-            Some(since) if !finished => Header::Working {
-                running: since.elapsed(),
-                delay: self.delay,
-            },
-            _ => Header::Worked {
-                took: self.timeline.worked(turn, entries),
-                cut,
-                fold: has_working.then_some(self.worked[turn]),
-            },
-        };
-        let act = Rc::clone(act);
-        let line = div()
-            .pt_3()
-            .child(work::turn_header(
-                self.turn_ix(turn),
-                header,
-                move |window, cx| act(Action::Worked { turn }, window, cx),
-                &self.keys,
-                cx,
-            ))
-            .into_any_element();
-        if finished && (has_working || cut.is_some()) {
-            // Held still: a finished turn's history may replay its working
-            // after its prompt, which shouldn't animate in.
-            return line;
-        }
-        let shows = if finished {
-            Disclosure::Folded
-        } else {
-            Disclosure::Open
-        };
-        Folding::new(
-            ElementId::Name(format!("turn-header-{}", self.turn_ix(turn)).into()),
-            shows,
-            move |_, _| line,
-        )
-        .into_any_element()
     }
 
     /// The row of `message`, which rises into place if it is the user's
@@ -1780,6 +1752,7 @@ impl Transcript {
                         },
                         whole: &handlers.whole,
                         lines: Lines::new(&self.keys, row),
+                        said_above: self.is_said_above(row),
                         on_fold,
                     },
                     cx,

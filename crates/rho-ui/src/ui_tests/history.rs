@@ -546,11 +546,11 @@ fn an_undone_edit_replays_at_rest() {
         !session.is_replaying()
             && matches!(session.entries().last(), Some(Entry::Agent(last)) if last.id() == "r7")
     });
-    let (ix, turn) = message_enter::newest(&mut ui);
-    let replayed = message_enter::gap(&mut ui, ix, turn);
+    let ix = message_enter::newest(&mut ui);
+    let replayed = message_enter::gap(&mut ui, ix);
     ui.settle();
     assert_eq!(
-        message_enter::gap(&mut ui, ix, turn),
+        message_enter::gap(&mut ui, ix),
         replayed,
         "the prompt is at rest"
     );

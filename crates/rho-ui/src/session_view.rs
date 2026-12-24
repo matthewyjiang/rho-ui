@@ -56,6 +56,7 @@ mod header_menu;
 pub(crate) mod held_rows;
 mod history;
 mod leaving;
+mod live;
 mod older;
 mod outputs;
 mod paging;
@@ -63,6 +64,7 @@ mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
+pub(crate) use live::under_live;
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -92,7 +94,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{Copy, InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
+    input::{Copy, InputEvent, TextareaState},
     menu::PopupMenu,
     message_scroller::MessageScrollerState,
     notification::Notification,
@@ -139,6 +141,7 @@ use crate::{
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
+    live::Live,
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -150,8 +153,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
-    scroll_keys::ScrollKey,
+    right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -163,19 +165,17 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
-        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
-        Transcript,
+        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
+        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
-    CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
-/// How often a running turn's header redraws: it counts whole seconds.
+/// How often what counts whole seconds redraws.
 const TICK: Duration = Duration::from_secs(1);
 
 /// What the app needs to hear from a session.
@@ -340,6 +340,13 @@ impl Initial {
         match self {
             Self::New => Loading::Ready,
             Self::Attach | Self::Replay => Loading::Attaching,
+        }
+    }
+
+    fn writer(self) -> Writer {
+        match self {
+            Self::New | Self::Attach => Writer::User,
+            Self::Replay => Writer::Observing { join: false },
         }
     }
 }
@@ -568,7 +575,12 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
-    /// Redraws "Working for" while a turn runs.
+    /// The live line and the pill, drawn over this view.
+    live: Entity<Live>,
+    /// A turn ended well out of the person's sight, below what they read, and
+    /// they have not gone there since.
+    ended_above: bool,
+    /// Redraws what counts up while a prompt or the link waits.
     _tick: Task<()>,
     /// The session's model as the view last saw it, which
     /// [`SessionEvent::ModelChanged`] follows.
@@ -653,11 +665,7 @@ impl SessionView {
             cwd,
             workspace,
             role: Role::Main,
-            writer: if matches!(initial, Initial::Replay) {
-                Writer::Observing { join: false }
-            } else {
-                Writer::User
-            },
+            writer: initial.writer(),
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
@@ -711,6 +719,8 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
+            live: Live::of(cx),
+            ended_above: false,
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
@@ -752,13 +762,14 @@ impl SessionView {
         )
     }
 
-    /// Redraws every [`TICK`] while a turn runs, for "Working for", or the
-    /// session waits on its link, for how long it has.
+    /// Redraws every [`TICK`] while the daemon has yet to answer a prompt,
+    /// for the message held behind it, or the session waits on its link, for
+    /// how long it has. A running turn's time is [`Live`]'s.
     fn tick(cx: &Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
             let tick = this.update(cx, |this, cx| {
-                if this.busy_since.is_some() || matches!(this.link, Link::Waiting(_)) {
+                if this.outgoing.is_some() || matches!(this.link, Link::Waiting(_)) {
                     cx.notify();
                 }
             });
@@ -1701,6 +1712,7 @@ impl SessionView {
         // says: it may have ended meanwhile, or another begun. So may a
         // question, which nothing dates.
         self.busy_since = None;
+        self.ended_above = false;
         self.waits = Waits::Unseen;
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.forget_turn(drawn, cx);
@@ -2051,7 +2063,6 @@ impl SessionView {
             self.page_on(window, cx);
             self.fetch_outputs(cx);
             self.surfaces.sync(&mut self.session, window, cx);
-            self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2077,32 +2088,7 @@ impl SessionView {
         } else {
             TurnState::Idle
         };
-        let change = self
-            .transcript
-            .caught_up(state, now, self.session.entries(), cx);
-        match change {
-            // Attached with a turn under way: it runs on.
-            Some(TurnChange::Resumed(_)) => self.busy_since = self.transcript.running_since(),
-            // A turn began, from here or from another client.
-            Some(TurnChange::Began) => {
-                self.busy_since = self.transcript.running_since();
-                self.history_turn_began();
-            }
-            Some(TurnChange::Ended(_)) => {
-                self.busy_since = None;
-                self.history_stale(cx);
-                // A sign-out elsewhere fails the next turn: read whether
-                // the model's profile is still signed in.
-                if matches!(
-                    self.session.state(),
-                    RunState::Failed(_) | RunState::Unauthenticated(_)
-                ) {
-                    self.refresh_sign_ins(cx);
-                }
-                cx.emit(SessionEvent::Saved);
-            }
-            None => {}
-        }
+        self.follow_turn(state, now, cx);
         self.keep_pace(cx);
         self.sync_mcp(cx);
         if !self.session.waits_on_person() {
@@ -2127,6 +2113,48 @@ impl SessionView {
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// The session is caught up at `now`, in `state`: does what follows from a
+    /// turn that began, runs on or ended.
+    fn follow_turn(&mut self, state: TurnState, now: TurnInstant, cx: &mut Context<'_, Self>) {
+        let unopened = self.transcript.began_in_older_history();
+        let change = self
+            .transcript
+            .caught_up(state, now, self.session.entries(), cx);
+        match change {
+            // Attached with a turn under way: it runs on.
+            Some(TurnChange::Resumed(_)) => {
+                self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
+            }
+            // A turn began, from here or from another client.
+            Some(TurnChange::Began) => {
+                self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
+                self.history_turn_began();
+            }
+            Some(TurnChange::Ended(turn)) => {
+                self.busy_since = None;
+                // No turn ended if its prompt never came, but one did if its
+                // prompt is only in older history.
+                self.ended_above = (turn.is_some() || unopened)
+                    && matches!(self.session.state(), RunState::Idle)
+                    && self.transcript.scroller().read(cx).is_scrolled_up()
+                    && !self.live.read(cx).is_in_sight();
+                self.history_stale(cx);
+                // A sign-out elsewhere fails the next turn: read whether
+                // the model's profile is still signed in.
+                if matches!(
+                    self.session.state(),
+                    RunState::Failed(_) | RunState::Unauthenticated(_)
+                ) {
+                    self.refresh_sign_ins(cx);
+                }
+                cx.emit(SessionEvent::Saved);
+            }
+            None => {}
         }
     }
 
@@ -3459,7 +3487,7 @@ impl SessionView {
                     cx.stop_propagation();
                 }
             }))
-            // The scrollbar and the jump button scroll too.
+            // The scrollbar scrolls too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
@@ -4150,6 +4178,9 @@ impl SessionView {
             self.fetch_outputs(cx);
         }
         self.older_scrolled(cx);
+        if !self.transcript.scroller().read(cx).is_scrolled_up() {
+            self.ended_above = false;
+        }
         cx.notify();
     }
 
@@ -4294,67 +4325,13 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
         v_flex()
             .id("session-view")
             .test_support()
-            .key_context("SessionView")
             .track_focus(self.focus.quiet())
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
-            .on_action(cx.listener(|_, _: &CycleStreaming, window, cx| {
-                let mode = cx.global_mut::<Settings>().cycle_streaming();
-                window.push_notification(
-                    Notification::info(format!("Output streaming: {}", mode.label())),
-                    cx,
-                );
-            }))
-            // Escape calls off a jump first, then closes the find bar, then leaves the card, then
-            // cancels an untouched edit or stops the turn.
-            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.transcript.call_off_jump() {
-                    cx.notify();
-                } else if this.find.is_some() {
-                    this.close_find(window, cx);
-                } else if this.leave_card(window, cx) {
-                    // The card keeps what the user filled in.
-                } else if this.edit_untouched(cx) && !this.is_busy() {
-                    this.undo_history(window, cx);
-                } else {
-                    // An idle side chat leaves the key to the panel it is
-                    // in, where that shuts on it.
-                    if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
-                        cx.propagate();
-                    }
-                    this.stop(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
-                this.open_find(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
-                this.step_turn(Beside::Previous, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
-                this.step_turn(Beside::Next, window, cx);
-            }))
-            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
-                this.scroll_key(*key, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
-                this.page_from_composer(ScrollKey::PageUp, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
-                this.page_from_composer(ScrollKey::PageDown, window, cx);
-            }))
-            // Kit's text fields, such as the composer, take the same keys
-            // for their own search, which they pass up when they have none.
-            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
-            // From a text field that had nothing of its own to copy.
-            .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                if !this.copy_past_view(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
