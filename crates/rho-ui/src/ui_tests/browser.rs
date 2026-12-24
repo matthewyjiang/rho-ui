@@ -1506,6 +1506,8 @@ fn a_rho_without_a_browser_greys_browser_out() {
     ui.wait_until("why", |window, _, _| {
         window.try_find("notification").is_some()
     });
+    // Past the notice's fade.
+    ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("greyed-tapped");
 }
 
