@@ -54,7 +54,7 @@ semver = { version = "1", features = ["serde"] }
 # (`surface.rs`): rho's A2UI v1.0 core, released with rho, the same
 # processor and catalog the daemon checks a `ui` call's surface with.
 # Named `a2ui` in the code.
-a2ui = { package = "rho-a2ui", git = "https://github.com/matthewyjiang/rho", rev = "52428f0d0f25e39c1579b60cdd7f051014996b9a" }
+a2ui = { package = "rho-a2ui", git = "https://github.com/matthewyjiang/rho", rev = "91d38e81a391edbd5c211ec03939a60c59bb5f92" }
 # Prompt and user-message images travel base64-encoded.
 base64 = "0.22"
 # When each event arrived (`session.rs`). The version a2ui builds.

@@ -7703,10 +7703,10 @@ dependencies = [
 [[package]]
 name = "rho-a2ui"
 version = "0.2.0"
-source = "git+https://github.com/matthewyjiang/rho?rev=52428f0d0f25e39c1579b60cdd7f051014996b9a#52428f0d0f25e39c1579b60cdd7f051014996b9a"
+source = "git+https://github.com/matthewyjiang/rho?rev=91d38e81a391edbd5c211ec03939a60c59bb5f92#91d38e81a391edbd5c211ec03939a60c59bb5f92"
 dependencies = [
  "chrono",
- "fancy-regex 0.16.2",
+ "fancy-regex 0.20.2",
  "jsonschema",
  "serde_json",
  "thiserror 2.0.20",
