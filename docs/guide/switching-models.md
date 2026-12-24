@@ -11,12 +11,12 @@ Switching a Rho session that has a conversation to another model hands the conve
 - **Rho UI asks first.** Picking a model that would hand off asks before anything is summarized, even mid-turn; Cancel leaves the session as it was. A session with nothing to summarize switches without asking.
 - **The new model reads only the summary.** Earlier turns' tool output and reasoning reach it only as far as the summary carries them.
 - **The session stays on its model until the summary is written.** A summary can take half a minute. If no summary can be written, the switch doesn't happen and the session keeps its model and history.
-- **Sessions on Claude Code, Antigravity or Devin** keep their own conversation when their model changes: no summary is written.
+- **Sessions on another runtime** keep their own conversation when their model changes: no summary is written.
 - **A turn can hand off by itself.** When the session's model can't read reasoning another provider's model wrote, as in a session from an older Rho, Rho hands off to it before the turn's first request. If that fails, the prompt isn't sent.
 
 ## Switching to Claude Code or Antigravity
 
-A Rho session's picker also lists Claude Code's, Antigravity's and Devin's models. Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
+A Rho session's picker also lists Claude Code's and Antigravity's models, and those of a [preview you switched on](./settings#experimental). Picking one hands the session off to that agent in place: same session, title and transcript, and the agent starts from the summary.
 
 - **It's one way for now.** A session on another runtime can't switch back to Rho or to another agent. Start a new session instead.
 - **The agent can't run every permission mode.** If it can't run the session's, the session moves to the closest stricter mode it can, and the handoff says so. If it has none as strict, the switch is refused, as [Devin](#devin-in-bypass) refuses any but Bypass.

@@ -11,7 +11,8 @@ use std::{
 use rho_ui_core::{fake_daemon::HostMethods, MAX_SHELLS};
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Script},
-    Daemon, DaemonError, DaemonEvents, ForgeFetchError, Host, HostError, HostFile, Shells,
+    Daemon, DaemonError, DaemonEvents, ForgeFetchError, FsWriteOver, Host, HostError, HostFile,
+    HostWrite, Shells,
 };
 use smol::block_on;
 
@@ -100,6 +101,27 @@ fn a_streamed_read_comes_whole_or_too_large() {
         // Room for either path and its NUL, but not both.
         let cut = host.files(folder.path(), 7).await.unwrap();
         assert_eq!((cut.paths.len(), cut.truncated), (1, true));
+    });
+}
+
+/// A text over what one message holds is refused before any of it goes, so
+/// the connection, which the daemon would end over it, stays.
+#[test]
+fn a_text_too_long_to_send_is_refused_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, _events, host) = connect(&fake).await;
+        assert!(daemon.info().writes_files());
+        let write = |text: String| host.write(folder.path(), "new", text, FsWriteOver::Nothing);
+        // Each quote travels as two characters.
+        let refused = write("\"".repeat(9 << 20)).await;
+        assert!(
+            matches!(refused, Err(HostError::TooLong { limit, .. }) if limit == 16 << 20),
+            "{refused:?}"
+        );
+        assert_eq!(write("short".to_owned()).await, Ok(HostWrite::Written));
+        assert_eq!(std::fs::read(folder.path().join("new")).unwrap(), b"short");
     });
 }
 

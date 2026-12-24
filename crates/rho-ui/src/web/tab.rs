@@ -1,17 +1,22 @@
-//! What this tab takes up again when it reloads: the messages not sent and
-//! what was on screen, in a state database of its own, kept in the tab's
-//! `sessionStorage`. Other tabs and the desktop app have theirs.
+//! What this tab takes up again when it reloads: the messages not sent, the
+//! text typed in files and what was on screen, in a state database of its
+//! own, kept in the tab's `sessionStorage`. Other tabs and the desktop app
+//! have theirs.
 
-use std::{cell::Cell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use gpui_kit::App;
+use gpui_kit::{App, AsyncApp};
 use web_sys::{Event, Storage, VisibilityState};
 
 use super::files::{document, listen_to, page_app};
 use crate::{
     app::{Kept, Tab},
-    store::{Key, StateDb, WITHOUT_ATTACHMENTS},
+    store::{Key, StateDb, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
 };
 
 /// The key the tab keeps the database under, as base64.
@@ -29,6 +34,8 @@ thread_local! {
     static WAITS: Cell<bool> = const { Cell::new(false) };
     /// The page loads itself anew, having said what that costs.
     static RELOADS: Cell<bool> = const { Cell::new(false) };
+    /// The app, from when it opens.
+    static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
 }
 
 /// The tab, for the app.
@@ -55,7 +62,9 @@ pub(super) fn reloads() -> bool {
 /// still in the sidebar.
 ///
 /// Each write to it is kept: while the page shows, but for what is attached,
-/// so that typing stays smooth, and in a hidden page all of it.
+/// so that typing stays smooth, and in a hidden page all of it. With text
+/// typed in files that took 3 ms for 64 KiB, 27 ms for 1 MiB and 79 ms for
+/// 3 MiB, most a second after a change, in Chromium.
 fn open(window: &web_sys::Window) -> StateDb {
     let storage = storage();
     let kept = storage
@@ -91,15 +100,15 @@ fn open(window: &web_sys::Window) -> StateDb {
             if is_hidden() {
                 keep(&own);
             } else {
-                put(&own, WITHOUT_ATTACHMENTS);
+                keep_text(&own);
             }
         });
     })
 }
 
 /// Marks that the app opens now, and has the tab keep all of its database as
-/// the page is hidden, or goes as it reloads, for as long as it is open. A phone may drop a hidden page
-/// without another word.
+/// the page is hidden, or goes as it reloads, for as long as it is open. A
+/// phone may drop a hidden page without another word.
 pub(super) fn listen(cx: &App) {
     let Some((window, document)) = web_sys::window().zip(document()) else {
         return;
@@ -113,6 +122,7 @@ pub(super) fn listen(cx: &App) {
     })
     .detach();
     let app = cx.to_async();
+    APP.set(Some(app.clone()));
     listen_to(&window, "pagehide", {
         let app = app.clone();
         move |_: Event| {
@@ -135,17 +145,43 @@ fn keep_all(cx: &mut App) {
     }
 }
 
-/// Keeps all of `own`, or what isn't attached where that takes too much
-/// room.
+/// Keeps all of `own`, or as much as the tab has room for: attachments go
+/// first, then what was typed in files.
 fn keep(own: &StateDb) -> Kept {
-    WAITS.set(false);
     if put(own, "") {
-        Kept::All
-    } else if put(own, WITHOUT_ATTACHMENTS) {
+        tell(Kept::All)
+    } else {
+        keep_text(own)
+    }
+}
+
+/// Keeps what was typed in `own`, without the attachments.
+fn keep_text(own: &StateDb) -> Kept {
+    tell(if put(own, WITHOUT_ATTACHMENTS) {
         Kept::WithoutFiles
+    } else if put(own, WITHOUT_LARGE) {
+        Kept::WithoutEdits
     } else {
         Kept::Nothing
-    }
+    })
+}
+
+/// Tells the app what the tab `kept`, once it is done with what it does now.
+fn tell(kept: Kept) -> Kept {
+    WAITS.set(false);
+    APP.with_borrow(|app| {
+        let Some(app) = app.clone() else {
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                if let Some(page) = page_app(cx) {
+                    page.update(cx, |page, cx| page.tab_kept(kept, cx));
+                }
+            });
+        });
+    });
+    kept
 }
 
 /// Puts `own` in the tab's storage but for what `leave_out` deletes, in

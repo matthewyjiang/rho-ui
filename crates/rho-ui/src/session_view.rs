@@ -1872,7 +1872,7 @@ impl SessionView {
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
                 let from = if kept == 0 {
-                    self.surfaces = Surfaces::default();
+                    self.surfaces.replay();
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1911,7 +1911,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces = Surfaces::default();
+                self.surfaces.replay();
                 Loading::Attaching
             }
         };
@@ -3008,21 +3008,28 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.finished(&self.session, cx);
             self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let _ = panel.update(cx, |panel, cx| panel.sending(target, cx));
+        let Ok(pending) = panel.update(cx, |panel, cx| {
+            panel.sending(target, &mut self.surfaces.receipts, &self.session, cx)
+        }) else {
+            self.surfaces.finished(&self.session, cx);
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let _ = panel.update(cx, SurfacePanel::sent);
+                pending.finish(sent.as_ref().copied());
+                this.surfaces.finished(&this.session, cx);
+                let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => this.surfaces.sent(&action),
+                    Ok(()) => (),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
@@ -4334,6 +4341,7 @@ impl Render for SessionView {
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
+            .child(self.surfaces.watch_pointer())
             .child(self.render_footer(cx))
             .child(self.focus.first_letter())
             .on_prepaint({

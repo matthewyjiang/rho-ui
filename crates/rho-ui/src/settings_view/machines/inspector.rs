@@ -321,10 +321,10 @@ fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
         return;
     }
     let lost = if bridge {
-        "its settings, projects, drafts and pairing, and closes its terminals. You'll need to pair \
-         it again to add it back"
+        "its settings, projects, drafts, unsaved file edits and pairing, and closes its \
+         terminals. You'll need to pair it again to add it back"
     } else {
-        "its settings, projects and drafts, and closes its terminals"
+        "its settings, projects, drafts and unsaved file edits, and closes its terminals"
     };
     let id = id.clone();
     Confirmation {

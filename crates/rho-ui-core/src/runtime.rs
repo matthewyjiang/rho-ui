@@ -1,5 +1,5 @@
 //! What runs a session's turns: rho's own loop, or Claude Code,
-//! Antigravity or Devin over ACP. [`crate::Daemon::list_runtimes`] lists the
+//! Antigravity, Devin or Kiro over ACP. [`crate::Daemon::list_runtimes`] lists the
 //! runtimes a new session may run on, each with the models it offers and
 //! why this machine can't run it, if it can't (`rho/runtime/list`). A
 //! loaded session says what runs it, and what it can't do and why, in its
@@ -32,6 +32,8 @@ pub enum Runtime {
     /// Devin, in Devin Cloud, running rho's built-in session agent for it
     /// (rho 3.18).
     Devin,
+    /// Kiro, through its CLI, running rho's built-in session agent for it.
+    Kiro,
 }
 
 impl Runtime {
@@ -43,6 +45,7 @@ impl Runtime {
             Self::ClaudeCode => "Claude Code",
             Self::Antigravity => "Antigravity",
             Self::Devin => "Devin",
+            Self::Kiro => "Kiro",
         }
     }
 
@@ -60,6 +63,7 @@ impl Runtime {
             Self::ClaudeCode => "claude-cli",
             Self::Antigravity => "antigravity",
             Self::Devin => "devin",
+            Self::Kiro => "kiro",
         }
     }
 
@@ -70,6 +74,7 @@ impl Runtime {
             AgentRuntime::ClaudeCli => Some(Self::ClaudeCode),
             AgentRuntime::Antigravity => Some(Self::Antigravity),
             AgentRuntime::Devin => Some(Self::Devin),
+            AgentRuntime::Kiro => Some(Self::Kiro),
             _ => None,
         }
     }
@@ -80,6 +85,7 @@ impl Runtime {
             Self::ClaudeCode => AgentRuntime::ClaudeCli,
             Self::Antigravity => AgentRuntime::Antigravity,
             Self::Devin => AgentRuntime::Devin,
+            Self::Kiro => AgentRuntime::Kiro,
         }
     }
 }

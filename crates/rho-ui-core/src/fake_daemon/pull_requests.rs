@@ -294,7 +294,10 @@ impl State {
             .and_then(|id| self.pull_requests.details.get(&id).cloned())
             .map(|mut detail| {
                 // An older rho says nothing of what can be done to it.
-                if self.host.methods != HostMethods::Served {
+                if !matches!(
+                    self.host.methods,
+                    HostMethods::Served | HostMethods::NoWrite
+                ) {
                     detail.actions.clear();
                 }
                 Box::new(detail)

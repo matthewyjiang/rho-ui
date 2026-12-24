@@ -114,8 +114,10 @@ use crate::{
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
+    status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
+    unsaved_files::{Saved, UnsavedFiles},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Choice, Push, Room, Side, Squeeze},
     workspaces::Workspaces,
@@ -649,6 +651,7 @@ fn browser_tab(view: &WeakEntity<SessionView>, cx: &mut Context<'_, RightPanel>)
 pub(crate) struct RightPanel {
     /// Where surfaces read the session's machine.
     workspaces: Entity<Workspaces>,
+    unsaved: Entity<UnsavedFiles>,
     /// Each session's tabs, from the first time it is on screen. They live
     /// on while others show, a terminal's shells too.
     sets: HashMap<SessionKey, TabSet>,
@@ -675,6 +678,7 @@ pub(crate) struct RightPanel {
 impl RightPanel {
     pub(crate) fn new(
         workspaces: Entity<Workspaces>,
+        unsaved: Entity<UnsavedFiles>,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
         cx: &mut Context<'_, Self>,
@@ -684,8 +688,13 @@ impl RightPanel {
             this.offer_agents(cx);
             cx.notify();
         });
+        // Its tabs' dots.
+        cx.observe(&unsaved, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&unsaved, |this, _, _: &Saved, cx| this.read_changes(cx))
+            .detach();
         Self {
             workspaces,
+            unsaved,
             sets: HashMap::new(),
             session: None,
             hovered: None,
@@ -1041,6 +1050,16 @@ impl RightPanel {
         }
     }
 
+    /// Reads what Changes shows again, as a file was saved. Those of the
+    /// sessions not on screen are read as they show.
+    fn read_changes(&self, cx: &mut Context<'_, Self>) {
+        for tab in self.set().into_iter().flat_map(|set| &set.tabs) {
+            if let Tab::Diff(diff) = tab {
+                diff.update(cx, DiffSurface::reload);
+            }
+        }
+    }
+
     /// The surfaces the session on screen can open here, with a tab or
     /// without ([`TabSet::tools`]).
     pub(crate) fn tools(&self, cx: &App) -> Vec<Surface> {
@@ -1233,7 +1252,8 @@ impl RightPanel {
             Surface::Background => Tab::Background,
             Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, cx))),
             Surface::Files => {
-                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, cx)))
+                let unsaved = self.unsaved.clone();
+                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, unsaved, place, links, cx)))
             }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
@@ -1488,6 +1508,26 @@ impl RightPanel {
         self.set()?.active_tab()
     }
 
+    /// The Files tab on screen, if it shows a file.
+    fn shown_file(&self, cx: &App) -> Option<&Entity<FilesSurface>> {
+        match self.active_tab()? {
+            Tab::Files(files) => files.read(cx).has_file().then_some(files),
+            _ => None,
+        }
+    }
+
+    /// Whether it shows a file, for the key that saves.
+    pub(crate) fn shows_file(&self, cx: &App) -> bool {
+        self.shown_file(cx).is_some()
+    }
+
+    /// Saves the file it shows, if that has unsaved text.
+    pub(crate) fn save_file(&self, cx: &mut App) {
+        if let Some(files) = self.shown_file(cx).cloned() {
+            files.update(cx, FilesSurface::save_edits);
+        }
+    }
+
     /// Runs `shortcut` on the terminal with the keyboard, or else the one
     /// under the pointer, in the tab on screen. Returns whether there was
     /// one, so the key otherwise goes on as if unbound.
@@ -1589,6 +1629,15 @@ impl RightPanel {
             Tab::Files(files) => files.read(cx).open_file_text(cx),
             _ => None,
         })
+    }
+
+    /// The editor of that file, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_editor(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.shown_file(cx)?.read(cx).file_editor()
     }
 
     /// What the Diff surface draws at the top of its view, a line or a
@@ -1765,6 +1814,12 @@ impl RightPanel {
         let key = tab.key();
         let (surface, id) = (key.surface, key.id());
         let label = tab.label(cx);
+        let unsaved = matches!(tab, Tab::Files(files) if files.read(cx).holds_unsaved(cx));
+        let said = if unsaved {
+            format!("{label}, unsaved changes").into()
+        } else {
+            label.clone()
+        };
         // × replaces the icon while hovered, so the tab keeps its width.
         let close = self.session.as_ref().filter(|_| self.hovered == Some(key));
         let lead = if let Some((session, _)) = close {
@@ -1787,7 +1842,13 @@ impl RightPanel {
                 }))
                 .into_any_element()
         } else {
-            Icon::new(surface.icon()).small().into_any_element()
+            let icon = Icon::new(surface.icon()).small();
+            if unsaved {
+                let dot = Mark::Dot(cx.theme().primary);
+                StatusMark::new(icon, dot).into_any_element()
+            } else {
+                icon.into_any_element()
+            }
         };
         let view = cx.entity().downgrade();
         let selected = set.active == Some(key);
@@ -1798,7 +1859,7 @@ impl RightPanel {
             .when(carried == Some(key), |button| {
                 button.bg(gpui_kit::transparent_black())
             })
-            .accessibility_label(label.clone())
+            .accessibility_label(said)
             .child(
                 // As big as the close button it holds: Kit's xsmall icon
                 // button, 1.25 rem (`button.rs`, `Size::XSmall => size_5`).

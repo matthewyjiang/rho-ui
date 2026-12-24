@@ -103,9 +103,11 @@ use crate::{
     store::{Key, StateDb},
     time,
     title_bar::TOP_ROW_REMS,
+    unsaved_files::UnsavedFiles,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Push, Room, Side},
+    words::counted,
     workspaces::{Workspace, Workspaces},
 };
 
@@ -457,6 +459,8 @@ pub(crate) struct SidebarView {
     /// Each active row's PR, which its branch line marks, and whether its
     /// agent watches one, which its status says.
     prs: Entity<PullRequests>,
+    /// What a session's delete leaves in its folder.
+    unsaved_files: Entity<UnsavedFiles>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
     folds: SectionFolds,
@@ -509,6 +513,8 @@ pub(crate) struct SidebarModels {
     pub(crate) projects: Entity<Projects>,
     /// Each active row's PR.
     pub(crate) prs: Entity<PullRequests>,
+    /// What a session's delete leaves in its folder.
+    pub(crate) unsaved_files: Entity<UnsavedFiles>,
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
@@ -543,6 +549,7 @@ impl SidebarView {
             updates,
             projects,
             prs,
+            unsaved_files,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
         let cursor = RowCursor::new(cx);
@@ -609,6 +616,7 @@ impl SidebarView {
             updates,
             projects,
             prs,
+            unsaved_files,
             layout: state.layout,
             saved_filter: state.filter,
             folds: state.folds,
@@ -800,6 +808,14 @@ impl SidebarView {
         self.list
             .set_jobs(machine, jobs, TurnInstant::now(), time::now_unix());
         self.rebuild(cx);
+    }
+
+    /// `machine`'s daemon refused to list its saved sessions: see
+    /// [`SessionList::list_refused`].
+    pub(crate) fn list_refused(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.list.list_refused(machine) {
+            self.rebuild(cx);
+        }
     }
 
     /// `machine` connects anew: see [`SessionList::jobs_unheard`].
@@ -3401,6 +3417,7 @@ fn copy_menu(
 /// keyboard to `back` once answered.
 fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
+    let place = Place::new(id.machine.clone(), row.cwd.clone());
     PopupMenuItem::new("Delete…")
         .icon(Icon::new(Lucide::Trash))
         .disabled(row.busy)
@@ -3409,11 +3426,24 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle)
             // A dialog gives it back to what has it now: the menu, which is
             // closing.
             window.focus(&back, cx);
+            let unsaved = view.upgrade().map_or(0, |view| {
+                let files = view.read(cx).unsaved_files.read(cx);
+                files.listed_in(&place).len()
+            });
+            let consequence = if unsaved == 0 {
+                "This can't be undone.".to_owned()
+            } else {
+                let files = counted(unsaved, "file");
+                format!(
+                    "This can't be undone. Unsaved edits in {files} stay, and show in any session \
+                     in this folder."
+                )
+            };
             Confirmation {
                 icon: Lucide::Trash,
                 stakes: Stakes::Loss,
                 title: format!("Delete “{title}”?").into(),
-                consequence: "This can't be undone.".into(),
+                consequence: consequence.into(),
                 confirm: "Delete".into(),
             }
             .ask(window, cx, move |_, cx| {

@@ -19,4 +19,4 @@ If exactly one child needs you, the starter’s activity opens that child direct
 - **A message another session sent**, as a worker does to its lead, shows among the cards rather than as one of yours. So does one Rho wrote itself, as when it continues a turn a restart cut short. Neither can be edited, but you can rewind to before it.
 - **A child session runs as its runtime's own session agent**, so Rho UI names its agent only when it is a Rho agent other than the default, such as a lead.
 
-A session whose starter isn't listed, because it was deleted or is a fork, shows on its own.
+A session whose starter isn't listed, because it was deleted or is a fork, shows on its own. A busy machine can take a while to list its sessions after Rho UI connects; until that first list comes, a child at work whose starter isn't listed yet stays out of the inbox, rather than showing on its own. A child that needs you, as for an approval or a question, shows at once.

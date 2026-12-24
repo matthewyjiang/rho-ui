@@ -20,7 +20,7 @@ A template is a prompt you send by name: `/prompt:review` sends the text of `rev
 
 - **Names** use letters, numbers, `-` and `_`, and can't be the name of one of Rho's own commands. Upper and lower case count as the same name.
 - **Arguments** are the words after the command. `$1` and `$2` take one each, and `$ARGUMENTS` takes them all. A template with none of these gets the words added at its end.
-- **Only sessions on Rho expand them.** Claude Code, Antigravity and Devin sessions don't list templates, and get `/prompt:review` as you typed it.
+- **Only sessions on Rho expand them.** Sessions on another runtime don't list templates, and get `/prompt:review` as you typed it.
 
 When several templates share a name, the first of these is used:
 

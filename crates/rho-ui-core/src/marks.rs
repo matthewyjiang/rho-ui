@@ -2,7 +2,7 @@
 //! for that runtime's models, keyed on the provider id each
 //! [`ModelRef`](crate::ModelRef) carries and never on a display name.
 //! GUI-free, so rho-ui and rho-mobile draw the same marks; each app bundles
-//! the assets, from lobe-icons (MIT), filed by [`Mark::name`].
+//! the assets, all but Kiro's from lobe-icons (MIT), filed by [`Mark::name`].
 
 use crate::{ProviderEntry, Runtime};
 
@@ -49,6 +49,9 @@ pub enum Mark {
     Antigravity,
     /// For the Devin runtime.
     Devin,
+    /// For the Kiro runtime: a neutral mark of rho-ui's own, not from
+    /// lobe-icons, as Kiro's brand rules keep its logo for itself.
+    Kiro,
 }
 
 impl Mark {
@@ -76,6 +79,7 @@ impl Mark {
             Self::Claude => "claude",
             Self::Antigravity => "antigravity",
             Self::Devin => "devin",
+            Self::Kiro => "kiro",
         }
     }
 
@@ -107,6 +111,7 @@ impl Mark {
             "claude-code" => Self::Claude,
             "antigravity" => Self::Antigravity,
             "devin" => Self::Devin,
+            "kiro" => Self::Kiro,
             _ => return None,
         })
     }
@@ -120,6 +125,7 @@ impl Runtime {
             Self::ClaudeCode => Some(Mark::Claude),
             Self::Antigravity => Some(Mark::Antigravity),
             Self::Devin => Some(Mark::Devin),
+            Self::Kiro => Some(Mark::Kiro),
         }
     }
 }

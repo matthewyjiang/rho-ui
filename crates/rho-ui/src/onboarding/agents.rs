@@ -25,7 +25,12 @@ impl Global for SetupAgents {}
 
 impl SetupAgents {
     pub(crate) fn load(db: &StateDb) -> Self {
-        let agents = [Runtime::ClaudeCode, Runtime::Antigravity, Runtime::Devin];
+        let agents = [
+            Runtime::ClaudeCode,
+            Runtime::Antigravity,
+            Runtime::Devin,
+            Runtime::Kiro,
+        ];
         let by_machine = db
             .get(Key::SetupAgents)
             .unwrap_or_default()

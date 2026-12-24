@@ -29,13 +29,13 @@ use futures::channel::oneshot;
 use rho_protocol::ClientEnvironment;
 use rho_protocol::{
     methods::{self, Method},
-    Client, ClientError, DaemonFeature, FsIsFileParams, FsLookParams, FsLookResponse,
-    FsMakeFolderParams, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, HostInfo,
-    HostInfoParams, HostPath, HostStreamCloseParams, HostStreamEnd, HostStreamId,
-    HostStreamReadParams, FS_READ_INLINE_MAX_BYTES,
+    Client, ClientError, DaemonFeature, FrameError, FsIsFileParams, FsLookParams, FsLookResponse,
+    FsMakeFolderParams, FsRead, FsReadContent, FsReadParams, FsRemoveEmptyFolderParams, FsWrite,
+    FsWriteOver, FsWriteParams, HostInfo, HostInfoParams, HostPath, HostStreamCloseParams,
+    HostStreamEnd, HostStreamId, HostStreamReadParams, FS_READ_INLINE_MAX_BYTES,
 };
 
-use crate::{daemon::MACHINE_DEADLINE, exec, DaemonError};
+use crate::{daemon::MACHINE_DEADLINE, exec, prompt::mebibytes, DaemonError};
 
 mod forge;
 mod git;
@@ -80,9 +80,38 @@ pub enum HostError {
     /// A path that isn't UTF-8, which no host call can name.
     #[error("{} isn't UTF-8, so Rho can't look at it", .0.display())]
     Unnamable(PathBuf),
+    /// A text over what one message to the daemon holds.
+    #[error(
+        "The text is {} as Rho gets it. The limit is {}.",
+        mebibytes(*.observed),
+        mebibytes(*.limit)
+    )]
+    TooLong {
+        /// The most bytes a message holds.
+        limit: usize,
+        /// How many this one would take.
+        observed: usize,
+    },
     /// An answer this rho-ui can't read, as a newer daemon's.
     #[error("Rho answered in a way Rho UI doesn't know; update Rho UI.")]
     Unknown,
+}
+
+impl HostError {
+    /// Whether the call may have been carried out, with its answer lost on
+    /// the way.
+    #[must_use]
+    pub fn loses_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::Daemon(
+                DaemonError::Closed
+                    | DaemonError::Unreachable(_)
+                    | DaemonError::Offline(_)
+                    | DaemonError::Stopping(_)
+            )
+        )
+    }
 }
 
 impl From<ClientError> for HostError {
@@ -111,12 +140,38 @@ pub enum HostFile {
     Gone,
 }
 
+/// How [`Host::write`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostWrite {
+    /// The file holds the text: written now, or found to hold it already.
+    Written,
+    /// Something other than what the caller said is there; nothing was
+    /// written.
+    Changed,
+    /// The caller said a file is there, and none is; nothing was written.
+    Gone,
+}
+
 /// A file [`Host::read_whole`] reads, piece by piece as it comes, so a
 /// caller can write it out and tell how far along it is. Dropping it
 /// closes its stream, which stops the read on the machine.
 pub struct WholeFile {
     size: u64,
     rest: Rest,
+}
+
+/// The SHA-256 of `bytes`, in lowercase hex, which names a version of a
+/// file a save replaces.
+#[must_use]
+pub fn file_digest(bytes: &[u8]) -> String {
+    use sha2::{Digest as _, Sha256};
+    use std::fmt::Write as _;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(bytes) {
+        // Writing to a String can't fail.
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 /// What of a [`WholeFile`] is still to come.
@@ -429,6 +484,37 @@ impl Host {
         })
         .await
         .map_err(HostError::from)
+    }
+
+    /// Saves `text` as the whole file at `path`, from `folder` when
+    /// relative, if what is there is what `over` says. Call it only of a
+    /// daemon that serves it ([`crate::DaemonInfo::writes_files`]).
+    ///
+    /// # Errors
+    ///
+    /// Fails if `folder` isn't UTF-8 or a folder, the file can't be
+    /// written, `text` is too long for one message to the daemon, or the
+    /// connection is gone, which may be after the text was written
+    /// ([`HostError::loses_answer`]).
+    pub async fn write(
+        &self,
+        folder: &Path,
+        path: &str,
+        text: String,
+        over: FsWriteOver,
+    ) -> Result<HostWrite, HostError> {
+        let params = FsWriteParams::new(host_path(folder)?, HostPath::new(path), text, over);
+        match self.client.request::<methods::FsWriteMethod>(&params).await {
+            Ok(FsWrite::Written { .. }) => Ok(HostWrite::Written),
+            Ok(FsWrite::Changed) => Ok(HostWrite::Changed),
+            Ok(FsWrite::Gone) => Ok(HostWrite::Gone),
+            Ok(_) => Err(HostError::Unknown),
+            // Found before any of it was sent.
+            Err(ClientError::Frame(FrameError::LineTooLong { limit, observed })) => {
+                Err(HostError::TooLong { limit, observed })
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     /// Which of `paths`, absolute, are files, through any symlink, in

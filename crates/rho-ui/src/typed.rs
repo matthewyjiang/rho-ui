@@ -3,6 +3,9 @@
 //! ([`crate::unsent`]). rho-ui's restart into its update waits while a view
 //! holds some, and a page asks before it loads itself anew. A field of
 //! one line isn't asked unless its view registers ([`waits_while`]).
+//!
+//! Text in the Files panel is kept, and registers only for when it isn't, or
+//! is being saved ([`crate::unsaved_files`]).
 
 use std::rc::{Rc, Weak};
 

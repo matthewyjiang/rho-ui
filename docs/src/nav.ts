@@ -40,7 +40,10 @@ export const sidebar = [
       ]),
       { label: 'Attachments', slug: 'guide/attachments' },
       { label: 'Commands and skills', slug: 'guide/commands' },
-      { label: 'Claude Code, Antigravity and Devin', slug: 'guide/runtimes' },
+      topic('Claude Code, Antigravity and previews', 'guide/runtimes', [
+        { label: 'Devin', slug: 'guide/devin' },
+        { label: 'Kiro', slug: 'guide/kiro' },
+      ]),
       { label: "Claude Code's adapter", slug: 'guide/claude-code-adapter' },
       { label: 'Switching models', slug: 'guide/switching-models' },
     ],

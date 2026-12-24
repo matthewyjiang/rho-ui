@@ -160,6 +160,49 @@ def test_a_reload_keeps_the_session_and_what_is_typed(page, daemon):
     assert daemon.prompts("tally") == 0
 
 
+@on_each_computer
+def test_a_file_is_edited_and_saved(page, machine):
+    file = machine.folder / "notes.txt"
+    # A byte order mark, line ends, scripts and a last line the page must keep.
+    before = "\ufeffone\r\n\u4e2d\u6587 \u0639\u0631\u0628\u064a\r\nlast".encode()
+    file.write_bytes(before)
+    asked = []
+    page.tab.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.accept()))
+
+    def show():
+        page.click("files-entry-notes.txt")
+        left, top, *_ = page.wait_still("its text", lambda: page.find("files-text"))["box"]
+        page.tab.mouse.click(left + 150, top + 12)
+        page.press("End")
+
+    open_session(page, "files")
+    show()
+    # Nothing to save: the browser doesn't offer to save the page either.
+    page.press("Mod+s")
+    page.press("Tab")
+    page.wait("the tab typed", lambda: page.find("files-unsaved"))
+    page.press("Mod+z")
+    page.wait("the undo", lambda: not page.find("files-unsaved"))
+    assert file.read_bytes() == before
+    page.type("+")
+    page.wait("the edit", lambda: page.find("files-unsaved"))
+    kept = "atob(sessionStorage.getItem('rho-ui-tab') ?? '').includes('notes.txt')"
+    page.wait("the tab to keep it", lambda: page.tab.evaluate(kept))
+    # A page that stops, or that a phone drops, keeps nothing more.
+    page.tab.evaluate("Storage.prototype.setItem = () => {}")
+    page.reload()
+    assert asked == ["beforeunload"]
+    page.wait("the session again", lambda: page.says("Done."))
+    if not page.find("open-surface-files"):
+        page.click("toggle-right-panel")
+    page.click("open-surface-files")
+    show()
+    page.wait("the edit again", lambda: page.find("files-unsaved"))
+    page.press("Mod+s")
+    page.wait("the save", lambda: not page.find("files-unsaved"))
+    assert file.read_bytes() == before.replace(b"one", b"one+")
+
+
 def test_a_page_that_stopped_as_it_opened_reopens_nothing(page):
     open_session(page)
     page.type("not sent yet")

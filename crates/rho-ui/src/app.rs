@@ -72,7 +72,6 @@ pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
 mod page;
-#[cfg(any(target_family = "wasm", test))]
 pub(crate) use page::Kept;
 pub(crate) use page::Tab;
 mod relist;
@@ -124,13 +123,14 @@ use crate::{
     settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
     transcript::Beside,
+    unsaved_files::UnsavedFiles,
     unsent::DraftId,
     updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SearchSessions,
+    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SaveFile, SearchSessions,
     ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
@@ -668,6 +668,7 @@ pub(crate) struct RhoApp {
     drafts: Vec<OpenDraft>,
     /// What is typed in the drafts and sessions, kept across runs.
     unsent: unsent::Saving,
+    unsaved_files: Entity<UnsavedFiles>,
     pane: Pane,
     limits: Option<limits::Limits>,
     /// A Restart or Stop waits for the daemon's status before it asks;
@@ -723,7 +724,7 @@ impl RhoApp {
         launch: LaunchConfig,
         sidebar: SidebarState,
         projects: Projects,
-        db: crate::store::StateDb,
+        db: &crate::store::StateDb,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -735,13 +736,13 @@ impl RhoApp {
         // Empty until `sync_machines` connects to each.
         let machines = cx.new(|_| Machines::default());
         let installs = cx.new(|_| Installs::new(machines.clone()));
-        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
-        let updates =
-            cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
-        cx.set_global(AppUpdates(updates.clone()));
+        let (app_update, updates) = Self::follow_updates(&launch, &installs, &machines, cx);
         let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
+        let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
+        let unsaved_files =
+            cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -750,6 +751,7 @@ impl RhoApp {
                 updates: updates.clone(),
                 projects: projects.clone(),
                 prs: prs.clone(),
+                unsaved_files: unsaved_files.clone(),
             };
             SidebarView::new(models, sidebar, window, cx)
         });
@@ -758,13 +760,12 @@ impl RhoApp {
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
         let auths = cx.new(|_| Auths::default());
-        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, &db, cx);
+        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, db, cx);
         let (onboarding, onboarding_subscriptions) =
             Self::follow_onboarding(&rho_settings, &auths, &installs, &machines, window, cx);
         let notifier = launch.notifier.clone();
-        let panel =
-            cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
-        let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
+        let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
+        let panel = cx.new(|cx| RightPanel::new(spaces, unsaved, prs.clone(), sidebar.clone(), cx));
         let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
@@ -795,6 +796,7 @@ impl RhoApp {
             views: views::Views::default(),
             drafts: Vec::new(),
             unsent: unsent::Saving::default(),
+            unsaved_files,
             pane: Pane::Empty,
             limits: None,
             asking: false,
@@ -813,13 +815,19 @@ impl RhoApp {
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
         };
-        app.answer_notifications(window, cx);
+        app.start(window, cx);
+        app
+    }
+
+    /// Begins its work, once it is all there.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.answer_notifications(window, cx);
+        Self::keep_save_key(cx);
         // A page can open behind another, and nothing says so later.
         #[cfg(target_family = "wasm")]
-        app.focus_changed(Focus::of(window), cx);
-        app.sync_machines(window, cx);
-        app.resume(window, cx);
-        app
+        self.focus_changed(Focus::of(window), cx);
+        self.sync_machines(window, cx);
+        self.resume(window, cx);
     }
 
     /// Makes what other views use of `launch` global.
@@ -827,6 +835,20 @@ impl RhoApp {
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
         cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
+    }
+
+    /// Follows rho-ui's own update, and each machine's Rho's with it.
+    fn follow_updates(
+        launch: &LaunchConfig,
+        installs: &Entity<Installs>,
+        machines: &Entity<Machines>,
+        cx: &mut App,
+    ) -> (Entity<AppUpdate>, Entity<Updates>) {
+        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
+        let updates =
+            cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
+        cx.set_global(AppUpdates(updates.clone()));
+        (app_update, updates)
     }
 
     /// Takes up what earlier runs left: the unsent messages, and the
@@ -921,7 +943,7 @@ impl RhoApp {
             });
             self.forget_sessions(&gone.machine, window, cx);
             self.drop_drafts(&gone.machine, window, cx);
-            self.forget_unsent_on(&gone.machine);
+            self.forget_unsent_on(&gone.machine, cx);
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
             settings_view::Places::forget(&gone.machine, cx);
@@ -2242,7 +2264,11 @@ impl RhoApp {
                     }
                     // The event pump reports the connection's end.
                     Err(DaemonError::Closed) => return None,
-                    Err(error) => (Some(error.to_string().into()), 0),
+                    Err(error) => {
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.list_refused(&id, cx));
+                        (Some(error.to_string().into()), 0)
+                    }
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
                 Some((read, relist_after(sessions, took)))
@@ -3624,6 +3650,24 @@ impl RhoApp {
         }
     }
 
+    /// Whether the right panel shows a file, whose key to save it is then, in
+    /// place of a browser's.
+    fn shows_file(&self, cx: &App) -> bool {
+        self.limits.is_none() && PanelLayout::get(cx) && self.panel.read(cx).shows_file(cx)
+    }
+
+    /// Keeps the key that saves from a browser in a dialog too, which is no
+    /// place to save the file behind it from.
+    fn keep_save_key(cx: &mut Context<'_, Self>) {
+        let app = cx.weak_entity();
+        App::on_action(cx, move |_: &SaveFile, cx| {
+            let shows = app.upgrade().is_some_and(|app| app.read(cx).shows_file(cx));
+            if !shows {
+                cx.propagate();
+            }
+        });
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn leave_session(&self, cx: &mut Context<'_, Self>) {
         if let Pane::Session(view) = &self.pane {
@@ -4568,6 +4612,12 @@ impl RhoApp {
             .find(&[place])
             .and_then(|ix| workspaces.get(ix).icon.clone())
     }
+    /// Whether the sidebar's list has session `id` at work, shown or not,
+    /// for UI tests.
+    pub(crate) fn listed_busy(&self, id: &SessionKey, cx: &App) -> bool {
+        let list = self.sidebar.read(cx).list();
+        list.row(id).is_some_and(|row| !row.activity.is_idle())
+    }
     /// Every session the sidebar lists, with the session it folds under,
     /// for UI tests.
     pub(crate) fn listed_sessions(&self, cx: &App) -> Vec<(SessionKey, Option<SessionKey>)> {
@@ -4591,6 +4641,14 @@ impl RhoApp {
     /// shows, for UI tests.
     pub(crate) fn open_file(&self, cx: &App) -> Option<(String, String)> {
         self.panel.read(cx).open_file(cx)
+    }
+    /// The editor of that file, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_editor(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.panel.read(cx).file_editor(cx)
     }
     /// What the right panel's Diff surface draws at the top of its view, a
     /// line or a file's path, and the files it shows folded, for UI tests.
@@ -4716,6 +4774,13 @@ impl RhoApp {
                     this.terminal_shortcut(*shortcut, window, cx);
                 }),
             )
+            .on_action(cx.listener(|this, _: &SaveFile, _, cx| {
+                if this.shows_file(cx) {
+                    this.panel.update(cx, |panel, cx| panel.save_file(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
             // Here, as GPUI tells only the focused element and those around it.
             .on_modifiers_changed(cx.listener(|this, _, _, cx| {
                 this.panel
