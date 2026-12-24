@@ -1362,10 +1362,15 @@ impl Transcript {
         Some(change)
     }
 
+    /// Whether the opener of any turn is loaded.
+    pub(crate) fn has_turns(&self) -> bool {
+        !self.timeline.turns().is_empty()
+    }
+
     /// Those of `entries` that are the running turn's, its opener first; none
     /// before that came. One so long that its opener isn't loaded yet has all.
     pub(crate) fn running<'a>(&self, entries: &'a [Entry]) -> &'a [Entry] {
-        if self.timeline.turns().is_empty() {
+        if !self.has_turns() {
             return entries;
         }
         let opener = (self.clock.running_turn())

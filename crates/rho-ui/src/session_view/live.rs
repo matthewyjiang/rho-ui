@@ -127,7 +127,7 @@ impl SessionView {
         };
         State {
             now,
-            since: self.busy_since,
+            since: self.transcript.running_since(),
             ended_above: self.ended_above,
             scrolled_up: self.transcript.scroller().read(cx).is_scrolled_up(),
             foot: self.transcript.foot(),

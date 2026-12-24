@@ -9,7 +9,7 @@
 //! itself ([`Entry::Wake`]); a UI can fold a turn's working once it
 //! finishes.
 
-use std::{ops::Range, path::Path, time::Duration};
+use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
 
 use crate::{CutShort, Entry, Message, SessionId, ToolCall, ToolKind, ToolStatus};
 
@@ -195,11 +195,11 @@ impl Timeline {
         Some(first..first + last + 1)
     }
 
-    /// How long `turn` worked, by the daemon's clock: from when it began, as its prompt or wake says, to the last
-    /// time the daemon sent of its replies, thoughts or calls, or to when
-    /// it was cut short ([`Self::cut_short`]). Live and
-    /// replayed alike, whoever began the turn and whichever client watched
-    /// it; a replay's times are to the second. `None` when the daemon said
+    /// How long `turn` worked, by the daemon's clock: from when it began, as
+    /// its prompt or wake says, to the last time the daemon sent of its
+    /// replies, thoughts or calls, or to when it was cut short
+    /// ([`Self::cut_short`]). Live and replayed alike, whoever began the turn
+    /// and whichever client watched it; a replay's times are to the second. `None` when the daemon said
     /// no time for its start, as one from before it timed its events does
     /// in a replay.
     #[must_use]
@@ -317,17 +317,14 @@ impl Lead {
 /// file.
 pub fn summary(entries: &[Entry]) -> Summary {
     let mut counts = [0usize; ORDER.len()];
-    let mut counted = Vec::new();
+    let mut counted = HashSet::new();
     let mut thoughts = 0;
     for step in entries.iter().filter_map(Entry::as_step) {
         match step {
             Step::Tool(tool) if is_thinking(tool) => thoughts += 1,
             Step::Tool(tool) => {
-                if let Some(unit) = Unit::of(tool) {
-                    if counted.contains(&unit) {
-                        continue;
-                    }
-                    counted.push(unit);
+                if Unit::of(tool).is_some_and(|unit| !counted.insert(unit)) {
+                    continue;
                 }
                 counts[Kind::of(tool).slot()] += 1;
             }
@@ -361,7 +358,7 @@ pub fn summary(entries: &[Entry]) -> Summary {
 }
 
 /// What [`summary`] counts a call once per, where it isn't per call.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 enum Unit<'a> {
     /// The session the call acted on.
     Session(&'a SessionId),

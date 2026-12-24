@@ -17,7 +17,8 @@ fn assert_in_view(ui: &mut Harness, what: &str) {
     );
 }
 
-/// A finished turn opens from its line, and a step from its own, each still in view once what it opened has grown.
+/// A finished turn opens from its line, and a step from its own, each still in
+/// view once what it opened has grown.
 /// Escape goes to the prompt, and a click on a line takes the keyboard from
 /// there.
 #[test]

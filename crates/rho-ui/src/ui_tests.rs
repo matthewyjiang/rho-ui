@@ -3884,9 +3884,10 @@ fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
 }
 
 /// A finished turn folds its working behind a line that sums it up, which
-/// opens into a line per step, each of which opens into what rho's card for it shows: a search's
-/// matches, a command's output, an edit's diff. What the model read and no
-/// person needs, such as a read file or an edit's receipt, stays hidden.
+/// opens into a line per step, each of which opens into what rho's card for it
+/// shows: a search's matches, a command's output, an edit's diff. What the
+/// model read and no person needs, such as a read file or an edit's receipt,
+/// stays hidden.
 #[test]
 fn finished_work_folds_and_opens_in_levels() {
     use gpui_kit::{point, ScrollDelta};
@@ -5981,6 +5982,16 @@ fn a_steer_ends_the_turn_it_joined() {
     ui.wait_until("the live line", |window, _, _| {
         is_visible(window, "live-line")
     });
+    // When the live line's time counts from.
+    let since = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).live_state(cx).since
+        })
+    };
+    let began = since(&mut ui);
+    assert!(began.is_some());
     ui.act(|window, cx| {
         window.input("keep going", cx);
         window.press("enter", cx);
@@ -5990,6 +6001,7 @@ fn a_steer_ends_the_turn_it_joined() {
     });
     let joined = turn_took(&mut ui, 0).expect("the steered turn is timed");
     assert_eq!(turn_took(&mut ui, 1), None, "the steer's turn still runs");
+    assert_ne!(since(&mut ui), began, "the live time is the steer's turn's");
     ui.shot("steered");
 
     ui.click("composer-stop");

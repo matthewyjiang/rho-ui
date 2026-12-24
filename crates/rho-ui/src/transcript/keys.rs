@@ -1,8 +1,8 @@
 //! The transcript from the keyboard: what folds in it is one list, whose
 //! rows are the lines a click opens or folds, each known by the [`Action`]
-//! the click asks for. A finished turn's line, a run of work, its steps, a card on
-//! the rail and the row that folds cards are such lines; what else takes the
-//! keyboard, such as a reply's Copy, stays a Tab stop of its own.
+//! the click asks for. A finished turn's line, a run of work, its steps, a
+//! card on the rail and the row that folds cards are such lines; what else
+//! takes the keyboard, such as a reply's Copy, stays a Tab stop of its own.
 
 use std::{
     cell::{Cell, RefCell},
@@ -145,10 +145,7 @@ impl Transcript {
             })
         });
         let details = details.map(|ix| line(Fold::Details(ix)));
-        if run.len() == 1 {
-            return details.collect();
-        }
-        if self.is_said_above(row) {
+        if run.len() == 1 || self.is_said_above(row) {
             return details.collect();
         }
         let listed = self.steps.get(row).is_some_and(|steps| steps.is_open());

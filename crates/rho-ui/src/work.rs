@@ -1272,7 +1272,6 @@ fn ended_icon(status: ToolStatus, cx: &App) -> Option<Icon> {
     Some(icon.small().text_color(color))
 }
 
-/// A tool's kind, or how it ended if not well.
 fn step_icon(step: Step<'_>, cx: &App) -> AnyElement {
     match step {
         Step::Thought(_) => lead_icon(Lead::Tool(ToolKind::Think), cx),
@@ -1280,6 +1279,7 @@ fn step_icon(step: Step<'_>, cx: &App) -> AnyElement {
     }
 }
 
+/// A tool's kind, or how it ended if not well.
 fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
     let (id, label) = match tool.status() {
         // The live line says that it runs ([`crate::live`]).

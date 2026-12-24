@@ -2105,7 +2105,9 @@ impl SessionView {
             }
             Some(TurnChange::Ended(turn)) => {
                 self.busy_since = None;
-                self.ended_above = turn.is_some()
+                // A prompt that never came leaves no turn; one in older
+                // history does.
+                self.ended_above = (turn.is_some() || !self.transcript.has_turns())
                     && matches!(self.session.state(), RunState::Idle)
                     && self.transcript.scroller().read(cx).is_scrolled_up()
                     && !self.live.read(cx).is_in_sight();
@@ -3471,7 +3473,7 @@ impl SessionView {
                     cx.stop_propagation();
                 }
             }))
-            // The scrollbar and the jump button scroll too.
+            // The scrollbar scrolls too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())

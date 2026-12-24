@@ -21,7 +21,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
-    AppContext as _, AvailableSpace, ContentMask, Context, ElementId, Entity, Hsla,
+    AppContext as _, AvailableSpace, Bounds, ContentMask, Context, ElementId, Entity, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
     Transformation, WeakEntity, Window,
@@ -240,49 +240,25 @@ impl Live {
 
     /// The line, where the transcript's last row left it room.
     fn line(&self, now: Now, state: &State, cx: &Context<'_, Self>) -> AnyElement {
-        let mut line = live_line(now, state.since, cx);
         let foot = state.foot.clone();
         let in_sight = Rc::clone(&self.in_sight);
         let this = cx.weak_entity();
-        canvas(
-            move |_, window, cx| {
-                let rem = window.rem_size();
-                let at = foot.at(window);
-                let view = foot.view();
-                let sees = at.is_some_and(|at| {
-                    at.top() + (ABOVE_LINE + LINE).to_pixels(rem) <= view.bottom()
+        let place = move |window: &Window, cx: &mut App| {
+            let rem = window.rem_size();
+            let at = foot.at(window).map(|at| Bounds {
+                origin: at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem)),
+                size: size(at.size.width, LINE.to_pixels(rem)),
+            });
+            let sees = at.is_some_and(|at| at.bottom() <= foot.view().bottom());
+            if in_sight.replace(sees) != sees {
+                // A notify while the window is drawn schedules no frame.
+                cx.defer(move |cx| {
+                    let _ = this.update(cx, |_, cx| cx.notify());
                 });
-                if in_sight.replace(sees) != sees {
-                    // A notify while the window is drawn schedules no frame.
-                    cx.defer(move |cx| {
-                        let _ = this.update(cx, |_, cx| cx.notify());
-                    });
-                }
-                let at = at?;
-                let origin = at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem));
-                let room = size(
-                    AvailableSpace::Definite(at.size.width),
-                    AvailableSpace::MinContent,
-                );
-                line.layout_as_root(room, window, cx);
-                window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
-                    line.prepaint_at(origin, window, cx);
-                });
-                Some((line, view))
-            },
-            |_, drawn, window, cx| {
-                if let Some((mut line, bounds)) = drawn {
-                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                        line.paint(window, cx);
-                    });
-                }
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .into_any_element()
+            }
+            at
+        };
+        over(live_line(now, state.since, cx), state.foot.clone(), place)
     }
 
     /// The button that jumps to the latest message, as wide as what it says.
@@ -372,7 +348,9 @@ impl Live {
             .justify_center()
             .opacity(shows)
             .child(button);
-        Some(over(place.into_any_element(), state.foot.clone()))
+        let foot = state.foot.clone();
+        let view = move |_: &Window, _: &mut App| Some(foot.view());
+        Some(over(place.into_any_element(), state.foot.clone(), view))
     }
 }
 
@@ -404,26 +382,34 @@ fn width(says: Says, window: &Window, cx: &App) -> Pixels {
     (text + around.to_pixels(rem)).ceil()
 }
 
-/// `element` in the transcript's view, which lies where it was just drawn.
-fn over(element: AnyElement, foot: Foot) -> AnyElement {
+/// `element` where `place` says once the transcript is drawn, if anywhere,
+/// cut off where the transcript's view ends.
+fn over(
+    element: AnyElement,
+    foot: Foot,
+    place: impl FnOnce(&Window, &mut App) -> Option<Bounds<Pixels>> + 'static,
+) -> AnyElement {
     canvas(
         move |_, window, cx| {
-            let bounds = foot.view();
+            let at = place(window, cx)?;
+            let mask = ContentMask {
+                bounds: foot.view(),
+            };
             let mut element = div()
                 .relative()
                 .size_full()
                 .child(element)
                 .into_any_element();
-            element.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                element.prepaint_at(bounds.origin, window, cx);
+            element.layout_as_root(at.size.map(AvailableSpace::Definite), window, cx);
+            window.with_content_mask(Some(mask), |window| {
+                element.prepaint_at(at.origin, window, cx);
             });
-            (element, bounds)
+            Some((element, mask))
         },
-        |_, (mut element, bounds), window, cx| {
-            window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                element.paint(window, cx);
-            });
+        |_, drawn, window, cx| {
+            if let Some((mut element, mask)) = drawn {
+                window.with_content_mask(Some(mask), |window| element.paint(window, cx));
+            }
         },
     )
     .absolute()
