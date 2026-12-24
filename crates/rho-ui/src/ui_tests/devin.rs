@@ -9,7 +9,7 @@ use rho_ui_core::fake_daemon::runtimes::{DEVIN_SIGNED_OUT, DEVIN_SIGNED_OUT_PROM
 use rho_ui_core::fake_daemon::NextHandoff;
 use rho_ui_core::{AgentRuntime, Choices, HandoffState, PermissionMode, Runtime, Session};
 
-use super::experimental::offer;
+use super::experimental::{offer, withdraw};
 use super::*;
 
 /// Why rho 3.20 refuses to open a Devin session while the config's mode is
@@ -375,7 +375,8 @@ fn a_refused_switch_goes_on_in_bypass() {
 }
 
 /// While a turn runs, the yes waits for its end behind the switch's chip,
-/// so the turn never runs in Bypass.
+/// so the turn never runs in Bypass. The picker keeps Devin meanwhile, also
+/// once it is switched off in Settings → Experimental.
 #[test]
 fn a_yes_to_bypass_waits_for_the_turn() {
     let mut ui = Harness::start("devin-switch-bypass-turn", Script::default());
@@ -391,6 +392,12 @@ fn a_yes_to_bypass_waits_for_the_turn() {
     });
     ui.settle();
     assert!(runs(&ui.session(), Runtime::Rho, PermissionMode::Auto));
+    withdraw(&mut ui, Runtime::Devin);
+    ui.click("config-panel");
+    ui.wait_until("Devin's section, on the waiting model", |window, _, _| {
+        is_visible(window, "model-runtime-devin") && is_visible(window, "model-queued")
+    });
+    ui.act(|window, cx| window.press("escape", cx));
     ui.fake().finish_retry(&key.id);
     ui.wait_for_session("the session on Devin", |session| {
         !session.is_replaying() && runs(session, Runtime::Devin, PermissionMode::Bypass)

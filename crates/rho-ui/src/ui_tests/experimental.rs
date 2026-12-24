@@ -20,7 +20,7 @@ pub(super) fn offer(ui: &mut Harness, runtime: Runtime) {
 }
 
 /// Switches `runtime` off again, as the page does.
-fn withdraw(ui: &mut Harness, runtime: Runtime) {
+pub(super) fn withdraw(ui: &mut Harness, runtime: Runtime) {
     let feature = crate::experimental::covering(runtime).expect("an experimental runtime");
     ui.cx
         .update(|cx| crate::settings::update(cx, |settings| settings.switch_off(feature)));
