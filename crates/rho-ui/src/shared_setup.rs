@@ -140,10 +140,8 @@ impl SharedSetup {
                 _subscriptions: [
                     cx.observe(rho_settings, |this: &mut Self, _, cx| this.follow(cx)),
                     // Their names and states show beside their settings.
-                    cx.observe(machines, |this: &mut Self, machines, cx| {
-                        let list = machines.read(cx);
-                        let listed = |id: &MachineId| list.iter().any(|machine| machine.id == *id);
-                        forget_lost(&mut this.leftovers, |id| !listed(id));
+                    cx.observe(machines, |this: &mut Self, _, cx| {
+                        this.forget_done(cx);
                         cx.notify();
                     }),
                 ],
@@ -215,6 +213,7 @@ impl SharedSetup {
             self.read(&machine, cx);
         }
         if moved {
+            self.forget_done(cx);
             cx.notify();
         }
     }
@@ -283,20 +282,29 @@ impl SharedSetup {
             Err(error) => Reach::Unreadable(plain(&error.to_string())),
         };
         let again = held.reading;
-        // What is over is over for good, whatever starts to sync later.
-        let overview = self.overview(cx);
-        if !may_sync(&overview) {
-            forget_lost(&mut self.leftovers, |_| true);
-        }
-        let may_still = overview.without_stopped();
-        self.leftovers.retain(|left| match left {
-            Leftover::StillSyncing { machine, .. } => {
-                may_still.machines().iter().any(|held| held.id == *machine)
-            }
-            _ => true,
-        });
+        self.forget_done(cx);
         cx.notify();
         again
+    }
+
+    /// Drops what the last run left that is over: for good, whatever starts
+    /// to sync later.
+    fn forget_done(&mut self, cx: &App) {
+        if self.leftovers.is_empty() {
+            return;
+        }
+        let overview = self.overview(cx);
+        let lists = |among: &Overview, id: &MachineId| {
+            let mut machines = among.machines().iter();
+            machines.any(|machine| machine.id == *id)
+        };
+        let may_sync = may_sync(&overview);
+        forget_lost(&mut self.leftovers, |id| !may_sync || !lists(&overview, id));
+        let may_still = overview.without_stopped();
+        self.leftovers.retain(|left| match left {
+            Leftover::StillSyncing { machine, .. } => lists(&may_still, machine),
+            _ => true,
+        });
     }
 
     /// The connected machines whose Rho knows shared settings.

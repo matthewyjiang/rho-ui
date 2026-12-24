@@ -721,6 +721,15 @@ impl FakeDaemon {
         state.config.tell_shared();
     }
 
+    /// Forgets whether `other`, which was unlinked, shares.
+    pub(super) fn forget_shared_of(&self, other: &Self) {
+        let id = other.daemon_id();
+        let mut state = self.service.lock();
+        state.shared.peers.remove(&id);
+        state.shared.not_syncing.remove(&id);
+        state.config.tell_shared();
+    }
+
     /// Keeps `rho/shared/*` from reading `config.toml`, or lets it again.
     pub fn set_file_trouble(&self, trouble: Option<FileTrouble>) {
         let mut state = self.service.lock();

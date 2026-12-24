@@ -902,6 +902,8 @@ impl FakeDaemon {
             let id = lock(other).identity.id.clone();
             lock(this).links.retain(|kept| kept.identity.id != id);
         }
+        self.forget_shared_of(other);
+        other.forget_shared_of(self);
     }
 
     /// Shows the link with `other`'s machine as `state` and `path`, on

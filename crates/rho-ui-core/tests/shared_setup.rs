@@ -151,8 +151,7 @@ fn an_unreadable_file_is_no_empty_answer() {
     });
 }
 
-/// Stopping reaches a machine that is asleep through one that isn't, and a
-/// machine another stopped first counts as stopped.
+/// Stopping reaches a machine that is asleep through one that isn't.
 #[test]
 fn a_stop_reaches_a_machine_that_was_asleep() {
     block_on(async {

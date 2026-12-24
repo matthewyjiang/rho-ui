@@ -340,14 +340,12 @@ fn a_machine_asleep_still_syncs_after_a_stop() {
     shots(&mut ui, "asleep");
 }
 
-/// A machine lost during the stop still syncs, which the page says once.
-/// When it hears of the stop from another, nothing is left to say, though
-/// Rho UI hasn't reached it since.
-#[test]
-fn a_machine_lost_during_the_stop_stops_later() {
+/// node0 is lost during the stop, so it still syncs, which the page says
+/// once.
+fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
-    let mut ui = open("shared-setup-during", local, &[("node0", Some(&node0))]);
+    let mut ui = open(name, local, &[("node0", Some(&node0))]);
     open_experimental(&mut ui);
     ui.wait_until("both syncing", |window, _, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
@@ -366,7 +364,14 @@ fn a_machine_lost_during_the_stop_stops_later() {
     });
     ui.settle();
     ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+    (ui, node0)
+}
 
+/// Once it hears of the stop from another machine, nothing is left to say,
+/// though Rho UI hasn't reached it since.
+#[test]
+fn a_machine_lost_during_the_stop_stops_later() {
+    let (mut ui, node0) = lose_node0_during_the_stop("shared-setup-during");
     ui.fake().pass_settings_to(&node0);
     assert!(!node0.shares_settings());
     node0.pass_settings_to(ui.fake());
@@ -375,6 +380,24 @@ fn a_machine_lost_during_the_stop_stops_later() {
     });
     ui.settle();
     ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+}
+
+/// One that is gone for good leaves nothing to say once it is unlinked and
+/// removed.
+#[test]
+fn a_machine_lost_during_the_stop_can_be_given_up() {
+    let (mut ui, node0) = lose_node0_during_the_stop("shared-setup-given-up");
+    ui.fake().unlink_from(&node0);
+    ui.wait_until("only why it wasn't stopped", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+            && is_visible(window, "sync-settings-left-node0")
+    });
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.machines.clear());
+    });
+    ui.wait_until("nothing left to say", |window, _, _| {
+        !is_visible(window, "sync-settings-left-node0")
+    });
 }
 
 /// A machine that was away when the others stopped still syncs until it

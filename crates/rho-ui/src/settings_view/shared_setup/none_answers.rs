@@ -76,7 +76,7 @@ impl NoneAnswers {
             .map(|(away, names)| match (away.said_of(names), away) {
                 (Some(said), _) => format!("{said}."),
                 (None, Away::Unread(Some(why))) => {
-                    format!("{}: {}.", listed(names), why.trim_end_matches('.'))
+                    format!("{}: {}.", listed(names), why)
                 }
                 (None, _) => format!("{} can't be read now.", listed(names)),
             })
@@ -109,7 +109,9 @@ impl Away {
             Presence::Online | Presence::Down(_) => {
                 let mut read = overview.machines().iter();
                 let held = read.find(|held| held.id == id && held.reach != Reach::Loading);
-                Self::Unread(held.and_then(|held| note(overview, held, away(machines, &id, cx))))
+                let why = held.and_then(|held| note(overview, held, away(machines, &id, cx)));
+                // It goes into a sentence.
+                Self::Unread(why.map(|why| why.trim_end_matches('.').to_owned().into()))
             }
         }
     }
