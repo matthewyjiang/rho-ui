@@ -18,6 +18,10 @@ pub(super) fn init(cx: &App) {
             };
             let _ = window.update(cx, |_, window, cx| {
                 window.dispatch_action(Box::new(StartWord), cx);
+                // After that, which waits as well.
+                window.defer(cx, |window, cx| {
+                    super::typing::note_focus(window, cx);
+                });
             });
         });
     });

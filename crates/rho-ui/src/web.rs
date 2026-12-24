@@ -25,6 +25,8 @@ mod tab;
 mod typing;
 pub(crate) mod webp;
 
+pub(crate) use typing::follow_focus;
+
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use futures::{

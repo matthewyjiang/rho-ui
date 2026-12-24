@@ -209,6 +209,14 @@
       let live, over;
       const reset = () => { composes = live = over = false; held = undefined; };
       addEventListener("blur", () => { over = live; }, true);
+      // Another field has GPUI's focus (`src/web/typing.rs`), and GPUI would have
+      // the word go on there.
+      addEventListener("rho:field", () => {
+        if (!live) return;
+        const box = document.activeElement;
+        box.blur();
+        box.focus({ preventScroll: true });
+      });
       const tell = (target) => {
         composes = true;
         if (held !== undefined) target.dispatchEvent(new CompositionEvent("compositionupdate", { data: held }));

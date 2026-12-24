@@ -14,6 +14,7 @@ LIMIT = 60
 
 DESK = {"viewport": {"width": 1280, "height": 800}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
+TABLET = {"viewport": {"width": 1180, "height": 820}, "is_mobile": True, "has_touch": True}
 
 # What each computer's browser says it runs on, which picks the page's keys,
 # and its screen.
@@ -21,6 +22,7 @@ COMPUTERS = {
     "linux": ("X11; Linux x86_64", "Linux x86_64", DESK),
     "mac": ("Macintosh; Intel Mac OS X 10_15_7", "MacIntel", DESK),
     "phone": ("Linux; Android 10; K", "Linux armv81", PHONE),
+    "ipad": ("iPad; CPU OS 18_5 like Mac OS X", "iPad", TABLET),
 }
 
 # Waits for the browser's next frame, or about as long: it may draw none of a
@@ -209,7 +211,7 @@ class Page:
         loses the focus, and WebKit goes on with it."""
         self.tab.evaluate("""steps => {
             const box = document.activeElement;
-            const compose = (type, data) => box.dispatchEvent(new CompositionEvent("composition" + type, { data }));
+            const compose = (type, data) => box.dispatchEvent(new CompositionEvent("composition" + type, { data, bubbles: true }));
             const edit = (type, data) =>
                 box.dispatchEvent(new InputEvent(type, { data, inputType: "insertCompositionText", isComposing: true }));
             for (const step of steps) {
@@ -228,6 +230,10 @@ class Page:
         browser's keyboard, which follows the field in use."""
         return self.tab.evaluate("(({ value, selectionStart, selectionEnd }) =>"
                                  " value?.slice(selectionStart, selectionEnd))(document.activeElement)")
+
+    def caret(self):
+        """Where the caret is in that text box."""
+        return self.tab.evaluate("document.activeElement.selectionEnd")
 
     def leave(self):
         """Puts another tab in front of the page, which loses the focus."""
