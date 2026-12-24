@@ -99,6 +99,7 @@ mod endings;
 mod everywhere;
 pub(crate) mod export;
 mod failed_turns;
+mod file_edits;
 mod filter;
 mod find;
 mod first_letter;
@@ -562,7 +563,9 @@ impl Harness {
                 cx,
                 // In-memory projects and layout: tests never touch
                 // the user's state database.
-                |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, db, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| RhoApp::new(launch, sidebar, projects, &db, window, cx))
+                },
             )
         });
         let (window, app) = cx

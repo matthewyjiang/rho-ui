@@ -1333,31 +1333,9 @@ impl Service for Fake {
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
-        if state.host.methods != HostMethods::Missing {
-            features.insert(DaemonFeature::Host);
-            features.insert(DaemonFeature::HostFs);
-            features.insert(DaemonFeature::HostGit);
-            features.insert(DaemonFeature::HostForge);
-            features.insert(DaemonFeature::DaemonUpdate);
-            if state.host.check.is_some() {
-                features.insert(DaemonFeature::DaemonUpdateCheck);
-            }
-        }
-        if matches!(
-            state.host.methods,
-            HostMethods::Served | HostMethods::NoForges | HostMethods::ShellAlone
-        ) {
-            features.insert(DaemonFeature::HostShell);
-        }
-        if state.host.methods == HostMethods::Served {
-            features.insert(DaemonFeature::Forges);
-        }
-        if matches!(
-            state.host.methods,
-            HostMethods::Served | HostMethods::NoForges
-        ) {
-            features.insert(DaemonFeature::HostStreamQueuedReads);
-            features.insert(DaemonFeature::HostShellForeground);
+        state.host.methods.add_features(&mut features);
+        if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
+            features.insert(DaemonFeature::DaemonUpdateCheck);
         }
         if state.devices.methods != DeviceMethods::Missing {
             features.insert(DaemonFeature::Devices);

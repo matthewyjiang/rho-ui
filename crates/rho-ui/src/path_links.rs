@@ -450,7 +450,7 @@ impl PathLinks {
 /// verbatim path, which would take `/` as part of a name; with no `/` at
 /// its end, so `/` itself is empty. Windows opens a path so written as it
 /// does with `\`.
-fn slashed_root(root: &Path) -> String {
+pub(crate) fn slashed_root(root: &Path) -> String {
     let text = root.to_string_lossy();
     let mut slashed = if text.starts_with('/') {
         text.into_owned()
@@ -484,7 +484,7 @@ pub(crate) fn absolute(folder: &Path, path: &str) -> String {
 /// if `root` holds it: compared name by name, so `/w/api` holds
 /// `/w/api/a.rs` but not `/w/apis/a.rs`, and for a Windows root, from a
 /// drive or a network share, in either case, as Windows names files.
-fn within<'a>(root: &str, file: &'a str) -> Option<&'a str> {
+pub(crate) fn within<'a>(root: &str, file: &'a str) -> Option<&'a str> {
     let head = file.get(..root.len())?;
     let windows = root.as_bytes().get(1) == Some(&b':') || root.starts_with("//");
     let same = if windows {

@@ -26,7 +26,7 @@ use super::{
 use crate::{
     app::{Kept, Tab, RESTART_DEADLINE, RESTART_RETRY},
     link_menu::copy,
-    store::{Key, SCHEMA_VERSION, WITHOUT_ATTACHMENTS},
+    store::{Key, SCHEMA_VERSION, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
     updates::{Hold, RESTART_COUNTDOWN},
 };
 
@@ -66,6 +66,7 @@ pub(super) fn browser_tab(db: StateDb) -> (Tab, Browser) {
             let leave_out = match room.get() {
                 Kept::All => "",
                 Kept::WithoutFiles => WITHOUT_ATTACHMENTS,
+                Kept::WithoutEdits => WITHOUT_LARGE,
                 Kept::Nothing => return Kept::Nothing,
             };
             kept.replace(db.image(leave_out).expect("an image"));
@@ -486,6 +487,45 @@ fn the_servers_restart_waits_for_what_a_page_cant_keep() {
     assert_eq!(page.asked(), [], "it waits however long");
     page.ui.click("updates-restart-app");
     assert_eq!(page.asked(), [UpdateAsk::Restart { now: false }]);
+}
+
+/// Text typed in a file and not saved, which the tab keeps, holds no restart
+/// of the server. Without room for it the restart waits, and one that comes
+/// anyway has the page ask before it loads itself anew.
+#[test]
+fn unsaved_file_text_holds_the_restart_only_without_room() {
+    let own = StateDb::in_memory();
+    own.execute(
+        "INSERT INTO unsaved_files (machine, path, folder, base, mark, ends, text) \
+         VALUES ('local', '/w/notes.txt', '/w', '', 0, 'lf', 'mine')",
+        [],
+    );
+    let mut page = Page::open("page-update-edits", &own);
+    page.install(status(OfferState::Installed));
+    let counts = matches!(page.entry(), Some(UpdatesEntry::Restarting { .. }));
+    assert!(counts, "the tab has room for it");
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 1);
+    let text = "SELECT text FROM unsaved_files";
+    let kept: Vec<String> = page.browser.kept().query(text, [], |row| row.get(0));
+    assert_eq!(kept, ["mine"]);
+    drop(page);
+
+    let mut page = Page::open("page-update-edits", &own);
+    page.browser.room.set(Kept::WithoutEdits);
+    page.install(status(OfferState::Installed));
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Text)));
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 0, "it asks");
+    drop(page);
+
+    // The version to load would start the tab's database over.
+    let mut page = Page::open("page-update-edits", &own);
+    page.install(UpdateStatus {
+        schema: Some(SCHEMA_VERSION + 1),
+        ..status(OfferState::Installed)
+    });
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Text)));
 }
 
 /// An answer to a question, a comment on a pull request and an edit in a

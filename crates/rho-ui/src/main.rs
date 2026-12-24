@@ -51,6 +51,7 @@ mod input_card;
 mod keys;
 mod kinetic;
 mod lightbox;
+mod line_ends;
 mod link_menu;
 mod live_diff;
 #[cfg(test)]
@@ -113,6 +114,7 @@ mod typed;
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsaved_files;
 mod unsent;
 mod updates;
 mod usage;
@@ -221,6 +223,8 @@ fn bind_app_keys(cx: &mut App) {
     ]);
     cx.bind_keys([
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
+        // Everywhere, dialogs too, or a browser would save the page.
+        shortcut("secondary-s", SaveFile, None, cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
         // Finder's Get Info.
         shortcut("secondary-i", ShowProject, Some("RhoApp"), cx),
@@ -272,6 +276,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         /// Show the right panel, or hide it.
         ToggleRightPanel,
+        /// Save the file the right panel shows.
+        SaveFile,
         /// Quit the app.
         Quit
     ]
@@ -725,7 +731,7 @@ fn open_app(
             let projects = Projects::load(&db);
             #[cfg(not(target_family = "wasm"))]
             geometry.observe(db.clone(), window, cx);
-            RhoApp::new(launch, sidebar, projects, db, window, cx)
+            RhoApp::new(launch, sidebar, projects, &db, window, cx)
         })
     });
     cx.spawn(async move |cx| {
@@ -840,6 +846,7 @@ fn bind_platform_keys(cx: &mut App) {
                     "ctrl-i",
                     "ctrl-n",
                     "ctrl-f",
+                    "ctrl-s",
                     "ctrl-shift-n",
                     "ctrl-shift-f",
                     "ctrl-c",

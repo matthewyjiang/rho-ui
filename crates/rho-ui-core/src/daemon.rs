@@ -574,6 +574,12 @@ impl DaemonInfo {
         .all(|feature| self.features.contains(feature))
     }
 
+    /// Whether it saves text files on its machine ([`crate::Host::write`];
+    /// `host_fs_write`, rho 3.32 on).
+    pub fn writes_files(&self) -> bool {
+        self.features.contains(&DaemonFeature::HostFsWrite)
+    }
+
     /// Whether an MCP server's stored secrets can be sealed from it and to
     /// it, copied with the server (`stored_mcp_secrets`, rho 3.28 on).
     pub(crate) fn copies_stored_secrets(&self) -> bool {
