@@ -59,7 +59,12 @@ impl FamilyMarks {
     /// Whether the family is Done, as its section's header counts it: a
     /// lead by its own turn, a session by its family's.
     pub(super) fn done(&self) -> bool {
-        self.rank.attention == Attention::Done
+        self.attention() == Attention::Done
+    }
+
+    /// What the family wants of the person.
+    pub(super) fn attention(&self) -> Attention {
+        self.rank.attention
     }
 }
 
@@ -507,7 +512,7 @@ impl SessionList {
     /// A search or filter lists each match with its own rank. Active
     /// leads always rank by what the whole family needs from the person.
     pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
-        if !row.lists_by_itself() {
+        if !row.lists_by_itself() || row.keeps_to_settings() {
             return None;
         }
         let grouped = self.is_grouped();

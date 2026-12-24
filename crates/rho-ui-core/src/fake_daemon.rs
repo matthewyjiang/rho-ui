@@ -383,6 +383,8 @@
 //!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
 //! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
 //!   ([`FakeDaemon::put_trigger`]), as the list shows them.
+//! - `rho/bot/*` keep a bot that signs in nowhere (`fake_daemon/bot.rs`),
+//!   if [`Script::bot`] is [`BotMethods::Served`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -432,6 +434,7 @@ use crate::{
 
 mod auth;
 pub mod bedrock;
+mod bot;
 mod browser;
 mod cards;
 mod children;
@@ -503,6 +506,7 @@ pub use auth::{
     KEY_AUTH, LOGIN_AUTH, LOGIN_CODE, LOGIN_URL, OTHER_KEY_AUTH, REFUSED_KEY, SAVED_KEY,
     UNCHECKED_KEY,
 };
+pub use bot::{BotMethods, REFUSED_BOT_TOKEN};
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF};
 use config::FakeConfig;
@@ -910,6 +914,8 @@ pub struct Script {
     pub worktrees: WorktreeMethods,
     /// Whether the daemon keeps triggers, or is from before them.
     pub triggers: TriggerMethods,
+    /// Whether the daemon keeps a bot.
+    pub bot: BotMethods,
 }
 
 /// [`Script::long_replies`].
@@ -2281,6 +2287,7 @@ impl FakeDaemon {
             parent: Some(JobId::new(parent)),
             parent_address: None,
             started_by_machine: None,
+            bot_channel: None,
             grant: None,
             grant_limit: None,
             session: None,
@@ -2301,6 +2308,7 @@ impl FakeDaemon {
             child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
             seen: rho_protocol::SessionSeen::default(),
             prompted_by: None,
+            waiting: None,
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
@@ -3117,6 +3125,8 @@ struct FakeSession {
     /// The machine that started it for an outside agent there
     /// ([`FakeDaemon::start_for`]).
     started_by_machine: Option<rho_protocol::MachineStarter>,
+    /// The channel it answers in as the bot, by its id.
+    bot_channel: Option<String>,
     /// The actions clients sent on its surfaces.
     surface_actions: Vec<SessionSurfaceActionParams>,
     /// Whether its model changes hand off, and how.
@@ -3222,6 +3232,7 @@ impl FakeSession {
             parent: None,
             parent_address: None,
             started_by_machine: None,
+            bot_channel: None,
             surface_actions: Vec::new(),
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
@@ -4549,6 +4560,8 @@ struct State {
     worktree_dir: worktrees::Directory,
     /// Its machine's triggers.
     triggers: triggers::FakeTriggers,
+    /// The machine's bot.
+    bot: bot::FakeBot,
     /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
     repos: Vec<git::Checkout>,
     /// How many requests clients held.
@@ -4810,6 +4823,7 @@ impl State {
             worktrees: 0,
             worktree_dir: worktrees::Directory::new(script.worktrees),
             triggers: triggers::FakeTriggers::new(script.triggers),
+            bot: bot::FakeBot::new(script.bot),
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),

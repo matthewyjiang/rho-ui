@@ -433,7 +433,7 @@ fn start_of(text: &str) -> &str {
 fn asked(turns: &Turns, turn: usize, entries: &[Entry]) -> SharedString {
     let turn = &turns.all[turn];
     let loaded = turn.loaded.and_then(|loaded| match &entries[loaded.entry] {
-        Entry::User(message) => first_words(message.text())
+        Entry::User(message) => first_words(message.words())
             .or_else(|| words::attached(message.attachments()).map(SharedString::from)),
         _ => None,
     });

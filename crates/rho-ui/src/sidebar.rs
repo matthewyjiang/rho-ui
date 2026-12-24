@@ -230,12 +230,13 @@ impl ShelfAction {
     /// nothing: it shows as active until its turn ends, as does a session
     /// whose family is busy. Nor does a pinned one, which stays active
     /// until unpinned, or one its daemon has saved nothing of, which it
-    /// keeps no mark for. One a session started moves with that one, but
+    /// keeps no mark for, or a bot's that is over, which nothing continues.
+    /// One a session started moves with that one, but
     /// in an active family it settles on its own. Not while
     /// its family rests settled, as one busy session keeps it active: that
     /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
-        if row.pinned.is_some() || row.busy() || !row.movable() {
+        if row.pinned.is_some() || row.busy() || !row.movable() || row.left_channel() {
             return &[];
         }
         match row.family {
@@ -701,6 +702,11 @@ impl SidebarView {
         deleted: &HashSet<SessionKey>,
         cx: &mut Context<'_, Self>,
     ) {
+        let bots = listing.sessions.iter().filter_map(|session| {
+            let id = SessionKey::new(machine.clone(), session.id().clone());
+            Some((id, session.bot_channel()?.to_owned()))
+        });
+        self.list.note_bot_channels(bots);
         let list = &self.list;
         let (mut saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
             let saved: Vec<SavedSession> = listing
@@ -820,6 +826,30 @@ impl SidebarView {
         (self.renames).retain(|renaming| renaming.id.machine != *machine);
         self.prune_filter(|filter| filter.forget_machine(machine));
         self.rebuild(cx);
+    }
+
+    /// Notes the Discord channel each of `machine`'s bot's sessions answers
+    /// in, by id.
+    pub(crate) fn note_bot_channels(
+        &mut self,
+        machine: &MachineId,
+        channels: &HashMap<SessionId, String>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let new: Vec<_> = channels
+            .iter()
+            .map(|(id, channel)| {
+                (
+                    SessionKey::new(machine.clone(), id.clone()),
+                    channel.clone(),
+                )
+            })
+            .filter(|(id, _)| self.list.bot_channel(id).is_none())
+            .collect();
+        if !new.is_empty() {
+            self.list.note_bot_channels(new);
+            self.rebuild(cx);
+        }
     }
 
     /// Replaces the sessions with work under way in `machine`'s daemon,
@@ -1751,6 +1781,11 @@ impl SidebarView {
             .collect()
     }
 
+    /// The projects listed session `row` works in ([`Self::projects_of`]).
+    fn row_projects<'a>(&self, row: &Row, cx: &'a App) -> Vec<&'a Workspace> {
+        self.projects_of(row.kind, row.own_project(), &row.added, cx)
+    }
+
     /// The projects a session of `kind` works in, with `own` and `added`
     /// its workspaces' indices; see [`session_projects`].
     fn projects_of<'a>(
@@ -2069,7 +2104,7 @@ impl SidebarView {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
+        let projects = &self.row_projects(row, cx);
         let state = self.row_state(row, cx);
         let wakes = clock.wakes(row);
         // How long its turn has run, so that a stuck one shows.
@@ -2108,8 +2143,10 @@ impl SidebarView {
             .gap_2()
             .py(rems(SHELVED_PAD_REMS))
             .text_xs()
-            // Shelved badges recede until the row is hovered or open.
-            .child(
+            .child(if row.in_channel {
+                bot_mark(&row.element_id).into_any_element()
+            } else {
+                // Shelved badges recede until the row is hovered or open.
                 ProjectStack::new(
                     format!("{}-projects", row.element_id),
                     projects,
@@ -2118,8 +2155,9 @@ impl SidebarView {
                 .on(surface(state, theme))
                 // The row's card lists them all.
                 .untipped()
-                .when(!(state.active || state.hovered), ProjectStack::receded),
-            )
+                .when(!(state.active || state.hovered), ProjectStack::receded)
+                .into_any_element()
+            })
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
                 let mark = logos::runtime_mark(&row.element_id, row.runtime, Size::XSmall, cx);
                 title_line(&row.element_id, row.title().into())
@@ -3139,6 +3177,19 @@ fn row_bg(state: RowState, theme: &Theme) -> Option<Hsla> {
     }
 }
 
+/// Marks row `element_id` as a bot's session, in place of its projects.
+fn bot_mark(element_id: &str) -> impl IntoElement {
+    h_flex()
+        .id(SharedString::from(format!("{element_id}-bot")))
+        .test_support()
+        .aria_label("Discord bot")
+        // As a project's badge.
+        .size(rems(LINE_REMS))
+        .flex_shrink_0()
+        .justify_center()
+        .child(Icon::new(Lucide::Bot).xsmall())
+}
+
 /// The title of the row `element_id`, cut with an ellipsis where the row has
 /// no room for it.
 fn title_line(element_id: &str, title: SharedString) -> gpui_kit::Div {
@@ -3487,7 +3538,10 @@ impl MenuRow {
             pin: match (row.family, row.pinned) {
                 (Family::Started { .. } | Family::Hidden, _) => None,
                 (Family::Top(_), Some(_)) => Some(Pin::Unpin),
-                (Family::Top(_), None) => row.saved.then_some(Pin::Pin),
+                // Rho lists the session a channel has now only once it is pinned.
+                (Family::Top(_), None) => {
+                    ((row.saved || row.in_channel) && !row.left_channel()).then_some(Pin::Pin)
+                }
             },
             busy: row.busy(),
         }
@@ -3542,6 +3596,7 @@ mod tests {
             ("busy", working),
             ("w1", working),
             ("fresh", Activity::Idle),
+            ("bot", Activity::Idle),
         ] {
             let live = LiveSession {
                 id: SessionKey::local(id),
@@ -3555,6 +3610,7 @@ mod tests {
             };
             list.set_live(live, 0, None, 1);
         }
+        list.note_bot_channels([(SessionKey::local("bot"), "c-1".to_owned())]);
         list.rebuild(
             1,
             TurnInstant::now(),
@@ -3567,6 +3623,7 @@ mod tests {
         }
         let menu = |id: &str| MenuRow::new(list.row(&SessionKey::local(id)).expect("listed"));
         assert_eq!(menu("fresh").pin, None);
+        assert_eq!(menu("bot").pin, Some(Pin::Pin));
         assert_eq!(
             (menu("idle").offered, menu("idle").pin),
             (&ShelfAction::ON_ACTIVE[..], Some(Pin::Pin)),

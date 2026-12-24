@@ -1,0 +1,263 @@
+//! Each connected machine's bot, the one people @ in a Discord channel,
+//! kept as its daemon pushes it, for Settings → Bot, the title bar of a
+//! session that answers in a channel, and whether that session is over.
+//!
+//! The bot's names are other people's text: drawn as one line, never as
+//! Markdown, and told apart by their ids.
+
+use gpui_kit::{Context, SharedString, Window};
+use rho_ui_core::{Bot, BotChannel, BotChannelChange, BotDiscord, BotLevel, Daemon, DaemonError};
+
+use crate::{
+    failure,
+    machines::{MachineId, SessionKey},
+    pull_requests,
+};
+
+/// What is known of one connected machine's bot.
+pub(crate) enum Listing {
+    /// Its daemon is from before bots.
+    TooOld,
+    Reading,
+    /// Why it couldn't be read.
+    Failed(SharedString),
+    /// The bot, if the machine has one.
+    Read(Option<Bot>),
+}
+
+struct MachineBot {
+    id: MachineId,
+    daemon: Daemon,
+    listing: Listing,
+    /// The changes with no answer yet, each with its channel's id.
+    asked: Vec<(String, BotChannelChange)>,
+}
+
+/// Every connected machine's bot.
+#[derive(Default)]
+pub(crate) struct Bots {
+    machines: Vec<MachineBot>,
+}
+
+impl Bots {
+    fn entry(&self, machine: &MachineId) -> Option<&MachineBot> {
+        self.machines.iter().find(|entry| entry.id == *machine)
+    }
+
+    fn entry_mut(&mut self, machine: &MachineId) -> Option<&mut MachineBot> {
+        self.machines.iter_mut().find(|entry| entry.id == *machine)
+    }
+
+    /// What is known of `machine`'s bot, while it is connected.
+    pub(crate) fn listing(&self, machine: &MachineId) -> Option<&Listing> {
+        self.entry(machine).map(|entry| &entry.listing)
+    }
+
+    /// Whether any connected machine can keep one.
+    pub(crate) fn any_kept(&self) -> bool {
+        self.machines
+            .iter()
+            .any(|entry| !matches!(entry.listing, Listing::TooOld))
+    }
+
+    /// `machine`'s bot, where it is known to have one.
+    pub(crate) fn bot(&self, machine: &MachineId) -> Option<&Bot> {
+        match self.listing(machine) {
+            Some(Listing::Read(bot)) => bot.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// That bot on Discord, if it is there.
+    pub(crate) fn discord(&self, machine: &MachineId) -> Option<&BotDiscord> {
+        self.bot(machine)?.discord.as_ref()
+    }
+
+    pub(crate) fn channel(&self, machine: &MachineId, id: &str) -> Option<&BotChannel> {
+        let mut channels = self.discord(machine)?.channels.iter();
+        channels.find(|channel| channel.id == id)
+    }
+
+    /// Whether `session`, which answered in a channel, no longer does:
+    /// another took its place, the channel or the bot was removed, or its Rho
+    /// keeps no bot. Not while that isn't known.
+    pub(crate) fn is_over(&self, session: &SessionKey) -> bool {
+        match self.listing(&session.machine) {
+            Some(Listing::Read(_) | Listing::TooOld) => {}
+            Some(Listing::Reading | Listing::Failed(_)) | None => return false,
+        }
+        let discord = self.discord(&session.machine);
+        let mut channels = discord.iter().flat_map(|discord| &discord.channels);
+        !channels.any(|channel| {
+            let now = channel.session.as_ref();
+            now.is_some_and(|now| now.as_str() == session.id.as_str())
+        })
+    }
+
+    /// The daemon of `machine`, while it is connected.
+    pub(crate) fn daemon(&self, machine: &MachineId) -> Option<Daemon> {
+        self.entry(machine).map(|entry| entry.daemon.clone())
+    }
+
+    /// The level asked for `account` in `channel`, until its answer comes.
+    pub(crate) fn asked_level(
+        &self,
+        machine: &MachineId,
+        channel: &str,
+        account: &str,
+    ) -> Option<BotLevel> {
+        self.asked_of(machine, channel)
+            .find_map(|asked| match asked {
+                BotChannelChange::Level { account: of, level } if of == account => Some(*level),
+                _ => None,
+            })
+    }
+
+    fn asked_of<'a>(
+        &'a self,
+        machine: &MachineId,
+        channel: &'a str,
+    ) -> impl Iterator<Item = &'a BotChannelChange> {
+        let asked = self.entry(machine).map_or(&[][..], |entry| &entry.asked);
+        let of_channel = asked.iter().filter(move |(of, _)| of == channel);
+        of_channel.map(|(_, change)| change)
+    }
+
+    /// `machine` connected to `daemon`: follows its bot.
+    pub(crate) fn connected(
+        &mut self,
+        machine: &MachineId,
+        daemon: Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.forget(machine, cx);
+        let keeps = daemon.info().keeps_bot();
+        self.machines.push(MachineBot {
+            id: machine.clone(),
+            daemon: daemon.clone(),
+            listing: if keeps {
+                Listing::Reading
+            } else {
+                Listing::TooOld
+            },
+            asked: Vec::new(),
+        });
+        if keeps {
+            let machine = machine.clone();
+            cx.spawn(async move |this, cx| {
+                let read = daemon.bot().await;
+                let _ = this.update(cx, |this, cx| this.read(&machine, &daemon, read, cx));
+            })
+            .detach();
+        }
+    }
+
+    /// `daemon` answered with `machine`'s bot, unless a change, which is
+    /// newer, came first.
+    fn read(
+        &mut self,
+        machine: &MachineId,
+        daemon: &Daemon,
+        read: Result<Option<Bot>, DaemonError>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        if !entry.daemon.is_same_connection(daemon) || !matches!(entry.listing, Listing::Reading) {
+            return;
+        }
+        entry.listing = match read {
+            Ok(bot) => Listing::Read(bot),
+            Err(error) => Listing::Failed(error.to_string().into()),
+        };
+        cx.notify();
+    }
+
+    /// `machine`'s daemon pushed its bot.
+    pub(crate) fn changed(
+        &mut self,
+        machine: &MachineId,
+        bot: Option<Bot>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(entry) = self.entry_mut(machine) {
+            entry.listing = Listing::Read(bot);
+            cx.notify();
+        }
+    }
+
+    /// `machine`'s connection is gone.
+    pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.machines.retain(|entry| entry.id != *machine);
+        cx.notify();
+    }
+
+    /// Asks for `change` of `channel`, unless just that is on its way. What
+    /// it changes comes with the bot; a refusal is told as `failed`.
+    pub(crate) fn change(
+        &mut self,
+        machine: &MachineId,
+        channel: &str,
+        change: BotChannelChange,
+        failed: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .asked_of(machine, channel)
+            .any(|asked| *asked == change)
+        {
+            return;
+        }
+        let failed = failed.into();
+        let Some(entry) = self.entry_mut(machine) else {
+            // It went while a menu or a question was open.
+            failure::tell(failed, pull_requests::not_connected(machine), window, cx);
+            return;
+        };
+        entry.asked.push((channel.to_owned(), change.clone()));
+        let daemon = entry.daemon.clone();
+        let (machine, channel) = (machine.clone(), channel.to_owned());
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = daemon.change_bot_channel(&channel, change.clone()).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if let Some(entry) = this.entry_mut(&machine) {
+                    if entry.daemon.is_same_connection(&daemon) {
+                        entry
+                            .asked
+                            .retain(|(of, asked)| *of != channel || *asked != change);
+                    }
+                }
+                if let Err(error) = answer {
+                    failure::tell(failed, error.to_string(), window, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Removes `machine`'s bot, telling if that fails.
+    pub(crate) fn remove(
+        &self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let failed = "Couldn't remove the bot";
+        let Some(daemon) = self.daemon(machine) else {
+            failure::tell(failed, pull_requests::not_connected(machine), window, cx);
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            if let Err(error) = daemon.remove_bot().await {
+                let _ = cx.update(|window, cx| {
+                    failure::tell(failed, error.to_string(), window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+}

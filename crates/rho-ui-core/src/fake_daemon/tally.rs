@@ -9,7 +9,8 @@ use rho_protocol::{
 };
 
 use super::{
-    export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script, SharedSettings,
+    export::Exports, git::git, BotMethods, FakeDaemon, McpConfigSeed, MeshMethods, Script,
+    SharedSettings,
 };
 
 impl FakeDaemon {
@@ -40,6 +41,7 @@ impl FakeDaemon {
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,
+            bot: BotMethods::Served,
             // Its server "github" needs a sign-in.
             mcp_config: McpConfigSeed::SignIn,
             ..Script::default()

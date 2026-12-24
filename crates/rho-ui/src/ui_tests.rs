@@ -86,6 +86,7 @@ mod approvals;
 mod ask_first;
 mod back;
 mod bedrock;
+mod bot;
 mod bridge;
 mod bridge_keys;
 mod browser;

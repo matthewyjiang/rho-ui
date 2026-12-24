@@ -57,10 +57,10 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
-    DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
-    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing, Start,
-    DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
+    server, Attached, Bot, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs,
+    Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing,
+    Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -100,6 +100,7 @@ use crate::{
     app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
+    bot::Bots,
     cloning,
     composer::ComposerState,
     configured::Configured,
@@ -651,6 +652,12 @@ pub(crate) struct RhoApp {
     /// Each connected machine's triggers, for the sessions they run in and
     /// Settings.
     triggers: Entity<Triggers>,
+    /// Each connected machine's bot, for Settings and the sessions that
+    /// answer in its channels.
+    bots: Entity<Bots>,
+    /// Asks a daemon for the last bot session clicked, to open it, unless
+    /// the user opens something else first.
+    opening_bot: Option<Task<()>>,
     /// The MCP servers and hooks each connected machine's rho
     /// configures, for Settings.
     configured: Entity<Configured>,
@@ -809,6 +816,8 @@ impl RhoApp {
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
             triggers: cx.new(|_| Triggers::default()),
+            bots: cx.new(|_| Bots::default()),
+            opening_bot: None,
             configured: cx.new(|_| Configured::default()),
             installs,
             onboarding,
@@ -958,6 +967,8 @@ impl RhoApp {
                 .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
             self.triggers
                 .update(cx, |triggers, cx| triggers.forget(&gone.machine, cx));
+            self.bots
+                .update(cx, |bots, cx| bots.forget(&gone.machine, cx));
             self.configured.update(cx, |configured, cx| {
                 configured.forget(&gone.machine, cx);
                 configured.forget_lacking(&gone.machine);
@@ -1197,6 +1208,7 @@ impl RhoApp {
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
         self.triggers
             .update(cx, |triggers, cx| triggers.forget(machine, cx));
+        self.bots.update(cx, |bots, cx| bots.forget(machine, cx));
         self.configured
             .update(cx, |configured, cx| configured.forget(machine, cx));
         self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
@@ -1287,6 +1299,8 @@ impl RhoApp {
         self.triggers.update(cx, |triggers, cx| {
             triggers.connected(machine, daemon.clone(), cx);
         });
+        self.bots
+            .update(cx, |bots, cx| bots.connected(machine, daemon.clone(), cx));
         self.configured.update(cx, |configured, cx| {
             configured.connected(machine, daemon.clone(), cx);
         });
@@ -1392,6 +1406,7 @@ impl RhoApp {
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
         self.triggers
             .update(cx, |triggers, cx| triggers.forget(machine, cx));
+        self.bots.update(cx, |bots, cx| bots.forget(machine, cx));
         self.configured
             .update(cx, |configured, cx| configured.forget(machine, cx));
         self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
@@ -1454,6 +1469,7 @@ impl RhoApp {
         // Before the jobs: a session whose turn ended keeps its row while
         // Done.
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.note_bot_channels(machine, &jobs.bot_channels, cx);
             sidebar.set_last_turns(machine, &jobs.last_turns, cx);
         });
         let Some(connection) = self.connection_mut(machine) else {
@@ -1756,10 +1772,18 @@ impl RhoApp {
             DaemonEvent::TriggersChanged(list) => self
                 .triggers
                 .update(cx, |triggers, cx| triggers.changed(machine, list, cx)),
+            DaemonEvent::BotChanged(bot) => self.bot_changed(machine, bot, cx),
             DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
             // The pump takes them, with its connection's epoch.
             DaemonEvent::Stalled { .. } | DaemonEvent::Flowing => {}
         }
+    }
+
+    fn bot_changed(&mut self, machine: &MachineId, bot: Option<Bot>, cx: &mut Context<'_, Self>) {
+        self.bots
+            .update(cx, |bots, cx| bots.changed(machine, bot, cx));
+        // A channel's old session is listed from then on.
+        self.refresh_sessions(machine, cx);
     }
 
     fn follow_sidebar(
@@ -1868,6 +1892,7 @@ impl RhoApp {
             auths: self.auths.clone(),
             worktrees: self.worktrees.clone(),
             triggers: self.triggers.clone(),
+            bots: self.bots.clone(),
             configured: self.configured.clone(),
             machine: self.shown_machine(cx),
             project: self.shown_project(cx),
@@ -1893,6 +1918,14 @@ impl RhoApp {
                 let this = cx.entity().downgrade();
                 Rc::new(move |id, window, cx| {
                     let _ = this.update(cx, |this, cx| this.go_to_session(id, window, cx));
+                })
+            },
+            open_channel: {
+                let this = cx.entity().downgrade();
+                Rc::new(move |machine, channel, window, cx| {
+                    let _ = this.update(cx, |this, cx| {
+                        this.open_bot_channel(machine, channel, window, cx);
+                    });
                 })
             },
         };
@@ -3754,6 +3787,7 @@ impl RhoApp {
         let covered = self.is_covered(cx);
         self.uncover(window, cx);
         self.limits = None;
+        self.opening_bot = None;
         self.replace_pane(pane, window, cx);
         if covered {
             self.focus_pane_view(window, cx);
@@ -4056,6 +4090,42 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Join, window, cx);
     }
 
+    /// Opens the session that answers in `machine`'s bot's `channel`, which
+    /// the daemon starts if there is none yet, unless the user opens
+    /// something else meanwhile.
+    fn open_bot_channel(
+        &mut self,
+        machine: &MachineId,
+        channel: &str,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let failed = "Couldn't open the session";
+        let bots = self.bots.read(cx);
+        let Some(daemon) = bots.daemon(machine) else {
+            self.not_connected(machine, failed, window, cx);
+            return;
+        };
+        // Rho says so itself if the channel is gone.
+        let added = bots.channel(machine, channel);
+        let folder = added.map_or_default(|channel| channel.folder.clone());
+        let (machine, channel) = (machine.clone(), channel.to_owned());
+        self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
+            let opened = daemon.open_bot_channel(&channel).await;
+            let _ = this.update_in(cx, |this, window, cx| match opened {
+                Ok(id) => {
+                    this.sidebar.update(cx, |sidebar, cx| {
+                        let of = HashMap::from([(id.clone(), channel)]);
+                        sidebar.note_bot_channels(&machine, &of, cx);
+                    });
+                    let id = SessionKey::new(machine, id);
+                    this.open_session(id, folder, None, Kind::Session, window, cx);
+                }
+                Err(error) => failure::tell(failed, error.to_string(), window, cx),
+            });
+        }));
+    }
+
     /// Opens the saved session `view` shows again, after it failed to open.
     fn open_again(
         &mut self,
@@ -4129,6 +4199,7 @@ impl RhoApp {
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
         let (rho_settings, triggers) = (self.rho_settings.clone(), self.triggers.clone());
+        let bots = self.bots.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
@@ -4148,6 +4219,7 @@ impl RhoApp {
             .with_pull_requests(prs, cx)
             .with_triggers(triggers, cx)
             .with_session_list(sidebar, cx)
+            .with_bots(bots, cx)
         });
         let fresh = carried.is_none();
         let origin = if selection == Selection::Replay {

@@ -71,6 +71,8 @@
   "settings-allow-bypass": { "from": "settings-all-machines", "open": ["setting-behavior.permission_mode", "Bypass"], "shows": "confirm-ok" },
   "settings-remove-override": { "from": "settings-all-machines", "open": ["setting-behavior.permission_mode", "Bypass", "confirm-ok", "machine-picker-machine", "machine-1", "Plan", "remove-override-behavior.permission_mode-local"], "shows": "confirm-ok" },
   "settings-setting-menu": { "from": "settings-allow-bypass", "open": ["confirm-cancel", "setting-behavior.permission_mode-menu"], "shows": "popup-menu" },
+  "settings-bot": { "from": "settings-agents", "open": ["Bot"], "shows": "bot-add" },
+  "settings-bot-add": { "from": "settings-bot", "open": ["bot-add"], "shows": "bot-name" },
   "themes": { "from": "settings", "open": ["change-dark-theme"], "shows": "command" },
 
   "phone": { "open": [], "window": [390, 844], "shows": "Expand sidebar: 1 session working" },

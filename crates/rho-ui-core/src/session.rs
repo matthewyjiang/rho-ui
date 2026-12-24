@@ -41,11 +41,11 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, EntryId, JobState,
-    MessageOrigin, ReplayStart, Resolution, Seq, SessionActivity, SessionAttachAnswer,
-    SessionBackgroundEndedResponse, SessionCall, SessionEvent, SessionEventEnvelope,
-    SessionOptions as WireOptions, SessionPullRequests, StreamId, ToolCallUpdate, TurnErrorKind,
-    TurnOutcome,
+    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DiscordMessage,
+    EntryId, JobState, MessageOrigin, ReplayStart, Resolution, Seq, SessionActivity,
+    SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall, SessionEvent,
+    SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests, StreamId,
+    ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
 
 use crate::{
@@ -394,6 +394,22 @@ pub enum ToolKind {
     Other,
 }
 
+impl ToolKind {
+    fn from_wire(kind: rho_protocol::ToolKind) -> Self {
+        use rho_protocol::ToolKind as Kind;
+
+        match kind {
+            Kind::Read => Self::Read,
+            Kind::Edit | Kind::Delete | Kind::Move => Self::Edit,
+            Kind::Search => Self::Search,
+            Kind::Execute => Self::Execute,
+            Kind::Think => Self::Think,
+            Kind::Fetch => Self::Fetch,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// One piece of a tool card's body.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ToolContent {
@@ -431,6 +447,8 @@ pub struct ToolCall {
     /// What a call of one of rho's browser tools did, boxed: most calls
     /// aren't.
     browser: Option<Box<BrowserStep>>,
+    /// What a call of the bot's `message_channel` posts, boxed as the above.
+    post: Option<Box<Post>>,
     /// When the daemon last sent of it.
     updated: Option<DateTime<Utc>>,
     /// The content as the daemon sent it, while some of it is deferred and
@@ -539,11 +557,54 @@ impl ToolCall {
         }
     }
 
+    /// Takes what `update` says of the bot's `message_channel` call, whose
+    /// title is the bare tool name.
+    fn read_post(&mut self, update: &ToolCallUpdate) {
+        if update.title.as_deref().unwrap_or(&self.title) != "message_channel" {
+            self.post = None;
+            return;
+        }
+        let post = self.post.get_or_insert_default();
+        let Some(input) = &update.raw_input else {
+            return;
+        };
+        let mentions = input.get("mention").and_then(serde_json::Value::as_array);
+        let mentions = mentions.into_iter().flatten();
+        let names = mentions.filter_map(serde_json::Value::as_str);
+        let names: Vec<_> = names
+            .map(|name| format!("@{}", name.trim_start_matches('@')))
+            .collect();
+        post.mentions = names.join(" ");
+        let text = input.get("text").and_then(serde_json::Value::as_str);
+        text.unwrap_or_default().clone_into(&mut post.text);
+    }
+
+    /// What the call posts in the channel the session answers in as the
+    /// machine's bot; `None` for any other call.
+    pub fn post(&self) -> Option<&Post> {
+        self.post.as_deref()
+    }
+
+    /// When the daemon last sent of it.
+    pub fn updated(&self) -> Option<DateTime<Utc>> {
+        self.updated
+    }
+
     /// What a call of one of rho's browser tools did: one line, the tab it
     /// acted in, and where on the page; `None` for any other call.
     pub fn browser_step(&self) -> Option<&BrowserStep> {
         self.browser.as_deref()
     }
+}
+
+/// What a bot posts in its channel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Post {
+    /// The accounts it @s, `@john @sam`, as the model named them: other
+    /// people's text.
+    pub mentions: String,
+    /// Markdown.
+    pub text: String,
 }
 
 /// A user message: Markdown text and what was attached to it, from the
@@ -570,11 +631,28 @@ pub enum Origin {
         /// Its title when it sent the message, if it had one.
         title: Option<String>,
     },
+    /// Someone wrote it on Discord, to the machine's bot. Its text is made
+    /// for the model; a person reads this.
+    Discord(Asked),
     /// Rho wrote it.
     Rho(RhoNotice),
     /// A sender a newer daemon names that this client doesn't know: not the
     /// person, but no one it can name.
     Other,
+}
+
+/// An @ of the machine's bot, with what was written before it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    /// The account's name as it was then, which another may share.
+    pub name: String,
+    /// The channel's name as it was then.
+    pub channel: String,
+    /// What was written there since the bot last read it, the oldest first
+    /// and the account's own message last.
+    pub messages: Vec<DiscordMessage>,
+    /// Whether the bot read only the newest, as there were too many.
+    pub older_left_out: bool,
 }
 
 impl Origin {
@@ -585,6 +663,18 @@ impl Origin {
                 id: id.into(),
                 title,
             },
+            MessageOrigin::Discord {
+                name,
+                channel,
+                messages,
+                older_left_out,
+                ..
+            } => Self::Discord(Asked {
+                name,
+                channel,
+                messages,
+                older_left_out,
+            }),
             MessageOrigin::Rho { notice, .. } => Self::Rho(RhoNotice::from_wire(notice)),
             _ => Self::Other,
         }
@@ -621,6 +711,23 @@ impl UserMessage {
     /// Its text, which may be empty when it is only attachments.
     pub fn text(&self) -> &str {
         self.prompt.text()
+    }
+
+    /// What was asked on Discord, if it came from there.
+    pub fn asked(&self) -> Option<&Asked> {
+        match &self.origin {
+            Some(Origin::Discord(asked)) => Some(asked),
+            _ => None,
+        }
+    }
+
+    /// What its writer said, for a person to read: its text, but the
+    /// account's own words of one from Discord.
+    pub fn words(&self) -> &str {
+        match self.asked() {
+            Some(asked) => asked.messages.last().map_or("", |last| &last.text),
+            None => self.text(),
+        }
     }
 
     /// Its images and files, in order.
@@ -3022,6 +3129,7 @@ impl Session {
                     file: None,
                     moved_to: None,
                     browser: None,
+                    post: None,
                     unfetched: None,
                     updated: None,
                 })
@@ -3036,7 +3144,7 @@ impl Session {
     }
 
     fn update_tool(&mut self, update: ToolCallUpdate, arrived: Option<DateTime<Utc>>) -> usize {
-        use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
+        use rho_protocol::ToolStatus as Status;
 
         let moved_to = moved_to(&update, self.workspace.as_deref());
         if update.title.is_none() {
@@ -3048,19 +3156,12 @@ impl Session {
             tool.moved_to = moved_to;
         }
         tool.read_browser_update(&update);
+        tool.read_post(&update);
         if let Some(title) = update.title {
             tool.title = title;
         }
         if let Some(kind) = update.kind {
-            tool.kind = match kind {
-                Kind::Read => ToolKind::Read,
-                Kind::Edit | Kind::Delete | Kind::Move => ToolKind::Edit,
-                Kind::Search => ToolKind::Search,
-                Kind::Execute => ToolKind::Execute,
-                Kind::Think => ToolKind::Think,
-                Kind::Fetch => ToolKind::Fetch,
-                _ => ToolKind::Other,
-            };
+            tool.kind = ToolKind::from_wire(kind);
         }
         if let Some(status) = update.status {
             tool.status = match status {

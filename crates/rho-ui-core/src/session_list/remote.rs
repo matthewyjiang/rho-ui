@@ -347,6 +347,7 @@ fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Ro
         ended: Ended::Nothing,
         last_turn: LastTurn::default(),
         watching: false,
+        in_channel: false,
         family: Family::Top(FamilyMarks::default()),
         apart: None,
         kind: Kind::Session,

@@ -37,7 +37,7 @@ use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
-use super::{Ix, Transcript};
+use super::{channel, Ix, Transcript};
 use crate::{
     rail::{self, Card},
     themes::MatchColors,
@@ -57,7 +57,8 @@ pub(crate) enum CardPart {
 /// Where in an entry a match lies, in the order the transcript draws them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) enum Field {
-    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words.
+    /// Line `n` of a card ([`rail::Card::lines`]): its chip or its words;
+    /// or message `n` from Discord, its writer or its text.
     Card(usize, CardPart),
     /// Part `n` of the entry's Markdown: a reply's part, a prompt's text,
     /// or a notice's detail. Its ranges index the text Kit renders.
@@ -831,6 +832,13 @@ impl Transcript {
                 found(Field::Card(n, CardPart::Text), &line.text);
             }
         }
+        for (n, message) in channel::messages(shown).iter().enumerate() {
+            found(Field::Card(n, CardPart::Chip), &message.name);
+            found(Field::Card(n, CardPart::Text), &message.text);
+        }
+        if let Some(post) = channel::post(shown) {
+            found(Field::Card(0, CardPart::Chip), &post.mentions);
+        }
         let parts = self.markdown.get(entry).map_or(&[][..], Vec::as_slice);
         for (n, markdown) in parts.iter().enumerate() {
             found(
@@ -1003,6 +1011,13 @@ impl Transcript {
             Some(Row::Message(_))
                 if matches!(field, Field::Part(_))
                     && matches!(entries.get(at.entry), Some(Entry::Handoff(_))) =>
+            {
+                open(self.details.get_mut(at.entry));
+            }
+            // Messages from Discord: the folded ones open for a match there.
+            Some(Row::Message(_))
+                if matches!(field, Field::Card(line, _)
+                    if line < channel::folded(channel::messages(&entries[at.entry]))) =>
             {
                 open(self.details.get_mut(at.entry));
             }

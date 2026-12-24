@@ -24,6 +24,7 @@
 //! parts near the window.
 
 mod ahead;
+mod channel;
 mod child_card;
 pub(crate) mod find;
 mod finished;
@@ -1751,6 +1752,10 @@ impl Transcript {
                 }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
+                Entry::User(message) if message.asked().is_some() => {
+                    self.render_asked(*entry, message, &handlers.act, cx)
+                }
+                Entry::Tool(tool) => self.render_post(*entry, tool, entries, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())
                         .trim_start()
@@ -2130,7 +2135,12 @@ fn markdown_parts<'a>(
             }
             return parts::resplit(text, previous.iter().map(|part| part.shown.as_str()));
         }
+        // Its messages are other people's text, never Markdown.
+        Entry::User(message) if message.asked().is_some() => None,
         Entry::User(message) => Some(message.text()).filter(|text| !text.is_empty()),
+        Entry::Tool(tool) => {
+            (tool.post().map(|post| post.text.as_str())).filter(|text| !text.is_empty())
+        }
         Entry::Notice(notice) => notice.description(),
         // Only a handoff that completed shows its summary.
         Entry::Handoff(Handoff {
@@ -2140,7 +2150,6 @@ fn markdown_parts<'a>(
         }) => moves.summary.as_deref(),
         Entry::Handoff(_)
         | Entry::Thought(_)
-        | Entry::Tool(_)
         | Entry::Compaction(_)
         | Entry::Surface(_)
         | Entry::Child(_)
@@ -2533,8 +2542,8 @@ fn render_message(
         Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, reply_text, cx),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, room, cx),
         // The timeline puts thoughts and tools in work rows, never message
-        // rows, and the transcript draws notices, handoffs, surfaces,
-        // children and wakes itself.
+        // rows, and the transcript draws a bot's posts, notices, handoffs,
+        // surfaces, children and wakes itself.
         Entry::Thought(_)
         | Entry::Tool(_)
         | Entry::Notice(_)

@@ -379,6 +379,7 @@ fn hooks(session: &FakeSession, files: FakeHooks) -> SessionHooksReport {
         files: vec![user, project.clone()],
         skipped_untrusted: None,
         invalid: None,
+        missing: Vec::new(),
         hooks: Vec::new(),
         recent_activity: activity(),
     };

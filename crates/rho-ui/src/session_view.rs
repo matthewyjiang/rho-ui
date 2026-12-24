@@ -136,6 +136,7 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
+    bot::Bots,
     composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
@@ -421,6 +422,23 @@ struct Listed {
     back: Option<Back>,
 }
 
+/// The machines' bots, one of which the session may answer as.
+#[derive(Default)]
+struct BotLink {
+    bots: Option<(Entity<Bots>, Subscription)>,
+    answers: Option<Answers>,
+}
+
+/// Where a session answers as its machine's bot; see
+/// [`SessionView::sync_answers`].
+#[derive(PartialEq)]
+struct Answers {
+    /// The bot's name and the channel's, `#agents`, while they are known.
+    names: Option<(SharedString, SharedString)>,
+    /// Another session answers there now, or none does.
+    over: bool,
+}
+
 /// How well a view has kept up with its session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pace {
@@ -490,6 +508,7 @@ pub(crate) struct SessionView {
     /// doing, and a subagent's session its own runtime, kept up to date as
     /// it changes; see [`Self::with_session_list`].
     session_list: Option<(Entity<SidebarView>, Subscription)>,
+    bot: BotLink,
     pub(crate) owner: Option<WeakEntity<crate::app::RhoApp>>,
     /// What the sidebar's list says of the session.
     listed: Listed,
@@ -666,16 +685,7 @@ impl SessionView {
         let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
-        let settings = cx.new(|cx| {
-            SessionSettings::new(
-                daemon.clone(),
-                session.id().clone(),
-                session.options(),
-                Scope::Session,
-                window,
-                cx,
-            )
-        });
+        let settings = Self::settings_of(&daemon, &session, window, cx);
         let title_fit = cx.new(|_| TitleFit::new());
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions = vec![
@@ -716,6 +726,7 @@ impl SessionView {
             prs: None,
             machines: machines.clone(),
             session_list: None,
+            bot: BotLink::default(),
             owner: None,
             listed: Listed::default(),
             opened_from: None,
@@ -766,6 +777,24 @@ impl SessionView {
         };
         view.initialize(window, cx);
         view
+    }
+
+    fn settings_of(
+        daemon: &Daemon,
+        session: &Session,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<SessionSettings> {
+        cx.new(|cx| {
+            SessionSettings::new(
+                daemon.clone(),
+                session.id().clone(),
+                session.options(),
+                Scope::Session,
+                window,
+                cx,
+            )
+        })
     }
 
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -1072,12 +1101,47 @@ impl SessionView {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
             this.sync_listed(cx);
+            this.sync_answers(cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
         self.sync_runtime(cx);
         self.sync_listed(cx);
         self
+    }
+
+    /// Says which bot's channel the session answers in, if it does, and takes
+    /// no messages once it no longer does.
+    pub(crate) fn with_bots(mut self, bots: Entity<Bots>, cx: &mut Context<'_, Self>) -> Self {
+        let sync = cx.observe(&bots, |this, _, cx| this.sync_answers(cx));
+        self.bot.bots = Some((bots, sync));
+        self.sync_answers(cx);
+        self
+    }
+
+    fn sync_answers(&mut self, cx: &mut Context<'_, Self>) {
+        let (Some((sidebar, _)), Some((bots, _))) = (&self.session_list, &self.bot.bots) else {
+            return;
+        };
+        let key = self.key();
+        let channel = sidebar.read(cx).list().bot_channel(&key);
+        let answers = channel.map(|channel| {
+            let bots = bots.read(cx);
+            let names = bots.bot(&key.machine).and_then(|bot| {
+                let channel = bots.channel(&key.machine, channel)?;
+                let name = format!("#{}", channel.name);
+                Some((bot.name.clone().into(), name.into()))
+            });
+            Answers {
+                names,
+                over: bots.is_over(&key),
+            }
+        });
+        if answers != self.bot.answers {
+            self.bot.answers = answers;
+            // One that is over takes no moves.
+            self.show_marks(cx);
+        }
     }
 
     /// Reads what the sidebar's list says of the session, redrawing only when
@@ -1582,6 +1646,18 @@ impl SessionView {
         }
     }
 
+    /// Why a session of a bot's takes no more messages, if it doesn't. A
+    /// turn that still runs can be stopped first.
+    fn over(&self) -> Option<&'static str> {
+        let over = self
+            .bot
+            .answers
+            .as_ref()
+            .is_some_and(|answers| answers.over)
+            && !self.is_busy();
+        over.then_some("This session is over")
+    }
+
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
@@ -1590,6 +1666,9 @@ impl SessionView {
         }
         if self.failed_to_attach() {
             return ComposerMode::Closed("Couldn't open this session");
+        }
+        if let Some(why) = self.over() {
+            return ComposerMode::Closed(why);
         }
         match self.link {
             Link::Lost => return ComposerMode::Unconnected("Disconnected from Rho"),
@@ -2787,13 +2866,18 @@ impl SessionView {
         self.send_held(window, cx);
     }
 
-    /// Sends the held message as a prompt once it is due.
+    /// Sends the held message as a prompt once it is due, or gives it back
+    /// if the session is over by then.
     fn send_held(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.outgoing.is_some() || !self.holds() {
             return;
         }
         if let Some(prompt) = self.session.take_due() {
-            self.submit(prompt, window, cx);
+            if self.over().is_some() {
+                self.give_back(prompt, window, cx);
+            } else {
+                self.submit(prompt, window, cx);
+            }
         }
     }
 
@@ -3906,12 +3990,6 @@ impl SessionView {
                                 let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
                             },
                         )
-                        .leading({
-                            let settings = self.settings.clone();
-                            move |fit, window, cx| {
-                                SessionSettings::render_mode(&settings, fit, window, cx)
-                            }
-                        })
                         .trailing(SessionSettings::render_panel_button(
                             &self.settings,
                             window,
@@ -3919,9 +3997,20 @@ impl SessionView {
                         ))
                         .status(self.mcp.clone())
                         .usage(Some(self.usage_ring(cx)))
-                        .refused(self.send_refusal(cx))
+                        .refused(
+                            self.over()
+                                .map(Into::into)
+                                .or_else(|| self.send_refusal(cx)),
+                        )
                         .suggestion(self.suggestion())
-                        .on_machine(&self.cwd.machine),
+                        .on_machine(&self.cwd.machine)
+                        // What a bot may do goes by who asks, not by a mode.
+                        .when(self.bot.answers.is_none(), |composer| {
+                            let settings = self.settings.clone();
+                            composer.leading(move |fit, window, cx| {
+                                SessionSettings::render_mode(&settings, fit, window, cx)
+                            })
+                        }),
                     )
                 }),
         )
@@ -4338,9 +4427,15 @@ impl SessionView {
             above.push(view);
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
-        let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
-            .holding(&self.held_repositories(cx))
-            .runtime(self.session.engine().external());
+        let answers = self.bot.answers.as_ref();
+        let bar = match answers.map(|answers| answers.names.clone()) {
+            Some(Some((bot, channel))) => TitleBar::new(&[], channel, machine).bot(bot),
+            // A channel's folder is no project.
+            Some(None) => TitleBar::new(&[], self.title(), machine),
+            None => TitleBar::new(&self.projects(cx), self.title(), machine)
+                .holding(&self.held_repositories(cx)),
+        };
+        let mut bar = bar.runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
             let this = this.clone();
@@ -4706,7 +4801,7 @@ const PROMPT_TITLE_CHARS: usize = 80;
 /// the title needs: one character more tells whether to cut.
 fn first_prompt(session: &Session) -> Option<String> {
     let text = session.entries().iter().find_map(|entry| match entry {
-        Entry::User(message) => Some(message.text()),
+        Entry::User(message) => Some(message.words()),
         Entry::Agent(_)
         | Entry::Thought(_)
         | Entry::Tool(_)

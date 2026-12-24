@@ -26,6 +26,8 @@ mod auths;
 mod background;
 mod badge;
 mod bedrock_form;
+mod bot;
+mod bot_face;
 mod brand;
 mod cloning;
 mod code_spans;
@@ -383,6 +385,8 @@ gpui_kit::assets::icon_assets!(
         Keyboard,
         // The transcript's handoff notice.
         ArrowRightLeft,
+        // Messages from a Discord channel, and its channels to add.
+        Hash,
         // Before a session goes on in Bypass.
         ShieldOff,
         // Settings → Plugins.
@@ -579,6 +583,7 @@ impl AssetSource for Assets {
         if let Some(bundled) = brand::asset(path)
             .or_else(|| logos::asset(path))
             .or_else(|| live::asset(path))
+            .or_else(|| bot_face::asset(path))
         {
             return Ok(Some(Cow::Borrowed(bundled)));
         }

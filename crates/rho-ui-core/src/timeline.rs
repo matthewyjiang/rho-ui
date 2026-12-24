@@ -25,11 +25,12 @@ pub enum Step<'a> {
 }
 
 impl Entry {
-    /// The entry as a work step, if it is one.
+    /// The entry as a work step, if it is one. A call that posts in a
+    /// bot's channel is none: what it says there shows by itself.
     pub fn as_step(&self) -> Option<Step<'_>> {
         match self {
             Entry::Thought(thought) => Some(Step::Thought(thought)),
-            Entry::Tool(tool) => Some(Step::Tool(tool)),
+            Entry::Tool(tool) => tool.post().is_none().then_some(Step::Tool(tool)),
             Entry::User(_)
             | Entry::Agent(_)
             | Entry::Notice(_)
@@ -240,8 +241,8 @@ impl Timeline {
     /// turn ends: it lies in the turn's [`Self::working`]. A
     /// compaction or a handoff stays out, as the model sees what came
     /// before it only as a summary, which matters after the turn too; so
-    /// does a child's card, as the child goes on after the turn, and a
-    /// surface, which stays usable.
+    /// does a child's card, as the child goes on after the turn, a
+    /// surface, which stays usable, and what a bot said in its channel.
     #[must_use]
     pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
         let stays = matches!(
@@ -254,6 +255,7 @@ impl Timeline {
                             | Entry::Handoff(_)
                             | Entry::Child(_)
                             | Entry::Surface(_)
+                            | Entry::Tool(_)
                     )
                 )
         );
@@ -274,7 +276,7 @@ impl Timeline {
 }
 
 fn is_work(entry: &Entry) -> bool {
-    matches!(entry, Entry::Thought(_) | Entry::Tool(_))
+    entry.as_step().is_some()
 }
 
 /// Whether a tool call reads as thinking rather than an action.

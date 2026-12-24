@@ -81,6 +81,7 @@ use rho_protocol::{
 use super::{
     auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
+    bot::BotMethods,
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
@@ -221,14 +222,19 @@ struct SavedPage<'state> {
 
 impl State {
     /// The saved sessions that `rho/session/list` and `rho/session/search`
-    /// cover, newest first, leaving out forks, subagents' and those whose
-    /// folder is missing.
+    /// cover, newest first, leaving out forks, subagents', those a bot's
+    /// channels have now unless pinned, and those whose folder is missing.
     pub(super) fn saved(&self) -> Vec<(&str, &FakeSession)> {
         let mut saved: Vec<(&str, &FakeSession)> = self
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
             .filter(|(_, session)| !session.subagent)
+            .filter(|(id, session)| {
+                session.bot_channel.is_none()
+                    || matches!(session.mark, Some(rho_protocol::SessionMark::Pinned { .. }))
+                    || self.left_channel(id, session)
+            })
             .filter(|(id, _)| !self.unlisted.contains(*id) && !self.folderless.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
@@ -286,7 +292,8 @@ pub(super) fn detailed(
         session.mark.clone(),
     )
     .with_parent_address(session.parent_address.clone())
-    .with_started_by_machine(session.started_by_machine.clone());
+    .with_started_by_machine(session.started_by_machine.clone())
+    .with_bot_channel(session.bot_channel.clone());
     match runtimes {
         RuntimeMethods::Absent => row,
         RuntimeMethods::Listed | RuntimeMethods::ClaudeDelegates | RuntimeMethods::BeforeSwitch => {
@@ -1355,6 +1362,9 @@ impl Service for Fake {
         if state.triggers.served() {
             features.insert(DaemonFeature::Triggers);
         }
+        if state.bot.methods == BotMethods::Served {
+            features.insert(DaemonFeature::Bot);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
@@ -2167,7 +2177,17 @@ impl Service for Fake {
                 let sessions = page
                     .sessions
                     .iter()
-                    .map(|(id, session)| detailed(id, session, runtimes))
+                    .map(|(id, session)| {
+                        let mut row = detailed(id, session, runtimes);
+                        let pinned =
+                            matches!(row.mark, Some(rho_protocol::SessionMark::Pinned { .. }));
+                        if state.left_channel(id, session) && !pinned {
+                            row.mark = Some(rho_protocol::SessionMark::Done {
+                                at: session.updated_at,
+                            });
+                        }
+                        row
+                    })
                     .map(|row| {
                         if before {
                             row.with_started_by_machine(None)
@@ -2774,6 +2794,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         started_by_machine: (!state.mesh.before_machine_starters)
             .then(|| session.started_by_machine.clone())
             .flatten(),
+        bot_channel: session.bot_channel.clone(),
         grant: None,
         grant_limit: None,
         session: Some(SessionId::new(id)),
@@ -2792,6 +2813,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         child: child(session),
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
+        waiting: None,
         // rho follows a subagent's run only while it is under way.
         live: (!session.jobs.is_run() || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),

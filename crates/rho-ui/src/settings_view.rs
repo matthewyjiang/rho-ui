@@ -21,6 +21,7 @@
 mod about;
 mod agents;
 mod appearance;
+mod bot;
 mod configured;
 mod controls;
 mod custom_themes;
@@ -76,6 +77,7 @@ use crate::design::space;
 use crate::keys::main_modifier;
 use crate::{
     auths::Auths,
+    bot::Bots,
     configured::Configured,
     confirm::holding,
     forge::Forges,
@@ -97,6 +99,7 @@ use crate::{
     worktrees::Worktrees,
 };
 use agents::AgentsFields;
+use bot::BotFields;
 pub(crate) use configured::ask_to_trust_hooks;
 use configured::ConfiguredFields;
 #[cfg(test)]
@@ -225,6 +228,8 @@ pub(crate) struct AppState {
     pub(crate) worktrees: Entity<Worktrees>,
     /// Each machine's triggers.
     pub(crate) triggers: Entity<Triggers>,
+    /// Each machine's bot.
+    pub(crate) bots: Entity<Bots>,
     /// The MCP servers and hooks each machine's rho configures.
     pub(crate) configured: Entity<Configured>,
     /// The machine of the session or draft on screen, which shows first.
@@ -252,6 +257,8 @@ pub(crate) struct AppState {
     pub(crate) new_session: agents::NewSession,
     /// Opens a listed session, as a trigger's row does.
     pub(crate) open_session: triggers::OpenSession,
+    /// Opens the session that answers in a channel of a machine's bot.
+    pub(crate) open_channel: bot::OpenChannel,
 }
 
 /// One choice in a font Select.
@@ -334,6 +341,7 @@ struct SettingsView {
     providers: ProvidersFields,
     worktrees: WorktreesFields,
     triggers: TriggersFields,
+    bot: BotFields,
     configured: ConfiguredFields,
     agents: AgentsFields,
     skills: SkillsFields,
@@ -354,6 +362,7 @@ impl SettingsView {
             auths,
             worktrees,
             triggers,
+            bots,
             configured,
             machine,
             project,
@@ -366,6 +375,7 @@ impl SettingsView {
             updates,
             new_session,
             open_session,
+            open_channel,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
@@ -400,6 +410,7 @@ impl SettingsView {
                 window,
                 cx,
             ),
+            bot: BotFields::new(bots, &sidebar, &projects, &workspaces, open_channel, cx),
             configured: ConfiguredFields::new(
                 &machines,
                 configured,
@@ -1216,6 +1227,7 @@ impl Render for SettingsView {
         let skills = self.skills_page(cx);
         let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
+        let bot = self.bot_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let experimental = self.experimental_page(front, cx);
         let app: [_; APP_PAGES] = [
@@ -1226,7 +1238,10 @@ impl Render for SettingsView {
             experimental,
         ];
         let by_machine = vec![rho, providers, source_control, worktrees];
-        let extensions = vec![configured, triggers, plugins, skills, prompts, agents];
+        let mut extensions = vec![configured, triggers, plugins, skills, prompts, agents];
+        // Last, as it comes with the first machine that can keep a bot,
+        // which would move the pages after it.
+        extensions.extend(bot);
         let first_extension = app.len() + by_machine.len();
         self.keep_hook_trust_revealed(first_extension, cx);
         let panel = self.panel.read(cx);

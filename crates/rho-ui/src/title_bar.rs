@@ -28,7 +28,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -134,6 +134,8 @@ struct Path {
     /// What a click on the project does, and what it is called; without
     /// it, the project is text.
     on_project: Option<(ProjectClick, Go)>,
+    /// The bot the session answers as, in place of the projects.
+    bot: Option<SharedString>,
     /// The steps between the project and the title, each with what a click
     /// shows.
     parents: Vec<(SharedString, Go)>,
@@ -173,6 +175,7 @@ impl TitleBar {
                 }),
                 machine,
                 on_project: None,
+                bot: None,
                 parents: Vec::new(),
                 title: title.into(),
                 runtime: None,
@@ -189,6 +192,12 @@ impl TitleBar {
         if let Some(project) = &mut self.path.project {
             project.held = repositories.iter().copied().map(Facts::of).collect();
         }
+        self
+    }
+
+    /// Heads the bar with `bot`, the bot the session answers as.
+    pub(crate) fn bot(mut self, bot: SharedString) -> Self {
+        self.path.bot = Some(bot);
         self
     }
 
@@ -361,22 +370,27 @@ impl Path {
             names: self.project.as_ref().map_or(Pixels::ZERO, |project| {
                 keeps(&project.names, STUB_CHARS, FontWeight::NORMAL, window)
             }),
+            bot: self.bot.as_ref().map_or(Pixels::ZERO, |bot| {
+                keeps(bot, STUB_CHARS, FontWeight::NORMAL, window)
+            }),
             title: keeps(&self.title, title_chars, FontWeight::MEDIUM, window),
         }
     }
 
     /// The least the path takes at `step`: its projects' badges and the
-    /// stub of their names, a slash after each step, the title as `step`
-    /// keeps it, and the runtime's mark.
+    /// stub of their names, the same of the bot, a slash after each step,
+    /// the title as `step` keeps it, and the runtime's mark.
     fn least(&self, step: Step, keeps: &Keeps, window: &Window) -> Pixels {
         if !step.shows_path() {
             return Pixels::ZERO;
         }
-        let project = self.project.as_ref();
-        let slashes = self.parents.len() + usize::from(project.is_some());
+        let (project, bot) = (self.project.as_ref(), self.bot.as_ref());
+        let slashes =
+            self.parents.len() + usize::from(project.is_some()) + usize::from(bot.is_some());
         let slash = design::text_width("/", rems(1.), window)
             + space::GROUP.to_pixels(window.rem_size()) * 2.;
         project.map_or(Pixels::ZERO, |project| project.least(keeps, window))
+            + bot.map_or(Pixels::ZERO, |_| bot_least(keeps, window))
             + slash * slashes
             + self.title_least(keeps, window)
     }
@@ -404,6 +418,7 @@ impl Path {
             project,
             machine,
             on_project,
+            bot,
             parents,
             title,
             runtime,
@@ -422,18 +437,10 @@ impl Path {
             .into_iter()
             .enumerate()
             .flat_map(|(ix, (label, go))| {
-                let step = div()
-                    .id(SharedString::from(format!("title-parent-{ix}")))
-                    .test_support()
-                    .aria_label(label.clone())
-                    .min_w_0()
-                    .truncate()
-                    .on_icon_line(line)
+                let step = parent_step(ix, &label, go, line)
                     .text_color(muted)
-                    .cursor_pointer()
                     .hover(move |style| style.text_color(foreground))
-                    .on_click(move |_, window, cx| go(window, cx))
-                    .child(shorten(&label));
+                    .test_support();
                 [step.into_any_element(), slash().into_any_element()]
             });
         let project = project.filter(|_| shown).map(|mut project| {
@@ -462,6 +469,10 @@ impl Path {
                         .child(project),
                 )
                 .child(slash())
+            })
+            .when_some(bot.filter(|_| shown), |bar, bot| {
+                bar.child(bot_step(bot, keeps, line, window).text_color(muted))
+                    .child(slash())
             })
             .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
@@ -497,6 +508,36 @@ impl Path {
                     }),
             )
     }
+}
+
+/// The `ix`th step between the project and the title, which a click `go`es to.
+fn parent_step(ix: usize, label: &SharedString, go: Go, line: IconLine) -> Stateful<Div> {
+    div()
+        .id(SharedString::from(format!("title-parent-{ix}")))
+        .aria_label(label.clone())
+        .min_w_0()
+        .truncate()
+        .on_icon_line(line)
+        .cursor_pointer()
+        .on_click(move |_, window, cx| go(window, cx))
+        .child(shorten(label))
+}
+
+/// The bot the session answers as.
+fn bot_step(bot: SharedString, keeps: &Keeps, line: IconLine, window: &Window) -> Div {
+    let name = div().id("title-bot").on_icon_line(line);
+    let mark = Icon::new(Lucide::Bot).with_size(RUNTIME_MARK);
+    h_flex()
+        .flex_shrink(GIVES_WAY_HARDER)
+        .min_w(bot_least(keeps, window))
+        .gap(space::SIBLING)
+        .child(mark.flex_shrink_0())
+        .child(whole_on_hover(name, bot).min_w(keeps.bot).test_support())
+}
+
+/// The bot's mark, as large as the runtime's, and the stub of its name.
+fn bot_least(keeps: &Keeps, window: &Window) -> Pixels {
+    keeps.bot + rems(RUNTIME_REMS).to_pixels(window.rem_size())
 }
 
 /// What measures the bar into its [`TitleFit`] each frame, as it is laid
@@ -745,9 +786,9 @@ fn project_step(
     body.wrap(step, window, cx)
 }
 
-/// `text` in `line`, cut with an ellipsis where the bar has no room for
-/// all of it, and whole in a tooltip.
-fn whole_on_hover(line: Stateful<Div>, text: SharedString) -> Stateful<Div> {
+/// `text` in `line`, cut with an ellipsis where there is no room for all
+/// of it, and whole in a tooltip.
+pub(crate) fn whole_on_hover(line: Stateful<Div>, text: SharedString) -> Stateful<Div> {
     let whole = text.clone();
     line.min_w_0()
         .truncate()
@@ -763,10 +804,12 @@ impl Project {
     }
 }
 
-/// How wide the project names and the title stay when they give way.
+/// How wide the project names, the bot's name and the title stay when they
+/// give way.
 #[derive(Default)]
 struct Keeps {
     names: Pixels,
+    bot: Pixels,
     title: Pixels,
 }
 

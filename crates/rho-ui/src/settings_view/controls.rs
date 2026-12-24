@@ -102,6 +102,15 @@ impl Controls {
     }
 }
 
+/// The button of the menu of what is called `name`.
+pub(super) fn more_button(id: SharedString, name: &str) -> Button {
+    Button::new(id)
+        .ghost()
+        .icon(Lucide::Ellipsis)
+        .accessibility_label(format!("{name} actions"))
+        .tooltip("More actions")
+}
+
 /// The ⋯ menu of `name`'s row, whose Delete… does `deletion`.
 pub(super) fn delete_menu(
     id: SharedString,
@@ -109,12 +118,8 @@ pub(super) fn delete_menu(
     deletion: Open,
     options: &RenderOptions,
 ) -> impl IntoElement + use<> {
-    Button::new(id)
-        .ghost()
+    more_button(id, name)
         .with_size(options.size())
-        .icon(Lucide::Ellipsis)
-        .accessibility_label(format!("{name} actions"))
-        .tooltip("More actions")
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let deletion = Rc::clone(&deletion);
             menu.item(

@@ -128,18 +128,21 @@ pub(crate) enum Railed<'a> {
 impl<'a> Railed<'a> {
     /// `entry` on the rail, if it sits there: a card, or a message with an
     /// origin, whose first words `lead` reads. The person's own message is
-    /// a bubble.
+    /// a bubble, and one from Discord a block of its own.
     pub(crate) fn of(
         entry: &'a Entry,
         lead: impl FnOnce(&UserMessage) -> SharedString,
     ) -> Option<Self> {
         match entry {
             Entry::Notice(notice) => Some(Self::Card(notice)),
-            Entry::User(message) => message.origin().map(|origin| Self::Message {
-                message,
-                origin,
-                lead: lead(message),
-            }),
+            Entry::User(message) => message
+                .origin()
+                .filter(|origin| !matches!(origin, Origin::Discord(_)))
+                .map(|origin| Self::Message {
+                    message,
+                    origin,
+                    lead: lead(message),
+                }),
             _ => None,
         }
     }
@@ -389,7 +392,7 @@ impl<'a> Line<'a> {
             }
             Origin::Rho(RhoNotice::Notification) => rho("Rho told the session what happened"),
             Origin::Rho(RhoNotice::Other) => rho("A message from Rho"),
-            Origin::Other => words(Speaker::Unnamed),
+            Origin::Other | Origin::Discord(_) => words(Speaker::Unnamed),
         }
     }
 

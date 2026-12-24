@@ -457,6 +457,10 @@ impl HostService for Fake {
         self
     }
 
+    fn bot(&self) -> &impl rho_protocol::BotService {
+        self
+    }
+
     fn mcp_status(&self) -> &impl rho_protocol::McpStatusService {
         self
     }

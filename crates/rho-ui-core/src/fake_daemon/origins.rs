@@ -5,9 +5,9 @@
 //! the sessions it started, to deliver beside them.
 
 use rho_protocol::{
-    display::{NotificationOutcome, NotificationTone, NotificationUrgency},
+    display::{NotificationOutcome, NotificationTone, NotificationUrgency, ToolFamily, ToolHeader},
     methods::{MessageId, SessionId},
-    ContentBlock, MessageOrigin, SessionEvent,
+    ContentBlock, MessageOrigin, SessionEvent, ToolCallId, ToolCallUpdate, ToolKind, ToolStatus,
 };
 
 use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, Turn};
@@ -21,6 +21,9 @@ pub enum Delivered<'a> {
     Card(&'a FakeCard),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
+    /// What the bot posts in the channel its session answers in, to an
+    /// account it @s by name: posted, or refused with why.
+    Post(&'a str, &'a str, Result<(), &'a str>),
 }
 
 /// A lead's news of two sessions it started, "w1" and "w2": both turns
@@ -67,6 +70,13 @@ fn wire(origin: &Origin) -> MessageOrigin {
         Origin::Session { id, title } => {
             MessageOrigin::session(SessionId::new(id.as_str()), title.clone())
         }
+        Origin::Discord(asked) => MessageOrigin::discord(
+            format!("id-{}", asked.name),
+            &asked.name,
+            &asked.channel,
+            asked.messages.clone(),
+            asked.older_left_out,
+        ),
         Origin::Rho(notice) => MessageOrigin::rho(match notice {
             RhoNotice::Restart => rho_protocol::RhoNotice::Restart,
             RhoNotice::Notification => rho_protocol::RhoNotice::Notification,
@@ -111,6 +121,24 @@ impl FakeSession {
         for (n, item) in delivered.iter().enumerate() {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
+                Delivered::Post(to, text, posted) => {
+                    let (status, said) = match posted {
+                        Ok(()) => (ToolStatus::Completed, "Posted."),
+                        Err(why) => (ToolStatus::Failed, *why),
+                    };
+                    let header = ToolHeader::call("message_channel", None);
+                    let card = super::card(status, ToolFamily::Default, header);
+                    self.publish(SessionEvent::tool_call(ToolCallUpdate {
+                        id: ToolCallId::new(format!("t-{id}-{n}")),
+                        title: Some("message_channel".to_owned()),
+                        kind: Some(ToolKind::Other),
+                        status: Some(status),
+                        raw_input: Some(serde_json::json!({ "text": text, "mention": [to] })),
+                        content: Some(vec![super::text(said)]),
+                        locations: None,
+                        display: Some(card.into()),
+                    }));
+                }
                 Delivered::Message(origin, text) => {
                     let message = SessionEvent::UserMessage {
                         message: MessageId::new(format!("u-{id}-{n}")),

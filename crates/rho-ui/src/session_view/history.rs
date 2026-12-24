@@ -379,7 +379,12 @@ impl SessionView {
     /// Whether a move may go now: the tree is as the daemon has it, nothing
     /// else is under way, and the session rests.
     fn can_move(&self) -> bool {
-        !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.rests()
+        self.tree_moves() && self.rests()
+    }
+
+    /// Whether the tree as read takes moves, once the session rests.
+    fn tree_moves(&self) -> bool {
+        !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.over().is_none()
     }
 
     fn moves(&self) -> Moves {
@@ -512,7 +517,7 @@ impl SessionView {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let marks = (self.history.tree.read()).map_or_default(|tree| marks_of(tree, entries));
         self.history.marks = Rc::new(marks.clone());
-        let read = if !self.history.stale && matches!(self.history.phase, Phase::Idle) {
+        let read = if self.tree_moves() {
             TreeRead::Current
         } else {
             TreeRead::Stale
@@ -564,7 +569,7 @@ impl SessionView {
             Entry::User(message) if message.id() == action.prompt.as_ref() => Some(message),
             _ => None,
         })?;
-        let whole = || Prompt::new(message.text().to_owned(), message.attachments().to_vec());
+        let whole = || Prompt::new(message.words().to_owned(), message.attachments().to_vec());
         let (node, then) = match action.kind {
             // Its text would go out as the person's own.
             MoveKind::Edit if message.origin().is_some() => return None,
@@ -593,7 +598,7 @@ impl SessionView {
                     .filter(TreeRow::is_turn)
                     .find(|next| next.depth() > row.depth())?;
                 let then = Then::Continue {
-                    prompt: message.text().to_owned(),
+                    prompt: message.words().to_owned(),
                     undo: current,
                 };
                 (next.parent()?.id().clone(), then)

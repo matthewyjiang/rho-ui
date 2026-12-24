@@ -37,7 +37,7 @@ use std::{
 
 use futures::channel::mpsc;
 use rho_protocol::{
-    methods, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
+    methods, Bot, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
     ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
@@ -90,6 +90,7 @@ use crate::{
 mod agents;
 mod auth;
 mod bedrock;
+mod bot;
 mod browser;
 mod cliproxyapi;
 mod commands;
@@ -136,6 +137,7 @@ mod worktrees;
 
 pub use agents::AgentError;
 pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
+pub use bot::BotChannelChange;
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;
@@ -742,6 +744,7 @@ pub struct SessionSummary {
     started_by_machine: Option<MachineStarter>,
     mark: Option<SessionMark>,
     runtime: Option<Runtime>,
+    bot_channel: Option<String>,
 }
 
 impl SessionSummary {
@@ -759,6 +762,7 @@ impl SessionSummary {
             started_by_machine: None,
             mark: None,
             runtime: None,
+            bot_channel: None,
         }
     }
 
@@ -771,6 +775,7 @@ impl SessionSummary {
             started_by_machine: session.started_by_machine,
             mark: session.mark.as_ref().and_then(SessionMark::from_wire),
             runtime: session.engine.and_then(Runtime::from_wire),
+            bot_channel: session.bot_channel,
             ..Self::from_wire(session.summary)
         }
     }
@@ -842,6 +847,12 @@ impl SessionSummary {
     /// runs every session on its own loop.
     pub fn runtime(&self) -> Option<Runtime> {
         self.runtime
+    }
+
+    /// The Discord channel the session answers in as the machine's bot, by
+    /// id, also once another session took its place; `None` for any other.
+    pub fn bot_channel(&self) -> Option<&str> {
+        self.bot_channel.as_deref()
     }
 }
 
@@ -966,6 +977,9 @@ pub enum DaemonEvent {
     /// The machine's triggers, by name, after any of them changed: sent
     /// once [`Daemon::triggers`] has read them.
     TriggersChanged(Vec<ListedTrigger>),
+    /// The machine's bot, whole, after it changed; `None` once it has none.
+    /// Sent once [`Daemon::bot`] has read it.
+    BotChanged(Option<Bot>),
     /// The daemon closes the connection next, and what it does then: the
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
@@ -1093,6 +1107,9 @@ impl DaemonEvents {
                 }
                 DaemonNotification::TriggersChanged(list) => {
                     return Some(DaemonEvent::TriggersChanged(list.triggers));
+                }
+                DaemonNotification::BotChanged(state) => {
+                    return Some(DaemonEvent::BotChanged(state.bot));
                 }
                 DaemonNotification::DaemonStopping(stopping) => {
                     return Some(DaemonEvent::Stopping(stopping.ending));

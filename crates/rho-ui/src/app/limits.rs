@@ -76,6 +76,7 @@ impl Limits {
 impl RhoApp {
     pub(super) fn open_limits(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.uncover(window, cx);
+        self.opening_bot = None;
         if self.limits.is_some() {
             return;
         }

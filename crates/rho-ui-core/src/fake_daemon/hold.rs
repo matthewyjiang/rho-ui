@@ -207,6 +207,9 @@ pub enum Answers {
     /// `rho/worktree/delete`, carried out and answered once released, as by
     /// a daemon slow to get to it.
     WorktreeDeletes,
+    /// Every `rho/bot/*` but `get`, carried out and answered once released,
+    /// as when Discord is slow to answer.
+    BotCalls,
 }
 
 /// One [`Hold`] for each kind of [`Answers`], made as it is first asked for.

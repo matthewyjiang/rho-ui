@@ -55,6 +55,8 @@ impl State {
         let hits: Vec<SessionSearchHit> = self
             .saved()
             .into_iter()
+            // What people write to a bot stays out of search, as in rho.
+            .filter(|(_, session)| session.bot_channel.is_none())
             .filter_map(|(id, session)| hit(id, session, &words, self.runtimes))
             .collect();
         let total = u64::try_from(hits.len()).expect("a fake's sessions fit in u64");

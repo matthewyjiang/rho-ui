@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 
 use super::{
-    keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
+    bot_mark, keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
     GUTTER_REMS, LINE_REMS, TITLE_REMS,
 };
 use crate::design::space;
@@ -128,7 +128,7 @@ impl SidebarView {
         }
         let named = self.names_machine(row, cx);
         let nowhere = || {
-            let projects = self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
+            let projects = self.row_projects(row, cx);
             projects.is_empty() && self.found_client(row).is_none()
         };
         if named && self.is_tight(cx) {
@@ -264,7 +264,12 @@ impl SidebarView {
             let id = format!("{}-client", row.element_id);
             return (named(icon, id, name.clone()), name);
         }
-        let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
+        if row.in_channel {
+            let id = format!("{}-bot-name", row.element_id);
+            let mark = bot_mark(&row.element_id);
+            return (named(mark, id, "Discord".into()), "Discord".into());
+        }
+        let projects = &self.row_projects(row, cx);
         let surface = surface(state, cx.theme());
         let names = project_names(&row.element_id, projects, self.naming(), surface);
         (names, project_stack::names(projects, self.naming()))
