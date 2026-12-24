@@ -19,6 +19,7 @@ use gpui_kit::{BackgroundExecutor, Context, Entity, EventEmitter, SharedString, 
 use rho_ui_core::{file_digest, FsWriteOver, Host, HostFile, HostWrite};
 
 use crate::{
+    app::Kept,
     folders::{read_file, NoHost, ReadError},
     line_ends::LineEnds,
     machines::{MachineId, Place},
@@ -32,13 +33,9 @@ use crate::{
 /// editor took in 215 ms in a debug build.
 pub(crate) const FILE_LIMIT: usize = 2 << 20;
 
-/// How long after a change it is written, with every other change since.
+/// How long after a change it is written, with every other change since: what
+/// a crash, or a page that stops, can lose.
 const SAVE_AFTER: Duration = Duration::from_secs(1);
-
-/// How much unsaved text a browser's tab surely keeps, in bytes. Chromium's
-/// takes 5.2 million characters, which hold 3.7 MiB as base64, with the
-/// messages not sent.
-const TAB_ROOM: usize = 3 << 20;
 
 const MARK: char = '\u{feff}';
 
@@ -328,18 +325,6 @@ pub(crate) struct Saved {
     pub(crate) now: Arc<Loaded>,
 }
 
-/// Whether a browser's tab holds all the unsaved text, over a reload. The
-/// desktop's database always has room.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Room {
-    Enough,
-    #[cfg_attr(
-        not(target_family = "wasm"),
-        expect(dead_code, reason = "only a browser's tab runs short")
-    )]
-    Short,
-}
-
 /// Every file with unsaved text.
 pub(crate) struct UnsavedFiles {
     db: StateDb,
@@ -352,8 +337,8 @@ pub(crate) struct UnsavedFiles {
     /// How many saves of each file are over, for a read to tell that it
     /// may be from before one ([`Self::saves`]).
     saves: HashMap<FileKey, u64>,
-    /// As the tab last said, since any text was unsaved.
-    room: Room,
+    /// What a page's tab last kept. The desktop's database keeps all.
+    tab: Kept,
 }
 
 impl EventEmitter<Saved> for UnsavedFiles {}
@@ -429,32 +414,39 @@ impl UnsavedFiles {
             unwritten: Vec::new(),
             timer: None,
             saves: HashMap::new(),
-            room: Room::Enough,
+            tab: Kept::All,
         }
     }
 
     /// Whether they outlive a reload of the page, or the app.
     pub(crate) fn kept(&self) -> bool {
-        let text: usize = self.files.values().map(|file| file.text.len()).sum();
-        // The tab says it for sure only as the page goes, when it is too
-        // late to save ([`Self::set_room`]).
-        !cfg!(target_family = "wasm") || self.room == Room::Enough && text <= TAB_ROOM
+        self.tab.has_edits()
     }
 
-    /// Takes whether the page's tab just had room for them.
+    /// Takes what the page's tab just kept.
     #[cfg(target_family = "wasm")]
-    pub(crate) fn set_room(&mut self, room: Room, cx: &mut Context<'_, Self>) {
-        self.room = room;
-        cx.notify();
+    pub(crate) fn tab_kept(&mut self, kept: Kept, cx: &mut Context<'_, Self>) {
+        if std::mem::replace(&mut self.tab, kept) != kept {
+            cx.notify();
+        }
     }
 
     pub(crate) fn get(&self, key: &FileKey) -> Option<&Unsaved> {
         self.files.get(key)
     }
 
-    #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// How many files have unsaved text.
+    pub(crate) fn count(&self) -> usize {
+        self.files.len()
+    }
+
+    /// How long all of it is, in bytes.
+    pub(crate) fn text_len(&self) -> usize {
+        self.files.values().map(|file| file.text.len()).sum()
     }
 
     /// The files with unsaved text that a session in `place` lists: those in
@@ -485,7 +477,6 @@ impl UnsavedFiles {
         text: &Rope,
         cx: &mut Context<'_, Self>,
     ) -> Option<u64> {
-        let kept = self.kept();
         if let Some(file) = self.files.get_mut(key) {
             if file.text == *text {
                 return Some(file.revision);
@@ -528,9 +519,6 @@ impl UnsavedFiles {
             cx.notify();
         }
         self.write_soon(key, cx);
-        if self.kept() != kept {
-            cx.notify();
-        }
         Some(self.revisions)
     }
 
@@ -587,9 +575,6 @@ impl UnsavedFiles {
     /// Drops the edit of `key`.
     pub(crate) fn forget(&mut self, key: &FileKey, cx: &mut Context<'_, Self>) {
         if self.files.remove(key).is_some() {
-            if self.files.is_empty() {
-                self.room = Room::Enough;
-            }
             self.write_soon(key, cx);
             cx.notify();
         }

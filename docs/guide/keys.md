@@ -63,7 +63,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 
 | Key | Action |
 | --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file |
+| <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file the panel shows, wherever the keyboard is but a dialog or, off macOS, a terminal |
 | <kbd>Tab</kbd> | Indent. <kbd>Escape</kbd> goes to the tree |
 
 ## Lists

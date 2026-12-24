@@ -27,6 +27,9 @@ pub struct Child {
     /// Local starter of a session-control job, even when its workspace
     /// is gone and the session catalog no longer lists it.
     pub(crate) starter: Option<crate::SessionId>,
+    /// A started session's title, as its job says it: the only one left
+    /// once the session catalog no longer lists it.
+    pub(crate) title: Option<String>,
 }
 
 /// What a job in the daemon's listing is to the sidebar, the one place
@@ -50,6 +53,7 @@ impl Listed {
                 role,
                 agent: job.child.as_ref().and_then(|child| child.agent.clone()),
                 starter: None,
+                title: None,
             }),
         })
     }
@@ -96,6 +100,7 @@ impl Child {
             role: ChildRole::Started,
             agent: agent.map(str::to_owned),
             starter: None,
+            title: None,
         }
     }
 
@@ -105,6 +110,7 @@ impl Child {
             role: ChildRole::Delegated,
             agent: Some(agent.to_owned()),
             starter: None,
+            title: None,
         }
     }
 
@@ -216,6 +222,7 @@ mod tests {
                 role,
                 agent: agent.map(str::to_owned),
                 starter: None,
+                title: None,
             };
             assert_eq!(
                 child.label(runtime),

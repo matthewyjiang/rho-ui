@@ -30,6 +30,7 @@ use gpui_kit::{
     Styled as _, Window,
 };
 
+use super::Ix;
 use crate::on_reach::{OnReach, Reach};
 
 /// A move along the session's tree that a message's action asks for, of
@@ -108,14 +109,7 @@ pub(super) enum Moves<'a> {
 }
 
 impl Offer<'_> {
-    fn button(
-        &self,
-        id: &str,
-        ix: usize,
-        icon: Lucide,
-        tip: &'static str,
-        kind: MoveKind,
-    ) -> Button {
+    fn button(&self, id: &str, ix: Ix, icon: Lucide, tip: &'static str, kind: MoveKind) -> Button {
         let on_move = Rc::clone(self.on_move);
         let action = Move {
             prompt: self.prompt.clone(),
@@ -138,7 +132,7 @@ impl Offer<'_> {
 /// User message `ix`'s actions, left of its time: shown while the pointer
 /// is on the message, as the time is, a finger tapped it, or the keyboard is
 /// on them, and while no turn runs.
-pub(super) fn user_actions(ix: usize, reach: &Reach, offer: &Offer<'_>) -> Option<AnyElement> {
+pub(super) fn user_actions(ix: Ix, reach: &Reach, offer: &Offer<'_>) -> Option<AnyElement> {
     (offer.moves != Moves::Waiting).then(|| {
         let buttons = h_flex()
             .gap_0p5()
@@ -159,13 +153,13 @@ pub(super) fn user_actions(ix: usize, reach: &Reach, offer: &Offer<'_>) -> Optio
 /// Rewind, for user message `ix`, one the person didn't write, which
 /// offers no Edit: when its turn took a workspace checkpoint, and no turn
 /// runs. Its row shows it as a [`OnReach`].
-pub(super) fn rewind(ix: usize, offer: &Offer<'_>) -> Option<AnyElement> {
+pub(super) fn rewind(ix: Ix, offer: &Offer<'_>) -> Option<AnyElement> {
     (offer.moves != Moves::Waiting && offer.marks.rewinds)
         .then(|| rewind_button(ix, offer).into_any_element())
 }
 
 /// The Rewind button of user message `ix`.
-fn rewind_button(ix: usize, offer: &Offer<'_>) -> Button {
+fn rewind_button(ix: Ix, offer: &Offer<'_>) -> Button {
     offer.button(
         "rewind",
         ix,
@@ -178,7 +172,7 @@ fn rewind_button(ix: usize, offer: &Offer<'_>) -> Button {
 /// The switcher under user message `ix`, version `at` of `of`: "‹ 2 / 3 ›",
 /// its arrows showing the next older and newer versions.
 pub(super) fn switcher(
-    ix: usize,
+    ix: Ix,
     (at, of): (usize, usize),
     offer: &Offer<'_>,
     cx: &App,
@@ -223,7 +217,7 @@ pub(super) fn switcher(
 /// the pointer is on the reply, a finger tapped it, or the keyboard is on
 /// the button, and the moves take clicks. Its place stays while it hides, so
 /// the reply keeps its height.
-pub(super) fn continue_button(ix: usize, reach: &Reach, offer: &Offer<'_>) -> AnyElement {
+pub(super) fn continue_button(ix: Ix, reach: &Reach, offer: &Offer<'_>) -> AnyElement {
     let button = offer.button(
         "continue",
         ix,

@@ -220,7 +220,7 @@ impl State {
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
-            .filter(|(id, _)| !self.unlisted.contains(*id))
+            .filter(|(id, _)| !self.unlisted.contains(*id) && !self.folderless.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
         saved.sort_by_key(|(_, session)| std::cmp::Reverse(session.updated_at));

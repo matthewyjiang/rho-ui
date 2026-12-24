@@ -26,7 +26,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Position},
+    input::{Editor, EditorState, Position, Rope},
     list::ListItem,
     resizable::{resizable_panel, v_resizable},
     spinner::Spinner,
@@ -116,6 +116,8 @@ struct OpenFile {
     /// The version of the file whose text the editor last held, which what
     /// is typed there next edits. It is never a later one than the user saw.
     held: Option<Arc<Loaded>>,
+    /// The editor's text, as last put there or taken from there.
+    holds: Option<Rope>,
     forms: Forms,
     /// Whether the user tried to type where they can't.
     tried: bool,
@@ -395,6 +397,7 @@ impl FilesSurface {
             read_no: 0,
             shown: None,
             held: None,
+            holds: None,
             forms: Forms::default(),
             tried: false,
             difference: None,
@@ -546,6 +549,12 @@ impl FilesSurface {
         let (editor, _) = self.editor.as_ref()?;
         let text = (open.shown == self.latest(cx)).then(|| editor.read(cx).value())?;
         Some((open.path.to_string(), text.to_string()))
+    }
+
+    /// The editor of the open file, for UI tests.
+    #[cfg(test)]
+    pub(super) fn file_editor(&self) -> Option<Entity<EditorState>> {
+        self.editor.as_ref().map(|(editor, _)| editor.clone())
     }
 
     /// The text to show.
@@ -807,14 +816,19 @@ impl FilesSurface {
                 editor.set_highlighter_factory(highlight::factory(), cx);
                 editor
             });
-            let typed = cx.subscribe(&editor, |this: &mut Self, editor, event, cx| {
-                this.typed(&editor, event, cx);
+            let edited = cx.observe(&editor, |this: &mut Self, editor, cx| {
+                this.edited(&editor, cx);
             });
-            (editor, typed)
+            (editor, edited)
         });
-        let shown = open.shown.replace(latest);
+        let shown = open.shown;
         let takes = text.filter(|text| shown.is_none() || !same_text(editor.read(cx).text(), text));
-        if let Some(text) = takes {
+        // A word being composed ends in the text it began in.
+        let waits = takes.is_some() && shown.is_some() && editor.read(cx).is_composing();
+        if !waits {
+            open.shown = Some(latest);
+        }
+        if let Some(text) = takes.filter(|_| !waits) {
             let unstyles = plain && !open.plain;
             open.plain |= plain;
             let unstyle =
@@ -833,14 +847,15 @@ impl FilesSurface {
                 unstyle(editor, window, cx);
                 editor.set_value(text, window, cx);
             });
+            open.holds = Some(editor.read(cx).text().clone());
         }
-        if matches!(latest, Shown::Read(_)) {
+        if !waits && matches!(latest, Shown::Read(_)) {
             let now = open.now.as_ref().and_then(Now::text).cloned();
             open.hold(now.as_ref());
         }
         // A line past the part shown waits for the read that has it.
-        let waits = open.is_reading() && open.jump.is_some_and(|at| open.lacks(at));
-        if let Some(at) = open.jump.take_if(|_| !waits) {
+        let comes = open.is_reading() && open.jump.is_some_and(|at| open.lacks(at));
+        if let Some(at) = open.jump.take_if(|_| !comes) {
             editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
         }
         let text = div().id("files-text").test_support().size_full().child(

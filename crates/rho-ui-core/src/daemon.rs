@@ -220,6 +220,15 @@ impl DaemonTarget {
     pub fn is_network(&self) -> bool {
         !self.is_direct()
     }
+
+    /// The `rho-ui serve` it goes through, if it does.
+    pub fn server(&self) -> Option<&ServerTarget> {
+        match self {
+            Self::Server(server) => Some(server),
+            #[cfg(not(target_family = "wasm"))]
+            _ => None,
+        }
+    }
 }
 
 #[cfg(local)]

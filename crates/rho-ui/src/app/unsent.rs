@@ -25,7 +25,7 @@ pub(super) const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// The messages kept, and the write to come.
 #[derive(Default)]
 pub(super) struct Saving {
-    kept: Unsent,
+    pub(super) kept: Unsent,
     /// Set from the first change until it is written.
     timer: Option<Task<()>>,
 }
@@ -118,7 +118,10 @@ impl RhoApp {
         self.restore_drafts(window, cx);
         let app = cx.weak_entity();
         self.updates.update(cx, |updates, _| {
-            updates.wait_while(move |cx| app.upgrade()?.read(cx).holds_restart(cx));
+            updates.wait_while(move |cx| {
+                let held = app.update(cx, Self::holds_restart);
+                held.ok().flatten()
+            });
         });
         cx.on_app_quit(|this, cx| {
             this.save_unsent(cx);
@@ -128,12 +131,17 @@ impl RhoApp {
         cx.on_release(|this, cx| this.save_unsent(cx)).detach();
     }
 
+    /// Writes all that is typed, in messages and in files.
+    pub(super) fn write_typed(&mut self, cx: &mut App) {
+        self.save_unsent(cx);
+        self.unsaved_files.update(cx, |files, _| files.write());
+    }
+
     /// Writes what changed last to a page's own database, and gives that,
     /// for the tab to keep.
     #[cfg(target_family = "wasm")]
     pub(crate) fn saved_tab(&mut self, cx: &mut App) -> crate::store::StateDb {
-        self.save_unsent(cx);
-        self.unsaved_files.update(cx, |files, _| files.write());
+        self.write_typed(cx);
         self.own.clone()
     }
 
@@ -204,14 +212,6 @@ impl RhoApp {
         }
     }
 
-    /// The tab kept what [`Self::saved_tab`] gave it, or had no room for the
-    /// text typed in files.
-    #[cfg(target_family = "wasm")]
-    pub(crate) fn kept_tab(&self, room: crate::unsaved_files::Room, cx: &mut App) {
-        self.unsaved_files
-            .update(cx, |files, cx| files.set_room(room, cx));
-    }
-
     /// Forgets what was typed in session `id`: it was deleted, or its
     /// message moved to a draft.
     pub(super) fn forget_unsent(&mut self, id: &SessionKey) {
@@ -259,8 +259,9 @@ impl RhoApp {
         .detach();
     }
 
-    /// What a restart of rho-ui would cut short, for its update to wait.
-    fn holds_restart(&self, cx: &App) -> Option<Hold> {
+    /// The work here that a restart of rho-ui would cut short, whether a
+    /// page or the desktop app.
+    pub(super) fn work_held(&self, cx: &App) -> Option<Hold> {
         let sessions = self.sessions.iter();
         sessions
             .filter_map(|open| open.view.read(cx).holds_restart(cx))

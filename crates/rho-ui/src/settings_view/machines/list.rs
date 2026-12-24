@@ -61,12 +61,24 @@ impl SettingsView {
                     || id.as_str().to_lowercase().contains(&query)
             })
             .peekable();
-        let empty = matching.peek().is_none();
+        let peers = self.peers(cx);
+        let mut linked = peers
+            .iter()
+            .filter(|peer| peer.link.name.to_lowercase().contains(&query))
+            .peekable();
+        let empty = matching.peek().is_none() && linked.peek().is_none();
+        let heading = linked.peek().is_some().then(|| {
+            div()
+                .pt_2()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child("Linked, not added")
+        });
         v_flex()
             .max_h(height)
             .gap_2()
             .when(
-                settings.machines.len() >= super::VISIBLE_ROWS || !query.is_empty(),
+                settings.machines.len() + peers.len() >= super::VISIBLE_ROWS || !query.is_empty(),
                 |list| list.child(Input::new(filter).id("machine-filter").cleanable(true)),
             )
             .child(
@@ -88,6 +100,12 @@ impl SettingsView {
                             .child(row(&id, machines, picked, view, cx))
                             .children(devices::nested(&id, &self.machines.devices, cx))
                     }))
+                    .children(heading)
+                    .children(
+                        linked.map(|peer| {
+                            peer.row(format!("list-add-{}", peer.link.machine), view, cx)
+                        }),
+                    )
                     .overflow_y_scrollbar(),
             )
     }

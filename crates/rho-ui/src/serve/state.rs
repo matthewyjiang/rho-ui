@@ -45,13 +45,14 @@ pub(crate) struct Shared {
     db: Mutex<Connection>,
     /// The settings file, if there is a config folder.
     settings: Option<PathBuf>,
-    pages: Mutex<Pages>,
+    pages: Arc<Mutex<Pages>>,
 }
 
 /// Every page that opened the state, by number. One is kept once it
-/// closes, as it may come back.
+/// closes, as it may come back, also after a restart into an update that
+/// failed: a number given twice would take one page for another.
 #[derive(Default)]
-struct Pages {
+pub(super) struct Pages {
     /// The number the last page or connection got.
     last: u64,
     opened: HashMap<u64, Page>,
@@ -146,12 +147,12 @@ pub(crate) struct Resumed {
 
 impl Shared {
     /// Opens this user's state database, as the desktop app finds it, and
-    /// finds the settings file.
+    /// finds the settings file. `pages` are those that opened it before.
     ///
     /// # Errors
     ///
     /// Says why if there is no state folder, or the database won't open.
-    pub(crate) fn open() -> Result<Self, String> {
+    pub(super) fn open(pages: Arc<Mutex<Pages>>) -> Result<Self, String> {
         let path = StateDb::file().ok_or("there is no state folder (set HOME)")?;
         let connection = StateDb::connect(&path)
             .and_then(|connection| connection.busy_timeout(BUSY).map(|()| connection))
@@ -159,7 +160,7 @@ impl Shared {
         Ok(Self {
             db: Mutex::new(connection),
             settings: Settings::file(),
-            pages: Mutex::default(),
+            pages,
         })
     }
 }
@@ -196,10 +197,6 @@ async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
 }
 
 /// [`share`]s with the page connected as `joined`.
-#[expect(
-    clippy::print_stderr,
-    reason = "a server says what went wrong on its terminal"
-)]
 async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut WebSocket) {
     // Before the settings are read: one turned off in between counts as new.
     let Some((_, trust_offs)) = trust_now(shared, joined) else {
@@ -281,7 +278,7 @@ async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut W
         };
         let unsaved = applied.err();
         if let Some(why) = &unsaved {
-            eprintln!("rho-ui serve: {why}");
+            super::say(why);
         }
         // Applied, or never will be: either way the page is done with it.
         if say(socket, &StateNews::Answer { unsaved }).await.is_err() {
@@ -316,15 +313,11 @@ fn settings_file(shared: &Shared) -> SettingsFile {
 }
 
 /// The state database's image, unless it can't be read.
-#[expect(
-    clippy::print_stderr,
-    reason = "a server says what went wrong on its terminal"
-)]
 fn database(shared: &Shared) -> Option<Vec<u8>> {
     let mut db = shared.db.lock().expect("the state's lock");
     store::image(&mut db, store::WITHOUT_UNSENT)
         .inspect_err(|error| {
-            eprintln!("rho-ui serve: couldn't read the state database: {error}");
+            super::say(format_args!("couldn't read the state database: {error}"));
         })
         .ok()
 }

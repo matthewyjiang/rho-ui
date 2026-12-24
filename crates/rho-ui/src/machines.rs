@@ -43,7 +43,7 @@ mod presence;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
-pub(crate) use joins::{JoinStore, JoinToast, ViaJoin};
+pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
@@ -838,6 +838,9 @@ pub(crate) struct Machines {
     /// Each join through a machine, adding the machines it is linked with
     /// ([`Self::start_join`]).
     joins: HashMap<MachineId, ViaJoin>,
+    /// Retry storage without asking the destination to issue another key.
+    #[cfg(not(target_family = "wasm"))]
+    unkept: HashMap<rho_ui_core::DaemonId, (rho_ui_core::Added, Vec<rho_ui_core::LocalNetwork>)>,
     /// Each machine being linked with the machines another is linked
     /// with ([`Self::link_all`]).
     link_alls: HashMap<MachineId, link_all::LinkAll>,
@@ -1118,6 +1121,9 @@ impl Machines {
             entry.listed = false;
             entry.sessions_error = None;
             entry.jobs_error = None;
+            if matches!(entry.status, MachineStatus::Ready { .. }) {
+                self.resume_socket_join(id);
+            }
         }
         changed || outage_ended
     }
@@ -1278,7 +1284,7 @@ mod tests {
     /// server reaches for it; one that went on its own still shows.
     #[test]
     fn a_page_says_once_that_its_server_is_gone() {
-        let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token");
+        let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token", "1.0.0");
         let devbox = RemoteMachine::new("devbox").id();
         let machine = |id: &MachineId, target: rho_ui_core::ServerTarget| Machine {
             id: id.clone(),

@@ -7,6 +7,8 @@ Rho UI draws these in a reply:
 - **Images by path**, as in `![The loss curve](out/loss.png)`, draw in place. Rho UI reads them from the session's machine, relative to the session's folder. It draws PNG, JPEG, GIF and WebP up to 32 MiB and 4096 px a side, and doesn't fetch web links.
 - **` ```mermaid ` blocks draw as diagrams.** A diagram that takes over 1 s or 64 MiB to draw stays as code.
 - **`$$ ... $$` and `$ ... $` draw as formulas.**
-- **Forms from Rho's `ui` tool.** The tool can put a form or a small panel in the transcript. An empty required field can block submission before you touch it. Its hint becomes an error if you leave it empty. A button sends what you entered to the agent, which reads it at its next step. A form draws images only from `data:` URLs, and its other links open in your browser.
+- **Forms from Rho's `ui` tool.** The tool can put a form or a small panel in the transcript. Its body text supports the same headings, diagrams, formulas and copyable code blocks as a reply. Open a wide diagram to read it at full size. Inside a dialog, Mermaid stays as code. A form draws images only from `data:` URLs, and its other links open in your browser.
+
+An empty required field can block submission before you touch it. Its hint becomes an error if you leave it empty. A button sends what you entered to the agent, which reads it at its next step.
 
 A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in. The reply's Copy button takes all of it, as Markdown.

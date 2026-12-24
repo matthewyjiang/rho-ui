@@ -221,6 +221,8 @@ fn bind_app_keys(cx: &mut App) {
     ]);
     cx.bind_keys([
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
+        // Everywhere, dialogs too, or a browser would save the page.
+        shortcut("secondary-s", SaveFile, None, cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
         shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
@@ -268,6 +270,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         /// Show the right panel, or hide it.
         ToggleRightPanel,
+        /// Save the file the right panel shows.
+        SaveFile,
         /// Quit the app.
         Quit
     ]
@@ -834,6 +838,7 @@ fn bind_platform_keys(cx: &mut App) {
                     "ctrl-b",
                     "ctrl-n",
                     "ctrl-f",
+                    "ctrl-s",
                     "ctrl-shift-n",
                     "ctrl-shift-f",
                     "ctrl-c",

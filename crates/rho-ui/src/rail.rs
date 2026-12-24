@@ -63,7 +63,7 @@ use crate::{
     design::{Pill as _, HOVER_OPACITY},
     on_reach::{OnReach, Reach},
     time,
-    transcript::{find::Marks, Action, Keys},
+    transcript::{find::Marks, Action, Ix, Keys},
     work::{unless_selecting, Disclosure},
 };
 
@@ -409,8 +409,8 @@ impl<'a> Line<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Card<'a> {
     /// What its elements' IDs start with: `card-` and its notification's
-    /// id, which stays put however often rho sends it, or its entry's
-    /// index from a rho that sends none ([`card_key`]).
+    /// id, which stays put however often rho sends it, or its entry's [`Ix`]
+    /// from a rho that sends none ([`card_key`]).
     pub(crate) key: SharedString,
     arrived: Option<DateTime<Utc>>,
     pub(crate) lines: Vec<Line<'a>>,
@@ -418,7 +418,7 @@ pub(crate) struct Card<'a> {
 
 impl<'a> Card<'a> {
     /// What entry `ix` draws on the rail: a card's rows, or a message's.
-    pub(crate) fn of(ix: usize, railed: &Railed<'a>) -> Self {
+    pub(crate) fn of(ix: Ix, railed: &Railed<'a>) -> Self {
         let card = match railed {
             Railed::Card(notice) => Self::of_notice(ix, notice),
             Railed::Message {
@@ -440,7 +440,7 @@ impl<'a> Card<'a> {
     }
 
     /// Entry `ix`'s card, on [`rows`] rows.
-    fn of_notice(ix: usize, notice: &'a Notice) -> Self {
+    fn of_notice(ix: Ix, notice: &'a Notice) -> Self {
         let mut lines: Vec<Line<'a>> = notice
             .items()
             .iter()
@@ -471,7 +471,7 @@ fn short_id(id: &str) -> &str {
 }
 
 /// What entry `ix`'s card's elements' IDs start with; see [`Card::key`].
-fn card_key(ix: usize, notice: &Notice) -> SharedString {
+fn card_key(ix: Ix, notice: &Notice) -> SharedString {
     match notice.id() {
         Some(id) => SharedString::from(format!("card-{id}")),
         None => SharedString::from(format!("card-{ix}")),

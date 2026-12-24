@@ -233,11 +233,14 @@ const SURFACE_WIDTH: Rems = Rems(36.);
 
 impl Render for SurfacePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let panel = cx.entity().downgrade();
+        let canvas = render::Canvas {
+            panel: &cx.entity().downgrade(),
+            markdown: crate::figures::extensions(),
+        };
         let root = self
             .tree
             .as_ref()
-            .map(|tree| self.render_node(&tree.root, &panel, cx));
+            .map(|tree| self.render_node(&tree.root, &canvas, cx));
         v_flex()
             .id(self.id(Part::Panel))
             .test_support()

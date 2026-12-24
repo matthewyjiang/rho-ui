@@ -27,6 +27,7 @@ mod child_card;
 pub(crate) mod find;
 mod handoff;
 mod heights;
+mod ix;
 mod keys;
 pub(crate) mod moves;
 mod older;
@@ -115,6 +116,8 @@ pub(crate) use child_card::{Linked, LinkedPr};
 pub(crate) use scroll::pad_row;
 
 use find::{CardPart, Field, Find};
+pub(crate) use ix::Ix;
+use ix::Names;
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
 use moves::{Moves, Offer};
 pub(crate) use older::{Older, Reader, RetryHandler};
@@ -252,7 +255,11 @@ const COPIED_FOR: Duration = Duration::from_secs(2);
 /// A code block's corner in a message or card: its language, and a button
 /// that copies its code. Kit drops its own language name once a block has
 /// actions, so this sets it, as Kit does.
-fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl IntoElement {
+pub(crate) fn code_actions(
+    block: &CodeBlock,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
     let copied = window.use_keyed_state("copy-code-copied", cx, |_, _| false);
     let shows_check = *copied.read(cx);
     let code = block.code();
@@ -308,11 +315,11 @@ fn code_actions(block: &CodeBlock, window: &mut Window, cx: &mut App) -> impl In
 }
 
 /// Copies reply `ix` whole, beside its time, in `reach`'s row.
-fn copy_reply(ix: usize, reach: &Reach, text: ReplyText) -> OnReach {
+fn copy_reply(ix: Ix, reach: &Reach, text: ReplyText) -> OnReach {
     let copy = Clipboard::new("copy-reply")
         .tooltip("Copy reply")
         .accessibility_label("Copy reply")
-        .value_fn(move |_, cx| text(ix, cx));
+        .value_fn(move |_, cx| text(ix.now, cx));
     OnReach::new(format!("reply-{ix}-copy"), reach, copy)
 }
 
@@ -472,6 +479,8 @@ pub(crate) struct Transcript {
     read: TreeRead,
     /// The session's older history, which the row above the first shows.
     older: Older,
+    /// What element IDs call its entries, turns and runs of work.
+    names: Names,
     /// The newest user message this client saw arrive, by its ID, and when
     /// on the app's clock: it rises into place as it comes.
     entered: Option<(String, Instant)>,
@@ -527,6 +536,7 @@ impl Transcript {
             steps: Vec::new(),
             details: Vec::new(),
             unfolded: HashSet::new(),
+            names: Names::default(),
             placed: RefCell::default(),
             excerpts: RefCell::default(),
             leads: RefCell::default(),
@@ -1094,6 +1104,7 @@ impl Transcript {
         self.steps.truncate(rows);
         self.details.truncate(from);
         self.unfolded.retain(|&first| first < from);
+        self.names.truncate(from);
         self.placed.get_mut().clear();
         self.excerpts.get_mut().retain(|&entry, _| entry < from);
         self.attachments.truncate(from);
@@ -1441,8 +1452,7 @@ impl Transcript {
                 row,
                 fold: Fold::Details(ix),
             } => {
-                let details = self.details.get_mut(ix)?;
-                details.toggle();
+                self.details.get_mut(ix)?.toggle();
                 self.open_views(ix, entries, cx);
                 row..row + 1
             }
@@ -1481,6 +1491,25 @@ impl Transcript {
             .flatten()
     }
 
+    /// Entry `entry`, as element IDs name it.
+    pub(crate) fn ix(&self, entry: usize) -> Ix {
+        self.names.entry(entry)
+    }
+
+    /// Turn `turn`, as element IDs name it.
+    pub(crate) fn turn_ix(&self, turn: usize) -> Ix {
+        self.names.turn(turn)
+    }
+
+    /// What everything part `part` of `row` draws is under.
+    fn item_id(&self, row: &Row, part: usize) -> ElementId {
+        let ix = match row {
+            Row::Work(run) => self.names.run(run),
+            Row::Message(entry) => self.ix(*entry),
+        };
+        ElementId::Name(format!("item-{ix}-{part}").into())
+    }
+
     /// Measures `rows` again.
     fn remeasure(&self, rows: Range<usize>, cx: &mut App) {
         let items = self.items.borrow().of(rows);
@@ -1506,7 +1535,10 @@ impl Transcript {
             return self.render_older(&handlers.retry_older, cx);
         }
         let measure = find::keeps_clear(div().w_full().max_w(CONTENT_WIDTH).mx_auto());
-        let Some(place) = self.items.borrow().locate(item) else {
+        let place = self.items.borrow().locate(item);
+        let Some((place, drawn)) =
+            place.and_then(|place| Some((place, self.timeline.rows().get(place.row)?)))
+        else {
             return measure.into_any_element();
         };
         let Place {
@@ -1524,48 +1556,32 @@ impl Transcript {
                 .into_any_element();
         }
         let gap_below = ends_row && self.keeps_gap_below(row, entries);
-        let Some(turn) = self.timeline.turn_of(row) else {
-            return measure
-                .when(gap_below, Styled::pb_3)
-                .child(self.render_content(place, entries, handlers, cx))
-                .into_any_element();
+        let turn = self.timeline.turn_of(row);
+        let folds = turn.filter(|&turn| self.timeline.folds_in_working(turn, row, entries));
+        let shows = match folds {
+            Some(turn) if self.clock.is_finished(turn) => self.worked[turn],
+            _ => Disclosure::Open,
         };
-        if self.timeline.folds_in_working(turn, row, entries) {
-            let shows = if self.clock.is_finished(turn) {
-                self.worked[turn]
-            } else {
-                Disclosure::Open
-            };
+        // Every row is in a fold, also one that stays open: a turn's working
+        // is known as that only once the page with its prompt lands, and what
+        // its rows hold is kept under the fold ([`Ix`]).
+        let row_content = (!self.is_explained_wake(row, entries)).then(|| {
             let content = Rc::clone(content);
-            let id = ElementId::named_usize("working", row);
-            return measure
-                .child(
-                    Folding::new(
-                        // A reply's parts fold each on their own.
-                        ElementId::from((id, SharedString::from(part.to_string()))),
-                        shows,
-                        move |window, cx| {
-                            div()
-                                .when(gap_below, Styled::pb_3)
-                                .child(content(place, window, cx))
-                                .into_any_element()
-                        },
-                    )
-                    // Growing, it is so short that the list takes a scroll to a
-                    // match in it as one to the end, and stays there.
-                    .when(self.find.open, Folding::at_once),
-                )
-                .into_any_element();
-        }
-        let opens_turn = self.timeline.turns().get(turn) == Some(&row);
-        let content = (!self.is_explained_wake(row, entries))
-            .then(|| self.render_content(place, entries, handlers, cx));
-        measure
-            .when(gap_below, Styled::pb_3)
-            .children(content)
-            .when(opens_turn, |this| {
-                this.child(self.render_header(turn, entries, &handlers.act, cx))
+            Folding::new(self.item_id(drawn, part), shows, move |window, cx| {
+                div()
+                    .when(gap_below && folds.is_some(), Styled::pb_3)
+                    .child(content(place, window, cx))
+                    .into_any_element()
             })
+            // Growing, it is so short that the list takes a scroll to a
+            // match in it as one to the end, and stays there.
+            .when(folds.is_none() || self.find.open, Folding::at_once)
+        });
+        let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
+        measure
+            .when(gap_below && folds.is_none(), Styled::pb_3)
+            .children(row_content)
+            .children(opened.map(|turn| self.render_header(turn, entries, &handlers.act, cx)))
             .into_any_element()
     }
 
@@ -1598,7 +1614,7 @@ impl Transcript {
         let line = div()
             .pt_3()
             .child(work::turn_header(
-                turn,
+                self.turn_ix(turn),
                 header,
                 move |window, cx| act(Action::Worked { turn }, window, cx),
                 &self.keys,
@@ -1616,7 +1632,7 @@ impl Transcript {
             Disclosure::Open
         };
         Folding::new(
-            ElementId::named_usize("turn-header", turn),
+            ElementId::Name(format!("turn-header-{}", self.turn_ix(turn)).into()),
             shows,
             move |_, _| line,
         )
@@ -1644,6 +1660,28 @@ impl Transcript {
         }
         let id = ElementId::Name(format!("enter-{}", message.id()).into());
         motion::enter(id, div().w_full().child(row), cx).into_any_element()
+    }
+
+    /// The card of the child `call` started, entry `entry`, at `row`.
+    fn render_child(
+        &self,
+        row: usize,
+        entry: usize,
+        call: &ChildCall,
+        entries: &[Entry],
+        handlers: &Handlers,
+        cx: &App,
+    ) -> AnyElement {
+        let excerpt = self
+            .excerpts
+            .borrow_mut()
+            .entry(entry)
+            .or_insert_with(|| child_card::excerpt(call))
+            .clone();
+        let linked = self.linked(call);
+        let stretch = self.stretch(row, entries);
+        let ix = self.ix(entry);
+        child_card::render(ix, call, linked, excerpt, stretch, &handlers.open, cx)
     }
 
     /// The content of the scroller's item at `place`: a message, a part of
@@ -1680,20 +1718,10 @@ impl Transcript {
                     let titles: Vec<_> = (wake.children(entries))
                         .map(|call| child_card::title(call, self.linked(call)))
                         .collect();
-                    wake_line(*entry, wake.returned(), &titles, cx)
+                    wake_line(self.ix(*entry), wake.returned(), &titles, cx)
                 }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, cx),
-                Entry::Child(call) => {
-                    let excerpt = self
-                        .excerpts
-                        .borrow_mut()
-                        .entry(*entry)
-                        .or_insert_with(|| child_card::excerpt(call))
-                        .clone();
-                    let linked = self.linked(call);
-                    let stretch = self.stretch(row, entries);
-                    child_card::render(*entry, call, linked, excerpt, stretch, &handlers.open, cx)
-                }
+                Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())
                         .trim_start()
@@ -1718,7 +1746,8 @@ impl Transcript {
                     };
                     let offer = self.offer(*entry, entries, &handlers.moves);
                     let text = &handlers.reply_text;
-                    let row = render_message(message, *entry, &shown, offer.as_ref(), text, cx);
+                    let row =
+                        render_message(message, self.ix(*entry), &shown, offer.as_ref(), text, cx);
                     self.with_entrance(message, row, cx)
                 }
             },
@@ -1731,7 +1760,8 @@ impl Transcript {
                     WorkRow {
                         entries: &entries[run.clone()],
                         release: self.release.as_ref(),
-                        start: run.start,
+                        start: self.ix(run.start),
+                        name: self.names.run(run),
                         steps: self.steps[row],
                         details: &self.details[run.clone()],
                         images: &self.attachments[run.clone()],
@@ -1778,7 +1808,7 @@ impl Transcript {
         cx: &App,
     ) -> AnyElement {
         handoff::Notice {
-            ix,
+            ix: self.ix(ix),
             handoff,
             labels: self.model_labels(cx),
             summary: self.text(ix, 0),
@@ -1848,7 +1878,7 @@ impl Transcript {
                 let folded: Vec<Card<'_>> = folded
                     .iter()
                     .filter_map(|&at| self.card_at(start + at, entries))
-                    .map(|(entry, railed)| Card::of(entry, &railed))
+                    .map(|(entry, railed)| Card::of(self.ix(entry), &railed))
                     .collect();
                 let act = Rc::clone(act);
                 let action = Action::Unfold { entry: first };
@@ -1865,7 +1895,8 @@ impl Transcript {
                 let Some(railed) = railed(row - start) else {
                     return div().into_any_element();
                 };
-                let card = Card::of(ix, &railed);
+                let name = self.ix(ix);
+                let card = Card::of(name, &railed);
                 let shows = self.details.get(ix).is_some_and(|shows| shows.is_open());
                 let body = match self.text(ix, 0) {
                     None => rail::Body::None,
@@ -1900,8 +1931,8 @@ impl Transcript {
                     }
                 };
                 let marks = |n| rail::LineMarks {
-                    chip: self.find.marks(ix, Field::Card(n, CardPart::Chip), cx),
-                    text: self.find.marks(ix, Field::Card(n, CardPart::Text), cx),
+                    chip: self.find.marks(name, Field::Card(n, CardPart::Chip), cx),
+                    text: self.find.marks(name, Field::Card(n, CardPart::Text), cx),
                 };
                 let offer = match railed {
                     Railed::Message { .. } => self.offer(ix, entries, &handlers.moves),
@@ -1909,12 +1940,12 @@ impl Transcript {
                 };
                 // A message the person didn't write can't be asked again:
                 // it offers a rewind to before it, and its versions.
-                let moves = offer.as_ref().and_then(|offer| moves::rewind(ix, offer));
+                let moves = offer.as_ref().and_then(|offer| moves::rewind(name, offer));
                 let versions = offer.as_ref().and_then(|offer| {
                     offer
                         .marks
                         .version
-                        .map(|version| moves::switcher(ix, version, offer, cx))
+                        .map(|version| moves::switcher(name, version, offer, cx))
                 });
                 rail::CardRows {
                     card: &card,
@@ -2008,7 +2039,7 @@ fn attachment_row(cells: impl Iterator<Item = AnyElement>) -> Option<impl IntoEl
 /// Attachment `n` of user message `ix`, drawn as `card`; an image opens in
 /// the lightbox when clicked. Wrapped so UI tests can find it: Kit's
 /// Attachment does not register its ID with them.
-fn attachment_cell(ix: usize, n: usize, preview: &Preview, card: Attachment) -> AnyElement {
+fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> AnyElement {
     let id = SharedString::from(format!("user-{ix}-attachment-{n}"));
     let card = card.id((ElementId::from(id.clone()), "card"));
     match preview.image() {
@@ -2083,7 +2114,7 @@ fn markdown_parts<'a>(
 /// Compaction `ix`: a dashed rule across the transcript, since the model
 /// now sees what came before it only as a summary, with how far the context
 /// shrank. The counts are rho's: messages, and tokens it estimates locally.
-fn compaction_divider(ix: usize, compaction: Compaction, cx: &App) -> AnyElement {
+fn compaction_divider(ix: Ix, compaction: Compaction, cx: &App) -> AnyElement {
     let Compaction { before, after } = compaction;
     let label = if before == after {
         "Context unchanged by compaction".to_owned()
@@ -2155,7 +2186,7 @@ const TIME_LANE_REMS: f32 = 4.25;
 /// keeps the lane, time or not, so a reply's text and code blocks end on
 /// one edge while the time fits it, and the time never covers them.
 fn reply_part(
-    ix: usize,
+    ix: Ix,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
@@ -2192,7 +2223,7 @@ fn reply_part(
         .filter(|_| part == 0)
         .map(|offer| moves::continue_button(ix, &reach, offer));
     let text = text.map(|text| {
-        let extensions = message_extensions(pictures, links, ix, search);
+        let extensions = message_extensions(pictures, links, ix.now, search);
         let page = crate::keys::in_page(cx);
         let extensions = if page {
             extensions.plugin(video_block::InPage {
@@ -2203,7 +2234,7 @@ fn reply_part(
         };
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         let extensions = match videos.filter(|_| !page) {
-            Some(source) => extensions.plugin(source.block(ix, text, pictures)),
+            Some(source) => extensions.plugin(source.plugin(ix.now, text, pictures)),
             None => extensions,
         };
         decoded::text_view(text)
@@ -2258,7 +2289,7 @@ fn reply_part(
 /// `{kind}-{ix}-time`, for entry `ix`.
 fn hover_time(
     kind: &str,
-    ix: usize,
+    ix: Ix,
     at: chrono::DateTime<chrono::Utc>,
     cx: &App,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
@@ -2269,7 +2300,7 @@ fn hover_time(
 /// entry `ix`: named by the `returned` agents whose results opened its
 /// turn, as their cards title them, `titles`, or else a turn rho began of
 /// its own.
-fn wake_line(ix: usize, returned: usize, titles: &[SharedString], cx: &App) -> AnyElement {
+fn wake_line(ix: Ix, returned: usize, titles: &[SharedString], cx: &App) -> AnyElement {
     let (icon, text): (_, SharedString) = match (returned, titles) {
         (0, _) => (Lucide::Bell, "Rho continued on its own".into()),
         (1, [title]) => (Lucide::CornerDownLeft, format!("{title} returned").into()),
@@ -2298,7 +2329,7 @@ fn wake_line(ix: usize, returned: usize, titles: &[SharedString], cx: &App) -> A
 /// by [`crate::work`].
 fn render_message(
     entry: &Entry,
-    ix: usize,
+    ix: Ix,
     shown: &Shown<'_>,
     offer: Option<&Offer<'_>>,
     reply_text: &ReplyText,
@@ -2314,7 +2345,7 @@ fn render_message(
         links,
         ..
     } = *shown;
-    let key = ElementId::named_usize("row", ix);
+    let key = ElementId::Name(format!("row-{ix}").into());
     match entry {
         Entry::User(message) => {
             // Above the text, the images in their own proportions on one
@@ -2340,7 +2371,7 @@ fn render_message(
                                 .style(message_style(small_text(cx), cx))
                                 .code_block_actions(code_actions)
                                 .markdown_extensions(message_extensions(
-                                    pictures, links, ix, search,
+                                    pictures, links, ix.now, search,
                                 ))
                                 .on_link_click(link_menu::on_url_click(links))
                                 .selectable(true),

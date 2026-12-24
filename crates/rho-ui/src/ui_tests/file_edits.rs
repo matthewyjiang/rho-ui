@@ -1,6 +1,7 @@
 //! Editing a file in the Files panel: what is typed is never lost silently,
 //! and a save never replaces what someone else wrote unasked.
 
+use gpui_kit::{test::TestInput, ElementInputHandler};
 use rho_ui_core::fake_daemon::Answers;
 
 use super::*;
@@ -89,6 +90,27 @@ fn type_in(ui: &mut Harness, text: &str) {
     });
     press(ui, "end");
     ui.act(|window, cx| window.input(text, cx));
+}
+
+/// Has an input method act on the open file's text.
+fn input_method(ui: &mut Harness, act: impl FnOnce(&mut TestInput<'_>, &mut App)) {
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let editor = app.read(cx).file_editor(cx).expect("a file's text");
+        let handler = ElementInputHandler::new(Bounds::default(), editor);
+        act(&mut TestInput::new(handler, window), cx);
+    });
+}
+
+/// Makes the word being composed `text`: one just begun at the caret, or over
+/// the text in `over`.
+fn compose(ui: &mut Harness, over: Option<std::ops::Range<usize>>, text: &str) {
+    input_method(ui, |input, cx| input.compose_text(over, text, None, cx));
+}
+
+/// Ends the word being composed as `text`.
+fn commit(ui: &mut Harness, text: &str) {
+    input_method(ui, |input, cx| input.commit_text(text, cx));
 }
 
 fn save(ui: &mut Harness) {
@@ -232,6 +254,77 @@ fn mixed_line_ends_outlive_a_save_without_them() {
     save(&mut ui);
     wait_saved(&mut ui);
     assert_eq!(read(&file), before);
+}
+
+/// A word still being composed, as a phone's keyboard does every word, is the
+/// user's from its first letter: a save writes it, and it goes on after the
+/// save. A canceled one leaves nothing unsaved.
+#[test]
+fn a_word_being_composed_is_saved() {
+    let (_dir, file, mut ui) = open("edit-composed", NOTES.as_bytes(), Script::default());
+    type_in(&mut ui, " X ");
+    compose(&mut ui, None, "wor");
+    save(&mut ui);
+    wait_saved(&mut ui);
+    assert_eq!(read(&file), "one X wor\ntwo\nthree\n");
+    compose(&mut ui, None, "word");
+    wait_shown(&mut ui, "files-unsaved");
+    commit(&mut ui, "word");
+    assert_eq!(text(&mut ui), "one X word\ntwo\nthree\n");
+    save(&mut ui);
+    wait_saved(&mut ui);
+    assert_eq!(read(&file), "one X word\ntwo\nthree\n");
+    compose(&mut ui, None, "w");
+    wait_shown(&mut ui, "files-unsaved");
+    compose(&mut ui, None, "");
+    wait_saved(&mut ui);
+}
+
+/// What another program writes doesn't take the text from under a word being
+/// composed, a new one or one a phone's keyboard took up again: the panel
+/// asks, as over any edit.
+#[test]
+fn a_change_under_a_word_being_composed_asks() {
+    let (_dir, file, mut ui) = open("edit-composed-over", NOTES.as_bytes(), Script::default());
+    type_in(&mut ui, "");
+    compose(&mut ui, None, " wor");
+    std::fs::write(&file, "theirs\n").unwrap();
+    ui.click("files-refresh");
+    wait_shown(&mut ui, "files-load");
+    commit(&mut ui, " word");
+    assert_eq!(text(&mut ui), "one word\ntwo\nthree\n");
+    ui.click("files-load");
+    wait_saved(&mut ui);
+    assert_eq!(text(&mut ui), "theirs\n");
+
+    type_in(&mut ui, "");
+    compose(&mut ui, Some(0..6), "theirs");
+    std::fs::write(&file, "newest\n").unwrap();
+    ui.click("files-refresh");
+    ui.settle();
+    commit(&mut ui, "theirs, mine");
+    wait_shown(&mut ui, "files-load");
+    assert_eq!(text(&mut ui), "theirs, mine\n");
+    assert_eq!(read(&file), "newest\n");
+}
+
+/// The key that saves is the shown file's wherever the keyboard is, but not in
+/// a dialog over it.
+#[test]
+fn the_key_saves_the_shown_file_from_outside_its_text() {
+    let (_dir, file, mut ui) = open("edit-key", NOTES.as_bytes(), Script::default());
+    type_in(&mut ui, " mine");
+    wait_shown(&mut ui, "files-discard");
+    ui.click("files-discard");
+    wait_shown(&mut ui, "confirm-cancel");
+    save(&mut ui);
+    ui.click("confirm-cancel");
+    super::configured::wait_gone(&mut ui, "confirm-cancel");
+    assert_eq!(read(&file), NOTES);
+    ui.click("composer");
+    save(&mut ui);
+    wait_saved(&mut ui);
+    assert_eq!(read(&file), "one mine\ntwo\nthree\n");
 }
 
 /// A save that would make the file too large to open again is refused, and

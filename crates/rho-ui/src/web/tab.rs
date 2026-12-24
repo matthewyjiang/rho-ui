@@ -2,16 +2,20 @@
 //! what was on screen, in a state database of its own, kept in the tab's
 //! `sessionStorage`. Other tabs and the desktop app have theirs.
 
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use gpui_kit::App;
+use gpui_kit::{App, AsyncApp};
 use web_sys::{Event, Storage, VisibilityState};
 
 use super::files::{document, listen_to, page_app};
 use crate::{
+    app::{Kept, Tab},
     store::{Key, StateDb, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
-    unsaved_files::Room,
 };
 
 /// The key the tab keeps the database under, as base64.
@@ -27,6 +31,28 @@ const SETTLED: Duration = Duration::from_secs(10);
 thread_local! {
     /// A write is about to be kept, with every other of the same change.
     static WAITS: Cell<bool> = const { Cell::new(false) };
+    /// The page loads itself anew, having said what that costs.
+    static RELOADS: Cell<bool> = const { Cell::new(false) };
+    /// The app, from when it opens.
+    static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
+}
+
+/// The tab, for the app.
+pub(super) fn tab(window: &web_sys::Window) -> Tab {
+    let page = window.clone();
+    Tab {
+        db: open(window),
+        keep: Rc::new(keep),
+        reload: Rc::new(move || {
+            RELOADS.set(true);
+            let _ = page.location().reload();
+        }),
+    }
+}
+
+/// Whether the page loads itself anew, so nothing need be asked.
+pub(super) fn reloads() -> bool {
+    RELOADS.get()
 }
 
 /// This tab's own database, as it was when the page last went, or empty.
@@ -35,8 +61,10 @@ thread_local! {
 /// still in the sidebar.
 ///
 /// Each write to it is kept: while the page shows, but for what is attached,
-/// so that typing stays smooth, and in a hidden page all of it.
-pub(super) fn open(window: &web_sys::Window) -> StateDb {
+/// so that typing stays smooth, and in a hidden page all of it. With text
+/// typed in files that took 3 ms for 64 KiB, 27 ms for 1 MiB and 79 ms for
+/// 3 MiB, most a second after a change, in Chromium.
+fn open(window: &web_sys::Window) -> StateDb {
     let storage = storage();
     let kept = storage
         .as_ref()
@@ -71,7 +99,7 @@ pub(super) fn open(window: &web_sys::Window) -> StateDb {
             if is_hidden() {
                 keep(&own);
             } else {
-                put(&own, WITHOUT_LARGE);
+                keep_text(&own);
             }
         });
     })
@@ -93,6 +121,7 @@ pub(super) fn listen(cx: &App) {
     })
     .detach();
     let app = cx.to_async();
+    APP.set(Some(app.clone()));
     listen_to(&window, "pagehide", {
         let app = app.clone();
         move |_: Event| {
@@ -109,24 +138,49 @@ pub(super) fn listen(cx: &App) {
 /// Has the tab keep all of its database, with what changed last.
 fn keep_all(cx: &mut App) {
     let own = page_app(cx).map(|app| app.update(cx, |app, cx| app.saved_tab(cx)));
-    WAITS.set(false);
     settled();
     if let Some(own) = own {
-        let room = keep(&own);
-        if let Some(app) = page_app(cx) {
-            app.update(cx, |app, cx| app.kept_tab(room, cx));
-        }
+        keep(&own);
     }
 }
 
-/// Keeps all of `own`, or as much as there is room for: attachments go first,
-/// then what was typed in files. Says whether that was kept.
-fn keep(own: &StateDb) -> Room {
-    if put(own, "") || put(own, WITHOUT_ATTACHMENTS) {
-        return Room::Enough;
+/// Keeps all of `own`, or as much as the tab has room for: attachments go
+/// first, then what was typed in files.
+fn keep(own: &StateDb) -> Kept {
+    if put(own, "") {
+        tell(Kept::All)
+    } else {
+        keep_text(own)
     }
-    put(own, WITHOUT_LARGE);
-    Room::Short
+}
+
+/// Keeps what was typed in `own`, without the attachments.
+fn keep_text(own: &StateDb) -> Kept {
+    tell(if put(own, WITHOUT_ATTACHMENTS) {
+        Kept::WithoutFiles
+    } else if put(own, WITHOUT_LARGE) {
+        Kept::WithoutEdits
+    } else {
+        Kept::Nothing
+    })
+}
+
+/// Tells the app what the tab `kept`, once it is done with what it does now.
+fn tell(kept: Kept) -> Kept {
+    WAITS.set(false);
+    APP.with_borrow(|app| {
+        let Some(app) = app.clone() else {
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                if let Some(page) = page_app(cx) {
+                    page.update(cx, |page, cx| page.tab_kept(kept, cx));
+                }
+            });
+        });
+    });
+    kept
 }
 
 /// Puts `own` in the tab's storage but for what `leave_out` deletes, in

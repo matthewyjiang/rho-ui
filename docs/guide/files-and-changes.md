@@ -4,7 +4,7 @@ title: Files and changes
 
 Files and Changes read the session's folder on its machine when a turn ends, when a lost connection comes back and when you refresh them, not while the agent works. In a git repository they show what git sees: tracked files, and untracked files `.gitignore` doesn't exclude. Changes compares against `HEAD`, staged or not.
 
-- **You can edit any UTF-8 text file Files shows whole.** Unsaved text belongs to the file, not the tab: it stays when you close the file, switch sessions, lose the connection or quit. A page keeps it over a reload, up to about 3 MB, but not once you close the tab.
+- **You can edit any UTF-8 text file Files shows whole.** Unsaved text belongs to the file, not the tab: it stays when you close the file, switch sessions, lose the connection or quit. A page keeps up to about 3 MB of it, over a reload or a crash but not once you close the tab.
 - **An agent can change a file while you edit it.** Your text stays, and a save asks which version to keep. If you have no unsaved text, the new version shows, and undo brings the old one back. An agent that never read the file, or that changes it with a shell command, can still replace what you saved.
 - **A save keeps** the file's permissions, line endings and byte order mark, and writes through a symlink. It breaks hard links.
 - **Files previews text up to 2 MiB** and lists at most 8 MiB of paths. Markdown renders by default, but a link to a line opens the source.

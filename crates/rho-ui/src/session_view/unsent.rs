@@ -41,7 +41,6 @@ impl SessionView {
 
     /// Whether files are attached to the message it opens with, which waits
     /// for the session to load.
-    #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn opens_with_files(&self) -> bool {
         (self.opening.as_ref()).is_some_and(|prompt| !prompt.attachments().is_empty())
     }

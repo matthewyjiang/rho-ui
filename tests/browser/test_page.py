@@ -148,6 +148,10 @@ def test_a_file_is_edited_and_saved(page, machine):
     assert file.read_bytes() == before
     page.type("+")
     page.wait("the edit", lambda: page.find("files-unsaved"))
+    kept = "atob(sessionStorage.getItem('rho-ui-tab') ?? '').includes('notes.txt')"
+    page.wait("the tab to keep it", lambda: page.tab.evaluate(kept))
+    # A page that stops, or that a phone drops, keeps nothing more.
+    page.tab.evaluate("Storage.prototype.setItem = () => {}")
     page.reload()
     assert asked == ["beforeunload"]
     page.wait("the session again", lambda: page.says("Done."))

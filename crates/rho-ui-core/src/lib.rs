@@ -37,6 +37,7 @@ mod mcp_draft;
 mod oauth_redirect;
 mod options;
 pub mod platform;
+mod pr_set;
 pub mod presentation;
 mod process_log;
 mod prompt;
@@ -124,7 +125,9 @@ pub use input::{
 pub use jobs::{
     Job, JobActivity, Jobs, LastTurn, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs,
 };
-pub use join::{add_through, Added, Join, JoinRow, JoinStep, NotAdded};
+pub use join::{
+    add_through, add_through_checked, AddFailure, Added, Join, JoinRow, JoinStep, NotAdded,
+};
 #[cfg(keychain)]
 pub use keychain::Keychain;
 pub use keychain::KeychainError;
@@ -143,6 +146,7 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults,
 };
+pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,

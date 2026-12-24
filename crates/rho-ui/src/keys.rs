@@ -322,6 +322,8 @@ mod tests {
             ("cmd-b", "Input", ["ToggleSidebar", "-"]),
             ("ctrl-b", "Input", ["MoveLeft", "ToggleSidebar"]),
             ("ctrl-b", "Terminal", ["-", "-"]),
+            ("cmd-s", "Terminal", ["SaveFile", "-"]),
+            ("ctrl-s", "Terminal", ["-", "-"]),
             ("cmd-alt-∫", "Input", ["ToggleRightPanel", "-"]),
             ("cmd-v", "Input", ["-", "-"]),
             ("ctrl-v", "Input", ["-", "-"]),

@@ -10,4 +10,12 @@ A release build checks GitHub for a newer release when it starts, then hourly, a
 - **A machine whose Rho is older** than the one this release was built against is listed with Rho UI, to update together. You can leave it out, but some of Rho UI won't work there until it's updated, and its row says so. If that Rho isn't out yet, Rho UI's row says which machines can't get it.
 - **Only a release laid out as the install script lays it out updates itself**, including one you [installed by hand](./install-by-hand): `rho-ui` (`rho-ui.exe`) on Linux and Windows, `Rho.app` on macOS. A renamed copy and a build from source never do. On macOS an update also links `rho-ui` into `~/.local/bin`, or into `RHO_UI_INSTALL_DIR` if that's set where Rho UI runs.
 
+## In a browser
+
+A page updates the [`rho-ui serve`](./browser) it came from, and every page of it then reloads itself.
+
+- **Kept:** the open session, text you haven't sent, and pictures and text files up to about 3 MB together.
+- **Waited for:** also other files, unsaved text in **Files**, a download, a sign-in, and what another tab has. **Restart Rho UI** goes ahead anyway.
+- **Ended:** open terminals.
+
 Rho updates on its own track: see [Updating Rho](./update-rho).

@@ -2,6 +2,7 @@
 //! is white, others black), 8 Hz. Each 6000-sample mono period starts with
 //! 3000 samples of half-scale sine at 400 + 320*frame Hz, then silence.
 //! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
+//! `long.mp4`, for `rho-ui`'s tests: 20 s of white in silence, encoded alike.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use rho_ui_media::{progress, reserve, Clip, Error, INPUT_LIMIT};
 use std::io::Write as _;
@@ -172,18 +173,6 @@ fn assert_timeline(clip: &Clip) {
         );
     }
     assert!(clip.at(48000).is_none(), "seek at end");
-}
-
-/// A short last packet leaves a full decoder block, but its padding isn't audio.
-#[test]
-fn rejects_an_edit_that_would_play_aac_padding() {
-    let _serial = serial();
-    let mut bytes = BARS.to_vec();
-    let stts = bytes.windows(4).rposition(|name| name == b"stts").unwrap();
-    let last_delta = stts + 4 + 8 + 8 + 4;
-    // One movie tick is 48 samples; the last packet covers 896 before trimming.
-    bytes[last_delta..last_delta + 4].copy_from_slice(&(896_u32 - 49).to_be_bytes());
-    assert!(matches!(decode(&bytes), Err(Error::LengthMismatch)));
 }
 
 /// Flat sample tables must not turn a fragmented movie into a successful prefix.

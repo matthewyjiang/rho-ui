@@ -120,6 +120,10 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 # `fs` reads the page's files, `net` listens and reaches the daemon's
 # socket, `process` runs scripts.
 tokio = { version = "1.36", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+# What std lacks for handing the server over to an update
+# (src/serve/restart.rs): which descriptors an exec keeps, and collecting
+# children. The version in Cargo.lock already, as rho-ui-core uses it.
+libc = "0.2"
 # The web build `cargo xtask dist` builds in, with the `web` feature.
 rust-embed = { version = "8", features = ["interpolate-folder-path"], optional = true }
 

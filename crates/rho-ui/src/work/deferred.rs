@@ -18,7 +18,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{presentation, Deferred, OutputKind, OutputRef, ToolCall};
 
-use crate::{transcript::IMAGE_HEIGHT, words::size};
+use crate::{
+    transcript::{Ix, IMAGE_HEIGHT},
+    words::size,
+};
 
 /// Where each deferred item the open steps show stands, by its ref. One
 /// that is in the step has none: it was fetched.
@@ -52,7 +55,7 @@ pub(crate) struct Fetches<'a> {
 /// for text, a tile for an image, the diff card's frame for a diff.
 pub(crate) fn placeholders(
     tool: &ToolCall,
-    ix: usize,
+    ix: Ix,
     fetches: Fetches<'_>,
     cx: &App,
 ) -> Option<AnyElement> {

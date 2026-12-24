@@ -1,13 +1,13 @@
-//! A session's PR overview and the selected PR's detail. Only the latter
-//! watches a PR. It shows what the PR is ([`header`]), its
-//! checks ([`checks`]), its description, and its threads on the code and
-//! conversation, with a box to comment in ([`conversation`]); the images
-//! in its text show as a message's do ([`pictures`]), fetched from the
-//! web on the session's machine. It asks the
-//! daemon to keep reading the PR only while it shows; the session's turn
-//! ending reads it again, and so does Refresh. What it shows is
-//! [`PullRequests::reading`]'s to say; the surface draws it. It scrolls
-//! under Kit's scrollbar, with a way back to its top ([`scroll`]).
+//! A session's PR overview, with the PRs of every session under it
+//! ([`tree`]), and the selected PR's detail. Only the latter watches a PR.
+//! It shows what the PR is ([`header`]), its checks ([`checks`]), its
+//! description, and its threads on the code and conversation, with a box
+//! to comment in ([`conversation`]); the images in its text show as a
+//! message's do ([`pictures`]), fetched from the web on the session's
+//! machine. It asks the daemon to keep reading the PR only while it shows;
+//! the session's turn ending reads it again, and so does Refresh. What it
+//! shows is [`PullRequests::reading`]'s to say; the surface draws it. It
+//! scrolls under Kit's scrollbar, with a way back to its top ([`scroll`]).
 
 mod actions;
 mod checks;
@@ -16,7 +16,9 @@ mod diagrams;
 mod header;
 mod link;
 mod overview;
+mod rows;
 mod scroll;
+mod tree;
 
 pub(crate) use self::scroll::bind_pull_request_keys;
 
@@ -42,14 +44,16 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble};
+use rho_ui_core::{
+    PrKey, PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble,
+};
 
 use self::{
     actions::Acting,
     checks::{check_counts, checks},
     conversation::{open_threads, Posting},
     diagrams::DiagramState,
-    header::{identity, toolbar},
+    header::{identity, link_another, toolbar, unlink_button},
     link::{link_button, LinkForm, Unlinking},
     scroll::PageScroll,
 };
@@ -60,7 +64,9 @@ use crate::{
     design::IconLine,
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
-    pull_requests::{self, every_post, PrKey, PullRequests, Seen, Selection, Shown, Which},
+    pull_requests::{
+        self, every_post, PullRequests, Seen, Selection, SessionDeleted, Shown, Which,
+    },
     settings_view::AddForge,
     time,
     updates::UpdateRho,
@@ -69,7 +75,7 @@ use crate::{
 };
 
 /// The Pull request surface of [`super::RightPanel`]: one PR of the
-/// session its tab belongs to.
+/// session its tab belongs to, or of one under it.
 pub(super) struct PullRequestSurface {
     prs: Entity<PullRequests>,
     /// Its session.
@@ -77,8 +83,7 @@ pub(super) struct PullRequestSurface {
     links: TabLinks,
     sidebar: Entity<super::SidebarView>,
     overview: Option<overview::Overview>,
-    /// Pin the identity even for a branch, which can change under us.
-    selected: Option<Selection>,
+    selected: Option<Picked>,
     /// Whether it is on screen: the tab shown in a panel that shows.
     visibility: Visibility,
     /// The Markdown of the PR on screen, parsed once per text it has: its
@@ -89,14 +94,24 @@ pub(super) struct PullRequestSurface {
     /// The images in those texts, of the PR on screen alone: the one
     /// named here.
     pictures: Entity<Pictures>,
-    pictures_of: Option<PullRequestId>,
+    pictures_of: Option<(MachineId, PullRequestId)>,
     /// What the user has under way on each PR opened here, so nothing
     /// meant for one lands on another, and going back keeps it.
     under_way: HashMap<PrKey, PrState>,
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
     page: PageScroll,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
+}
+
+/// The PR the surface shows.
+#[derive(Clone, PartialEq, Eq)]
+struct Picked {
+    /// Whose it is: the panel's session, or one under it. It is read and
+    /// acted on through this one's machine.
+    session: SessionKey,
+    /// Pin the identity even for a branch, which can change under us.
+    pr: Selection,
 }
 
 /// What the user has under way on one PR.
@@ -124,7 +139,7 @@ impl PullRequestSurface {
         links: TabLinks,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let pictures = cx.new(|_| Pictures::web(session.machine.clone(), workspaces));
+        let pictures = cx.new(|_| Pictures::web(workspaces));
         let subscriptions = [
             cx.observe(&sidebar, |_, _, cx| cx.notify()),
             cx.observe(&prs, |this, _, cx| {
@@ -133,6 +148,15 @@ impl PullRequestSurface {
                 this.sync_pictures(cx);
                 this.forget_stale_refusal(cx);
                 cx.notify();
+            }),
+            cx.subscribe(&prs, |this, _, SessionDeleted(session), cx| {
+                if this
+                    .selected
+                    .as_ref()
+                    .is_some_and(|pr| pr.session == *session)
+                {
+                    this.back(cx);
+                }
             }),
             cx.subscribe(&pictures, |_, _, _: &PictureRead, cx| cx.notify()),
             // What GPUI decoded of its images goes with it.
@@ -182,7 +206,25 @@ impl PullRequestSurface {
 
     /// Shows PR `id` of the session's: its branch's or a linked one.
     pub(super) fn pick(&mut self, id: &PullRequestId, cx: &mut Context<'_, Self>) {
-        self.select(self.prs.read(cx).target(&self.session, id), cx);
+        self.pick_of(&self.session.clone(), id, cx);
+    }
+
+    /// Shows PR `id` of `session`, the panel's or one under it.
+    fn pick_of(&mut self, session: &SessionKey, id: &PullRequestId, cx: &mut Context<'_, Self>) {
+        self.select(self.target(session, id, cx), cx);
+    }
+
+    fn target(&self, session: &SessionKey, id: &PullRequestId, cx: &App) -> Option<Picked> {
+        let pr = self.prs.read(cx).target(session, id)?;
+        let session = session.clone();
+        Some(Picked { session, pr })
+    }
+
+    /// The session whose PR shows, the panel's own while none does.
+    fn at(&self) -> &SessionKey {
+        self.selected
+            .as_ref()
+            .map_or(&self.session, |picked| &picked.session)
     }
 
     pub(super) fn back(&mut self, cx: &mut Context<'_, Self>) {
@@ -193,11 +235,10 @@ impl PullRequestSurface {
         let Some(selected) = &self.selected else {
             return;
         };
-        let prs = self.prs.read(cx);
-        let Some(set) = prs.of(&self.session) else {
+        let Some(set) = self.prs.read(cx).of(&selected.session) else {
             return;
         };
-        if matches!(selected, Selection::Branch(_))
+        if matches!(selected.pr, Selection::Branch(_))
             && set
                 .branch
                 .as_ref()
@@ -205,14 +246,14 @@ impl PullRequestSurface {
         {
             return;
         }
-        self.select(prs.target(&self.session, selected.id()), cx);
+        self.select(self.target(&selected.session, selected.pr.id(), cx), cx);
     }
 
-    fn select(&mut self, target: Option<Selection>, cx: &mut Context<'_, Self>) {
+    fn select(&mut self, target: Option<Picked>, cx: &mut Context<'_, Self>) {
         if target == self.selected {
             return;
         }
-        if !matches!((&self.selected, &target), (Some(old), Some(new)) if old.same_pr(new)) {
+        if !matches!((&self.selected, &target), (Some(old), Some(new)) if old.pr.same_pr(&new.pr)) {
             self.link_form = None;
             self.page = PageScroll::new(cx.entity_id(), cx);
         }
@@ -222,7 +263,7 @@ impl PullRequestSurface {
 
     /// What is under way on the PR on screen.
     fn pr(&self) -> Option<&PrState> {
-        let id = self.selected.as_ref()?.id();
+        let id = self.selected.as_ref()?.pr.id();
         self.under_way.get(&PrKey::of(id))
     }
 
@@ -254,7 +295,7 @@ impl PullRequestSurface {
                 this.visibility == Visibility::Shown
                     && this
                         .shown_pr(cx)
-                        .is_some_and(|shown| pull_requests::same(&shown, &id))
+                        .is_some_and(|shown| rho_ui_core::same_pr(&shown, &id))
             });
             if let Some(why) = why.filter(|_| !seen.unwrap_or(false)) {
                 let _ = cx.update(|window, cx| {
@@ -265,24 +306,18 @@ impl PullRequestSurface {
         .detach();
     }
 
-    fn linked(&self) -> Option<&PullRequestId> {
-        match self.selected.as_ref()? {
-            Selection::Branch(_) => None,
-            Selection::Linked(id) => Some(id),
-        }
-    }
-
     pub(super) fn label(&self) -> SharedString {
         self.selected.as_ref().map_or_else(
             || "Pull requests".into(),
-            |selection| format!("#{}", selection.id().number).into(),
+            |selection| format!("#{}", selection.pr.id().number).into(),
         )
     }
 
     fn shown(&self) -> Option<Shown> {
+        let picked = self.selected.as_ref()?;
         Some(Shown {
-            session: self.session.clone(),
-            which: self.selected.as_ref()?.which(),
+            session: picked.session.clone(),
+            which: picked.pr.which(),
         })
     }
 
@@ -305,7 +340,7 @@ impl PullRequestSurface {
     /// the branch replaces it, and fetches those of the one on screen
     /// from its forge, signed in as its machine can.
     fn sync_pictures(&mut self, cx: &mut Context<'_, Self>) {
-        let shown = self.shown_pr(cx);
+        let shown = self.shown_pr(cx).map(|id| (self.at().machine.clone(), id));
         if shown != self.pictures_of {
             self.pictures_of = shown;
             self.pictures.update(cx, |pictures, cx| pictures.clear(cx));
@@ -328,7 +363,7 @@ impl PullRequestSurface {
     fn shown_detail<'a>(&self, cx: &'a App) -> Option<&'a PullRequestDetail> {
         let prs = self.prs.read(cx);
         let summary = prs.summary(&self.shown()?)?;
-        prs.detail(&self.session.machine, &summary.id)
+        prs.detail(&self.at().machine, &summary.id)
     }
 
     /// Parses the Markdown of the PR on screen that changed, and drops
@@ -386,14 +421,14 @@ impl PullRequestSurface {
     fn on_link(&self) -> LinkHandler {
         let links = self.links.clone();
         let prs = self.prs.clone();
-        let session = self.session.clone();
-        let shown = self.selected.as_ref().map(|shown| shown.id().clone());
+        let session = self.at().clone();
+        let shown = self.selected.as_ref().map(|shown| shown.pr.id().clone());
         Arc::new(
             move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let linked = prs.read(cx).at_url(&session, url);
                 let on_screen = linked
                     .zip(shown.as_ref())
-                    .is_some_and(|(linked, shown)| pull_requests::same(&linked, shown));
+                    .is_some_and(|(linked, shown)| rho_ui_core::same_pr(&linked, shown));
                 if on_screen && web_link::opens(event) {
                     web_link::open(url, event, window, cx);
                 } else {
@@ -440,17 +475,23 @@ impl PullRequestSurface {
         Some(div().text_sm().child(view).into_any_element())
     }
 
-    /// The PR: what it is, then once its detail is read, its checks and
-    /// description, each under a rule. With `trouble` shown above, no
-    /// detail is on its way.
+    /// The PR: what it is and whose, then once its detail is read, its
+    /// checks and description, each under a rule. With `trouble` shown
+    /// above, no detail is on its way.
     fn render_pr(
         &self,
         summary: &PullRequestSummary,
         detail: Option<&PullRequestDetail>,
+        owner: Option<AnyElement>,
         trouble: Option<&SharedString>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let content = v_flex().gap_4().child(identity(summary, detail, cx));
+        let content = v_flex().gap_4().child(
+            v_flex()
+                .gap_2()
+                .child(identity(summary, detail, cx))
+                .children(owner),
+        );
         let Some(detail) = detail else {
             if trouble.is_some() {
                 return content.into_any_element();
@@ -576,6 +617,10 @@ impl Render for PullRequestSurface {
         self.ensure_comment_box(window, cx);
         let back_to_top = self.page.back_to_top(window, cx);
         let cx = &*cx;
+        // A PR is linked by hand to the panel's own session alone.
+        let own = shown.session == self.session;
+        let tree = self.tree(cx);
+        let linkers = self.linkers(&tree, cx);
         let prs = self.prs.read(cx);
         let reading = prs.reading(&shown);
         // Why what shows may be stale: what this surface was just refused
@@ -603,10 +648,7 @@ impl Render for PullRequestSurface {
                     .child(message_with_action(
                         text.clone(),
                         None,
-                        Some(
-                            UpdateRho::new("pull-request", &self.session.machine)
-                                .into_any_element(),
-                        ),
+                        Some(UpdateRho::new("pull-request", &self.at().machine).into_any_element()),
                     ))
                     .into_any_element(),
             ),
@@ -620,11 +662,12 @@ impl Render for PullRequestSurface {
             Seen::Nothing(why) => Some(message_with_action(
                 why.clone(),
                 None,
-                Some(link_button(cx)),
+                own.then(|| link_button(cx)),
             )),
             Seen::Pr(summary) => {
-                let detail = prs.detail(&self.session.machine, &summary.id);
-                Some(self.render_pr(summary, detail, reading.trouble.as_ref(), cx))
+                let detail = prs.detail(&self.at().machine, &summary.id);
+                let owner = self.owner_line(&tree, cx);
+                Some(self.render_pr(summary, detail, owner, reading.trouble.as_ref(), cx))
             }
         };
         v_flex()
@@ -634,6 +677,8 @@ impl Render for PullRequestSurface {
             .child(toolbar(
                 &reading,
                 &shown.which,
+                own.then(|| link_another(cx)),
+                unlink_button(&linkers, self.pr().map(|pr| &pr.unlinking), cx),
                 IconLine::of(rems(0.75), window, cx),
                 cx,
             ))
@@ -653,8 +698,7 @@ impl Render for PullRequestSurface {
                                 .gap(space::SIBLING)
                                 .child(Alert::warning("trouble", why).small())
                                 .children(
-                                    unserved
-                                        .map(|host| add_forge_button(&self.session.machine, host)),
+                                    unserved.map(|host| add_forge_button(&self.at().machine, host)),
                                 ),
                         )
                     })

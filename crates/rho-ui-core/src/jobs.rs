@@ -375,6 +375,7 @@ impl Job {
         if let Listed::Child(mut child) = listed {
             if !delegated {
                 child.starter.clone_from(&parent);
+                child.title = title_of(job);
             }
             children.insert(job.session.clone()?.into(), child);
         }

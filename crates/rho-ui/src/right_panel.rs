@@ -706,6 +706,12 @@ impl RightPanel {
         }
     }
 
+    /// Whether a terminal is open, in any session.
+    pub(crate) fn has_terminal(&self) -> bool {
+        let mut tabs = self.sets.values().flat_map(|set| &set.tabs);
+        tabs.any(|tab| matches!(tab, Tab::Terminal { .. }))
+    }
+
     /// Whether something in the panel has the keyboard. Asked before the
     /// panel changes, while the last frame still shows what had it.
     pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
@@ -1502,6 +1508,26 @@ impl RightPanel {
         self.set()?.active_tab()
     }
 
+    /// The Files tab on screen, if it shows a file.
+    fn shown_file(&self, cx: &App) -> Option<&Entity<FilesSurface>> {
+        match self.active_tab()? {
+            Tab::Files(files) => files.read(cx).has_file().then_some(files),
+            _ => None,
+        }
+    }
+
+    /// Whether it shows a file, for the key that saves.
+    pub(crate) fn shows_file(&self, cx: &App) -> bool {
+        self.shown_file(cx).is_some()
+    }
+
+    /// Saves the file it shows, if that has unsaved text.
+    pub(crate) fn save_file(&self, cx: &mut App) {
+        if let Some(files) = self.shown_file(cx).cloned() {
+            files.update(cx, FilesSurface::save_edits);
+        }
+    }
+
     /// Runs `shortcut` on the terminal with the keyboard, or else the one
     /// under the pointer, in the tab on screen. Returns whether there was
     /// one, so the key otherwise goes on as if unbound.
@@ -1603,6 +1629,15 @@ impl RightPanel {
             Tab::Files(files) => files.read(cx).open_file_text(cx),
             _ => None,
         })
+    }
+
+    /// The editor of that file, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_editor(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.shown_file(cx)?.read(cx).file_editor()
     }
 
     /// What the Diff surface draws at the top of its view, a line or a

@@ -358,6 +358,11 @@ impl Auths {
             .filter(|entry| entry.daemon.is_same_connection(daemon))
     }
 
+    /// Whether a sign-in is under way on any machine.
+    pub(crate) fn is_signing_in(&self) -> bool {
+        self.machines.iter().any(|entry| entry.login.is_some())
+    }
+
     /// `machine`'s auth profiles, while it is connected.
     pub(crate) fn profiles(&self, machine: &MachineId) -> Option<&Profiles> {
         self.entry(machine).map(|entry| &entry.profiles)

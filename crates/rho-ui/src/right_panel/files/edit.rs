@@ -10,13 +10,13 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     diff::{Diff, DiffFile, DiffState},
     h_flex,
-    input::{EditorState, Escape, InputEvent, Paste, TabSize},
+    input::{EditorState, Escape, Paste, TabSize},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
 };
 use gpui_kit::{
-    actions, div, rems, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
-    FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Rems,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, AnyElement, App, AppContext as _, Context, Entity, EntityInputHandler as _,
+    Focusable as _, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::text_patch;
 
@@ -33,23 +33,8 @@ use crate::{
     updates::UpdateRho,
 };
 
-actions!(files, [SaveFile]);
-
-/// The key context of the open file's text.
-const CONTEXT: &str = "FilesEditor";
-
 /// A dot that says something holds unsaved text, as wide as a status dot.
 const DOT: Rems = rems(0.375);
-
-/// Binds the key that saves, by the computer the keyboard is on.
-pub(super) fn init(cx: &mut App) {
-    let save = if keys::mac_keys(cx) {
-        "cmd-s"
-    } else {
-        "ctrl-s"
-    };
-    cx.bind_keys([gpui_kit::KeyBinding::new(save, SaveFile, Some(CONTEXT))]);
-}
 
 /// Why the open file takes no typing.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,18 +151,24 @@ impl FilesSurface {
         }
     }
 
-    /// The text in the editor changed.
-    pub(super) fn typed(
-        &mut self,
-        editor: &Entity<EditorState>,
-        event: &InputEvent,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let InputEvent::Change = event else { return };
+    /// The editor changed, maybe its text. A word still being composed is the
+    /// user's too, though Kit says that a text changed only once it ends.
+    pub(super) fn edited(&mut self, editor: &Entity<EditorState>, cx: &mut Context<'_, Self>) {
+        let latest = self.latest(cx);
         let Some(open) = self.open.as_mut().filter(|open| open.shown.is_some()) else {
             return;
         };
-        let text = editor.read(cx).text().clone();
+        let text = editor.read(cx).text();
+        // It may only have scrolled, or its caret moved.
+        if open.holds.as_ref() == Some(text) {
+            if open.shown != latest && !editor.read(cx).is_composing() {
+                // It takes what came while a word was composed.
+                cx.notify();
+            }
+            return;
+        }
+        let text = text.clone();
+        open.holds = Some(text.clone());
         let now = open.now.as_ref().and_then(Now::text);
         let held = open.held.as_ref();
         // A read may have landed that isn't drawn yet. An edit made before it
@@ -212,7 +203,17 @@ impl FilesSurface {
         }
     }
 
-    pub(super) fn save(&mut self, over: Over, cx: &mut Context<'_, Self>) {
+    /// Whether a file is open.
+    pub(in crate::right_panel) fn has_file(&self) -> bool {
+        self.open.is_some()
+    }
+
+    /// Saves the open file, if it has unsaved text.
+    pub(in crate::right_panel) fn save_edits(&mut self, cx: &mut Context<'_, Self>) {
+        self.save(Over::Edited, cx);
+    }
+
+    fn save(&mut self, over: Over, cx: &mut Context<'_, Self>) {
         if let Some(open) = &self.open {
             let key = open.key.clone();
             self.unsaved.update(cx, |files, cx| {
@@ -231,7 +232,7 @@ impl FilesSurface {
                 && matches!(&edit.trouble, Some(Trouble::Changed(Now::Text(_))))
         });
         if undoes {
-            self.load_new(cx);
+            self.load_new(window, cx);
         } else {
             Self::ask_to_discard(window, cx);
         }
@@ -239,7 +240,11 @@ impl FilesSurface {
 
     /// Shows the file as it is now in place of the user's text, which one
     /// undo brings back if the editor held it.
-    fn load_new(&mut self, cx: &mut Context<'_, Self>) {
+    fn load_new(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // The user is done with a word still being composed.
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |editor, cx| editor.unmark_text(window, cx));
+        }
         let edit = self.edit(cx);
         let trouble = edit.and_then(|edit| edit.trouble.clone());
         let mine = edit.map(|edit| (edit.text.clone(), edit.base.form));
@@ -275,8 +280,8 @@ impl FilesSurface {
             consequence: "Your edits to this file haven't been saved.".into(),
             confirm: "Discard".into(),
         }
-        .ask(window, cx, move |_, cx| {
-            let _ = view.update(cx, Self::load_new);
+        .ask(window, cx, move |window, cx| {
+            let _ = view.update(cx, |this, cx| this.load_new(window, cx));
         });
     }
 
@@ -338,7 +343,7 @@ impl FilesSurface {
                 .with_size(TOOL.smaller())
                 .label("Save")
                 .loading(edit.is_saving())
-                .on_click(cx.listener(|this, _, _, cx| this.save(Over::Edited, cx)));
+                .on_click(cx.listener(|this, _, _, cx| this.save_edits(cx)));
             buttons.push(save.into_any_element());
         }
         buttons
@@ -351,10 +356,7 @@ impl FilesSurface {
         cx: &Context<'_, Self>,
     ) -> gpui_kit::Div {
         let area = div()
-            .key_context(CONTEXT)
             .size_full()
-            // Always takes the key, which a browser would save the page by.
-            .on_action(cx.listener(|this, _: &SaveFile, _, cx| this.save(Over::Edited, cx)))
             .on_action(cx.listener(|this, _: &Escape, window, cx| {
                 window.focus(this.cursor.focus_handle(), cx);
             }))
@@ -495,7 +497,7 @@ impl FilesSurface {
                 return said;
             }
             if !kept {
-                let text = "Your unsaved changes are too large for this tab to keep. \
+                let text = "This tab has no room to keep your unsaved changes. \
                             Save before you reload or close it.";
                 return Some(notice(Tone::Warning, None, text, vec![], cx));
             }

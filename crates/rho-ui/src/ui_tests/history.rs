@@ -438,8 +438,9 @@ fn cancelling_an_edit_restores_the_transcript_view() {
         .position(|entry| matches!(entry, Entry::User(prompt) if prompt.id() == "u4"))
         .expect("the middle prompt was replayed");
     let edit_middle = |ui: &mut Harness| {
-        hover(ui, id("user", middle_prompt));
-        click(ui, id("edit", middle_prompt));
+        let [user, edit] = ["user", "edit"].map(|kind| ui.entry_id(kind, middle_prompt));
+        hover(ui, user);
+        click(ui, edit);
     };
     let mut changes = Vec::new();
     for (follow, escape) in [(true, false), (false, false), (false, true)] {

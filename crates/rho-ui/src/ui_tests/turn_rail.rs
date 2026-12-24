@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui_kit::{
     point, px,
     test::{TestEventExt as _, TestWindowExt as _},
-    InputEvent as _, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    InputEvent as _, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, MeshMethods, Script, TreeReads},
@@ -163,10 +163,11 @@ fn prompt_at(ui: &mut Harness, turn: usize) -> Option<Pixels> {
         .entries()
         .iter()
         .position(|entry| matches!(entry, Entry::User(message) if message.id() == id))?;
+    let prompt = ui.entry_id("user", entry);
     let mut at = None;
     ui.act(|window, _| {
         let top = window.find("transcript").bounds().top();
-        let row = window.try_find(SharedString::from(format!("user-{entry}")));
+        let row = window.try_find(prompt);
         let row = row.filter(gpui_kit::test::ElementSnapshot::visible);
         at = row.map(|row| row.bounds().top() - top);
     });
