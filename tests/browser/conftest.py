@@ -22,6 +22,8 @@ def pytest_collection_modifyitems(config, items):
     added, and those that take long, such as the sign-ins, are shared."""
     if of := config.getoption("--slice"):
         n, m = map(int, of.split("/"))
+        if not 1 <= n <= m:
+            raise pytest.UsageError(f"--slice {of}: N goes from 1 to M")
         items[:] = items[n - 1::m]
 
 
