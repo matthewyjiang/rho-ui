@@ -50,7 +50,7 @@ const COMMENT_ROWS: usize = 8;
 impl PullRequestSurface {
     /// Makes the comment box of the PR on screen, once.
     pub(super) fn ensure_comment_box(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
+        let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
             return;
         };
         if self.pr_mut(&id).comment_box.is_some() {
@@ -126,7 +126,7 @@ impl PullRequestSurface {
         let (note, color) = if let Posting::Failed(why) = &pr.posting {
             (why.clone(), theme.danger)
         } else {
-            let machine = &self.session.machine;
+            let machine = &self.at().machine;
             let from = pull_requests::on(machine);
             let host = &detail.summary.id.host;
             let note = match self.prs.read(cx).login(machine, host, cx) {
@@ -328,7 +328,7 @@ impl PullRequestSurface {
 
     /// Opens or closes `thread` of the PR on screen.
     fn flip(&mut self, thread: &str) {
-        let Some(id) = self.selected.as_ref().map(|pr| pr.id().clone()) else {
+        let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
             return;
         };
         let flipped = &mut self.pr_mut(&id).flipped;

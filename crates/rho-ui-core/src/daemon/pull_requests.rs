@@ -42,7 +42,7 @@ pub enum PullRequestError {
     Daemon(#[from] DaemonError),
 }
 
-/// Reads the two refusals that mean something here from the error code,
+/// Reads the three refusals that mean something here from the error code,
 /// before [`DaemonError`] folds every refusal into one.
 fn refusal(error: ClientError) -> PullRequestError {
     match error.error_code() {
@@ -50,13 +50,16 @@ fn refusal(error: ClientError) -> PullRequestError {
         Some(ErrorCode::InvalidParams) => {
             PullRequestError::Invalid(DaemonError::from(error).to_string())
         }
+        Some(ErrorCode::SessionNotFound) => {
+            DaemonError::SessionMissing(DaemonError::from(error).to_string()).into()
+        }
         _ => PullRequestError::Daemon(error.into()),
     }
 }
 
 impl Daemon {
     /// The pull requests of each of `sessions`, as the daemon last read
-    /// them, in the order asked, and a 5-minute lease on each, so the
+    /// them, in the order asked, and a 10-minute lease on each, so the
     /// daemon keeps reading them. A session the daemon has nothing under,
     /// or could not look up, is left out. Asks nothing for no sessions.
     ///

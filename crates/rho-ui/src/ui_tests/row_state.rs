@@ -168,6 +168,7 @@ fn a_scrolled_output_stays_as_older_history_joins_its_run() {
     });
     assert_eq!(scrolled(&mut ui), px(100.));
 
+    assert!(ui.session().earlier().is_some(), "opened mid-turn");
     ui.fake().history_pages(HistoryPages::Served);
     while ui.session().earlier().is_some() {
         land_page(&mut ui);
@@ -183,10 +184,8 @@ fn open_at_lone_step(case: &'static str) -> Harness {
         ..Script::default()
     };
     let mut ui = Harness::start(case, script);
-    // As long as leaves the step first in what "old" opens with: 3,500 to
-    // 4,000 bytes do.
-    let last = "x".repeat(3750);
-    ui.fake().deliver(&SessionId::from("old"), &last);
+    // Turn 50's last call: the turns after it are taller than the view.
+    ui.fake().open_from("old", "t50-script");
     open_old_paused(&mut ui);
     assert!(
         matches!(

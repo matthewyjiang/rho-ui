@@ -1515,6 +1515,25 @@ impl FakeDaemon {
         self.service.lock().on_demand.history = pages;
     }
 
+    /// Has session `id` open at its call `call`, with what came before as
+    /// older history, however many bytes that leaves in the window.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or that has no call `call`: the
+    /// test has a bug.
+    pub fn open_from(&self, id: &str, call: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        let call = ToolCallId::new(call);
+        let has_call = (session.history.iter()).any(|sent| history::is_call(sent, &call));
+        assert!(has_call, "session {id} has no call {call:?}");
+        session.opens_from = Some(call);
+    }
+
     /// The title session `id` has saved, if it has one.
     pub fn title(&self, id: &str) -> Option<String> {
         self.service.lock().sessions.get(id)?.title.clone()
@@ -2302,9 +2321,9 @@ impl FakeDaemon {
     }
 
     /// Takes saved session `id`'s folder away, as with its drive: rho
-    /// leaves the session out of its lists, and keeps it.
+    /// leaves the session out of its lists, and keeps it and its job.
     pub fn take_folder(&self, id: &str) {
-        self.service.lock().unlisted.insert(id.to_owned());
+        self.service.lock().folderless.insert(id.to_owned());
     }
 
     /// Stops listing subagent `id`'s run in the job list, as rho does some
@@ -2835,6 +2854,9 @@ struct FakeSession {
     /// entries it marks in its stream, one per save, as `e{n}`. rho marks
     /// one per saved row; a client can't tell, as it compares none.
     saves: Vec<usize>,
+    /// The call a windowed reset starts at, if not where the window's bytes
+    /// put it ([`FakeDaemon::open_from`]).
+    opens_from: Option<ToolCallId>,
     /// The save the next event published marks: the latest turn's, until
     /// an event marks it.
     mark_next: Option<EntryId>,
@@ -2965,6 +2987,7 @@ impl FakeSession {
             publishers: Vec::new(),
             attaches: 0,
             hook_trust: None,
+            opens_from: None,
             tails: 0,
             resumes: 0,
             places: Places::Held,
@@ -3070,6 +3093,7 @@ impl FakeSession {
             // A window counts what is sent: deferred items as their
             // placeholders.
             let conversation: Vec<StreamEvent> = conversation.into_iter().map(thin).collect();
+            let window = window.map(|window| (window, self.opens_from.as_ref()));
             let start = history::saved_start(&conversation, unmarked.as_ref(), after_entry, window);
             let (replay, at) = match start {
                 SavedStart::After(entry, at) => {
@@ -4241,9 +4265,11 @@ struct State {
         tokio::sync::oneshot::Receiver<()>,
     )>,
     sessions: BTreeMap<String, FakeSession>,
-    /// The sessions rho keeps and leaves out of its lists: a subagent's,
-    /// some time after its run ended, and one whose folder isn't there now.
+    /// The subagents' sessions rho leaves out of its lists, some time after
+    /// their run ended.
     unlisted: BTreeSet<String>,
+    /// The saved sessions whose folder is gone.
+    folderless: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
     /// How many `rho/session/list_detailed` requests it got, each page and
@@ -4515,6 +4541,7 @@ impl State {
             delete_gate: None,
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
+            folderless: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,

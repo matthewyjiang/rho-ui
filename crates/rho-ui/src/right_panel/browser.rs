@@ -113,10 +113,10 @@ pub(crate) struct BrowserSurface {
     view: WeakEntity<SessionView>,
     visibility: Visibility,
     watch: Option<Watching>,
-    /// The tab whose last watch the daemon refused, and why, until it takes
-    /// one, another tab shows or the app connects again: a frame drawn
-    /// earlier is out of date meanwhile.
-    stopped: Option<(String, SharedString)>,
+    /// The last watch the daemon refused, until it takes one, another tab
+    /// shows or the app connects again: a frame drawn earlier is out of date
+    /// meanwhile.
+    stopped: Option<Stopped>,
     frames: Frames,
     /// The ack the frame on screen is owed once painted.
     owed: Option<Ack>,
@@ -160,6 +160,13 @@ struct Watching {
     cursor: Option<BrowserCursor>,
     /// Asks for the watch, then decodes its frames as they come.
     _task: Task<()>,
+}
+
+/// A watch the daemon refused.
+struct Stopped {
+    daemon: Daemon,
+    tab: String,
+    why: SharedString,
 }
 
 /// A tab the person looks at beside the agent's, and the agent's then: the
@@ -289,8 +296,6 @@ impl BrowserSurface {
         }
         self.settle_refusals(browser.as_ref());
         let tab = browser.and_then(|browser| self.shown_tab(&browser));
-        self.stopped
-            .take_if(|(stopped, _)| tab.as_ref() != Some(stopped));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
         }
@@ -298,11 +303,9 @@ impl BrowserSurface {
         if let Some((daemon, _)) = &followed {
             self.drop_held(daemon);
             // What failed on another connection may have failed with it.
-            let reconnected =
-                (self.watch.as_ref()).is_some_and(|watch| !watch.daemon.is_same_connection(daemon));
-            if reconnected {
-                self.stopped = None;
-            }
+            self.stopped.take_if(|stopped| {
+                tab.as_ref() != Some(&stopped.tab) || !stopped.daemon.is_same_connection(daemon)
+            });
         }
         let wanted = tab
             .filter(|_| self.visibility == Visibility::Shown)
@@ -517,7 +520,13 @@ impl BrowserSurface {
             let refused = matches!(state, Watch::Failed(_));
             match &state {
                 Watch::Live(_) => self.stopped = None,
-                Watch::Failed(why) => self.stopped = Some((watch.tab.clone(), why.clone())),
+                Watch::Failed(why) => {
+                    self.stopped = Some(Stopped {
+                        daemon: watch.daemon.clone(),
+                        tab: watch.tab.clone(),
+                        why: why.clone(),
+                    });
+                }
                 Watch::Asking | Watch::Ended => {}
             }
             watch.state = state;
@@ -940,37 +949,27 @@ impl Render for BrowserSurface {
         let on_tab = driver.filter(|_| shown.is_some());
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let stopped = (self.stopped.as_ref()).filter(|_| drawn);
-        let stopped = stopped.map(|(_, why)| why.clone());
-        let body = match (shown.as_deref(), down) {
-            (Some(tab), None) => match refused.filter(|_| !drawn) {
+        let stopped = stopped.map(|stopped| stopped.why.clone());
+        let body = match shown.as_deref() {
+            Some(tab) => match refused.filter(|_| !drawn && down.is_none()) {
                 // Outside the page's view, which takes the keys: Retry's
                 // are no input to a page the person can't see.
                 Some(why) => Self::cannot_show(why, cx),
                 None => self.view(tab, window, cx),
             },
-            (Some(tab), Some(_)) if drawn => self.view(tab, window, cx),
-            // Over the page's view, which keeps the keyboard if it has it.
-            (Some(tab), Some(down)) => v_flex()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(self.view(tab, window, cx))
-                .child(div().absolute().inset_0().child(state_of(
-                    "browser-down",
-                    down.mark(),
-                    down.says(),
-                    None,
-                    cx,
-                )))
-                .into_any_element(),
-            (None, Some(down)) => state_of("browser-down", down.mark(), down.says(), None, cx),
-            (None, None) if new_tab => self.blank_page(window, cx),
-            (None, None) => no_tab(
+            None if down.is_some() => div().into_any_element(),
+            None if new_tab => self.blank_page(window, cx),
+            None => no_tab(
                 browser.as_ref(),
                 driving.then(|| Self::open_tab_button(cx)),
                 cx,
             ),
         };
+        // Over the page's view, which keeps the keyboard if it has it.
+        let undrawn = down.filter(|_| !drawn).map(|down| {
+            let says = state_of("browser-down", down.mark(), down.says(), None, cx);
+            div().absolute().inset_0().child(says)
+        });
         // The page's box, measured over whatever the body shows.
         let body = v_flex()
             .relative()
@@ -980,6 +979,7 @@ impl Render for BrowserSurface {
             // refused.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
             .child(body)
+            .children(undrawn)
             .child(
                 div()
                     .id("browser-box")

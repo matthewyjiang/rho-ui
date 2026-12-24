@@ -73,8 +73,6 @@ pub enum Error {
     Invalid,
     /// Not the supported self-contained AVC profile with optional AAC.
     Unsupported,
-    /// The sound and picture cannot share one presentation interval.
-    LengthMismatch,
     /// A clip budget was exceeded.
     Budget {
         /// Which payload was over budget.
@@ -124,7 +122,6 @@ impl fmt::Display for Error {
             Self::Allocation => f.write_str("not enough memory for this clip"),
             Self::Invalid => f.write_str("invalid or incomplete MP4"),
             Self::Unsupported => f.write_str("unsupported clip format"),
-            Self::LengthMismatch => f.write_str("sound and picture have different lengths"),
             Self::Budget {
                 payload,
                 requested,
@@ -170,7 +167,7 @@ pub struct Clip {
 pub struct Position<'a> {
     /// Packed NV12 (full Y plane followed by interleaved half-resolution UV).
     pub nv12: &'a [u8],
-    /// Signed mono samples remaining, zero-filled for a clip without sound.
+    /// Signed mono samples remaining, zero-filled wherever sound is absent.
     pub pcm: &'a [i16],
 }
 
@@ -232,7 +229,7 @@ impl Request {
         let audio_samples = movie
             .audio
             .as_ref()
-            .map_or(movie.duration, |aac| aac.packets.len() * 1024);
+            .map_or(0, |aac| aac.packets.len() * 1024);
         let capacity = audio_samples.max(movie.duration);
         let video_size = storage(pixels, movie.video.len(), capacity)?;
         checkpoint(cancel)?;
@@ -254,11 +251,11 @@ impl Request {
             checkpoint(cancel)?;
             pcm.copy_within(aac.priming..aac.priming + aac.playable, 0);
             pcm.truncate(aac.playable);
-            pcm.resize(movie.duration, 0);
             Sound::Recorded
         } else {
             Sound::Silent
         };
+        pcm.resize(movie.duration, 0);
         progress::enter("clip", "decoded and held");
         Ok(Clip {
             _permit: self.permit,
@@ -285,7 +282,8 @@ impl Clip {
         }
         let pixels = usize::from(self.width) * usize::from(self.height);
         let size = pixels + pixels / 2;
-        let begin = sample / self.samples_per_frame * size;
+        let frame = (sample / self.samples_per_frame).min(self.video.len() / size - 1);
+        let begin = frame * size;
         Some(Position {
             nv12: &self.video[begin..begin + size],
             pcm: &self.pcm[sample..],
