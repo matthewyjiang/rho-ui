@@ -198,7 +198,8 @@ impl ServerTarget {
 #[derive(Clone, Debug)]
 pub struct ServerLink {
     target: Arc<ServerTarget>,
-    /// The heartbeat of the daemon connection it came from, if it did.
+    /// The heartbeat of the daemon connection it came from, or its own
+    /// ([`Self::watched`]).
     pulse: Option<Arc<Pulse>>,
 }
 
@@ -221,7 +222,7 @@ impl ServerLink {
     }
 
     /// This link with a heartbeat of its own, which beats while anything
-    /// holds it: for a connection to the daemon.
+    /// holds it: for a connection to the daemon, or a script with no deadline.
     pub(crate) fn watched(&self) -> Self {
         Self {
             target: Arc::clone(&self.target),
@@ -281,8 +282,8 @@ impl ServerLink {
     ///
     /// The script's WebSocket is its own: a lost network can leave it dead,
     /// yet open, while the daemon's recovers. So without a deadline it ends
-    /// once the daemon connection this link came from stalls. A link that
-    /// came from none waits on ([`ServerTarget::link`]).
+    /// once this link's heartbeat stalls or ends. A link without one waits on
+    /// ([`ServerTarget::link`]).
     pub(crate) async fn script(
         &self,
         input: Vec<u8>,
@@ -341,14 +342,14 @@ impl ServerLink {
             }
             Err(gone())
         };
-        let stalls = self.stalls();
+        let watched = self.pulse.clone().map(|pulse| (pulse.watch(), pulse));
         let lost = async move {
-            let Some(mut stalls) = stalls else {
+            let Some((mut stalls, pulse)) = watched else {
                 return pending().await;
             };
             // Any change: a stall may end before this is polled.
             if stalls.borrow().is_none() {
-                let _ = stalls.changed().await;
+                select(pin!(stalls.changed()), pin!(pulse.lost())).await;
             }
         };
         let ran = async move {
