@@ -21,7 +21,7 @@ use super::{
     title::Title,
     Part, SurfaceEvent, SurfacePanel, SURFACE_WIDTH,
 };
-use crate::design::{self, space};
+use crate::design::space;
 
 /// The widest the buttons' block gets beside the questions: half of a
 /// full-size surface.

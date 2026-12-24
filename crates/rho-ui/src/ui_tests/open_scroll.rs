@@ -156,12 +156,14 @@ fn a_title_stays_as_what_is_below_it_grows() {
     ui.settle();
     assert!((ui.bounds_of(title("tall")).top() - tall).abs() <= px(1.));
     toggle(&mut ui, "tall");
-    // At another width, and too low for all of it, the end goes out of view,
-    // not the title up.
+    // In a view too low for all of it, the end goes out of view, not the
+    // title up: at another width, and at the same.
     let short = ui.bounds_of(title("short")).top();
-    scale_window(&mut ui, 100, (700., 360.));
-    assert!(!follows(&mut ui), "the end is below the fold");
-    assert!((ui.bounds_of(title("short")).top() - short).abs() <= px(1.));
+    for (height, fits) in [(360., false), (1000., true), (360., false)] {
+        scale_window(&mut ui, 100, (700., height));
+        assert_eq!(follows(&mut ui), fits, "at {height} px");
+        assert!((ui.bounds_of(title("short")).top() - short).abs() <= px(1.));
+    }
 
     ui.send("stream");
     ui.wait_for_session("streaming", |session| session.state().is_busy());

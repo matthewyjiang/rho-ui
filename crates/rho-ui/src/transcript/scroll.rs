@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity,
     HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point,
-    Rems, ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
+    Rems, ScrollEvent, SharedString, Size, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
@@ -145,6 +145,8 @@ pub(super) struct Scroll {
     /// Whether the view stays where it is, as the reader opened or shut a
     /// section, until they scroll.
     held: Rc<Cell<bool>>,
+    /// How tall the list was last laid out.
+    height: Rc<Cell<Pixels>>,
     /// The texts being parsed in the background, empty until then.
     empty: Rc<RefCell<Vec<WeakEntity<TextViewState>>>>,
     wheel: Rc<Cell<Wheel>>,
@@ -175,6 +177,7 @@ impl Scroll {
             reading: Rc::default(),
             scrolled: Rc::default(),
             held: Rc::default(),
+            height: Rc::default(),
             empty: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
@@ -212,14 +215,17 @@ impl Scroll {
         }
     }
 
-    /// The list is about to be laid out `width` wide. At another width, in
+    /// The list is about to be laid out `size` large. At another width, in
     /// other fonts or in another room, its texts wrap elsewhere: the first
     /// item that starts in view keeps its place, or in one taller than the
     /// view, about the same text stays.
-    fn lays_out(&self, width: Pixels, window: &Window, cx: &mut App) {
+    fn lays_out(&self, size: Size<Pixels>, window: &Window, cx: &mut App) {
+        if self.height.replace(size.height) != size.height {
+            self.keep_held(cx);
+        }
         let theme = cx.theme();
         let wrap = Wrap {
-            width,
+            width: size.width,
             rem: window.rem_size(),
             fonts: [&theme.font_family, &theme.mono_font_family].map(SharedString::clone),
             room: Room::of(window),
@@ -535,10 +541,10 @@ impl Scroll {
             .collect();
     }
 
-    /// Items are about to grow, shrink, come or go. A list held where it is
-    /// follows its end again by itself once that is in view, as it is while
-    /// a long text just opened is still empty. What then grows would move
-    /// the section's title.
+    /// Items are about to grow, shrink, come or go, or the view is another
+    /// height. A list held where it is follows its end again by itself once
+    /// that is in view, as it is while a long text just opened is still
+    /// empty. It would then move the section's title.
     pub(super) fn keep_held(&self, cx: &mut App) {
         if self.held.get() && self.follows(cx) {
             // An item on its way to its place still goes there.
@@ -887,7 +893,7 @@ impl Transcript {
             move |bounds, window, cx| {
                 // At another width the list is put where it was.
                 let scrolled = scroll.scrolled.get();
-                scroll.lays_out(bounds.size.width, window, cx);
+                scroll.lays_out(bounds.size, window, cx);
                 scroll.place(&build, window, cx);
                 // The user may scroll to the end, to follow it.
                 if !scrolled {
