@@ -724,7 +724,7 @@ impl RhoApp {
         launch: LaunchConfig,
         sidebar: SidebarState,
         projects: Projects,
-        db: crate::store::StateDb,
+        db: &crate::store::StateDb,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
@@ -736,14 +736,11 @@ impl RhoApp {
         // Empty until `sync_machines` connects to each.
         let machines = cx.new(|_| Machines::default());
         let installs = cx.new(|_| Installs::new(machines.clone()));
-        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
-        let updates =
-            cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
-        cx.set_global(AppUpdates(updates.clone()));
+        let (app_update, updates) = Self::follow_updates(&launch, &installs, &machines, cx);
         let (rho_settings, settings_subscription) = Self::follow_rho_settings(window, cx);
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
-        let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
+        let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
         let unsaved_files =
             cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
         let sidebar = cx.new(|cx| {
@@ -763,7 +760,7 @@ impl RhoApp {
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
         let auths = cx.new(|_| Auths::default());
-        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, &db, cx);
+        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, db, cx);
         let onboarding = cx.new(|cx| {
             Onboarding::new(
                 rho_settings.clone(),
@@ -847,6 +844,20 @@ impl RhoApp {
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
         cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
+    }
+
+    /// Follows rho-ui's own update, and each machine's Rho's with it.
+    fn follow_updates(
+        launch: &LaunchConfig,
+        installs: &Entity<Installs>,
+        machines: &Entity<Machines>,
+        cx: &mut App,
+    ) -> (Entity<AppUpdate>, Entity<Updates>) {
+        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
+        let updates =
+            cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
+        cx.set_global(AppUpdates(updates.clone()));
+        (app_update, updates)
     }
 
     /// Takes up what earlier runs left: the unsent messages, and the

@@ -731,7 +731,7 @@ fn open_app(
             let projects = Projects::load(&db);
             #[cfg(not(target_family = "wasm"))]
             geometry.observe(db.clone(), window, cx);
-            RhoApp::new(launch, sidebar, projects, db, window, cx)
+            RhoApp::new(launch, sidebar, projects, &db, window, cx)
         })
     });
     cx.spawn(async move |cx| {
