@@ -170,11 +170,11 @@ impl Video {
         self.element.set_src(&address);
         self.address = Some(address);
         let started = self.element.play().map_err(|why| format(&why))?;
-        if let Err(why) = JsFuture::from(started).await {
+        if let Err(why) = self.settled(&started).await {
             log::warn!("rho-ui: the video didn't start: {why:?}");
         }
         if self.element.ready_state() < HtmlMediaElement::HAVE_METADATA {
-            self.until(HtmlElement::set_onloadedmetadata).await;
+            self.heard(HtmlElement::set_onloadedmetadata).await;
         }
         // One cut off after its header is over as it starts, though the
         // browser may say so only once it moved. Not asked at its end: a tab
@@ -182,7 +182,7 @@ impl Video {
         let quality = || self.element.get_video_playback_quality();
         let none = || quality().total_video_frames() == 0;
         if none() && !self.paused() && !self.ended() {
-            self.until(HtmlElement::set_ontimeupdate).await;
+            self.heard(HtmlElement::set_ontimeupdate).await;
         }
         let empty = self.ended() && none();
         // With no picture, it is a sound, or a codec the browser lacks. With
@@ -194,17 +194,22 @@ impl Video {
         self.next().map_err(|why| format(&why))
     }
 
-    /// Waits for the event that `listen` listens to, unless the browser gives
-    /// up.
-    async fn until(&self, listen: fn(&HtmlElement, Option<&Function>)) {
+    /// Waits for the event that `listen` listens to, or for the browser to
+    /// give up.
+    async fn heard(&self, listen: fn(&HtmlElement, Option<&Function>)) {
+        let heard = Promise::new(&mut |heard, _| listen(&self.element, Some(&heard)));
+        let _ = self.settled(&heard).await;
+    }
+
+    /// Waits for `promise`, or for the browser to give up: Firefox then never
+    /// settles what `play` promised.
+    async fn settled(&self, promise: &Promise) -> Result<(), JsValue> {
         if self.failed() {
-            return;
+            return Ok(());
         }
-        let heard = Promise::new(&mut |heard, _| {
-            listen(&self.element, Some(&heard));
-            self.element.set_onerror(Some(&heard));
-        });
-        let _ = JsFuture::from(heard).await;
+        let failed = Promise::new(&mut |failed, _| self.element.set_onerror(Some(&failed)));
+        JsFuture::from(Promise::race(&Array::of2(promise, &failed))).await?;
+        Ok(())
     }
 
     /// Whether the browser gave up on it.
