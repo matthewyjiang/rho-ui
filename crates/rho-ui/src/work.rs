@@ -700,7 +700,6 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         .test_support()
         .aria_label(says)
         .aria_expanded(listed.is_open())
-        .font_medium()
         .text_color(cx.theme().foreground)
         .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx));
     row.child(lines.mark(summary, Fold::Steps, cx))
