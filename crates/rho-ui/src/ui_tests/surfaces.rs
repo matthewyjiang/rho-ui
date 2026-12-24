@@ -411,7 +411,9 @@ fn a_press_misses_a_button_that_came_by_itself_after_a_wheel_step() {
     };
     scroll_to_end(&mut ui);
     rest_at(&mut ui, spot);
-    wheel(&mut ui, spot, ScrollDelta::Lines(point(0., -200.)));
+    // Short, as the transcript corrects a frame's step that is longer than
+    // what it lays out past the view, and with it the slide.
+    wheel(&mut ui, spot, ScrollDelta::Lines(point(0., -10.)));
     assert!(!ui.bounds_of(plain.clone()).contains(&spot));
     let after_the_step = come.clone();
     ui.cx
