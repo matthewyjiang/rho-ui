@@ -810,6 +810,14 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    /// `machine`'s daemon refused to list its saved sessions: see
+    /// [`SessionList::list_refused`].
+    pub(crate) fn list_refused(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.list.list_refused(machine) {
+            self.rebuild(cx);
+        }
+    }
+
     /// `machine` connects anew: see [`SessionList::jobs_unheard`].
     pub(crate) fn jobs_unheard(&mut self, machine: &MachineId) {
         self.list.jobs_unheard(machine);

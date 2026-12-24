@@ -43,6 +43,9 @@ pub enum Answers {
     /// `rho/session/configure`, applied and answered once released, as by
     /// a daemon slow to get to it.
     Configures,
+    /// `rho/device/list`, read as it is asked but answered once released, as
+    /// over a slow link. A new pairing's code shows only after one.
+    DeviceLists,
     /// `rho/session/history`, read as it is asked but answered once
     /// released, as a page comes late over a slow link.
     HistoryPages,

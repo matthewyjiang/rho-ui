@@ -200,7 +200,15 @@ impl Pairing {
                 })
         };
         let code = match &self.minted {
-            Minted::Waiting => return Spinner::new().small().into_any_element(),
+            // As big as the code to come: the page scrolls here only as the
+            // pairing opens, and shows the whole code where it scrolled to.
+            Minted::Waiting => {
+                return h_flex()
+                    .size(QR_SIDE)
+                    .justify_center()
+                    .child(Spinner::new().small())
+                    .into_any_element()
+            }
             Minted::BridgeOff(off) => return bridge_off(machine, label, off, close(), view, cx),
             Minted::Failed(problem) => {
                 let words = problem.words(label, &Doing::Pair);
