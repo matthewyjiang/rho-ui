@@ -294,6 +294,12 @@ impl FakeConfig {
         if script.permission_classifier == PermissionClassifier::Listed {
             schema.settings.push(permission_classifier());
         }
+        if let Some(mode) = script.default_mode {
+            let mut specs = schema.settings.iter_mut();
+            let spec = specs.find(|spec| spec.key.as_str() == "behavior.permission_mode");
+            spec.expect("the schema has the mode").default =
+                Some(SettingValue::Text(mode.to_owned()));
+        }
         if script.shared_settings == SharedSettings::Served {
             schema.settings.extend(shared_specs());
         }

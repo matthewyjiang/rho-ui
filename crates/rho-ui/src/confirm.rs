@@ -148,38 +148,42 @@ impl Confirmation {
         cx: &mut App,
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> DialogId {
-        self.ask_warning(None, window, cx, confirmed)
+        self.ask_with(Extras::default(), window, cx, confirmed)
     }
 
-    /// Asks as [`Self::ask`] does, with `warning` in the warning color below
-    /// the consequence.
-    pub(crate) fn ask_warning(
+    /// Asks as [`Self::ask`] does, with `extras`.
+    pub(crate) fn ask_with(
         self,
-        warning: Option<SharedString>,
+        extras: Extras,
         window: &mut Window,
         cx: &mut App,
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> DialogId {
-        let Self {
-            icon,
-            stakes,
-            title,
-            consequence,
-            confirm,
-        } = self;
-        ask(
-            Question {
-                stakes,
-                title,
-                consequence,
-                confirm,
-                about: About::Icon { icon, warning },
+        let question = Question {
+            stakes: self.stakes,
+            title: self.title,
+            consequence: self.consequence,
+            confirm: self.confirm,
+            about: About::Icon {
+                icon: self.icon,
+                warning: extras.warning,
             },
-            window,
-            cx,
-            confirmed,
-        )
+        };
+        let other = extras.other.map(|(label, chosen)| Other {
+            label,
+            chosen: Rc::new(Cell::new(Some(chosen))),
+        });
+        ask(question, other, window, cx, confirmed)
     }
+}
+
+/// What few questions have besides a [`Confirmation`].
+#[derive(Default)]
+pub(crate) struct Extras {
+    /// Below the consequence, in the warning color.
+    pub(crate) warning: Option<SharedString>,
+    /// A second way to answer: a button's label, and what it does.
+    pub(crate) other: Option<(SharedString, Chosen)>,
 }
 
 /// A [`Confirmation`] of losing several things at once, or one with more to
@@ -229,6 +233,7 @@ impl ListedLosses {
                 confirm,
                 about: About::List { items, note },
             },
+            None,
             window,
             cx,
             confirmed,
@@ -244,6 +249,15 @@ struct Question {
     confirm: SharedString,
     about: About,
 }
+
+/// A second answer beside the one that confirms.
+struct Other {
+    label: SharedString,
+    chosen: Rc<Cell<Option<Chosen>>>,
+}
+
+/// What runs once a person has chosen it.
+pub(crate) type Chosen = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 enum About {
     Icon {
@@ -291,6 +305,7 @@ fn count_open(cx: &mut App) -> Rc<Cell<bool>> {
 )]
 fn ask(
     question: Question,
+    other: Option<Other>,
     window: &mut Window,
     cx: &mut App,
     confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
@@ -309,20 +324,11 @@ fn ask(
             Stakes::Loss => (color.danger, ok.danger()),
             Stakes::Change => (color.primary, ok.primary()),
         };
-        let ok = ok
-            .label(question.confirm.clone())
-            .on_click(move |click, window, cx| {
-                // The second click of a double-click on what opened the
-                // dialog, which may lie under this button: not an answer.
-                if click.click_count() > 1 {
-                    return;
-                }
-                answered.set(false);
-                window.close_dialog(cx);
-                if let Some(confirmed) = confirmed.take() {
-                    confirmed(window, cx);
-                }
-            });
+        let ok = answers(ok.label(question.confirm.clone()), answered, confirmed);
+        let other = other.as_ref().map(|other| {
+            let button = Button::new("confirm-other").label(other.label.clone());
+            answers(button, Rc::clone(&open), Rc::clone(&other.chosen))
+        });
         let cancel =
             Button::new("confirm-cancel")
                 .label("Cancel")
@@ -355,13 +361,36 @@ fn ask(
             .description(question.consequence.clone())
             .footer(
                 DialogFooter::new()
+                    .flex_wrap()
                     .child(opened_on(cancel, &opens_on, window, cx))
+                    .children(other)
                     .child(ok),
             )
             .when(over, |alert| dims_below(alert, window, cx))
     });
     cancel.focus(window, cx);
     id
+}
+
+/// `button` as an answer to the question that is `open`: it closes that and
+/// runs `chosen`, once.
+fn answers<F: FnOnce(&mut Window, &mut App) + 'static>(
+    button: Button,
+    open: Rc<Cell<bool>>,
+    chosen: Rc<Cell<Option<F>>>,
+) -> Button {
+    button.on_click(move |click, window, cx| {
+        // The second click of a double-click on what opened the dialog,
+        // which may lie under this button: not an answer.
+        if click.click_count() > 1 {
+            return;
+        }
+        open.set(false);
+        window.close_dialog(cx);
+        if let Some(chosen) = chosen.take() {
+            chosen(window, cx);
+        }
+    })
 }
 
 /// `items` in a box that scrolls past [`LIST_SHARE`] of the window, and

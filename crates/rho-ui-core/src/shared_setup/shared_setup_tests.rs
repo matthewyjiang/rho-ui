@@ -240,6 +240,21 @@ fn a_value_held_back_says_why() {
         expected: [Standing::Synced, Standing::Synced],
     }
     .check();
+    let shared = change(1, &[(1, 1)], value(Some(80), None));
+    let stranded = SharedStatus::Invalid {
+        message: "not saved".to_owned(),
+    };
+    Case {
+        name: "the shared value, which it may keep as its own",
+        machines: [SharedStatus::Following, stranded]
+            .map(|status| (value(Some(80), None), vec![shared.clone()], status)),
+        shared: 1,
+        expected: [
+            Standing::Synced,
+            Standing::Pending(Pending::Refused("not saved".to_owned())),
+        ],
+    }
+    .check();
 }
 
 /// A machine whose settings aren't known never counts as having the same
@@ -401,6 +416,88 @@ fn a_conflict_with_a_sleeping_machine_is_asked_about() {
         }
     }
     assert_eq!(comparison.changes_later(&told), []);
+}
+
+/// A value that someone keeps on one machine, before any is shared, isn't
+/// compared: where the others have the same, it would be shared unasked.
+#[test]
+fn a_value_kept_before_any_is_shared_is_not_compared() {
+    let own = |n, status| reading(n, value(Some(60), None), Vec::new(), status);
+    let matching = |kept| {
+        let all = overview(vec![own(1, kept), own(2, SharedStatus::Separate)]);
+        Comparison::new(&all).matching.len()
+    };
+    // One that can't say so, as its last write didn't finish.
+    let stranded = SharedStatus::Invalid {
+        message: String::new(),
+    };
+    let found = [SharedStatus::Separate, SharedStatus::Override, stranded].map(matching);
+    assert_eq!(found, [1, 0, 0]);
+}
+
+/// What a value for all does on machines that are asleep: one with an
+/// override of its own is never said to ask, nor any to get what is shared
+/// already.
+#[test]
+fn a_sleeping_machine_is_told_of_only_where_a_new_value_reaches_it() {
+    let (high, low) = (value(Some(85), Some(50)), value(Some(70), None));
+    let new = |value: &SharedValue| NewValue {
+        item: SettingKey::new(THRESHOLD),
+        value: value.clone(),
+        settings: vec!["Compact target".to_owned()],
+    };
+    let asleep = |name, reading| machine(name, Reach::Asleep(Some(reading)));
+    let separate = |n, local: &SharedValue, status| reading(n, local.clone(), Vec::new(), status);
+    let apart = Overview::new(vec![
+        machine(
+            "workstation",
+            Reach::Read(separate(1, &low, SharedStatus::Separate)),
+        ),
+        asleep("pinned", separate(2, &low, SharedStatus::Override)),
+        asleep("Mac", separate(3, &low, SharedStatus::Separate)),
+        asleep("same", separate(4, &high, SharedStatus::Separate)),
+    ]);
+    let chooses = LaterChanges {
+        machines: vec!["Mac".to_owned()],
+        how: Later::Chooses,
+        settings: vec!["Compact target".to_owned()],
+    };
+    assert_eq!(
+        apart.changes_later(&[new(&high)]),
+        std::slice::from_ref(&chooses)
+    );
+
+    // One that stopped, and last had a value that was shared then.
+    let shared = vec![change(6, &[(6, 1)], high.clone())];
+    let stopped = reading(6, high.clone(), shared, SharedStatus::Following);
+    let mut hears = separate(1, &low, SharedStatus::Separate);
+    hears.setup.not_syncing = vec![daemon(6)];
+    let left = Overview::new(vec![
+        machine("workstation", Reach::Read(hears)),
+        Machine {
+            daemon: Some(daemon(6)),
+            ..asleep("stopped", stopped)
+        },
+        asleep("Mac", separate(3, &low, SharedStatus::Separate)),
+    ]);
+    assert_eq!(left.changes_later(&[new(&high)]), [chooses]);
+
+    let shared = vec![change(1, &[(1, 1)], high.clone())];
+    let mut awake = reading(1, high.clone(), shared, SharedStatus::Following);
+    awake.setup.machines = vec![SharedMachine::new(writer(5), true)];
+    let all = Overview::new(vec![
+        machine("workstation", Reach::Read(awake)),
+        Machine {
+            daemon: Some(daemon(5)),
+            ..machine("never read", Reach::Asleep(None))
+        },
+    ]);
+    assert_eq!(all.changes_later(&[new(&high)]), []);
+    let [change] = all.changes_later(&[new(&low)]).try_into().expect("one");
+    assert_eq!(
+        (change.how, change.machines),
+        (Later::Gets, vec!["never read".to_owned()])
+    );
 }
 
 /// Machines that sync are found through each other: one asleep by what

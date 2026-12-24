@@ -37,7 +37,7 @@ use super::{
     experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, EXPERIMENTAL_PAGE,
 };
 use crate::{
-    confirm::{open_dialog, opened_on, Confirmation, Stakes},
+    confirm::{open_dialog, opened_on, Confirmation, Extras, Stakes},
     design::{space, ROW_LINE},
     experimental::SYNC_SETTINGS,
     machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
@@ -841,7 +841,7 @@ fn ask_to_restore(
         [one] => format!(" {one} keeps its current settings."),
         several => format!(" {} keep their current settings.", listed(several)),
     };
-    let bypass = question
+    let warning = question
         .warns
         .then(|| format!("A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}").into());
     let consequence = format!("Machines stop syncing and get back their previous settings.{kept}");
@@ -852,11 +852,19 @@ fn ask_to_restore(
         consequence: consequence.into(),
         confirm: "Restore".into(),
     }
-    .ask_warning(bypass, window, cx, move |window, cx| {
-        if let Some(now) = setup.update(cx, |setup, cx| setup.restore(&question, cx)) {
-            ask_to_restore(setup, now, window, cx);
-        }
-    });
+    .ask_with(
+        Extras {
+            warning,
+            ..Extras::default()
+        },
+        window,
+        cx,
+        move |window, cx| {
+            if let Some(now) = setup.update(cx, |setup, cx| setup.restore(&question, cx)) {
+                ask_to_restore(setup, now, window, cx);
+            }
+        },
+    );
 }
 
 /// Asks before `ticked` sync, with everything that changes on each.
@@ -966,21 +974,41 @@ fn ask_to_sync(
     cancel.focus(window, cx);
 }
 
-/// What changes on machines that sync but aren't compared now.
-fn later_words(later: &LaterChanges) -> SharedString {
+/// What changes on machines that sync but aren't compared now, or don't
+/// answer. Which settings is left out where `later` names none.
+pub(super) fn later_words(later: &LaterChanges) -> SharedString {
     let names: Vec<SharedString> = later.machines.iter().map(Into::into).collect();
-    let (names, settings) = (listed(&names), later.settings.join(", "));
+    let names = listed(&names);
+    let of = |alone: &str| match later.settings.as_slice() {
+        [] => alone.to_owned(),
+        settings => format!(": {}", settings.join(", ")),
+    };
     let one = later.machines.len() == 1;
     let words = match (later.how, one) {
-        (Later::Gets, true) => format!("When {names} wakes, it also gets: {settings}."),
-        (Later::Gets, false) => format!("When {names} wake, they also get: {settings}."),
-        (Later::Asks, true) => format!("When {names} wakes, it asks for approval: {settings}."),
-        (Later::Asks, false) => format!("When {names} wake, they ask for approval: {settings}."),
+        (Later::Gets, true) => format!("When {names} wakes, it also gets{}.", of(" this")),
+        (Later::Gets, false) => format!("When {names} wake, they also get{}.", of(" this")),
+        (Later::Asks, true) => format!("When {names} wakes, it asks for approval{}.", of("")),
+        (Later::Asks, false) => format!("When {names} wake, they ask for approval{}.", of("")),
+        (Later::Chooses, true) => {
+            format!(
+                "When {names} wakes, it may ask which value to use{}.",
+                of("")
+            )
+        }
+        (Later::Chooses, false) => {
+            format!(
+                "When {names} wake, they may ask which value to use{}.",
+                of("")
+            )
+        }
         (Later::Unread, true) => {
-            format!("{names} can't be read now. It may also get: {settings}.")
+            format!("{names} can't be read now. It may also get{}.", of(" this"))
         }
         (Later::Unread, false) => {
-            format!("{names} can't be read now. They may also get: {settings}.")
+            format!(
+                "{names} can't be read now. They may also get{}.",
+                of(" this")
+            )
         }
     };
     words.into()

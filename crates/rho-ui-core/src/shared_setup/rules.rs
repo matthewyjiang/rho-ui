@@ -131,7 +131,7 @@ impl Specs {
 
     fn one(&self, change: &SettingChange, others: &[&SettingValue]) -> String {
         let Some(value) = self.effect(change) else {
-            return "Not set".to_owned();
+            return NOT_SET.to_owned();
         };
         let kind = self.spec(change.key()).map(|spec| &spec.kind);
         let text = match (value, kind) {
@@ -205,6 +205,9 @@ fn member_label(group: &str, label: &str) -> String {
         rest.join(" ").to_lowercase()
     }
 }
+
+/// How a setting left unset, without a default, reads.
+pub const NOT_SET: &str = "Not set";
 
 /// `text`, which another machine wrote, on one line, without the characters
 /// that would reorder what stands beside it.

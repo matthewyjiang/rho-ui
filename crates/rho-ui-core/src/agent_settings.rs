@@ -17,6 +17,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::shared_setup::plain;
 pub use rho_protocol::{
     Applies, ClaudeCliModel, ConfigCategory, ConfigError, ConfigRevision, IntegerUnit, ModelList,
     ModelRuntime, ModelSelection, SettingChange, SettingChoice, SettingKey, SettingKind,
@@ -178,6 +179,58 @@ impl AgentSettings {
         self.values.insert(change.key().clone(), entry);
     }
 
+    /// These as the first of several machines', for [`Self::add_missing`]:
+    /// their words as plain text, as another machine wrote them, and without
+    /// what is wrong in that machine's file alone.
+    #[must_use]
+    pub fn of_several(mut self) -> Self {
+        self.errors.clear();
+        self.in_plain_words()
+    }
+
+    /// These, their words as plain text.
+    #[must_use]
+    pub fn in_plain_words(mut self) -> Self {
+        self.schema.settings.iter_mut().for_each(in_plain_words);
+        for category in &mut self.schema.categories {
+            category.label = plain(&category.label);
+        }
+        self
+    }
+
+    /// Adds the settings that `other`, another machine's, has besides these,
+    /// their words as plain text, and its models where these couldn't be
+    /// listed. It has no say in what the settings here are called.
+    pub fn add_missing(&mut self, other: &Self) {
+        if !matches!(self.models, ListedModels::Listed(_)) {
+            self.models = other.models.clone();
+        }
+        let known: Vec<_> = self.schema.settings.iter().map(|spec| &spec.key).collect();
+        let missing = other.schema.settings.iter();
+        let missing = missing.filter(|spec| !known.contains(&&spec.key));
+        let mut added: Vec<SettingSpec> = missing.cloned().collect();
+        for spec in &mut added {
+            in_plain_words(spec);
+            let entry = other.values.get(&spec.key).cloned();
+            self.values
+                .extend(entry.map(|entry| (spec.key.clone(), entry)));
+            if other.takes_no_cap(&spec.key) {
+                self.unlimited.push(spec.key.clone());
+            }
+            let has = |category: &&ConfigCategory| category.id == spec.category;
+            if !self.schema.categories.iter().any(|known| has(&known)) {
+                let category = other.schema.categories.iter().find(has).cloned();
+                self.schema
+                    .categories
+                    .extend(category.map(|category| ConfigCategory {
+                        label: plain(&category.label),
+                        ..category
+                    }));
+            }
+        }
+        self.schema.settings.extend(added);
+    }
+
     /// What setting `key` is, if the daemon describes it.
     pub fn spec(&self, key: &SettingKey) -> Option<&SettingSpec> {
         self.schema.settings.iter().find(|spec| spec.key == *key)
@@ -192,6 +245,17 @@ impl AgentSettings {
     /// Whether number setting `key` has no cap now, so no number either.
     pub fn has_no_cap(&self, key: &SettingKey) -> bool {
         self.takes_no_cap(key) && self.value(key) == Some(&no_cap())
+    }
+}
+
+fn in_plain_words(spec: &mut SettingSpec) {
+    spec.label = plain(&spec.label);
+    spec.help = plain(&spec.help);
+    spec.section = spec.section.as_deref().map(plain);
+    if let SettingKind::Choice { choices } = &mut spec.kind {
+        for choice in choices {
+            choice.label = plain(&choice.label);
+        }
     }
 }
 
@@ -220,5 +284,57 @@ pub fn selection_name(model: &ModelSelection) -> String {
         ModelSelection::ClaudeCli { model } => {
             format!("claude-code/{}", model.as_deref().unwrap_or("default"))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_protocol::{Applies, SettingChoice};
+
+    use super::*;
+
+    /// A machine's settings: each key with the label it gives the setting
+    /// and its value `bypass`.
+    fn settings(specs: &[(&str, &str)]) -> AgentSettings {
+        let spec = |(key, label): &(&str, &str)| SettingSpec {
+            key: SettingKey::new(*key),
+            kind: SettingKind::Choice {
+                choices: vec![SettingChoice {
+                    value: "bypass".to_owned(),
+                    label: (*label).to_owned(),
+                    help: None,
+                }],
+            },
+            default: None,
+            category: "general".to_owned(),
+            section: None,
+            label: (*label).to_owned(),
+            help: String::new(),
+            applies: Applies::NextSession,
+            overridable_per_project: false,
+            per_machine: false,
+            read_only: false,
+        };
+        let schema = ConfigSchema {
+            categories: Vec::new(),
+            settings: specs.iter().map(spec).collect(),
+            file_only: Vec::new(),
+        };
+        let read = ConfigGetResponse {
+            revision: ConfigRevision::new("r0"),
+            values: BTreeMap::new(),
+            errors: Vec::new(),
+        };
+        let answer = ConfigSchemaAnswer::new(schema, Vec::new());
+        AgentSettings::new(answer, read, ListedModels::Unsupported)
+    }
+
+    /// Another machine can't rename a setting or its choices, or a person
+    /// would pick one value and get another; it only adds its own.
+    #[test]
+    fn another_machine_adds_settings_and_renames_none() {
+        let mut all = settings(&[("mode", "Bypass")]);
+        all.add_missing(&settings(&[("mode", "Plan"), ("new", "New")]));
+        assert_eq!(all, settings(&[("mode", "Bypass"), ("new", "New")]));
     }
 }
