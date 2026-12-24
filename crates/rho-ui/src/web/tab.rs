@@ -1,6 +1,7 @@
 //! What this tab takes up again when it reloads: the messages not sent, the
 //! text typed in files and what was on screen, in a state database of its
-//! own, kept in the tab's `sessionStorage`. Other tabs and the desktop app have theirs.
+//! own, kept in the tab's `sessionStorage`. Other tabs and the desktop app
+//! have theirs.
 
 use std::{
     cell::{Cell, RefCell},
