@@ -359,6 +359,12 @@ impl SharedSetup {
                 Some((machine, daemon, params))
             })
             .collect();
+        let asleep: Vec<MachineId> = overview
+            .syncing()
+            .into_iter()
+            .filter(|syncing| !syncing.awake)
+            .filter_map(|syncing| syncing.machine)
+            .collect();
         self.busy = true;
         self.leftovers.clear();
         self.unfinished.clear();
@@ -371,6 +377,12 @@ impl SharedSetup {
                 });
             let stopped = join_all(stops).await;
             let _ = this.update(cx, |this, cx| {
+                let told = |(_, stopped): &(_, _)| matches!(stopped, Ok(Stopped::Now { .. }));
+                if stopped.iter().any(told) {
+                    // They stop as they wake, so what they said before is no
+                    // part of a later setup.
+                    this.last.retain(|machine, _| !asleep.contains(machine));
+                }
                 for (machine, stopped) in stopped {
                     this.leftovers
                         .extend(leftover(&machine, stopped, after, &overview));

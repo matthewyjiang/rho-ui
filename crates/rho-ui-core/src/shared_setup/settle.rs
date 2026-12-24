@@ -29,7 +29,8 @@ pub struct Wanted {
     /// The value of the whole group.
     pub value: SharedValue,
     /// The machines the screen said would change to it, each with the value
-    /// the person saw there. Any other keeps an override it has.
+    /// the person saw there: an override it has ends, also one that a
+    /// conflict hides. Any other machine keeps its override.
     pub on: Vec<(MachineId, SharedValue)>,
 }
 

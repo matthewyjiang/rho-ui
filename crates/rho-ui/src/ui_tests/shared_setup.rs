@@ -284,6 +284,62 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     });
 }
 
+/// A machine that was asleep when the others stopped is told so by them, so
+/// what it said before is no part of a later setup.
+#[test]
+fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
+    let (local, node0, lab) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    for (first, second) in [(&local, &node0), (&local, &lab)] {
+        first.link_with(second);
+        futures::executor::block_on(sync_both(first, second));
+    }
+    node0.link_with(&lab);
+    let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
+    let mut ui = open("shared-setup-again", local, &others);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.wait_until("all three", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref()
+            == Some("Synced: workstation, node0, lab-gpu")
+    });
+    lab.stop();
+    ui.wait_until("lab-gpu stopped", |_, cx, app| {
+        app.machine_status(&MachineId::remote("lab-gpu"), cx) == Some(MachineStatus::Stopped)
+    });
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("no machine syncing", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    ui.settle();
+
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("sync-settings-open");
+    ui.wait_until("node0 compared", |window, _, _| {
+        tick(window, "sync-machine-node0") == (Some(true), true)
+    });
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    ui.click("sync-settings-confirm");
+    ui.wait_until("the machines synced again", |window, _, _| {
+        is_visible(window, "sync-settings-status")
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(
+            label_of(window, "sync-settings-status").as_deref(),
+            Some("Synced: workstation, node0")
+        );
+    });
+}
+
 /// With the switch off, as another app may have started it, the page still
 /// says that machines sync and stops them; restoring puts back what each had
 /// and names what changed since.
