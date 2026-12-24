@@ -451,7 +451,10 @@ impl SurfacePanel {
             });
         let guarded = self.pointer.guard(kit, control);
         if sent {
+            // Half the mark fits in Kit's 10 px beside a label, and half in
+            // the gap to the next button.
             StatusMark::new(guarded, Mark::Icon(Lucide::Check, cx.theme().primary))
+                .overhang(space::SIBLING)
                 .into_any_element()
         } else {
             guarded.into_any_element()
