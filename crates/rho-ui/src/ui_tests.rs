@@ -86,6 +86,7 @@ mod cards;
 mod claude_children;
 mod claude_leads;
 mod command_refresh;
+mod completion_room;
 mod composer_footer;
 mod configured;
 mod cross_machine;
