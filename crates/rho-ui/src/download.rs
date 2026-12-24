@@ -18,9 +18,11 @@ pub(crate) use self::kept::{Parts, Sealed};
 #[cfg(target_family = "wasm")]
 pub(crate) use crate::web::save::{Parts, Sealed};
 
-/// The largest file a page downloads, in bytes: what Rho reads of a
-/// picture. The browser holds all of it until it is saved.
-const LIMIT: usize = crate::pictures::FILE_LIMIT;
+/// The largest file a page saves, a download or an export, in bytes: the
+/// browser holds all of it until it is saved. Chromium 149 held 490 MiB of
+/// blobs and not 500, for the whole browser, and one just saved stays for 40 s
+/// (`web/save.rs`): this leaves room for the next.
+pub(crate) const LIMIT: u64 = 240 << 20;
 
 /// The browser has no room for a file.
 #[derive(Debug)]
@@ -116,12 +118,11 @@ async fn read(
     path: &str,
     progress: mpsc::UnboundedSender<(u64, u64)>,
 ) -> Result<Fetched, HostError> {
-    let limit = u64::try_from(LIMIT).unwrap_or(u64::MAX);
     let Some(mut file) = host.read_whole(path).await? else {
         return Ok(Fetched::Gone);
     };
     let size = file.size();
-    if size > limit {
+    if size > LIMIT {
         return Ok(Fetched::TooLarge(size));
     }
     let mut parts = Parts::default();
@@ -129,7 +130,7 @@ async fn read(
     while let Some(piece) = file.next().await? {
         read += u64::try_from(piece.len()).unwrap_or(u64::MAX);
         // It grew since it opened.
-        if read > limit {
+        if read > LIMIT {
             return Ok(Fetched::TooLarge(read));
         }
         if parts.push(&piece).is_err() {
