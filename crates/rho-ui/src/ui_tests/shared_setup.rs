@@ -12,14 +12,14 @@ use super::configured::{scroll_page, End};
 use super::remote_machines::socket;
 use super::*;
 
-const PERMISSION_MODE: &str = "behavior.permission_mode";
+pub(super) const PERMISSION_MODE: &str = "behavior.permission_mode";
 
-fn mode(mode: &str) -> SettingValue {
+pub(super) fn mode(mode: &str) -> SettingValue {
     SettingValue::Text(mode.to_owned())
 }
 
 /// A machine that links others, and syncs settings if `shared` says so.
-fn machine(shared: SharedSettings) -> FakeDaemon {
+pub(super) fn machine(shared: SharedSettings) -> FakeDaemon {
     FakeDaemon::start(Script {
         mesh: MeshMethods::JoinOnce,
         shared_settings: shared,
@@ -29,7 +29,11 @@ fn machine(shared: SharedSettings) -> FakeDaemon {
 
 /// The app on `workstation`, with `others` reached at their sockets, or
 /// asleep without a daemon.
-fn open(name: &'static str, local: FakeDaemon, others: &[(&str, Option<&FakeDaemon>)]) -> Harness {
+pub(super) fn open(
+    name: &'static str,
+    local: FakeDaemon,
+    others: &[(&str, Option<&FakeDaemon>)],
+) -> Harness {
     let mut settings = Settings::default();
     settings.local_label = "workstation".into();
     settings.smooth_scroll = SmoothScroll::Off;

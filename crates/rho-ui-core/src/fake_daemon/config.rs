@@ -273,6 +273,8 @@ pub(super) struct FakeConfig {
     /// Tells the clients that read the shared settings of any change to the
     /// file or to what is shared.
     shared_changed: watch::Sender<()>,
+    /// Whether every new shared value also does something rho-ui doesn't know.
+    pub(super) unknown_effect: bool,
 }
 
 impl FakeConfig {
@@ -329,6 +331,7 @@ impl FakeConfig {
             writers: Vec::new(),
             reads: 0,
             shared_changed: watch::Sender::new(()),
+            unknown_effect: false,
         }
     }
 

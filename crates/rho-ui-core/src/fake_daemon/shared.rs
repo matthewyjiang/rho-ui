@@ -189,7 +189,8 @@ fn rank(value: Option<&SettingValue>) -> usize {
 }
 
 /// What `value` would let agents do beside what `config` has, as a person
-/// must agree to it: a looser mode, or another classifier.
+/// must agree to it: a looser mode, another classifier, or what
+/// [`FakeDaemon::name_an_unknown_effect`] adds.
 fn effects(config: &FakeConfig, value: &SharedValue) -> Vec<SharedEffect> {
     let mode = |value: Option<&SettingValue>| match value {
         Some(SettingValue::Text(mode)) => mode.clone(),
@@ -220,7 +221,14 @@ fn effects(config: &FakeConfig, value: &SharedValue) -> Vec<SharedEffect> {
             _ => None,
         }
     };
-    value.iter().filter_map(effect).collect()
+    let changes =
+        |change: &SettingChange| config.effect(change) != config.value(change.key().as_str());
+    let unknown = config.unknown_effect && value.iter().any(changes);
+    value
+        .iter()
+        .filter_map(effect)
+        .chain(unknown.then_some(SharedEffect::Unknown))
+        .collect()
 }
 
 impl Item {
@@ -629,13 +637,15 @@ impl State {
             return Err(moved(SharedMoved::Local));
         }
         let shared = item.agreed().ok_or_else(|| moved(SharedMoved::Shared))?;
-        if effects(&self.config, shared) != params.allows {
+        let allows = effects(&self.config, shared);
+        if allows != params.allows || allows.contains(&SharedEffect::Unknown) {
             return Err(moved(SharedMoved::Allows));
         }
         item.approved = Some(Approved {
             records: params.seen,
             local: params.local,
         });
+        item.unanswered = false;
         self.shared.decide(&mut self.config, &params.item);
         self.config.tell_shared();
         self.shared_item(&params.item)
@@ -708,6 +718,15 @@ impl FakeDaemon {
     pub fn sign_out_of(&self, provider: &str) {
         let mut state = self.service.lock();
         state.shared.signed_out.insert(provider.to_owned());
+        state.config.tell_shared();
+    }
+
+    /// Has every shared value the machine doesn't have yet also allow
+    /// something rho-ui has no name for, as a newer rho may, so it waits for
+    /// a person who can't be asked.
+    pub fn name_an_unknown_effect(&self) {
+        let mut state = self.service.lock();
+        state.config.unknown_effect = true;
         state.config.tell_shared();
     }
 
