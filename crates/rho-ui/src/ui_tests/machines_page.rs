@@ -11,6 +11,25 @@ const WIDE: Size<Pixels> = size(px(1200.), px(800.));
 const SMALLEST: (f32, f32) = (720., 480.);
 const PHONE: (f32, f32) = (390., 844.);
 
+/// The page in a wide window, with this machine linked with "box", and
+/// both daemons, which the test keeps running.
+fn two_linked(name: &'static str) -> (Harness, [FakeDaemon; 2]) {
+    let remote = FakeDaemon::start(linking());
+    let local = FakeDaemon::start(linking());
+    local.link_with(&remote);
+    let mut ui = open_machines(
+        name,
+        &local,
+        &[("box", Some(&remote))],
+        WIDE,
+        StateDb::in_memory(),
+    );
+    ui.wait_until("the link", |window, _, _| {
+        is_visible(window, chip("local", "box"))
+    });
+    (ui, [local, remote])
+}
+
 /// Picks `item` in the toolbar's Advanced menu.
 pub(super) fn pick_advanced(ui: &mut Harness, item: &str) {
     ui.click("machines-advanced");
@@ -44,19 +63,7 @@ fn press_advanced(ui: &mut Harness, index: usize) {
 /// typed there.
 #[test]
 fn advanced_opens_each_of_its_pages() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
-    local.link_with(&remote);
-    let mut ui = open_machines(
-        "machines-page",
-        &local,
-        &[("box", Some(&remote))],
-        WIDE,
-        StateDb::in_memory(),
-    );
-    ui.wait_until("the link", |window, _, _| {
-        is_visible(window, chip("local", "box"))
-    });
+    let (mut ui, _daemons) = two_linked("machines-page");
     ui.settle();
     shots(&mut ui, "page");
     ui.click("machines-advanced");
@@ -98,42 +105,41 @@ fn advanced_opens_each_of_its_pages() {
     ui.click("machine-inspector-close");
 }
 
+/// The toolbar's tools are inside the dialog.
+fn assert_tools_fit(window: &Window) {
+    for id in ["machines-pair", "machines-advanced", "machines-add"] {
+        assert!(is_in_settings(window, id), "{id} leaves the dialog");
+    }
+}
+
 /// The toolbar and the graph stay inside the dialog in the smallest window
-/// and on a phone, and the tools at the largest text too. An inspector
-/// opened there survives a window with no height left for the graph, as
-/// above a phone's keyboard.
+/// and on a phone, where the graph shows both machines whole and the menu
+/// opens Copy settings.
 #[test]
 fn small_windows_hold_the_tools_and_the_graph() {
-    let remote = FakeDaemon::start(linking());
-    let local = FakeDaemon::start(linking());
-    local.link_with(&remote);
-    let mut ui = open_machines(
-        "machines-small",
-        &local,
-        &[("box", Some(&remote))],
-        WIDE,
-        StateDb::in_memory(),
-    );
-    ui.wait_until("the link", |window, _, _| {
-        is_visible(window, chip("local", "box"))
-    });
-    let tools_fit = |window: &Window| {
-        for id in ["machines-pair", "machines-advanced", "machines-add"] {
-            assert!(is_in_settings(window, id), "{id} leaves the dialog");
-        }
-    };
+    let (mut ui, _daemons) = two_linked("machines-small");
     for (step, room) in [("smallest", SMALLEST), ("phone", PHONE)] {
         scale_window(&mut ui, 100, room);
+        shots(&mut ui, step);
         ui.act(|window, _| {
-            tools_fit(window);
+            assert_tools_fit(window);
             let foot = |id: &'static str| window.find(id).bounds().bottom();
             assert!(
                 foot("machine-graph-view") <= foot("settings-view"),
                 "the graph runs past the dialog: {step}"
             );
         });
-        shots(&mut ui, step);
     }
+    ui.act(|window, _| {
+        // Zoomed out to fit, the two cards reach from side to side.
+        let graph = window.find("machine-graph").bounds();
+        let left = window.find(node("local")).bounds().left() - graph.left();
+        let right = graph.right() - window.find(node("box")).bounds().right();
+        assert!(
+            (left - right).abs() <= px(1.),
+            "{left} free on the left and {right} on the right: a side is cut off"
+        );
+    });
     ui.click("machines-advanced");
     ui.settle();
     shots(&mut ui, "phone-menu");
@@ -142,11 +148,34 @@ fn small_windows_hold_the_tools_and_the_graph() {
         "the machines to copy between, on a phone",
         |window, _, _| is_visible(window, "machine-picker-from"),
     );
+}
 
+/// Copy settings' controls and the tools fit a phone at the largest text.
+/// It survives a window with no height left for the graph, as above a
+/// phone's keyboard.
+#[test]
+fn copy_settings_fits_a_phone_at_the_largest_text() {
+    let (mut ui, _daemons) = two_linked("machines-large-text");
+    pick_advanced(&mut ui, "Copy settings…");
+    ui.wait_until("the machines to copy between", |window, _, _| {
+        is_visible(window, "machine-picker-from")
+    });
     scale_window(&mut ui, 175, (667., 320.));
     scale_window(&mut ui, 175, PHONE);
-    ui.act(|window, _| tools_fit(window));
-    shots(&mut ui, "phone-large-text");
+    shots(&mut ui, "phone");
+    ui.act(|window, _| {
+        assert_tools_fit(window);
+        let edge = window.find("machine-inspector").bounds().right();
+        for id in [
+            "machine-picker-from",
+            "machine-picker-to",
+            "sync-swap",
+            "sync-reread",
+        ] {
+            let right = window.find(id).bounds().right();
+            assert!(right <= edge, "{id} ends at {right}, past {edge}");
+        }
+    });
 }
 
 /// With no other machine, the page's own Add machine opens the form, in
