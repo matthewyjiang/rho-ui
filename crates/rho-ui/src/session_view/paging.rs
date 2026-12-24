@@ -8,10 +8,10 @@ use crate::{row_keys::RowKey, scroll_keys::ScrollKey, transcript::Action};
 
 impl SessionView {
     /// Does what a click in the transcript, or Enter on a line of it, asks.
-    pub(super) fn act(&mut self, action: Action, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn act(&mut self, action: Action, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.act(action, drawn, cx);
-        self.fetch_outputs(window, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 
@@ -23,7 +23,7 @@ impl SessionView {
         }
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         if let Some(action) = self.transcript.walk(key, drawn, cx) {
-            self.act(action, window, cx);
+            self.act(action, cx);
             let drawn = self.loading.drawn(&self.session).unwrap_or_default();
             self.transcript.keep_line_in_view(drawn, cx);
         }

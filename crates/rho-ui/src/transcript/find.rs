@@ -735,8 +735,9 @@ impl Transcript {
 
     /// Searches again the entries whose Markdown was still parsing, once
     /// it has. Call it whenever the transcript's scroller changes: a text
-    /// view whose parse lands remeasures its item.
-    pub(crate) fn find_reparsed(&mut self, entries: &[Entry], cx: &mut App) {
+    /// view whose parse lands remeasures its item. Returns whether it searched
+    /// any, which may have opened a step.
+    pub(crate) fn find_reparsed(&mut self, entries: &[Entry], cx: &mut App) -> bool {
         let parsed: Vec<usize> = self
             .find
             .pending
@@ -772,6 +773,7 @@ impl Transcript {
                 self.find.from = None;
             }
         }
+        any
     }
 
     /// Whether a text view of entry `entry` hasn't parsed its latest text

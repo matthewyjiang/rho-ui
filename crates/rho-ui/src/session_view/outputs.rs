@@ -1,7 +1,7 @@
 //! Fetching the tool output a remote daemon left out of the session's
 //! events, as the steps that show it open ([`crate::work::deferred`]).
 
-use gpui_kit::{Context, Window};
+use gpui_kit::Context;
 use rho_ui_core::{FetchedOutput, OutputError, OutputRef};
 
 use super::{Loading, SessionView};
@@ -13,7 +13,7 @@ impl SessionView {
     /// the first to come shows sooner than if they all shared the link.
     /// Steps opened apart fetch apart. A new attach ends the run: it asks
     /// again for what was left.
-    pub(super) fn fetch_outputs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn fetch_outputs(&mut self, cx: &mut Context<'_, Self>) {
         if !matches!(self.loading, Loading::Ready) {
             return;
         }
@@ -23,10 +23,10 @@ impl SessionView {
         }
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
         let attach = self.attachments;
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             for item in wanted {
                 let fetched = daemon.tool_output(&id, &item).await;
-                let current = this.update_in(cx, |this, _, cx| {
+                let current = this.update(cx, |this, cx| {
                     this.output_arrived(&item, attach, fetched, cx);
                     this.attachments == attach
                 });
@@ -72,9 +72,9 @@ impl SessionView {
     }
 
     /// A deferred item's Retry: fetches every failed one again.
-    pub(super) fn retry_outputs(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn retry_outputs(&mut self, cx: &mut Context<'_, Self>) {
         self.transcript.retry_outputs();
-        self.fetch_outputs(window, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 }
