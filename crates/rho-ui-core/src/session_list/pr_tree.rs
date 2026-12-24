@@ -11,8 +11,8 @@ use std::{
 
 use crate::{
     pr_set::set_prs, LinkedPullRequest, PrKey, PullRequestId, PullRequestLinkOrigin,
-    PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, SessionKey,
-    SessionPullRequests, SetPr,
+    PullRequestMergeable, PullRequestReview, PullRequestRollup, PullRequestState,
+    PullRequestSummary, PullRequestTrouble, SessionKey, SessionPullRequests, SetPr,
 };
 
 use super::{lead_tree::read_priority, plain_title, Row, SessionList, UNTITLED};
@@ -94,7 +94,7 @@ pub struct Standing {
     /// Where it goes in a list.
     pub urgency: Urgency,
     /// What its row says; `None` for nothing.
-    pub check: Option<Check>,
+    pub note: Option<Note>,
 }
 
 /// Where a pull request goes in a list, most pressing first.
@@ -102,15 +102,19 @@ pub struct Standing {
 pub enum Urgency {
     /// Open, with failing checks.
     Failing,
-    /// A draft with failing checks.
-    FailingDraft,
+    /// Open, and it conflicts with its base.
+    Conflicting,
+    /// A draft with failing checks, or that conflicts with its base.
+    BlockedDraft,
+    /// Open, and nothing keeps it from being merged.
+    Ready,
     /// Open, and no check holds it up.
     Open,
     /// Open, with checks running.
     Running,
     /// In a state a newer rho sends.
     Unknown,
-    /// A draft with nothing failing.
+    /// Any other draft.
     Draft,
     /// Its summary couldn't be read.
     Unread,
@@ -118,6 +122,43 @@ pub enum Urgency {
     Loading,
     /// Merged or closed.
     Ended,
+}
+
+/// What a pull request's row says beside its state's icon: one thing, the
+/// one that stops it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Note {
+    /// How its checks stand.
+    Checks(Check),
+    /// It conflicts with its base.
+    Conflicts,
+    /// Its checks passed, it merges cleanly, and it lacks no review.
+    Ready,
+}
+
+impl Note {
+    /// `pr`'s. Failing checks come before a conflict. What rho doesn't know
+    /// or doesn't say of the merge or the review adds nothing to the checks.
+    fn of(pr: &PullRequestSummary) -> Option<Self> {
+        let is_open = match pr.state {
+            PullRequestState::Open => true,
+            PullRequestState::Draft => false,
+            _ => return None,
+        };
+        let check = Check::of(pr);
+        let is_reviewed = matches!(
+            pr.review,
+            Some(PullRequestReview::None | PullRequestReview::Approved)
+        );
+        match (check, pr.mergeable) {
+            (Some(Check::Failing), _) => Some(Self::Checks(Check::Failing)),
+            (_, Some(PullRequestMergeable::Conflicting)) => Some(Self::Conflicts),
+            (Some(Check::Passed), Some(PullRequestMergeable::Clean)) if is_open && is_reviewed => {
+                Some(Self::Ready)
+            }
+            _ => check.map(Self::Checks),
+        }
+    }
 }
 
 /// How an open pull request's checks stand.
@@ -158,20 +199,24 @@ impl Standing {
             let urgency = trouble.map_or(Urgency::Loading, |_| Urgency::Unread);
             return Self {
                 urgency,
-                check: None,
+                note: None,
             };
         };
-        let check = Check::of(pr);
-        let urgency = match (pr.state, check) {
-            (PullRequestState::Open, Some(Check::Failing)) => Urgency::Failing,
-            (PullRequestState::Open, Some(Check::Running)) => Urgency::Running,
+        let note = Note::of(pr);
+        let urgency = match (pr.state, note) {
+            (PullRequestState::Open, Some(Note::Checks(Check::Failing))) => Urgency::Failing,
+            (PullRequestState::Open, Some(Note::Conflicts)) => Urgency::Conflicting,
+            (PullRequestState::Open, Some(Note::Ready)) => Urgency::Ready,
+            (PullRequestState::Open, Some(Note::Checks(Check::Running))) => Urgency::Running,
             (PullRequestState::Open, _) => Urgency::Open,
-            (PullRequestState::Draft, Some(Check::Failing)) => Urgency::FailingDraft,
+            (PullRequestState::Draft, Some(Note::Checks(Check::Failing) | Note::Conflicts)) => {
+                Urgency::BlockedDraft
+            }
             (PullRequestState::Draft, _) => Urgency::Draft,
             (PullRequestState::Merged | PullRequestState::Closed, _) => Urgency::Ended,
             _ => Urgency::Unknown,
         };
-        Self { urgency, check }
+        Self { urgency, note }
     }
 }
 
@@ -284,7 +329,7 @@ pub enum FoldEnded {
 pub struct PrList<'a> {
     /// Those that ask for something, most pressing first.
     pub open: Vec<TreePr<'a>>,
-    /// The drafts with nothing failing.
+    /// The drafts that nothing blocks.
     pub drafts: Vec<TreePr<'a>>,
     /// Those whose summary couldn't be read.
     pub unread: Vec<TreePr<'a>>,
@@ -321,7 +366,9 @@ impl<'a> PrList<'a> {
             };
             match pr.standing.urgency {
                 Urgency::Failing
-                | Urgency::FailingDraft
+                | Urgency::Conflicting
+                | Urgency::BlockedDraft
+                | Urgency::Ready
                 | Urgency::Open
                 | Urgency::Running
                 | Urgency::Unknown => list.open.push(pr),
@@ -599,8 +646,130 @@ mod tests {
         }
     }
 
-    /// What asks for something comes first: failing, then ready, then
-    /// running. Quiet drafts, unread ones and ended ones fold, the ended
+    /// A row says one thing, what stops its pull request first, and only
+    /// what is known: a merge or a review rho leaves open, or an older rho
+    /// leaves out, changes nothing.
+    #[test]
+    fn a_pull_request_stands_as_what_is_known_of_it() {
+        use PullRequestMergeable::{Clean, Conflicting, Undetermined};
+        use PullRequestReview::{Approved, ChangesRequested, Required};
+        use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
+        use PullRequestState::{Closed, Draft, Merged, Open};
+        let unreviewed = Some(PullRequestReview::None);
+        let check = |check| Some(Note::Checks(check));
+        let (failing, running, passed) = (
+            check(Check::Failing),
+            check(Check::Running),
+            check(Check::Passed),
+        );
+        let (conflicts, ready) = (Some(Note::Conflicts), Some(Note::Ready));
+        let unmergeable = Some(PullRequestMergeable::Unknown);
+        let unknown_review = Some(PullRequestReview::Unknown);
+        let cases = [
+            (
+                (Open, Passing, Some(Clean), unreviewed),
+                Urgency::Ready,
+                ready,
+            ),
+            (
+                (Open, Passing, Some(Clean), Some(Approved)),
+                Urgency::Ready,
+                ready,
+            ),
+            (
+                (Open, Passing, Some(Clean), Some(Required)),
+                Urgency::Open,
+                passed,
+            ),
+            (
+                (Open, Passing, Some(Clean), Some(ChangesRequested)),
+                Urgency::Open,
+                passed,
+            ),
+            (
+                (Open, Passing, Some(Clean), unknown_review),
+                Urgency::Open,
+                passed,
+            ),
+            ((Open, Passing, Some(Clean), None), Urgency::Open, passed),
+            (
+                (Open, Passing, Some(Undetermined), Some(Approved)),
+                Urgency::Open,
+                passed,
+            ),
+            (
+                (Open, Passing, unmergeable, Some(Approved)),
+                Urgency::Open,
+                passed,
+            ),
+            ((Open, Passing, None, None), Urgency::Open, passed),
+            (
+                (Open, Pending, Some(Clean), Some(Approved)),
+                Urgency::Running,
+                running,
+            ),
+            (
+                (Open, NoChecks, Some(Clean), Some(Approved)),
+                Urgency::Open,
+                None,
+            ),
+            (
+                (Open, Passing, Some(Conflicting), Some(Approved)),
+                Urgency::Conflicting,
+                conflicts,
+            ),
+            (
+                (Open, Pending, Some(Conflicting), None),
+                Urgency::Conflicting,
+                conflicts,
+            ),
+            (
+                (Open, NoChecks, Some(Conflicting), None),
+                Urgency::Conflicting,
+                conflicts,
+            ),
+            (
+                (Open, Failing, Some(Conflicting), None),
+                Urgency::Failing,
+                failing,
+            ),
+            (
+                (Draft, Passing, Some(Clean), Some(Approved)),
+                Urgency::Draft,
+                passed,
+            ),
+            (
+                (Draft, Passing, Some(Conflicting), None),
+                Urgency::BlockedDraft,
+                conflicts,
+            ),
+            (
+                (Draft, Failing, Some(Conflicting), None),
+                Urgency::BlockedDraft,
+                failing,
+            ),
+            (
+                (Merged, Passing, Some(Clean), Some(Approved)),
+                Urgency::Ended,
+                None,
+            ),
+            (
+                (Closed, Passing, Some(Conflicting), None),
+                Urgency::Ended,
+                None,
+            ),
+        ];
+        for (says, urgency, note) in cases {
+            let (state, rollup, mergeable, review) = says;
+            let mut pr = summary("widgets", 1, state, rollup, "");
+            (pr.mergeable, pr.review) = (mergeable, review);
+            let want = Standing { urgency, note };
+            assert_eq!(Standing::of(Some(&pr), None), want, "{says:?}");
+        }
+    }
+
+    /// What asks for something comes first: failing, conflicting, ready,
+    /// other open ones, then running, with blocked drafts before the ready. Quiet drafts, unread ones and ended ones fold, the ended
     /// ones by workstream, whose count waits while one is on its way.
     #[test]
     fn a_list_puts_what_presses_first_and_folds_the_rest() {
@@ -618,6 +787,12 @@ mod tests {
             link
         };
         unread.trouble = Some(PullRequestTrouble::NotInstalled);
+        let merges = |number, state, mergeable| {
+            let mut pr = summary("widgets", number, state, Passing, "");
+            pr.mergeable = Some(mergeable);
+            pr.review = Some(PullRequestReview::None);
+            link_at(&pr, 1)
+        };
         let sets = HashMap::from([
             (
                 id("lead"),
@@ -643,6 +818,9 @@ mod tests {
                     read(8, Open, Failing, ""),
                     read(9, Open, NoChecks, ""),
                     read(10, Merged, Passing, ""),
+                    merges(11, Open, PullRequestMergeable::Clean),
+                    merges(12, Open, PullRequestMergeable::Conflicting),
+                    merges(13, Draft, PullRequestMergeable::Conflicting),
                     loading,
                 ]),
             ),
@@ -653,7 +831,7 @@ mod tests {
             let prs = tree.pull_requests(|session| sets.get(session));
             let list = PrList::of(prs, &tree, fold);
             // Two tie: in the order of their sessions.
-            assert_eq!(numbers(&list.open), [8, 4, 5, 9, 1]);
+            assert_eq!(numbers(&list.open), [8, 12, 4, 13, 11, 5, 9, 1]);
             assert_eq!(numbers(&list.drafts), [3]);
             assert_eq!(numbers(&list.unread), [20]);
             assert!(list.loading);
