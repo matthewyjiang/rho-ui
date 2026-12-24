@@ -387,7 +387,8 @@ impl StateDb {
             // integers, text quoted, blobs in hex. The schema has no REAL,
             // which this would round to 15 digits (see the test
             // `no_column_holds_a_real_which_a_shared_copy_would_round`).
-            Ok(statement.expanded_sql())
+            // Made only to be sent on, as it copies every value.
+            Ok(self.forward.as_ref().and_then(|_| statement.expanded_sql()))
         })?;
         if let (Some(sql), Some(forward)) = (written, &self.forward) {
             forward(sql);
