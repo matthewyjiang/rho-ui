@@ -15,11 +15,7 @@ mod view;
 
 use std::cell::Cell;
 
-use gpui_kit::component::{
-    dialog::DialogEntrance,
-    input::{InputEvent, InputState},
-    WindowExt as _,
-};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
     Subscription, Window,
@@ -27,7 +23,8 @@ use gpui_kit::{
 use rho_ui_core::{forge_host, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable};
 
 use crate::settings_view::configured::form::Tried;
-use crate::{confirm, failure, forge::Forges, machines::MachineId};
+use crate::settings_view::exit::{self, Exit, Leaves};
+use crate::{failure, forge::Forges, machines::MachineId};
 
 /// The dialog's width, in rems: room for a command line, as the MCP
 /// server's dialog has.
@@ -77,8 +74,7 @@ struct ForgeForm {
     phase: Phase,
     /// Whether Save was tried, after which every problem shows.
     tried: Tried,
-    /// Whether the dialog closed, so a late answer doesn't close another.
-    closed: bool,
+    exit: Exit,
     /// The host it opened on, if that came from a pull request's link.
     linked: Option<String>,
     _edits: Vec<Subscription>,
@@ -115,26 +111,24 @@ fn show(
     let view = cx.new(|cx| ForgeForm::new(target, draft, linked, window, cx));
     let focus = view.read(cx).first_focus();
     let initial_focus = Cell::new(true);
-    confirm::open_dialog(window, cx, move |dialog, window, cx| {
+    exit::open(view, window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
-        let (content, closing) = (view.clone(), view.downgrade());
-        // A save under way can't be cancelled: it closes the dialog
-        // itself, or says why it failed there.
-        let saving = matches!(view.read(cx).phase, Phase::Saving);
         dialog
-            .keyboard(!saving)
-            .overlay_closable(!saving)
-            .close_button(!saving)
-            .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
-            .on_close(move |_, _, cx| {
-                let _ = closing.update(cx, |this, _| this.closed = true);
-            })
-            .content(move |body, _, _| body.child(content.clone()))
     });
+}
+
+impl Leaves for ForgeForm {
+    fn exit(&mut self) -> &mut Exit {
+        &mut self.exit
+    }
+
+    fn is_saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving)
+    }
 }
 
 impl ForgeForm {
@@ -176,7 +170,7 @@ impl ForgeForm {
             next_key: 0,
             phase: Phase::Editing(None),
             tried: Tried::Not,
-            closed: false,
+            exit: Exit::default(),
             linked,
             _edits: edits,
             base,
@@ -311,26 +305,23 @@ impl ForgeForm {
             let saved = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 match saved {
-                    Ok(()) if this.closed => {}
+                    Ok(()) if this.exit.is_closed() => {}
                     Ok(()) => {
-                        this.closed = true;
-                        window.close_dialog(cx);
+                        exit::close(this, window, cx);
                     }
                     // The dialog is gone; say it somewhere.
-                    Err(why) if this.closed => {
+                    Err(why) if this.exit.is_closed() => {
                         failure::tell("Couldn't save the forge", why, window, cx);
                     }
-                    Err(why) => this.phase = Phase::Editing(Some(why)),
+                    Err(why) => {
+                        exit::take_back(this, window, cx);
+                        this.phase = Phase::Editing(Some(why));
+                    }
                 }
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.closed = true;
-        window.close_dialog(cx);
     }
 }
 

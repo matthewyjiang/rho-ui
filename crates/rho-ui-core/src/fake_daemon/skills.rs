@@ -21,10 +21,10 @@ use std::{
 };
 
 use rho_protocol::{
-    ConfigRevision, ErrorCode, PluginScope, RpcError, SkillAccess, SkillFile, SkillFolder,
-    SkillInfo, SkillOverride, SkillSource, SkillStatus, SkillsDeleteParams, SkillsDeleteResponse,
-    SkillsFileGetParams, SkillsFileGetResponse, SkillsFileSetParams, SkillsFileSetResponse,
-    SkillsListParams, SkillsListResponse,
+    ConfigRevision, ErrorCode, FsResolved, HostPath, PluginScope, RpcError, SkillAccess, SkillFile,
+    SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus, SkillsDeleteParams,
+    SkillsDeleteResponse, SkillsFileGetParams, SkillsFileGetResponse, SkillsFileSetParams,
+    SkillsFileSetResponse, SkillsListParams, SkillsListResponse,
 };
 
 use super::{configured::in_workspace, configured::rho_home, FakeDaemon, Script};
@@ -37,6 +37,16 @@ pub enum SkillMethods {
     Served,
     /// As a daemon from before them: each answers `MethodNotFound`.
     Missing,
+}
+
+/// What a test makes of the folder of one of the user's skills.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SkillPlace {
+    /// A link that leads to no folder.
+    BrokenLink(PathBuf),
+    /// A folder rho can't list whole, whose `SKILL.md` leads there when it
+    /// is a link.
+    Unlistable(Option<PathBuf>),
 }
 
 /// The file that makes a folder a skill.
@@ -54,6 +64,8 @@ struct Skill {
     files: Files,
     /// Where the folder leads, when it is a link.
     link: Option<PathBuf>,
+    /// What else a test made of its folder.
+    made: Option<SkillPlace>,
 }
 
 /// The fake daemon's skills.
@@ -150,6 +162,7 @@ impl Skill {
                 .map(|(path, bytes)| ((*path).to_owned(), bytes.to_vec()))
                 .collect(),
             link: None,
+            made: None,
         }
     }
 
@@ -207,6 +220,7 @@ impl Skill {
     fn access(&self) -> SkillAccess {
         let editable = matches!(self.source, SkillSource::User { .. })
             && self.link.is_none()
+            && self.made.is_none()
             && refused_name(&self.name).is_none()
             && self.text().is_some();
         if editable {
@@ -243,14 +257,20 @@ impl Skill {
                 None => (Some(read), SkillStatus::Used),
             },
         };
-        let files = (matches!(self.source, SkillSource::User { .. }) && self.link.is_none())
+        let link = match &self.made {
+            Some(SkillPlace::BrokenLink(to)) => Some(to.clone()),
+            Some(SkillPlace::Unlistable(to)) => to.clone(),
+            None => self.link.clone(),
+        };
+        let real = self.link.is_none() && self.made.is_none();
+        let files = (matches!(self.source, SkillSource::User { .. }) && real)
             .then(|| u64::try_from(self.files.len()).unwrap_or(u64::MAX));
         SkillInfo::new(
             self.name.clone(),
             read.as_ref().map(|read| read.description.clone()),
             self.source.clone(),
             self.path(),
-            self.link.clone(),
+            link,
             files,
             self.access(),
             read.as_ref().map(|read| read.model_invocation),
@@ -505,6 +525,31 @@ impl FakeSkills {
         Ok(SkillsDeleteResponse::new())
     }
 
+    /// What `folder` is for `rho/fs/look`, if the user keeps skills in it or
+    /// it is one's.
+    pub(super) fn resolve(&self, folder: &Path) -> Option<FsResolved> {
+        let real = |folder: &Path| {
+            let path = HostPath::new(folder.to_string_lossy());
+            FsResolved::Folder {
+                real: path.clone(),
+                project: path,
+            }
+        };
+        if [SkillFolder::Rho, SkillFolder::Agents]
+            .map(user_folder)
+            .iter()
+            .any(|it| it == folder)
+        {
+            return Some(real(folder));
+        }
+        let mut skills = self.skills.iter();
+        let skill = skills.find(|skill| skill.folder().as_deref() == Some(folder))?;
+        Some(match (&skill.made, &skill.link) {
+            (Some(SkillPlace::BrokenLink(_)), _) => FsResolved::NotFolder,
+            (_, link) => real(link.as_deref().unwrap_or(folder)),
+        })
+    }
+
     /// The bytes of the file at `path` in the skill's folder `folder`, for
     /// `rho/fs/read`, unless no skill has it.
     pub(super) fn file(&self, folder: &Path, path: &str) -> Option<Vec<u8>> {
@@ -548,6 +593,13 @@ impl FakeDaemon {
         };
     }
 
+    /// Adds the user's skill `name` in `folder`, whose `SKILL.md` is `text`,
+    /// as they do by hand.
+    pub fn add_skill(&self, folder: SkillFolder, name: &str, text: &str) {
+        let skill = Skill::new(own(folder), name, &[(SKILL_FILE, text.as_bytes())]);
+        self.service.lock().skills.skills.push(skill);
+    }
+
     /// Deletes the user's skill `name` in `folder`, as they do by hand.
     pub fn remove_skill(&self, folder: SkillFolder, name: &str) {
         let source = own(folder);
@@ -570,6 +622,17 @@ impl FakeDaemon {
             ..target
         };
         skills.skills.insert(0, link);
+    }
+
+    /// Makes `place` of the folder of the user's skill `name` in `folder`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the user has no such skill.
+    pub fn place_skill(&self, folder: SkillFolder, name: &str, place: SkillPlace) {
+        let mut state = self.service.lock();
+        let skill = state.skills.own(folder, name).expect("a skill of theirs");
+        skill.made = Some(place);
     }
 
     /// Makes the next delete of a skill stop halfway, as one does at a file

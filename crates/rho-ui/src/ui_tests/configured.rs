@@ -104,7 +104,7 @@ fn read_for(workspace: &str) -> [ConfiguredRead; 2] {
 
 /// Opens MCP & hooks with session s1, of /w/a, on screen, its servers as
 /// `script` starts them, and `config.toml` holding the seeded servers.
-fn open_with_s1(name: &'static str, script: Script) -> Harness {
+pub(super) fn open_with_s1(name: &'static str, script: Script) -> Harness {
     let daemon = FakeDaemon::start(Script {
         mcp_config: McpConfigSeed::Listed,
         ..script

@@ -476,7 +476,7 @@ pub use service::StreamPart;
 mod sessions;
 mod shell;
 mod skills;
-pub use skills::SkillMethods;
+pub use skills::{SkillMethods, SkillPlace};
 mod started;
 mod steers;
 pub mod surface;

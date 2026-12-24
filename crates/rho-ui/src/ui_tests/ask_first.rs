@@ -8,10 +8,10 @@ use super::*;
 const EDITOR: &str = "agent-def-file";
 
 /// A way to close a dialog.
-type Close = fn(&mut Harness);
+pub(super) type Close = fn(&mut Harness);
 
 /// Whether a confirmation is up.
-fn asking(ui: &mut Harness) -> bool {
+pub(super) fn asking(ui: &mut Harness) -> bool {
     ui.settle();
     ui.cx
         .update_window(ui.window, |_, window, _| is_visible(window, "confirm-ok"))
@@ -43,7 +43,7 @@ pub(super) fn click_outside(ui: &mut Harness) {
 }
 
 /// Clicks the × of the dialog on top, as the one below has its own.
-fn click_close(ui: &mut Harness) {
+pub(super) fn click_close(ui: &mut Harness) {
     let at = ui
         .cx
         .update_window(ui.window, |_, window, _| {

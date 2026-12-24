@@ -26,7 +26,9 @@ use crate::{
     settings_view::{
         configured::Spot,
         controls::Open,
-        file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, Unsent},
+        file_dialog::{
+            Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox, DISCONNECTED,
+        },
     },
     words::size,
 };
@@ -42,9 +44,9 @@ const FILES_SHOWN: usize = 6;
 /// Why a new skill can't have a built-in one's name: no session would load it.
 pub(super) const BUILT_IN: &str = "A built-in skill has this name. Pick another.";
 
-/// The revision a write of a skill sends back; `None` where there is none
-/// yet, so a write adds one.
-type Revision = Option<ConfigRevision>;
+/// The skill a write replaces: its name, and the revision it sends back;
+/// `None` where there is none yet, so a write adds one.
+type Replaces = Option<(String, ConfigRevision)>;
 
 /// What else a skill's folder holds, as last read.
 #[derive(Default)]
@@ -77,10 +79,11 @@ pub(super) fn open_listed(
     Rc::new(move |window, cx| {
         let form = Rc::new(SkillForm::new(&machine, &configured));
         let read = read(&form, key.clone(), edits.is_none().then(|| why.clone()));
-        let save = edits.clone().map(|skill| -> Save<Revision> {
+        let save = edits.clone().map(|skill| -> Save<Replaces> {
             let form = Rc::clone(&form);
-            Rc::new(move |over, text, cx| form.save(skill.clone(), over.revision.clone(), text, cx))
+            Rc::new(move |over, text, cx| form.save(skill.clone(), over, text, cx))
         });
+        let save = save.map(|save| (configured.clone(), save));
         FileDialog {
             ids: "skill-file",
             title: title.clone(),
@@ -102,39 +105,43 @@ pub(super) fn open_new(
     cx: &mut App,
 ) {
     let form = Rc::new(SkillForm {
-        adds: true,
+        adds: Some(name.clone()),
         ..SkillForm::new(machine, configured)
     });
     let text = starter(&name);
-    let read: Read<Revision> = Rc::new(move |_| {
+    let read: Read<Replaces> = Rc::new(move |_| {
         Some(Task::ready(Ok(FileText {
             text: Some(text.clone()),
             revision: None,
         })))
     });
-    let save: Save<Revision> = {
+    let save: Save<Replaces> = {
         let form = Rc::clone(&form);
         Rc::new(move |over, text, cx| {
-            let name = named(&text).unwrap_or(&name).to_owned();
+            let name = form.name(&text);
             // The daemon refuses a name of the user's own, but not this one.
             if is_built_in(form.configured.read(cx), &form.machine, &name) {
-                return Err(Unsent::Because(BUILT_IN.into()));
+                return Err(BUILT_IN.into());
             }
-            let skill = OwnSkill {
-                folder: SkillFolder::Agents,
-                name,
-            };
-            form.save(skill, over.revision.clone(), text, cx)
+            form.save(new(name), over, text, cx)
         })
     };
     FileDialog {
         ids: "skill-file",
         title: "Add skill".to_owned(),
         read,
-        save: Some(save),
+        save: Some((configured.clone(), save)),
         beside: Some(form),
     }
     .open(window, cx);
+}
+
+/// Where a new skill `name` goes.
+fn new(name: String) -> OwnSkill {
+    OwnSkill {
+        folder: SkillFolder::Agents,
+        name,
+    }
 }
 
 /// Whether `name` is that of a skill rho ships to `machine`, as last read.
@@ -173,13 +180,14 @@ fn named(text: &str) -> Option<&str> {
 /// Reads skill `key` for `form`'s dialog. One the user can't change has
 /// nothing to show without a `SKILL.md` that is text, which `why` then
 /// explains.
-fn read(form: &Rc<SkillForm>, key: SkillKey, why: Option<String>) -> Read<Revision> {
-    let form = Rc::clone(form);
+fn read(form: &SkillForm, key: SkillKey, why: Option<String>) -> Read<Replaces> {
+    let (machine, configured) = (form.machine.clone(), form.configured.clone());
+    let others = Rc::clone(&form.others);
     Rc::new(move |cx| {
-        let read = form.configured.update(cx, |configured, cx| {
-            configured.read_skill(&form.machine, key.clone(), cx)
+        let read = configured.update(cx, |configured, cx| {
+            configured.read_skill(&machine, key.clone(), cx)
         })?;
-        let (others, why) = (Rc::clone(&form.others), why.clone());
+        let (others, why, name) = (Rc::clone(&others), why.clone(), key.name.clone());
         Some(cx.spawn(async move |_| {
             let found = read.await.map_err(|error| error.to_string())?;
             let Some(found) = found else {
@@ -199,7 +207,7 @@ fn read(form: &Rc<SkillForm>, key: SkillKey, why: Option<String>) -> Read<Revisi
                 (None, Some(why)) => Err(format!("There's nothing to show: {why}.").into()),
                 (text, _) => Ok(FileText {
                     text,
-                    revision: Some(found.revision),
+                    revision: Some((name, found.revision)),
                 }),
             }
         }))
@@ -210,8 +218,9 @@ fn read(form: &Rc<SkillForm>, key: SkillKey, why: Option<String>) -> Read<Revisi
 struct SkillForm {
     machine: MachineId,
     configured: Entity<Configured>,
-    /// Whether the dialog makes a new skill.
-    adds: bool,
+    /// The name a new skill has unless its text gives another; `None` when
+    /// the dialog edits one, which keeps its name.
+    adds: Option<String>,
     others: Rc<RefCell<Others>>,
 }
 
@@ -220,23 +229,30 @@ impl SkillForm {
         Self {
             machine: machine.clone(),
             configured: configured.clone(),
-            adds: false,
+            adds: None,
             others: Rc::default(),
         }
+    }
+
+    /// The name of the new skill that `text` is.
+    fn name(&self, text: &str) -> String {
+        let given = named(text).or(self.adds.as_deref());
+        given.unwrap_or_default().to_owned()
     }
 
     fn save(
         &self,
         skill: OwnSkill,
-        revision: Revision,
+        over: &FileText<Replaces>,
         text: String,
         cx: &mut App,
-    ) -> Result<Task<Result<(), Unsaved>>, Unsent> {
+    ) -> Result<Task<Result<(), Unsaved>>, SharedString> {
+        let revision = over.revision.as_ref().map(|(_, revision)| revision.clone());
         self.configured
             .update(cx, |configured, cx| {
                 configured.save_skill(&self.machine, skill, revision, text, cx)
             })
-            .ok_or(Unsent::Disconnected)
+            .ok_or_else(|| DISCONNECTED.into())
     }
 
     /// The other files' names, each opening its file, and sizes.
@@ -290,7 +306,7 @@ impl SkillForm {
 /// A row of the other files, as high as a small button.
 const FILE_ROW: gpui_kit::Rems = gpui_kit::Rems(1.5);
 
-impl Beside<Revision> for SkillForm {
+impl Beside<Replaces> for SkillForm {
     fn field(&self) -> Option<&Entity<gpui_kit::component::input::InputState>> {
         None
     }
@@ -300,10 +316,10 @@ impl Beside<Revision> for SkillForm {
     }
 
     /// Each read says what else the folder holds, whoever's text is shown.
-    fn loaded(&self, _: &FileText<Revision>, _: &mut Window, _: &mut App) {}
+    fn loaded(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
 
     fn adds(&self) -> bool {
-        self.adds
+        self.adds.is_some()
     }
 
     fn edited(&self, _: &App) -> bool {
@@ -317,6 +333,34 @@ impl Beside<Revision> for SkillForm {
     /// The daemon says what is wrong with a text.
     fn ready(&self, _: &str, _: &mut App) -> bool {
         true
+    }
+
+    /// A new skill goes where its text says.
+    fn target(&self, _: &FileText<Replaces>, text: &str, _: &App) -> Option<Target<Replaces>> {
+        self.adds.as_ref()?;
+        let skill = new(self.name(text));
+        let key = SkillKey {
+            workspace: None,
+            source: skill.source(),
+            name: skill.name,
+        };
+        Some(Target {
+            read: read(self, key, None),
+            holds: Rc::new(|_| true),
+        })
+    }
+
+    fn saved(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
+
+    /// Rho renames no skill.
+    fn another(&self, over: &FileText<Replaces>, text: &str, _: &App) -> Option<Another<Replaces>> {
+        self.adds.as_ref()?;
+        let ((saved, _), name) = (over.revision.as_ref()?, self.name(text));
+        (*saved != name).then(|| Another {
+            saved: saved.clone(),
+            adds: name,
+            absent: None,
+        })
     }
 
     fn draw(&self, text: TextBox<'_>, window: &mut Window, _: &mut App) -> AnyElement {

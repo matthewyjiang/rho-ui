@@ -163,6 +163,12 @@ impl Fake {
         self.closed.send_replace(());
     }
 
+    /// Waits while a test holds [`Answers::EntryWrites`].
+    async fn entry_write(&self) -> Result<(), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::EntryWrites).arrive();
+        hold::released(wait).await
+    }
+
     /// Drops every connection without a word, nor an answer to what it was
     /// asked; no client follows a session any more.
     pub(super) fn crash(&self) {
@@ -2863,6 +2869,7 @@ impl SettingsService for Fake {
         &self,
         params: ConfigTableSetParams,
     ) -> Result<ConfigTableSetResponse, RpcError> {
+        self.entry_write().await?;
         let revision = self.lock().config_files.set_table(params)?;
         Ok(ConfigTableSetResponse::new(revision))
     }
@@ -2893,6 +2900,7 @@ impl SettingsService for Fake {
         &self,
         params: HooksConfigSetParams,
     ) -> Result<HooksConfigSetResponse, RpcError> {
+        self.entry_write().await?;
         let revision = self.lock().hooks_files.set_config(&params)?;
         Ok(HooksConfigSetResponse::new(revision))
     }
@@ -2976,6 +2984,8 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::SkillsFileSetParams,
     ) -> Result<rho_protocol::SkillsFileSetResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SkillWrites).arrive();
+        hold::released(wait).await?;
         self.lock().skills.set(params)
     }
 
@@ -3201,6 +3211,7 @@ impl SettingsService for Fake {
         &self,
         params: McpConfigSetParams,
     ) -> Result<McpConfigSetResponse, RpcError> {
+        self.entry_write().await?;
         let revision = self.lock().secrets.set_mcp(params)?;
         Ok(McpConfigSetResponse::new(revision))
     }

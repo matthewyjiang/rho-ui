@@ -24,6 +24,7 @@ use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUni
 use super::{HookForm, Phase, LABEL_REMS};
 use crate::design::space;
 use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
+use crate::settings_view::exit;
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -221,9 +222,8 @@ impl HookForm {
                 Button::new("hooks-cancel")
                     .outline()
                     .label("Cancel")
-                    .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = cancel.update(cx, |this, cx| this.cancel(window, cx));
+                        let _ = cancel.update(cx, |this, cx| exit::cancel(this, window, cx));
                     }),
             )
             .child(

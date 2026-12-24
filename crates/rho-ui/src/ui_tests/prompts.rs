@@ -43,12 +43,9 @@ pub(super) fn open_file(ui: &mut Harness, opener: &'static str, ids: &'static st
 
 /// Waits for dialog `ids` to take edits.
 pub(super) fn editable(ui: &mut Harness, ids: &'static str) {
-    let cancel = format!("{ids}-cancel");
+    let save = format!("{ids}-save");
     ui.wait_until("the dialog takes edits", |window, _, _| {
-        window
-            .try_find(cancel.clone())
-            .is_some_and(|cancel| cancel.disabled() != Some(true))
-            && window.try_find_by_label("Reading…").is_none()
+        is_usable(window, save.clone())
     });
     // Past the dialog's entrance.
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -87,12 +84,12 @@ pub(super) fn save_fails(ui: &mut Harness, ids: &'static str) {
     editable(ui, ids);
 }
 
-fn instructions(ui: &Harness) -> Option<String> {
+pub(super) fn instructions(ui: &Harness) -> Option<String> {
     let bytes = ui.fake().instructions_file()?;
     Some(String::from_utf8(bytes).expect("UTF-8"))
 }
 
-fn prompt_file(ui: &Harness, file: &str) -> Option<String> {
+pub(super) fn prompt_file(ui: &Harness, file: &str) -> Option<String> {
     let bytes = ui.fake().prompt_files().remove(file)?;
     Some(String::from_utf8(bytes).expect("UTF-8"))
 }
@@ -210,7 +207,8 @@ fn a_save_closes_only_its_own_dialog() {
 
 /// The daemon crashing during a save leaves the name and text typed in the
 /// dialog, which doesn't claim to know whether they were saved, nor after
-/// another try while the machine is away, and saves them once it is back.
+/// another try while the machine is away, and saves them once it is back
+/// and shows they weren't.
 #[test]
 fn a_save_cut_off_keeps_what_was_typed() {
     let mut ui = open_prompts("prompts-cut-off", Script::default());
@@ -448,7 +446,13 @@ fn instructions_are_written_and_deleted() {
     let mut ui = open_prompts("prompts-first", script);
     ui.wait_until("the page", |window, _, _| is_visible(window, "prompt-add"));
     shots(&mut ui, "use");
-    open_file(&mut ui, "instructions/open", INSTRUCTIONS);
+    ui.click("instructions/open");
+    ui.wait_until("the dialog", |window, _, _| {
+        is_visible(window, "instructions-file-text")
+            && window.try_find_by_label("Reading…").is_none()
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.settle();
     ui.act(|window, _| {
         let save = window.find("instructions-file-save");
         assert_eq!(save.disabled(), Some(true), "nothing to write");

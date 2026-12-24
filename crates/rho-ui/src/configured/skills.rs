@@ -3,12 +3,12 @@
 //! `SKILL.md` whole, and deleting one of the user's own, kept as
 //! [`super::changes`] keeps each kind's change.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui_kit::{Context, Task};
 use rho_ui_core::{
-    agent_settings::ConfigRevision, Daemon, DaemonError, HostError, HostFile, SkillFolder,
-    SkillInfo, SkillSource, SkillsFileGetResponse,
+    agent_settings::ConfigRevision, Daemon, DaemonError, FsResolved, HostError, HostFile,
+    SkillFolder, SkillInfo, SkillSource, SkillsFileGetResponse,
 };
 
 use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Unsaved};
@@ -30,7 +30,7 @@ pub(crate) struct OwnSkill {
 }
 
 impl OwnSkill {
-    fn source(&self) -> SkillSource {
+    pub(crate) fn source(&self) -> SkillSource {
         SkillSource::User {
             folder: self.folder,
         }
@@ -41,7 +41,23 @@ impl OwnSkill {
 /// still that.
 pub(crate) struct Deletable {
     pub(crate) skill: SkillInfo,
+    pub(crate) place: Place,
     pub(crate) revision: ConfigRevision,
+}
+
+/// What stands in the user's folder for one of their skills, which says what
+/// a delete does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Place {
+    /// A link to this folder: a delete removes only the link.
+    Link(PathBuf),
+    /// A folder of this many files, which all go.
+    Folder(u64),
+    /// A folder rho can't list whole, or with another file system mounted in
+    /// it: rho refuses to delete it.
+    Undeletable,
+    /// A link or such a folder; which one, the machine didn't say.
+    Unknown,
 }
 
 impl Configured {
@@ -83,9 +99,7 @@ impl Configured {
     }
 
     /// Writes `text` as the user's `skill` on `machine`, over the one read at
-    /// `revision` or as a new one ([`Configured::save_file`]). One refused
-    /// since an earlier write of it landed, whose answer was lost with its
-    /// connection, is saved.
+    /// `revision` or as a new one ([`Configured::save_file`]).
     pub(crate) fn save_skill(
         &mut self,
         machine: &MachineId,
@@ -97,21 +111,8 @@ impl Configured {
         let entry = self.entry_mut(machine)?;
         let daemon = entry.daemon.clone();
         let saved = async move {
-            let adds = revision.is_none();
-            let written =
-                daemon.set_skill(skill.folder, skill.name.clone(), revision, text.clone());
-            let Err(error) = written.await else {
-                return Ok(());
-            };
-            // An edit that landed finds its own text as a change. One refused
-            // for its text may find it too, and landed nothing.
-            if !adds && !matches!(error, DaemonError::Conflict(_)) {
-                return Err(error);
-            }
-            match daemon.skill_file(&skill.source(), &skill.name, None).await {
-                Ok(Some(now)) if now.text.as_ref() == Some(&text) => Ok(()),
-                _ => Err(error),
-            }
+            let OwnSkill { folder, name } = skill;
+            daemon.set_skill(folder, name, revision, text).await
         };
         Some(Self::save_file(machine, None, saved, cx))
     }
@@ -180,8 +181,51 @@ async fn deletable(
     let listed = daemon.skills(None).await?.ok_or_else(too_old)?;
     let mut skills = listed.skills.into_iter();
     let skill = skills.find(|skill| skill.source == *source && skill.name == name);
-    Ok(skill.map(|skill| Deletable {
+    let Some(skill) = skill else {
+        return Ok(None);
+    };
+    Ok(Some(Deletable {
+        place: stands(daemon, &skill).await,
         skill,
         revision: read.revision,
     }))
+}
+
+/// What stands for the user's `skill`. Rho counts the files of every real
+/// folder but one it wouldn't delete. The link it names may be the folder or
+/// the `SKILL.md` in it, so then the folder is resolved to tell.
+async fn stands(daemon: &Daemon, skill: &SkillInfo) -> Place {
+    let link = match (skill.files, &skill.link) {
+        (Some(files), _) => return Place::Folder(files),
+        (None, None) => return Place::Undeletable,
+        (None, Some(link)) => link,
+    };
+    match is_real(daemon, skill).await {
+        Some(true) => Place::Undeletable,
+        Some(false) => Place::Link(link.clone()),
+        None => Place::Unknown,
+    }
+}
+
+/// Whether the folder of the user's `skill` is one itself, rather than a link
+/// to one: then it resolves to its name in the user's folder, wherever that
+/// is. `None` when either can't be resolved, as a broken link can't.
+async fn is_real(daemon: &Daemon, skill: &SkillInfo) -> Option<bool> {
+    // The path is its machine's, whose separator may not be this one's.
+    const SEPARATORS: [char; 2] = ['/', '\\'];
+    let host = daemon.host()?;
+    let path = skill.path.as_ref()?.to_str()?;
+    let folder = path.strip_suffix("SKILL.md")?.trim_end_matches(SEPARATORS);
+    let user = folder.strip_suffix(&*skill.name)?;
+    let real = async |folder: &str| match host.look(Some(Path::new(folder)), None).await {
+        Ok(looked) => match looked.resolved {
+            Some(FsResolved::Folder { real, .. }) => Some(real),
+            _ => None,
+        },
+        Err(_) => None,
+    };
+    let (folder, user) = futures::join!(real(folder), real(user));
+    let (folder, user) = (folder?, user?);
+    let within = folder.as_str().strip_prefix(user.as_str());
+    Some(within.is_some_and(|name| name.trim_start_matches(SEPARATORS) == skill.name))
 }
