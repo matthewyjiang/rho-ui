@@ -4,6 +4,7 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -15,6 +16,25 @@ use rho_ui_core::surface::{Modal, Node, Target};
 use super::{icons::lucide, Handle, Part, SurfacePanel};
 
 impl SurfacePanel {
+    pub(super) fn sync_dialogs(&mut self, call: Option<&str>, window: &mut Window, cx: &mut App) {
+        let tree = &self.tree;
+        self.dialogs.retain(|target, (dialog, title)| {
+            let same_slot = target.item().is_none() || self.call.as_deref() == call;
+            let present = same_slot
+                && tree
+                    .iter()
+                    .flat_map(|tree| tree.root.descendants())
+                    .any(|node| {
+                        matches!(node, Node::Modal(modal) if modal.target == *target
+                    && modal.trigger.text == title.as_str() && modal.content.is_some())
+                    });
+            if !present {
+                window.close_dialog_by_id(*dialog, cx);
+            }
+            present
+        });
+    }
+
     /// The button that opens `modal`'s dialog.
     pub(super) fn render_modal(&self, modal: &Modal, panel: &Handle) -> AnyElement {
         let title = SharedString::from(modal.trigger.text.clone());
@@ -43,23 +63,15 @@ impl SurfacePanel {
     }
 
     /// The content of the modal `target`, for its dialog.
-    fn modal_content(&self, target: &Target, panel: &Handle, cx: &App) -> Option<AnyElement> {
-        let content = self
-            .tree
+    fn modal_content(&self, target: &Target) -> Option<&Node> {
+        self.tree
             .as_ref()?
             .root
             .descendants()
             .find_map(|node| match node {
                 Node::Modal(modal) if modal.target == *target => modal.content.as_deref(),
                 _ => None,
-            })?;
-        // The lightbox can't open over a dialog. Keep Mermaid as readable
-        // code here, with the usual formula rendering.
-        let canvas = super::render::Canvas {
-            panel,
-            markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
-        };
-        Some(self.render_node(content, &canvas, cx))
+            })
     }
 }
 
@@ -69,15 +81,22 @@ struct ModalBody {
     panel: Handle,
     target: Target,
     id: SharedString,
-    _panel_changed: Option<Subscription>,
+    _panel_changed: Subscription,
 }
 
 impl Render for ModalBody {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let content = self
-            .panel
-            .upgrade()
-            .and_then(|panel| panel.read(cx).modal_content(&self.target, &self.panel, cx));
+        let content = self.panel.upgrade().and_then(|panel| {
+            let panel = panel.read(cx);
+            let content = panel.modal_content(&self.target)?;
+            // The lightbox can't open over a dialog. Keep Mermaid as readable
+            // code here, with the usual formula rendering.
+            let canvas = super::render::Canvas {
+                panel: &self.panel,
+                markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
+            };
+            Some(panel.render_node(content, &canvas, cx))
+        });
         v_flex()
             .id(self.id.clone())
             .test_support()
@@ -95,20 +114,25 @@ fn open_modal(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let Some(surface) = panel.upgrade() else {
+        return;
+    };
     let body = cx.new(|cx| ModalBody {
-        _panel_changed: panel
-            .upgrade()
-            .map(|panel| cx.observe(&panel, |_, _, cx| cx.notify())),
+        _panel_changed: cx.observe(&surface, |_, _, cx| cx.notify()),
         panel,
-        target,
+        target: target.clone(),
         id,
     });
-    crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
+    let caption = title.clone();
+    let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
+            .title(caption.clone())
             // As a child, not content: Kit scrolls a dialog's children
             // once they outgrow the window.
             .child(body.clone())
+    });
+    surface.update(cx, |panel, _| {
+        panel.dialogs.insert(target, (dialog, title));
     });
 }
