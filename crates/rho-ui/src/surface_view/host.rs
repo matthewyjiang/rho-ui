@@ -52,6 +52,11 @@ impl Surfaces {
         self.pointer.watch()
     }
 
+    /// The user scrolled the transcript, which the next frame draws.
+    pub(crate) fn scrolled(&self, window: &gpui_kit::Window) {
+        self.pointer.scrolled(window);
+    }
+
     /// Marks stale the surface the daemon refused `action` on, as it
     /// `said`. Call [`Self::redraw`] after.
     pub(crate) fn mark_stale(&mut self, action: &SurfaceAction, said: String) {

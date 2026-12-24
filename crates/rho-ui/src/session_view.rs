@@ -166,7 +166,7 @@ use crate::{
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript,
+        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
@@ -3514,8 +3514,11 @@ impl SessionView {
             }
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
-        let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
+        let on_wheel = move |turn: WheelTurn, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, _| match turn {
+                WheelTurn::Begins => this.transcript.let_scroll(),
+                WheelTurn::Scrolled => this.surfaces.scrolled(window),
+            });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
