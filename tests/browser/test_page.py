@@ -244,6 +244,18 @@ def test_a_page_behind_another_tab_sends_a_notification(page, daemon):
     page.wait("the session", lambda: page.says("Done."))
 
 
+@on_a_phone
+def test_a_page_that_is_back_in_front_says_its_session_is_seen(page, daemon):
+    open_session_on_a_phone(page)
+    page.wait("the open told", lambda: daemon.sights("tally") == 1)
+    daemon.start_turn("tally")
+    daemon.finish_turn("tally")
+    page.wait("the turn's end told", lambda: daemon.sights("tally") == 2)
+    page.leave()
+    page.tab.bring_to_front()
+    page.wait("the return told, with nothing Done", lambda: daemon.sights("tally") == 3)
+
+
 def test_two_tabs_keep_each_others_settings(page, second_page, machine):
     settings = machine.home / ".config/rho-ui/settings"
     # A page takes no news while Settings is open, so each has an old copy.

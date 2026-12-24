@@ -2194,7 +2194,9 @@ impl Service for Fake {
         params: SessionSeenParams,
     ) -> Result<SessionSeenResponse, RpcError> {
         let mut state = self.lock();
-        let seen = &mut state.session(&params.session)?.seen;
+        let session = state.session(&params.session)?;
+        session.sights += 1;
+        let seen = &mut session.seen;
         if let Some(ended) = seen.turn_ended_at_ms.filter(|_| seen.ended_unseen()) {
             seen.seen_at_ms = Some(unix_ms(SystemTime::now()).max(ended));
         }

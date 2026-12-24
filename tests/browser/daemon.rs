@@ -38,6 +38,8 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
     match words[..] {
         // How many prompts session `id` got.
         ["prompts", id] => json!(fake.prompts(id)),
+        // How many times a client said a person saw session `id`.
+        ["sights", id] => json!(fake.sights(id)),
         // The session each upload was for.
         ["upload_sessions"] => json!(fake.upload_sessions()),
         // The SHA-256 of each file uploaded whole.
