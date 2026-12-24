@@ -14,7 +14,7 @@ use crate::{
 
 use super::{
     family::{Counts, Families},
-    pr_tree::{Check, Note, Standing, Urgency},
+    pr_tree::{self, Check, Note, Standing},
     shelf, Activity, Attention, Row, SessionList, Status,
 };
 
@@ -101,13 +101,13 @@ pub struct AskLine {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PrState {
     /// Its number in its repository.
-    pub number: u32,
+    number: u32,
     /// Whether it is open, a draft, merged or closed.
-    pub state: PullRequestState,
+    state: PullRequestState,
     /// How its checks stand, while they say something.
-    pub check: Option<Check>,
+    check: Option<Check>,
     /// How it stands.
-    pub standing: Standing,
+    standing: Standing,
 }
 
 /// How far a workstream got.
@@ -535,8 +535,8 @@ impl<'a> Links<'a> {
 }
 
 /// How `prs`, a session's own pull requests, stand: as the most pressing by
-/// [`Standing`]. Of two that press alike, one whose checks say more, then one
-/// that closed unmerged, speaks.
+/// [`Standing`]. Links come in no order, so what presses alike needs one: the
+/// worse checks, none last, then closed before merged.
 fn stands(prs: &[PrState]) -> Option<Says> {
     let pressing = prs.iter().min_by_key(|pr| {
         let merged = pr.state == PullRequestState::Merged;
@@ -568,24 +568,16 @@ impl PrState {
         }
     }
 
-    /// How it stands, in one word or two: what its row in the Pull request
-    /// panel notes, else its state.
+    /// How it stands: what its row in the Pull request panel notes, else its
+    /// state.
     fn says(self) -> Option<Says> {
-        match self.standing {
-            // On purpose unlike the panel, whose row shows the state beside
-            // the note: a draft that nothing blocks is a draft, whatever its
-            // checks, which have their dot.
-            Standing {
-                urgency: Urgency::Draft,
-                ..
-            } => Some(Says::State(PullRequestState::Draft)),
-            Standing {
-                note: Some(note), ..
-            } => Some(Says::Note(note)),
-            Standing { note: None, .. } => {
-                (self.state != PullRequestState::Unknown).then_some(Says::State(self.state))
-            }
-        }
+        // On purpose unlike the panel, whose row shows the state beside the
+        // note: a draft that nothing blocks is a draft, whatever its checks,
+        // which have their dot.
+        let quiet_draft = self.standing.urgency == pr_tree::Urgency::Draft;
+        let note = self.standing.note.filter(|_| !quiet_draft);
+        let state = (self.state != PullRequestState::Unknown).then_some(Says::State(self.state));
+        note.map(Says::Note).or(state)
     }
 }
 
@@ -833,12 +825,11 @@ mod tests {
     /// order the Pull request panel lists them in, whichever comes first.
     #[test]
     fn a_worker_says_what_presses_most_of_its_prs() {
-        use PullRequestRollup::{None as NoChecks, Passing, Pending};
+        use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
         use PullRequestState::{Closed, Draft, Merged, Open};
         let passed = Says::Note(Note::Checks(Check::Passed));
         for (one, other, want) in [
             ((Open, Passing), (Open, Pending), passed),
-            ((Open, Passing), (Draft, Pending), passed),
             ((Open, Passing), (Open, NoChecks), passed),
             ((Draft, Passing), (Merged, Passing), Says::State(Draft)),
             ((Closed, Passing), (Merged, Passing), Says::State(Closed)),
@@ -847,6 +838,16 @@ mod tests {
             for prs in [[one, other], [other, one]] {
                 assert_eq!(stands(&prs), Some(want), "{prs:?}");
             }
+        }
+
+        let mut conflicts = linked("repo", 1, Draft).summary.expect("read link");
+        conflicts.rollup = Passing;
+        conflicts.mergeable = Some(PullRequestMergeable::Conflicting);
+        let conflicts = PrState::of(1, Some(&conflicts));
+        let fails = pr(2, Draft, Failing);
+        for prs in [[conflicts, fails], [fails, conflicts]] {
+            let want = Says::Note(Note::Checks(Check::Failing));
+            assert_eq!(stands(&prs), Some(want), "{prs:?}");
         }
     }
 

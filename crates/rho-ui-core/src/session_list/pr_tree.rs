@@ -170,7 +170,8 @@ impl Note {
     }
 }
 
-/// How an open pull request's checks stand, most pressing first.
+/// How an open pull request's checks stand, worst first: those of several
+/// come to the worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Check {
     /// One failed.
