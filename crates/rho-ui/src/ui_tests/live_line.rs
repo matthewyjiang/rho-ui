@@ -22,13 +22,13 @@ enum Reads {
     Earlier,
 }
 
-fn long(what: &str) -> String {
+pub(super) fn long(what: &str) -> String {
     let lines = (1..=30).map(|n| format!("{what} {n}: every file is read twice."));
     lines.collect::<Vec<_>>().join("\n\n")
 }
 
 /// Turns the wheel over the transcript, up if positive.
-fn wheel(ui: &mut Harness, up: f32) {
+pub(super) fn wheel(ui: &mut Harness, up: f32) {
     let position = ui.bounds_of("transcript").center();
     ui.act(|window, cx| {
         let turn = ScrollEvent {
@@ -41,7 +41,7 @@ fn wheel(ui: &mut Harness, up: f32) {
     ui.settle();
 }
 
-fn is_seen(ui: &mut Harness, id: &'static str) -> bool {
+pub(super) fn is_seen(ui: &mut Harness, id: &'static str) -> bool {
     let mut seen = false;
     ui.act(|window, _| seen = is_visible(window, id));
     seen
