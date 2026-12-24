@@ -125,6 +125,7 @@ pub(crate) struct SurfacePanel {
     call: Option<String>,
     buttons: HashMap<Target, Rc<answers::Button>>,
     pointer: Rc<pointer::PointerIntent>,
+    dialogs: HashMap<Target, (gpui_kit::component::dialog::DialogId, SharedString)>,
     /// The controls of its text and date fields.
     fields: HashMap<Target, FieldWidget>,
     /// The groups of choices, to notice when focus leaves the whole group.
@@ -152,6 +153,7 @@ impl SurfacePanel {
             refused: Vec::new(),
             call: None,
             buttons: HashMap::new(),
+            dialogs: HashMap::new(),
             pointer,
             fields: HashMap::new(),
             choices: HashMap::new(),
@@ -219,6 +221,7 @@ impl SurfacePanel {
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);
         self.tree = tree;
+        self.sync_dialogs(store.drawn_under(&self.surface), window, cx);
         self.sync_buttons(store.drawn_under(&self.surface), window, cx);
         cx.notify();
     }

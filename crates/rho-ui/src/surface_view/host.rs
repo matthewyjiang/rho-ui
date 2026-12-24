@@ -40,21 +40,6 @@ struct Drawn {
 }
 
 impl Surfaces {
-    pub(crate) fn wheel(
-        &self,
-        scroller: &Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
-        cx: &mut App,
-    ) {
-        let before = scroller.read(cx).logical_scroll_top();
-        let scroller = scroller.clone();
-        let pointer = Rc::clone(&self.pointer);
-        cx.defer(move |cx| {
-            if before != scroller.read(cx).logical_scroll_top() {
-                pointer.scrolled();
-            }
-        });
-    }
-
     pub(crate) fn take_receipts(&mut self, cx: &App) -> Receipts {
         for drawn in self.panels.values() {
             self.receipts.remember(drawn.panel.read(cx));
@@ -70,8 +55,11 @@ impl Surfaces {
         };
     }
 
-    pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
-        self.pointer.watch()
+    pub(crate) fn watch_pointer(
+        &self,
+        scroller: &Entity<gpui_kit::component::message_scroller::MessageScrollerState>,
+    ) -> impl gpui_kit::IntoElement + use<> {
+        self.pointer.watch(scroller)
     }
 
     /// Marks stale the surface the daemon refused `action` on, as it
@@ -107,8 +95,17 @@ impl Surfaces {
         acted
     }
 
-    pub(crate) fn finished(&mut self) {
+    pub(crate) fn finished(&mut self, session: &Session, cx: &mut App) {
         self.pending -= 1;
+        self.release_answers(session, cx);
+    }
+
+    fn release_answers(&mut self, session: &Session, cx: &mut App) {
+        if !session.is_replaying() && self.receipts.turn_finished(session, self.pending) {
+            for drawn in self.panels.values() {
+                drawn.panel.update(cx, SurfacePanel::unlock);
+            }
+        }
     }
 
     /// `action` didn't get to the session.
@@ -141,14 +138,16 @@ impl Surfaces {
     ) {
         for placed in session.take_placed_surfaces() {
             if !self.store.draws(placed.shown()) {
+                // On catch-up an item can disappear and return in the next
+                // call. Forget its focus and dialog at the first boundary.
+                let retained = self.panels.contains_key(placed.shown().surface());
                 self.store.show(placed);
+                if retained {
+                    self.redraw(window, cx);
+                }
             }
         }
-        if !session.is_replaying() && self.receipts.turn_finished(session) {
-            for drawn in self.panels.values() {
-                drawn.panel.update(cx, SurfacePanel::unlock);
-            }
-        }
+        self.release_answers(session, cx);
         self.redraw(window, cx);
     }
 

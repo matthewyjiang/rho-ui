@@ -58,12 +58,16 @@ impl Receipts {
 
     /// An entire turn can arrive in one batch. Idle alone isn't enough:
     /// the session may not have started the answer's turn yet.
-    pub(super) fn turn_finished(&mut self, session: &Session) -> bool {
+    pub(super) fn turn_finished(&mut self, session: &Session, pending: usize) -> bool {
         if matches!(self.turn, Turn::None) {
             return false;
         }
         if session.state().is_busy() {
             self.turn = Turn::Running;
+            return false;
+        }
+        // The end of the turn may arrive before the RPC's reply.
+        if pending != 0 {
             return false;
         }
         if matches!(&self.turn, Turn::WaitingAfter(last) if last.as_ref() == session.ended_turn()) {
@@ -192,7 +196,7 @@ impl SurfacePanel {
                 Some(control) if !changed => control,
                 old => Rc::new(Button {
                     focus: old.map_or_else(|| cx.focus_handle(), |button| button.focus.clone()),
-                    position: Position::default(),
+                    position: self.pointer.position(),
                     status: Receipt::default(),
                     down: Cell::new(false),
                 }),

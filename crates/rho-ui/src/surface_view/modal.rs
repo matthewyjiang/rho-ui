@@ -16,6 +16,25 @@ use rho_ui_core::surface::{Modal, Node, Target};
 use super::{icons::lucide, Handle, Part, SurfacePanel};
 
 impl SurfacePanel {
+    pub(super) fn sync_dialogs(&mut self, call: Option<&str>, window: &mut Window, cx: &mut App) {
+        let tree = &self.tree;
+        self.dialogs.retain(|target, (dialog, title)| {
+            let same_slot = target.item().is_none() || self.call.as_deref() == call;
+            let present = same_slot
+                && tree
+                    .iter()
+                    .flat_map(|tree| tree.root.descendants())
+                    .any(|node| {
+                        matches!(node, Node::Modal(modal) if modal.target == *target
+                    && modal.trigger.text == title.as_str() && modal.content.is_some())
+                    });
+            if !present {
+                window.close_dialog_by_id(*dialog, cx);
+            }
+            present
+        });
+    }
+
     /// The button that opens `modal`'s dialog.
     pub(super) fn render_modal(&self, modal: &Modal, panel: &Handle) -> AnyElement {
         let title = SharedString::from(modal.trigger.text.clone());
@@ -62,7 +81,7 @@ struct ModalBody {
     panel: Handle,
     target: Target,
     id: SharedString,
-    panel_changed: Option<Subscription>,
+    _panel_changed: Subscription,
 }
 
 impl Render for ModalBody {
@@ -98,31 +117,22 @@ fn open_modal(
     let Some(surface) = panel.upgrade() else {
         return;
     };
-    let body = cx.new(|_| ModalBody {
-        panel_changed: None,
+    let body = cx.new(|cx| ModalBody {
+        _panel_changed: cx.observe(&surface, |_, _, cx| cx.notify()),
         panel,
-        target,
+        target: target.clone(),
         id,
     });
-    let content = body.clone();
+    let caption = title.clone();
     let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
         dialog
             .entrance(DialogEntrance::Fade)
-            .title(title.clone())
+            .title(caption.clone())
             // As a child, not content: Kit scrolls a dialog's children
             // once they outgrow the window.
-            .child(content.clone())
+            .child(body.clone())
     });
-    body.update(cx, |body, cx| {
-        body.panel_changed =
-            Some(
-                cx.observe_in(&surface, window, move |body, panel, window, cx| {
-                    if panel.read(cx).modal_content(&body.target).is_some() {
-                        cx.notify();
-                    } else {
-                        window.close_dialog_by_id(dialog, cx);
-                    }
-                }),
-            );
+    surface.update(cx, |panel, _| {
+        panel.dialogs.insert(target, (dialog, title));
     });
 }

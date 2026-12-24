@@ -2987,7 +2987,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
-            self.surfaces.finished();
+            self.surfaces.finished(&self.session, cx);
             self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
@@ -2996,7 +2996,7 @@ impl SessionView {
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| panel.sending(target, cx)) else {
-            self.surfaces.finished();
+            self.surfaces.finished(&self.session, cx);
             return;
         };
         self.surfaces.receipts.pressed(&self.session);
@@ -3004,7 +3004,7 @@ impl SessionView {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 pending.finish(sent.as_ref().copied());
-                this.surfaces.finished();
+                this.surfaces.finished(&this.session, cx);
                 let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
                     Ok(()) => (),
@@ -3436,10 +3436,7 @@ impl SessionView {
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
         let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| {
-                this.surfaces.wheel(this.transcript.scroller(), cx);
-                this.transcript.let_scroll();
-            });
+            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
@@ -4373,7 +4370,7 @@ impl Render for SessionView {
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
-            .child(self.surfaces.watch_pointer())
+            .child(self.surfaces.watch_pointer(self.transcript.scroller()))
             .child(self.render_footer(cx))
             .child(self.focus.first_letter())
             .on_prepaint({
