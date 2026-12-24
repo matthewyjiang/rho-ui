@@ -116,7 +116,7 @@ use crate::{
 };
 pub(crate) use ahead::BuildItem;
 pub(crate) use child_card::{Linked, LinkedPr};
-pub(crate) use scroll::pad_row;
+pub(crate) use scroll::{pad_row, WheelTurn};
 
 use find::{CardPart, Field, Find};
 pub(crate) use ix::Ix;

@@ -1,6 +1,8 @@
 //! A surface's modals: a button that opens the modal's content in a
 //! dialog, drawn by the panel as it stands each time the panel changes.
 
+use std::rc::Rc;
+
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
@@ -13,7 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::surface::{Modal, Node, Target};
 
-use super::{icons::lucide, Handle, Part, SurfacePanel};
+use super::{icons::lucide, pointer::DialogScroll, Handle, Part, SurfacePanel};
 
 impl SurfacePanel {
     pub(super) fn sync_dialogs(&mut self, call: Option<&str>, window: &mut Window, cx: &mut App) {
@@ -81,6 +83,7 @@ struct ModalBody {
     panel: Handle,
     target: Target,
     id: SharedString,
+    scroll: Rc<DialogScroll>,
     _panel_changed: Subscription,
 }
 
@@ -95,12 +98,16 @@ impl Render for ModalBody {
                 panel: &self.panel,
                 markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
             };
-            Some(panel.render_node(content, &canvas, cx))
+            let watch = panel.pointer.watch_dialog(&self.scroll);
+            Some((watch, panel.render_node(content, &canvas, cx)))
         });
+        let (watch, content) = content.unzip();
         v_flex()
             .id(self.id.clone())
             .test_support()
+            .relative()
             .w_full()
+            .children(watch)
             .children(content)
     }
 }
@@ -122,6 +129,7 @@ fn open_modal(
         panel,
         target: target.clone(),
         id,
+        scroll: Rc::default(),
     });
     let caption = title.clone();
     let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {

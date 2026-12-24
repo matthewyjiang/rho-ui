@@ -134,7 +134,7 @@ pub fn widened() -> Vec<Value> {
 /// The surface of the prompt "gallery": every component of the basic
 /// catalog, all 18, with each input in each of its forms. Its Primary
 /// button sends the number entered, and its Default button nothing the
-/// user entered.
+/// user entered. Its modal is taller than the window, so its dialog scrolls.
 pub fn gallery(picture: &str) -> Vec<Value> {
     let picture = format!("data:image/png;base64,{picture}");
     let mut all = vec![
@@ -163,6 +163,7 @@ pub fn gallery(picture: &str) -> Vec<Value> {
         text("primary_label", "Primary"),
     ]);
     all.extend(button("plain", "Default", "default", "plain"));
+    all.extend(button("confirm", "Confirm", "primary", "confirm"));
     vec![
         create(GALLERY_SURFACE),
         components(GALLERY_SURFACE, &Value::Array(all)),
@@ -240,7 +241,10 @@ fn gallery_inputs() -> Vec<Value> {
             "children": ["modal_icon", "modal_label"]}),
         json!({"id": "modal_icon", "component": "Icon", "name": "info"}),
         text("modal_label", "Open a modal"),
-        text("modal_content", "A modal's content, shown in a dialog."),
+        json!({"id": "modal_content", "component": "Column",
+            "children": ["modal_text", "modal_steps", "confirm"]}),
+        text("modal_text", "A modal's content, shown in a dialog."),
+        text("modal_steps", &"1. A step\n".repeat(60)),
         json!({"id": "people", "component": "List",
             "children": {"componentId": "person", "path": "/people"}}),
         json!({"id": "person", "component": "Row", "align": "center",
