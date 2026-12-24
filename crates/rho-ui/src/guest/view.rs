@@ -5,7 +5,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Textarea, TextareaState},
+    input::TextareaState,
     v_flex, ActiveTheme as _, Disableable as _,
 };
 use gpui_kit::{
@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 
 use super::{Role, Snapshot, MAX_PROMPT};
+use crate::typed::{textarea, OnRestart};
 
 #[cfg(test)]
 mod tests;
@@ -147,7 +148,7 @@ impl Guest {
                 .gap_2()
                 .child(
                     div().flex_1().min_w_0().child(
-                        Textarea::new(&self.input)
+                        textarea(&self.input, OnRestart::Keeps)
                             .disabled(busy)
                             .aria_label("Guest prompt"),
                     ),

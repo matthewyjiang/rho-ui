@@ -8,13 +8,13 @@ use gpui_kit::component::{
     avatar::Avatar,
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, AppContext as _, Autocapitalize, Context, InteractiveElement as _,
+    div, AnyElement, App, AppContext as _, Autocapitalize, Context, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
@@ -27,6 +27,7 @@ use rho_ui_core::{
 use super::{header::web_url, quiet, row, PullRequestSurface};
 use crate::design::{space, TOOL};
 use crate::keys::mac_keys;
+use crate::typed::{textarea, OnRestart};
 use rho_ui_core::ForgePullRequestAction;
 
 use crate::{
@@ -48,6 +49,12 @@ pub(super) enum Posting {
 const COMMENT_ROWS: usize = 8;
 
 impl PullRequestSurface {
+    /// Whether a comment is typed and not posted, on any PR opened here.
+    pub(super) fn has_comment(&self, cx: &App) -> bool {
+        let mut boxes = (self.under_way.values()).filter_map(|pr| pr.comment_box.as_ref());
+        boxes.any(|(input, _)| !input.read(cx).value().trim().is_empty())
+    }
+
     /// Makes the comment box of the PR on screen, once.
     pub(super) fn ensure_comment_box(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
@@ -147,7 +154,7 @@ impl PullRequestSurface {
                 div()
                     .id("pull-request-comment-box")
                     .test_support()
-                    .child(Textarea::new(input).disabled(sending)),
+                    .child(textarea(input, OnRestart::Waits(&self.waits)).disabled(sending)),
             )
             .child(
                 h_flex()

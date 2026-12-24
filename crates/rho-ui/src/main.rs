@@ -106,6 +106,7 @@ mod time;
 mod title_bar;
 mod tooltip;
 mod transcript;
+mod typed;
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,

@@ -18,6 +18,8 @@ use rho_ui_core::{
 };
 
 use super::{
+    configured::{retype, wait_gone},
+    prompts::open_file,
     updates::{older_daemon, write_updatable_rho},
     *,
 };
@@ -132,6 +134,23 @@ impl Page {
             .cx
             .update(|cx| update.update(cx, |update, cx| update.pretend_status(status, cx)));
         self.ui.frame();
+    }
+
+    /// Waits until the page told the server that it `holds` this.
+    fn tells(&mut self, holds: Holds) {
+        let told = UpdateAsk::Holds(holds);
+        let asks = &self.asks;
+        self.ui.poll(
+            WAIT,
+            &format!("{told:?}"),
+            |ui| {
+                ui.cx.advance_clock(Duration::from_secs(1));
+                ui.frame();
+                let mut asks = asks.borrow_mut();
+                std::iter::from_fn(|| asks.try_recv().ok()).last() == Some(told)
+            },
+            Harness::labels_seen,
+        );
     }
 
     /// What the page asked since last time.
@@ -467,6 +486,82 @@ fn the_servers_restart_waits_for_what_a_page_cant_keep() {
     assert_eq!(page.asked(), [], "it waits however long");
     page.ui.click("updates-restart-app");
     assert_eq!(page.asked(), [UpdateAsk::Restart { now: false }]);
+}
+
+/// An answer to a question, a comment on a pull request and an edit in a
+/// file's dialog, which nothing keeps, hold the restart until they are sent
+/// or saved. If the server restarts anyway, the page asks before it loads
+/// itself anew.
+#[test]
+fn the_servers_restart_waits_for_text_that_is_no_message() {
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    StubGh::new().install(&daemon);
+    daemon.open_pull_request(&SessionId::from("s1"), &serve_pictures());
+    let mut page = Page::open_with("page-update-text", &StateDb::in_memory(), daemon, None);
+    page.ui.click("session-local-s1");
+    page.ui
+        .wait_for_session("s1 open", |session| session.id().as_str() == "s1");
+    page.hears(Ok(status(OfferState::Installed)));
+    let unsaved = Holds {
+        unsaved: true,
+        terminal: false,
+    };
+
+    page.ui.send("questions");
+    page.ui.wait_until("the question", |window, cx, app| {
+        (app.active_session()).is_some_and(|view| !view.read(cx).awaits_answer())
+            && is_visible(window, "question-lang-other")
+            && is_visible(window, "approval-decline")
+    });
+    page.ui.cx.advance_clock(Duration::from_secs(1));
+    page.ui.frame();
+    let last = page.asked().pop();
+    assert_ne!(last, Some(UpdateAsk::Holds(unsaved)), "nothing typed yet");
+    page.ui.act(|window, cx| {
+        window.click("question-lang-other", cx);
+        window.input("Zig", cx);
+    });
+    page.tells(unsaved);
+    page.ui.click("approval-decline");
+    page.tells(Holds::default());
+
+    show_branch_pr(&mut page.ui);
+    page.ui.act(|window, cx| {
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
+        window.scroll("pull-request-body", down, cx);
+    });
+    retype(&mut page.ui, "pull-request-comment-box", "half a thought");
+    page.tells(unsaved);
+    page.ui.click("pull-request-comment");
+    page.tells(Holds::default());
+
+    open_settings(&mut page.ui);
+    open_settings_page(&mut page.ui, "Prompts");
+    let file = "instructions-file-text";
+    open_file(&mut page.ui, "instructions/open", "instructions-file");
+    retype(&mut page.ui, file, "be brief");
+    page.tells(unsaved);
+    page.ui.fake().hold(Answers::GlobalFileWrites);
+    page.ui.click("instructions-file-save");
+    page.ui.wait_for_daemon("the write asked", |fake| {
+        fake.waiting(Answers::GlobalFileWrites) == 1
+    });
+    page.ui.cx.advance_clock(Duration::from_secs(1));
+    page.ui.frame();
+    assert_eq!(page.asked(), [], "a save on its way still holds it");
+    page.ui.fake().release(Answers::GlobalFileWrites);
+    page.tells(Holds::default());
+    wait_gone(&mut page.ui, "instructions-file");
+
+    open_file(&mut page.ui, "instructions/open", "instructions-file");
+    retype(&mut page.ui, file, "be br");
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 0);
+    page.ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut page.ui, "asks");
+    page.ui.click("reload-updated");
+    assert_eq!(page.browser.reloads.get(), 1);
 }
 
 /// Another tab restarted the server at once. The page can't keep its
