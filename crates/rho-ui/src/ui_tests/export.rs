@@ -556,8 +556,12 @@ fn a_page_saves_only_a_whole_export() {
     open_from_menu(&mut ui, MENU);
     ask(&mut ui);
     let (_, called_off) = ui.fake().take_export().expect("requested");
+    let app = ui.app.clone();
+    let downloads = |ui: &mut Harness| ui.cx.update(|cx| app.read(cx).downloads(cx));
+    assert!(downloads(&mut ui), "an update of the server waits for it");
     ui.click("export-cancel");
     ui.wait_until("transfer closed", |_, _, _| called_off.is_closed());
+    assert!(!downloads(&mut ui));
     ui.settle();
     open_from_menu(&mut ui, MENU);
     ask(&mut ui);

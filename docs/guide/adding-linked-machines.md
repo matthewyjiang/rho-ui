@@ -2,7 +2,7 @@
 title: Adding every linked machine
 ---
 
-In the desktop app, you can add a machine [linked](./linked-machines) with this computer or with a machine you reach over ssh. You don't need a pairing code. Look under **Settings → Machines → Add machine → Linked machines** or select the machine in the graph or list.
+In the desktop app, you can add a machine [linked](./linked-machines) with this computer or with a machine you reach over ssh. You don't need a pairing code. Look under **Settings → Machines → Add machine → Linked machines** or select the machine in the graph or list. [In a browser](./browser), add it over SSH instead.
 
 **Adding a machine gives Rho UI full control of it.** A link alone only lets agents work with sessions, within [the access each machine allows](./machine-access). Adding doesn't change that access.
 

@@ -8,6 +8,7 @@ use gpui_kit::{App, Context, Entity, Task, Window};
 use rho_ui_core::SessionListing;
 
 use super::{OpenDraft, OpenSession, RhoApp, Standing};
+use crate::typed::restart_loses_text;
 use crate::{
     draft::SavedDraft,
     machines::{MachineId, SessionKey},
@@ -25,7 +26,7 @@ pub(super) const SAVE_AFTER: Duration = Duration::from_secs(1);
 /// The messages kept, and the write to come.
 #[derive(Default)]
 pub(super) struct Saving {
-    kept: Unsent,
+    pub(super) kept: Unsent,
     /// Set from the first change until it is written.
     timer: Option<Task<()>>,
 }
@@ -118,7 +119,10 @@ impl RhoApp {
         self.restore_drafts(window, cx);
         let app = cx.weak_entity();
         self.updates.update(cx, |updates, _| {
-            updates.wait_while(move |cx| app.upgrade()?.read(cx).holds_restart(cx));
+            updates.wait_while(move |cx| {
+                let held = app.update(cx, Self::holds_restart);
+                held.ok().flatten()
+            });
         });
         cx.on_app_quit(|this, cx| {
             this.save_unsent(cx);
@@ -248,8 +252,9 @@ impl RhoApp {
         .detach();
     }
 
-    /// What a restart of rho-ui would cut short, for its update to wait.
-    fn holds_restart(&self, cx: &App) -> Option<Hold> {
+    /// The work here that a restart of rho-ui would cut short, whether a
+    /// page or the desktop app.
+    pub(super) fn work_held(&self, cx: &App) -> Option<Hold> {
         let sessions = self.sessions.iter();
         sessions
             .filter_map(|open| open.view.read(cx).holds_restart(cx))
@@ -258,6 +263,7 @@ impl RhoApp {
                     .any(|open| open.view.read(cx).sending())
                     .then_some(Hold::Message),
             )
+            .chain(restart_loses_text(cx).then_some(Hold::Text))
             .min()
     }
 }

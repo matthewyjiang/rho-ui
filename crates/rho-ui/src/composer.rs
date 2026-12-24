@@ -46,10 +46,7 @@ use gpui_kit::component::{
     attachment::AttachmentGroup,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
     h_flex,
-    input::{
-        Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, Textarea,
-        TextareaState,
-    },
+    input::{Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, TextareaState},
     list::ListItem,
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
 };
@@ -67,6 +64,7 @@ use rho_ui_core::{
 };
 
 use crate::design::ghost_on_secondary;
+use crate::typed::{textarea, OnRestart};
 use crate::{
     attachments::{self, Picked, Preview},
     design::{space, CHROME},
@@ -1493,7 +1491,7 @@ impl Composer {
                 }
             })
             .child(
-                Textarea::new(&input)
+                textarea(&input, OnRestart::Keeps)
                     .appearance(false)
                     .disabled(off)
                     .aria_label("Prompt")

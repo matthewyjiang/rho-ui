@@ -228,7 +228,6 @@ impl Machines {
                         cx.notify();
                     }
                     this.drive_join(&machine, &daemon, cx);
-                    this.drive_link_all(&machine, cx);
                 }
                 if let Some(daemon) = again {
                     drop(this.read_links(&machine, &daemon, cx));

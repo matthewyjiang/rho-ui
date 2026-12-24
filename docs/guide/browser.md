@@ -12,9 +12,9 @@ A Rho UI [release](./install) for Linux or macOS has the web app inside it:
 rho-ui serve [--port PORT] [--bind ADDRESS]
 ```
 
-On macOS, the install script links `rho-ui` into `~/.local/bin`; for an app you installed by hand, run the one inside it: `/Applications/Rho.app/Contents/MacOS/rho-ui serve`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
+On macOS, the install script links `rho-ui` into `~/.local/bin`; in an app you installed by hand it is `/Applications/Rho.app/Contents/MacOS/rho-ui`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
 
-The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Each start makes a new one, so after a restart open the URL it prints then. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
+The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Each start by hand makes a new one: open the URL it prints then. An [update](./update-rho-ui#in-a-browser) keeps it. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
 
 ## From another machine
 

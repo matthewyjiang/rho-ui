@@ -118,10 +118,10 @@ pub(crate) fn main() {
         });
         return;
     }
-    let tab = tab::open(&window);
+    let tab = tab::tab(&window);
     let token = token(&window);
     let notifier = Notifier::Page(PageNotifier::new(&token));
-    let server = ServerTarget::new(origin, token);
+    let server = ServerTarget::new(origin, token, env!("CARGO_PKG_VERSION"));
     reload_on_new_token(&window);
     let launch = LaunchConfig {
         plain: true,

@@ -48,9 +48,12 @@
     </script>
     <script type="module">
       // GPUI opens every link through here. `noopener` gives the page it
-      // opens no hold on this one.
+      // opens no hold on this one. Firefox runs the page's other events and
+      // timers before `open` returns, and GPUI, still in the middle of the
+      // click, panics on those. So a microtask opens it, once GPUI is done,
+      // which still counts as the person's click.
       const open = window.open;
-      window.open = (url) => open.call(window, url, "_blank", "noopener");
+      window.open = (url) => queueMicrotask(() => open.call(window, url, "_blank", "noopener"));
       // Wasm that trapped, as a panic does, runs no more, and a canvas that
       // lost its graphics draws no more. Neither can say so itself, so the
       // page does, and gives the console one report to copy.
@@ -141,32 +144,94 @@
         shown.addEventListener(changed, fit);
         addEventListener(changed, fit);
       }
-      // GPUI's `register_input` compares its hidden text box before and after
-      // an on-screen keyboard's edit. Text typed over a selection that begins
-      // with the same letters loses them: GPUI takes them for unchanged, yet
-      // removes the whole selection. So this first tells it that the selection
-      // was removed, and the browser's own event then brings the text. For the
-      // first, properties laid over the text box's own make it read that way,
-      // as really changing it would restart the keyboard. Delete this once
-      // `register_input` keeps the letters.
-      let replaced;
-      addEventListener("beforeinput", ({ target, isComposing }) => {
-        const { value, selectionStart: start, selectionEnd: end } = target;
-        replaced = !isComposing && start < end ? { value, start, end } : undefined;
+      // GPUI's hidden text box turns `\r\n` and `\r` into `\n`, but GPUI counts
+      // the text it put there, so text without a key press (from an on-screen
+      // keyboard, an emoji picker) lands too far on. So the box holds a stand-in
+      // for each `\r`, turned back on every way out: GPUI's read of the box, a
+      // composition, and the browser's own copy and cut. Delete this, with the
+      // Backspace below, once `gpui_platform_web`'s `ime_mirror.rs` counts what
+      // its box holds.
+      let standIn = "\uFDD0";
+      const turnedBack = (text) => text.replaceAll(standIn, "\r");
+      const redefine = (prototype, name, change) =>
+        Object.defineProperty(prototype, name, change(Object.getOwnPropertyDescriptor(prototype, name)));
+      redefine(HTMLTextAreaElement.prototype, "value", ({ get, set }) => ({
+        get() { return turnedBack(get.call(this)); },
+        set(text) {
+          // U+FDD0 to U+FDEF are never characters: the first the text lacks.
+          standIn = "\uFDD0";
+          while (text.includes(standIn)) standIn = String.fromCharCode(standIn.charCodeAt() + 1);
+          set.call(this, text.replaceAll("\r", standIn));
+        },
+      }));
+      redefine(CompositionEvent.prototype, "data", ({ get }) => ({ get() { return turnedBack(get.call(this)); } }));
+      for (const type of ["copy", "cut"]) addEventListener(type, (event) => {
+        const { value, selectionStart: start, selectionEnd: end } = event.target;
+        const text = value?.slice(start, end);
+        if (!text?.includes("\r")) return;
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", text);
+        if (type === "cut") document.execCommand("delete");
       }, true);
-      addEventListener("input", ({ target, isComposing }) => {
-        if (!replaced || isComposing) return;
-        const { value: before, start, end } = replaced;
-        replaced = undefined;
-        const { value: after, selectionStart: caret } = target;
-        const removed = before.slice(0, start) + before.slice(end);
-        // Any other edit GPUI gets right, or isn't of the selection alone.
-        if (caret <= start || after[start] !== before[start]
-          || after.slice(0, start) + after.slice(caret) !== removed) return;
-        const shadow = { value: removed, selectionStart: start, selectionEnd: start };
-        for (const name in shadow) Object.defineProperty(target, name, { value: shadow[name], configurable: true });
-        target.dispatchEvent(new InputEvent("input"));
-        for (const name in shadow) delete target[name];
+      // The box has two characters for `\r\n`, and an on-screen keyboard's
+      // Backspace would take only one.
+      addEventListener("beforeinput", ({ target, inputType, isComposing }) => {
+        const { value, selectionStart: at, selectionEnd: end } = target;
+        if (inputType === "deleteContentBackward" && !isComposing && at === end
+          && value?.slice(0, at).endsWith("\r\n")) target.setSelectionRange(at - 2, at);
+      }, true);
+      // GPUI gets two edits wrong that replace a range. Typed text loses the
+      // letters that it and the range both begin with (`register_input`), and
+      // composed text goes over GPUI's own selection, not over the word that the
+      // keyboard picked. Only for those, as it costs a second undo step, GPUI
+      // first hears that the range was removed. Properties laid over the text
+      // box's own make it read that way, as really changing it would restart the
+      // keyboard. Delete this once `gpui_platform_web`'s `events.rs` replaces the
+      // range that the browser does.
+      let known = []; // The selection GPUI last heard of.
+      let composes, held; // Whether a composition has edited; its text until then.
+      addEventListener("selectionchange", () => {
+        const { selectionStart, selectionEnd } = document.activeElement;
+        known = [selectionStart, selectionEnd];
+      }, true);
+      const reset = () => { composes = false; held = undefined; };
+      const tell = (target) => {
+        composes = true;
+        if (held !== undefined) target.dispatchEvent(new CompositionEvent("compositionupdate", { data: held }));
+      };
+      // In case a browser edits with no `beforeinput`, or one that hides that it composes.
+      addEventListener("input", ({ target, inputType }) => {
+        if (!composes && inputType === "insertCompositionText") tell(target);
+      }, true);
+      // WebKit deletes a range before `compositionstart`, so this can't wait for it.
+      addEventListener("compositionend", reset, true);
+      addEventListener("compositionstart", (event) => {
+        if (event.target === document) return;
+        reset();
+        // GPUI hears of no removal once it composes, which the first update
+        // tells it too. `src/web/start_word.rs` listens on the document.
+        event.stopPropagation();
+        document.dispatchEvent(new CompositionEvent("compositionstart"));
+      }, true);
+      addEventListener("compositionupdate", (event) => {
+        // Android's keyboards name the word that the caret is put in, in case
+        // they change it, and GPUI would type it. So this waits for an edit.
+        if (composes) return;
+        held = event.data;
+        event.stopPropagation();
+      }, true);
+      addEventListener("beforeinput", ({ target, data, isComposing }) => {
+        const { value, selectionStart: start, selectionEnd: end } = target;
+        const starts = isComposing && !composes;
+        const unheard = known[0] !== start || known[1] !== end;
+        const beginsAlike = !isComposing && data && data[0] === value[start];
+        if (start < end && (starts ? unheard : beginsAlike)) {
+          const removed = { value: value.slice(0, start) + value.slice(end), selectionStart: start, selectionEnd: start };
+          for (const name in removed) Object.defineProperty(target, name, { value: removed[name], configurable: true });
+          target.dispatchEvent(new InputEvent("input"));
+          for (const name in removed) delete target[name];
+        }
+        if (starts && data !== null) tell(target);
       }, true);
       const loading = document.getElementById("loading");
       try {

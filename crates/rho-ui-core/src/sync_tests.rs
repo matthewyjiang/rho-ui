@@ -882,3 +882,69 @@ fn reset(key: &str) -> SettingChange {
         key: SettingKey::new(key),
     }
 }
+
+/// A machine just added gets no setting that lets agents there do more
+/// without asking unless the user checks it: not a more permissive mode,
+/// nor another model to decide in Auto, nor Auto while that model isn't
+/// copied with it, which rho refuses.
+#[test]
+fn a_new_machine_is_not_made_more_permissive_unasked() {
+    const MODE: &str = "behavior.permission_mode";
+    const CLASSIFIER: &str = "internal_agents.permission-classifier";
+    let modes = ["plan", "supervised", "allow_edits", "auto", "bypass", "new"];
+    let checked = |from: &str, to: &str, classifier: Option<&str>| {
+        let mode = || SettingSpec {
+            key: SettingKey::new(MODE),
+            ..choice(&modes, "supervised")
+        };
+        let decider = || SettingSpec {
+            key: SettingKey::new(CLASSIFIER),
+            ..shell()
+        };
+        let mut set = vec![(MODE, text(from))];
+        set.extend(classifier.map(|name| (CLASSIFIER, text(name))));
+        let source = machine("laptop", vec![mode(), decider()], &set, Vec::new());
+        let set = [(MODE, text(to))];
+        let target = machine("box", vec![mode(), decider()], &set, Vec::new());
+        let checked = diff(&source, &target, &Secrets::none()).checked_for_new_machine();
+        let keys: Vec<String> = checked.into_iter().map(|key| key.id).collect();
+        keys
+    };
+    assert_eq!(checked("plan", "supervised", None), [MODE], "stricter");
+    for looser in ["allow_edits", "auto", "bypass", "new"] {
+        assert!(checked(looser, "supervised", None).is_empty(), "{looser}");
+    }
+    assert_eq!(checked("auto", "bypass", None), [MODE], "stricter");
+    assert!(
+        checked("auto", "bypass", Some("gpt")).is_empty(),
+        "Auto goes with its model"
+    );
+}
+
+/// Copying the rest of what the user checked leaves out a mode that has
+/// become more permissive since they saw it.
+#[test]
+fn the_rest_of_a_copy_keeps_only_the_loosening_the_user_saw() {
+    const MODE: &str = "behavior.permission_mode";
+    let modes = ["plan", "supervised", "allow_edits", "auto", "bypass"];
+    let holding = |label: &str, mode: &str| {
+        let spec = SettingSpec {
+            key: SettingKey::new(MODE),
+            ..choice(&modes, "supervised")
+        };
+        machine(label, vec![spec], &[(MODE, text(mode))], Vec::new())
+    };
+    let differs = |mode: &str| {
+        diff(
+            &holding("laptop", mode),
+            &holding("box", "supervised"),
+            &Secrets::none(),
+        )
+    };
+    let was = differs("allow_edits");
+    let checked: BTreeSet<RowKey> = was.rows().map(|row| row.key.clone()).collect();
+    assert_eq!(was.still_checked_for_new_machine(&was, &checked), checked);
+    assert!(differs("bypass")
+        .still_checked_for_new_machine(&was, &checked)
+        .is_empty());
+}

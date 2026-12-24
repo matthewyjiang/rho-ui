@@ -43,7 +43,7 @@ pub(super) fn question(asked: &mut [Asked], asking: Asking, now: i64) -> ListedL
         .filter(|one| matches!(one.folder.loss, Loss::Leftover { .. }))
         .count();
     let one = if leftovers == 0 { "worktree" } else { "folder" };
-    let all = counted(u64::try_from(asked.len()).unwrap_or(u64::MAX), one);
+    let all = counted(asked.len(), one);
     let single = asked.len() == 1;
     let (title, consequence) = match asking {
         Asking::Picked => (

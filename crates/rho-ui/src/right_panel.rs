@@ -697,6 +697,12 @@ impl RightPanel {
         }
     }
 
+    /// Whether a terminal is open, in any session.
+    pub(crate) fn has_terminal(&self) -> bool {
+        let mut tabs = self.sets.values().flat_map(|set| &set.tabs);
+        tabs.any(|tab| matches!(tab, Tab::Terminal { .. }))
+    }
+
     /// Whether something in the panel has the keyboard. Asked before the
     /// panel changes, while the last frame still shows what had it.
     pub(crate) fn has_keyboard(&self, window: &Window, cx: &App) -> bool {

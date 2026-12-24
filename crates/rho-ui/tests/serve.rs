@@ -8,7 +8,7 @@ use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
     net::{Shutdown, TcpListener, TcpStream},
     os::unix::ffi::OsStrExt as _,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, ChildStderr, Command, Stdio},
     sync::{Arc, Condvar, Mutex},
 };
@@ -18,22 +18,35 @@ use rho_ui_core::{
     fake_daemon::{write_program, Answers, FakeDaemon, FakeUpdate, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
-        wire::{self, SettingsFile, StateWrite},
-        SharedNews, SharedState, NO_SERVER,
+        wire::{self, Holds, RestartState, SettingsFile, StateWrite, UpdateAsk, UpdateStatus},
+        NoUpdate, ServerUpdate, SharedNews, SharedState, NO_SERVER,
     },
     Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate, GuestPackError,
-    GuestPackSource, OpenWith, Redial, RhoInstall, Runtime, ServerTarget, UpdateProgress,
+    GuestPackSource, OfferState, OpenWith, Redial, RhoInstall, Runtime, ServerTarget,
+    UpdateProgress,
 };
+
+fn page_protocols(token: &str, version: &str) -> String {
+    format!(
+        "Sec-WebSocket-Protocol: {}, {}",
+        wire::token_protocol(token),
+        wire::version_protocol(version)
+    )
+}
 
 /// `rho-ui serve`, running until dropped.
 struct Server {
     child: Child,
     /// Its stderr, kept open so its later messages have somewhere to go.
-    _stderr: BufReader<ChildStderr>,
+    stderr: Option<BufReader<ChildStderr>>,
     /// As `127.0.0.1:PORT`.
     address: String,
     token: String,
+    version: &'static str,
 }
+
+/// This rho-ui's version, as its page names it.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 impl Drop for Server {
     fn drop(&mut self) {
@@ -47,10 +60,19 @@ impl Server {
     /// shell, and a web build of one page, and reads the address and token
     /// it prints.
     fn start(home: &Path) -> Self {
+        let program = Command::new(env!("CARGO_BIN_EXE_rho-ui"));
+        Self::run(program, home, VERSION)
+    }
+
+    /// Starts `program`, a rho-ui of `version`, so.
+    fn run(mut program: Command, home: &Path, version: &'static str) -> Self {
         let web = home.join("web");
         std::fs::create_dir_all(&web).expect("a web build folder");
         std::fs::write(web.join("index.html"), "<p>rho-ui</p>").expect("a page");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rho-ui"))
+        for file in ["rho-ui.js", "rho-ui_bg.wasm"] {
+            std::fs::write(web.join(file), "the page's program").expect("its program");
+        }
+        let mut child = program
             .args(["serve", "--port", "0", "--web"])
             .arg(&web)
             .env_clear()
@@ -60,6 +82,8 @@ impl Server {
             .env("PATH", format!("{}/bin:/usr/bin:/bin", home.display()))
             .env("HOME", home)
             .env("SHELL", "/bin/sh")
+            // Not for this build itself: it would look for a release on GitHub.
+            .envs((version != VERSION).then_some(("RHO_UI_PRETEND_RELEASE", version)))
             .stderr(Stdio::piped())
             .spawn()
             .expect("rho-ui serve starts");
@@ -76,21 +100,46 @@ impl Server {
         Self {
             address: address.to_owned(),
             token: token.to_owned(),
+            version,
             child,
-            _stderr: stderr,
+            stderr: Some(stderr),
         }
     }
 
     fn target(&self) -> ServerTarget {
-        ServerTarget::new(format!("http://{}", self.address), &self.token)
+        ServerTarget::new(
+            format!("http://{}", self.address),
+            &self.token,
+            self.version,
+        )
     }
 
     /// Sends `request` (headers, without the blank line that ends them) and
     /// returns the response's status line and headers. It reads only to
     /// the headers' end: the connection stays open, kept alive or upgraded.
     fn http(&self, request: &str) -> String {
+        self.http_at(&self.address, request)
+    }
+
+    /// [`Self::http`], with `host` as the `Host` it names.
+    fn http_at(&self, host: &str, request: &str) -> String {
+        self.request(host, request).0
+    }
+
+    fn upgrade(&self, host: &str, path: &str, headers: &[&str]) -> (String, TcpStream) {
+        self.request(
+            host,
+            &format!(
+                "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}",
+                headers.join("\r\n")
+            ),
+        )
+    }
+
+    fn request(&self, host: &str, request: &str) -> (String, TcpStream) {
         let mut stream = TcpStream::connect(&self.address).expect("the server listens");
-        write!(stream, "{request}\r\nHost: {}\r\n\r\n", self.address).expect("a request");
+        write!(stream, "{request}\r\nHost: {host}\r\n\r\n").expect("a request");
         let mut response = Vec::new();
         let mut byte = [0];
         while !response.ends_with(b"\r\n\r\n") {
@@ -99,7 +148,10 @@ impl Server {
                 _ => break,
             }
         }
-        String::from_utf8_lossy(&response).trim_end().to_owned()
+        (
+            String::from_utf8_lossy(&response).trim_end().to_owned(),
+            stream,
+        )
     }
 
     /// The same, with its body, once the server closes the connection.
@@ -197,7 +249,8 @@ fn a_daemon_through_the_server_runs_sessions_and_scripts_on_its_machine() {
 /// other server on the host; a WebSocket must offer the token as its
 /// subprotocol, which the server names back, and come from a page this
 /// server served, not one of another server on the machine, nor one that
-/// shows this page in a frame.
+/// shows this page in a frame. And the page must be of the server's own
+/// version, as one from before an update still holds the token.
 #[test]
 fn only_a_page_holding_the_token_reaches_the_server() {
     let dir = tempfile::tempdir().expect("a temporary directory");
@@ -206,57 +259,76 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     install_rho(&home, &fake);
     let server = Server::start(&home);
     let ours = format!("Origin: http://{}", server.address);
-    let protocol = |token: &str| format!("Sec-WebSocket-Protocol: {}", wire::token_protocol(token));
-    let upgrade_at = |path: &str, headers: &[&str]| {
-        server.http(&format!(
-            "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}",
-            headers.join("\r\n")
-        ))
-    };
-    let upgrade = |headers: &[&str]| upgrade_at(wire::SCRIPT, headers);
-
+    let protocol = |token: &str| page_protocols(token, VERSION);
     let page = server.http("GET / HTTP/1.1");
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(!page.to_ascii_lowercase().contains("set-cookie"), "{page}");
     assert!(page.contains("frame-ancestors 'none'"), "{page}");
-    for refused in [
-        upgrade(&[&ours]),
-        upgrade(&[&ours, &protocol("wrong")]),
-        upgrade(&[&ours, &format!("Cookie: rho-ui-token={}", server.token)]),
+    // What the page asks for makes no difference.
+    for path in [
+        wire::SSH,
+        wire::SCRIPT,
+        wire::SOCKET,
+        wire::STATE,
+        wire::PULSE,
+        wire::UPDATE,
     ] {
-        assert!(refused.starts_with("HTTP/1.1 401"), "{refused}");
+        let cookie = format!("Cookie: rho-ui-token={}", server.token);
+        let elsewhere = "Origin: http://127.0.0.1:1";
+        let held = protocol(&server.token);
+        let unversioned = format!(
+            "Sec-WebSocket-Protocol: {}",
+            wire::token_protocol(&server.token)
+        );
+        let cases: [(&[&str], &str); 7] = [
+            (&[&ours], "401"),
+            (&[&ours, &protocol("wrong")], "401"),
+            (&[&ours, &cookie], "401"),
+            (&[elsewhere, &held], "403"),
+            (&[&held], "403"),
+            (&[&ours, &page_protocols(&server.token, "0.0.1")], "409"),
+            (&[&ours, &unversioned], "409"),
+        ];
+        for (headers, status) in cases {
+            let (refused, _) = server.upgrade(&server.address, path, headers);
+            assert!(
+                refused.starts_with(&format!("HTTP/1.1 {status}")),
+                "{path} {headers:?}: {refused}"
+            );
+        }
+        let (proxy, _) = server.upgrade("proxy.example", path, &[&ours, &held]);
+        assert!(proxy.starts_with("HTTP/1.1 403"), "{path}: {proxy}");
     }
-    for path in [wire::SOCKET, wire::STATE, wire::PULSE] {
-        let refused = upgrade_at(path, &[&ours, &protocol("wrong")]);
-        assert!(refused.starts_with("HTTP/1.1 401"), "{path}: {refused}");
-    }
-    let elsewhere = upgrade(&["Origin: http://127.0.0.1:1", &protocol(&server.token)]);
-    assert!(elsewhere.starts_with("HTTP/1.1 403"), "{elsewhere}");
-    let accepted = upgrade(&[&ours, &protocol(&server.token)]);
-    assert!(accepted.starts_with("HTTP/1.1 101"), "{accepted}");
-    assert!(
-        accepted
-            .to_ascii_lowercase()
-            .contains(&protocol(&server.token).to_ascii_lowercase()),
-        "{accepted}"
+    let (accepted, _) = server.upgrade(
+        &server.address,
+        wire::SCRIPT,
+        &[&ours, &protocol(&server.token)],
     );
+    assert!(accepted.starts_with("HTTP/1.1 101"), "{accepted}");
+    let named = format!(
+        "sec-websocket-protocol: {}",
+        wire::token_protocol(&server.token)
+    );
+    assert!(accepted.to_ascii_lowercase().contains(&named), "{accepted}");
 
+    let ssh = home.join(".ssh");
+    std::fs::create_dir_all(&ssh).expect("the server's SSH directory");
+    std::fs::write(ssh.join("config"), "Host workstation\n").expect("an alias");
+    assert_eq!(
+        block_on(server.target().ssh(None)).expect("aliases for the server's page"),
+        ["workstation"]
+    );
     for token in ["wrong", ""] {
-        let target = ServerTarget::new(format!("http://{}", server.address), token);
+        let target = ServerTarget::new(format!("http://{}", server.address), token, VERSION);
+        assert!(matches!(
+            block_on(target.ssh(None)),
+            Err(wire::SshProblem::Failed(_))
+        ));
         let refused = block_on(Daemon::connect(DaemonTarget::Server(target)))
             .map(|_| ())
             .expect_err("the server refuses the token");
         assert_eq!(refused.redial(), Redial::Cut, "{refused:?}");
     }
-    // A browser doesn't say that a WebSocket was refused, so a page asks.
-    let asked = |token: &str| {
-        server.http(&format!(
-            "HEAD /pulse HTTP/1.1\r\nAuthorization: Bearer {token}"
-        ))
-    };
-    assert!(asked("wrong").starts_with("HTTP/1.1 401"));
-    assert!(!asked(&server.token).starts_with("HTTP/1.1 401"));
     // The page tries a server that is away again, and one that refused it
     // only when asked.
     let target = DaemonTarget::Server(server.target());
@@ -295,6 +367,83 @@ fn the_page_a_sign_in_comes_back_to_repeats_nothing() {
     }
     let posted = server.http("POST /oauth/callback HTTP/1.1\r\nContent-Length: 0");
     assert!(posted.starts_with("HTTP/1.1 405"), "{posted}");
+}
+
+/// A browser doesn't say why a WebSocket was refused, so a page asks. With
+/// the key it hears that a proxy changed `Host`, before anything of the
+/// version, and then whether its version is the server's.
+#[test]
+fn a_page_with_the_key_hears_why_it_cant_connect() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(&dir.path().join("home"));
+    let answer = |host: &str, version: &str| {
+        let request = format!(
+            "POST /pulse HTTP/1.1\r\nContent-Length: 0\r\nOrigin: http://{}\r\n\
+             Authorization: Bearer {}\r\n{}: {version}",
+            server.address,
+            server.token,
+            wire::VERSION_HEADER
+        );
+        server.http_at(host, &request).to_ascii_lowercase()
+    };
+    let asked =
+        |host: &str, version: &str| answer(host, version)["http/1.1 ".len()..][..3].to_owned();
+    assert_eq!(asked("backend:8765", VERSION), "403");
+    assert_eq!(asked("backend:8765", "0.0.1"), "403");
+    assert_eq!(asked(&server.address, "0.0.1"), "409");
+    assert_eq!(asked(&server.address, VERSION), "204");
+    // Or a proxy's own 403 would pass for it.
+    let marked = answer("backend:8765", VERSION);
+    assert!(marked.contains(wire::HOST_HEADER), "{marked}");
+    // Only a page of another version hears which databases the server reads.
+    let schema = |host: &str, version: &str| answer(host, version).contains(wire::SCHEMA_HEADER);
+    assert!(schema(&server.address, "0.0.1"));
+    assert!(!schema("backend:8765", "0.0.1"));
+    assert!(!schema(&server.address, VERSION));
+}
+
+/// Whoever lacks the key gets one and the same answer from `/pulse`,
+/// whatever origin, `Host` or version they name, so it tells them nothing
+/// of a proxy, nor the machine's version, name or address. No other site's
+/// page may read even that.
+#[test]
+fn pulse_tells_whoever_lacks_the_key_nothing_more() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let server = Server::start(&dir.path().join("home"));
+    let undated = |answer: String| {
+        let lines = answer.lines();
+        let kept = lines.filter(|line| !line.to_ascii_lowercase().starts_with("date:"));
+        kept.collect::<Vec<_>>().join("\n")
+    };
+    let ours = format!("http://{}", server.address);
+    let mut answers = Vec::new();
+    for key in ["", "Authorization: Bearer wrong\r\n"] {
+        for method in ["POST", "GET", "OPTIONS"] {
+            for host in [&*server.address, "backend:8765"] {
+                for origin in [&*ours, "https://evil.example", "null"] {
+                    for version in [VERSION, "0.0.1"] {
+                        let answer = server.http_at(
+                            host,
+                            &format!(
+                                "{method} /pulse HTTP/1.1\r\n{key}Origin: {origin}\r\n{}: {version}",
+                                wire::VERSION_HEADER
+                            ),
+                        );
+                        answers.push(undated(answer));
+                    }
+                }
+            }
+        }
+    }
+    let first = answers[0].to_ascii_lowercase();
+    assert!(first.starts_with("http/1.1 401"), "{first}");
+    assert!(!first.contains("access-control-"), "{first}");
+    assert!(!first.contains(VERSION), "{first}");
+    for told in [wire::SCHEMA_HEADER, wire::HOST_HEADER] {
+        assert!(!first.contains(told), "{first}");
+    }
+    answers.dedup();
+    assert_eq!(answers.len(), 1, "{answers:#?}");
 }
 
 /// How long a download may take to begin or end before a test fails: a
@@ -512,7 +661,7 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
     std::fs::write(&settings, "appearance = light\nmachine.box.ssh = box\n").expect("settings");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
 
     let shared = block_on(target.open_state()).expect("the state loads");
     // The file leaves out what is as by default; the page has it all.
@@ -539,8 +688,9 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
             trust_offs: 0,
         });
     }
-    drop(shared.writer);
-    block_on(shared.done.wait());
+    assert!(!shared.writer.saved_settings());
+    block_on(shared.writer.synced());
+    assert!(shared.writer.saved_settings());
 
     let db = rusqlite::Connection::open(home.join(".local/state/rho-ui/state.sqlite3"))
         .expect("the state database");
@@ -567,7 +717,7 @@ fn a_late_change_from_a_lost_connection_undoes_no_newer_one() {
     let home = dir.path().join("home");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
 
     let shared = block_on(target.open_state()).expect("the state loads");
     let write = |value: &str| {
@@ -791,7 +941,7 @@ fn an_update_through_the_server_goes_through_the_daemon_and_needs_the_key() {
     };
 
     for token in ["", "wrong"] {
-        let guest = ServerTarget::new(format!("http://{}", server.address), token);
+        let guest = ServerTarget::new(format!("http://{}", server.address), token, VERSION);
         let (refused, said) = update(guest);
         assert!(refused.is_err(), "{refused:?}");
         assert_eq!(said, []);
@@ -820,7 +970,7 @@ fn an_update_whose_heartbeat_ends_ends() {
     fake.hold(Answers::Updates);
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let (progress, mut said) = mpsc::unbounded();
     fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
     let (tell, told) = std::sync::mpsc::channel();
@@ -882,15 +1032,17 @@ fn settings(was: &str, text: &str) -> StateWrite {
 /// Waits until `page` hears that the settings file says `text`, and returns
 /// how many of its own changes that has.
 fn hears(page: &mut SharedState, text: &str) -> u64 {
-    block_on(async {
-        loop {
-            match page.news.next().await.expect("news of the settings") {
-                SharedNews::Settings { text: now, writes } if now == text => break writes,
-                SharedNews::Settings { .. } | SharedNews::HookTrust | SharedNews::Themes(_) => {}
-                other => panic!("no other news: {other:?}"),
-            }
+    block_on(heard(page, text))
+}
+
+async fn heard(page: &mut SharedState, text: &str) -> u64 {
+    loop {
+        match page.news.next().await.expect("news of the settings") {
+            SharedNews::Settings { text: now, writes } if now == text => break writes,
+            SharedNews::Settings { .. } | SharedNews::HookTrust | SharedNews::Themes(_) => {}
+            other => panic!("no other news: {other:?}"),
         }
-    })
+    }
 }
 
 /// A theme one page adds is a file in the server's folder, and every page
@@ -903,7 +1055,7 @@ fn a_theme_one_page_adds_reaches_every_page() {
     let folder = home.join(".config/rho-ui/themes");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let mut pages = [proxied, server.target()]
         .map(|target| block_on(target.open_state()).expect("the state loads"));
     assert_eq!(pages[0].themes_folder.as_deref(), folder.to_str());
@@ -956,7 +1108,7 @@ fn settings_go_between_themes_and_a_page_keeps_those_it_has() {
     std::fs::create_dir_all(&config).expect("a config folder");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let mut page = block_on(proxied.open_state()).expect("the state loads");
     let file = |name: &str| wire::ThemeFile {
         name: format!("{name}.json"),
@@ -1045,7 +1197,7 @@ fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
     std::fs::write(&file, on(100)).expect("settings");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let open = |target: ServerTarget| block_on(target.open_state()).expect("the state loads");
     let mut old = open(proxied);
     let mut other = open(server.target());
@@ -1106,7 +1258,7 @@ fn a_late_on_loses_to_a_newer_off() {
     std::fs::write(&file, off(100)).expect("settings");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let mut page = block_on(proxied.open_state()).expect("the state loads");
     let mut other = block_on(server.target().open_state()).expect("the state loads");
 
@@ -1276,7 +1428,7 @@ fn a_page_the_server_refused_is_told_that_nothing_is_saved() {
     let home = dir.path().join("home");
     let server = Server::start(&home);
     let proxy = Proxy::start(server.address.clone());
-    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
     let mut page = block_on(target.open_state()).expect("the state loads");
     let restarted = Server::start(&home);
     proxy.lead_to(&restarted.address);
@@ -1291,4 +1443,413 @@ fn a_page_the_server_refused_is_told_that_nothing_is_saved() {
     assert!(!page
         .writer
         .write(settings("ui_scale = 110\n", "ui_scale = 90\n")));
+    assert!(!page.writer.saved_settings());
+}
+
+/// What GitHub answers a server that looks for a release: version 99.0.0,
+/// whose install script puts the file `~/next` in the server's place.
+const GITHUB: &str = r#"#!/bin/sh
+for arg; do url=$arg; done
+case "$*" in
+  */releases/latest*) printf 'https://github.com/matthewyjiang/rho-ui/releases/tag/v99.0.0' ;;
+  */needs-rho*) printf '404: Not Found\n404' ;;
+  */install.sh*) cat <<'END'
+app=${RHO_UI_APP_DIR:+$RHO_UI_APP_DIR/Rho.app/Contents/MacOS}
+cp "$HOME/next" "${app:=$RHO_UI_INSTALL_DIR}/rho-ui.new"
+mv "$app/rho-ui.new" "$app/rho-ui"
+END
+  ;;
+esac
+"#;
+
+/// Where an install script puts `rho-ui` in `home`.
+fn installed_in(home: &Path) -> PathBuf {
+    home.join(if cfg!(target_os = "macos") {
+        "Applications/Rho.app/Contents/MacOS/rho-ui"
+    } else {
+        ".local/bin/rho-ui"
+    })
+}
+
+/// A `rho-ui serve` that updates itself: release 0.0.1 as an install script
+/// put it in `home`, whose update is the program `next`, and whose terminal
+/// has closed.
+fn updating_server(home: &Path, next: &str) -> Server {
+    let installed = installed_in(home);
+    std::fs::create_dir_all(installed.parent().expect("a folder")).expect("the program's folder");
+    // The test build is about 700 MB.
+    std::fs::hard_link(env!("CARGO_BIN_EXE_rho-ui"), &installed).expect("the program");
+    std::fs::create_dir_all(home.join("bin")).expect("a bin folder");
+    write_program(&home.join("bin/curl"), GITHUB);
+    write_program(&home.join("next"), next);
+    let mut server = Server::run(Command::new(installed), home, "0.0.1");
+    // As for one started over an ssh connection that is gone.
+    server.stderr = None;
+    server
+}
+
+/// A home on the file system of the build, which a program can be linked
+/// into.
+fn home_beside_the_build() -> tempfile::TempDir {
+    tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("a home")
+}
+
+/// Waits until the server tells `page` a status `wanted` finds.
+async fn told(page: &mut ServerUpdate, wanted: impl Fn(&UpdateStatus) -> bool) {
+    while !wanted(&page.next().await.expect("the server goes on")) {}
+}
+
+fn offers(status: &UpdateStatus, state: &OfferState) -> bool {
+    status
+        .offer
+        .as_ref()
+        .is_some_and(|offer| offer.latest == "99.0.0" && offer.state == *state)
+}
+
+/// Opening the writer waits for the reader. Keep the test's deadline live
+/// if the request fails before opening the pipe.
+async fn hold_reader(path: PathBuf) -> std::fs::File {
+    let (send, opened) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(std::fs::File::create(path));
+    });
+    opened.await.expect("the writer ran").expect("a reader")
+}
+
+/// While a restart waits for one script, hold an alias lookup in the
+/// server's config and a sign-in in `ssh -G`. Only the sign-in counts.
+async fn wait_for_login(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
+    let origin = format!("Origin: http://{}", server.address);
+    let offered = page_protocols(&server.token, server.version);
+    let path = format!("{}?machine=workstation", wire::SSH);
+    let (status, _idle) = server.upgrade(&server.address, &path, &[&origin, &offered]);
+    assert!(status.starts_with("HTTP/1.1 101"), "{status}");
+
+    let config = home.join(".ssh/config");
+    let login = home.join("login");
+    std::fs::create_dir_all(home.join(".ssh")).expect("an SSH directory");
+    let made = Command::new("mkfifo").args([&config, &login]).status();
+    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    write_program(
+        &home.join("bin/ssh"),
+        "#!/bin/sh\nexec cat \"$HOME/login\"\n",
+    );
+    let target = server.target();
+    let aliases = std::thread::spawn(move || block_on(target.ssh(None)));
+    let listing = hold_reader(config).await;
+    let remote = server.target().with_machine("workstation");
+    let attempt = std::thread::spawn(move || block_on(remote.ssh(None)));
+    let signing_in = hold_reader(login).await;
+
+    for page in &mut *pages {
+        told(page, |status| {
+            status.restart == RestartState::Waiting { scripts: 2 }
+        })
+        .await;
+    }
+    drop(signing_in);
+    let signed_in = attempt.join().expect("sign-in");
+    assert!(signed_in.is_err(), "`ssh -G` printed nothing");
+    for page in pages {
+        told(page, |status| {
+            status.restart == RestartState::Waiting { scripts: 1 }
+        })
+        .await;
+    }
+    drop(listing);
+    let listed = aliases.join().expect("alias lookup");
+    assert_eq!(listed, Ok(Vec::new()), "the config is empty");
+}
+
+/// [`wait_for_login`], failing rather than hanging if it never ends.
+async fn count_only_logins(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
+    let login = Box::pin(wait_for_login(server, home, pages));
+    // timing-ok: failure bound for the SSH rendezvous, not synchronization
+    let deadline = async_io::Timer::after(DOWNLOAD_WAIT);
+    assert!(
+        matches!(
+            futures::future::select(login, deadline).await,
+            futures::future::Either::Left(_)
+        ),
+        "restart didn't count just the script and the sign-in"
+    );
+}
+
+/// A page has the server install the release that is out and restart into
+/// it. The server goes on as the new version in the same process, at the
+/// same address, with the same key, which is in no environment, neither the
+/// server's nor that of what it starts; nor does a script get the
+/// descriptors that carried it over, or their numbers. A script that still
+/// runs holds it back until a page says not to wait, and ends with it.
+#[test]
+fn the_server_restarts_into_an_update_with_the_same_address_and_key() {
+    let home = home_beside_the_build();
+    let next = format!(
+        "#!/bin/sh\nRHO_UI_PRETEND_RELEASE=99.0.0 exec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_rho-ui")
+    );
+    let mut server = updating_server(home.path(), &next);
+    let old = server.target();
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(home.path(), &fake);
+    let connect = |target| block_on(Daemon::connect(DaemonTarget::Server(target)));
+    let (daemon, _old_events) = connect(old.clone()).expect("a page of the old version");
+    let run = |daemon: &Daemon, script: &str| {
+        let link = daemon.link().expect("the server's link");
+        let said = block_on(link.run_script(script, &[""; 0])).expect("a script runs");
+        String::from_utf8_lossy(&said).into_owned()
+    };
+    // Not a fixed number: what started this test may have left some open.
+    let open = "ls /dev/fd | wc -l";
+    let before = run(&daemon, open);
+    let link = daemon.link().expect("the server's link").clone();
+    let running = home.path().join("running");
+    let made = Command::new("mkfifo").arg(&running).status();
+    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    let script = std::thread::spawn(move || {
+        block_on(link.run_script("echo $$ >\"$HOME/running\"; exec sleep 1000", &[""; 0]))
+    });
+    let running = std::fs::read_to_string(running).expect("the script runs");
+    block_on(async {
+        let mut pages = [
+            old.open_update().await.expect("a page"),
+            old.open_update().await.expect("another page"),
+        ];
+        for page in &mut pages {
+            told(page, |status| offers(status, &OfferState::Available)).await;
+        }
+        for page in &pages {
+            page.ask(UpdateAsk::Install);
+        }
+        for page in &mut pages {
+            told(page, |status| offers(status, &OfferState::Installed)).await;
+        }
+        // Each hears what the other holds, not what it holds itself.
+        let holds = Holds {
+            unsaved: true,
+            terminal: false,
+        };
+        pages[0].ask(UpdateAsk::Holds(holds));
+        told(&mut pages[1], |status| status.others == holds).await;
+        pages[1].ask(UpdateAsk::Holds(Holds {
+            unsaved: false,
+            terminal: true,
+        }));
+        let terminal_alone =
+            |status: &UpdateStatus| status.others.terminal && !status.others.unsaved;
+        told(&mut pages[0], terminal_alone).await;
+        pages[0].ask(UpdateAsk::Holds(Holds::default()));
+        told(&mut pages[1], |status| status.others == Holds::default()).await;
+        for page in &pages {
+            page.ask(UpdateAsk::Restart { now: false });
+        }
+        for page in &mut pages {
+            let waiting = RestartState::Waiting { scripts: 1 };
+            told(page, |status| status.restart == waiting).await;
+        }
+        count_only_logins(&server, home.path(), &mut pages).await;
+        pages[0].ask(UpdateAsk::Restart { now: true });
+        for page in &mut pages {
+            told(page, |status| status.restart == RestartState::Restarting).await;
+            page.ask(UpdateAsk::Ready);
+        }
+        for page in &mut pages {
+            assert_eq!(page.next().await, None, "the old server is gone");
+        }
+    });
+    assert!(
+        matches!(server.child.try_wait(), Ok(None)),
+        "the process goes on"
+    );
+    let ended = script.join().expect("no panic");
+    assert!(ended.is_err(), "the script ended with the old server");
+
+    // The page from before still has the key, and is of another version.
+    let refused = block_on(old.open_update()).expect_err("an old page");
+    assert!(
+        matches!(refused, NoUpdate::Updated { schema: Some(_) }),
+        "{refused:?}"
+    );
+    // The new server answered, so the old one has collected its scripts.
+    let alive = Command::new("kill").args(["-0", running.trim()]).output();
+    assert!(!alive.expect("kill runs").status.success(), "{running}");
+    server.version = "99.0.0";
+    let (daemon, _events) = connect(server.target()).expect("a page of the new version");
+    // The environment the server was started in.
+    let servers = run(
+        &daemon,
+        "ps -Eww -o command= -p $PPID; tr '\\0' '\\n' </proc/$PPID/environ; :",
+    );
+    assert!(servers.contains("RELEASE=99.0.0"), "{servers}");
+    assert!(!servers.contains(&server.token), "the key is in: {servers}");
+    let said = run(&daemon, "env");
+    assert!(!said.contains(&server.token), "the key is in: {said}");
+    assert!(!said.contains("HANDOVER"), "{said}");
+    assert_eq!(run(&daemon, open), before, "files a script holds open");
+}
+
+/// Whether `command` installs the version that [`updating_server`] runs.
+fn puts_old_back(command: Option<&String>) -> bool {
+    command.is_some_and(|command| command.contains("RHO_UI_VERSION=0.0.1"))
+}
+
+/// With a program that failed in the server's place in `home`, `page` hears
+/// the command that puts the old one back, also after more installs that
+/// fail, of the program `never` and of none, until someone has run it.
+async fn hears_the_command_until_it_ran(
+    page: &mut ServerUpdate,
+    server: &Server,
+    home: &Path,
+    never: &str,
+) {
+    // What goes back now is the one that failed, not the old one.
+    write_program(&home.join("next"), never);
+    page.ask(UpdateAsk::Install);
+    told(page, |status| {
+        let state = status.offer.as_ref().map(|offer| &offer.state);
+        matches!(state, Some(OfferState::Failed { why, command })
+            if why.contains("no such library") && puts_old_back(command.as_ref()))
+    })
+    .await;
+    // Nor does an install that fails hide that one.
+    std::fs::remove_file(home.join("next")).expect("the update");
+    page.ask(UpdateAsk::Install);
+    told(page, |status| {
+        let state = status.offer.as_ref().map(|offer| &offer.state);
+        matches!(state, Some(OfferState::Failed { why, command })
+            if !why.contains("no such library") && puts_old_back(command.as_ref()))
+    })
+    .await;
+    // Once someone ran the command, it goes; a page that opens
+    // has the server look.
+    let old = format!(
+        "#!/bin/sh\nexec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_rho-ui")
+    );
+    write_program(&installed_in(home), &old);
+    *page = server.target().open_update().await.expect("a page");
+    told(page, |status| {
+        let state = status.offer.as_ref().map(|offer| &offer.state);
+        matches!(state, Some(OfferState::Failed { command: None, .. }))
+    })
+    .await;
+    // Nor does an install that fails bring it back, not even
+    // until the server looks again.
+    let offline = "#!/bin/sh\necho 'no network' >&2\nexit 22\n";
+    write_program(&home.join("bin/curl"), offline);
+    page.ask(UpdateAsk::Install);
+    told(page, |status| {
+        let state = status.offer.as_ref().map(|offer| &offer.state);
+        let Some(OfferState::Failed { why, command }) = state else {
+            return false;
+        };
+        assert_eq!(*command, None, "{why}");
+        why.contains("no network")
+    })
+    .await;
+}
+
+/// Settings that a page wrote with the interface at `scale` percent.
+fn scaled(scale: u32) -> String {
+    format!("ui_scale = {scale}\n")
+}
+
+/// After a restart that failed, `old`, a page from before it, and a new page
+/// each save their first change: the server doesn't take one for the other.
+async fn an_old_and_a_new_page_both_save(mut old: SharedState, server: &Server, file: &Path) {
+    old.writer.write(settings(&scaled(100), &scaled(110)));
+    heard(&mut old, &scaled(110)).await;
+    let new = server.target().open_state().await.expect("a new page");
+    new.writer.write(settings(&scaled(110), &scaled(125)));
+    drop(new.writer);
+    new.done.wait().await;
+    let saved = std::fs::read_to_string(file).expect("settings");
+    assert_eq!(saved, scaled(125), "the new page's change");
+}
+
+/// An update that can't take over leaves the old server serving as before:
+/// one that doesn't start, or isn't newer, is never offered to restart into,
+/// and the old program goes back in its place, so the server's next start
+/// works. One that starts only for its trials ends the pages' connections
+/// alone, and the page hears how to get the old one back. The server still
+/// outlives a script that ends before it has read its input.
+#[test]
+fn an_update_that_cant_take_over_leaves_the_old_server_serving() {
+    // It is tried once installed, and again before the restart.
+    let twice = format!(
+        "#!/bin/sh\n[ -e \"$0.tried\" ] && chmod -x \"$0\"\n: >\"$0.tried\"\nRHO_UI_PRETEND_RELEASE=99.0.0 exec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_rho-ui")
+    );
+    let never = "#!/bin/sh\necho 'no such library' >&2\nexit 1\n";
+    let older = format!(
+        "#!/bin/sh\nRHO_UI_PRETEND_RELEASE=0.0.0 exec '{}' \"$@\"\n",
+        env!("CARGO_BIN_EXE_rho-ui")
+    );
+    for (next, said, passes_trials) in [
+        (never, "no such library", false),
+        (&older, "is 0.0.0", false),
+        (&twice, "denied", true),
+    ] {
+        let home = home_beside_the_build();
+        let server = updating_server(home.path(), next);
+        let fake = FakeDaemon::start(Script::default());
+        install_rho(home.path(), &fake);
+        let file = home.path().join(".config/rho-ui/settings");
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
+        std::fs::write(&file, scaled(100)).expect("settings");
+        block_on(async {
+            // The second page, so the second connection after the restart
+            // would be taken for it if the server counted anew.
+            let open = || async { server.target().open_state().await.expect("the state") };
+            drop(open().await);
+            let second = open().await;
+            let mut page = server.target().open_update().await.expect("a page");
+            told(&mut page, |status| offers(status, &OfferState::Available)).await;
+            page.ask(UpdateAsk::Install);
+            if passes_trials {
+                told(&mut page, |status| offers(status, &OfferState::Installed)).await;
+                page.ask(UpdateAsk::Restart { now: true });
+            }
+            let (why, command) = loop {
+                let Some(status) = page.next().await else {
+                    // The server ended its connections before it knew.
+                    page = server.target().open_update().await.expect("it goes on");
+                    continue;
+                };
+                let restarts = status.restart != RestartState::Idle;
+                assert!(!restarts || passes_trials, "{status:?}");
+                if status.restart == RestartState::Restarting {
+                    page.ask(UpdateAsk::Ready);
+                }
+                if let Some(OfferState::Failed { why, command }) =
+                    status.offer.map(|offer| offer.state)
+                {
+                    break (why, command);
+                }
+            };
+            assert!(why.contains(said), "{why}");
+            let on_disk = std::fs::metadata(installed_in(home.path())).expect("a program");
+            let old = std::fs::metadata(env!("CARGO_BIN_EXE_rho-ui")).expect("the build");
+            assert_eq!(on_disk.len() == old.len(), !passes_trials, "{why}");
+            assert_eq!(
+                puts_old_back(command.as_ref()),
+                passes_trials,
+                "{why}: {command:?}"
+            );
+            if passes_trials {
+                an_old_and_a_new_page_both_save(second, &server, &file).await;
+                hears_the_command_until_it_ran(&mut page, &server, home.path(), never).await;
+            }
+            let (daemon, _events) = Daemon::connect(DaemonTarget::Server(server.target()))
+                .await
+                .expect("the old server");
+            let link = daemon.link().expect("the server's link");
+            // More than a pipe holds.
+            let unread = format!("exit 0\n: {}", "x".repeat(1 << 20));
+            for _ in 0..2 {
+                let ended = link.run_script(&unread, &[""; 0]).await;
+                ended.expect("the server outlives the script");
+            }
+        });
+    }
 }

@@ -157,7 +157,7 @@ enum Phase {
     Closed,
 }
 
-struct Export {
+pub(super) struct Export {
     binding: Rc<Binding>,
     _watches: [Subscription; 2],
     dialog: Option<DialogId>,
@@ -167,6 +167,11 @@ struct Export {
 }
 
 impl Export {
+    /// Whether the conversation is on its way.
+    pub(super) fn is_saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving { .. })
+    }
+
     fn dismissible(&self) -> bool {
         !matches!(self.phase, Phase::Publishing)
     }

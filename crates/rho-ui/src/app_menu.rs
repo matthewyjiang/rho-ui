@@ -8,7 +8,7 @@ use gpui_kit::{App, KeyBinding, Menu, MenuItem, OsAction, SystemMenuType};
 
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextTurn,
-    OpenSettings, PreviousTurn, Quit, SearchSessions, ShowCommands, ToggleRightPanel,
+    OpenSettings, PreviousTurn, Quit, SearchSessions, ShowCommands, ShowProject, ToggleRightPanel,
     ToggleSidebar,
 };
 
@@ -84,6 +84,7 @@ pub(crate) fn install(cx: &mut App) {
             MenuItem::action("Back", GoBack),
             MenuItem::action("Focus Prompt", FocusPrompt),
             MenuItem::action("Filter Sessions", FilterSessions),
+            MenuItem::action("Show Project", ShowProject),
             MenuItem::action("Previous Turn", PreviousTurn),
             MenuItem::action("Next Turn", NextTurn),
             MenuItem::separator(),

@@ -8,7 +8,7 @@ Opened from the Finder or a Linux app menu, Rho UI doesn't get your shell's `PAT
 
 ## A machine won't connect over ssh
 
-Run `ssh HOST` in a terminal. It must sign in without asking anything: add a key with a passphrase to your agent with `ssh-add`, and put the host's key in `known_hosts`. Jump hosts aren't supported yet. See [Remote machines](./machines).
+Run `ssh HOST` in a terminal. Accept the host key if asked. It must then sign in by itself: copy your key with `ssh-copy-id HOST`, or `ssh-add` one with a passphrase. Jump hosts aren't supported yet. See [Remote machines](./machines).
 
 ## A remote daemon dies when Rho UI disconnects
 

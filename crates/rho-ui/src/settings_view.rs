@@ -24,6 +24,7 @@ mod configured;
 mod controls;
 mod custom_themes;
 mod detailed;
+mod exit;
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -129,6 +130,8 @@ pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
+    /// The page to add a machine, on Machines.
+    AddMachine,
     /// Add forge… on Source control, over the page.
     AddForge(AddForge),
 }
@@ -148,8 +151,10 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
-        if start == Start::HookTrust {
-            view.reveal_hook_trust(cx);
+        match start {
+            Start::HookTrust => view.reveal_hook_trust(cx),
+            Start::AddMachine => view.start_add_machine(cx),
+            Start::FirstPage | Start::AddForge(_) => {}
         }
         view
     });
@@ -1111,6 +1116,7 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
 
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
+const MACHINES_PAGE: usize = 2;
 const PROVIDERS_PAGE: usize = 5;
 const WORKTREES_PAGE: usize = 7;
 

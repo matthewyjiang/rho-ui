@@ -11,7 +11,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogEntrance, DialogFooter},
     h_flex,
-    input::{InputEvent, Textarea, TextareaState},
+    input::{InputEvent, TextareaState},
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
@@ -22,6 +22,8 @@ use rho_ui_core::{paste_mcp_config, McpRuns, McpServerDraft, PasteError};
 
 use super::edit::{self, Opened, Where};
 use crate::design::space;
+use crate::typed::{textarea, waits_while, OnRestart, Waits};
+use crate::words::counted;
 
 /// The dialog's width, in rems: a README's snippet without wrapping.
 const WIDTH_REMS: f32 = 34.;
@@ -33,6 +35,7 @@ const ROWS: (usize, usize) = (6, 14);
 struct PasteConfig {
     target: Option<Where>,
     text: Entity<TextareaState>,
+    waits: Waits,
     _edits: Subscription,
 }
 
@@ -51,6 +54,9 @@ pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
             }
         }),
         text: text.clone(),
+        waits: waits_while(cx, |this: &PasteConfig, cx| {
+            !this.text.read(cx).value().trim().is_empty()
+        }),
     });
     let initial_focus = Cell::new(true);
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
@@ -104,8 +110,7 @@ fn found(drafts: &[McpServerDraft]) -> String {
     let count = first.values.len();
     let plural = |noun: &str| match count {
         0 => format!("no {noun}s"),
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
+        n => counted(n, noun),
     };
     let how = match first.runs {
         McpRuns::Command => format!("a command with {}", plural("variable")),
@@ -136,7 +141,7 @@ impl Render for PasteConfig {
                 gpui_kit::div()
                     .id("mcp-paste-text")
                     .test_support()
-                    .child(Textarea::new(&self.text)),
+                    .child(textarea(&self.text, OnRestart::Waits(&self.waits))),
             )
             .children(status.map(|(said, color, icon)| {
                 h_flex()

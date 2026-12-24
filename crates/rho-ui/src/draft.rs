@@ -655,8 +655,7 @@ impl DraftView {
             .map(|trouble| trouble.why.message.as_str())
     }
 
-    /// Where the session will work, for UI tests.
-    #[cfg(test)]
+    /// Where the session will work.
     pub(crate) fn checkout(&self, cx: &App) -> Checkout {
         self.picker.read(cx).checkout(cx)
     }
@@ -1902,7 +1901,11 @@ impl DraftView {
             }
         };
         let view = cx.entity().downgrade();
-        let mut title_bar = TitleBar::new(&projects, title);
+        let machine = self.machines.read(cx).tag(&self.cwd.machine);
+        let mut title_bar = TitleBar::new(&projects, title, machine);
+        if self.kind == Kind::Session && self.checkout(cx) == Checkout::NewWorktree {
+            title_bar = title_bar.in_new_worktree();
+        }
         if self.picker.read(cx).has_projects(cx) {
             title_bar = title_bar.on_change_project(move |window, cx| {
                 let _ = view.update(cx, |draft, cx| draft.choose_project(window, cx));

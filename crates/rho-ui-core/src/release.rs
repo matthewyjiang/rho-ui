@@ -15,6 +15,10 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use tempfile::TempDir;
+
+#[cfg(unix)]
+use crate::link::quote;
 use crate::{
     platform,
     rho_install::{on_own_thread, output, succeeded},
@@ -56,6 +60,77 @@ pub struct Installation {
     /// The install script's setting that puts a release where `exe` is,
     /// and the folder it names.
     dir: (&'static str, PathBuf),
+}
+
+/// What tells one program file at an [`Installation`]'s path from the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProgramFile {
+    written: SystemTime,
+    length: u64,
+}
+
+/// The folder an install keeps the program it replaces in, beside it. Only
+/// an install that holds the lock there uses the name.
+const KEPT: &str = ".rho-ui.before";
+
+/// What an install replaced, which goes back in its place when this is
+/// dropped, unless the new program is accepted. It holds the lock on the
+/// folder installed into, so no other rho-ui installs there meanwhile.
+#[derive(Debug)]
+#[must_use = "dropping it undoes the install"]
+pub struct Replaced {
+    installation: Installation,
+    /// The program that the install put there.
+    new: Option<ProgramFile>,
+    /// The folder with what was there before, as `old`; `None` if it
+    /// couldn't be kept, or needn't go back. Removed before the lock is let
+    /// go of.
+    kept: Option<TempDir>,
+    lock: Option<File>,
+}
+
+impl Replaced {
+    /// Leaves the new program in place for good.
+    pub fn accept(mut self) {
+        self.kept = None;
+    }
+}
+
+impl Drop for Replaced {
+    fn drop(&mut self) {
+        let Some(kept) = self.kept.take() else {
+            return;
+        };
+        // Not over what a script run by hand put there since.
+        if self.installation.program_file() == self.new {
+            let _ = put_in_place(&kept.path().join("old"), &self.installation.placed());
+        }
+    }
+}
+
+/// Moves the program `old` to `placed`, in the place of what is there, if
+/// anything is: at no moment is none there.
+#[cfg(not(target_os = "macos"))]
+fn put_in_place(old: &Path, placed: &Path) -> io::Result<()> {
+    fs::rename(old, placed)
+}
+
+/// Swaps the app `old` with the one at `placed`, or moves it there if none
+/// is: at no moment is none there. Fails on a disk that can't swap, as one
+/// that isn't APFS.
+#[cfg(target_os = "macos")]
+fn put_in_place(old: &Path, placed: &Path) -> io::Result<()> {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt as _};
+    if !placed.exists() {
+        return fs::rename(old, placed);
+    }
+    let old = CString::new(old.as_os_str().as_bytes())?;
+    let placed = CString::new(placed.as_os_str().as_bytes())?;
+    // SAFETY: both are strings that end in NUL and outlive the call.
+    match unsafe { libc::renamex_np(old.as_ptr(), placed.as_ptr(), libc::RENAME_SWAP) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// How the install scripts lay rho-ui out.
@@ -106,10 +181,75 @@ impl Installation {
         &self.exe
     }
 
+    /// What an install replaces: the program, or on macOS the whole app.
+    fn placed(&self) -> PathBuf {
+        if cfg!(target_os = "macos") {
+            self.dir.1.join("Rho.app")
+        } else {
+            self.exe.clone()
+        }
+    }
+
+    /// Keeps what is installed in [`KEPT`] too, as `old`. Call it with the
+    /// lock. `None` if it can't, or on Windows, where a program that runs
+    /// can't be removed later.
+    fn keep(&self) -> Option<TempDir> {
+        if cfg!(windows) {
+            return None;
+        }
+        // From an install that was killed.
+        let _ = fs::remove_dir_all(self.dir.1.join(KEPT));
+        let kept = tempfile::Builder::new()
+            .prefix(KEPT)
+            .rand_bytes(0)
+            .tempdir_in(&self.dir.1)
+            .ok()?;
+        let old = kept.path().join("old");
+        let made = if cfg!(target_os = "macos") {
+            // Clones the files where the disk can, and keeps the signature.
+            let mut copy = Command::new("/bin/cp");
+            copy.arg("-cpR").arg(self.placed()).arg(old);
+            output(&mut copy).is_ok_and(|output| output.status.success())
+        } else {
+            fs::hard_link(&self.exe, old).is_ok()
+        };
+        made.then_some(kept)
+    }
+
+    /// The command that installs release `version` here from a terminal.
+    #[cfg(unix)]
+    #[must_use]
+    pub fn command_for(&self, version: &semver::Version) -> String {
+        let (setting, dir) = &self.dir;
+        let dir = quote(&dir.to_string_lossy());
+        format!(
+            "curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | \
+             RHO_UI_VERSION={version} {setting}={dir} sh"
+        )
+    }
+
+    /// Tries whether this user may write where an install does, so one that
+    /// can't says so before its download.
+    ///
+    /// # Errors
+    ///
+    /// Says what to do instead if not.
+    fn check_writable(&self) -> Result<(), DaemonError> {
+        let dir = &self.dir.1;
+        tempfile::tempfile_in(dir).map(drop).map_err(|error| {
+            DaemonError::Unreachable(format!(
+                "Rho UI can't write to {}: {error}. Install the update from a terminal, as a \
+                     user who can",
+                dir.display()
+            ))
+        })
+    }
+
     /// Runs `script`, a release's install script, once no other rho-ui
     /// installs into the same folder; `waiting` is called if one does. If
     /// that one replaced the program meanwhile, its install stands for this
-    /// one too, and `script` doesn't run. Blocks until it ends.
+    /// one too, and `script` doesn't run. Blocks until it ends, and answers
+    /// with what it replaced.
     ///
     /// # Errors
     ///
@@ -118,27 +258,52 @@ impl Installation {
         &self,
         script: &mut Command,
         waiting: impl FnOnce(),
-    ) -> Result<(), DaemonError> {
+    ) -> Result<Replaced, DaemonError> {
         let before = self.program_file();
-        let _lock = self.lock(waiting);
+        let lock = self.lock(waiting);
         let now = self.program_file();
-        // With none there before, the other one was between moving the old
-        // program aside and the new one in, and may have put the old back.
-        if before.is_some() && now.is_some() && now != before {
-            return Ok(());
+        // If there was none before, the other install was halfway through its
+        // swap, and may have put the old program back. If the program is
+        // older now, the other install was undone.
+        let other_installed = matches!(
+            (before, now),
+            (Some(before), Some(now)) if now != before && now.written >= before.written
+        );
+        let mut replaced = Replaced {
+            installation: self.clone(),
+            new: now,
+            kept: None,
+            lock,
+        };
+        if other_installed {
+            return Ok(replaced);
+        }
+        if replaced.lock.is_some() {
+            replaced.kept = self.keep();
         }
         let output = output(script)?;
+        replaced.new = self.program_file();
+        if replaced.new == now {
+            // Nothing was replaced.
+            replaced.kept = None;
+        }
+        // A script that failed after it did, as on a full disk, is undone. So
+        // is one run by hand meanwhile, as nothing tells the two apart.
         succeeded(
             &output,
             &[output.stdout.as_slice(), output.stderr.as_slice()].concat(),
-        )
+        )?;
+        Ok(replaced)
     }
 
-    /// What tells one program at `exe` from the next: when it was written,
-    /// and its length. `None` if none is there.
-    fn program_file(&self) -> Option<(SystemTime, u64)> {
+    /// The program file at `exe` now; `None` if none is there.
+    #[must_use]
+    pub fn program_file(&self) -> Option<ProgramFile> {
         let file = fs::metadata(&self.exe).ok()?;
-        Some((file.modified().ok()?, file.len()))
+        Some(ProgramFile {
+            written: file.modified().ok()?,
+            length: file.len(),
+        })
     }
 
     /// Takes the lock on the folder installed into, which the system lets go
@@ -184,27 +349,25 @@ fn lock_file(dir: &Path) -> io::Result<File> {
 
 /// Checks for a release newer than `current`, this rho-ui's version, now and
 /// every [`CHECK_EVERY`] after, waiting with `sleep`, until dropped, and
-/// hands `found` what each check found. A check that fails, as when GitHub is
-/// out of reach, only says why on stderr.
-#[expect(
-    clippy::print_stderr,
-    reason = "neither the desktop app nor `rho-ui serve` has a log"
-)]
+/// hands `checked` what each check found. One that failed, as when GitHub is
+/// out of reach, has said why on stderr.
 pub async fn watch<S: Future<Output = ()>>(
     current: &str,
     sleep: impl Fn(Duration) -> S,
-    mut found: impl FnMut(Option<NewerRelease>),
+    mut checked: impl FnMut(Result<Option<NewerRelease>, DaemonError>),
 ) {
     loop {
-        match check(current).await {
-            Ok(newer) => {
-                if let Some(Err(error)) = newer.as_ref().map(|newer| &newer.needs_rho) {
-                    eprintln!("rho-ui: {error}");
-                }
-                found(newer);
-            }
-            Err(error) => eprintln!("rho-ui: {error}"),
+        let found = check(current).await;
+        let failed = match &found {
+            Ok(newer) => newer
+                .as_ref()
+                .and_then(|newer| newer.needs_rho.as_ref().err()),
+            Err(error) => Some(error),
+        };
+        if let Some(error) = failed {
+            platform::say(format_args!("rho-ui: {error}"));
         }
+        checked(found);
         sleep(CHECK_EVERY).await;
     }
 }
@@ -313,18 +476,15 @@ fn needed(printed: &str) -> Result<Option<semver::Version>, String> {
 /// replaces anything. The running rho-ui keeps running the old program
 /// until it restarts. One install runs at a time in a folder: a second
 /// waits for the first, and if that one replaced the program, is done too.
+/// The first goes on until its [`Replaced`] is accepted or dropped.
 ///
 /// # Errors
 ///
 /// Fails, with what the script printed, if it fails or can't run.
-#[expect(
-    clippy::print_stderr,
-    reason = "neither the desktop app nor `rho-ui serve` has a log"
-)]
 pub async fn install_release(
     version: &str,
     installation: &Installation,
-) -> Result<(), DaemonError> {
+) -> Result<Replaced, DaemonError> {
     let script = at_tag(
         version,
         if cfg!(windows) {
@@ -340,11 +500,12 @@ pub async fn install_release(
         .env(setting, dir);
     let installation = installation.clone();
     on_own_thread(move || {
+        installation.check_writable()?;
         installation.install_with(&mut command, || {
-            eprintln!(
+            platform::say(format_args!(
                 "rho-ui: waiting for another install into {}",
                 installation.dir.1.display()
-            );
+            ));
         })
     })
     .await?

@@ -1,4 +1,4 @@
-//! Settings → Machines → Sync settings: copying rho's settings, tables, sign-ins,
+//! Settings → Machines → Copy settings: copying rho's settings, tables, sign-ins,
 //! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 
@@ -66,7 +66,7 @@ fn reveal(ui: &mut Harness, id: &str) {
 }
 
 /// Reveals element `id`, then clicks it.
-fn click_revealed(ui: &mut Harness, id: &'static str) {
+pub(super) fn click_revealed(ui: &mut Harness, id: &'static str) {
     reveal(ui, id);
     ui.click(id);
 }

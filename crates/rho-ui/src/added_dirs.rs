@@ -26,12 +26,12 @@ use gpui_kit::component::{
     list::ListItem,
     popover::Popover,
     scroll::ScrollableElement as _,
-    v_flex, ActiveTheme as _, Disableable as _, Selectable, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{Daemon, Kind, Session, SessionId};
@@ -39,6 +39,7 @@ use rho_ui_core::{Daemon, Kind, Session, SessionId};
 use crate::{
     design::{space, FIELD},
     folders::Typed,
+    hang_point::HangPoint,
     machines::{MachineId, Place},
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
@@ -253,6 +254,11 @@ impl AddedDirs {
     pub(crate) fn show(&mut self, cx: &mut Context<'_, Self>) {
         self.show_asked = true;
         cx.notify();
+    }
+
+    /// The directories, by their index into the workspaces.
+    pub(crate) fn indices(&self) -> &[usize] {
+        &self.indices
     }
 
     /// The projects the session works in, by [`session_projects`], with
@@ -607,28 +613,6 @@ fn to_offer<'a>(
         .collect()
 }
 
-/// The point the list hangs from: the ⋯ button's bottom right corner,
-/// where the title bar places this view. Kit's Popover takes only a
-/// selectable trigger, and this one is never clicked: the menu opens it.
-#[derive(IntoElement)]
-struct HangPoint;
-
-impl Selectable for HangPoint {
-    fn selected(self, _: bool) -> Self {
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        false
-    }
-}
-
-impl RenderOnce for HangPoint {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-    }
-}
-
 impl Render for AddedDirs {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if !self.shows() {
@@ -641,6 +625,8 @@ impl Render for AddedDirs {
             .anchor(Anchor::TopRight)
             .when(asked, |popover| popover.open(true))
             .when_some(focus, |popover, focus| popover.track_focus(&focus))
+            // The ⋯ button's bottom right corner, where the title bar places
+            // this view: its menu opens the list.
             .trigger(HangPoint)
             .content(move |_, _, cx| Self::render_content(&this, cx))
             .into_any_element()

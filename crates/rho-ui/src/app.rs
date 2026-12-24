@@ -60,6 +60,7 @@ mod attention;
 mod back;
 mod commands;
 mod daemon_control;
+pub(crate) use daemon_control::restart_consequence;
 mod discarded;
 pub(crate) mod export;
 mod jobs;
@@ -70,9 +71,11 @@ mod links;
 pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
-mod relist;
+mod page;
 #[cfg(any(target_family = "wasm", test))]
-mod reload;
+pub(crate) use page::Kept;
+pub(crate) use page::Tab;
+mod relist;
 mod restore;
 mod server_notice;
 mod side_chat;
@@ -87,6 +90,7 @@ pub(crate) use relist::RELIST;
 
 use crate::machines::RemoteMachine;
 use crate::{
+    app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
     cloning,
@@ -127,7 +131,7 @@ use crate::{
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
     FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SearchSessions,
-    ToggleRightPanel, ToggleSidebar,
+    ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -181,6 +185,11 @@ pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 /// How the app reaches a remote machine; `None` for one it can't.
 pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
 
+/// Add machine probes the same target that the saved entry would use.
+pub(crate) struct ProbeRemote(pub(crate) RemoteTargets);
+
+impl gpui_kit::Global for ProbeRemote {}
+
 /// Where new sessions start on this machine when nothing on screen says.
 /// Resumed sessions keep their own directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -203,9 +212,9 @@ pub(crate) enum LaunchDir {
 pub(crate) struct LaunchConfig {
     /// No arguments, not even an explicit `--rho`.
     pub(crate) plain: bool,
-    /// A page's own state database, which the user finds again as it
-    /// reloads; `None` on the desktop. See [`RhoApp::own`].
-    pub(crate) tab: Option<crate::store::StateDb>,
+    /// The tab a page is in, with its own state database ([`RhoApp::own`]);
+    /// `None` on the desktop.
+    pub(crate) tab: Option<Tab>,
     pub(crate) dir: LaunchDir,
     /// How to reach this machine's daemon and rho.
     pub(crate) local: Targets,
@@ -597,6 +606,10 @@ pub(crate) struct RhoApp {
     /// what was on screen. The desktop's state database, or a page's own,
     /// as the one it shares is the desktop's and other tabs' too.
     own: crate::store::StateDb,
+    /// A page's part in its server's update; `None` on the desktop.
+    page: Option<page::Page>,
+    /// The page's last export, to say whether it goes on.
+    export: Option<WeakEntity<export::Export>>,
     restore: Option<restore::Pending>,
     /// The machines the settings ask for, shared with the views that label
     /// things with them.
@@ -716,14 +729,13 @@ impl RhoApp {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        #[cfg(not(target_family = "wasm"))]
-        cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
+        Self::share_launch(&launch, cx);
         let workspaces = cx.new(Workspaces::new);
         let projects = cx.new(|_| projects);
         // Empty until `sync_machines` connects to each.
         let machines = cx.new(|_| Machines::default());
         let installs = cx.new(|_| Installs::new(machines.clone()));
-        let app_update = cx.new(crate::app_update::AppUpdate::new);
+        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
         cx.set_global(AppUpdates(updates.clone()));
@@ -746,6 +758,7 @@ impl RhoApp {
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
         let auths = cx.new(|_| Auths::default());
+        crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, &db, cx);
         let onboarding = cx.new(|cx| {
             Onboarding::new(
                 rho_settings.clone(),
@@ -760,10 +773,13 @@ impl RhoApp {
         let notifier = launch.notifier.clone();
         let panel =
             cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
-        let own = launch.tab.clone().unwrap_or(db);
+        let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
+        let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
             own,
+            page,
+            export: None,
             restore: None,
             machines,
             connections: Vec::new(),
@@ -815,10 +831,18 @@ impl RhoApp {
         app
     }
 
+    /// Makes what other views use of `launch` global.
+    fn share_launch(launch: &LaunchConfig, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
+        cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
+    }
+
     /// Takes up what earlier runs left: the unsent messages, and the
     /// session last on screen.
     fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.keep_unsent(window, cx);
+        self.follow_server(window, cx);
         if !self.reopen_draft(window, cx) {
             self.restore = restore::Pending::load(self, window, cx);
         }
@@ -896,6 +920,7 @@ impl RhoApp {
             self.installs
                 .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
             crate::machines::JoinStore::forget(&gone.machine, cx);
+            crate::machines::Setups::forget(&gone.machine, cx);
             SetupAgents::set(&gone.machine, None, cx);
             self.workspaces
                 .update(cx, |spaces, _| spaces.forget(&gone.machine));
@@ -4126,6 +4151,10 @@ impl RhoApp {
                 SessionEvent::Saved => {
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
+                        // Its turn may have switched a branch.
+                        let folders = view.read(cx).folders(cx);
+                        this.workspaces
+                            .update(cx, |workspaces, cx| workspaces.read(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
                         this.sessions_changed(&view.read(cx).key().machine, cx);
@@ -4199,7 +4228,8 @@ impl RhoApp {
 
     /// What the app follows of the onboarding: its steps, which it draws,
     /// and each machine set up, whose drafts rho refused for want of a
-    /// model open again, with a new session on an agent chosen there.
+    /// model open again, with a new session on an agent chosen there, and
+    /// Settings at Add machine when the user goes on to add another.
     fn onboarding_subscriptions(
         onboarding: &Entity<Onboarding>,
         window: &mut Window,
@@ -4218,6 +4248,9 @@ impl RhoApp {
                     }
                     OnboardingEvent::AgentChosen(machine) => {
                         this.start_on_agent(machine, window, cx);
+                    }
+                    OnboardingEvent::AddMachine => {
+                        this.open_settings_at(settings_view::Start::AddMachine, window, cx);
                     }
                 },
             ),
@@ -4670,6 +4703,9 @@ impl RhoApp {
             // A text field with no search of its own, such as a draft's
             // composer, passes the same key up as Kit's.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowProject, window, cx| {
+                this.show_project(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, shortcut: &TerminalShortcut, window, cx| {
                     this.terminal_shortcut(*shortcut, window, cx);

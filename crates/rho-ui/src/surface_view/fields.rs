@@ -5,7 +5,7 @@ use gpui_kit::base::{InputBase, TestSupportExt as _};
 use gpui_kit::component::{
     date_picker::DatePicker,
     h_flex,
-    input::{Input, NumberInput, Textarea},
+    input::{Input, NumberInput},
     label::Label,
     time_field::TimeField,
     ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -23,6 +23,7 @@ use super::{
     Part, SurfacePanel,
 };
 use crate::design;
+use crate::typed::{textarea, OnRestart};
 
 /// Room for the two step buttons and a signed, six-digit value.
 const NUMBER_WIDTH: Rems = Rems(9.);
@@ -163,7 +164,7 @@ fn editor(
             .id(id)
             .test_support()
             .child(
-                Textarea::new(state)
+                textarea(state, OnRestart::Loses)
                     .aria_label(name)
                     .with_size(design::FIELD)
                     .when(invalid, |field| field.border_color(cx.theme().danger)),

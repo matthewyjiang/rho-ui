@@ -40,4 +40,6 @@ A per-model prompt adds to Rho's own instructions, or replaces them, in one mode
 
 ## When the file changed meanwhile
 
-If a file changed after you opened it, Rho doesn't save over it. **Load new version** replaces your text with the file's. **Overwrite** replaces the file with your text. The same goes for [agent files](./agent-definitions) and the [hooks file](./hooks).
+If a file changed after you opened it, Rho doesn't save over it. You choose which text to keep. The same goes for [agent files](./agent-definitions) and the [hooks file](./hooks).
+
+If the connection drops during a save, Rho UI checks the file once the machine is back.
