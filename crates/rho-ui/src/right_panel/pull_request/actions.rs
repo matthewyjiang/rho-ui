@@ -101,7 +101,7 @@ impl PullRequestSurface {
         detail: &PullRequestDetail,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        let machine = &self.session.machine;
+        let machine = &self.at().machine;
         if let Some(why) = self.prs.read(cx).too_old_to_act(machine, cx) {
             let color = cx.theme().muted_foreground;
             return Some(
@@ -141,6 +141,7 @@ impl PullRequestSurface {
                 confirm(*method, head, detail, cx)
             }
             (PullRequestState::Open, _) if merge || draft => h_flex()
+                .flex_wrap()
                 .gap(space::SIBLING)
                 .children(merge.then(|| merge_button(detail, running, cx)).flatten())
                 .children(draft.then(|| {

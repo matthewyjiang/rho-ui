@@ -27,14 +27,14 @@ use gpui_kit::{
     assets::IconName as Lucide, div, AnyElement, App, Context, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::OfferState;
+use rho_ui_core::{server::wire::Check, OfferState};
 use web_time::Instant;
 
 use crate::design::{space, IconLine, TOOL};
 use crate::{
-    app_update::AppUpdate,
+    app_update::{AppUpdate, Restart, Server},
     design::{OnIconLine as _, Pill as _},
-    machines::{fit, Fit, MachineId, MachineStatus, Machines},
+    machines::{self, fit, Fit, MachineId, MachineStatus, Machines},
     rho_install::{Change, Installs, Offer},
 };
 
@@ -59,6 +59,10 @@ const TICK: Duration = Duration::from_secs(1);
 /// and typed messages come back. The worst first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum Hold {
+    /// A page's messages: the update can't read where its tab keeps them.
+    Messages,
+    /// A page's files, which its tab can't keep.
+    Files,
     /// A message's files are uploading.
     Upload,
     /// A message waits to go, and would come back unsent.
@@ -66,10 +70,16 @@ pub(crate) enum Hold {
     /// A side chat works, waits on the user or holds a message: it wouldn't
     /// come back.
     SideChat,
+    /// A page downloads a file, over the connection that ends.
+    Download,
+    /// A sign-in under way in a page, which ends with its connection.
+    SignIn,
+    /// Something of these in another tab.
+    OtherTab,
 }
 
 /// Says what holds the restart, if anything does.
-type Holds = Box<dyn Fn(&App) -> Option<Hold>>;
+type Holds = Box<dyn Fn(&mut App) -> Option<Hold>>;
 
 /// What a row is about.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,17 +110,22 @@ pub(crate) enum RowState {
     InTerminal { command: SharedString },
     /// Installing.
     Installing,
-    /// Rho: installed, and its daemon restarting into it.
+    /// Installed, and its daemon, or `rho-ui serve`, restarting into it.
     Restarting,
     /// rho-ui: installed, waiting to restart into it.
     Installed,
-    /// Rho: installed, and its daemon restarts into it once `tasks` end.
+    /// Installed, and its daemon, or `rho-ui serve`, restarts into it once
+    /// `tasks` end.
     Waits { tasks: u64 },
     /// Updated in the last run.
     Done,
     /// The update failed; why, in the script's or rho's words.
-    Failed { why: SharedString },
-    /// Rho: its daemon didn't come back from a restart; why.
+    Failed {
+        why: SharedString,
+        /// The shell command that puts the version before back, if it isn't.
+        command: Option<SharedString>,
+    },
+    /// Its daemon, or `rho-ui serve`, didn't come back from a restart; why.
     NotBack { why: SharedString },
     /// Rho: its daemon is older than rho-ui, so it doesn't connect, until
     /// `fix`.
@@ -161,6 +176,8 @@ pub(crate) enum Entry {
     Restarting { seconds: u64 },
     /// rho-ui restarts into its update once what holds it ends.
     Held(Hold),
+    /// `rho-ui serve` restarts into its update now.
+    RestartingNow,
     /// The run is on its `at`th of `of` updates, `on` the one named.
     Updating {
         at: usize,
@@ -201,6 +218,12 @@ impl Entry {
     pub(crate) fn text(&self) -> String {
         match self {
             Self::Restarting { seconds } => format!("Restarting Rho UI in {seconds} s"),
+            Self::Held(Hold::Messages) => "Restarts after you send".to_owned(),
+            Self::Held(Hold::Files) => "Restarts after your files go".to_owned(),
+            Self::Held(Hold::Download) => "Restarts after a download".to_owned(),
+            Self::Held(Hold::SignIn) => "Restarts after a sign-in".to_owned(),
+            Self::Held(Hold::OtherTab) => "Restarts after another tab".to_owned(),
+            Self::RestartingNow => "Restarting Rho UI".to_owned(),
             Self::Held(Hold::Upload) => "Restarts after an upload".to_owned(),
             Self::Held(Hold::Message) => "Restarts after a message goes".to_owned(),
             Self::Held(Hold::SideChat) => "Restarts after a side chat".to_owned(),
@@ -239,7 +262,7 @@ impl Entry {
     /// Its icon; `None` for work under way, which a spinner shows.
     pub(crate) fn icon(&self) -> Option<Lucide> {
         match self {
-            Self::Restarting { .. } | Self::Updating { .. } => None,
+            Self::Restarting { .. } | Self::RestartingNow | Self::Updating { .. } => None,
             Self::NeedYou { .. } => Some(Lucide::TriangleAlert),
             Self::RestartToFinish => Some(Lucide::RotateCw),
             Self::Available { .. } | Self::Behind { .. } => Some(Lucide::CircleArrowUp),
@@ -321,6 +344,8 @@ pub(crate) enum Phase {
     Choosing,
     /// Something is installing or restarting.
     Running,
+    /// `rho-ui serve` alone is restarting.
+    Restarting,
     /// rho-ui restarts into its update in this many seconds.
     Countdown(u64),
     /// rho-ui restarts into its update once what holds it ends.
@@ -419,6 +444,21 @@ impl Run {
     }
 }
 
+/// Why the server of this page isn't back from its restart, on the machine
+/// `label`. One started by hand has a new key, so this page's address is
+/// no good there.
+fn not_back(label: &str) -> String {
+    let on = if label == machines::LOCAL {
+        "its computer"
+    } else {
+        label
+    };
+    format!(
+        "rho-ui serve didn't come back after its update. Start it again on {on}, then open the \
+         address it prints."
+    )
+}
+
 /// The updates, with what the user chose of them, and the run under way.
 pub(crate) struct Updates {
     app_update: Entity<AppUpdate>,
@@ -428,8 +468,8 @@ pub(crate) struct Updates {
     left_out: BTreeSet<Item>,
     /// The last run, under way or ended; the next replaces it.
     run: Option<Run>,
-    /// The machine whose Restart now asks first, in its row.
-    confirming: Option<MachineId>,
+    /// The row whose Restart now asks first.
+    confirming: Option<Item>,
     /// The rows whose failure shows what was said.
     details: BTreeSet<Item>,
     /// Counts down to rho-ui's restart, or to the end of "Up to date".
@@ -467,7 +507,7 @@ impl Updates {
 
     /// Has the countdown to rho-ui's restart wait while `holds` names what
     /// it would cut short.
-    pub(crate) fn wait_while(&mut self, holds: impl Fn(&App) -> Option<Hold> + 'static) {
+    pub(crate) fn wait_while(&mut self, holds: impl Fn(&mut App) -> Option<Hold> + 'static) {
         self.holds = Box::new(holds);
     }
 
@@ -508,7 +548,7 @@ impl Updates {
                         why,
                     }),
                     _,
-                ) => RowState::Failed { why },
+                ) => RowState::Failed { why, command: None },
                 (_, Some(MachineStatus::NotBack(why))) => RowState::NotBack { why: why.clone() },
                 (_, Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho)) => {
                     self.older(id, cx)
@@ -585,7 +625,7 @@ impl Updates {
 
     /// Whether a check for a newer Rho failed on a connected machine, which
     /// no other row says.
-    pub(crate) fn check_failed(&self, cx: &App) -> bool {
+    fn check_failed(&self, cx: &App) -> bool {
         let rows = self.rows(cx);
         rows.iter().any(|row| row.state == RowState::CheckFailed)
     }
@@ -692,13 +732,21 @@ impl Updates {
 
     /// rho-ui's own row, while a newer rho-ui is out.
     fn app_row(&self, cx: &App) -> Option<Row> {
-        let offer = self.app_update.read(cx).offer()?;
-        let state = match &offer.state {
-            OfferState::Available => RowState::Available,
-            OfferState::Installing => RowState::Installing,
-            OfferState::Installed => RowState::Installed,
-            OfferState::Failed { why } => RowState::Failed {
+        let update = self.app_update.read(cx);
+        let offer = update.offer()?;
+        let restart = update.server().map_or(Restart::Idle, Server::restart);
+        let state = match (&offer.state, restart) {
+            (OfferState::Available, _) => RowState::Available,
+            (OfferState::Installing, _) => RowState::Installing,
+            (OfferState::Installed, Restart::Idle) => RowState::Installed,
+            (OfferState::Installed, Restart::Running) => RowState::Restarting,
+            (OfferState::Installed, Restart::Waiting(tasks)) => RowState::Waits { tasks },
+            (OfferState::Installed, Restart::NotBack) => RowState::NotBack {
+                why: not_back(&self.machines.read(cx).label(&MachineId::local())).into(),
+            },
+            (OfferState::Failed { why, command }, _) => RowState::Failed {
                 why: why.clone().into(),
+                command: command.clone().map(Into::into),
             },
         };
         Some(Row {
@@ -757,7 +805,12 @@ impl Updates {
         } else if let Some(Stage::Held(hold)) = self.run.as_ref().map(|run| run.stage) {
             Phase::Held(hold)
         } else if rows.iter().any(|row| row.state.busy()) {
-            Phase::Running
+            let mut busy = rows.iter().filter(|row| row.state.busy());
+            if busy.all(|row| row.item == Item::App && row.state == RowState::Restarting) {
+                Phase::Restarting
+            } else {
+                Phase::Running
+            }
         } else if rows.iter().any(|row| row.state == RowState::Available) {
             Phase::Choosing
         } else {
@@ -788,6 +841,7 @@ impl Updates {
         match self.phase(&rows, cx) {
             Phase::Countdown(seconds) => return Some(Entry::Restarting { seconds }),
             Phase::Held(hold) => return Some(Entry::Held(hold)),
+            Phase::Restarting => return Some(Entry::RestartingNow),
             Phase::Running => {
                 let busy = rows.iter().filter(|row| row.state.busy());
                 let ran: Vec<&Row> = rows.iter().filter(|row| self.ran(&row.item)).collect();
@@ -907,9 +961,37 @@ impl Updates {
         self.details.contains(item)
     }
 
-    /// The machine whose Restart now asks first, if one does.
-    pub(crate) fn confirming(&self) -> Option<&MachineId> {
+    /// The row whose Restart now asks first, if one does.
+    pub(crate) fn confirming(&self) -> Option<&Item> {
         self.confirming.as_ref()
+    }
+
+    /// What restarting the server of this page would cut short, which its
+    /// Restart rho-ui asks nothing about.
+    pub(crate) fn server_hold(&self, cx: &App) -> Option<Hold> {
+        self.app_update.read(cx).server()?.hold()
+    }
+
+    /// What to say while no update is out: that there is none only if every
+    /// check found that out.
+    pub(crate) fn none_out(&self, cx: &App) -> &'static str {
+        let check = if self.check_failed(cx) {
+            Check::Failed
+        } else {
+            self.app_update.read(cx).check()
+        };
+        match check {
+            Check::Done => "Nothing to update",
+            Check::Pending => "Checking for updates…",
+            Check::Failed => "Couldn't check for updates",
+            Check::Never => "This Rho UI doesn't update itself",
+        }
+    }
+
+    /// Whether restarting the server of this page ends a terminal.
+    pub(crate) fn ends_terminals(&self, cx: &App) -> bool {
+        let update = self.app_update.read(cx);
+        update.server().is_some_and(Server::ends_terminals)
     }
 
     /// Leaves `item` out of the next run, or puts it back.
@@ -935,13 +1017,9 @@ impl Updates {
         cx.notify();
     }
 
-    /// Has `machine`'s Restart now ask first, in its row, or stop asking.
-    pub(crate) fn confirm_restart(
-        &mut self,
-        machine: Option<MachineId>,
-        cx: &mut Context<'_, Self>,
-    ) {
-        self.confirming = machine;
+    /// Has `item`'s Restart now ask first, in its row, or stop asking.
+    pub(crate) fn confirm_restart(&mut self, item: Option<Item>, cx: &mut Context<'_, Self>) {
+        self.confirming = item;
         cx.notify();
     }
 
@@ -1024,21 +1102,35 @@ impl Updates {
                 .any(|row| row.item == *item && row.state.needs_you())
         };
         self.details.retain(|item| needs(item));
-        if let Some(machine) = self.confirming.clone() {
-            let waits = rows.iter().any(|row| {
-                row.item == Item::Rho(machine.clone())
-                    && matches!(row.state, RowState::Waits { .. })
-            });
-            if !waits {
-                self.confirming = None;
-            }
-        }
+        self.confirming.take_if(|item| {
+            let waits = |row: &Row| matches!(row.state, RowState::Waits { .. });
+            !rows.iter().any(|row| row.item == *item && waits(row))
+        });
+        let in_page = self.app_update.read(cx).server().is_some();
         let Some(run) = &mut self.run else {
             return;
         };
+        let app = rows.iter().find(|row| row.item == Item::App);
+        let fell_through = app
+            .is_some_and(|row| matches!(row.state, RowState::Available | RowState::Failed { .. }));
+        // Its install failed, or the ask for it got lost. Another page may
+        // install it then, and says when to restart.
+        if in_page && fell_through && run.app && matches!(run.stage, Stage::Running) {
+            run.app = false;
+            if run.rho.is_empty() {
+                run.stage = Stage::PutOff;
+            }
+        }
         let ran: Vec<&Row> = rows.iter().filter(|row| run.includes(&row.item)).collect();
         let held = ran.iter().any(|row| row.state.needs_you());
+        let installed = app.is_some_and(|row| row.state == RowState::Installed);
         match run.stage {
+            // Another page had the server restart.
+            Stage::Countdown(_) | Stage::Held(_) if !held && !installed => {
+                run.stage = Stage::PutOff;
+                self.timer = Task::ready(());
+                return;
+            }
             Stage::Countdown(_) | Stage::Held(_) if held => {
                 run.stage = Stage::Running;
                 self.timer = Task::ready(());
@@ -1049,7 +1141,7 @@ impl Updates {
         }
         let installing =
             |row: &&Row| row.state == RowState::Installing || (!run.app && row.state.busy());
-        if held || ran.iter().any(installing) {
+        if held || (run.app && !installed) || ran.iter().any(installing) {
             return;
         }
         if run.app {

@@ -2,14 +2,17 @@
 //! what was on screen, in a state database of its own, kept in the tab's
 //! `sessionStorage`. Other tabs and the desktop app have theirs.
 
-use std::{cell::Cell, time::Duration};
+use std::{cell::Cell, rc::Rc, time::Duration};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use gpui_kit::App;
 use web_sys::{Event, Storage, VisibilityState};
 
 use super::files::{document, listen_to, page_app};
-use crate::store::{Key, StateDb, WITHOUT_ATTACHMENTS};
+use crate::{
+    app::{Kept, Tab},
+    store::{Key, StateDb, WITHOUT_ATTACHMENTS},
+};
 
 /// The key the tab keeps the database under, as base64.
 const KEY: &str = "rho-ui-tab";
@@ -24,6 +27,26 @@ const SETTLED: Duration = Duration::from_secs(10);
 thread_local! {
     /// A write is about to be kept, with every other of the same change.
     static WAITS: Cell<bool> = const { Cell::new(false) };
+    /// The page loads itself anew, having said what that costs.
+    static RELOADS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The tab, for the app.
+pub(super) fn tab(window: &web_sys::Window) -> Tab {
+    let page = window.clone();
+    Tab {
+        db: open(window),
+        keep: Rc::new(keep),
+        reload: Rc::new(move || {
+            RELOADS.set(true);
+            let _ = page.location().reload();
+        }),
+    }
+}
+
+/// Whether the page loads itself anew, so nothing need be asked.
+pub(super) fn reloads() -> bool {
+    RELOADS.get()
 }
 
 /// This tab's own database, as it was when the page last went, or empty.
@@ -33,7 +56,7 @@ thread_local! {
 ///
 /// Each write to it is kept: while the page shows, but for what is attached,
 /// so that typing stays smooth, and in a hidden page all of it.
-pub(super) fn open(window: &web_sys::Window) -> StateDb {
+fn open(window: &web_sys::Window) -> StateDb {
     let storage = storage();
     let kept = storage
         .as_ref()
@@ -106,7 +129,6 @@ pub(super) fn listen(cx: &App) {
 /// Has the tab keep all of its database, with what changed last.
 fn keep_all(cx: &mut App) {
     let own = page_app(cx).map(|app| app.update(cx, |app, cx| app.saved_tab(cx)));
-    WAITS.set(false);
     settled();
     if let Some(own) = own {
         keep(&own);
@@ -115,9 +137,14 @@ fn keep_all(cx: &mut App) {
 
 /// Keeps all of `own`, or what isn't attached where that takes too much
 /// room.
-fn keep(own: &StateDb) {
-    if !put(own, "") {
-        put(own, WITHOUT_ATTACHMENTS);
+fn keep(own: &StateDb) -> Kept {
+    WAITS.set(false);
+    if put(own, "") {
+        Kept::All
+    } else if put(own, WITHOUT_ATTACHMENTS) {
+        Kept::WithoutFiles
+    } else {
+        Kept::Nothing
     }
 }
 

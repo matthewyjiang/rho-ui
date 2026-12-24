@@ -49,7 +49,7 @@ impl Notice {
         }
         Some(match machines.status(&machine)? {
             MachineStatus::Failed(crate::machines::Failure { why, .. })
-                if server::refused_token(why) =>
+                if server::refused_page(why) =>
             {
                 let (title, text) = why.split_once(". ").unwrap_or((why, ""));
                 Self {
@@ -125,7 +125,7 @@ mod tests {
             id: id.clone(),
             label: "devbox".into(),
             icon: MachineIcon::Server,
-            target: DaemonTarget::Server(ServerTarget::new("http://127.0.0.1:8765", "")),
+            target: DaemonTarget::Server(ServerTarget::new("http://127.0.0.1:8765", "", "1.0.0")),
             rho: None,
             clone_folder: SharedString::default(),
         }]);

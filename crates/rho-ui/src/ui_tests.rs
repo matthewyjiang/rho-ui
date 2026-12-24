@@ -143,6 +143,7 @@ mod older;
 mod onboarding;
 mod origins;
 mod outputs;
+mod page_update;
 mod panel_focus;
 mod panel_menus;
 mod panel_room;
@@ -150,6 +151,7 @@ mod path_links;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;
+mod pr_tree;
 mod pr_under_way;
 mod project_card;
 mod project_icons;
@@ -1340,7 +1342,7 @@ struct Machines {
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
     /// The tab's own database, for a page: see [`LaunchConfig::tab`].
-    tab: Option<StateDb>,
+    tab: Option<crate::app::Tab>,
 }
 
 /// A keychain in memory, empty unless a test fills it.

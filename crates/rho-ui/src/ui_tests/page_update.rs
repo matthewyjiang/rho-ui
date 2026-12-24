@@ -1,0 +1,544 @@
+//! A page's part in the update of the `rho-ui serve` it came from
+//! (`app/page.rs`, `app_update/server.rs`): the server is played by the
+//! test, which says each status and reads what the page asks. The server
+//! itself is `tests/serve.rs`'s.
+
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
+
+use futures::channel::mpsc::{self, UnboundedReceiver};
+use rho_ui_core::{
+    server::{
+        wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
+        NoUpdate,
+    },
+    AppOffer, OfferState,
+};
+
+use super::{
+    updates::{older_daemon, write_updatable_rho},
+    *,
+};
+use crate::{
+    app::{Kept, Tab, RESTART_DEADLINE, RESTART_RETRY},
+    link_menu::copy,
+    store::{Key, SCHEMA_VERSION, WITHOUT_ATTACHMENTS},
+    updates::{Hold, RESTART_COUNTDOWN},
+};
+
+/// A browser's tab, for a page.
+#[derive(Clone)]
+pub(super) struct Browser {
+    /// What it has room for.
+    pub(super) room: Rc<Cell<Kept>>,
+    /// How often the page loaded itself anew.
+    pub(super) reloads: Rc<Cell<usize>>,
+    /// The database's image, as it last kept it.
+    kept: Rc<RefCell<Vec<u8>>>,
+}
+
+impl Browser {
+    /// The database a page finds as it loads.
+    fn kept(&self) -> StateDb {
+        StateDb::from_image(&self.kept.borrow()).expect("the page had its tab keep it")
+    }
+}
+
+/// A tab whose page has the state database `db`.
+pub(super) fn browser_tab(db: StateDb) -> (Tab, Browser) {
+    let browser = Browser {
+        room: Rc::new(Cell::new(Kept::All)),
+        reloads: Rc::default(),
+        kept: Rc::default(),
+    };
+    let Browser {
+        room,
+        reloads,
+        kept,
+    } = browser.clone();
+    let tab = Tab {
+        db,
+        keep: Rc::new(move |db| {
+            let leave_out = match room.get() {
+                Kept::All => "",
+                Kept::WithoutFiles => WITHOUT_ATTACHMENTS,
+                Kept::Nothing => return Kept::Nothing,
+            };
+            kept.replace(db.image(leave_out).expect("an image"));
+            room.get()
+        }),
+        reload: Rc::new(move || reloads.set(reloads.get() + 1)),
+    };
+    (tab, browser)
+}
+
+/// A page, its tab, and what it asks of its server.
+struct Page {
+    ui: Harness,
+    browser: Browser,
+    asks: RefCell<UnboundedReceiver<UpdateAsk>>,
+}
+
+impl Page {
+    /// Opens on its tab's own database, `own`, with a draft on screen.
+    fn open(name: &'static str, own: &StateDb) -> Self {
+        Self::open_with(name, own, FakeDaemon::start(Script::default()), None)
+    }
+
+    /// Also on a server whose machine runs `daemon` and has the program
+    /// `rho`.
+    fn open_with(
+        name: &'static str,
+        own: &StateDb,
+        daemon: FakeDaemon,
+        rho: Option<PathBuf>,
+    ) -> Self {
+        let (tab, browser) = browser_tab(own.clone());
+        let machines = Machines {
+            rho,
+            dir: Some(LaunchDir::Default(None)),
+            tab: Some(tab),
+            ..Machines::default()
+        };
+        let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), machines);
+        ui.click("new-session");
+        ui.wait_until("a draft", |_, _, app| app.draft().is_some());
+        let (asks, asked) = mpsc::unbounded();
+        let update = Self::update(&mut ui);
+        ui.cx
+            .update(|cx| update.update(cx, |update, _| update.pretend_server(asks)));
+        let page = Self {
+            ui,
+            browser,
+            asks: RefCell::new(asked),
+        };
+        let nothing = UpdateAsk::Holds(Holds::default());
+        assert_eq!(page.asked(), [nothing], "said as it connects");
+        page
+    }
+
+    fn update(ui: &mut Harness) -> Entity<crate::app_update::AppUpdate> {
+        let app = ui.app.clone();
+        ui.cx
+            .update(|cx| app.read(cx).updates().read(cx).app_update().clone())
+    }
+
+    /// The server says `status`, or its connection ends as it says.
+    fn hears(&mut self, status: Result<UpdateStatus, NoUpdate>) {
+        let update = Self::update(&mut self.ui);
+        self.ui
+            .cx
+            .update(|cx| update.update(cx, |update, cx| update.pretend_status(status, cx)));
+        self.ui.frame();
+    }
+
+    /// What the page asked since last time.
+    fn asked(&self) -> Vec<UpdateAsk> {
+        let mut asks = self.asks.borrow_mut();
+        std::iter::from_fn(|| asks.try_recv().ok()).collect()
+    }
+
+    /// Goes on for longer than the countdown to a restart.
+    fn wait_out_a_countdown(&mut self) {
+        for _ in 0..2 {
+            self.ui.cx.advance_clock(RESTART_COUNTDOWN);
+            self.ui.frame();
+        }
+    }
+
+    fn entry(&mut self) -> Option<UpdatesEntry> {
+        let app = self.ui.app.clone();
+        self.ui.cx.update(|cx| entry(app.read(cx), cx))
+    }
+
+    fn notices(&mut self) -> usize {
+        let window = self.ui.window;
+        let count = |_, window: &mut Window, cx: &mut App| window.notifications(cx).len();
+        (self.ui.cx.update_window(window, count)).expect("window is open")
+    }
+
+    /// Installs the update, which a page can restart into then.
+    fn install(&mut self, installed: UpdateStatus) {
+        self.hears(Ok(status(OfferState::Available)));
+        open_updates(&mut self.ui);
+        self.ui.click("updates-update");
+        assert_eq!(self.asked(), [UpdateAsk::Install]);
+        self.hears(Ok(installed));
+    }
+}
+
+/// A tab's database with a message of a session that isn't open: `text`,
+/// and a picture.
+fn unsent_elsewhere(text: &str) -> StateDb {
+    let own = StateDb::in_memory();
+    let owner = "session/local/elsewhere";
+    own.execute(
+        "INSERT INTO unsent (owner, machine, session, text, maybe_sent) \
+         VALUES (?1, 'local', 'elsewhere', ?2, 0)",
+        (owner, text),
+    );
+    own.execute(
+        "INSERT INTO unsent_attachments (owner, place, kind, name, data) \
+         VALUES (?1, 0, 'image', 'image/png', x'00')",
+        [owner],
+    );
+    own
+}
+
+fn status(state: OfferState) -> UpdateStatus {
+    UpdateStatus {
+        check: Check::Done,
+        schema: (state == OfferState::Installed).then_some(SCHEMA_VERSION),
+        offer: Some(AppOffer {
+            latest: "0.29.0".to_owned(),
+            needs_rho: None,
+            state,
+        }),
+        ..UpdateStatus::default()
+    }
+}
+
+fn restarting(restart: RestartState) -> UpdateStatus {
+    UpdateStatus {
+        restart,
+        ..status(OfferState::Installed)
+    }
+}
+
+const UPDATED: NoUpdate = NoUpdate::Updated {
+    schema: Some(SCHEMA_VERSION),
+};
+
+/// The whole way: installed, counted down, restarted once no script runs
+/// or the user says so, and loaded anew once the new server answers, not
+/// again if that gave the same page.
+#[test]
+fn a_page_updates_its_server_and_loads_itself_anew_once() {
+    let mut page = Page::open("page-update", &StateDb::in_memory());
+    page.ui.type_in("a message I am writing");
+    page.hears(Ok(status(OfferState::Available)));
+    shots(&mut page.ui, "available");
+    page.install(status(OfferState::Installing));
+    shots(&mut page.ui, "installing");
+    page.hears(Ok(UpdateStatus {
+        others: Holds {
+            unsaved: false,
+            terminal: true,
+        },
+        ..status(OfferState::Installed)
+    }));
+    assert_eq!(page.entry(), Some(UpdatesEntry::Restarting { seconds: 5 }));
+    shots(&mut page.ui, "countdown");
+    page.ui.cx.advance_clock(RESTART_COUNTDOWN);
+    page.ui.frame();
+    assert_eq!(page.asked(), [UpdateAsk::Restart { now: false }]);
+
+    page.hears(Ok(restarting(RestartState::Waiting { scripts: 1 })));
+    shots(&mut page.ui, "waits-for-a-script");
+    page.ui.click("update-restart-now-app");
+    shots(&mut page.ui, "waits-confirm");
+    page.ui.click("update-restart-confirm-app");
+    assert_eq!(page.asked(), [UpdateAsk::Restart { now: true }]);
+    page.hears(Ok(restarting(RestartState::Restarting)));
+    assert_eq!(page.entry(), Some(UpdatesEntry::RestartingNow));
+    shots(&mut page.ui, "restarting");
+    assert_eq!(page.asked(), [UpdateAsk::Ready]);
+    let text = |db: &StateDb| db.query("SELECT text FROM unsent", [], |row| row.get(0));
+    let kept: Vec<String> = text(&page.browser.kept());
+    assert_eq!(kept, ["a message I am writing"], "before it said so");
+
+    let mut tried = Duration::ZERO;
+    page.hears(Err(NoUpdate::Away));
+    while tried < RESTART_DEADLINE {
+        page.hears(Err(NoUpdate::Away));
+        tried += RESTART_RETRY;
+    }
+    let app = page.ui.app.clone();
+    let state = (page.ui.cx).update(|cx| row_state(app.read(cx), &UpdateItem::App, cx));
+    let why = "rho-ui serve didn't come back after its update. Start it again on its computer, \
+               then open the address it prints.";
+    assert_eq!(state, Some(RowState::NotBack { why: why.into() }));
+    shots(&mut page.ui, "not-back");
+    assert_eq!(page.browser.reloads.get(), 0, "nothing answers yet");
+    page.hears(Err(UPDATED));
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 1);
+    let own = page.browser.kept();
+    drop(page);
+
+    let mut page = Page::open("page-update", &own);
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 0, "that gave this page again");
+    drop(page);
+
+    let mut page = Page::open("page-update", &own);
+    page.hears(Ok(status(OfferState::Available)));
+    page.hears(Err(UPDATED));
+    let reloads = page.browser.reloads.get();
+    assert_eq!(reloads, 1, "a server took this version since");
+}
+
+/// A page says that nothing is out only once its server found that out.
+#[test]
+fn nothing_to_update_is_said_only_after_a_check() {
+    let mut page = Page::open("page-update-check", &StateDb::in_memory());
+    let says = |page: &mut Page| {
+        let app = page.ui.app.clone();
+        (page.ui.cx).update(|cx| app.read(cx).updates().read(cx).none_out(cx))
+    };
+    assert_eq!(says(&mut page), "Checking for updates…");
+    for (check, said) in [
+        (Check::Pending, "Checking for updates…"),
+        (Check::Failed, "Couldn't check for updates"),
+        (Check::Never, "This Rho UI doesn't update itself"),
+        (Check::Done, "Nothing to update"),
+    ] {
+        page.hears(Ok(UpdateStatus {
+            check,
+            ..UpdateStatus::default()
+        }));
+        assert_eq!(says(&mut page), said);
+    }
+    page.hears(Err(NoUpdate::Away));
+    page.hears(Err(NoUpdate::Away));
+    assert_eq!(says(&mut page), "Couldn't check for updates");
+}
+
+/// Why an update failed shows in its row. Copy takes that, or only the
+/// command that puts the old version back. Retry installs it again.
+#[test]
+fn a_failed_update_of_the_server_says_why() {
+    let mut page = Page::open("page-update-failed", &StateDb::in_memory());
+    let why = "the Rho UI installed doesn't start here: no such library";
+    let command = "curl -fsSL https://matthewyjiang.github.io/rho-ui/install.sh | \
+                   RHO_UI_VERSION=0.28.0 RHO_UI_INSTALL_DIR='/home/me/.local/bin' sh";
+    let failed = |command: Option<&str>| {
+        status(OfferState::Failed {
+            why: why.to_owned(),
+            command: command.map(str::to_owned),
+        })
+    };
+    page.install(failed(None));
+    for (command, copies) in [(None, why), (Some(command), command)] {
+        page.hears(Ok(failed(command)));
+        page.ui.click("update-copy-app");
+        let copied = page.ui.cx.update(|cx| cx.read_from_clipboard());
+        assert_eq!(copied.and_then(|item| item.text()).as_deref(), Some(copies));
+    }
+    shots(&mut page.ui, "failed");
+    page.ui.click("update-retry-app");
+    assert_eq!(page.asked(), [UpdateAsk::Install]);
+    // Without a server there is nobody to ask.
+    page.hears(Err(NoUpdate::Away));
+    page.hears(Ok(status(OfferState::Available)));
+    page.hears(Err(NoUpdate::Away));
+    page.ui.click("updates-update");
+    assert_eq!(page.asked(), []);
+    let app = page.ui.app.clone();
+    let state = (page.ui.cx).update(|cx| row_state(app.read(cx), &UpdateItem::App, cx));
+    assert!(matches!(state, Some(RowState::Failed { .. })), "{state:?}");
+}
+
+/// After an install failed here, another tab's may work. That tab then says
+/// when the server restarts, not this one too.
+#[test]
+fn a_page_whose_install_failed_doesnt_restart_into_anothers() {
+    let mut page = Page::open("page-update-failed-here", &StateDb::in_memory());
+    page.install(status(OfferState::Failed {
+        why: "no such host".to_owned(),
+        command: None,
+    }));
+    page.hears(Ok(status(OfferState::Installed)));
+    page.wait_out_a_countdown();
+    assert_eq!(page.asked(), []);
+
+    // An ask that got lost with its connection is no install either.
+    close_dialogs(&mut page.ui);
+    page.install(status(OfferState::Installing));
+    page.hears(Err(NoUpdate::Away));
+    page.hears(Ok(status(OfferState::Available)));
+    page.hears(Ok(status(OfferState::Installed)));
+    assert_eq!(page.entry(), Some(UpdatesEntry::RestartToFinish));
+}
+
+/// Retrying the server's install alone still waits for the Rho updated with
+/// it, which failed too.
+#[test]
+fn a_retried_install_still_waits_for_the_rho_updated_with_it() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let rho = write_updatable_rho(dir.path());
+    std::fs::write(dir.path().join("fail"), "").expect("the failure");
+    let own = StateDb::in_memory();
+    let mut page = Page::open_with("page-update-rho", &own, older_daemon(), Some(rho));
+    page.hears(Ok(status(OfferState::Available)));
+    page.ui.wait_until("two updates out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 2 })
+    });
+    open_updates(&mut page.ui);
+    page.ui.click("updates-update");
+    page.hears(Ok(status(OfferState::Failed {
+        why: "no such host".to_owned(),
+        command: None,
+    })));
+    let row = UpdateItem::Rho(MachineId::local());
+    page.ui
+        .wait_until("Rho's update failed", move |_, cx, app| {
+            matches!(row_state(app, &row, cx), Some(RowState::Failed { .. }))
+        });
+    page.ui.click("update-retry-app");
+    page.hears(Ok(status(OfferState::Installed)));
+    page.wait_out_a_countdown();
+    assert_eq!(page.asked(), [UpdateAsk::Install, UpdateAsk::Install]);
+}
+
+/// The countdown waits while the restart would lose something the user
+/// hasn't sent, here or in another tab, and tells the other tabs.
+#[test]
+fn the_servers_restart_waits_for_what_a_page_cant_keep() {
+    let mut page = Page::open("page-update-waits", &StateDb::in_memory());
+    let elsewhere = UpdateStatus {
+        others: Holds {
+            unsaved: true,
+            terminal: false,
+        },
+        ..status(OfferState::Installed)
+    };
+    page.install(elsewhere);
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::OtherTab)));
+    shots(&mut page.ui, "other-tab");
+
+    let other_schema = UpdateStatus {
+        schema: Some(SCHEMA_VERSION + 1),
+        ..status(OfferState::Installed)
+    };
+    page.hears(Ok(other_schema));
+    let tick = Duration::from_secs(1);
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    let counts = matches!(page.entry(), Some(UpdatesEntry::Restarting { .. }));
+    assert!(counts, "with nothing typed there is nothing to lose");
+    let told = |unsaved| {
+        UpdateAsk::Holds(Holds {
+            unsaved,
+            terminal: false,
+        })
+    };
+    let key = SharedString::from("download local:/report.pdf");
+    page.ui.cx.update(|cx| copy::begin(&key, cx));
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Download)));
+    page.ui.act(|window, cx| copy::end_copy(&key, window, cx));
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    assert_eq!(page.asked(), [told(true), told(false)]);
+    close_dialogs(&mut page.ui);
+    page.ui.type_in("typed meanwhile");
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Messages)));
+    assert_eq!(page.asked(), [told(true)]);
+    open_updates(&mut page.ui);
+    shots(&mut page.ui, "messages");
+    close_dialogs(&mut page.ui);
+
+    page.ui.paste(pasted_png(4, 3, [40, 40, 200, 255]));
+    page.ui.wait_until("the picture", |window, _, _| {
+        composer_attachments(window).len() == 1
+    });
+    page.hears(Ok(status(OfferState::Installed)));
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    let counts = matches!(page.entry(), Some(UpdatesEntry::Restarting { .. }));
+    assert!(counts, "the tab has room for the picture");
+    // As much text as a browser's tab leaves no room for beside it.
+    page.browser.room.set(Kept::WithoutFiles);
+    page.ui.type_in(&"typed on ".repeat(6_000));
+    page.ui.cx.advance_clock(tick);
+    page.ui.frame();
+    assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Files)));
+    assert_eq!(page.asked(), [told(false), told(true)]);
+    open_updates(&mut page.ui);
+    shots(&mut page.ui, "files");
+    page.ui.cx.advance_clock(RESTART_COUNTDOWN * 2);
+    page.ui.frame();
+    assert_eq!(page.asked(), [], "it waits however long");
+    page.ui.click("updates-restart-app");
+    assert_eq!(page.asked(), [UpdateAsk::Restart { now: false }]);
+}
+
+/// Another tab restarted the server at once. The page can't keep its
+/// pictures, one in a session it hasn't opened, and says so after it loaded
+/// itself anew.
+#[test]
+fn a_page_says_what_anothers_restart_lost() {
+    let mut page = Page::open("page-update-lost", &unsent_elsewhere("and this"));
+    page.browser.room.set(Kept::WithoutFiles);
+    page.ui.type_in("look at this");
+    page.ui.paste(pasted_png(4, 3, [40, 40, 200, 255]));
+    page.ui.wait_until("the picture", |window, _, _| {
+        composer_attachments(window).len() == 1
+    });
+    page.hears(Err(UPDATED));
+    assert_eq!(page.browser.reloads.get(), 1);
+    let own = page.browser.kept();
+    assert_eq!(own.get(Key::LostInUpdate).as_deref(), Some("2 pictures"));
+    drop(page);
+    let mut page = Page::open("page-update-lost", &own);
+    assert_eq!(page.notices(), 1);
+    page.ui.cx.advance_clock(Duration::from_secs(1));
+    shots(&mut page.ui, "after");
+    drop(page);
+    let mut page = Page::open("page-update-lost", &own);
+    assert_eq!(page.notices(), 0, "it says so once");
+}
+
+/// A page that slept through an update loads itself anew only once its user
+/// agrees, where that costs a message, though it hasn't opened the session
+/// with it since it loaded: the version to load starts the tab's database
+/// over, or the browser keeps nothing for the page.
+#[test]
+fn a_page_asks_before_a_reload_that_loses_messages() {
+    let cases = [
+        (SCHEMA_VERSION + 1, Kept::All),
+        (SCHEMA_VERSION, Kept::Nothing),
+    ];
+    for (schema, room) in cases {
+        let own = unsent_elsewhere("typed before it slept");
+        let mut page = Page::open("page-update-asks", &own);
+        page.browser.room.set(room);
+        page.hears(Err(NoUpdate::Updated {
+            schema: Some(schema),
+        }));
+        assert_eq!(page.browser.reloads.get(), 0);
+        page.ui.cx.advance_clock(Duration::from_secs(1));
+        shots(&mut page.ui, "asks");
+        page.ui.click("reload-updated");
+        assert_eq!(page.browser.reloads.get(), 1);
+    }
+}
+
+/// The version to load drops what this page would have it say, so the page
+/// says what that costs before it loads itself anew.
+#[test]
+fn a_page_asks_before_a_reload_that_couldnt_say_what_it_lost() {
+    let mut page = Page::open("page-update-asks-sign-in", &StateDb::in_memory());
+    let local = MachineId::local();
+    page.ui.wait_until("the sign-ins", |_, cx, app| {
+        app.auths().read(cx).profiles(&local).is_some()
+    });
+    let app = page.ui.app.clone();
+    page.ui.cx.update(|cx| {
+        let auths = app.read(cx).auths().clone();
+        auths.update(cx, |auths, cx| auths.login_to(&local, KEY_AUTH, cx));
+    });
+    page.hears(Err(NoUpdate::Updated {
+        schema: Some(SCHEMA_VERSION + 1),
+    }));
+    assert_eq!(page.browser.reloads.get(), 0);
+    page.ui.cx.advance_clock(Duration::from_secs(1));
+    page.ui.click("reload-updated");
+    assert_eq!(page.browser.reloads.get(), 1);
+}

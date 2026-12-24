@@ -8,6 +8,7 @@
 //! theme; the app follows the machines.
 
 use std::fmt::Display;
+use std::future::Future;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
 #[cfg(not(target_family = "wasm"))]
@@ -546,6 +547,35 @@ impl Settings {
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
         Self::from_file(file, Saved::Server(writer))
+    }
+
+    /// Waits until the server has answered every change a page made, of the
+    /// settings or the state database ([`StateWriter::synced`]).
+    pub(crate) fn synced(cx: &App) -> impl Future<Output = ()> + use<> {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
+        #[cfg(target_family = "wasm")]
+        let writer = match &cx.global::<Self>().saved {
+            Saved::Server(writer) => Some(writer.clone()),
+            Saved::Nowhere => None,
+        };
+        async move {
+            #[cfg(target_family = "wasm")]
+            if let Some(writer) = writer {
+                writer.synced().await;
+            }
+        }
+    }
+
+    /// Whether a page changed settings that its server may not have saved.
+    pub(crate) fn changes_unsaved(cx: &App) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
+        #[cfg(target_family = "wasm")]
+        if let Saved::Server(writer) = &cx.global::<Self>().saved {
+            return !writer.saved_settings();
+        }
+        false
     }
 
     /// Whether the page changed a setting after the `heard` changes that

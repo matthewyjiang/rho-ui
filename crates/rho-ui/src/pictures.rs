@@ -128,7 +128,6 @@ enum Source {
 
 /// What a view of web pictures keeps besides its pictures.
 struct Web {
-    machine: MachineId,
     /// Its PR's forge, once [`Pictures::set_site`] says: until then none
     /// is fetched, nor counted.
     site: Option<Site>,
@@ -143,6 +142,8 @@ struct Web {
 /// machine's `gh` signs in there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
+    /// The machine that fetches them.
+    pub(crate) machine: MachineId,
     pub(crate) host: String,
     pub(crate) signing: Signing,
 }
@@ -193,11 +194,9 @@ impl Pictures {
         Self::new(Source::Files(place), workspaces)
     }
 
-    /// Pictures from the web, fetched on `machine`. They wait for
-    /// [`Self::set_site`].
-    pub(crate) fn web(machine: MachineId, workspaces: Entity<Workspaces>) -> Self {
+    /// Pictures from the web. They wait for [`Self::set_site`].
+    pub(crate) fn web(workspaces: Entity<Workspaces>) -> Self {
         let web = Web {
-            machine,
             site: None,
             admitted: HashSet::new(),
             decoded: 0,
@@ -387,7 +386,7 @@ impl Pictures {
             Source::Files(place) => (&place.machine, Job::File(place.path.clone())),
             Source::Web(web) => match &web.site {
                 Some(site) => (
-                    &web.machine,
+                    &site.machine,
                     Job::Web(site.clone(), WEB_DECODED - web.decoded),
                 ),
                 None => return,

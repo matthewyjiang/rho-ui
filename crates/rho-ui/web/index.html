@@ -48,9 +48,12 @@
     </script>
     <script type="module">
       // GPUI opens every link through here. `noopener` gives the page it
-      // opens no hold on this one.
+      // opens no hold on this one. Firefox runs the page's other events and
+      // timers before `open` returns, and GPUI, still in the middle of the
+      // click, panics on those. So a microtask opens it, once GPUI is done,
+      // which still counts as the person's click.
       const open = window.open;
-      window.open = (url) => open.call(window, url, "_blank", "noopener");
+      window.open = (url) => queueMicrotask(() => open.call(window, url, "_blank", "noopener"));
       // Wasm that trapped, as a panic does, runs no more, and a canvas that
       // lost its graphics draws no more. Neither can say so itself, so the
       // page does, and gives the console one report to copy.

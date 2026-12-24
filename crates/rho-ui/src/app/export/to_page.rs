@@ -46,6 +46,8 @@ impl Export {
             });
         });
         self.phase = Phase::Saving { _task: task };
+        let form = cx.weak_entity();
+        let _ = (self.binding.app).update(cx, |app, _| app.export = Some(form));
         cx.notify();
     }
 }

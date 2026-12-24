@@ -13,12 +13,14 @@
 //! shares with the desktop app, which may be open on the same drafts.
 
 use std::{
+    borrow::Cow,
     collections::HashMap,
     fmt,
     path::PathBuf,
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use gpui_kit::SharedString;
 use rho_ui_core::{
     platform, AttachedFile, Attachment, DaemonId, Image, ImageFormat, Prompt, SessionListing,
 };
@@ -57,6 +59,23 @@ impl From<&Attachment> for Attached {
                 None => Self::Whole(attachment.clone()),
             },
             Attachment::File(_) | Attachment::Image(_) => Self::Whole(attachment.clone()),
+        }
+    }
+}
+
+impl Attached {
+    /// Whether the database keeps it: not a file that its browser only
+    /// lends the page.
+    pub(crate) fn is_kept(&self) -> bool {
+        columns(self).is_some()
+    }
+
+    /// A file's name; `None` for a picture.
+    pub(crate) fn name(&self) -> Option<SharedString> {
+        match self {
+            Self::Whole(Attachment::File(file)) => Some(file.name().to_owned().into()),
+            Self::Whole(Attachment::Image(_)) => None,
+            Self::ByPath(path) => Some(path.file_name()?.to_string_lossy().into_owned().into()),
         }
     }
 }
@@ -171,6 +190,17 @@ pub(crate) struct KeptDraft {
     pub(crate) message: Message,
 }
 
+/// How much the database holds of what wasn't sent.
+#[derive(Default)]
+pub(crate) struct Held {
+    pub(crate) messages: usize,
+    /// How long their texts are.
+    pub(crate) text: i64,
+    /// What is attached to them: each one's name, `None` for a picture, and
+    /// how many bytes it has.
+    pub(crate) attached: Vec<(Option<SharedString>, i64)>,
+}
+
 /// The messages kept in the state database.
 #[derive(Default)]
 pub(crate) struct Unsent {
@@ -282,6 +312,31 @@ impl Unsent {
         });
         row.message = Some(message.clone());
         Some(message)
+    }
+
+    /// What the database holds, with the messages of sessions not opened
+    /// since the last run, which only it has.
+    pub(crate) fn held(&self) -> Held {
+        let Some(db) = &self.db else {
+            return Held::default();
+        };
+        let texts = db.query("SELECT length(text) FROM unsent", [], |row| row.get(0));
+        // Only a path is its name.
+        let attached = db.query(
+            "SELECT kind, name, length(data), iif(kind = 'path', data, x'') \
+             FROM unsent_attachments",
+            [],
+            |row| {
+                let (kind, name): (String, String) = (row.get(0)?, row.get(1)?);
+                let named = attached(&kind, name, row.get(3)?);
+                Ok((named.as_ref().and_then(Attached::name), row.get(2)?))
+            },
+        );
+        Held {
+            messages: texts.len(),
+            text: texts.iter().sum(),
+            attached,
+        }
     }
 
     /// Keeps `message` as `whose`, unless it is kept already. One that
@@ -441,15 +496,15 @@ fn attached(kind: &str, name: String, data: Vec<u8>) -> Option<Attached> {
 
 /// `attached` as its row's kind, name and data; `None` for a link that says
 /// no path, which nothing could read again.
-fn columns(attached: &Attached) -> Option<(&'static str, &str, Vec<u8>)> {
+fn columns(attached: &Attached) -> Option<(&'static str, &str, Cow<'_, [u8]>)> {
     Some(match attached {
-        Attached::ByPath(path) => ("path", "", platform::path_to_bytes(path.as_os_str())),
+        Attached::ByPath(path) => ("path", "", platform::path_to_bytes(path.as_os_str()).into()),
         Attached::Whole(Attachment::Image(image)) => {
-            ("image", image.format().mime_type(), image.bytes().to_vec())
+            ("image", image.format().mime_type(), image.bytes().into())
         }
         Attached::Whole(Attachment::File(file)) => match (file.text(), file.daemon_path()) {
-            (Some(text), _) => ("text", file.uri(), text.as_bytes().to_vec()),
-            (None, Some(path)) => ("daemon", file.uri(), path.as_bytes().to_vec()),
+            (Some(text), _) => ("text", file.uri(), text.as_bytes().into()),
+            (None, Some(path)) => ("daemon", file.uri(), path.as_bytes().into()),
             (None, None) => return None,
         },
     })

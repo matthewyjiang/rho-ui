@@ -8,7 +8,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, Div, ElementId, Hsla, ParentElement as _, Styled as _};
-use rho_ui_core::{PullRequestRollup, PullRequestState, PullRequestSummary};
+use rho_ui_core::{session_list::Check, PullRequestState};
 
 use crate::design::{pill, Pill as _};
 use crate::pull_requests::Mark;
@@ -26,59 +26,34 @@ pub(crate) fn state_look(state: PullRequestState) -> (&'static str, Lucide, Colo
     }
 }
 
-/// How a PR's checks stand, where one line marks it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Checks {
-    Running,
-    Passing,
-    Failing,
-    /// The forge couldn't tell, or a value a newer rho sends.
-    Unknown,
+/// How checks stand, as [`mark_label`] says it.
+fn words(check: Check) -> &'static str {
+    match check {
+        Check::Running => "checks running",
+        Check::Passed => "checks passing",
+        Check::Failing => "checks failing",
+        Check::Unknown => "checks unknown",
+    }
 }
 
-impl Checks {
-    /// `pr`'s, while they say something: a merged or closed PR's are
-    /// history, and one with no checks has none to show.
-    fn of(pr: &PullRequestSummary) -> Option<Self> {
-        if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
-            return None;
-        }
-        match pr.rollup {
-            PullRequestRollup::Pending => Some(Self::Running),
-            PullRequestRollup::Passing => Some(Self::Passing),
-            PullRequestRollup::Failing => Some(Self::Failing),
-            PullRequestRollup::None => None,
-            _ => Some(Self::Unknown),
-        }
-    }
-
-    fn words(self) -> &'static str {
-        match self {
-            Self::Running => "checks running",
-            Self::Passing => "checks passing",
-            Self::Failing => "checks failing",
-            Self::Unknown => "checks unknown",
-        }
-    }
-
-    /// Its dot: a ring while they run or are unknown, filled once they end, green or
-    /// red. A dot and no icon, as a check or a cross beside a number reads
-    /// as done or as remove, and it stays apart from the state's icon.
-    fn dot(self, theme: &Theme) -> Div {
-        let dot = div().flex_shrink_0().size_1p5().rounded_full();
-        match self {
-            Self::Running => dot.border_1().border_color(theme.warning),
-            Self::Passing => dot.bg(theme.success),
-            Self::Failing => dot.bg(theme.danger),
-            Self::Unknown => dot.border_1().border_color(theme.muted_foreground),
-        }
+/// The dot of checks that stand so: a ring while they run or are unknown,
+/// filled once they end, green or red. A dot and no icon, as a check or a
+/// cross beside a number reads as done or as remove, and it stays apart from
+/// the state's icon.
+fn dot(check: Check, theme: &Theme) -> Div {
+    let dot = div().flex_shrink_0().size_1p5().rounded_full();
+    match check {
+        Check::Running => dot.border_1().border_color(theme.warning),
+        Check::Passed => dot.bg(theme.success),
+        Check::Failing => dot.bg(theme.danger),
+        Check::Unknown => dot.border_1().border_color(theme.muted_foreground),
     }
 }
 
 /// What [`pr_mark`] shows of `mark`, in words: "#12, checks failing, 1
 /// more".
 pub(crate) fn mark_label(mark: &Mark<'_>) -> String {
-    let checks = Checks::of(mark.pr).map_or_default(|checks| format!(", {}", checks.words()));
+    let checks = Check::of(mark.pr).map_or_default(|check| format!(", {}", words(check)));
     let more = match mark.more {
         0 => String::new(),
         more => format!(", {more} more"),
@@ -114,7 +89,7 @@ pub(crate) fn pr_mark(mark: &Mark<'_>, theme: &Theme) -> Div {
                 .child(state_icon(mark, theme))
                 .child(format!("#{}", mark.pr.id.number)),
         )
-        .children(Checks::of(mark.pr).map(|checks| checks.dot(theme)))
+        .children(Check::of(mark.pr).map(|check| dot(check, theme)))
         .when(mark.more > 0, |this| this.child(format!("+{}", mark.more)))
 }
 

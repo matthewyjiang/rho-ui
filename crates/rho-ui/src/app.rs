@@ -70,9 +70,11 @@ mod links;
 pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
-mod relist;
+mod page;
 #[cfg(any(target_family = "wasm", test))]
-mod reload;
+pub(crate) use page::Kept;
+pub(crate) use page::Tab;
+mod relist;
 mod restore;
 mod server_notice;
 mod side_chat;
@@ -87,6 +89,7 @@ pub(crate) use relist::RELIST;
 
 use crate::machines::RemoteMachine;
 use crate::{
+    app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
     cloning,
@@ -203,9 +206,9 @@ pub(crate) enum LaunchDir {
 pub(crate) struct LaunchConfig {
     /// No arguments, not even an explicit `--rho`.
     pub(crate) plain: bool,
-    /// A page's own state database, which the user finds again as it
-    /// reloads; `None` on the desktop. See [`RhoApp::own`].
-    pub(crate) tab: Option<crate::store::StateDb>,
+    /// The tab a page is in, with its own state database ([`RhoApp::own`]);
+    /// `None` on the desktop.
+    pub(crate) tab: Option<Tab>,
     pub(crate) dir: LaunchDir,
     /// How to reach this machine's daemon and rho.
     pub(crate) local: Targets,
@@ -597,6 +600,10 @@ pub(crate) struct RhoApp {
     /// what was on screen. The desktop's state database, or a page's own,
     /// as the one it shares is the desktop's and other tabs' too.
     own: crate::store::StateDb,
+    /// A page's part in its server's update; `None` on the desktop.
+    page: Option<page::Page>,
+    /// The page's last export, to say whether it goes on.
+    export: Option<WeakEntity<export::Export>>,
     restore: Option<restore::Pending>,
     /// The machines the settings ask for, shared with the views that label
     /// things with them.
@@ -723,7 +730,7 @@ impl RhoApp {
         // Empty until `sync_machines` connects to each.
         let machines = cx.new(|_| Machines::default());
         let installs = cx.new(|_| Installs::new(machines.clone()));
-        let app_update = cx.new(crate::app_update::AppUpdate::new);
+        let app_update = cx.new(|cx| AppUpdate::new(launch.local.daemon.server().cloned(), cx));
         let updates =
             cx.new(|cx| Updates::new(app_update.clone(), installs.clone(), machines.clone(), cx));
         cx.set_global(AppUpdates(updates.clone()));
@@ -760,10 +767,13 @@ impl RhoApp {
         let notifier = launch.notifier.clone();
         let panel =
             cx.new(|cx| RightPanel::new(workspaces.clone(), prs.clone(), sidebar.clone(), cx));
-        let own = launch.tab.clone().unwrap_or(db);
+        let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
+        let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
             own,
+            page,
+            export: None,
             restore: None,
             machines,
             connections: Vec::new(),
@@ -819,6 +829,7 @@ impl RhoApp {
     /// session last on screen.
     fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.keep_unsent(window, cx);
+        self.follow_server(window, cx);
         if !self.reopen_draft(window, cx) {
             self.restore = restore::Pending::load(self, window, cx);
         }
@@ -2149,6 +2160,7 @@ impl RhoApp {
         self.views.forget(id);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
+        self.prs.update(cx, |prs, cx| prs.deleted(id, cx));
         self.refresh_sessions(&id.machine, cx);
     }
 
