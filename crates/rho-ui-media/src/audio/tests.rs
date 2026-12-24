@@ -177,6 +177,7 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
         sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
+        turn: crate::turn::Turn::default(),
         starts: vec![0],
         _permit: crate::reserve().unwrap(),
     });
@@ -262,6 +263,7 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
         sound: crate::Sound::Recorded,
         width: 2,
         height: 2,
+        turn: crate::turn::Turn::default(),
         starts: vec![0],
         _permit: crate::reserve().unwrap(),
     });

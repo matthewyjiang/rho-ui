@@ -63,7 +63,8 @@ const SCHEMA: &str = "
 /// Tables added since [`SCHEMA_VERSION`] last changed, made where missing
 /// on every open, so a database keeps its data as it gains them. They move
 /// into [`SCHEMA`] at the next bump, as `CREATE TABLE IF NOT EXISTS` never
-/// changes a table that is there.
+/// changes a table that is there. Name each in [`SHARED`] or
+/// [`UNSENT`] too.
 const ADDED: &str = "
     CREATE TABLE IF NOT EXISTS guest_origins (
         machine TEXT PRIMARY KEY,
@@ -348,8 +349,8 @@ impl StateDb {
 
     /// [`image`] of it.
     #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn image(&self, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
-        image(&mut self.connection.borrow_mut(), leave_out)
+    pub(crate) fn image(&self, unsent: &[&str]) -> rusqlite::Result<Vec<u8>> {
+        image(&mut self.connection.borrow_mut(), unsent)
     }
 
     /// A database in memory, gone when rho-ui quits.
@@ -519,41 +520,93 @@ fn set_up(connection: &mut Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Leaves out of an [`image`] what the user hasn't sent.
-#[cfg(any(unix, test))]
-pub(crate) const WITHOUT_UNSENT: &str =
-    "DELETE FROM unsent; DELETE FROM unsent_attachments; DELETE FROM unsaved_files;";
+/// The tables whose rows every [`image`] has.
+#[cfg(any(unix, target_family = "wasm", test))]
+const SHARED: &[&str] = &[
+    "projects",
+    "filter_machines",
+    "filter_projects",
+    "sync_snapshots",
+    "kv",
+    "guest_origins",
+    "graph_positions",
+];
 
-/// Leaves out of an [`image`] what is attached to messages not sent, which
-/// can come to megabytes, and the messages that are nothing else.
+/// The tables of what the user hasn't sent, whose rows an [`image`] has only
+/// if asked for: a tab's own, never `rho-ui serve`'s.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const WITHOUT_ATTACHMENTS: &str =
-    "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = '';";
+pub(crate) const UNSENT: &[&str] = &["unsent", "unsent_attachments", "unsaved_files"];
 
-/// Leaves out what [`WITHOUT_ATTACHMENTS`] does, and the text typed in files.
+/// [`UNSENT`] but for what is attached to messages, which can come to
+/// megabytes, and so the messages that are nothing else.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const WITHOUT_LARGE: &str =
-    "DELETE FROM unsent_attachments; DELETE FROM unsent WHERE text = ''; \
-     DELETE FROM unsaved_files;";
+pub(crate) const UNSENT_TEXT: &[&str] = &["unsent", "unsaved_files"];
+
+/// [`UNSENT_TEXT`] but for the text typed in files.
+#[cfg(any(target_family = "wasm", test))]
+pub(crate) const UNSENT_MESSAGES: &[&str] = &["unsent"];
 
 /// `connection`'s database as one image, as SQLite serializes it, for
 /// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser, or
 /// what a page keeps in its tab.
-/// The image says rollback journal, not WAL, as one in memory can't use
-/// a WAL: bytes 18 and 19 of the header are the write and read versions,
-/// 1 for rollback and 2 for WAL. `leave_out` runs on it first, and it has no
-/// room for what that or an earlier write deleted.
+///
+/// It is made table by table in a new database in memory, with the rows of
+/// the [`SHARED`] tables and of those in `unsent`. Any other is there but
+/// empty, costs nothing however large it is, and leaves no trace of its rows
+/// in the free space.
 #[cfg(any(unix, target_family = "wasm", test))]
-pub(crate) fn image(connection: &mut Connection, leave_out: &str) -> rusqlite::Result<Vec<u8>> {
-    let mut image = connection.serialize(rusqlite::MAIN_DB)?.to_vec();
-    if let Some(versions) = image.get_mut(18..20) {
-        versions.copy_from_slice(&[1, 1]);
+pub(crate) fn image(connection: &mut Connection, unsent: &[&str]) -> rusqlite::Result<Vec<u8>> {
+    connection.execute_batch("ATTACH ':memory:' AS image")?;
+    let image =
+        fill_image(connection, unsent).and_then(|()| Ok(connection.serialize("image")?.to_vec()));
+    // After a failure too, or the next image finds the name taken.
+    let detached = connection.execute_batch("DETACH image");
+    let image = image?;
+    detached?;
+    Ok(image)
+}
+
+/// Copies the tables of `connection`'s database into the empty one attached
+/// as `image`, with the rows of those [`SHARED`] or in `unsent`.
+#[cfg(any(unix, target_family = "wasm", test))]
+fn fill_image(connection: &mut Connection, unsent: &[&str]) -> rusqlite::Result<()> {
+    let page_size: i64 = connection.query_row("PRAGMA main.page_size", [], |row| row.get(0))?;
+    connection.execute_batch(&format!("PRAGMA image.page_size = {page_size}"))?;
+    // One transaction, so every table is as of the same moment.
+    let transaction = connection.transaction()?;
+    let version: i32 = transaction.query_row("PRAGMA main.user_version", [], |row| row.get(0))?;
+    let tables = transaction
+        .prepare(
+            "SELECT s.name, s.sql, t.wr FROM main.sqlite_schema s, pragma_table_list(s.name) t \
+             WHERE s.type = 'table' AND s.name NOT LIKE 'sqlite_%'",
+        )?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
+    // Writing to a String can't fail.
+    let mut batch = format!("PRAGMA image.user_version = {version};");
+    for (table, sql, without_rowid) in &tables {
+        // SQLite keeps each statement as `CREATE TABLE name ...`.
+        let create = sql.replacen("CREATE TABLE ", "CREATE TABLE image.", 1);
+        let _ = write!(batch, "{create};");
+        let name = table.as_str();
+        if !SHARED.contains(&name) && !unsent.contains(&name) {
+            continue;
+        }
+        let _ = write!(
+            batch,
+            "INSERT INTO image.\"{name}\" SELECT * FROM main.\"{name}\""
+        );
+        if name == "unsent" && !unsent.contains(&"unsent_attachments") {
+            batch.push_str(" WHERE text <> ''");
+        }
+        // Some tables are in the order their rows were added.
+        if !without_rowid {
+            batch.push_str(" ORDER BY rowid");
+        }
+        batch.push(';');
     }
-    let mut copy = Connection::open_in_memory()?;
-    copy.deserialize_read_exact(rusqlite::MAIN_DB, image.as_slice(), image.len(), false)?;
-    copy.execute_batch(leave_out)?;
-    copy.execute_batch("VACUUM")?;
-    Ok(copy.serialize(rusqlite::MAIN_DB)?.to_vec())
+    transaction.execute_batch(&batch)?;
+    transaction.commit()
 }
 
 #[cfg(test)]
@@ -684,29 +737,14 @@ mod tests {
         server
             .execute_batch("INSERT INTO kv (key, value) VALUES ('sidebar-layout', 'collapsed')")
             .expect("a row in the WAL");
-        // Which stays with the desktop app.
-        server
-            .execute_batch(
-                "INSERT INTO unsent (owner, machine, text, maybe_sent) \
-                 VALUES ('draft/1', 'local', 'typed', 0); \
-                 INSERT INTO unsent_attachments (owner, place, kind, name, data) \
-                 VALUES ('draft/1', 0, 'text', 'file:///a', x'00')",
-            )
-            .expect("an unsent message");
         let sent = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let copy = StateDb::from_image(&image(&mut server, WITHOUT_UNSENT).expect("an image"))
+        let copy = StateDb::from_image(&image(&mut server, &[]).expect("an image"))
             .expect("the copy loads")
             .forwarding({
                 let sent = Rc::clone(&sent);
                 move |sql| sent.borrow_mut().push(sql)
             });
         assert_eq!(copy.get(Key::SidebarLayout).as_deref(), Some("collapsed"));
-        for unsent in ["unsent", "unsent_attachments"] {
-            let rows = copy.query(&format!("SELECT owner FROM {unsent}"), [], |row| {
-                row.get::<_, String>(0)
-            });
-            assert_eq!(rows, Vec::<String>::new(), "{unsent}");
-        }
 
         copy.set(Key::SidebarLayout, "it's\nopen");
         copy.execute(
@@ -726,5 +764,127 @@ mod tests {
             });
             assert_eq!(projects, [("local".to_owned(), b"/w/\xff'a".to_vec())]);
         }
+    }
+
+    /// Two rows for every table, in no order of their keys, and "secret" in
+    /// each one that isn't sent.
+    const ROWS: &str = "
+        INSERT INTO projects VALUES ('local', x'7a'), ('box', x'61');
+        INSERT INTO filter_machines VALUES ('b'), ('a');
+        INSERT INTO filter_projects VALUES ('local', x'ff'), ('box', x'00');
+        INSERT INTO sync_snapshots VALUES ('b', '{}'), ('a', '{\"a\": 1}');
+        INSERT INTO kv VALUES ('machines-view', 'graph'), ('checkout', 'local');
+        INSERT INTO guest_origins VALUES ('b', 'd1', 'http://b'), ('a', 'd2', 'http://a');
+        INSERT INTO graph_positions VALUES ('machine:b', -1, 2), ('machine:a', 3, 4);
+        INSERT INTO unsent VALUES
+            ('draft/2', 'local', NULL, NULL, '{}', 'secret text', 0),
+            ('draft/1', 'local', NULL, NULL, '{}', '', 1);
+        INSERT INTO unsent_attachments VALUES
+            ('draft/2', 0, 'text', 'secret name', x'00'),
+            ('draft/1', 0, 'text', 'secret name', x'01');
+        INSERT INTO unsaved_files VALUES
+            ('local', '/b', '/', 'v1', 0, 'lf', 'secret file'),
+            ('local', '/a', '/', 'v1', 0, 'lf', 'secret file');
+    ";
+
+    /// Each table with the SQL that made it, and its rows in the order a
+    /// plain read gives them.
+    fn contents(db: &StateDb) -> Vec<(String, String, Vec<Vec<rusqlite::types::Value>>)> {
+        let tables = db.query(
+            "SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name",
+            [],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        );
+        tables
+            .into_iter()
+            .map(|(name, sql)| {
+                let rows = db.query(&format!("SELECT * FROM {name} NOT INDEXED"), [], |row| {
+                    (0..row.as_ref().column_count())
+                        .map(|column| row.get(column))
+                        .collect()
+                });
+                (name, sql, rows)
+            })
+            .collect()
+    }
+
+    /// An image loads into the same tables with the same rows in the same
+    /// order, but for the unsent ones it wasn't asked for, which are nowhere in
+    /// its bytes. A table in neither `SHARED` nor `UNSENT` fails here.
+    #[test]
+    fn an_image_has_the_shared_rows_and_the_unsent_ones_asked_for() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut server = StateDb::connect(&dir.path().join("state.sqlite3"))
+            .expect("the server's database opens");
+        server.execute_batch(ROWS).expect("rows in every table");
+        let images = [UNSENT, UNSENT_TEXT, UNSENT_MESSAGES, &[]]
+            .map(|unsent| (unsent, image(&mut server, unsent).expect("an image")));
+        let whole = contents(&StateDb::wrap(server));
+        for (table, _, rows) in &whole {
+            assert_eq!(rows.len(), 2, "give {table} two rows in ROWS");
+            assert!(
+                SHARED.contains(&table.as_str()) != UNSENT.contains(&table.as_str()),
+                "name {table} in SHARED, or in UNSENT if a browser mustn't have it"
+            );
+        }
+        for (unsent, image) in images {
+            let mut expected = whole.clone();
+            for (table, _, rows) in &mut expected {
+                if !SHARED.contains(&table.as_str()) && !unsent.contains(&table.as_str()) {
+                    rows.clear();
+                } else if table == "unsent" && unsent != UNSENT {
+                    // The other is an attachment and nothing else.
+                    rows.truncate(1);
+                }
+            }
+            let copy = StateDb::from_image(&image).expect("the image loads");
+            assert_eq!(contents(&copy), expected, "with {unsent:?}");
+            let secret = image.windows(6).any(|bytes| bytes == b"secret");
+            assert_eq!(secret, !unsent.is_empty(), "with {unsent:?}");
+        }
+    }
+
+    /// What isn't sent can be hundreds of megabytes, so an image without it
+    /// never reads it: it works even where those tables can't be read.
+    #[test]
+    fn an_image_never_reads_the_unsent_tables_it_leaves_out() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("state.sqlite3");
+        let db = StateDb::open_at(&path).expect("the database opens");
+        db.connection
+            .borrow()
+            .execute_batch(ROWS)
+            .expect("rows in every table");
+        let number = |sql: &str| {
+            let row = db.query(sql, [], |row| row.get::<_, u32>(0)).pop();
+            usize::try_from(row.expect(sql)).expect("a small number")
+        };
+        let page_size = number("PRAGMA page_size");
+        let roots: Vec<usize> = UNSENT
+            .iter()
+            .map(|table| {
+                number(&format!(
+                    "SELECT rootpage FROM sqlite_schema WHERE name = '{table}'"
+                ))
+            })
+            .collect();
+        // The last connection to close puts the WAL in the file.
+        drop(db);
+        let mut file = std::fs::read(&path).expect("the file");
+        for root in roots {
+            file[(root - 1) * page_size..][..page_size].fill(0);
+        }
+        std::fs::write(&path, file).expect("the file is written back");
+
+        let mut server = StateDb::connect(&path).expect("the database opens again");
+        for table in UNSENT {
+            let read = server.query_row(&format!("SELECT * FROM {table}"), [], |_| Ok(()));
+            assert!(
+                matches!(&read, Err(error) if error.sqlite_error_code()
+                    == Some(rusqlite::ErrorCode::DatabaseCorrupt)),
+                "{table}: {read:?}"
+            );
+        }
+        image(&mut server, &[]).expect("an image without them");
     }
 }

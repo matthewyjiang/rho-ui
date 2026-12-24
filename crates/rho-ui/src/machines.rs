@@ -1278,6 +1278,12 @@ impl Machines {
         changed
     }
 
+    /// Whether `id`'s daemon refused the last list of its saved sessions.
+    pub(crate) fn sessions_refused(&self, id: &MachineId) -> bool {
+        self.entry(id)
+            .is_some_and(|entry| entry.sessions_error.is_some())
+    }
+
     /// How far the saved sessions of every machine have come in, for a list
     /// with none to show.
     pub(crate) fn listings(&self) -> Listings {

@@ -194,6 +194,45 @@ fn a_video_pauses_out_of_view() {
     released(&mut ui);
 }
 
+/// The four quarters of `aperture.mp4` have a color each. Turned a quarter
+/// clockwise, as a phone held upright says in the track's matrix, the lower
+/// left one comes first.
+#[test]
+fn a_turned_video_stands_upright() {
+    let _turn = turn();
+    start_decoder();
+    let mut clip = include_bytes!("../../../rho-ui-media/tests/aperture.mp4").to_vec();
+    let header = clip.windows(4).position(|name| name == b"tkhd").unwrap() + 4;
+    for (i, value) in [(0, 0_i32), (1, 1), (3, -1), (4, 0)] {
+        let value = (value << 16).to_be_bytes();
+        clip[header + 40 + 4 * i..][..4].copy_from_slice(&value);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    std::fs::write(folder.join("bars.mp4"), clip).unwrap();
+    let mut ui = replied("video-turned", &folder, REPLY);
+    ui.click("video-play");
+    wait_playback(&mut ui);
+    if unavailable(&mut ui) {
+        return;
+    }
+    pause_or_end(&mut ui);
+    ui.shot("upright");
+    let corners =
+        [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)].map(|(x, y)| pixel(&mut ui, x, y));
+    let strong = corners.map(|[r, g, b, _]| (r > 128, g > 200, b > 128));
+    // Stored below left, above left, below right and above right.
+    let [blue, green, purple, orange] = [
+        (false, true, true),
+        (false, false, false),
+        (true, false, true),
+        (true, false, false),
+    ];
+    assert_eq!(strong, [blue, green, purple, orange]);
+    ui.click("video-close");
+    released(&mut ui);
+}
+
 /// Held by each test that presses Play: there is one player for all of them.
 pub(super) fn turn() -> std::sync::MutexGuard<'static, ()> {
     static PLAYER: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -330,11 +369,16 @@ fn wait_stripe(ui: &mut Harness, n: u32, ready: impl Fn([u8; 4]) -> bool) {
 }
 
 fn stripe(ui: &mut Harness, n: u32) -> [u8; 4] {
+    pixel(ui, (f32::from(u16::try_from(n).unwrap()) + 0.5) / 8., 0.5)
+}
+
+/// The color shown at so much of the video's width and height.
+fn pixel(ui: &mut Harness, x: f32, y: f32) -> [u8; 4] {
     let b = ui.bounds_of("video-frame");
     let image = ui.cx.capture_screenshot(ui.window).unwrap();
-    let x = b.left() + b.size.width * (f32::from(u16::try_from(n).unwrap()) + 0.5) / 8.;
     let pixel = |p: Pixels| u32::try_from((p * 2.).round().to_i32()).unwrap();
-    image.get_pixel(pixel(x), pixel(b.center().y)).0
+    let (x, y) = (b.left() + b.size.width * x, b.top() + b.size.height * y);
+    image.get_pixel(pixel(x), pixel(y)).0
 }
 
 /// A saved reply on a paired machine must not probe on replay or read
