@@ -512,18 +512,12 @@ jobs:
           if-no-files-found: error
 
   browser:
-    name: web page in Chromium (${{ matrix.part }})
+    name: web page in Chromium (${{ matrix.shard }}/${{ strategy.job-total }})
     needs: browser-build
     strategy:
       fail-fast: false
       matrix:
-        # `views` opens every view and leaves the `views` job its half; the
-        # others take about as long.
-        include:
-          - part: steps
-            tests: --ignore=test_views.py
-          - part: views
-            tests: test_views.py
+        shard: [1, 2]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -542,18 +536,20 @@ jobs:
           uv run --locked playwright install chromium --no-shell
       - name: Test the page
         working-directory: tests/browser
-        run: uv run --locked pytest ${{ matrix.tests }}
+        run: uv run --locked pytest --slice "$SLICE" --durations=10
+        env:
+          SLICE: ${{ matrix.shard }}/${{ strategy.job-total }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: browser-test-${{ matrix.part }}
+          name: browser-test-${{ matrix.shard }}
           path: target/browser-test/
           retention-days: 14
           if-no-files-found: ignore
+      # The page's half of the `views` job, from the views in this slice.
       - uses: actions/upload-artifact@v7
-        if: matrix.part == 'views'
         with:
-          name: views-page
+          name: views-page-${{ matrix.shard }}
           path: target/views-page/
           retention-days: 14
 
@@ -571,7 +567,7 @@ jobs:
         with:
           pattern: views-*
           path: target
-      - run: python3 tests/browser/compare_views.py target/views-desktop target/views-page
+      - run: python3 tests/browser/compare_views.py target/views-desktop target/views-page-*
 
   # Its name is spelled out for macos-batch, which finds it by the name's
   # start.

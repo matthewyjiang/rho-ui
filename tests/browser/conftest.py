@@ -13,6 +13,18 @@ from rho import ROOT, Machine
 LOGS = ROOT / "target/browser-test"
 
 
+def pytest_addoption(parser):
+    parser.addoption("--slice", metavar="N/M", help="run every M-th test, from the N-th on")
+
+
+def pytest_collection_modifyitems(config, items):
+    """Deals the tests out in turn, so CI's jobs stay about even as tests are
+    added, and those that take long, such as the sign-ins, are shared."""
+    if of := config.getoption("--slice"):
+        n, m = map(int, of.split("/"))
+        items[:] = items[n - 1::m]
+
+
 @pytest.fixture(scope="session")
 def chromium():
     with sync_playwright() as playwright:
