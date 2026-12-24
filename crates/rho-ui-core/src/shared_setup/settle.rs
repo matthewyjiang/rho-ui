@@ -6,15 +6,15 @@ use std::collections::BTreeMap;
 use futures::future::join_all;
 use rho_protocol::{
     methods::{
-        SharedFollowParams, SharedItem, SharedLocal, SharedOnlyHereParams, SharedRecord,
-        SharedSetParams, SharedStatus, SharedWriter,
+        SharedFollowParams, SharedItem, SharedOnlyHereParams, SharedRecord, SharedSetParams,
+        SharedStatus, SharedWriter,
     },
     ModelSelection, SettingKey, SettingValue,
 };
 
 use super::{
     allows, current, pending, rules::Specs, seen, Allows, Difference, Effect, Moved, Overview,
-    Pending, Reach, Refusal, Shared, SharedValue, Side,
+    Pending, Reach, Refusal, Shared, SharedValue, Side, Standing,
 };
 use crate::{Daemon, MachineId};
 
@@ -199,36 +199,73 @@ async fn publish(
     }
 }
 
-/// Has the machines of `kept`, a difference that stays separate, keep their
-/// values as overrides where another value is shared, also where that one
-/// hasn't arrived yet. Returns those that couldn't.
+/// Carries out that `kept`, a difference, stays separate where a value is
+/// shared already. A machine that nobody asked before keeps its own as an
+/// override, also if the shared one hasn't arrived there yet, or follows if
+/// it has the same in other words. One that waits for an approval or a
+/// sign-in goes on waiting. Returns what couldn't be done.
 pub(super) async fn keep_separate(
     overview: &Overview,
     daemons: &Daemons,
     kept: &Difference,
-) -> Vec<(MachineId, Refusal)> {
+) -> Vec<(MachineId, Left)> {
     let row = overview.row(&kept.item);
     let shared: &[Side] = match &row.shared {
         Shared::Separate => return Vec::new(),
         Shared::Value(side) => std::slice::from_ref(side),
         Shared::Conflict(sides) => sides,
     };
-    let changes = shared_changes(overview, &kept.item);
-    let own = parties(overview, daemons, &kept.item)
+    let (same, own): (Vec<_>, Vec<_>) = parties(overview, daemons, &kept.item)
         .into_iter()
         .filter_map(|party| {
             let held = kept.machines.iter().find(|m| m.machine == *party.machine)?;
-            let has_shared = |side: &Side| party.specs.same(&side.value, &held.value);
-            (!shared.iter().any(has_shared)).then_some((party, &held.value))
+            Some((party, &held.value))
+        })
+        .partition(|(party, value)| {
+            let mut sides = shared.iter();
+            sides.any(|side| party.specs.same(&side.value, value))
         });
-    let pinned = own.map(|(party, value)| {
-        let changes = &changes;
-        async move {
-            let machine = party.machine.clone();
-            Some((machine, pin(party, changes, value).await.err()?))
+    let changes = shared_changes(overview, &kept.item);
+    let mut left = Vec::new();
+    if let [side] = shared {
+        let wanted = Wanted {
+            item: kept.item.clone(),
+            value: side.value.clone(),
+            on: same
+                .iter()
+                .map(|(party, value)| (party.machine.clone(), (*value).clone()))
+                .collect(),
+        };
+        let same = same.into_iter();
+        let settled = same.map(|(party, _)| settle(party, &changes, &wanted));
+        let settled = join_all(settled).await.into_iter();
+        left.extend(settled.filter_map(|settled| Some((settled.machine, settled.left?))));
+    }
+    let unasked = |party: &Party<'_>| {
+        let held = row.machines.iter().find(|m| m.machine == *party.machine);
+        match held.map(|held| &held.standing) {
+            Some(Standing::Unanswered) => true,
+            // Without a revision it never used a shared value.
+            Some(Standing::Pending(Pending::NotThere)) => {
+                let local = party.item.local.as_ref();
+                local.is_some_and(|local| local.revision.is_none())
+            }
+            _ => false,
         }
-    });
-    join_all(pinned).await.into_iter().flatten().collect()
+    };
+    let pinned = own
+        .into_iter()
+        .filter(|(party, _)| unasked(party))
+        .map(|(party, value)| {
+            let changes = &changes;
+            async move {
+                let machine = party.machine.clone();
+                let refused = pin(party, changes, value).await.err()?;
+                Some((machine, Left::Refused(refused)))
+            }
+        });
+    left.extend(join_all(pinned).await.into_iter().flatten());
+    left
 }
 
 /// Makes `value`, which the person saw on `party`, its own beside `changes`.
@@ -237,13 +274,10 @@ async fn pin(
     changes: &[SharedRecord],
     value: &SharedValue,
 ) -> Result<(), Refusal> {
-    // A machine that has used no shared value yet takes these in without
-    // using them, so that one on its way doesn't cross this call.
-    let is_new = |local: &SharedLocal| local.revision.is_none();
-    if party.item.local.as_ref().is_some_and(is_new) {
-        for record in changes {
-            party.deliver(record).await?;
-        }
+    // It takes them in without using them, as nobody was asked there yet, so
+    // that one on its way doesn't cross this call.
+    for record in changes {
+        party.deliver(record).await?;
     }
     let local = party.item.local.clone();
     let local = local.filter(|local| local.value == *value);

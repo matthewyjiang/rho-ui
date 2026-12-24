@@ -374,6 +374,54 @@ fn a_difference_nobody_answered_is_not_an_override() {
     });
 }
 
+/// Adding machines leaves alone what the person didn't touch: a value that
+/// waits for approval goes on waiting. A machine that joins with the shared
+/// value in other words follows it from then on.
+#[test]
+fn adding_a_machine_leaves_what_waits_waiting() {
+    block_on(async {
+        let (first, second, third, fourth) = (fake(), fake(), fake(), fake());
+        for fake in [&first, &second] {
+            fake.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+        }
+        third.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(85));
+        fourth.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+        first.link_with(&third);
+        let two = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        two.sync(PERMISSION_MODE, Answer::KeepSeparate).await;
+        let seen = two.read().await;
+        let bypass = SettingChange::Set {
+            key: SettingKey::new(PERMISSION_MODE),
+            value: mode("bypass"),
+        };
+        let looser = wanted(&seen, PERMISSION_MODE, bypass, &[0]);
+        use_on(&seen, &two.daemons, &looser).await;
+
+        let all = Fleet::new([
+            ("workstation", &first),
+            ("node0", &second),
+            ("Mac", &third),
+            ("lab-gpu", &fourth),
+        ])
+        .await;
+        all.sync(PERMISSION_MODE, Answer::KeepSeparate).await;
+        let now = all.read().await;
+        let modes = now.row(&SettingKey::new(PERMISSION_MODE)).machines;
+        assert_eq!(modes[1].standing, Standing::ApprovalRequired);
+        assert_eq!(modes[2].standing, Standing::Override);
+        assert_eq!(standings(&now)[3], Standing::Override);
+
+        let alone = Overview::new(vec![now.machines()[0].clone()]);
+        let next = wanted(&alone, COMPACT_THRESHOLD, threshold(80), &[0]);
+        use_on(&alone, &all.daemons, &next).await;
+        first.pass_settings_to(&third);
+        assert_eq!(
+            third.agent_setting(COMPACT_THRESHOLD),
+            Some(SettingValue::Integer(80))
+        );
+    });
+}
+
 /// A change for all machines reaches those the screen named, settles what
 /// two of them changed apart, and leaves an override alone.
 #[test]

@@ -260,7 +260,7 @@ pub enum Obstacle {
     /// Its link with one of them lets either side do less than a new link
     /// does.
     Restricted,
-    /// It is linked with none of them.
+    /// It has no link with one of them.
     NotLinked,
 }
 
@@ -293,39 +293,31 @@ impl Overview {
         )
     }
 
-    /// What keeps `machine` from passing settings on to the others and
-    /// getting theirs; `None` for one that can, or wasn't read. The first
-    /// machine listed can, and so can each one with an unrestricted link to
-    /// one that can, and a restricted one to none of them.
+    /// What keeps `machine` from passing settings on to the machines listed
+    /// before it that have no obstacle, and getting theirs. Rho takes a
+    /// change only from a machine it is linked with, not by way of a third.
     pub fn obstacle(&self, machine: &MachineId) -> Option<Obstacle> {
-        let mut rest: Vec<(&MachineId, &Reading)> = self
-            .machines
-            .iter()
-            .filter_map(|listed| Some((&listed.id, listed.reach.reading()?)))
-            .collect();
-        if rest.is_empty() {
-            return None;
-        }
-        let mut open = vec![rest.remove(0).1];
-        let obstacle = |open: &[&Reading], reading: &Reading| {
-            let with = |other: &&Reading| other.obstacle(reading);
-            let all: Vec<_> = open.iter().map(with).collect();
-            if all.contains(&Some(Obstacle::Restricted)) {
+        let mut open: Vec<&Reading> = Vec::new();
+        for listed in &self.machines {
+            let Some(reading) = listed.reach.reading() else {
+                continue;
+            };
+            let with = |before: &&Reading| before.obstacle(reading);
+            let found: Vec<Obstacle> = open.iter().filter_map(with).collect();
+            let restricted = found.contains(&Obstacle::Restricted);
+            let obstacle = if restricted {
                 Some(Obstacle::Restricted)
-            } else if all.contains(&None) {
-                None
             } else {
-                Some(Obstacle::NotLinked)
+                found.first().copied()
+            };
+            if listed.id == *machine {
+                return obstacle;
             }
-        };
-        while let Some(next) = rest
-            .iter()
-            .position(|(_, reading)| obstacle(&open, reading).is_none())
-        {
-            open.push(rest.remove(next).1);
+            if obstacle.is_none() {
+                open.push(reading);
+            }
         }
-        let (_, reading) = rest.iter().find(|(id, _)| *id == machine)?;
-        obstacle(&open, reading)
+        None
     }
 
     /// The machines that sync, those given here first. One that is asleep

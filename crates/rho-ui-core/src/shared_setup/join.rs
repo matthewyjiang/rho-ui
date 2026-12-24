@@ -148,8 +148,9 @@ async fn stop(started: Vec<(&Daemon, SharedWriter)>) {
     join_all(stops).await;
 }
 
-/// Carries out `agreed`. Settings don't depend on each other, so all of them
-/// go at once.
+/// Carries out `agreed`, all settings at once. Rare is one whose value hangs
+/// on another's, such as an agent's model without a provider of its own: it
+/// may end as moved, and shows as a difference again.
 async fn settle_all(
     overview: &Overview,
     daemons: &Daemons,
@@ -199,10 +200,9 @@ async fn settle_all(
         .iter()
         .filter(|difference| difference.answer == Answer::KeepSeparate);
     let kept = separate.map(|kept| async move {
-        let refused = keep_separate(overview, daemons, kept).await;
-        refused
-            .into_iter()
-            .map(|(machine, why)| unfinished(machine, &kept.item, Left::Refused(why)))
+        let left = keep_separate(overview, daemons, kept).await;
+        left.into_iter()
+            .map(|(machine, left)| unfinished(machine, &kept.item, left))
             .collect::<Vec<_>>()
     });
     let (used, kept) = join(join_all(used), join_all(kept)).await;

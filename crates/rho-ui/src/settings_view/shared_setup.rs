@@ -213,6 +213,9 @@ impl SettingsView {
     }
 
     fn open_compare(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // A search that found the entry may not find the comparison.
+        self.panel
+            .update(cx, |panel, cx| panel.set_query("", window, cx));
         self.shared_setup.compare = Some(Compare {
             picked: BTreeMap::new(),
             comparison: Comparison::default(),

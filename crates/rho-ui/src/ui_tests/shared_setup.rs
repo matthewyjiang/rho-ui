@@ -215,6 +215,12 @@ fn machines_that_sync_say_so_with_the_switch_off() {
     let mut ui = open("shared-setup-off", local, &[("node0", Some(&node0))]);
     open_experimental(&mut ui);
     ui.click("experimental-sync");
+    // The comparison opens too when a search that it doesn't match found it.
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("share", cx);
+    });
+    ui.settle();
     ui.click("sync-settings-open");
     ui.wait_until("node0 compared", |window, _, _| {
         tick(window, "sync-machine-node0") == (Some(true), true)
