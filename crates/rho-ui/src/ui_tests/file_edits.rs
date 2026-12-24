@@ -854,3 +854,18 @@ fn deleting_a_session_leaves_its_unsaved_text() {
     assert_eq!(text(&mut ui), "one mine\ntwo\nthree\n");
     assert_eq!(read(&file), NOTES);
 }
+
+/// Find in a file is Kit's own, with its button to replace. The key that
+/// searches conversations stays the app's, though Kit binds it to replace on
+/// macOS.
+#[test]
+fn a_file_has_its_own_find_and_leaves_the_apps_search() {
+    let (_dir, _, mut ui) = open("edit-find", NOTES.as_bytes(), Script::default());
+    type_in(&mut ui, "");
+    press(&mut ui, "secondary-f");
+    wait_shown(&mut ui, "replace-mode");
+    press(&mut ui, "escape");
+    type_in(&mut ui, "");
+    press(&mut ui, "secondary-shift-f");
+    ui.act(|window, cx| assert!(window.has_active_dialog(cx), "the app's search"));
+}
