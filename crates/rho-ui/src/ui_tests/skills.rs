@@ -235,7 +235,7 @@ fn a_skills_delete_says_only_what_is_known_of_its_folder() {
     const MENU: &str = "skill/agents/pdf-tools/menu";
     let asked = |ui: &mut Harness| {
         let said = question(ui);
-        ["only the link", "can't tell", "deletes the folder"]
+        ["can't tell", "only the link", "deletes the folder"]
             .into_iter()
             .find(|part| said.contains(part))
             .unwrap_or_else(|| panic!("no question in {said:?}"))
