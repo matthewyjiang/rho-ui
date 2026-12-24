@@ -342,6 +342,13 @@ impl Initial {
             Self::Attach | Self::Replay => Loading::Attaching,
         }
     }
+
+    fn writer(self) -> Writer {
+        match self {
+            Self::New | Self::Attach => Writer::User,
+            Self::Replay => Writer::Observing { join: false },
+        }
+    }
 }
 
 /// Whether the session is usable yet.
@@ -658,11 +665,7 @@ impl SessionView {
             cwd,
             workspace,
             role: Role::Main,
-            writer: if matches!(initial, Initial::Replay) {
-                Writer::Observing { join: false }
-            } else {
-                Writer::User
-            },
+            writer: initial.writer(),
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
@@ -716,10 +719,7 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
-            live: {
-                let view = cx.weak_entity();
-                cx.new(|_| Live::new(view))
-            },
+            live: Live::of(cx),
             ended_above: false,
             _tick: Self::tick(cx),
             model: None,

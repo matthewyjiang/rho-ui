@@ -21,9 +21,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
-    AvailableSpace, ContentMask, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, TextRun, TimedTransformation, Transformation, WeakEntity, Window,
+    AppContext as _, AvailableSpace, ContentMask, Context, ElementId, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
+    Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
     presentation, Delay, Entry, Lead, RetryReason, Step, ToolKind, ToolStatus, TurnInstant,
@@ -181,7 +182,13 @@ pub(crate) struct Live {
 }
 
 impl Live {
-    pub(crate) fn new(view: WeakEntity<SessionView>) -> Self {
+    /// The live line and the pill of the session view being made in `cx`.
+    pub(crate) fn of(cx: &mut Context<'_, SessionView>) -> Entity<Self> {
+        let view = cx.weak_entity();
+        cx.new(|_| Self::new(view))
+    }
+
+    fn new(view: WeakEntity<SessionView>) -> Self {
         Self {
             view,
             word: None,
@@ -354,7 +361,7 @@ impl Live {
             })
             .when(says.is_none(), |button| button.tooltip("Jump to latest"))
             .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |view, cx| view.jump_to_latest(cx));
+                let _ = view.update(cx, SessionView::jump_to_latest);
             })
             .child(div().relative().size_full().children(word).child(arrow));
         let place = h_flex()
@@ -393,7 +400,7 @@ fn width(says: Says, window: &Window, cx: &App) -> Pixels {
         .shape_line(word, TEXT.to_pixels(rem), &[run], None)
         .width;
     // The arrow and what is around it take the round button's end.
-    let around = Rems(PAD.0 + ICON.0 + GAP.0 * 2. + (HEIGHT.0 + ICON.0) / 2.);
+    let around = Rems(PAD.0 + ICON.0 + GAP.0 * 2. + f32::midpoint(HEIGHT.0, ICON.0));
     (text + around.to_pixels(rem)).ceil()
 }
 

@@ -93,7 +93,7 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
         // for their own search, which they pass up when they have none.
         .on_action(
             window.listener_for(session, |this, _: &Search, window, cx| {
-                this.open_find(window, cx)
+                this.open_find(window, cx);
             }),
         )
         // From a text field that had nothing of its own to copy.

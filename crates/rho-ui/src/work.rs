@@ -668,22 +668,14 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             })
     };
     let id = SharedString::from(format!("work-{name}"));
+    // Under the same ID with one step as with those that may join it.
+    let row = v_flex().id(id).w_full();
     if entries.len() == 1 {
-        // Under the same ID as with the steps that may join it.
-        return v_flex()
-            .id(id)
-            .w_full()
-            .children(steps())
-            .into_any_element();
+        return row.children(steps()).into_any_element();
     }
-
+    let row = row.test_support();
     if said_above {
-        return v_flex()
-            .id(id)
-            .test_support()
-            .w_full()
-            .child(list(steps(), cx))
-            .into_any_element();
+        return row.child(list(steps(), cx)).into_any_element();
     }
 
     let summary = rho_ui_core::summary(entries);
@@ -711,11 +703,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         .font_medium()
         .text_color(cx.theme().foreground)
         .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx));
-    v_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .child(lines.mark(summary, Fold::Steps, cx))
+    row.child(lines.mark(summary, Fold::Steps, cx))
         .child(
             Collapsible::new()
                 .open(listed.is_open())
