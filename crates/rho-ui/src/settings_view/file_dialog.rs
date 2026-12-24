@@ -828,12 +828,14 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             Ok(now) if gone && now.text.is_some() => {
                 this.edit_again(Trouble::Changed, window, cx);
             }
-            // It would add one beside it instead, which the dialog says first.
-            Ok(now) if this.another(&now, cx).is_some() => {
-                this.phase = Phase::Editing(now, None);
-                cx.notify();
-            }
-            Ok(now) => this.write(now, window, cx),
+            Ok(now) => match this.another(&now, cx) {
+                // Someone's own by now, which a save can't rename.
+                Some(Another { saved, adds, .. }) => {
+                    let kept = format!("The file is {saved} now, so {adds} can't replace it.");
+                    this.edit_again(Trouble::Said(kept.into()), window, cx);
+                }
+                None => this.write(now, window, cx),
+            },
             Err(why) => this.edit_again(Trouble::Said(why), window, cx),
         });
     }
