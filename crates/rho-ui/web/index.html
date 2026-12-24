@@ -144,6 +144,42 @@
         shown.addEventListener(changed, fit);
         addEventListener(changed, fit);
       }
+      // GPUI's hidden text box turns `\r\n` and `\r` into `\n`, but GPUI counts
+      // the text it put there, so text without a key press (from an on-screen
+      // keyboard, an emoji picker) lands too far on. So the box holds a stand-in
+      // for each `\r`, turned back on every way out: GPUI's read of the box, a
+      // composition, and the browser's own copy and cut. Delete this, with the
+      // Backspace below, once `gpui_platform_web`'s `ime_mirror.rs` counts what
+      // its box holds.
+      let standIn = "\uFDD0";
+      const turnedBack = (text) => text.replaceAll(standIn, "\r");
+      const redefine = (prototype, name, change) =>
+        Object.defineProperty(prototype, name, change(Object.getOwnPropertyDescriptor(prototype, name)));
+      redefine(HTMLTextAreaElement.prototype, "value", ({ get, set }) => ({
+        get() { return turnedBack(get.call(this)); },
+        set(text) {
+          // U+FDD0 to U+FDEF are never characters: the first the text lacks.
+          standIn = "\uFDD0";
+          while (text.includes(standIn)) standIn = String.fromCharCode(standIn.charCodeAt() + 1);
+          set.call(this, text.replaceAll("\r", standIn));
+        },
+      }));
+      redefine(CompositionEvent.prototype, "data", ({ get }) => ({ get() { return turnedBack(get.call(this)); } }));
+      for (const type of ["copy", "cut"]) addEventListener(type, (event) => {
+        const { value, selectionStart: start, selectionEnd: end } = event.target;
+        const text = value?.slice(start, end);
+        if (!text?.includes("\r")) return;
+        event.preventDefault();
+        event.clipboardData.setData("text/plain", text);
+        if (type === "cut") document.execCommand("delete");
+      }, true);
+      // The box has two characters for `\r\n`, and an on-screen keyboard's
+      // Backspace would take only one.
+      addEventListener("beforeinput", ({ target, inputType, isComposing }) => {
+        const { value, selectionStart: at, selectionEnd: end } = target;
+        if (inputType === "deleteContentBackward" && !isComposing && at === end
+          && value?.slice(0, at).endsWith("\r\n")) target.setSelectionRange(at - 2, at);
+      }, true);
       // GPUI's `register_input` compares its hidden text box before and after
       // an on-screen keyboard's edit. Text typed over a selection that begins
       // with the same letters loses them: GPUI takes them for unchanged, yet
