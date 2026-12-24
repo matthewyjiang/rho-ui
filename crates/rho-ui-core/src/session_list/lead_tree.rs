@@ -13,7 +13,9 @@ use crate::{
 };
 
 use super::{
-    family::Families, pr_tree::Check, shelf, Activity, Attention, Row, SessionList, Status,
+    family::{Counts, Families},
+    pr_tree::Check,
+    shelf, Activity, Attention, Row, SessionList, Status,
 };
 
 /// The agent an orchestrator runs as: rho's built-in `orchestrator`.
@@ -168,6 +170,9 @@ pub struct Rollup {
     /// What it does; `None` for one at rest with no pull request, and for
     /// an orchestrator at rest.
     pub says: Option<Says>,
+    /// What it says of the sessions under its own, as its row in the
+    /// sidebar does ([`SessionList::counts_shown`]).
+    pub under: Option<Counts>,
 }
 
 impl Row {
@@ -176,29 +181,24 @@ impl Row {
         (self.parent.as_ref()).is_some_and(|parent| parent.child.runs(ORCHESTRATOR))
     }
 
-    /// What it comes to by its pull request `pr`, as a row of its own in an
-    /// Agents tab.
-    pub fn rollup(&self, pr: Option<PrState>) -> Rollup {
-        let progress = pr.map(|pr| Progress::Pr(pr.number));
-        let phase = phase(pr.as_slice());
-        self.rolled_up(progress, pr.as_slice(), phase)
-    }
-
-    /// Its rollup, which says its status, and only without one `phase`.
-    /// `progress` counts `prs`.
+    /// Its rollup, which says its status and `under`, and only without
+    /// either `phase`. `progress` counts `prs`.
     fn rolled_up(
         &self,
+        under: Option<Counts>,
         progress: Option<Progress>,
         prs: &[PrState],
         phase: Option<Phase>,
     ) -> Rollup {
+        let phase = phase.filter(|_| under.is_none());
         let says = (self.status().map(Says::Status)).or(phase.map(Says::Pr));
         let said = match says {
             Some(Says::Pr(phase)) => phase.check(),
             Some(Says::Status(_)) | None => None,
         };
         let state = match (progress, says, prs) {
-            (Some(Progress::Pr(_)), Some(Says::Status(_)), [pr]) => Some(pr.state),
+            (Some(Progress::Pr(_)), Some(Says::Pr(_)), _) => None,
+            (Some(Progress::Pr(_)), _, [pr]) => Some(pr.state),
             _ => None,
         };
         // One not read yet has none to show.
@@ -208,6 +208,7 @@ impl Row {
             state,
             check: check(prs).filter(|&check| Some(check) != said),
             says,
+            under,
         }
     }
 
@@ -414,6 +415,14 @@ impl SessionList {
             .fold(under_lead(stream.row), Ord::min)
     }
 
+    /// What `row` comes to by its pull request `pr`, as a row of its own in
+    /// an Agents tab.
+    pub fn session_rollup(&self, row: &Row, pr: Option<PrState>) -> Rollup {
+        let progress = pr.map(|pr| Progress::Pr(pr.number));
+        let prs = pr.as_slice();
+        row.rolled_up(self.counts_shown(row), progress, prs, phase(prs))
+    }
+
     /// [`Self::linked_rollup`] by one independent PR per session, where
     /// link identities aren't available.
     pub fn rollup(&self, stream: &Stream, pr: impl Fn(&SessionKey) -> Option<PrState>) -> Rollup {
@@ -466,7 +475,7 @@ impl SessionList {
             StreamKind::Orchestrator => None,
             StreamKind::Worker => phase(prs),
         };
-        head.rolled_up(progress, prs, phase)
+        head.rolled_up(self.counts_shown(head), progress, prs, phase)
     }
 }
 
@@ -619,7 +628,8 @@ impl Says {
 
 impl Rollup {
     /// How it reads on one line: "2 of 4 merged · Working", "#320, checks
-    /// failing · Watching"; empty when it says nothing.
+    /// failing · Watching"; empty when it says nothing. What it says of the
+    /// sessions under it is left out.
     pub fn label(self) -> String {
         let progress = self.progress.map(|progress| {
             let checks = (self.check).map_or_default(|check| format!(", {}", check.words()));
@@ -742,23 +752,33 @@ mod tests {
         let mut running = failing.clone();
         running.insert("w2", pr(2, Open, Passing));
         let says = |status| Some(Says::Status(status));
+        let under_it = |waiting, working| {
+            Some(Counts {
+                agents: 3,
+                waiting,
+                working,
+                ..Counts::default()
+            })
+        };
         let cases = [
-            (vec![], &failing, Check::Failing, None),
-            (vec![], &running, Check::Running, None),
+            (vec![], &failing, Check::Failing, None, None),
+            (vec![], &running, Check::Running, None, None),
             (
                 vec![("w1", Queued(None)), ("w2", Waiting), ("w3", Working)],
                 &failing,
                 Check::Failing,
                 None,
+                under_it(1, 2),
             ),
             (
                 vec![("orch", Background), ("w2", Waiting)],
                 &failing,
                 Check::Failing,
                 says(Status::Background),
+                under_it(1, 0),
             ),
         ];
-        for (jobs, prs, check, says) in cases {
+        for (jobs, prs, check, says, under) in cases {
             let list = list_of(orchestrated(), &jobs, &[]);
             let rollup = list.rollup(&stream(&list), |key| prs.get(key.id.as_str()).copied());
             let want = Rollup {
@@ -766,6 +786,7 @@ mod tests {
                 state: None,
                 check: Some(check),
                 says,
+                under,
             };
             assert_eq!(rollup, want, "{jobs:?}");
         }
@@ -778,6 +799,7 @@ mod tests {
             state: None,
             check: None,
             says: None,
+            under: None,
         };
         assert_eq!(rollup, want, "an orchestrator with no worker yet");
     }
@@ -834,6 +856,7 @@ mod tests {
                     .map(|pr| pr.state),
                 check,
                 says,
+                under: None,
             };
             assert_eq!(got, want, "{activity:?}, {pr:?}");
         }
@@ -886,7 +909,7 @@ mod tests {
                 rebuild(&mut list, 10);
                 let of = |key: &SessionKey| (*key == id("w1")).then_some(pr);
                 let row = list.row(&id("w1")).expect("the worker");
-                let says = row.rollup(Some(pr)).says;
+                let says = list.session_rollup(row, Some(pr)).says;
                 let failed = says == Some(Says::Status(Status::Failed));
                 assert_eq!(failed, fails, "{case}");
                 let summary = list.lead_summary(lead_index(&list), of);
@@ -1139,7 +1162,8 @@ mod tests {
                 progress: Some(Progress::Merged { merged: 1, of: 1 }),
                 state: None,
                 check: None,
-                says: None
+                says: None,
+                under: None,
             }
         );
         list.set_children(&here(), HashMap::new());
@@ -1170,7 +1194,8 @@ mod tests {
                 progress: Some(Progress::Pr(7)),
                 state: None,
                 check: None,
-                says: Some(Says::Pr(Phase::Draft))
+                says: Some(Says::Pr(Phase::Draft)),
+                under: None,
             }
         );
 

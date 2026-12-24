@@ -157,8 +157,10 @@ mod keys;
 mod lead_card;
 mod press;
 #[cfg(test)]
+pub(crate) use inbox::Under;
+#[cfg(test)]
 pub(crate) use lead_card::says_icon;
-pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
+pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
 
 pub(crate) use filter::SavedFilter;

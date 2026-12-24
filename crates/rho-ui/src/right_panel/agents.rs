@@ -5,7 +5,8 @@
 //! finished. The finished part starts folded under a header that counts it,
 //! and stays as the user leaves it while the tab is open. A row says what
 //! the sidebar says of its session, and of one at rest how its pull request
-//! stands ("#307 · CI passed"). A lead's surface lists its whole
+//! stands ("#307 · CI passed"), and what the sidebar says of the sessions
+//! under it ("1 needs you"). A lead's surface lists its whole
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A lead it
@@ -29,7 +30,7 @@ use rho_ui_core::{Child, PullRequestId, PullRequestState, Runtime};
 use crate::{
     machines::SessionKey,
     pull_requests::PullRequests,
-    session_list::{Rollup, Row, Status},
+    session_list::{Rollup, Row, SessionList, Status},
     sidebar,
 };
 
@@ -119,8 +120,9 @@ struct AgentPr {
 }
 
 impl Agent {
-    /// `row`'s agent, if `row` is a child, with its PR from `prs`.
-    fn of(row: &Row, prs: &PullRequests) -> Option<Self> {
+    /// `row`'s agent, if `row`, one of `list`'s, is a child, with its PR
+    /// from `prs`.
+    fn of(list: &SessionList, row: &Row, prs: &PullRequests) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
         let own = !child.is_delegated();
         let pr = prs.mark(&row.id).filter(|_| own).map(|mark| AgentPr {
@@ -132,7 +134,7 @@ impl Agent {
             title: row.display_title().into(),
             status: row.status(),
             watching: row.watching,
-            rollup: row.rollup(sidebar::pr_state(prs, &row.id).filter(|_| own)),
+            rollup: list.session_rollup(row, sidebar::pr_state(prs, &row.id).filter(|_| own)),
             child,
             runtime: row.runtime,
             pr,

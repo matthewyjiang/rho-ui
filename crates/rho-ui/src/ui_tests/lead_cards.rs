@@ -395,6 +395,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         state: None,
         check: Some(Check::Passed),
         says: Some(Says::Status(Status::Working(None))),
+        under: None,
     }
     .label();
     ui.shot("audit");
@@ -579,7 +580,7 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
     let rollup = ui.label("agents-item-local-o-sidebar-rollup");
     assert_eq!(
         rollup.as_deref(),
-        Some("1 of 2 merged, checks running · Needs you")
+        Some("1 of 2 merged, checks running · Needs you · 4 agents · 1 needs you · 2 working")
     );
     ui.act(|window, _| {
         let top = |id: &str| window.find(id.to_owned()).bounds().top();
@@ -589,6 +590,22 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
         assert!(left("agents-item-local-w-cards") > left("agents-item-local-o-sidebar"));
     });
     ui.shot("lead");
+
+    // Marked Done, a workstream with a worker that needs the user stays.
+    ui.fake().finish("o-picker");
+    ui.fake().set_mark("o-picker", &NewSessionMark::Done);
+    ui.wait_for_label(
+        "session-local-lead-ui-activity",
+        "3 need you · 1 of 2 merged",
+    );
+    ui.act(|window, _| {
+        for id in ["o-picker", "w-keys"] {
+            assert!(
+                is_visible(window, format!("agents-item-local-{id}")),
+                "{id}"
+            );
+        }
+    });
 
     // A needs-you row opens the asking worker.
     ui.click("agents-ask-local-w-fold-0");

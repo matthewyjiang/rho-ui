@@ -1,17 +1,19 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use gpui_kit::{assets::IconName, component::Theme, Hsla};
 use rho_ui_core::{
-    Kind, LastTurn, MachineId, PullRequestId, PullRequestRollup, RunEnd, SessionSeen,
+    session_list::Check, Kind, LastTurn, MachineId, PullRequestId, PullRequestRollup, RunEnd,
+    SessionSeen,
 };
 
 use super::*;
 use crate::session_list::{
     Activity, LiveSession, PrState, Rollup, SavedSession, Says, SessionList,
 };
+use crate::sidebar::Under;
 
 /// A session the lead started, titled by its ID, which its sidebar row
 /// says `status` of, with a PR in `pr`'s state if it has one.
@@ -26,6 +28,7 @@ fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Ag
             state: None,
             check: None,
             says: status.map(Says::Status),
+            under: None,
         },
         child: Child::started(None),
         runtime: None,
@@ -119,8 +122,9 @@ fn doing(status: Status) -> (Activity, Option<LastTurn>, bool) {
 }
 
 /// A session with a child, and a lead with an orchestrator over a worker:
-/// `subject` does what gives it `status`, and the others rest.
-fn family(subject: &str, status: Status) -> SessionList {
+/// those `statuses` names do what gives them that status, and the others
+/// rest.
+fn family(statuses: &[(&str, Status)]) -> SessionList {
     let session = |id: &str, parent: Option<&str>, kind, agent: Option<&str>| SavedSession {
         id: SessionKey::local(id),
         cwd: PathBuf::from("/w"),
@@ -137,8 +141,6 @@ fn family(subject: &str, status: Status) -> SessionList {
         agent: agent.map(str::to_owned),
     };
     let here = MachineId::local();
-    let key = SessionKey::local(subject);
-    let (activity, turn, watches) = doing(status);
     let mut list = SessionList::default();
     list.set_saved(
         &here,
@@ -150,34 +152,46 @@ fn family(subject: &str, status: Status) -> SessionList {
             session("worker", Some("head"), Kind::Session, None),
         ],
     );
-    let live = LiveSession {
-        id: key.clone(),
-        cwd: PathBuf::from("/w"),
-        title: None,
-        placeholder: "",
-        activity,
-        kind: Some(Kind::Session),
-        added_dirs: None,
-        runtime: None,
-    };
-    list.set_live(live, 0, None, 1);
-    list.set_last_turns(
-        &here,
-        turn.map(|turn| (key.clone(), turn)).into_iter().collect(),
-    );
-    let watching = if watches {
-        HashSet::from([key])
-    } else {
-        HashSet::new()
-    };
+    let (mut turns, mut watching) = (HashMap::new(), HashSet::new());
+    for &(id, status) in statuses {
+        let key = SessionKey::local(id);
+        let (activity, turn, watches) = doing(status);
+        let live = LiveSession {
+            id: key.clone(),
+            cwd: PathBuf::from("/w"),
+            title: None,
+            placeholder: "",
+            activity,
+            kind: Some(Kind::Session),
+            added_dirs: None,
+            runtime: None,
+        };
+        list.set_live(live, 0, None, 1);
+        turns.extend(turn.map(|turn| (key.clone(), turn)));
+        watching.extend(watches.then_some(key));
+    }
+    list.set_last_turns(&here, turns);
     list.rebuild(1, &watching, |_, _, _: &[usize]| {
         vec![("w", Path::new("/w"))]
     });
     list
 }
 
+/// What the row of `subject`, one of [`family`]'s, comes to in the tab.
+fn rolled_up(list: &SessionList, subject: &str, pr: Option<PrState>) -> Rollup {
+    if subject == "head" {
+        let tree = list.lead_tree(&SessionKey::local("lead")).expect("a lead");
+        let stream = tree.active.first().or(tree.done.first());
+        return list.rollup(stream.expect("a stream"), |_| pr);
+    }
+    let row = list.row(&SessionKey::local(subject)).expect("listed");
+    list.session_rollup(row, pr)
+}
+
 /// A row says its session's status with the sidebar's word, icon and color,
-/// whatever its place in the tree and whatever its pull request says.
+/// whatever its place in the tree and whatever its pull request says. So it
+/// does what is under its session: instead of how its pull request stands,
+/// or as an icon beside its own status.
 #[test]
 fn every_status_shows_as_in_the_sidebar() {
     type Look = (String, IconName, Hsla);
@@ -206,24 +220,38 @@ fn every_status_shows_as_in_the_sidebar() {
         Status::Ended(RunEnd::Stopped),
     ] {
         for subject in ["child", "head", "worker"] {
-            let list = family(subject, status);
+            let list = family(&[(subject, status)]);
             let row = list.row(&SessionKey::local(subject)).expect("listed");
             assert_eq!(row.status(), Some(status), "{subject}'s row in the sidebar");
             let (icon, color) = sidebar::status_icon(status, &theme);
             let want: Look = (status.word().to_string(), icon, color);
             for pr in [None, Some(failing), Some(merged)] {
-                let rollup = if subject == "head" {
-                    let tree = list.lead_tree(&SessionKey::local("lead")).expect("a lead");
-                    let stream = tree.active.first().or(tree.done.first()).expect("a stream");
-                    list.rollup(stream, |_| pr)
-                } else {
-                    row.rollup(pr)
-                };
-                let says = rollup.says.expect("a status");
+                let says = rolled_up(&list, subject, pr).says.expect("a status");
                 let (icon, color) = sidebar::says_icon(says, &theme);
                 let got: Look = (says.word().to_string(), icon, color);
                 assert_eq!(got, want, "{status:?}, {subject}, {pr:?}");
             }
+        }
+    }
+
+    let (waits, works) = (Status::NeedsYou(None), Status::Working(None));
+    for (subject, under) in [("main", "child"), ("head", "worker")] {
+        for (own, words) in [(None, Some("1 needs you")), (Some(works), None)] {
+            let own_status = own.map(|own| (subject, own));
+            let list = family(&Vec::from_iter(
+                [(under, waits)].into_iter().chain(own_status),
+            ));
+            let row = list.row(&SessionKey::local(subject)).expect("listed");
+            let counts = list.counts_shown(row);
+            let rollup = rolled_up(&list, subject, Some(failing));
+            let case = format!("{subject}, {own:?}");
+            assert_eq!(rollup.under, counts, "{case}");
+            assert_eq!(rollup.says, own.map(Says::Status), "{case}");
+            assert_eq!(rollup.check, Some(Check::Failing), "{case}");
+            let shown = Under::of(counts.expect("a count"), own, &theme);
+            assert_eq!(shown.words.as_deref(), words, "{case}");
+            let look = sidebar::status_icon(waits, &theme);
+            assert_eq!((shown.icon, shown.color), look, "{case}");
         }
     }
 }
