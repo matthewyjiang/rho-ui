@@ -6,7 +6,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui_kit::component::{button::Button, notification::Notification, WindowExt as _};
 use gpui_kit::{
     canvas, div, Bounds, DispatchPhase, GestureTuning, InteractiveElement as _, IntoElement,
-    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, Styled as _,
+    MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Point, ScrollEvent, Styled as _,
 };
 use web_time::Instant;
 
@@ -29,20 +29,28 @@ pub(super) struct PointerIntent {
 }
 
 impl PointerIntent {
-    pub(super) fn wheel(&self) {
+    fn wheel(&self) {
         self.blocked.set(None);
         self.wheeled.set(true);
     }
 
-    // Painted after the transcript. The wheel step's layout becomes the
-    // new baseline, including buttons scrolled into view for the first time.
+    // A wheel step sets the baseline for the whole frame, including dialogs
+    // painted over the transcript. Kit has no control-wide listener for both.
     pub(super) fn watch(self: &Rc<Self>) -> impl IntoElement + use<> {
         let pointer = Rc::clone(self);
         canvas(
             |_, _, _| (),
-            move |_, (), window, _| {
-                pointer.finish_layout();
-                // Kit has no listener for moves outside a control.
+            move |_, (), window, cx| {
+                if pointer.wheeled.get() {
+                    let drawn = Rc::clone(&pointer);
+                    cx.defer(move |_| drawn.finish_layout());
+                }
+                let wheel = Rc::clone(&pointer);
+                window.on_mouse_event(move |_: &ScrollEvent, phase, _, _| {
+                    if phase == DispatchPhase::Capture {
+                        wheel.wheel();
+                    }
+                });
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, _| {
                     if phase == DispatchPhase::Capture {
                         pointer.accepts(event.position);

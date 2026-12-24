@@ -48,10 +48,6 @@ impl Surfaces {
         };
     }
 
-    pub(crate) fn wheel(&self) {
-        self.pointer.wheel();
-    }
-
     pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
         self.pointer.watch()
     }

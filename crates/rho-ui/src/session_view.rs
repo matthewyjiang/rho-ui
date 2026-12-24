@@ -3437,10 +3437,7 @@ impl SessionView {
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
         let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, _| {
-                this.surfaces.wheel();
-                this.transcript.let_scroll();
-            });
+            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
