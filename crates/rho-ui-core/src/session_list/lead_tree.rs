@@ -8,8 +8,8 @@ use std::{
 };
 
 use crate::{
-    Kind, PullRequestRollup, PullRequestState, QueuePlace, SessionKey, SessionPullRequests,
-    TurnInstant,
+    Kind, PullRequestMergeable, PullRequestRollup, PullRequestState, QueuePlace, SessionKey,
+    SessionPullRequests, TurnInstant,
 };
 
 use super::{family::Families, shelf, Activity, Attention, Row, SessionList, Status};
@@ -438,6 +438,8 @@ impl SessionList {
 
 /// A merge is final. Checks can change without moving the PR timestamp,
 /// so prefer the more urgent live check on a tie, regardless of row order.
+/// So can whether it merges: then prefer a conflict, then a read that
+/// says it merges.
 pub(super) fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
     use PullRequestRollup::{Failing, Passing, Pending};
     use PullRequestState::{Closed, Draft, Merged, Open};
@@ -462,7 +464,15 @@ pub(super) fn read_priority(pr: &crate::PullRequestSummary) -> impl Ord + '_ {
         (Closed, _) => Urgency::Closed,
         _ => Urgency::Unknown,
     };
-    (pr.state == Merged, &pr.updated_at, urgency)
+    let conflicts = pr.mergeable == Some(PullRequestMergeable::Conflicting);
+    let merges = pr.mergeable == Some(PullRequestMergeable::Clean);
+    (
+        pr.state == Merged,
+        &pr.updated_at,
+        urgency,
+        conflicts,
+        merges,
+    )
 }
 
 /// Distinct links, including those without a read yet.

@@ -581,7 +581,8 @@ mod tests {
 
     /// A pull request several sessions have shows once: under the one whose
     /// branch it is, else the deepest, else the first to link it. It shows
-    /// as the newest read of it says, whoever's that is.
+    /// as the newest read of it says, whoever's that is, and of two as new
+    /// as the one that knows of a conflict.
     #[test]
     fn a_shared_pull_request_belongs_to_one_session() {
         use PullRequestRollup::Passing;
@@ -644,6 +645,20 @@ mod tests {
             assert_eq!(found.owner, owner_of(&tree, owner), "{case}");
             assert_eq!(found.standing.urgency, Urgency::Ended, "{case}");
         }
+        // A base that moves changes no timestamp.
+        let read = |mergeable| {
+            let mut pr = pr.clone();
+            pr.mergeable = mergeable;
+            linking(vec![link_at(&pr, 1)])
+        };
+        for known in [None, Some(PullRequestMergeable::Clean)] {
+            let sets = HashMap::from([
+                (id("lead"), read(known)),
+                (id("solo"), read(Some(PullRequestMergeable::Conflicting))),
+            ]);
+            let prs = tree.pull_requests(|session| sets.get(session));
+            assert_eq!(prs[0].standing.urgency, Urgency::Conflicting, "{known:?}");
+        }
     }
 
     /// A row says one thing, what stops its pull request first, and only
@@ -656,121 +671,86 @@ mod tests {
         use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
         use PullRequestState::{Closed, Draft, Merged, Open};
         let unreviewed = Some(PullRequestReview::None);
-        let check = |check| Some(Note::Checks(check));
-        let (failing, running, passed) = (
-            check(Check::Failing),
-            check(Check::Running),
-            check(Check::Passed),
-        );
-        let (conflicts, ready) = (Some(Note::Conflicts), Some(Note::Ready));
-        let unmergeable = Some(PullRequestMergeable::Unknown);
+        let unknown_merge = Some(PullRequestMergeable::Unknown);
         let unknown_review = Some(PullRequestReview::Unknown);
+        let (clean, conflicting) = (Some(Clean), Some(Conflicting));
+        let (approved, asks) = (Some(Approved), Some(ChangesRequested));
+        let check = |check| Some(Note::Checks(check));
         let cases = [
             (
-                (Open, Passing, Some(Clean), unreviewed),
-                Urgency::Ready,
-                ready,
+                (Urgency::Ready, Some(Note::Ready)),
+                vec![
+                    (Open, Passing, clean, unreviewed),
+                    (Open, Passing, clean, approved),
+                ],
             ),
             (
-                (Open, Passing, Some(Clean), Some(Approved)),
-                Urgency::Ready,
-                ready,
+                (Urgency::Open, check(Check::Passed)),
+                vec![
+                    (Open, Passing, clean, Some(Required)),
+                    (Open, Passing, clean, asks),
+                    (Open, Passing, clean, unknown_review),
+                    (Open, Passing, clean, None),
+                    (Open, Passing, Some(Undetermined), approved),
+                    (Open, Passing, unknown_merge, approved),
+                    (Open, Passing, None, None),
+                ],
             ),
             (
-                (Open, Passing, Some(Clean), Some(Required)),
-                Urgency::Open,
-                passed,
+                (Urgency::Open, None),
+                vec![(Open, NoChecks, clean, approved)],
             ),
             (
-                (Open, Passing, Some(Clean), Some(ChangesRequested)),
-                Urgency::Open,
-                passed,
+                (Urgency::Running, check(Check::Running)),
+                vec![(Open, Pending, clean, approved)],
             ),
             (
-                (Open, Passing, Some(Clean), unknown_review),
-                Urgency::Open,
-                passed,
-            ),
-            ((Open, Passing, Some(Clean), None), Urgency::Open, passed),
-            (
-                (Open, Passing, Some(Undetermined), Some(Approved)),
-                Urgency::Open,
-                passed,
+                (Urgency::Conflicting, Some(Note::Conflicts)),
+                vec![
+                    (Open, Passing, conflicting, approved),
+                    (Open, Pending, conflicting, None),
+                    (Open, NoChecks, conflicting, None),
+                ],
             ),
             (
-                (Open, Passing, unmergeable, Some(Approved)),
-                Urgency::Open,
-                passed,
-            ),
-            ((Open, Passing, None, None), Urgency::Open, passed),
-            (
-                (Open, Pending, Some(Clean), Some(Approved)),
-                Urgency::Running,
-                running,
+                (Urgency::Failing, check(Check::Failing)),
+                vec![(Open, Failing, conflicting, None)],
             ),
             (
-                (Open, NoChecks, Some(Clean), Some(Approved)),
-                Urgency::Open,
-                None,
+                (Urgency::Draft, check(Check::Passed)),
+                vec![(Draft, Passing, clean, approved)],
             ),
             (
-                (Open, Passing, Some(Conflicting), Some(Approved)),
-                Urgency::Conflicting,
-                conflicts,
+                (Urgency::BlockedDraft, Some(Note::Conflicts)),
+                vec![(Draft, Passing, conflicting, None)],
             ),
             (
-                (Open, Pending, Some(Conflicting), None),
-                Urgency::Conflicting,
-                conflicts,
+                (Urgency::BlockedDraft, check(Check::Failing)),
+                vec![(Draft, Failing, conflicting, None)],
             ),
             (
-                (Open, NoChecks, Some(Conflicting), None),
-                Urgency::Conflicting,
-                conflicts,
-            ),
-            (
-                (Open, Failing, Some(Conflicting), None),
-                Urgency::Failing,
-                failing,
-            ),
-            (
-                (Draft, Passing, Some(Clean), Some(Approved)),
-                Urgency::Draft,
-                passed,
-            ),
-            (
-                (Draft, Passing, Some(Conflicting), None),
-                Urgency::BlockedDraft,
-                conflicts,
-            ),
-            (
-                (Draft, Failing, Some(Conflicting), None),
-                Urgency::BlockedDraft,
-                failing,
-            ),
-            (
-                (Merged, Passing, Some(Clean), Some(Approved)),
-                Urgency::Ended,
-                None,
-            ),
-            (
-                (Closed, Passing, Some(Conflicting), None),
-                Urgency::Ended,
-                None,
+                (Urgency::Ended, None),
+                vec![
+                    (Merged, Passing, clean, approved),
+                    (Closed, Passing, conflicting, None),
+                ],
             ),
         ];
-        for (says, urgency, note) in cases {
-            let (state, rollup, mergeable, review) = says;
-            let mut pr = summary("widgets", 1, state, rollup, "");
-            (pr.mergeable, pr.review) = (mergeable, review);
-            let want = Standing { urgency, note };
-            assert_eq!(Standing::of(Some(&pr), None), want, "{says:?}");
+        for ((urgency, note), all) in cases {
+            for says in all {
+                let (state, rollup, mergeable, review) = says;
+                let mut pr = summary("widgets", 1, state, rollup, "");
+                (pr.mergeable, pr.review) = (mergeable, review);
+                let want = Standing { urgency, note };
+                assert_eq!(Standing::of(Some(&pr), None), want, "{says:?}");
+            }
         }
     }
 
-    /// What asks for something comes first: failing, conflicting, ready,
-    /// other open ones, then running, with blocked drafts before the ready. Quiet drafts, unread ones and ended ones fold, the ended
-    /// ones by workstream, whose count waits while one is on its way.
+    /// What asks for something comes first: failing, conflicting, blocked
+    /// drafts, ready, other open ones, then running. Quiet drafts, unread
+    /// ones and ended ones fold, the ended ones by workstream, whose count
+    /// waits while one is on its way.
     #[test]
     fn a_list_puts_what_presses_first_and_folds_the_rest() {
         use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};

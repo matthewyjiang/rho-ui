@@ -12,16 +12,16 @@ The title bar’s PR, and links in the transcript or a lead’s brief to the ses
 
 - **The session machine's Rho reads it** and acts on it, through its forge for the PR's host, such as a signed-in `gh` for GitHub. See [Source control](./source-control).
 - **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until that host is in [`[forges]`](./source-control#github-enterprise). Or link one by its URL.
-- **What needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review missing), other open PRs, then running CI.
+- **Over several sessions, what needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review holding it up), other open PRs, then running CI.
 - **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so they follow the session to any Rho UI. The PRs its agent links or watches are linked too, marked **watched** while the agent waits on them.
 - **Only Unlink unlinks a PR**, and it ends the agent's watch on it.
-- **Merging is guarded.** A merge takes only the head commit you were shown, not one pushed since. It doesn't delete the branch.
-- **A watched PR wakes its session** when it changes. Until then the session reads **Watching** where it would say Done, unless the turn that ended was one you prompted. See [Done, Waiting and Watching](./session-status).
+- **Merging is guarded.** A merge fails if the head moved past the commit you were shown. It doesn't delete the branch.
+- **A watched PR wakes its session** when it changes. While watched, the session reads **Watching** where it would say Done, unless the turn that ended was one you prompted. See [Done, Waiting and Watching](./session-status).
 
 ## How fresh it is
 
 - **An open PR detail refreshes every 30 seconds**, only while the window has focus. When the account's API limit has 50 points or fewer left, Rho waits for the reset.
-- **Marks elsewhere can lag.** Outside a PR's detail, Rho reads it every 5 minutes, so lists and marks can trail the forge.
+- **Marks elsewhere can lag.** Outside a PR's detail, Rho reads it every 5 minutes.
 - **Finished sessions lag more.** Once an idle child session's PRs have all merged or closed, one linked from elsewhere takes up to 6 minutes to show, and a reopened one 11.
 
 ## Pictures

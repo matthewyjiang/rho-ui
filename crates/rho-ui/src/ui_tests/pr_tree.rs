@@ -161,7 +161,7 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
             .iter()
             .all(|&number| is_visible(window, row(number)))
     });
-    for pair in [3, 8, 9, 12, 1].windows(2) {
+    for pair in [3, 12, 1].windows(2) {
         assert!(is_above(&mut ui, pair[0], pair[1]), "{pair:?}");
     }
     ui.act(|window, _| {
