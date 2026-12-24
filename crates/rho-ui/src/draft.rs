@@ -100,7 +100,7 @@ use crate::{
         SettingsEvent,
     },
     sign_in::SignInSlot,
-    title_bar::TitleBar,
+    title_bar::{project_card, ProjectCard, TitleBar},
     unsent::Message,
     view_focus::ViewFocus,
     workspaces::{reads_here, WorkspaceRef, Workspaces},
@@ -230,6 +230,8 @@ pub(crate) struct DraftView {
     /// opened in, with no path before that.
     cwd: Place,
     machines: Entity<Machines>,
+    /// The card of the title bar's projects.
+    project_card: Entity<ProjectCard>,
     /// Every machine's sign-ins, for the session's.
     auths: Entity<Auths>,
     /// Every machine's rho settings, for the model the sessions its
@@ -373,7 +375,9 @@ impl DraftView {
             cx.new(|cx| ComposerState::new(remote, window, cx))
         };
         let input = composer.read(cx).input().clone();
+        let project_card = project_card(window, cx);
         let mut subscriptions = vec![
+            cx.observe(&project_card, |_, _, cx| cx.notify()),
             cx.subscribe_in(
                 &input,
                 window,
@@ -423,6 +427,7 @@ impl DraftView {
             picker,
             cwd,
             machines: machines.clone(),
+            project_card,
             auths,
             rho_settings: None,
             workspaces: workspaces.clone(),
@@ -655,8 +660,16 @@ impl DraftView {
             .map(|trouble| trouble.why.message.as_str())
     }
 
-    /// Where the session will work, for UI tests.
-    #[cfg(test)]
+    /// The card of the title bar's projects, if it names any.
+    pub(crate) fn project_card(&self, cx: &App) -> Option<&Entity<ProjectCard>> {
+        let named = match self.kind {
+            Kind::Session => self.workspace.is_some(),
+            Kind::Lead => !self.added_indices(cx).is_empty(),
+        };
+        named.then_some(&self.project_card)
+    }
+
+    /// Where the session will work.
     pub(crate) fn checkout(&self, cx: &App) -> Checkout {
         self.picker.read(cx).checkout(cx)
     }
@@ -1902,7 +1915,12 @@ impl DraftView {
             }
         };
         let view = cx.entity().downgrade();
-        let mut title_bar = TitleBar::new(&projects, title);
+        let machine = self.machines.read(cx).tag(&self.cwd.machine);
+        let mut title_bar =
+            TitleBar::new(&projects, title).card(self.project_card.clone(), machine);
+        if self.kind == Kind::Session && self.checkout(cx) == Checkout::NewWorktree {
+            title_bar = title_bar.in_new_worktree();
+        }
         if self.picker.read(cx).has_projects(cx) {
             title_bar = title_bar.on_change_project(move |window, cx| {
                 let _ = view.update(cx, |draft, cx| draft.choose_project(window, cx));

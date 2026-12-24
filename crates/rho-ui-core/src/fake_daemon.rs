@@ -1655,9 +1655,31 @@ impl FakeDaemon {
     /// daemon's machine, as on another machine: its git reads say it is
     /// its own project, on `main`, with `origin` at `origin_url`.
     pub fn add_repo(&self, dir: &Path, origin_url: &str) {
-        self.service.lock().repos.push(git::Checkout {
+        self.add_checkout(dir, dir, git::branch("main"), Some(origin_url));
+    }
+
+    /// How many calls asked what folders' repositories say.
+    pub fn repo_reads(&self) -> usize {
+        self.service.lock().repo_reads
+    }
+
+    /// [`Self::add_repo`], with `head` checked out, of the repository whose
+    /// main checkout is `project`, with or without an `origin`; put there
+    /// again, as it is now.
+    pub fn add_checkout(
+        &self,
+        dir: &Path,
+        project: &Path,
+        head: rho_protocol::GitHead,
+        origin: Option<&str>,
+    ) {
+        let mut state = self.service.lock();
+        state.repos.retain(|known| known.dir != dir);
+        state.repos.push(git::Checkout {
             dir: dir.to_path_buf(),
-            origin_url: origin_url.to_owned(),
+            project: project.to_path_buf(),
+            head,
+            origin_url: origin.map(str::to_owned),
         });
     }
 
@@ -4285,6 +4307,8 @@ struct State {
     worktree_dir: worktrees::Directory,
     /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
     repos: Vec<git::Checkout>,
+    /// How many `rho/git/repos` calls came.
+    repo_reads: usize,
     /// How many requests clients held.
     session_holds: usize,
     /// The MCP servers `rho/mcp/probe` tested, in order.
@@ -4536,6 +4560,7 @@ impl State {
             worktrees: 0,
             worktree_dir: worktrees::Directory::new(script.worktrees),
             repos: Vec::new(),
+            repo_reads: 0,
             session_holds: 0,
             probes: Vec::new(),
             upgrade: None,

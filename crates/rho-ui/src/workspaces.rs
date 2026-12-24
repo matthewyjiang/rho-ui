@@ -22,13 +22,15 @@ use rho_ui_core::{platform, Daemon, Host, Shells};
 
 use crate::{
     badge::Mark,
-    folders::{NoHost, FORGES_RHO, HOST_RHO, SHELL_RHO},
+    folders::{NoHost, PathStyle, FORGES_RHO, HOST_RHO, SHELL_RHO},
     machines::{MachineId, Place},
     project_icon::{self, ProjectIcon, Spotted},
-    repo::{self, Repo},
+    repo::{self, Head, Repo},
 };
 
-/// How often branches are re-read. A branch switch shows within this long.
+/// How often branches are re-read. A branch switch shows within this long,
+/// and one by the turn of the session on screen as it ends
+/// ([`Workspaces::refresh`]).
 const REREAD: Duration = Duration::from_secs(30);
 
 /// One workspace directory, with its display strings made once.
@@ -51,6 +53,8 @@ pub(crate) struct Workspace {
     /// Whether it is its machine's scratch root or a folder in it, once
     /// [`Workspaces::set_scratch_root`] says where that is.
     scratch: bool,
+    /// Whether it is in a linked git worktree; see [`Self::in_worktree`].
+    worktree: bool,
 }
 
 impl Workspace {
@@ -74,6 +78,7 @@ impl Workspace {
             repo,
             last_used: 0,
             scratch: false,
+            worktree: false,
         }
     }
 
@@ -93,6 +98,18 @@ impl Workspace {
     /// in no project work (see [`crate::no_project`]).
     pub(crate) fn is_scratch(&self) -> bool {
         self.scratch
+    }
+
+    /// What its checkout has checked out: a branch, or a commit.
+    pub(crate) fn head(&self) -> Option<&Head> {
+        self.repo.head.as_ref()
+    }
+
+    /// Whether it is in a linked worktree outside its repository's main
+    /// checkout. One made inside that checkout reads as a folder of it: the
+    /// daemon names only the main checkout, not the worktree.
+    pub(crate) fn in_worktree(&self) -> bool {
+        self.worktree
     }
 
     /// Its repository's origin remote URL, which clones it elsewhere.
@@ -128,7 +145,9 @@ impl Workspace {
     }
 
     /// Takes what a fresh read of its repository says.
-    fn set_repo(&mut self, repo: Repo) {
+    fn set_repo(&mut self, repo: Repo, style: PathStyle) {
+        let in_git = repo.head.is_some() || repo.origin.is_some();
+        self.worktree = in_git && !style.under(&self.place.path, &repo.root);
         self.name = repo.name.clone().into();
         self.short_name = repo.short_name().to_owned().into();
         self.initials = repo.initials().into();
@@ -220,7 +239,7 @@ impl WorkspaceRef {
 /// browser, this one.
 struct Remote {
     machine: MachineId,
-    style: crate::folders::PathStyle,
+    style: PathStyle,
     /// Its home directory, as its daemon said.
     home: Option<PathBuf>,
 }
@@ -263,6 +282,10 @@ pub(crate) struct Workspaces {
     /// at its end: a session list names many at once, which one call to
     /// their machine's daemon reads.
     pending: Vec<usize>,
+    /// The workspaces of each read under way, one for each call.
+    under_way: Vec<Vec<usize>>,
+    /// Those of them to read once more after it; see [`Self::refresh`].
+    again: Vec<usize>,
     _reread: Task<()>,
 }
 
@@ -284,12 +307,13 @@ impl Workspaces {
             repos_unread: Vec::new(),
             scratch_roots: Vec::new(),
             pending: Vec::new(),
+            under_way: Vec::new(),
+            again: Vec::new(),
             _reread: reread,
         }
     }
 
-    pub(crate) fn path_style(&self, machine: &MachineId) -> crate::folders::PathStyle {
-        use crate::folders::PathStyle;
+    pub(crate) fn path_style(&self, machine: &MachineId) -> PathStyle {
         if reads_here(machine) {
             PathStyle::Native
         } else {
@@ -432,7 +456,7 @@ impl Workspaces {
         }
         self.remotes.retain(|remote| remote.machine != *machine);
         self.remotes.push(Remote {
-            style: crate::folders::PathStyle::remote(daemon.info().paths()),
+            style: PathStyle::remote(daemon.info().paths()),
             machine: machine.clone(),
             home,
         });
@@ -606,11 +630,36 @@ impl Workspaces {
         }
     }
 
+    /// Reads the repositories of `indices` again, as a turn that worked in
+    /// them ended and may have switched their branch. Those a read is under
+    /// way for wait for it, as it may have looked before the switch, and are
+    /// then read once more, however often they were asked for meanwhile.
+    pub(crate) fn refresh(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
+        let (wait, free): (Vec<_>, Vec<_>) = indices
+            .iter()
+            .copied()
+            .partition(|ix| self.under_way.iter().flatten().any(|read| read == ix));
+        self.again.extend(wait);
+        self.read(&free, cx);
+    }
+
+    /// Takes the read of `indices` as over, and reads those of them asked
+    /// for since it began.
+    fn read_over(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
+        if let Some(read) = self.under_way.iter().position(|read| read == indices) {
+            self.under_way.swap_remove(read);
+        }
+        let mut again = std::mem::take(&mut self.again);
+        again.sort_unstable();
+        again.dedup();
+        self.refresh(&again, cx);
+    }
+
     /// Reads the repositories of `indices` in the background, with one
     /// call to each connected machine's daemon. A machine not connected
     /// waits for [`Self::set_host`]; one whose rho is too old keeps its
     /// folder names.
-    fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
+    fn read(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
         let by_machine = self
             .hosts
             .iter()
@@ -640,25 +689,29 @@ impl Workspaces {
                 .iter()
                 .map(|file| (*file).to_owned())
                 .collect();
+            self.under_way.push(indices.clone());
             cx.spawn(async move |this, cx| {
                 let read = host.repos(&dirs, candidates).await;
-                let _ = this.update(cx, |this, cx| match read {
-                    // Its connection went while it read: the sidebar says so.
-                    Err(_) if this.host(&machine).is_err() => {}
-                    Ok(folders) => {
-                        this.set_unread(&machine, None, cx);
-                        let (repos, spotted): (Vec<_>, Vec<_>) = dirs
-                            .iter()
-                            .zip(&folders)
-                            .map(|(dir, folder)| {
-                                let spotted = folder.icon.as_ref().and_then(Spotted::from_git);
-                                (Repo::from_git(dir, folder), spotted)
-                            })
-                            .unzip();
-                        this.set_repos(&indices, repos, cx);
-                        this.spotted(&host, &indices, spotted, cx);
+                let _ = this.update(cx, |this, cx| {
+                    match read {
+                        // Its connection went while it read: the sidebar says so.
+                        Err(_) if this.host(&machine).is_err() => {}
+                        Ok(folders) => {
+                            this.set_unread(&machine, None, cx);
+                            let (repos, spotted): (Vec<_>, Vec<_>) = dirs
+                                .iter()
+                                .zip(&folders)
+                                .map(|(dir, folder)| {
+                                    let spotted = folder.icon.as_ref().and_then(Spotted::from_git);
+                                    (Repo::from_git(dir, folder), spotted)
+                                })
+                                .unzip();
+                            this.set_repos(&indices, repos, cx);
+                            this.spotted(&host, &indices, spotted, cx);
+                        }
+                        Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
                     }
-                    Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
+                    this.read_over(&indices, cx);
                 });
             })
             .detach();
@@ -766,9 +819,10 @@ impl Workspaces {
     fn set_repos(&mut self, indices: &[usize], repos: Vec<Repo>, cx: &mut Context<'_, Self>) {
         let mut changed = false;
         for (&ix, repo) in indices.iter().zip(repos) {
+            let style = self.path_style(self.list[ix].machine());
             let workspace = &mut self.list[ix];
             if workspace.repo != repo {
-                workspace.set_repo(repo);
+                workspace.set_repo(repo, style);
                 changed = true;
             }
         }

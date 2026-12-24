@@ -64,6 +64,9 @@ pub enum Answers {
     /// `rho/plugins/install`, installed once released, as a slow git
     /// fetch is.
     PluginInstalls,
+    /// `rho/git/repos`, read as it is asked but answered once released, as
+    /// over a slow link: it says what was so when it was asked.
+    Repos,
     /// `rho/session/report`, read as it is asked but answered once
     /// released, as a busy daemon's answer comes late: it says what was so
     /// when it was asked.

@@ -255,6 +255,11 @@ impl AddedDirs {
         cx.notify();
     }
 
+    /// The directories, by their index into the workspaces.
+    pub(crate) fn indices(&self) -> &[usize] {
+        &self.indices
+    }
+
     /// The projects the session works in, by [`session_projects`], with
     /// `own`, the session's workspace, by its index into the workspaces;
     /// `projects` are the user's.

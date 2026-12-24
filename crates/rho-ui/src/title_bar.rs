@@ -4,14 +4,15 @@
 //! session under the session that started it. A session in several
 //! projects heads it with their badges stacked and their names together,
 //! as `rho-ui + rho` (see [`crate::project_stack`]). The project can start
-//! a new session in it, a button beside it opens the repository's web
-//! page, and every step but the last links back to it; controls for what
-//! the pane shows sit at the right, and at the right edge, while the right
-//! panel is hidden, the toggle that shows it.
+//! a new session in it, and shows a card with its branch, where the
+//! session works and its repository's web page ([`project_card`]); every
+//! step but the last links back to it; controls for what the pane shows sit
+//! at the right, and at the right edge, while the right panel is hidden,
+//! the toggle that shows it.
 //!
 //! Short of room, the bar's text gives way first, each part cut with an
-//! ellipsis and whole in a tooltip, the project names harder than the
-//! title, which keeps about 20 characters. Narrower
+//! ellipsis and whole in a tooltip, or the projects' card, the project
+//! names harder than the title, which keeps about 20 characters. Narrower
 //! still, its parts give way in steps (see [`fit`]): the PR pill goes compact,
 //! then the title gives up its least, then the path goes. The button back
 //! to the session above, at the left end, stays at every width.
@@ -27,7 +28,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, IconName, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -39,10 +40,10 @@ use gpui_kit::{
 use rho_ui_core::Runtime;
 
 use crate::{
-    design::{space, IconLine, OnIconLine as _, CHROME, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, CHROME, PANE_INSET},
     logos,
+    machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
-    repo,
     right_panel::{self, PanelLayout},
     window_chrome::{self, DragArea, MovesWindow as _},
     workspaces::Workspace,
@@ -50,8 +51,12 @@ use crate::{
 };
 
 mod fit;
+mod project_card;
 
 pub(crate) use fit::{Step, TitleFit};
+pub(crate) use project_card::{project_card, ProjectCard};
+
+use project_card::{Facts, WithCard};
 
 /// The height of the window's top row, in rems: this bar, and the
 /// sidebar's top row beside it, so the two line up and grow with the UI
@@ -95,10 +100,6 @@ const ELLIPSIS_REMS: f32 = 1.;
 /// (`gap_3`): 31 px measured, rounded up to 32.
 const SLASH_REMS: f32 = 2.;
 
-/// The repository button after the projects: Kit's small icon button (24
-/// px) and the gap before it (`gap_1`).
-const REPO_REMS: f32 = 1.75;
-
 /// The runtime's mark after the title, [`RUNTIME_MARK`] (Kit draws a small
 /// icon `size_3p5`, 0.875 rem), and the gap before it (`gap_2`).
 const RUNTIME_REMS: f32 = 0.5 + 0.875;
@@ -108,11 +109,11 @@ const RUNTIME_REMS: f32 = 0.5 + 0.875;
 const RUNTIME_MARK: Size = Size::Small;
 
 /// How much harder than the title the project names give way, by their
-/// length: the badges stand for the names, whole in a tooltip.
+/// length: the badges stand for the names, whole in their card.
 const GIVES_WAY_HARDER: f32 = 4.;
 
 /// Shows what a step links to.
-type Go = Box<dyn Fn(&mut Window, &mut App)>;
+type Go = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The title bar of one pane. Build it with [`TitleBar::new`], add the
 /// steps above the title with [`TitleBar::parent`], outermost first.
@@ -137,8 +138,8 @@ struct Path {
     /// The projects' badges and names; `None` while the pane names none,
     /// as a lead's before it has any.
     project: Option<Project>,
-    /// The repository's web page, from its origin remote.
-    repo_page: Option<String>,
+    /// What shows the projects' card, and the machine it names.
+    card: Option<(Entity<ProjectCard>, Option<MachineTag>)>,
     /// What a click on the project does, and what it is called; without
     /// it, the project is text.
     on_project: Option<(ProjectClick, Go)>,
@@ -157,27 +158,29 @@ struct Project {
     /// How many there are, which the stack's width follows.
     count: usize,
     names: SharedString,
+    /// What their card says of each.
+    facts: Vec<Facts>,
     /// The first project's name: the one a new session starts in.
     first: SharedString,
 }
 
 impl TitleBar {
     /// A bar reading `projects / title`, or `title` alone with no
-    /// `projects`. The repository button opens the first project's page.
+    /// `projects`.
     pub(crate) fn new(projects: &[&Workspace], title: impl Into<SharedString>) -> Self {
         let first = projects.first();
         Self {
             back: None,
             path: Path {
                 project: first.map(|first| Project {
-                    stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS)),
+                    stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS))
+                        .untipped(),
                     count: projects.len(),
                     names: project_stack::names(projects, Naming::Short),
+                    facts: projects.iter().copied().map(Facts::of).collect(),
                     first: first.short_name.clone(),
                 }),
-                repo_page: first
-                    .and_then(|first| first.origin())
-                    .and_then(repo::web_url),
+                card: None,
                 on_project: None,
                 parents: Vec::new(),
                 title: title.into(),
@@ -189,6 +192,22 @@ impl TitleBar {
         }
     }
 
+    /// Shows the projects' card as `card` says, naming `machine`.
+    pub(crate) fn card(mut self, card: Entity<ProjectCard>, machine: Option<MachineTag>) -> Self {
+        self.path.card = Some((card, machine));
+        self
+    }
+
+    /// Says in the card that the session will start in a new worktree of
+    /// the first project.
+    pub(crate) fn in_new_worktree(mut self) -> Self {
+        let facts = self.path.project.as_mut().map(|project| &mut project.facts);
+        if let Some(first) = facts.and_then(|facts| facts.first_mut()) {
+            first.in_new_worktree();
+        }
+        self
+    }
+
     /// Adds a button at the left end, before the projects, that goes back to
     /// the session titled `title`, which `go` does.
     pub(crate) fn back(
@@ -196,14 +215,14 @@ impl TitleBar {
         title: &SharedString,
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.back = Some((title.clone(), Box::new(go)));
+        self.back = Some((title.clone(), Rc::new(go)));
         self
     }
 
     /// Makes the project a link that starts a new session in it, which `go`
     /// does.
     pub(crate) fn on_project(mut self, go: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.path.on_project = Some((ProjectClick::NewSession, Box::new(go)));
+        self.path.on_project = Some((ProjectClick::NewSession, Rc::new(go)));
         self
     }
 
@@ -213,7 +232,7 @@ impl TitleBar {
         mut self,
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.path.on_project = Some((ProjectClick::Change, Box::new(go)));
+        self.path.on_project = Some((ProjectClick::Change, Rc::new(go)));
         self
     }
 
@@ -224,7 +243,7 @@ impl TitleBar {
         label: impl Into<SharedString>,
         go: impl Fn(&mut Window, &mut App) + 'static,
     ) -> Self {
-        self.path.parents.push((label.into(), Box::new(go)));
+        self.path.parents.push((label.into(), Rc::new(go)));
         self
     }
 
@@ -318,17 +337,17 @@ impl RenderOnce for TitleBar {
 }
 
 impl Path {
-    /// The least the path takes at `step`: its projects' badges, the stub
-    /// of their names and the repository button, a slash after each step,
-    /// the title as `step` keeps it, and the runtime's mark.
+    /// The least the path takes at `step`: its projects' badges and the
+    /// stub of their names, a slash after each step, the title as `step`
+    /// keeps it, and the runtime's mark.
     fn least(&self, step: Step) -> Rems {
         if !step.shows_path() {
             return Rems(0.);
         }
-        let project = self.project.as_ref().map_or(0., |project| {
-            let repo = self.repo_page.as_ref().map_or(0., |_| REPO_REMS);
-            project.least().0 + repo + SLASH_REMS
-        });
+        let project = self
+            .project
+            .as_ref()
+            .map_or(0., |project| project.least().0 + SLASH_REMS);
         let parents: f32 = self.parents.iter().map(|_| SLASH_REMS).sum();
         Rems(project + parents + self.title_least(step).0)
     }
@@ -344,16 +363,13 @@ impl Path {
     fn render(self, step: Step, window: &mut Window, cx: &mut App) -> Div {
         let shown = step.shows_path();
         let (project_least, title_least) = (
-            self.project.as_ref().map(|project| {
-                let repo = self.repo_page.as_ref().map_or(0., |_| REPO_REMS);
-                Rems(project.least().0 + repo)
-            }),
+            self.project.as_ref().map(Project::least),
             self.title_least(step),
         );
         let keeps = title_keeps(&self.title, step);
         let Self {
             project,
-            repo_page,
+            card,
             on_project,
             parents,
             title,
@@ -387,17 +403,8 @@ impl Path {
                     .child(shorten(&label));
                 [step.into_any_element(), slash().into_any_element()]
             });
-        let project = project.map(|project| project_step(project, on_project, line, cx));
+        let project = project.map(|project| project_step(project, on_project, card, line, cx));
         let has_project = project.is_some();
-        let repo_page = repo_page.map(|url| {
-            Button::new("title-repo")
-                .ghost()
-                .with_size(TOOL)
-                .icon(IconName::ExternalLink)
-                .accessibility_label(format!("Open {url}"))
-                .tooltip(format!("Open {url}"))
-                .on_click(move |_, _, cx| cx.open_url(&url))
-        });
         h_flex()
             .relative()
             .flex_1()
@@ -409,10 +416,9 @@ impl Path {
                 bar.child(
                     h_flex()
                         .flex_shrink(GIVES_WAY_HARDER)
+                        .h_full()
                         .when_some(project_least, Styled::min_w)
-                        .gap_1()
-                        .children(project)
-                        .children(repo_page),
+                        .children(project),
                 )
                 .child(slash())
             })
@@ -621,6 +627,7 @@ enum ProjectClick {
 fn project_step(
     project: Project,
     go: Option<(ProjectClick, Go)>,
+    card: Option<(Entity<ProjectCard>, Option<MachineTag>)>,
     line: IconLine,
     cx: &App,
 ) -> AnyElement {
@@ -629,6 +636,7 @@ fn project_step(
     let Project {
         stack,
         names,
+        facts,
         first,
         ..
     } = project;
@@ -639,14 +647,27 @@ fn project_step(
         .child(stack)
         .child(
             Keeps::of(&names, STUB_CHARS)
-                .apply(whole_on_hover(
-                    div().id("title-project-names").on_icon_line(line),
-                    names.clone(),
-                ))
+                .apply(
+                    div()
+                        .id("title-project-names")
+                        .on_icon_line(line)
+                        .min_w_0()
+                        .truncate()
+                        .child(names.clone()),
+                )
                 .test_support()
                 .aria_label(names),
         );
-    match go {
+    let with_card = card.map(|(card, machine)| {
+        let with_card = WithCard {
+            card,
+            facts,
+            machine,
+        };
+        (with_card, go.clone())
+    });
+    let has_card = with_card.is_some();
+    let step = match go {
         Some((click, go)) => step
             .id("title-project")
             .test_support()
@@ -656,9 +677,19 @@ fn project_step(
             })
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
-            .on_click(move |_, window, cx| go(window, cx))
+            // A finger can't hover: its tap opens the card, which offers
+            // what a click does.
+            .on_click(move |_, window, cx| {
+                if !(has_card && window.last_input_was_touch()) {
+                    go(window, cx);
+                }
+            })
             .into_any_element(),
         None => step.into_any_element(),
+    };
+    match with_card {
+        Some((with_card, go)) => with_card.wrap(step, go, cx),
+        None => step,
     }
 }
 

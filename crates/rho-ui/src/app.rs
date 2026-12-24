@@ -127,7 +127,7 @@ use crate::{
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
     FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SearchSessions,
-    ToggleRightPanel, ToggleSidebar,
+    ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -3562,6 +3562,11 @@ impl RhoApp {
     /// A launch or removal updates the destination of Back without navigating.
     fn replace_pane(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.set_pane(pane, cx);
+        // Left open as another pane came over it, or the pointer rests where
+        // it clicked to come here.
+        if let Some(card) = self.project_card(cx) {
+            card.update(cx, |card, cx| card.put_away(window, cx));
+        }
         if let Pane::Draft(view) = &self.pane {
             let view = view.clone();
             if view.update(cx, |draft, cx| draft.wake(window, cx)) {
@@ -4125,6 +4130,9 @@ impl RhoApp {
                 SessionEvent::Saved => {
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
+                        let folders = view.read(cx).folders(cx);
+                        this.workspaces
+                            .update(cx, |workspaces, cx| workspaces.refresh(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
                         this.sessions_changed(&view.read(cx).key().machine, cx);
@@ -4666,6 +4674,9 @@ impl RhoApp {
             // A text field with no search of its own, such as a draft's
             // composer, passes the same key up as Kit's.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowProject, window, cx| {
+                this.show_project(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, shortcut: &TerminalShortcut, window, cx| {
                     this.terminal_shortcut(*shortcut, window, cx);

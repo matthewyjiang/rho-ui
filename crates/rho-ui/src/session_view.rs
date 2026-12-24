@@ -161,7 +161,7 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
-    title_bar::{TitleBar, TitleFit},
+    title_bar::{project_card, ProjectCard, TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
         ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
@@ -565,6 +565,8 @@ pub(crate) struct SessionView {
     /// How much of the title bar shows, which its PR pill and its added
     /// directories' button follow too.
     title_fit: Entity<TitleFit>,
+    /// The card of the title bar's projects.
+    project_card: Entity<ProjectCard>,
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
@@ -629,9 +631,9 @@ impl SessionView {
             )
         });
         let title_fit = cx.new(|_| TitleFit::new());
+        let project_card = project_card(window, cx);
         let processes = cx.new(|_| Processes::new(daemon.clone(), session.id().clone()));
         let mut subscriptions = vec![
-            cx.observe(&title_fit, |_, _, cx| cx.notify()),
             cx.subscribe_in(&settings, window, Self::on_settings_event),
             cx.observe(&settings, Self::on_settings_changed),
             // The rows say what the daemon read of each process.
@@ -645,6 +647,7 @@ impl SessionView {
             cx.observe(&composer, |this, _, cx| this.message_changed(cx)),
             Self::watch_for_commands(&input, window, cx),
         ];
+        subscriptions.extend(Self::follow_title_bar(&title_fit, &project_card, cx));
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
@@ -710,6 +713,7 @@ impl SessionView {
             _subscriptions: subscriptions,
             title_bar: TitleBarSources::default(),
             title_fit,
+            project_card,
             mcp: None,
             _tick: Self::tick(cx),
             model: None,
@@ -718,6 +722,18 @@ impl SessionView {
         };
         view.initialize(window, cx);
         view
+    }
+
+    /// Redraws the title bar as what it keeps across frames changes.
+    fn follow_title_bar(
+        title_fit: &Entity<TitleFit>,
+        project_card: &Entity<ProjectCard>,
+        cx: &mut Context<'_, Self>,
+    ) -> [Subscription; 2] {
+        [
+            cx.observe(title_fit, |_, _, cx| cx.notify()),
+            cx.observe(project_card, |_, _, cx| cx.notify()),
+        ]
     }
 
     fn initialize(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -3987,6 +4003,26 @@ impl SessionView {
         self.processes.update(cx, Processes::unfollow);
     }
 
+    /// The card of the title bar's projects, if it names any and has room
+    /// for them.
+    pub(crate) fn project_card(&self, cx: &App) -> Option<&Entity<ProjectCard>> {
+        let shown = self.title_fit.read(cx).step().shows_path() && !self.projects(cx).is_empty();
+        shown.then_some(&self.project_card)
+    }
+
+    /// The folders the session works in, by their index into the
+    /// workspaces: its own, and those of its title bar's projects.
+    pub(crate) fn folders(&self, cx: &App) -> Vec<usize> {
+        let mut folders = match self.parent() {
+            Some(parent) => parent.read(cx).folders(cx),
+            None => self.added_dirs.read(cx).indices().to_vec(),
+        };
+        folders.push(self.workspace.index());
+        folders.sort_unstable();
+        folders.dedup();
+        folders
+    }
+
     /// How much of the title bar shows.
     #[cfg(test)]
     pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
@@ -4023,7 +4059,19 @@ impl SessionView {
             next = view.read(cx).parent();
             above.push(view);
         }
-        let mut bar = TitleBar::new(&self.projects(cx), self.title())
+        let mut projects = self.projects(cx);
+        // A subagent's bar names its root's projects, but it may work in a
+        // worktree of its own.
+        let own = self.workspace.read(cx);
+        if self.parent().is_some() {
+            let same = |project: &&mut &Workspace| project.project_key() == own.project_key();
+            if let Some(project) = projects.iter_mut().find(same) {
+                *project = own;
+            }
+        }
+        let machine = self.machines.read(cx).tag(&self.cwd.machine);
+        let mut bar = TitleBar::new(&projects, self.title())
+            .card(self.project_card.clone(), machine)
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
