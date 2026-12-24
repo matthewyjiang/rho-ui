@@ -3,9 +3,9 @@
 //! rail by [`crate::rail`], the cards rho sends between replies, with the
 //! user messages the person didn't write. When a turn finishes, its working
 //! folds behind a line under its prompt that sums it up ([`finished`]);
-//! what a running one does stands at the end ([`crate::live`]). This owns what the user
-//! opened and folded, the turns' lengths, and the user messages'
-//! attachments, ready to draw.
+//! what a running one does stands at the end ([`crate::live`]). This owns
+//! what the user opened and folded, the turns' lengths, and the user
+//! messages' attachments, ready to draw.
 //!
 //! A message shows when it arrived on hover, if this client saw it arrive,
 //! in the rail's faint small style: a reply in its top right corner, in
@@ -1069,10 +1069,10 @@ impl Transcript {
 
     /// Whether `row` is a wake under a card: the run of rail rows right
     /// above it holds one. The card says why rho continued, so the wake
-    /// draws no line of its own: only its turn's, once it finished. A plain notice,
-    /// the daemon's or rho-ui's own, sits on the rail too, but says nothing
-    /// of why rho went on, so a wake with no card above it keeps its line,
-    /// and no turn starts unexplained. It costs the run's length.
+    /// draws no line of its own: only its turn's, once it finished. A plain
+    /// notice, the daemon's or rho-ui's own, sits on the rail too, but says
+    /// nothing of why rho went on, so a wake with no card above it keeps its
+    /// line, and no turn starts unexplained. It costs the run's length.
     fn is_explained_wake(&self, row: usize, entries: &[Entry]) -> bool {
         self.is_wake_row(row, entries)
             && (0..row)
