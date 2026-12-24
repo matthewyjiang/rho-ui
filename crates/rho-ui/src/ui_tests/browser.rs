@@ -62,7 +62,7 @@ fn click_chip(ui: &mut Harness, ix: usize, tabs: usize) {
         ui.frame();
         ui.cx
             .update_window(ui.window, |_, window, _| {
-                window.try_find("browser-tabs").is_some()
+                is_visible(window, "browser-tab-row")
                     && window.within("browser-tabs").try_find(tabs - 1).is_some()
             })
             .expect("window is open")
@@ -284,7 +284,7 @@ fn the_agents_page_streams_into_the_panel_paced_by_acks() {
 fn the_panel_follows_the_agents_tab() {
     let (mut ui, key) = browse("browser-tabs");
     let fake = |ui: &Harness, browser| ui.fake().set_browser(&key.id, browser);
-    ui.act(|window, _| assert!(window.try_find("browser-tabs").is_none(), "one tab"));
+    ui.act(|window, _| assert!(!is_visible(window, "browser-tab-row"), "one tab"));
     fake(&ui, running(&["tab-1", "tab-2", "tab-3"], "tab-1"));
     wait_for_watch(&mut ui, "tab-1");
 
@@ -489,15 +489,22 @@ fn a_page_that_cannot_show_offers_retry() {
 /// was pressed before, or the page would think it held.
 #[test]
 fn a_page_that_stops_updating_stays_and_offers_retry() {
-    let (mut ui, _) = browse("browser-stopped");
-    take_over(&mut ui);
+    let (mut ui, key) = browse("browser-stopped");
     ui.fake().refuse_browser_watches(Some("no picture"));
-    drag_panel_wide(&mut ui);
-    let (_, wide) = frame_box(&mut ui);
-    wait_for_page_at(&mut ui, wide);
+    // The wider panel asks for larger frames once it keeps its size, which
+    // is as the clock moves: another client's person drives by then.
+    ui.toggle_pane("toggle-sidebar");
+    let panel = ui.bounds_of("right-panel");
+    let edge = point(panel.left() + px(2.), panel.center().y);
+    ui.act(|window, cx| window.drag(edge, point(edge.x - px(156.), edge.y), cx));
+    let mut driven = running(&["tab-1"], "tab-1");
+    driven.driver = BrowserDriver::User;
+    ui.fake().set_browser(&key.id, driven);
+    ui.wait_until("Hand back", |window, _, _| {
+        is_usable(window, "browser-hand-back")
+    });
     press_frame(&mut ui);
     ui.wait_for_daemon("the press", |fake| inputs(fake).len() == 1);
-    // The page keeps its size now, so larger frames are asked for.
     ui.settle();
     ui.wait_until("the page stopped", |window, _, _| {
         is_visible(window, "browser-stopped") && is_visible(window, "browser-frame")

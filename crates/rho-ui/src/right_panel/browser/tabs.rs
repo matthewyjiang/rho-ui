@@ -217,34 +217,39 @@ impl BrowserSurface {
                 .when_some(close, Tab::suffix)
         });
         let ids: Vec<String> = listed.iter().map(|tab| tab.tab.clone()).collect();
+        let bar = TabBar::new("browser-tabs")
+            .folder()
+            .small()
+            .max_width(widest)
+            .track_scroll(&self.tab_row)
+            .children(tabs)
+            .when_some(selected, TabBar::selected_index)
+            .on_click(cx.listener(move |this, ix: &usize, _, cx| {
+                let Some(tab) = ids.get(*ix).cloned() else {
+                    return;
+                };
+                if driving {
+                    this.tab(BrowserTabAction::Activate { tab }, cx);
+                } else {
+                    this.view_tab(tab, cx);
+                }
+            }))
+            .when(driving, |bar| {
+                // One new tab at a time: its answer fills in the tab.
+                bar.suffix(
+                    div()
+                        .flex_none()
+                        .pl(space::PART)
+                        .pr(space::SIBLING)
+                        .child(new_tab_button(cx).disabled(new_tab || !connected)),
+                )
+            });
         Some(
-            TabBar::new("browser-tabs")
-                .folder()
-                .small()
-                .max_width(widest)
-                .track_scroll(&self.tab_row)
-                .children(tabs)
-                .when_some(selected, TabBar::selected_index)
-                .on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                    let Some(tab) = ids.get(*ix).cloned() else {
-                        return;
-                    };
-                    if driving {
-                        this.tab(BrowserTabAction::Activate { tab }, cx);
-                    } else {
-                        this.view_tab(tab, cx);
-                    }
-                }))
-                .when(driving, |bar| {
-                    // One new tab at a time: its answer fills in the tab.
-                    bar.suffix(
-                        div()
-                            .flex_none()
-                            .pl(space::PART)
-                            .pr(space::SIBLING)
-                            .child(new_tab_button(cx).disabled(new_tab || !connected)),
-                    )
-                })
+            div()
+                .id("browser-tab-row")
+                .test_support()
+                .flex_shrink_0()
+                .child(bar)
                 .into_any_element(),
         )
     }
