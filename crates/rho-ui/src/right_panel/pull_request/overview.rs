@@ -11,8 +11,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
 use rho_ui_core::{
-    session_list::{Check, Naming, Standing},
-    LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+    session_list::{Check, Naming, TreePr, Urgency},
+    set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
 };
 
 use super::{header::full_name, rows::RowKeys, *};
@@ -20,7 +20,7 @@ use crate::{
     design::{CHROME, TOOL},
     machines::MachineId,
     pr_mark::state_shown,
-    pull_requests::Choice,
+    pull_requests::link_trouble,
     session_list::{Row, Status},
 };
 
@@ -332,30 +332,40 @@ impl PullRequestSurface {
         query: &str,
         cx: &Context<'_, Self>,
     ) -> (AgentLinks, Listed) {
-        let choices = self.prs.read(cx).choices(&self.session);
+        let set = self.prs.read(cx).of(&self.session);
+        let mut prs: Vec<_> = set
+            .into_iter()
+            .flat_map(set_prs)
+            .map(|pr| TreePr::new(0, pr))
+            .collect();
         let list = self.sidebar.read(cx).list();
         let work = list.row(&self.session).map(Work::of);
-        let agent = AgentLinks::of(choices.iter().filter_map(|pr| pr.link));
-        let rows: Vec<PrRow<'_>> = choices
-            .iter()
-            .filter(|pr| overview.shows(pr, query, || work))
-            .map(|pr| PrRow {
-                pr,
+        let agent = AgentLinks::of(prs.iter().filter_map(|pr| pr.link));
+        let count = prs.len();
+        prs.retain(|pr| overview.shows(pr, query, || work));
+        let row = |pr: &TreePr<'_>| {
+            let row = PrRow {
+                pr: *pr,
                 session: &self.session,
                 naming: Naming::Full,
                 whose: None,
                 shape: Shape::Row,
-                standing: Standing::of(pr.summary, pr.link.and_then(|link| link.trouble.as_ref())),
                 focus: None,
-            })
-            .collect();
-        let list = if rows.is_empty() {
-            Listed::Nothing(Nothing::of(choices.len()), None)
+            };
+            card(&row, &self.under_way, cx)
+        };
+        let list = if prs.is_empty() {
+            Listed::Nothing(Nothing::of(count), None)
         } else if overview.board {
-            Listed::Rows(board(&rows, &self.under_way, cx))
+            let header = |_, _, line: Div| (line.px_1().into_any_element(), true);
+            Listed::Rows(board(&prs, row, header, cx))
         } else {
-            let rows = rows.iter().map(|row| card(row, &self.under_way, cx));
-            Listed::Rows(v_flex().px_2().children(rows).into_any_element())
+            Listed::Rows(
+                v_flex()
+                    .px_2()
+                    .children(prs.iter().map(row))
+                    .into_any_element(),
+            )
         };
         (agent, list)
     }
@@ -417,7 +427,7 @@ impl Overview {
     /// its session's work stands at `work`.
     pub(super) fn shows(
         &self,
-        pr: &Choice<'_>,
+        pr: &TreePr<'_>,
         query: &str,
         work: impl FnOnce() -> Option<Work>,
     ) -> bool {
@@ -455,16 +465,16 @@ fn agent_link(link: &LinkedPullRequest) -> bool {
     link.watched || link.origin == PullRequestLinkOrigin::Agent
 }
 
-pub(super) fn group(pr: &Choice<'_>) -> StatusGroup {
+fn group(pr: &TreePr<'_>) -> StatusGroup {
     pr.summary
         .map(|pr| pr.state)
         .filter(|state| GROUPS.contains(&Some(*state)))
 }
 
-pub(super) fn title<'a>(pr: &Choice<'a>) -> &'a str {
+fn title<'a>(pr: &TreePr<'a>) -> &'a str {
     match pr.summary {
         Some(summary) => &summary.title,
-        None if pr.trouble.is_some() => "Summary unavailable",
+        None if pr.standing.urgency == Urgency::Unread => "Summary unavailable",
         None => "Loading summary…",
     }
 }
@@ -506,14 +516,13 @@ pub(super) enum Shape {
 
 /// A PR as a list or board shows it.
 pub(super) struct PrRow<'a> {
-    pub(super) pr: &'a Choice<'a>,
+    pub(super) pr: TreePr<'a>,
     /// The session it opens and is read through.
     pub(super) session: &'a SessionKey,
     pub(super) naming: Naming,
     /// The session or workstream it is of, where that isn't clear.
     pub(super) whose: Option<SharedString>,
     pub(super) shape: Shape,
-    pub(super) standing: Standing,
     /// Its keyboard focus, where the list keeps it.
     pub(super) focus: Option<FocusHandle>,
 }
@@ -544,7 +553,8 @@ fn state_line(
     cx: &App,
 ) -> Div {
     let PrRow { pr, shape, .. } = *row;
-    let (_, icon, color) = look(group(pr), cx);
+    let (_, icon, color) = look(group(&pr), cx);
+    let is_stale = pr.summary.is_some() && pr.link.is_some_and(|link| link.trouble.is_some());
     let name = match row.naming {
         Naming::Number => format!("#{}", pr.id.number),
         Naming::Repository => format!("{} #{}", pr.id.name, pr.id.number),
@@ -582,9 +592,7 @@ fn state_line(
                         .child(words),
                 )
         })
-        .when(pr.trouble.is_some() && pr.summary.is_some(), |this| {
-            this.child("· Stale")
-        })
+        .when(is_stale, |this| this.child("· Stale"))
 }
 
 /// A PR's row, which opens it: its title, state, name and CI. One whose
@@ -600,16 +608,19 @@ pub(super) fn card(
         pr, session, shape, ..
     } = *row;
     let id = pr.id.clone();
-    let (state, ..) = look(group(pr), cx);
-    let title = title(pr);
+    let (state, ..) = look(group(&pr), cx);
+    let title = title(&pr);
     let trouble = pr.link.and_then(|link| link.trouble.as_ref());
-    let check = row.standing.check.map(|check| check_shown(check, cx));
+    let why = pr
+        .link
+        .and_then(|link| link_trouble(link, &session.machine));
+    let check = pr.standing.check.map(|check| check_shown(check, cx));
     let mut label = format!("{}  {title} · {state}", full_name(&id));
     if let Some((words, ..)) = check {
         label.push_str(" · ");
         label.push_str(words);
     }
-    if let Some(why) = &pr.trouble {
+    if let Some(why) = &why {
         label.push_str(" · ");
         label.push_str(why);
     }
@@ -617,7 +628,7 @@ pub(super) fn card(
         label.push('\n');
         label.push_str(whose);
     }
-    let unread = pr.trouble.clone().filter(|_| pr.summary.is_none());
+    let unread = why.filter(|_| pr.summary.is_none());
     let retry = trouble
         .filter(|_| unread.is_some())
         .is_some_and(retry_helps)
@@ -677,48 +688,42 @@ pub(super) fn card(
         .children(retry.map(|retry| div().flex_shrink_0().pr_2().child(retry)))
 }
 
-/// A board of `rows`: a lane for each state one is in.
-fn board(
-    rows: &[PrRow<'_>],
-    under_way: &HashMap<PrKey, PrState>,
-    cx: &Context<'_, PullRequestSurface>,
+/// A board of `prs`, each drawn by `card`: a lane for each state one is
+/// in. `header` makes a lane's of its state, how many it holds and the line
+/// that says both, and tells whether the lane is open.
+pub(super) fn board(
+    prs: &[TreePr<'_>],
+    card: impl Fn(&TreePr<'_>) -> Div,
+    header: impl Fn(StatusGroup, usize, Div) -> (AnyElement, bool),
+    cx: &App,
 ) -> AnyElement {
+    let theme = cx.theme();
     let lanes = GROUPS.into_iter().filter_map(|status| {
-        let cards: Vec<_> = rows
-            .iter()
-            .filter(|row| group(row.pr) == status)
-            .map(|row| card(row, under_way, cx).bg(cx.theme().background))
-            .collect();
-        if cards.is_empty() {
+        let held: Vec<_> = prs.iter().filter(|pr| group(pr) == status).collect();
+        if held.is_empty() {
             return None;
         }
-        let (label, ..) = look(status, cx);
-        let header = h_flex()
-            .px_1()
+        let line = h_flex()
+            .w_full()
             .gap_2()
             .text_xs()
-            .child(label)
-            .child(quiet(cards.len().to_string(), cx));
-        Some(lane(header, cards, cx))
+            .child(look(status, cx).0)
+            .child(quiet(held.len().to_string(), cx));
+        let (header, is_open) = header(status, held.len(), line);
+        let cards = held.into_iter().filter(|_| is_open);
+        Some(
+            v_flex()
+                .min_w_0()
+                .flex_grow(1.)
+                .flex_basis(rems(12.))
+                .rounded(theme.radius)
+                .bg(theme.muted)
+                .p_2()
+                .gap_2()
+                .child(header)
+                .children(cards.map(|pr| card(pr).bg(theme.background))),
+        )
     });
-    board_of(lanes)
-}
-
-/// A lane of a board: `cards` under `header`.
-pub(super) fn lane(header: impl IntoElement, cards: Vec<Div>, cx: &App) -> Div {
-    v_flex()
-        .min_w_0()
-        .flex_grow(1.)
-        .flex_basis(rems(12.))
-        .rounded(cx.theme().radius)
-        .bg(cx.theme().muted)
-        .p_2()
-        .gap_2()
-        .child(header)
-        .children(cards)
-}
-
-pub(super) fn board_of(lanes: impl IntoIterator<Item = Div>) -> AnyElement {
     h_flex()
         .id("pr-board")
         .test_support()

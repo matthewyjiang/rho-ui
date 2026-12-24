@@ -71,6 +71,22 @@ pub struct TreePr<'a> {
     pub standing: Standing,
 }
 
+impl<'a> TreePr<'a> {
+    /// `pr`, of the tree's member `owner`.
+    pub fn new(owner: usize, pr: SetPr<'a>) -> Self {
+        let SetPr {
+            id, summary, link, ..
+        } = pr;
+        Self {
+            owner,
+            id,
+            summary,
+            link,
+            standing: Standing::of(summary, link.and_then(|link| link.trouble.as_ref())),
+        }
+    }
+}
+
 /// How a pull request stands: what its row says beside its state's icon, and
 /// where that puts it. [`Self::of`] alone decides both.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,21 +225,7 @@ impl PrTree {
         }
         let mut prs: Vec<TreePr<'a>> = found
             .into_iter()
-            .map(
-                |(
-                    _,
-                    owner,
-                    SetPr {
-                        id, summary, link, ..
-                    },
-                )| TreePr {
-                    owner,
-                    id,
-                    summary,
-                    link,
-                    standing: Standing::of(summary, link.and_then(|link| link.trouble.as_ref())),
-                },
-            )
+            .map(|(_, owner, pr)| TreePr::new(owner, pr))
             .collect();
         prs.sort_by(|a, b| {
             let ended = |pr: &TreePr<'a>| {

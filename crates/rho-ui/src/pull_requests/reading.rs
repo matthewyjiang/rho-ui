@@ -119,7 +119,7 @@ impl PullRequests {
 
 /// Why `link`'s summary may be out of date, or absent, as a person reads
 /// it.
-pub(super) fn link_trouble(link: &LinkedPullRequest, machine: &MachineId) -> Option<SharedString> {
+pub(crate) fn link_trouble(link: &LinkedPullRequest, machine: &MachineId) -> Option<SharedString> {
     let trouble = link.trouble.as_ref()?;
     Some(match (trouble, &link.summary) {
         (PullRequestTrouble::NotFound { .. }, None) => no_pull_request(&link.id),

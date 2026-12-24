@@ -19,12 +19,12 @@ use rho_ui_core::{
 use super::{
     header::Linker,
     overview::{
-        board_of, card, group, lane, look, AgentLinks, Filters, Fold, Listed, Nothing, Overview,
-        PrRow, Shape, Work, GROUPS,
+        board, card, look, AgentLinks, Filters, Fold, Listed, Nothing, Overview, PrRow, Shape,
+        StatusGroup, Work,
     },
     *,
 };
-use crate::pull_requests::{Choice, Serving};
+use crate::pull_requests::Serving;
 
 /// What a fold's lines and a tree's rows are drawn from.
 struct Drawn<'a> {
@@ -105,8 +105,7 @@ impl PullRequestSurface {
                 Some(row.map_or(Work::Finished, Work::of))
             };
             // One on its way isn't known not to match.
-            pr.standing.urgency == Urgency::Loading
-                || overview.shows(&choice_of(pr, tree), query, work)
+            pr.standing.urgency == Urgency::Loading || overview.shows(pr, query, work)
         });
         let missing = if drawn.finding {
             None
@@ -128,12 +127,11 @@ impl PullRequestSurface {
     /// `pr` as a card of the board.
     fn tree_card(&self, pr: &TreePr<'_>, drawn: &Drawn<'_>, cx: &Context<'_, Self>) -> Div {
         let row = PrRow {
-            pr: &choice_of(pr, drawn.tree),
+            pr: *pr,
             session: &drawn.tree.members[pr.owner].id,
             naming: drawn.naming,
             whose: drawn.whose(pr),
             shape: Shape::Card,
-            standing: pr.standing,
             focus: None,
         };
         card(&row, &self.under_way, cx)
@@ -151,12 +149,11 @@ impl PullRequestSurface {
         let rows = prs.iter().map(|pr| {
             let focus = keys.of(PrKey::of(pr.id), cx);
             let row = PrRow {
-                pr: &choice_of(pr, drawn.tree),
+                pr: *pr,
                 session: &drawn.tree.members[pr.owner].id,
                 naming: drawn.naming,
                 whose: whose(pr),
                 shape: Shape::Row,
-                standing: pr.standing,
                 focus: Some(focus.clone()),
             };
             let row = card(&row, &self.under_way, cx);
@@ -244,51 +241,27 @@ impl PullRequestSurface {
         drawn: &Drawn<'_>,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let read = |pr: &&TreePr<'_>| pr.standing.urgency != Urgency::Loading;
-        let lanes = GROUPS.into_iter().filter_map(|status| {
-            let prs: Vec<&TreePr<'_>> = found
-                .iter()
-                .filter(read)
-                .filter(|pr| group(&choice_of(pr, drawn.tree)) == status)
-                .collect();
-            if prs.is_empty() {
-                return None;
+        let mut read = found.to_vec();
+        read.retain(|pr| pr.standing.urgency != Urgency::Loading);
+        let header = |status: StatusGroup, count: usize, line: Div| {
+            let asks = matches!(
+                status,
+                Some(PullRequestState::Open | PullRequestState::Draft)
+            );
+            if drawn.finding || asks {
+                return (line.px_1().into_any_element(), true);
             }
-            let (label, ..) = look(status, cx);
-            let folds = !drawn.finding
-                && !matches!(
-                    status,
-                    Some(PullRequestState::Open | PullRequestState::Draft)
-                );
             let fold = Fold::Lane(status);
-            let open = !folds || drawn.is_open(&fold);
-            let line = h_flex()
-                .w_full()
-                .gap_2()
-                .text_xs()
-                .child(label)
-                .child(quiet(prs.len().to_string(), cx));
-            let header = if folds {
-                fold_button(&fold, drawn, cx)
-                    .h_6()
-                    .px_1()
-                    .accessibility_label(format!("{label} · {}", prs.len()))
-                    .child(line.child(div().flex_1()).child(drawn.chevron(&fold)))
-                    .into_any_element()
-            } else {
-                line.px_1().into_any_element()
-            };
-            let cards = prs
-                .into_iter()
-                .filter(|_| open)
-                .map(|pr| self.tree_card(pr, drawn, cx).bg(cx.theme().background))
-                .collect();
-            Some(lane(header, cards, cx))
-        });
-        let all_read = found.iter().all(|pr| read(&pr));
+            let button = fold_button(&fold, drawn, cx)
+                .h_6()
+                .px_1()
+                .accessibility_label(format!("{} · {count}", look(status, cx).0))
+                .child(line.child(div().flex_1()).child(drawn.chevron(&fold)));
+            (button.into_any_element(), drawn.is_open(&fold))
+        };
         v_flex()
-            .child(board_of(lanes))
-            .when(!all_read, |this| this.child(loading(cx)))
+            .child(board(&read, |pr| self.tree_card(pr, drawn, cx), header, cx))
+            .when(read.len() < found.len(), |this| this.child(loading(cx)))
             .into_any_element()
     }
 
@@ -443,12 +416,6 @@ impl PullRequestSurface {
                 .into_any_element(),
         )
     }
-}
-
-/// `pr` as the overview matches and draws one.
-fn choice_of<'a>(pr: &TreePr<'a>, tree: &PrTree) -> Choice<'a> {
-    let machine = &tree.members[pr.owner].id.machine;
-    Choice::new(pr.id, pr.summary, pr.link, machine)
 }
 
 /// How many of `ended` are in each state they are in, and its icon.

@@ -17,15 +17,14 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    same_pr, set_prs, BranchLookup, Daemon, ForgePullRequestAction, LinkedPullRequest,
-    PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
-    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
-    SessionPullRequests,
+    same_pr, BranchLookup, Daemon, ForgePullRequestAction, LinkedPullRequest, PullRequestDetail,
+    PullRequestError, PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary,
+    PullRequestTarget, SessionId, SessionPullRequestShowResponse, SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
-pub(crate) use self::reading::{site_name, Reading, Seen};
+pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 
 use crate::{
     folders::NoHost,
@@ -306,31 +305,6 @@ impl Selection {
         match self {
             Self::Branch(_) => Which::Branch,
             Self::Linked(id) => Which::Linked(id.clone()),
-        }
-    }
-}
-
-pub(crate) struct Choice<'a> {
-    pub(crate) id: &'a PullRequestId,
-    pub(crate) summary: Option<&'a PullRequestSummary>,
-    pub(crate) link: Option<&'a LinkedPullRequest>,
-    /// Why the link's summary may be out of date, or absent, as a person
-    /// reads it.
-    pub(crate) trouble: Option<SharedString>,
-}
-
-impl<'a> Choice<'a> {
-    pub(crate) fn new(
-        id: &'a PullRequestId,
-        summary: Option<&'a PullRequestSummary>,
-        link: Option<&'a LinkedPullRequest>,
-        machine: &MachineId,
-    ) -> Self {
-        Self {
-            id,
-            summary,
-            link,
-            trouble: link.and_then(|link| reading::link_trouble(link, machine)),
         }
     }
 }
@@ -967,13 +941,6 @@ impl PullRequests {
         }
         let link = self.link_to(session, id)?;
         Some(Selection::Linked(link.id.clone()))
-    }
-
-    /// Branch first, then links in the order linked, including unread ones.
-    pub(crate) fn choices(&self, session: &SessionKey) -> Vec<Choice<'_>> {
-        let set = self.of(session).into_iter().flat_map(set_prs);
-        set.map(|pr| Choice::new(pr.id, pr.summary, pr.link, &session.machine))
-            .collect()
     }
 
     /// The PR at `url`, if it is one of `session`'s: a link to it opens in
