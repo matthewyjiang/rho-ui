@@ -53,7 +53,13 @@ impl SurfacePanel {
                 Node::Modal(modal) if modal.target == *target => modal.content.as_deref(),
                 _ => None,
             })?;
-        Some(self.render_node(content, panel, cx))
+        // The lightbox can't open over a dialog. Keep Mermaid as readable
+        // code here, with the usual formula rendering.
+        let canvas = super::render::Canvas {
+            panel,
+            markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
+        };
+        Some(self.render_node(content, &canvas, cx))
     }
 }
 
