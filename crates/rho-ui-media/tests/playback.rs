@@ -183,7 +183,7 @@ fn keeps_a_low_rate_as_the_file_has_it() {
 /// one sample late already turns a third of the higher one's sine to cosine.
 fn assert_tones(clip: &Clip) {
     let pcm = clip.at(0).expect("start").pcm;
-    assert_eq!(pcm.len(), 48_000);
+    assert_eq!(pcm.len(), 48_000, "samples in a second");
     for hertz in [601., 2503.] {
         let mut n = 0.;
         for (tenth, block) in pcm.as_chunks::<4800>().0.iter().enumerate() {
