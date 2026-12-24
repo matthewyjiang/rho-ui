@@ -5,8 +5,8 @@
 use gpui_kit::{Context, Task};
 use rho_ui_core::{
     agent_settings::ConfigRevision, Daemon, DaemonError, InstructionsFileGetResponse, ModelPrompt,
-    ModelPromptFile, ModelPromptMode, ModelPromptStatus, ModelRef, PromptTemplate,
-    PromptTemplateFile, PromptTemplateSource,
+    ModelPromptFile, ModelPromptMode, ModelRef, PromptTemplate, PromptTemplateFile,
+    PromptTemplateSource,
 };
 
 use super::{too_old, ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
@@ -71,22 +71,31 @@ impl Configured {
         Some(Self::save_file(machine, None, saved, cx))
     }
 
-    /// Reads prompt template `file` on `machine`, for its dialog; `None`
-    /// when it isn't there any more, and then reads it all again, as the
-    /// page still lists it.
+    /// Reads prompt template `file` on `machine`, for its dialog, or once
+    /// that is gone or for none, the one called `name`: where a save of it
+    /// as `name` puts it. `None` when neither is there, and then reads it all
+    /// again, as the page may still list it.
     pub(crate) fn read_template(
         &self,
         machine: &MachineId,
-        file: String,
+        file: Option<String>,
+        name: Option<String>,
         cx: &mut Context<'_, Self>,
     ) -> Option<Task<Result<Option<PromptTemplate>, DaemonError>>> {
         let daemon = self.entry(machine)?.daemon.clone();
         let machine = machine.clone();
         Some(cx.spawn(async move |this, cx| {
             let listed = daemon.prompt_templates(None).await?.ok_or_else(too_old)?;
-            let found = listed.templates.into_iter().find(|template| {
-                matches!(&template.source, PromptTemplateSource::File { file: it, .. } if *it == file)
-            });
+            let find = |is: &dyn Fn(&PromptTemplate, &str) -> bool| {
+                let mut templates = listed.templates.iter();
+                templates.find(|template| match &template.source {
+                    PromptTemplateSource::File { file, .. } => is(template, file),
+                    _ => false,
+                })
+            };
+            let found = find(&|_, it| file.as_deref() == Some(it))
+                .or_else(|| find(&|template, _| name.as_deref() == Some(&*template.name)))
+                .cloned();
             if found.is_none() {
                 let _ = this.update(cx, |this, cx| this.read_again(&machine, None, cx));
             }
@@ -95,9 +104,7 @@ impl Configured {
     }
 
     /// Writes `text` as prompt template `name` on `machine`, over the file
-    /// `replaces` or as a new one ([`Configured::save_file`]). One the
-    /// daemon refuses since an earlier write of it landed, whose answer was
-    /// lost with its connection, is saved.
+    /// `replaces` or as a new one ([`Configured::save_file`]).
     pub(crate) fn save_template(
         &mut self,
         machine: &MachineId,
@@ -115,19 +122,7 @@ impl Configured {
             GlobalFile::Instructions | GlobalFile::ModelPrompt(_) => false,
         });
         let daemon = entry.daemon.clone();
-        let saved = async move {
-            let old = replaces.as_ref().map(|it| it.file.clone());
-            let written = daemon.set_prompt_template(replaces, name.clone(), text.clone());
-            let Err(error) = written.await else {
-                return Ok(());
-            };
-            match daemon.prompt_templates(None).await {
-                Ok(Some(listed)) if holds(&listed.templates, old.as_deref(), &name, &text) => {
-                    Ok(())
-                }
-                _ => Err(error),
-            }
-        };
+        let saved = async move { daemon.set_prompt_template(replaces, name, text).await };
         Some(Self::save_file(machine, None, saved, cx))
     }
 
@@ -152,8 +147,7 @@ impl Configured {
     }
 
     /// Writes `draft` as a per-model prompt on `machine`, over the file
-    /// `replaces` or as a new one ([`Configured::save_file`]). As with
-    /// [`Self::save_template`], one refused since it landed before is saved.
+    /// `replaces` or as a new one ([`Configured::save_file`]).
     pub(crate) fn save_model_prompt(
         &mut self,
         machine: &MachineId,
@@ -169,24 +163,8 @@ impl Configured {
         });
         let daemon = entry.daemon.clone();
         let saved = async move {
-            let old = replaces.as_ref().map(|it| it.file.clone());
             let ModelPromptDraft { model, mode, text } = draft;
-            let written = daemon.set_model_prompt(replaces, &model, mode, text.clone());
-            let Err(error) = written.await else {
-                return Ok(());
-            };
-            // A broken file may say all of it and still need the write.
-            let landed = |prompt: &ModelPrompt| {
-                matches!(prompt.status, ModelPromptStatus::Used)
-                    && old.as_ref().is_none_or(|old| prompt.file == *old)
-                    && named_model(prompt).as_ref() == Some(&model)
-                    && prompt.mode == Some(mode)
-                    && prompt.text.as_ref() == Some(&text)
-            };
-            match daemon.model_prompts().await {
-                Ok(Some(listed)) if listed.prompts.iter().any(landed) => Ok(()),
-                _ => Err(error),
-            }
+            daemon.set_model_prompt(replaces, &model, mode, text).await
         };
         Some(Self::save_file(machine, None, saved, cx))
     }
@@ -238,22 +216,4 @@ impl Configured {
             task.detach();
         }
     }
-}
-
-/// Whether the user's files among `templates` are as writing `text` as
-/// template `name` over the file `replaced`, if any, leaves them.
-fn holds(templates: &[PromptTemplate], replaced: Option<&str>, name: &str, text: &str) -> bool {
-    let files = || {
-        templates
-            .iter()
-            .filter_map(|template| match &template.source {
-                PromptTemplateSource::File { file, .. } => Some((template, file.as_str())),
-                _ => None,
-            })
-    };
-    files().any(|(template, file)| {
-        template.name == name
-            && template.text.as_deref() == Some(text)
-            && replaced.is_none_or(|old| old == file || files().all(|(_, other)| other != old))
-    })
 }

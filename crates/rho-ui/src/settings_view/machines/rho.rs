@@ -26,7 +26,7 @@ use crate::{
         last_lines, render_by_hand, render_check_failed, render_said, Change, Installs, Offer,
         Progress,
     },
-    updates::tasks,
+    updates::when_tasks_end,
 };
 
 /// What a bridge machine's Rho row shows.
@@ -319,7 +319,7 @@ fn render(
         }
         Shown::Restarts { tasks: 0, .. } => working("Restarting…").into_any_element(),
         Shown::Restarts { version, tasks: n } => {
-            let text = format!("{version} · restarts when {} end", tasks(*n)).into();
+            let text = format!("{version} · restarts {}", when_tasks_end(*n)).into();
             status(Some(Lucide::Clock), text, muted).into_any_element()
         }
         Shown::InTerminal { command } => render_by_hand(machine, command, names.copy.clone(), cx)

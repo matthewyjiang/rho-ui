@@ -544,6 +544,13 @@ impl FsService for Fake {
             list: listed,
             ..
         } = params;
+        // The skills are on no disk.
+        let skills = resolve
+            .as_ref()
+            .and_then(|folder| self.lock().skills.resolve(&path(folder)));
+        if skills.is_some() {
+            return Ok(FsLookResponse::new(skills, None));
+        }
         Ok(blocking(move || {
             let resolved =
                 resolve.map(

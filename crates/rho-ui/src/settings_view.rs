@@ -24,6 +24,7 @@ mod configured;
 mod controls;
 mod custom_themes;
 mod detailed;
+mod exit;
 mod file_dialog;
 mod in_browser;
 mod machines;

@@ -5,7 +5,7 @@ use gpui_kit::{test::TestInput, ElementInputHandler};
 use rho_ui_core::fake_daemon::Answers;
 
 use super::*;
-use crate::{keys::AsPage, path_links, unsaved_files::FileKey};
+use crate::{keys::AsPage, path_links, typed::restart_loses_text, unsaved_files::FileKey};
 
 const NOTES: &str = "one\ntwo\nthree\n";
 
@@ -583,10 +583,13 @@ fn typing_goes_on_during_a_save() {
     let (_dir, file, mut ui) = open("edit-during", NOTES.as_bytes(), Script::default());
     ui.fake().hold(Answers::FileWrites);
     type_in(&mut ui, " a");
+    let waits = |ui: &mut Harness| ui.cx.update(|cx| restart_loses_text(cx));
+    assert!(!waits(&mut ui), "a restart keeps the text");
     save(&mut ui);
     ui.wait_for_daemon("the save", |daemon| {
         daemon.waiting(Answers::FileWrites) == 1
     });
+    assert!(waits(&mut ui), "a restart would cut the save short");
     type_in(&mut ui, " b");
     // A read now finds the text just written, not a stranger's.
     ui.click("files-refresh");

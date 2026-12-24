@@ -50,7 +50,9 @@ def page(request, chromium, computer, machine, logs):
     # Its environment has no display, so its clipboard isn't yours.
     env = {"HOME": str(machine.home), "PATH": "/usr/bin:/bin"}
     # The whole Chromium, as its headless shell refuses every notification.
-    browser = chromium.launch(channel="chromium", env=env, args=["--enable-unsafe-swiftshader"])
+    # It blocks popups, as yours does and Playwright's doesn't.
+    browser = chromium.launch(channel="chromium", env=env, args=["--enable-unsafe-swiftshader"],
+                              ignore_default_args=["--disable-popup-blocking"])
     context = browser.new_context(**COMPUTERS[computer][-1])
     context.grant_permissions(["clipboard-read", "clipboard-write"])
     page = Page(context, computer)

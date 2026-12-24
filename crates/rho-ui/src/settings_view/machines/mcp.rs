@@ -49,6 +49,7 @@ use crate::{
     rho_settings::RhoSettings,
     status_mark::{Mark, StatusMark},
     time,
+    words::counted,
     workspaces::{tilde, Workspaces},
 };
 
@@ -528,8 +529,8 @@ fn tag_line(icon: Lucide, text: impl Into<SharedString>, color: Hsla) -> gpui_ki
 fn tooltip_lines(serve: &McpServe) -> Vec<String> {
     let counts = format!(
         "{} · {}",
-        count(serve.tokens.len(), "token", "tokens"),
-        count(serve.webhooks.len(), "webhook", "webhooks")
+        counted(serve.tokens.len(), "token"),
+        counted(serve.webhooks.len(), "webhook")
     );
     let tail = match serve.servers.iter().map(|server| server.started_at).min() {
         Some(since) => format!("On since {} · {counts}", clock(since)),
@@ -549,15 +550,6 @@ fn serves(server: &McpServeServer) -> String {
         McpServeTransport::Http { url, .. } => format!("on {url}"),
         McpServeTransport::Stdio => "over stdio".to_owned(),
         _ => "on a transport Rho UI doesn't know".to_owned(),
-    }
-}
-
-/// `n` things, `one` or `many`.
-fn count(n: usize, one: &str, many: &str) -> String {
-    if n == 1 {
-        format!("1 {one}")
-    } else {
-        format!("{n} {many}")
     }
 }
 

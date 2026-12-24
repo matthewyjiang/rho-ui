@@ -23,6 +23,7 @@ use rho_ui_core::{forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServ
 use super::{ForgeForm, Phase, Row, LABEL_REMS};
 use crate::design::{problem_line, space};
 use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
+use crate::settings_view::exit;
 use crate::window_fit::Room;
 
 /// Rho's page on what an adapter is and how to write one.
@@ -258,9 +259,8 @@ impl ForgeForm {
                 Button::new("forge-cancel")
                     .outline()
                     .label("Cancel")
-                    .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = cancel.update(cx, |this, cx| this.cancel(window, cx));
+                        let _ = cancel.update(cx, |this, cx| exit::cancel(this, window, cx));
                     }),
             )
             .child(

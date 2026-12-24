@@ -8,9 +8,10 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-# Not a control: where the desktop says "This machine" of the computer it runs
-# on, which a page's machine needn't be.
-WORDS = {"machine-node-state-local"}
+# Not controls: where the desktop says "This machine" of the computer it runs
+# on, which a page's machine needn't be, and the folder of the title bar's
+# project, as each half has its own.
+WORDS = {"machine-node-state-local", "project-card-#-place"}
 
 
 def control(id, label):

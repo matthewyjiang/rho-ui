@@ -499,6 +499,13 @@ fn a_busy_daemon_that_updated_rho_waits_to_restart() {
             Some(RowState::Waits { tasks: 2 })
         )
     });
+    let says = |ui: &mut Harness, words: &str| {
+        ui.act(|window, _| {
+            let state = window.find("update-state-local");
+            assert_eq!(state.label(), Some(words));
+        });
+    };
+    says(&mut ui, "Restarts when 2 tasks end");
     ui.shot("waits");
 
     // Its status knows by the time rho-ui asks again.
@@ -507,6 +514,7 @@ fn a_busy_daemon_that_updated_rho_waits_to_restart() {
     ui.wait_until("it waits for 1 task", move |_, cx, app| {
         matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 1 }))
     });
+    says(&mut ui, "Restarts when 1 task ends");
 }
 
 /// Update… beside a message that Rho there is too old opens the Updates

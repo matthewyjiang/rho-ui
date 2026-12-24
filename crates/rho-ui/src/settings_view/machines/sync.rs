@@ -179,7 +179,7 @@ fn compare_row(
                 .filter(|row| matches!(row.state(), RowState::CantCopy(_)))
                 .count();
             let mut parts = vec![
-                format!("{differ} differ"),
+                how_many_differ(differ),
                 format!("{} selected", checked.len()),
             ];
             if cant > 0 {
@@ -481,7 +481,10 @@ fn diff_section(
     };
     let differ = group.rows.len();
     let header = Row::new(kind.title(), header_control)
-        .description(Some(format!("{differ} differ · {selected} selected")))
+        .description(Some(format!(
+            "{} · {selected} selected",
+            how_many_differ(differ)
+        )))
         .into_any_element();
     let rows = group
         .rows
@@ -493,6 +496,14 @@ fn diff_section(
         std::iter::once(header).chain(rows),
     )
     .into_any_element()
+}
+
+/// "1 differs" or "{n} differ".
+fn how_many_differ(n: usize) -> String {
+    match n {
+        1 => "1 differs".to_owned(),
+        _ => format!("{n} differ"),
+    }
 }
 
 /// One row: its check, or why it can't be copied, under what it changes;

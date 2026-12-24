@@ -24,6 +24,14 @@ def open_session(page, panel=None):
         page.click(f"open-surface-{panel}")
 
 
+def open_session_on_a_phone(page):
+    """Opens the session "tally" from the sidebar, which then hides."""
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+
+
 def test_enter_sends_a_prompt_once(page, daemon):
     open_session(page)
     page.type("list the files, all of them")
@@ -103,6 +111,36 @@ def test_text_is_copied_and_pasted(page):
     page.press("End")
     page.press("Mod+v")
     page.wait("the paste", lambda: page.value("composer") == "copiedcopied")
+
+
+@pytest.mark.parametrize("computer", ["linux", "phone"], indirect=True)
+def test_a_link_opens_a_tab_once_the_click_is_done(page, computer):
+    # As Firefox does, which has the page lose the focus before `open` returns.
+    page.tab.add_init_script("""const open = window.open;
+        window.open = (...asked) => {
+            document.hasFocus = () => false;
+            dispatchEvent(new Event("blur"));
+            delete document.hasFocus;
+            dispatchEvent(new Event("focus"));
+            return open.apply(window, asked);
+        };""")
+    page.context.route("https://github.com/**", lambda asked: asked.fulfill(body="The repository"))
+    page.reload()
+    if computer == "phone":
+        open_session_on_a_phone(page)
+        page.tap("input-state")
+        press, press_at = page.tap, page.tab.touchscreen.tap
+    else:
+        open_session(page)
+        press, press_at = page.click, page.tab.mouse.click
+    page.type("links")
+    page.wait("the text", lambda: page.value("composer") == "links")
+    press("composer-send")
+    # No element or text is the link's own: "GitHub" follows this text.
+    _, top, right, bottom = page.wait_still("the links", lambda: page.says("The dev server"))
+    with page.context.expect_page() as opened:
+        press_at(right + 30, (top + bottom) / 2)
+    opened.value.get_by_text("The repository").wait_for()
 
 
 @on_each_computer
@@ -218,10 +256,7 @@ def test_two_tabs_keep_each_others_settings(page, second_page, machine):
 
 @on_a_phone
 def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
-    page.tap("toggle-sidebar")
-    page.tap("session-local-tally")
-    page.wait("the session", lambda: page.says("Done."))
-    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    open_session_on_a_phone(page)
     assert not page.keyboard_is_up()
     page.tap("input-state")  # The composer's text: its middle has buttons.
     page.wait("the keyboard", page.keyboard_is_up)
@@ -229,9 +264,7 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 
 @on_a_phone
 def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
-    page.tap("toggle-sidebar")
-    page.tap("session-local-tally")
-    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    open_session_on_a_phone(page)
     page.tap("input-state")
     page.wait("the keyboard", page.keyboard_is_up)
     page.type("typed before")
@@ -240,6 +273,26 @@ def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
     page.type("typed after")
     page.wait("the text", lambda: (typed := page.value("composer")) and typed.endswith("after"))
     assert page.value("composer") == "typed after"
+
+
+def test_text_without_a_key_follows_pasted_windows_lines(page):
+    open_session(page)
+    page.type("end")
+    page.press("Home")
+    page.tab.evaluate("navigator.clipboard.writeText('one\\r\\ntwo\\r\\n')")
+    page.press("Mod+v")
+    page.wait("the paste", lambda: page.value("composer") == "one\r\ntwo\r\nend")
+    page.wait("GPUI's text box to follow", lambda: page.tab.evaluate("document.activeElement.value.includes('two')"))
+    # As an on-screen keyboard or an emoji picker types.
+    page.browser_tab.send("Input.insertText", {"text": "three "})
+    page.wait("the text", lambda: "three " in page.value("composer"))
+    whole = "one\r\ntwo\r\nthree end"
+    assert page.value("composer") == whole
+    # A menu's Copy, which takes it from the text box.
+    page.press("Mod+a")
+    page.wait("the selection", lambda: page.selected() == whole)
+    page.tab.evaluate("document.execCommand('copy')")
+    page.wait("the copy", lambda: page.clipboard() == whole)
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):

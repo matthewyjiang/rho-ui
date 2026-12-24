@@ -20,11 +20,13 @@ use rho_ui_core::{file_digest, FsWriteOver, Host, HostFile, HostWrite};
 
 use crate::{
     app::Kept,
+    app_update::{AppUpdate, Server},
     folders::{read_file, NoHost, ReadError},
     line_ends::LineEnds,
     machines::{MachineId, Place},
     path_links,
     store::StateDb,
+    typed::{waits_while, Waits},
     workspaces::{HostConnected, Workspaces},
 };
 
@@ -339,18 +341,26 @@ pub(crate) struct UnsavedFiles {
     saves: HashMap<FileKey, u64>,
     /// What a page's tab last kept. The desktop's database keeps all.
     tab: Kept,
+    _waits: Waits,
 }
 
 impl EventEmitter<Saved> for UnsavedFiles {}
 
 impl UnsavedFiles {
     /// Those earlier runs left in `db`, of files on the machines of
-    /// `workspaces`.
+    /// `workspaces`. rho-ui's restart into its update waits for a save under
+    /// way, and for text that a page's tab wouldn't have after it.
     pub(crate) fn load(
         db: StateDb,
         workspaces: Entity<Workspaces>,
+        app_update: Entity<AppUpdate>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let waits = waits_while(cx, move |this: &Self, cx| {
+            let server = app_update.read(cx).server();
+            let kept = this.kept() && !server.is_some_and(Server::empties_tab);
+            (this.files.values()).any(|file| file.is_saving() || !kept)
+        });
         cx.subscribe(&workspaces, |this, _, HostConnected(machine), cx| {
             this.settle_on(machine, cx);
         })
@@ -415,6 +425,7 @@ impl UnsavedFiles {
             timer: None,
             saves: HashMap::new(),
             tab: Kept::All,
+            _waits: waits,
         }
     }
 
@@ -424,7 +435,6 @@ impl UnsavedFiles {
     }
 
     /// Takes what the page's tab just kept.
-    #[cfg(target_family = "wasm")]
     pub(crate) fn tab_kept(&mut self, kept: Kept, cx: &mut Context<'_, Self>) {
         if std::mem::replace(&mut self.tab, kept) != kept {
             cx.notify();
@@ -437,11 +447,6 @@ impl UnsavedFiles {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.files.is_empty()
-    }
-
-    /// How many files have unsaved text.
-    pub(crate) fn count(&self) -> usize {
-        self.files.len()
     }
 
     /// How long all of it is, in bytes.

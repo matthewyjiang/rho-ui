@@ -30,7 +30,7 @@ Both folders are in your home folder on that machine, even when `RHO_HOME` moves
 
 ## Deleting a skill
 
-Deleting removes the skill's folder and every file in it, for good. Rho keeps no copy. If anything in the folder changed after you were asked, nothing is deleted. Deleting a linked skill removes only the link. If a linked skill leads into the folder you delete, Rho asks you to delete that link first.
+Deleting removes the skill's folder and every file in it, for good. Rho keeps no copy. If anything in the folder changed after you were asked, nothing is deleted. Deleting a linked skill removes only the link. Rho refuses to delete a folder it can't read all of. If a linked skill leads into the folder you delete, Rho asks you to delete that link first.
 
 ## When a change applies
 

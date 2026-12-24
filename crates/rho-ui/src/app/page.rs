@@ -9,6 +9,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
 use rho_ui_core::OfferState;
 
 use super::{RhoApp, Standing};
+use crate::typed::restart_loses_text;
 use crate::{
     app_update::{AppUpdate, Loses, Restart, Server},
     failure,
@@ -17,7 +18,7 @@ use crate::{
     store::{Key, StateDb},
     unsent::{Attached, Held, Message},
     updates::Hold,
-    words::{counted, listed},
+    words::listed,
 };
 
 /// How often a page looks what a restart would cost it, while one may come:
@@ -71,6 +72,9 @@ type Load = (usize, i64, i64);
 /// How much longer the text gets before the page tries the tab's room
 /// again, which copies all there is: 1% of the 5 MB a browser gives.
 const TEXT_STEP: i64 = 50_000;
+
+/// Names what [`restart_loses_text`] finds.
+const UNSAVED_TEXT: &str = "text you haven't saved";
 
 /// Where the page is with its server's update.
 pub(super) struct Page {
@@ -169,7 +173,8 @@ impl RhoApp {
 
     /// Tells the server what its restart would cost this page.
     fn look(&mut self, cx: &mut Context<'_, Self>) {
-        let holds = [self.work_held(cx), self.page_held(cx)];
+        // The page's first, as that finds out what the tab has room for.
+        let holds = [self.page_held(cx), self.work_held(cx)];
         let loses = Loses {
             hold: holds.into_iter().flatten().min(),
             terminal: self.panel.read(cx).has_terminal(),
@@ -190,12 +195,14 @@ impl RhoApp {
 
     /// What a page alone would lose in its server's restart.
     fn page_held(&mut self, cx: &mut App) -> Option<Hold> {
+        if !self.unsaved_files.read(cx).is_empty() {
+            let held = self.unsent_held(cx);
+            self.keeps(&held, cx);
+        }
         if self.reload_loses_messages(cx) {
             Some(Hold::Messages)
         } else if !self.keeps_files(cx) {
             Some(Hold::Files)
-        } else if !self.unsaved_files.read(cx).is_empty() {
-            Some(Hold::Edits)
         } else if self.downloads(cx) {
             Some(Hold::Download)
         } else {
@@ -212,14 +219,6 @@ impl RhoApp {
     fn reload_loses_messages(&mut self, cx: &mut App) -> bool {
         let held = self.unsent_held(cx);
         held.messages > 0 && (self.empties_tab(cx) || self.keeps(&held, cx) == Kept::Nothing)
-    }
-
-    /// The text typed in files that a reload would lose, in words, if any.
-    fn reload_loses_edits(&mut self, cx: &mut App) -> Option<SharedString> {
-        let files = self.unsaved_files.read(cx).count();
-        let loses = files > 0 && (self.empties_tab(cx) || !self.keep_in_tab(cx).has_edits());
-        let files = u64::try_from(files).unwrap_or(u64::MAX);
-        loses.then(|| format!("unsaved changes in {}", counted(files, "file")).into())
     }
 
     fn empties_tab(&self, cx: &App) -> bool {
@@ -265,7 +264,6 @@ impl RhoApp {
     }
 
     /// Takes what the page's tab just kept.
-    #[cfg(target_family = "wasm")]
     pub(crate) fn tab_kept(&self, kept: Kept, cx: &mut App) {
         self.unsaved_files
             .update(cx, |files, cx| files.tab_kept(kept, cx));
@@ -306,7 +304,12 @@ impl RhoApp {
     /// Writes what is typed now and has the tab keep it.
     fn keep_in_tab(&mut self, cx: &mut App) -> Kept {
         self.write_typed(cx);
-        (self.page.as_ref()).map_or(Kept::All, |page| (page.tab.keep)(&self.own))
+        let Some(page) = &self.page else {
+            return Kept::All;
+        };
+        let kept = (page.tab.keep)(&self.own);
+        self.tab_kept(kept, cx);
+        kept
     }
 
     /// The server restarts now: keeps what the page can, and tells the
@@ -353,7 +356,6 @@ impl RhoApp {
     /// Has the tab keep what it can, and says what the page won't find again
     /// as it reloads.
     fn keep_and_list_lost(&mut self, cx: &mut App) -> Vec<SharedString> {
-        let edits = self.reload_loses_edits(cx);
         let has_room = self.keep_in_tab(cx) == Kept::All;
         let kept = self.unsent.kept.held().attached;
         let left_out = kept.into_iter().map(|(name, _)| name);
@@ -369,12 +371,14 @@ impl RhoApp {
             1 => lost.push("a picture".into()),
             n => lost.push(format!("{n} pictures").into()),
         }
-        lost.extend(edits);
         lost.extend(self.page.iter().flat_map(|page| page.ended.clone()));
         for ends in self.ends(cx) {
             if !lost.contains(&ends) {
                 lost.push(ends);
             }
+        }
+        if restart_loses_text(cx) {
+            lost.push(UNSAVED_TEXT.into());
         }
         if Settings::changes_unsaved(cx) {
             lost.push("your last changes to settings".into());
@@ -384,9 +388,9 @@ impl RhoApp {
 
     /// A server of another version answers: loads the page of that version,
     /// unless that was tried and gave this one again. It asks first where
-    /// that costs text the user typed, or the new page couldn't say what was
-    /// lost, and leaves it to the user in a browser that keeps nothing for the
-    /// page, its key included.
+    /// that costs messages or other text, or the new page couldn't say what
+    /// was lost, and leaves it to the user in a browser that keeps nothing
+    /// for the page, its key included.
     fn load_updated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(page) = &mut self.page else {
             return;
@@ -398,21 +402,21 @@ impl RhoApp {
         page.leaves = true;
         page.looks = None;
         page.keeps = None;
-        let edits = self.reload_loses_edits(cx);
-        let asks = edits.is_some() || self.empties_tab(cx);
+        // First, as it says whether the tab has room for the text in files.
+        self.keep_in_tab(cx);
+        let has_text = restart_loses_text(cx);
         let costs = if self.reload_loses_messages(cx) {
-            let messages = "messages you haven't sent".into();
-            listed(
-                &[Some(messages), edits]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>(),
-            )
+            let mut costs = vec!["messages you haven't sent".into()];
+            if has_text {
+                costs.push(UNSAVED_TEXT.into());
+            }
+            costs
         } else {
-            listed(&self.keep_and_list_lost(cx))
+            self.keep_and_list_lost(cx)
         };
+        let costs = listed(&costs);
         let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
-        if is_kept && (costs.is_empty() || !asks) {
+        if is_kept && !has_text && (costs.is_empty() || !self.empties_tab(cx)) {
             self.load_anew(cx);
             return;
         }

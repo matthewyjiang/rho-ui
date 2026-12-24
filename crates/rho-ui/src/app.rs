@@ -130,7 +130,7 @@ use crate::{
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
     FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SaveFile, SearchSessions,
-    ToggleRightPanel, ToggleSidebar,
+    ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -739,7 +739,8 @@ impl RhoApp {
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
-        let unsaved_files = cx.new(|cx| UnsavedFiles::load(own.clone(), workspaces.clone(), cx));
+        let (db, spaces, update) = (own.clone(), workspaces.clone(), app_update.clone());
+        let unsaved_files = cx.new(|cx| UnsavedFiles::load(db, spaces, update, cx));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -4165,6 +4166,10 @@ impl RhoApp {
                 SessionEvent::Saved => {
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
+                        // Its turn may have switched a branch.
+                        let folders = view.read(cx).folders(cx);
+                        this.workspaces
+                            .update(cx, |workspaces, cx| workspaces.read(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
                         this.sessions_changed(&view.read(cx).key().machine, cx);
@@ -4714,6 +4719,9 @@ impl RhoApp {
             // A text field with no search of its own, such as a draft's
             // composer, passes the same key up as Kit's.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowProject, window, cx| {
+                this.show_project(window, cx);
+            }))
             .on_action(
                 cx.listener(|this, shortcut: &TerminalShortcut, window, cx| {
                     this.terminal_shortcut(*shortcut, window, cx);
