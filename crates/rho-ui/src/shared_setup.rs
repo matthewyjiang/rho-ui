@@ -318,6 +318,11 @@ impl SharedSetup {
         };
         let holds = |left: &&Leftover| match left {
             Leftover::StillSyncing { machine, .. } => still_syncs(machine),
+            // Until none syncs, which isn't known while they reconnect.
+            Leftover::NothingRestored { .. } => {
+                let mut machines = overview.machines().iter();
+                !overview.syncing().is_empty() || machines.any(|held| held.reach == Reach::Loading)
+            }
             _ => true,
         };
         let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();

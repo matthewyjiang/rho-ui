@@ -516,7 +516,9 @@ fn a_restore_asks_again_once_it_may_turn_bypass_on() {
     let may_restore_bypass =
         |cx: &App| SharedSetup::opened(cx).map(|setup| setup.may_restore_bypass(cx));
     ui.wait_until("both read", |window, cx, _| {
-        is_usable(window, "sync-settings-restore") && may_restore_bypass(cx) == Some(false)
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+            && is_usable(window, "sync-settings-restore")
+            && may_restore_bypass(cx) == Some(false)
     });
     ui.click("sync-settings-restore");
     ui.settle();

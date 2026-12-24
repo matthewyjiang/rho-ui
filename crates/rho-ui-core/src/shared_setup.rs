@@ -406,13 +406,13 @@ impl Overview {
         })
     }
 
-    /// All but the machines that don't answer and are known to have stopped
-    /// since they were read.
+    /// All but the machines known not to sync: by their own word, or for one
+    /// that doesn't answer, by another's.
     #[must_use]
     pub fn without_stopped(&self) -> Self {
-        self.only(|machine| {
-            let stopped = || machine.daemon().is_some_and(|id| self.stopped(id));
-            matches!(machine.reach, Reach::Read(_)) || !stopped()
+        self.only(|machine| match &machine.reach {
+            Reach::Read(reading) => reading.is_syncing(),
+            _ => !machine.daemon().is_some_and(|id| self.stopped(id)),
         })
     }
 
