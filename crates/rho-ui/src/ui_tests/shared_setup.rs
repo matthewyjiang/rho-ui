@@ -198,7 +198,8 @@ fn machines_are_compared_then_sync_then_stop() {
     shots(&mut ui, "confirm");
     let changes = "Permission mode: Supervised → Bypass";
     ui.act(|window, _| assert!(labels(window).iter().any(|label| label == changes)));
-    assert_eq!(ui.label("sync-bypass").as_deref(), Some(BYPASS_ALLOWS));
+    let says = format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}");
+    assert_eq!(ui.label("sync-bypass"), Some(says));
     ui.click("sync-settings-cancel");
     ui.settle();
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("supervised")));

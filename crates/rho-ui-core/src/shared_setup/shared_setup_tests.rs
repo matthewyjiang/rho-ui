@@ -314,7 +314,6 @@ fn a_comparison_lists_what_its_answers_change() {
                 label: "Compact threshold".to_owned(),
                 from: "70%, target 40%".to_owned(),
                 to: "85%, target 50%".to_owned(),
-                turns_on_bypass: false,
             }],
         }]
     );
@@ -625,8 +624,19 @@ fn bypass_is_told_of_also_as_a_default() {
     for (chosen, bypass) in [(0, false), (1, true)] {
         differ.differences[0].answer = Answer::Use(chosen);
         assert_eq!(differ.shares_bypass(), bypass);
-        assert_eq!(differ.changes()[0].changes[0].turns_on_bypass, bypass);
     }
     assert!(both(None, Some("bypass")).shares_bypass());
     assert!(!both(Some("plan"), Some("plan")).shares_bypass());
+
+    // Rho doesn't say what a restore brings back.
+    for (now, had_undo, may) in [
+        (Some("plan"), true, true),
+        (Some("plan"), false, false),
+        (None, true, false),
+    ] {
+        let mut reading = mode(1, now);
+        reading.setup.can_undo = had_undo;
+        let found = overview(vec![reading]).may_restore_bypass();
+        assert_eq!(found, may, "{now:?}, {had_undo}");
+    }
 }

@@ -88,8 +88,6 @@ pub struct Change {
     pub from: String,
     /// What it gets.
     pub to: String,
-    /// Whether that turns on Bypass, in which nothing asks a person first.
-    pub turns_on_bypass: bool,
 }
 
 /// What the answers change on one machine.
@@ -254,7 +252,6 @@ impl Comparison {
                     label: difference.label.clone(),
                     from: from.text.clone(),
                     to: to.text.clone(),
-                    turns_on_bypass: to.is_bypass && !from.is_bypass,
                 };
                 match changed.iter_mut().find(|m| m.machine == held.machine) {
                     Some(machine) => machine.changes.push(change),

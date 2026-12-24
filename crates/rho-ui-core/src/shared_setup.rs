@@ -48,6 +48,9 @@ pub use rules::plain;
 use rules::{current, Specs};
 pub use settle::{use_on, Daemons, Left, Settled, Wanted};
 
+/// Which tool calls run without asking.
+const PERMISSION_MODE: &str = "behavior.permission_mode";
+
 /// What one machine said of its settings and its links, at one time.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reading {
@@ -129,7 +132,7 @@ impl Reading {
     /// which nothing asks a person first. A value may leave the mode at its
     /// default, which is Bypass in Rho.
     pub fn is_bypass(&self, value: &SharedValue) -> bool {
-        let mode = self.value_of(value, &SettingKey::new("behavior.permission_mode"));
+        let mode = self.value_of(value, &SettingKey::new(PERMISSION_MODE));
         matches!(mode, Some(SettingValue::Text(mode))
             if PermissionMode::from_slug(mode) == Some(PermissionMode::Bypass))
     }
@@ -421,6 +424,20 @@ impl Overview {
                 Some((machine.id.clone(), params))
             })
             .collect()
+    }
+
+    /// Whether [`AfterStop::Previous`] may turn Bypass on: it does on a
+    /// machine that had it before, and Rho doesn't say which did. One in
+    /// Bypass now doesn't count.
+    pub fn may_restore_bypass(&self) -> bool {
+        let key = SettingKey::new(PERMISSION_MODE);
+        self.machines.iter().any(|machine| {
+            let Reach::Read(reading) = &machine.reach else {
+                return false;
+            };
+            let local = reading.item(&key).and_then(|item| item.local.as_ref());
+            reading.can_restore() && !local.is_some_and(|local| reading.is_bypass(&local.value))
+        })
     }
 
     /// What a machine is called whose Rho is `daemon`: by the person, else by
