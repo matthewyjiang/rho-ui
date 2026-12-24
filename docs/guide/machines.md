@@ -81,6 +81,7 @@ Open sessions stay open while their machine's connection comes and goes:
 - **When another Rho takes the daemon's place**, as `rho update` does when it installs Rho somewhere else, Rho UI waits 10 seconds for the new daemon, then starts one.
 - **When the daemon stops**, as with `rho daemon stop` in a terminal, the machine shows as stopped, with **Start**. Rho UI never starts it by itself.
 - **When the daemon exits unexpectedly**, as when it crashes, open sessions keep what they showed and wait for **Reconnect**.
+- **[In a browser](./browser)**, the page goes on trying the machine `rho-ui serve` runs on after a crash or a slow restart too, every second, and at once when you come back to the tab. It doesn't start a daemon that crashed: **Reconnect** does.
 - **A daemon older than Rho 3.8** doesn't say how it ends. Rho UI reconnects to it by itself only when it knows of the restart: an open session heard of it, an upgrade was waiting, or Rho UI is updating Rho there. Otherwise it waits for **Reconnect**, since it can't tell a restart from a stop.
 
 ## Copying settings

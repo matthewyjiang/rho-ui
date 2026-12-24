@@ -1,6 +1,7 @@
 """A machine of the test's own: a home, a fake daemon, and `rho-ui serve` in
 front of it, as the page's user has."""
 
+import contextlib
 import functools
 import json
 import os
@@ -87,7 +88,7 @@ class Machine:
         new.write_text(f"""#!/bin/sh
 echo "$*" >> "$HOME/rho-runs"
 case "$*" in
-  'daemon status --json') echo '{json.dumps(status)}' ;;
+  'daemon status --json') [ ! -e "$HOME/daemon-lost" ] && echo '{json.dumps(status)}' ;;
   --version) echo 'rho 9.9.9' ;;
   update*) {f"echo '{json.dumps(check)}'" if latest else "exit 2"} ;;
 esac
@@ -95,6 +96,20 @@ esac
         new.chmod(0o755)
         # The server may be starting the old one, which can't be written to then.
         os.replace(new, self.rho)
+
+    @contextlib.contextmanager
+    def daemon_lost(self):
+        """Nobody new finds the daemon meanwhile, as while it restarts. Gives
+        how many times it was asked for."""
+        def asked():
+            return (self.home / "rho-runs").read_text().splitlines().count("daemon status --json")
+
+        before, mark = asked(), self.home / "daemon-lost"
+        mark.touch()
+        try:
+            yield lambda: asked() - before
+        finally:
+            mark.unlink()
 
     def stop(self):
         if self.server:

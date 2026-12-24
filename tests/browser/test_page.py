@@ -346,6 +346,21 @@ def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machin
     assert "update" not in (machine.home / "rho-runs").read_text().splitlines(), "rho update never ran"
 
 
+def test_coming_back_to_the_tab_reaches_a_daemon_that_was_gone(network, page, machine):
+    page.open(network.url)
+    open_session(page)
+    page.type("half a thought")
+    with machine.daemon_lost() as times_asked:
+        with network.lost():
+            page.wait("the notice", lambda: page.find("link-notice"))
+            page.hold_waits()
+        # The page waits no more after the try this begins.
+        page.wait("a try", lambda: page.come_back() or times_asked())
+    # More than once, as one return leaves a try that just began to finish.
+    page.wait("the notice to go", lambda: page.come_back() or not page.find("link-notice"))
+    assert page.value("composer") == "half a thought"
+
+
 def test_a_file_is_downloaded_whole(page, machine):
     page_of_it = bytes(range(256)) * 1200  # Over 256 KiB, so in parts.
     (machine.folder / "report.html").write_bytes(page_of_it)
