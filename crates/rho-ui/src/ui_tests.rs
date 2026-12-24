@@ -97,6 +97,7 @@ mod draft_settings;
 mod ended_background;
 mod endings;
 mod everywhere;
+mod experimental;
 pub(crate) mod export;
 mod failed_turns;
 mod file_edits;
@@ -3693,6 +3694,7 @@ fn the_settings_search_finds_each_page_by_its_title() {
         "Notifications",
         "Machines",
         "About",
+        "Experimental",
         "Rho",
         "Providers",
         "Source control",
@@ -3838,7 +3840,7 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     };
     // A row is clickable once its middle is inside the dialog, with 8 px
     // to spare. 10 scrolls of 200 px are 2000 px, about 60 rows at 125%,
-    // over four times the page list's 13 rows.
+    // over four times the page list's 14 rows.
     let inside =
         |row: gpui_kit::Point<Pixels>, shown: Bounds<Pixels>| row.y < shown.bottom() - px(8.);
     for _ in 0..10 {

@@ -1581,6 +1581,7 @@ pub(crate) fn runtime_id(runtime: Runtime) -> &'static str {
         Runtime::ClaudeCode => "claude-code",
         Runtime::Antigravity => "antigravity",
         Runtime::Devin => "devin",
+        Runtime::Kiro => "kiro",
     }
 }
 
