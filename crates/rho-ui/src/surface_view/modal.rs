@@ -62,7 +62,7 @@ struct ModalBody {
     panel: Handle,
     target: Target,
     id: SharedString,
-    _panel_changed: Option<Subscription>,
+    panel_changed: Option<Subscription>,
 }
 
 impl Render for ModalBody {
@@ -99,7 +99,7 @@ fn open_modal(
         return;
     };
     let body = cx.new(|_| ModalBody {
-        _panel_changed: None,
+        panel_changed: None,
         panel,
         target,
         id,
@@ -114,7 +114,7 @@ fn open_modal(
             .child(content.clone())
     });
     body.update(cx, |body, cx| {
-        body._panel_changed =
+        body.panel_changed =
             Some(
                 cx.observe_in(&surface, window, move |body, panel, window, cx| {
                     if panel.read(cx).modal_content(&body.target).is_some() {
