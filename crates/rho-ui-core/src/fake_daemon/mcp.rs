@@ -30,7 +30,53 @@ use rho_protocol::{
     SessionMcpStatus,
 };
 
-use super::{FakeDaemon, Script, State};
+use super::{service::Fake, FakeDaemon, Script, State};
+
+/// What becomes of a write of an MCP server or its secret
+/// ([`FakeDaemon::fail_mcp_write`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum McpFault {
+    /// Refused, with nothing done.
+    Refused,
+    /// Done, and every connection lost before the answer.
+    Lost,
+}
+
+impl Fake {
+    /// Does `write` of an MCP server or its secret, unless it is the one to
+    /// fail.
+    pub(super) async fn mcp_write<T>(
+        &self,
+        write: impl FnOnce(&mut State) -> Result<T, RpcError>,
+    ) -> Result<T, RpcError> {
+        let (fault, answer) = {
+            let mut state = self.lock();
+            let due = state.mcp_fault.take_if(|(before, _)| *before == 0);
+            if let Some((before, _)) = &mut state.mcp_fault {
+                *before -= 1;
+            }
+            let fault = due.map(|(_, fault)| fault);
+            if fault == Some(McpFault::Refused) {
+                let locked = "the credential store is locked";
+                return Err(RpcError::new(ErrorCode::CredentialStoreUnavailable, locked));
+            }
+            (fault, write(&mut state))
+        };
+        if fault == Some(McpFault::Lost) {
+            self.crash();
+            std::future::pending::<()>().await;
+        }
+        answer
+    }
+}
+
+impl FakeDaemon {
+    /// Makes one write of an MCP server or its secret fail as `fault` says,
+    /// once `before` more were made.
+    pub fn fail_mcp_write(&self, before: usize, fault: McpFault) {
+        self.service.lock().mcp_fault = Some((before, fault));
+    }
+}
 
 /// The server that exports two tools.
 pub const MCP_DOCS: &str = "docs";

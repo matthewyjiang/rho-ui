@@ -138,8 +138,8 @@ pub use link::Link;
 pub use machine::{MachineId, Place, SessionKey, LOCAL};
 pub use marks::{provider_mark, Mark};
 pub use mcp_draft::{
-    paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
-    PasteError,
+    paste as paste_mcp_config, stored_names, DraftProblem, DraftSource, DraftValue, McpRuns,
+    McpServerDraft, PasteError,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use oauth_redirect::RedirectListener;

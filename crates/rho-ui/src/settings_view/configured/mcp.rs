@@ -40,7 +40,7 @@ use rho_ui_core::{
 use super::{redacted_url, unlisted, Shown};
 use crate::{
     auths::Auths,
-    configured::{Answer, Configured},
+    configured::{Answer, Configured, Lack},
     design::space,
     mcp_status::McpStatus,
     workspaces::tilde,
@@ -104,7 +104,8 @@ pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx
     for server in &list.servers {
         let found = Found::of(server, live);
         let change = state.mcp_change_state(page.shown.machine, &server.identity);
-        let standing = standing(server, found, change.as_ref());
+        let lacking = state.mcp_lacking(page.shown.machine, &server.identity);
+        let standing = standing(server, found, change.as_ref(), &lacking);
         let edit = target.as_ref().and_then(|target| {
             let entry = entries?
                 .servers
@@ -113,7 +114,12 @@ pub(super) fn mcp_group(listed: &Answer<McpListResponse>, page: &McpPage<'_>, cx
             Some(row::Edit {
                 target: target.clone(),
                 draft: McpServerDraft::from_entry(entry),
-                missing: found.map_or_default(Found::missing),
+                missing: found
+                    .map_or_default(Found::missing)
+                    .into_iter()
+                    .map(|name| (name, Lack::Gone))
+                    .chain(lacking)
+                    .collect(),
             })
         });
         items.push(server_item(

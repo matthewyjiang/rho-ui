@@ -2242,7 +2242,7 @@ fn turning_an_mcp_server_off_keeps_its_secrets() {
     assert_eq!(after, before, "every secret kept, value and all");
 }
 
-/// A save writes `config.toml` before it stores a value: an entry the
+/// A new server's entry is written before its values are stored: one the
 /// daemon refuses leaves no secret stored for a server that isn't there.
 #[test]
 fn a_refused_save_stores_nothing() {
@@ -2260,10 +2260,235 @@ fn a_refused_save_stores_nothing() {
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
         let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        // Nor does it say that a server which isn't there lacks one.
         assert!(matches!(saved, Err(McpEditError::Daemon(_))), "{saved:?}");
     });
     assert_eq!(fake.mcp_server("linear"), None);
     assert_eq!(fake.asked_secret("linear", "Authorization"), None);
+}
+
+/// Moving a server with a new key deletes the old key, writes the entry,
+/// then stores the new one. Wherever that stops, no key is stored beside an
+/// address it wasn't typed for, and what is gone is said; the same save
+/// again ends it.
+#[test]
+fn a_move_never_leaves_a_key_beside_another_address() {
+    use rho_ui_core::fake_daemon::McpFault::{Lost, Refused};
+    use rho_ui_core::{
+        DraftSource, DraftValue, McpEditError, McpRuns, McpSave, McpServerDraft, SecretStep,
+    };
+    const OLD: (&str, Option<&str>) = ("https://old.test/mcp", Some("old key"));
+    const NEW: (&str, Option<&str>) = ("https://new.test/mcp", Some("new key"));
+    // Which write fails, and what is there then.
+    let cases = [
+        (0, Refused, OLD),
+        (0, Lost, (OLD.0, None)),
+        (1, Refused, (OLD.0, None)),
+        (1, Lost, (NEW.0, None)),
+        (2, Refused, (NEW.0, None)),
+        (2, Lost, NEW),
+    ];
+    for (step, fault, want) in cases {
+        let case = format!("write {step} {fault:?}");
+        let fake = FakeDaemon::start(Script::default());
+        let entry = |url: &str| {
+            serde_json::json!({"transport": "streamable_http", "url": url,
+                "headers_from_secret": ["KEY"]})
+        };
+        fake.edit_mcp_server("docs", Some((entry(OLD.0), &[])));
+        let there = || {
+            let (value, _) = fake.mcp_server("docs").expect("docs stays");
+            let url = value["url"].as_str().expect("a URL").to_owned();
+            (url, fake.asked_secret("docs", "KEY"))
+        };
+        let as_owned = |(url, key): (&str, Option<&str>)| (url.to_owned(), key.map(str::to_owned));
+        block_on(async {
+            let (daemon, _events) = connect(&fake).await;
+            daemon
+                .set_mcp_secret("docs", "KEY", "old key")
+                .await
+                .expect("it stores");
+            let read = daemon
+                .mcp_config()
+                .await
+                .expect("it reads")
+                .expect("it serves");
+            let mut draft = McpServerDraft::from_entry(&read.servers[0]);
+            assert_eq!(draft.runs, McpRuns::Url);
+            NEW.0.clone_into(&mut draft.url);
+            draft.values = vec![DraftValue {
+                name: "KEY".to_owned(),
+                source: DraftSource::Secret(Some("new key".to_owned())),
+            }];
+            fake.fail_mcp_write(step, fault);
+            let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+            assert_eq!(there(), as_owned(want), "{case}");
+            match (step, &saved) {
+                // Nothing is gone, and nothing is said to be.
+                (0, Err(McpEditError::Daemon(_))) => assert_eq!(fault, Refused),
+                (0, Err(McpEditError::Cleared { gone, unsure, .. })) => {
+                    assert_eq!((gone.len(), unsure.as_deref()), (0, Some("KEY")), "{case}");
+                    assert_eq!(fault, Lost);
+                }
+                (1, Err(McpEditError::Cleared { gone, unsure, .. })) => {
+                    assert_eq!((gone.as_slice(), unsure), (&["KEY".to_owned()][..], &None));
+                }
+                (2, Ok(left)) => {
+                    assert_eq!(left[0].step, SecretStep::Store { cleared: true });
+                    assert_eq!(left[0].error.lost_answer(), fault == Lost, "{case}");
+                }
+                _ => panic!("{case}: {saved:?}"),
+            }
+            let (daemon, _events) = connect(&fake).await;
+            let again = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+            assert!(
+                matches!(&again, Ok(left) if left.is_empty()),
+                "{case}: {again:?}"
+            );
+            assert_eq!(there(), as_owned(NEW), "{case}");
+        });
+    }
+}
+
+/// The next save of a form deletes what the last one couldn't, though the
+/// entry doesn't name it any more. A save stopped between two deletions says
+/// which key is gone and which may be.
+#[test]
+fn a_save_again_deletes_what_the_last_one_could_not() {
+    use rho_ui_core::fake_daemon::McpFault;
+    use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpSave, McpServerDraft};
+    let fake = FakeDaemon::start(Script::default());
+    let entry = serde_json::json!({"transport": "stdio", "command": "docs-mcp",
+        "env_from_secret": ["A", "B", "OLD"]});
+    fake.edit_mcp_server("docs", Some((entry, &[])));
+    let typed = |name: &str| DraftValue {
+        name: name.to_owned(),
+        source: DraftSource::Secret(Some("new".to_owned())),
+    };
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        for name in ["A", "B", "OLD"] {
+            let stored = daemon.set_mcp_secret("docs", name, "old").await;
+            stored.expect("it stores");
+        }
+        let read = daemon.mcp_config().await.expect("it reads");
+        let mut draft = McpServerDraft::from_entry(&read.expect("it serves").servers[0]);
+        draft.values = vec![typed("A"), typed("B")];
+        fake.fail_mcp_write(1, McpFault::Lost);
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(
+            matches!(&saved, Err(McpEditError::Cleared { gone, unsure: Some(unsure), .. })
+                if gone[..] == ["A"] && unsure == "B"),
+            "{saved:?}"
+        );
+
+        // Two deletions, the entry and two values, then OLD's deletion.
+        let (daemon, _events) = connect(&fake).await;
+        fake.fail_mcp_write(5, McpFault::Refused);
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(
+            matches!(&saved, Ok(left) if left[0].name == "OLD"),
+            "{saved:?}"
+        );
+        assert_eq!(fake.asked_secret("docs", "OLD").as_deref(), Some("old"));
+        let saved = daemon.save_mcp_server(&draft.landed(), McpSave::Edit).await;
+        assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
+        assert_eq!(fake.asked_secret("docs", "OLD"), None);
+        assert_eq!(fake.asked_secret("docs", "A").as_deref(), Some("new"));
+    });
+}
+
+/// Adding a server goes over an entry of its name only if a save of the
+/// same form left it, though edited since: someone else's keeps its key,
+/// the same entry or not.
+#[test]
+fn an_add_keeps_the_key_of_a_server_someone_else_added() {
+    use rho_ui_core::fake_daemon::McpFault;
+    use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpRuns, McpSave, McpServerDraft};
+    let mut draft = McpServerDraft::default();
+    draft.identity = "docs".to_owned();
+    draft.runs = McpRuns::Url;
+    draft.url = "https://docs.test/mcp".to_owned();
+    draft.values = vec![DraftValue {
+        name: "KEY".to_owned(),
+        source: DraftSource::Secret(Some("mine".to_owned())),
+    }];
+    let fake = FakeDaemon::start(Script::default());
+    let entry = serde_json::json!({"transport": "streamable_http",
+        "url": "https://docs.test/mcp", "headers_from_secret": ["KEY"]});
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        fake.edit_mcp_server("docs", Some((entry, &[])));
+        let stored = daemon.set_mcp_secret("docs", "KEY", "theirs").await;
+        stored.expect("it stores");
+        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        assert!(matches!(saved, Err(McpEditError::Taken(_))), "{saved:?}");
+        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("theirs"));
+
+        fake.edit_mcp_server("docs", None);
+        fake.fail_mcp_write(1, McpFault::Lost);
+        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        assert!(
+            matches!(saved, Err(McpEditError::Cleared { .. })),
+            "{saved:?}"
+        );
+        let sent = draft.clone();
+        draft.may_have_landed(&sent);
+        draft.url = "https://docs.test/v2".to_owned();
+        // Another save cut off before it wrote anything changes nothing.
+        let (daemon, _events) = connect(&fake).await;
+        fake.fail_mcp_write(0, McpFault::Lost);
+        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        assert!(saved.is_err(), "{saved:?}");
+        let sent = draft.clone();
+        draft.may_have_landed(&sent);
+        let (daemon, _events) = connect(&fake).await;
+        let saved = daemon.save_mcp_server(&draft, McpSave::Add).await;
+        assert!(matches!(&saved, Ok(left) if left.is_empty()), "{saved:?}");
+        let (value, _) = fake.mcp_server("docs").expect("docs is added");
+        assert_eq!(value["url"], "https://docs.test/v2");
+        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("mine"));
+    });
+}
+
+/// A new key for a server that stays where it is goes straight over the old
+/// one, which stays when the store refuses it. A save that finds the entry
+/// changed deletes nothing.
+#[test]
+fn a_save_deletes_no_key_it_need_not() {
+    use rho_ui_core::fake_daemon::McpFault;
+    use rho_ui_core::{DraftSource, McpEditError, McpSave, McpServerDraft, SecretStep};
+    let fake = FakeDaemon::start(Script::default());
+    let entry = |command: &str| serde_json::json!({"transport": "stdio", "command": command, "env_from_secret": ["KEY"]});
+    fake.edit_mcp_server("docs", Some((entry("docs-mcp"), &[])));
+    block_on(async {
+        let (daemon, _events) = connect(&fake).await;
+        daemon
+            .set_mcp_secret("docs", "KEY", "old key")
+            .await
+            .expect("it stores");
+        let read = daemon
+            .mcp_config()
+            .await
+            .expect("it reads")
+            .expect("it serves");
+        let mut draft = McpServerDraft::from_entry(&read.servers[0]);
+        draft.values[0].source = DraftSource::Secret(Some("new key".to_owned()));
+        // The entry is written as it was, then the key.
+        fake.fail_mcp_write(1, McpFault::Refused);
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(
+            matches!(&saved, Ok(left) if left[0].step == SecretStep::Store { cleared: false }),
+            "{saved:?}"
+        );
+        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("old key"));
+
+        "other-mcp".clone_into(&mut draft.command);
+        fake.edit_mcp_server("docs", Some((entry("theirs"), &[])));
+        let saved = daemon.save_mcp_server(&draft, McpSave::Edit).await;
+        assert!(matches!(saved, Err(McpEditError::Changed(_))), "{saved:?}");
+        assert_eq!(fake.asked_secret("docs", "KEY").as_deref(), Some("old key"));
+    });
 }
 
 /// An edit writes over the entry its draft was read from, or nothing: a

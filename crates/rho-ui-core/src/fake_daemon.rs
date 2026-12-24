@@ -517,8 +517,8 @@ pub use host::{
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
-    McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
-    MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
+    McpFault, McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO,
+    MCP_INTRO_TEXT, MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_login::{MCP_AUTHORIZE_URL, MCP_SIGN_IN_URL};
 pub use mcp_probe::{Probed, PROBE_TOOLS};
@@ -4380,6 +4380,9 @@ struct State {
     session_holds: usize,
     /// The MCP servers `rho/mcp/probe` tested, in order.
     probes: Vec<Probed>,
+    /// The write of an MCP server or its secret to fail, by how many are
+    /// made before it.
+    mcp_fault: Option<(usize, McpFault)>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
@@ -4630,6 +4633,7 @@ impl State {
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),
+            mcp_fault: None,
             upgrade: None,
             in_progress: 0,
             clients: None,

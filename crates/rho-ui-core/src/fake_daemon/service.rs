@@ -3139,7 +3139,7 @@ impl SettingsService for Fake {
         &self,
         params: McpSecretSetParams,
     ) -> Result<McpSecretSetResponse, RpcError> {
-        self.lock().set_mcp_secret(params)?;
+        self.mcp_write(|state| state.set_mcp_secret(params)).await?;
         Ok(McpSecretSetResponse::default())
     }
 
@@ -3147,9 +3147,10 @@ impl SettingsService for Fake {
         &self,
         params: McpSecretDeleteParams,
     ) -> Result<McpSecretDeleteResponse, RpcError> {
-        Ok(McpSecretDeleteResponse::new(
-            self.lock().delete_mcp_secret(params),
-        ))
+        let deleted = self
+            .mcp_write(|state| Ok(state.delete_mcp_secret(params)))
+            .await?;
+        Ok(McpSecretDeleteResponse::new(deleted))
     }
 
     async fn mcp_probe(&self, params: McpProbeParams) -> Result<McpProbeResponse, RpcError> {
@@ -3190,7 +3191,9 @@ impl SettingsService for Fake {
         params: McpConfigSetParams,
     ) -> Result<McpConfigSetResponse, RpcError> {
         self.entry_write().await?;
-        let revision = self.lock().secrets.set_mcp(params)?;
+        let revision = self
+            .mcp_write(|state| state.secrets.set_mcp(params))
+            .await?;
         Ok(McpConfigSetResponse::new(revision))
     }
 }

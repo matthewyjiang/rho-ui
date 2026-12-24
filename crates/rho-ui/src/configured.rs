@@ -19,7 +19,7 @@
 //! agent ([`agents`]) is kept as [`changes`] keeps each kind's.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
 };
@@ -47,7 +47,7 @@ pub(crate) use agents::{AgentChange, AgentKey};
 pub(crate) use changes::{ChangeState, Outcome};
 use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
-pub(crate) use mcp::{McpChange, Notice as McpNotice};
+pub(crate) use mcp::{Lack, Lacking, McpChange, McpSaved, Notice as McpNotice};
 pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
 pub(crate) use skills::{Deletable, OwnSkill, Place, SkillKey};
 
@@ -229,6 +229,9 @@ struct UpdateAll {
 #[derive(Default)]
 pub(crate) struct Configured {
     machines: Vec<MachineConfig>,
+    /// The keys saves cut short left MCP servers without
+    /// ([`Self::mcp_lacking`]), kept while a machine is away.
+    lacking: BTreeMap<(MachineId, String), Lacking>,
     /// Numbers each read, so only the latest one answers: a read sent on
     /// an earlier connection, or for another project, answers for nothing.
     asks: u64,
@@ -420,6 +423,7 @@ impl Configured {
                     model_prompts: model_prompts.into(),
                     skills: skills.into(),
                 });
+                this.outdate_lacking(&id);
                 cx.notify();
             });
         })
