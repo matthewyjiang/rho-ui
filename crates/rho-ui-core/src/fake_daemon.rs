@@ -1714,6 +1714,52 @@ impl FakeDaemon {
         }
     }
 
+    /// Ends session `id`'s turn with a batch of `reads` parallel calls, as
+    /// rho replays one whose results came apart from their
+    /// calls: every call opens, then each result follows without naming its
+    /// call, saved as it comes. The turn's cancel stops the last.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn read_in_parallel(&self, id: &str, reads: usize) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        let call = |n: usize| ToolCallId::new(format!("read-{n}"));
+        let shown = |n: usize, status| {
+            let path = format!("src/part_{n}.rs");
+            let header = ToolHeader::call("read_file", Some(path));
+            card(status, ToolFamily::FileCommand, header)
+        };
+        for n in 0..reads {
+            session.tool(
+                &call(n),
+                (&format!("read_file(src/part_{n}.rs)"), ToolKind::Read),
+                ToolStatus::InProgress,
+                Vec::new(),
+                shown(n, ToolStatus::InProgress),
+            );
+        }
+        for n in 0..reads.saturating_sub(1) {
+            session.publish(SessionEvent::tool_call(ToolCallUpdate {
+                id: call(n),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                raw_input: None,
+                content: Some(vec![text(&"let part = whole.split();\n".repeat(40))]),
+                locations: None,
+                display: Some(shown(n, ToolStatus::Completed).into()),
+            }));
+            let _ = session.save();
+        }
+        session.cancelled(&call(reads.saturating_sub(1)));
+        session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
+    }
+
     /// Prompts session `id` with `prompt` as the session that started it
     /// does through session control: rho gives that session a question its
     /// turn asks ([`rho_protocol::InputRequest::held_by`]).
