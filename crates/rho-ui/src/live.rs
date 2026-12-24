@@ -21,10 +21,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
-    AvailableSpace, Bounds, ContentMask, Context, ElementId, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
-    Transformation, WeakEntity, Window,
+    AvailableSpace, ContentMask, Context, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Task, TextRun, TimedTransformation, Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
     presentation, Delay, Entry, Lead, RetryReason, Step, ToolKind, ToolStatus, TurnInstant,
