@@ -1,19 +1,20 @@
-//! Whether the sessions this client opens load their project's hooks file.
-//! rho decides by `RHO_TRUST_PROJECT_HOOKS` in the environment of the
-//! request that opens a session, and the session keeps that trust until the
-//! daemon unloads it: it refuses a prompt whose environment says otherwise
-//! ([`ErrorCode::ProjectTrustMismatch`]). So the client's choice goes with
-//! each such request, and a prompt refused for it goes again with the
-//! session's own.
+//! Whether sessions load their project's hooks file. rho keeps the setting
+//! for its machine (`behavior.trust_project_hooks`), which
+//! [`Daemon::agent_settings`] reads, and a session keeps the trust it opened
+//! with until the daemon unloads it. `RHO_TRUST_PROJECT_HOOKS` in the
+//! environment of the request that opens it wins over the setting. A prompt
+//! that says otherwise than its session is refused.
 
-use std::sync::{Arc, Mutex};
+use rho_protocol::{methods, ClientEnvironment, HooksTrustSetParams};
 
-use rho_protocol::{
-    methods, ClientEnvironment, ClientError, ErrorCode, ProjectTrustMismatch, SessionPromptParams,
-    SessionPromptResponse,
-};
+use super::{reports::at_least, Daemon, DaemonError};
 
-use super::Daemon;
+/// The first rho, as major and minor, that keeps the setting.
+const SETTING_SINCE: (u64, u64) = (3, 33);
+
+/// Why a prompt to a session whose trust an earlier client gave is refused.
+pub(super) const OTHER_TRUST: &str =
+    "the session opened with other trust in its project; restart Rho to go on with it";
 
 /// The variable whose value `1`, and no other, trusts projects' hooks.
 pub(crate) const TRUST_PROJECT_HOOKS: &str = "RHO_TRUST_PROJECT_HOOKS";
@@ -30,26 +31,15 @@ pub enum HookTrust {
 }
 
 impl HookTrust {
-    /// The value that says so. rho reads any but `1` as untrusted.
-    fn value(self) -> &'static str {
-        match self {
-            Self::Trusted => "1",
-            Self::Untrusted => "0",
-        }
-    }
+    /// The key of rho's setting that says so for a machine.
+    pub const SETTING: &'static str = "behavior.trust_project_hooks";
 
-    /// What `environment` says, if it says.
+    /// What `environment` says, if it says: an empty value doesn't.
     pub(crate) fn of(environment: &ClientEnvironment) -> Option<Self> {
         let (_, value) = environment
             .iter()
-            .find(|(name, _)| *name == TRUST_PROJECT_HOOKS)?;
+            .find(|(name, value)| *name == TRUST_PROJECT_HOOKS && !value.is_empty())?;
         Some((value == "1").into())
-    }
-
-    /// `environment`, saying so.
-    fn set_in(self, environment: &ClientEnvironment) -> ClientEnvironment {
-        let variable = (TRUST_PROJECT_HOOKS.to_owned(), self.value().to_owned());
-        environment.clone().into_iter().chain([variable]).collect()
     }
 }
 
@@ -64,111 +54,140 @@ impl From<bool> for HookTrust {
     }
 }
 
-/// Whether the user trusts projects' hooks now.
-type Asks = Arc<dyn Fn() -> HookTrust + Send + Sync>;
+/// What carries requests to the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Reach {
+    /// Its bridge, which runs in an environment of its own.
+    #[cfg_attr(
+        target_family = "wasm",
+        expect(dead_code, reason = "a browser reaches daemons through `rho-ui serve`")
+    )]
+    Bridge,
+    /// A socket, or ssh to one.
+    Direct,
+}
 
-/// What the user chose for a connection, which its [`Daemon`]s share; no
-/// trust until set.
-#[derive(Clone, Default)]
-pub(super) struct Choice(Arc<Mutex<Option<Asks>>>);
-
-impl Choice {
-    fn set(&self, asks: Asks) {
-        *self.0.lock().expect("the choice's lock") = Some(asks);
+impl Reach {
+    #[cfg(not(target_family = "wasm"))]
+    fn of(daemon: &Daemon) -> Self {
+        match daemon.wire {
+            Some(_) => Self::Bridge,
+            None => Self::Direct,
+        }
     }
 
-    fn now(&self) -> HookTrust {
-        let asks = self.0.lock().expect("the choice's lock").clone();
-        asks.map_or(HookTrust::Untrusted, |asks| asks())
+    #[cfg(target_family = "wasm")]
+    fn of(_: &Daemon) -> Self {
+        Self::Direct
     }
 }
 
 impl Daemon {
-    /// Has the sessions opened from now on trust their projects' hooks, or
-    /// not, as `asks` answers before each request that says it, since
-    /// another app may take a choice back; unless the environment they run
-    /// in says ([`Self::environment_hook_trust`]). It runs where the request
-    /// is made, so it should be quick. A connection starts without trust.
-    /// A session already open keeps the trust it opened with, and still takes
-    /// prompts.
-    pub fn set_hook_trust(&self, asks: impl Fn() -> HookTrust + Send + Sync + 'static) {
-        self.trusts_hooks.set(Arc::new(asks));
+    /// Saves whether sessions on the daemon's machine trust their projects'
+    /// hooks, whoever opens them from now on. The settings' changes say when
+    /// it is so.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't save it, is too old to keep it, or the
+    /// connection is gone.
+    pub async fn set_hook_trust(&self, trust: HookTrust) -> Result<(), DaemonError> {
+        let params = HooksTrustSetParams::new(trust == HookTrust::Trusted);
+        self.client
+            .request::<methods::HooksTrustSet>(&params)
+            .await?;
+        Ok(())
     }
 
-    /// Whether a session opened now trusts its project's hooks.
-    pub fn hook_trust(&self) -> HookTrust {
-        self.environment_hook_trust()
-            .unwrap_or_else(|| self.trusts_hooks.now())
-    }
-
-    /// What the environment sessions run in says itself, with
-    /// `RHO_TRUST_PROJECT_HOOKS`: on this machine this process's, on
-    /// another its login one. It wins over [`Self::set_hook_trust`].
+    /// What the environment the sessions this client opens run in says
+    /// itself, over the setting, with `RHO_TRUST_PROJECT_HOOKS`: on this
+    /// machine this process's, on another its login one.
     pub fn environment_hook_trust(&self) -> Option<HookTrust> {
         HookTrust::of(&self.environment)
     }
 
-    /// The environment of a request that opens or prompts a session, or
-    /// asks what one would load. The other requests, and terminals, have no
-    /// use for the trust.
-    ///
-    /// Trust says so, and over a bridge so does no trust: the bridge fills
-    /// in what a client leaves out from its own process's environment,
-    /// which may trust. Elsewhere no trust is left unsaid, as a rho-ui
-    /// started in the session would take it for the environment's word.
+    /// The environment of a request that opens a session, or asks what one
+    /// would load.
     pub(super) fn session_environment(&self) -> ClientEnvironment {
-        #[cfg(not(target_family = "wasm"))]
-        let over_bridge = self.wire.is_some();
-        // A browser reaches a machine through `rho-ui serve`, over ssh.
-        #[cfg(target_family = "wasm")]
-        let over_bridge = false;
-        let trust = self.hook_trust();
-        if trust == HookTrust::Trusted || over_bridge {
-            trust.set_in(&self.environment)
-        } else {
-            ClientEnvironment::clone(&self.environment)
-        }
+        opening_environment(&self.environment, self.info.version(), Reach::of(self))
     }
 
-    /// Sends the prompt `params`; again with the session's trust in its
-    /// project's hooks, if the daemon refused it for that alone. A refused
-    /// prompt changed nothing.
-    pub(super) async fn send_prompt(
-        &self,
-        params: &SessionPromptParams,
-    ) -> Result<SessionPromptResponse, ClientError> {
-        let refused = match self.client.request::<methods::SessionPrompt>(params).await {
-            Err(refused) => refused,
-            Ok(began) => return Ok(began),
-        };
-        let Some(trust) = session_hook_trust(&refused) else {
-            return Err(refused);
-        };
-        let params = SessionPromptParams {
-            environment: trust.set_in(&params.environment),
-            ..params.clone()
-        };
-        self.client.request::<methods::SessionPrompt>(&params).await
+    /// The environment of a prompt.
+    pub(super) fn prompt_environment(&self) -> ClientEnvironment {
+        prompt_environment(&self.environment, self.info.version(), Reach::of(self))
     }
 }
 
-/// The session's trust in its project's hooks, when a prompt was refused
-/// because its client's differs in that and nothing else: trust in a
-/// project's plugins or agents isn't this client's to take on.
-fn session_hook_trust(refused: &ClientError) -> Option<HookTrust> {
-    let ClientError::Rpc { error, .. } = refused else {
-        return None;
-    };
-    if error.error_code() != Some(ErrorCode::ProjectTrustMismatch) {
-        return None;
+/// `environment` for a request to rho `version` that opens a session or asks
+/// what one would load. A bridge from before the setting fills in what a
+/// client leaves out from its own process's environment, which may trust
+/// where nobody chose to: there, silence is said as no trust.
+fn opening_environment(
+    environment: &ClientEnvironment,
+    version: &str,
+    reach: Reach,
+) -> ClientEnvironment {
+    let environment = environment.clone();
+    if reach == Reach::Direct
+        || at_least(version, SETTING_SINCE)
+        || HookTrust::of(&environment).is_some()
+    {
+        return environment;
     }
-    let ProjectTrustMismatch {
-        session_only,
-        client_only,
-    } = serde_json::from_value(error.data.clone()?).ok()?;
-    match (session_only.as_slice(), client_only.as_slice()) {
-        ([only], []) if only == TRUST_PROJECT_HOOKS => Some(HookTrust::Trusted),
-        ([], [only]) if only == TRUST_PROJECT_HOOKS => Some(HookTrust::Untrusted),
-        _ => None,
+    let untrusted = (TRUST_PROJECT_HOOKS.to_owned(), "0".to_owned());
+    environment.into_iter().chain([untrusted]).collect()
+}
+
+/// `environment` for a prompt to rho `version`. It makes no claim about the
+/// trust its session opened with, which another client may have opened, except
+/// to a rho from before the setting: that one takes silence for no trust.
+fn prompt_environment(
+    environment: &ClientEnvironment,
+    version: &str,
+    reach: Reach,
+) -> ClientEnvironment {
+    if !at_least(version, SETTING_SINCE) {
+        return opening_environment(environment, version, reach);
+    }
+    environment
+        .clone()
+        .into_iter()
+        .filter(|(name, _)| name != TRUST_PROJECT_HOOKS)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_protocol::ClientEnvironment;
+
+    use super::{opening_environment, prompt_environment, HookTrust, Reach, TRUST_PROJECT_HOOKS};
+
+    /// Only a rho with the setting is sent prompts that leave out the trust,
+    /// as an older one refuses them in a session that opened with it; and
+    /// silence goes unsaid only where no older bridge would fill it in.
+    #[test]
+    fn a_rho_from_before_the_setting_is_told_the_trust() {
+        const OLD: &str = "3.32.4";
+        const NEW: &str = "3.33.0";
+        let trusts = [(TRUST_PROJECT_HOOKS.to_owned(), "1".to_owned())];
+        let trusting = trusts.into_iter().collect();
+        let silent = ClientEnvironment::default();
+        let prompt = |environment, version, reach| {
+            HookTrust::of(&prompt_environment(environment, version, reach))
+        };
+        assert_eq!(
+            prompt(&trusting, OLD, Reach::Direct),
+            Some(HookTrust::Trusted)
+        );
+        assert_eq!(prompt(&trusting, NEW, Reach::Direct), None);
+        for (version, reach, said) in [
+            (OLD, Reach::Direct, None),
+            (OLD, Reach::Bridge, Some(HookTrust::Untrusted)),
+            (NEW, Reach::Bridge, None),
+        ] {
+            assert_eq!(prompt(&silent, version, reach), said);
+            let opening = opening_environment(&silent, version, reach);
+            assert_eq!(HookTrust::of(&opening), said);
+        }
     }
 }

@@ -293,7 +293,8 @@ pub(crate) mod endpoint {
     #[cfg(windows)]
     use rho_protocol::CloseOnShutdown;
     use rho_protocol::{
-        Client, ClientHello, HelloResponse, LocalDaemon, LocalDaemonError, Notifications,
+        Client, ClientHello, HandshakeOptions, HelloResponse, LocalDaemon, LocalDaemonError,
+        Notifications,
     };
     #[cfg(windows)]
     use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
@@ -315,10 +316,17 @@ pub(crate) mod endpoint {
         rho: Command,
         hello: ClientHello,
     ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-        LocalDaemon::new(home)
+        local(home)
             .connect_or_start(rho, hello)
             .await
             .map_err(failure)
+    }
+
+    /// The daemon of the rho home `home`, whose setting decides whether the
+    /// sessions opened over it trust their projects' hooks.
+    fn local(home: PathBuf) -> LocalDaemon {
+        let options = HandshakeOptions::default().with_hooks_setting();
+        LocalDaemon::new(home).with_handshake_options(options)
     }
 
     /// Why `LocalDaemon` couldn't connect.
@@ -340,7 +348,7 @@ pub(crate) mod endpoint {
         home: PathBuf,
         hello: ClientHello,
     ) -> Result<(Client, Notifications, HelloResponse), DaemonError> {
-        LocalDaemon::new(&home)
+        local(home.clone())
             .connect(hello)
             .await
             .map_err(failure)?

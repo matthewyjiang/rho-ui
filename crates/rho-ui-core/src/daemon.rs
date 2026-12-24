@@ -378,6 +378,9 @@ impl From<ClientError> for DaemonError {
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::LoginBusy) => Self::LoginBusy(error.message),
+                Some(ErrorCode::ProjectTrustMismatch) => {
+                    Self::Refused(hook_trust::OTHER_TRUST.to_owned())
+                }
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
                 Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),
@@ -1075,9 +1078,6 @@ pub struct Daemon {
     /// What every request that carries an environment sends, which rho
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
-    /// Whether the sessions it opens trust their projects' hooks, unless
-    /// `environment` says.
-    trusts_hooks: hook_trust::Choice,
     link: Option<Link>,
     /// The WebSocket under a daemon reached over its bridge.
     #[cfg(not(target_family = "wasm"))]
@@ -1305,6 +1305,7 @@ pub(crate) async fn handshake(
             MACHINE_DEADLINE,
         ),
     };
+    let options = options.with_hooks_setting();
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);
     match exec::within(deadline, handshake).await {
@@ -1396,7 +1397,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         client,
         info: Arc::new(info),
         environment,
-        trusts_hooks: hook_trust::Choice::default(),
         link: machine.link,
         #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
@@ -2114,7 +2114,7 @@ impl Daemon {
             session: id.to_wire(),
             content,
             timeout_ms: None,
-            environment: self.session_environment(),
+            environment: self.prompt_environment(),
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
@@ -2146,7 +2146,11 @@ impl Daemon {
         key: &PromptKey,
     ) -> Result<TurnId, DaemonError> {
         let params = self.prompt_params(id, prompt.to_wire(), key);
-        let response = self.send_prompt(&params).await.map_err(message_error)?;
+        let response = self
+            .client
+            .request::<methods::SessionPrompt>(&params)
+            .await
+            .map_err(message_error)?;
         Ok(TurnId::from_wire(&response.turn))
     }
 

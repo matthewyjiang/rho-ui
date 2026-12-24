@@ -1222,7 +1222,10 @@ fn open_session(
     let mut session = FakeSession::new(&cwd.to_string_lossy(), None, 0);
     session.saved = false;
     session.settings = settings;
-    session.hook_trust = Some(hook_trust::of(&params.environment));
+    session.hook_trust = Some(hook_trust::of(
+        &params.environment,
+        state.config.hook_trust(),
+    ));
     session.secret_asks = secret_asks;
     session.worktree.clone_from(&worktree);
     session.run_on(engine);
@@ -1468,7 +1471,8 @@ impl Service for Fake {
             ));
         }
         let mut fork = parent.fork(params.session.as_str());
-        fork.hook_trust = Some(hook_trust::of(&params.environment));
+        let trust = hook_trust::of(&params.environment, state.config.hook_trust());
+        fork.hook_trust = Some(trust);
         let options = fork.settings.options();
         state.forks += 1;
         let id = format!("fork-{}", state.forks);
@@ -1867,6 +1871,7 @@ impl Service for Fake {
         hold::released(wait).await?;
         let mut state = self.lock();
         let runtimes = state.runtimes;
+        let trust = hook_trust::of(&params.environment, state.config.hook_trust());
         let session = state.session(&params.session)?;
         // As rho refuses it.
         if session.subagent && session.turn.is_some() {
@@ -1876,9 +1881,7 @@ impl Service for Fake {
             ));
         }
         session.attaches += 1;
-        session
-            .hook_trust
-            .get_or_insert(hook_trust::of(&params.environment));
+        session.hook_trust.get_or_insert(trust);
         let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
@@ -2907,6 +2910,15 @@ impl SettingsService for Fake {
         self.entry_write().await?;
         let revision = self.lock().hooks_files.set_config(&params)?;
         Ok(HooksConfigSetResponse::new(revision))
+    }
+
+    async fn set_hooks_trust(
+        &self,
+        params: rho_protocol::HooksTrustSetParams,
+    ) -> Result<rho_protocol::HooksTrustSetResponse, RpcError> {
+        let trusted = SettingValue::Bool(params.trusted);
+        self.lock().config.edit(crate::HookTrust::SETTING, trusted);
+        Ok(rho_protocol::HooksTrustSetResponse::default())
     }
 
     async fn read_instructions_file(

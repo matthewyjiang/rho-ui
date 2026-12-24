@@ -10,7 +10,7 @@ use crate::agent_settings::{
     no_cap, selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange,
     SettingKey, SettingKind, SettingSpec, SettingValue,
 };
-use crate::{Daemon, DaemonError, PermissionMode};
+use crate::{Daemon, DaemonError, HookTrust, PermissionMode};
 
 /// A setting's value on one machine, and whether its file sets it, so a
 /// write can put it back as it was: set to the value, or left to its
@@ -140,10 +140,15 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
         set: source.settings.is_set(key) || tspec.default.as_ref() != from,
     };
     let before = held(target, key);
-    // A setting another method changes, such as the credential store
-    // through Providers, can't be written here.
+    // A setting another method changes can't be written here: the
+    // credential store, or the trust in projects' hooks.
     let fits = if tspec.read_only {
-        Err(format!("Change it in Providers on {}", target.label))
+        let page = if key.as_str() == HookTrust::SETTING {
+            "MCP & hooks"
+        } else {
+            "Providers"
+        };
+        Err(format!("Change it in {page} on {}", target.label))
     } else {
         fits(from, tspec, target)
     };
