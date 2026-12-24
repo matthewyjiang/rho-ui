@@ -5,15 +5,15 @@
 //! The browser holds the file, not the page, whose memory never shrinks, and
 //! gives everything back once [`Video`] drops.
 
-use std::{cell::Cell, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use futures::channel::mpsc;
 use gpui_kit::{Pixels, RenderImage, Size};
-use js_sys::{Array, Function, Object, Promise, Reflect};
+use js_sys::{Array, Function, Promise};
 use wasm_bindgen::{closure::Closure, prelude::wasm_bindgen, JsCast as _, JsValue};
 use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{
-    Blob, BlobPropertyBag, HtmlMediaElement, HtmlVideoElement, OffscreenCanvas,
+    Blob, BlobPropertyBag, HtmlElement, HtmlMediaElement, HtmlVideoElement, OffscreenCanvas,
     OffscreenCanvasRenderingContext2d, Url,
 };
 
@@ -36,7 +36,7 @@ extern "C" {
 /// The events after which a video stands elsewhere than its last picture
 /// said. The keyboard's own play and pause keys reach the element without
 /// the page, which hears of them here.
-const EVENTS: [&str; 6] = ["play", "pause", "ended", "seeked", "timeupdate", "error"];
+const EVENTS: [&str; 5] = ["play", "pause", "ended", "seeked", "error"];
 
 /// Out of sight, but in the page and in view: browsers rest a video that
 /// isn't. It has no `controls`, so Tab passes it by.
@@ -95,8 +95,10 @@ pub(crate) struct Video {
     /// Of the file, once it came.
     address: Option<String>,
     canvas: OffscreenCanvasRenderingContext2d,
-    /// Tells the receiver [`Self::new`] gave.
+    /// Notes `stale`, and tells the receiver [`Self::new`] gave.
     changed: Closure<dyn FnMut()>,
+    /// It stands elsewhere than its last [`Self::picture`].
+    stale: Rc<Cell<bool>>,
     request: Cell<Option<u32>>,
 }
 
@@ -119,20 +121,27 @@ impl Video {
 
     fn make() -> Result<(Self, mpsc::Receiver<()>), JsValue> {
         let document = document().ok_or("no document")?;
-        let settings = Object::new();
-        Reflect::set(&settings, &"willReadFrequently".into(), &true.into())?;
+        // Without `willReadFrequently`, which Chromium's console asks for: it
+        // has the processor scale each picture. On a graphics card a 1080p
+        // one then takes 10 ms rather than 3; without a card both take 7.
         let canvas = OffscreenCanvas::new(1, 1)?
-            .get_context_with_context_options("2d", &settings)?
+            .get_context("2d")?
             .ok_or("no canvas to draw on")?;
         // Room for one: what changes before it is heard is heard as one.
         let (mut tell, heard) = mpsc::channel(0);
+        let stale = Rc::<Cell<bool>>::default();
         let video = Self {
             element: document.create_element("video")?.unchecked_into(),
             address: None,
             canvas: canvas.unchecked_into(),
-            changed: Closure::new(move || {
-                let _ = tell.try_send(());
+            changed: Closure::new({
+                let stale = Rc::clone(&stale);
+                move || {
+                    stale.set(true);
+                    let _ = tell.try_send(());
+                }
             }),
+            stale,
             request: Cell::default(),
         };
         let element = &video.element;
@@ -164,22 +173,41 @@ impl Video {
         if let Err(why) = JsFuture::from(started).await {
             log::warn!("rho-ui: the video didn't start: {why:?}");
         }
-        if self.element.ready_state() < HtmlMediaElement::HAVE_METADATA && !self.failed() {
-            let known = Promise::new(&mut |known, _| {
-                self.element.set_onloadedmetadata(Some(&known));
-                self.element.set_onerror(Some(&known));
-            });
-            let _ = JsFuture::from(known).await;
+        if self.element.ready_state() < HtmlMediaElement::HAVE_METADATA {
+            self.until(HtmlElement::set_onloadedmetadata).await;
         }
+        // One cut off after its header is over as it starts, though the
+        // browser may say so only once it moved. Not asked at its end: a tab
+        // behind another may play a whole one and count no picture.
+        let quality = || self.element.get_video_playback_quality();
+        let none = || quality().total_video_frames() == 0;
+        if none() && !self.paused() && !self.ended() {
+            self.until(HtmlElement::set_ontimeupdate).await;
+        }
+        let empty = self.ended() && none();
         // With no picture, it is a sound, or a codec the browser lacks. With
         // no end, there is nowhere to seek.
         let endless = !self.element.duration().is_finite();
-        if self.failed() || self.element.video_width() == 0 || endless {
+        if self.failed() || self.element.video_width() == 0 || endless || empty {
             return Err(Refused::Format);
         }
         self.next().map_err(|why| format(&why))
     }
 
+    /// Waits for the event that `listen` listens to, unless the browser gives
+    /// up.
+    async fn until(&self, listen: fn(&HtmlElement, Option<&Function>)) {
+        if self.failed() {
+            return;
+        }
+        let heard = Promise::new(&mut |heard, _| {
+            listen(&self.element, Some(&heard));
+            self.element.set_onerror(Some(&heard));
+        });
+        let _ = JsFuture::from(heard).await;
+    }
+
+    /// Whether the browser gave up on it.
     pub(crate) fn failed(&self) -> bool {
         self.element.error().is_some()
     }
@@ -224,6 +252,17 @@ impl Video {
     /// The width and height the browser shows it at, turned upright.
     pub(crate) fn dimensions(&self) -> (u32, u32) {
         (self.element.video_width(), self.element.video_height())
+    }
+
+    /// Whether it changed since this was last asked. The browser notes a new
+    /// picture just before the frame that can show it.
+    pub(crate) fn take_stale(&self) -> bool {
+        self.stale.take()
+    }
+
+    /// Its picture is needed again, though it didn't change.
+    pub(crate) fn set_stale(&self) {
+        self.stale.set(true);
     }
 
     /// Has it tell of its next picture, once.

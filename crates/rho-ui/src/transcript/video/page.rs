@@ -20,6 +20,9 @@ use std::sync::Arc;
 /// The largest file played, in bytes, all of which the browser holds.
 const LIMIT: u64 = 48 << 20;
 
+/// How often the bar moves while the same picture shows, in milliseconds.
+const BAR_STEP: f32 = 250.;
+
 type Changes = mpsc::Receiver<()>;
 
 /// Takes the page's one video, within the click on Play.
@@ -60,7 +63,7 @@ async fn read(file: File) -> Result<Parts, Failure> {
         }
     }
     if read > LIMIT {
-        return Err(Failure::Other(
+        return Err(Failure::Refused(
             format!("Video exceeds the {} MiB file limit.", LIMIT >> 20).into(),
         ));
     }
@@ -70,7 +73,7 @@ async fn read(file: File) -> Result<Parts, Failure> {
 fn refused(why: Refused) -> Failure {
     let text = |text: &'static str| SharedString::from(text);
     match why {
-        Refused::Busy => Failure::Other(text("another clip is still in use")),
+        Refused::Busy => Failure::Other(text("Another clip is still in use.")),
         Refused::NoRoom => Failure::Other(text("The browser has no room for this video.")),
         Refused::Format => Failure::Unavailable(text("This browser can’t play this video.")),
     }
@@ -79,8 +82,10 @@ fn refused(why: Refused) -> Failure {
 pub(super) struct Player {
     video: Video,
     image: Option<Arc<RenderImage>>,
-    /// The next frame takes a new picture.
-    waiting: bool,
+    /// The next frame looks for a new picture.
+    following: bool,
+    /// Where the bar last stood, in milliseconds.
+    at: f32,
     /// Where the picture goes, once that is laid out.
     area: Size<Pixels>,
     _changes: Task<()>,
@@ -98,7 +103,7 @@ impl Player {
             while changes.next().await.is_some() {
                 let _ = view.update_in(cx, |view, w, cx| {
                     if let State::Showing(player, _) = &mut view.state {
-                        player.changed(w, cx);
+                        player.follow(w, cx);
                     }
                 });
             }
@@ -106,7 +111,8 @@ impl Player {
         Ok(Self {
             video,
             image: None,
-            waiting: false,
+            following: false,
+            at: 0.,
             area: Size::default(),
             _changes: changes,
         })
@@ -141,18 +147,32 @@ impl Player {
         }
     }
 
-    /// Has the next frame show where the video stands by then. A page behind
-    /// another tab draws none, while the sound goes on.
-    fn changed(&mut self, w: &mut Window, cx: &mut Context<'_, Viewer>) {
-        if std::mem::replace(&mut self.waiting, true) {
+    /// Has each frame show a new picture, until the video pauses. Hearing of
+    /// one first would take a turn of its own, and so the frame after. A page
+    /// behind another tab draws none, while the sound goes on.
+    fn follow(&mut self, w: &Window, cx: &Context<'_, Viewer>) {
+        if std::mem::replace(&mut self.following, true) {
             return;
         }
-        cx.on_next_frame(w, |view, w, cx| {
-            if let State::Showing(player, _) = &mut view.state {
-                player.waiting = false;
-                player.update_picture(w);
-                cx.notify();
-            }
+        // Weakly: a frame that always asks for the next would keep a viewer
+        // that is no longer drawn, and its sound.
+        let view = cx.weak_entity();
+        w.on_next_frame(move |w, cx| {
+            let _ = view.update(cx, |view, cx| {
+                let State::Showing(player, _) = &mut view.state else {
+                    return;
+                };
+                player.following = false;
+                if player.video.take_stale() {
+                    player.update_picture(w);
+                    cx.notify();
+                } else if player.video.at() - player.at >= BAR_STEP {
+                    cx.notify();
+                }
+                if !player.video.paused() && !player.video.ended() {
+                    player.follow(w, cx);
+                }
+            });
         });
     }
 
@@ -200,14 +220,16 @@ impl Player {
                     };
                     if player.area != bounds.size {
                         player.area = bounds.size;
-                        player.changed(w, cx);
+                        player.video.set_stale();
+                        player.follow(w, cx);
                     }
                 }),
             );
         let (width, height) = self.video.dimensions();
+        self.at = self.video.at();
         Ok(Now {
             stage,
-            at: self.video.at(),
+            at: self.at,
             length: self.length(),
             picture: picture.into_any_element(),
             ratio: ratio(width, height),
