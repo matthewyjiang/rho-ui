@@ -7702,12 +7702,12 @@ dependencies = [
 
 [[package]]
 name = "rho-a2ui"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae1065c10640e0ed550c5e51a8a65fab9ca9c4582464ad616b04393627ad214"
+checksum = "dc8594351f356148aff6f795afb3367c9006de5135261e4ad6c61ea7ea6993d3"
 dependencies = [
  "chrono",
- "fancy-regex 0.16.2",
+ "fancy-regex 0.20.2",
  "jsonschema",
  "serde_json",
  "thiserror 2.0.20",

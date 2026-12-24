@@ -4,11 +4,11 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{Context, FocusHandle, Window};
 use rho_ui_core::{
-    surface::{Node, Target},
+    surface::{Collapsible, Node, SurfaceTree, Target},
     Session, TurnId,
 };
 
-use super::{pointer::Position, SurfacePanel};
+use super::{collapsible::sections, pointer::Position, SurfacePanel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
@@ -33,6 +33,7 @@ pub(crate) struct Receipts(Vec<Answer>);
 struct Answer {
     surface: String,
     call: Option<String>,
+    section: Option<Target>,
     buttons: HashMap<Target, Receipt>,
     turn: Turn,
 }
@@ -87,13 +88,24 @@ impl Receipts {
         });
     }
 
-    pub(super) fn restore(&mut self, panel: &mut SurfacePanel) {
-        self.0.retain(|answer| {
+    pub(super) fn restore(&mut self, panel: &mut SurfacePanel, previous: Option<&SurfaceTree>) {
+        self.0.retain_mut(|answer| {
             if answer.surface != panel.surface {
                 return true;
             }
             if answer.call != panel.call {
-                return false;
+                // Compare across this call, not with the time of the press:
+                // an edit the reader made meanwhile is not an answer.
+                let same = answer.section.as_ref().is_some_and(|id| {
+                    let of = |tree| sections(tree).find(|section| section.target == *id);
+                    of(previous)
+                        .zip(of(panel.tree.as_ref()))
+                        .is_some_and(|(before, after)| same_section(before, after))
+                });
+                if !same {
+                    return false;
+                }
+                answer.call.clone_from(&panel.call);
             }
             for (target, status) in &answer.buttons {
                 if let Some(button) = panel.buttons.get_mut(target).and_then(Rc::get_mut) {
@@ -121,22 +133,54 @@ impl Pending {
     }
 }
 
-/// Buttons that share a parent are alternatives. A root button is alone.
-fn alternatives<'a>(root: &'a Node, target: &'a Target) -> Vec<&'a Target> {
+/// The parts of a section that can carry an answer. A nested one has its
+/// own question and its own buttons.
+fn parts(section: &Collapsible) -> impl Iterator<Item = &Node> {
+    let mut stack: Vec<_> = section
+        .actions
+        .iter()
+        .map(|action| &action.node)
+        .chain(section.content.as_deref())
+        .collect();
+    std::iter::from_fn(move || loop {
+        let node = stack.pop()?;
+        if matches!(node, Node::Collapsible(_)) {
+            continue;
+        }
+        let children = node.children();
+        if children.is_empty() {
+            return Some(node);
+        }
+        stack.extend(children);
+    })
+}
+
+fn same_section(a: &Collapsible, b: &Collapsible) -> bool {
+    a.is_same_row(b) && a.title == b.title && a.icon == b.icon && parts(a).eq(parts(b))
+}
+
+/// A section owns its actions and the buttons in its body, but not the
+/// answers to nested sections. Elsewhere only siblings are alternatives.
+fn alternatives<'a>(
+    root: &'a Node,
+    target: &'a Target,
+) -> (Option<&'a Collapsible>, Vec<&'a Target>) {
     for node in root.descendants() {
-        let buttons: Vec<_> = node
-            .children()
-            .into_iter()
-            .filter_map(|child| match child {
+        let (section, group) = match node {
+            Node::Collapsible(section) => (Some(section), parts(section).collect()),
+            _ => (None, node.children()),
+        };
+        let buttons: Vec<_> = (group.into_iter())
+            .filter_map(|part| match part {
                 Node::Button(button) => Some(&button.target),
                 _ => None,
             })
             .collect();
         if buttons.contains(&target) {
-            return buttons;
+            return (section, buttons);
         }
     }
-    vec![target]
+    (None, vec![target])
 }
 
 impl SurfacePanel {
@@ -148,8 +192,11 @@ impl SurfacePanel {
         cx: &mut Context<'_, Self>,
     ) -> Pending {
         let mut buttons = HashMap::new();
+        let mut section = None;
         if let Some(tree) = &self.tree {
-            for member in alternatives(&tree.root, target) {
+            let (owner, members) = alternatives(&tree.root, target);
+            section = owner.map(|item| item.target.clone());
+            for member in members {
                 let button = &self.buttons[member];
                 button.status.set(Some(if member == target {
                     Status::Sending
@@ -169,6 +216,7 @@ impl SurfacePanel {
         receipts.0.push(Answer {
             surface: self.surface.clone(),
             call: self.call.clone(),
+            section,
             buttons,
             turn,
         });

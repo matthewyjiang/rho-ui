@@ -22,7 +22,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     div, font, AnyElement, App, Div, ElementId, FontFeatures, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, Window,
+    StyleRefinement, Styled, TextRun, Window,
 };
 
 /// Space by the relationship it expresses.
@@ -193,6 +193,21 @@ pub(crate) fn floating_button(cx: &App) -> StyleRefinement {
 /// to retry) fades to under the pointer: enough to see it answers, while
 /// its text still reads at full contrast's 80%.
 pub(crate) const HOVER_OPACITY: f32 = 0.8;
+
+/// How wide `text` draws on one line in the UI font at `size`. Measured,
+/// not a constant: the font is the user's choice.
+pub(crate) fn text_width(text: &str, size: Rems, window: &Window) -> Pixels {
+    let run = window.text_style().to_run(text.len());
+    runs_width(text, &[run], size, window)
+}
+
+/// [`text_width`] of `text` in more than one font.
+pub(crate) fn runs_width(text: &str, runs: &[TextRun], size: Rems, window: &Window) -> Pixels {
+    let text = SharedString::from(text.replace('\n', " "));
+    let size = size.to_pixels(window.rem_size());
+    let line = window.text_system().shape_line(text, size, runs, None);
+    line.width.ceil()
+}
 
 /// What a control that takes no change fades to, where Kit's disabled
 /// state only stops clicks: half, the alpha Kit gives a disabled outline

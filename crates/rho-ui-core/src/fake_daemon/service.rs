@@ -438,6 +438,12 @@ impl super::FakeDaemon {
             }),
             StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
             StreamPart::Tool => session.move_file(&format!("move-{turn}")),
+            StreamPart::Surface(call, surface, messages) => session.ui(
+                &super::ToolCallId::new(call),
+                ToolStatus::Completed,
+                surface,
+                messages.to_vec(),
+            ),
             StreamPart::Read => session.tool(
                 &super::ToolCallId::new(format!("read-{turn}")),
                 ("read_file(src/lib.rs)", ToolKind::Read),
@@ -479,6 +485,8 @@ pub enum StreamPart<'a> {
     CancelRead,
     /// Hand off to a file edit.
     Tool,
+    /// Show a surface: the call ID, surface ID and A2UI messages.
+    Surface(&'a str, &'a str, &'a [serde_json::Value]),
     /// End with the complete answer.
     Done(&'a str),
     /// End without an answer.
@@ -1041,6 +1049,7 @@ enum Shown {
     Form,
     /// The gallery, which the call shows without waiting.
     Gallery,
+    Sections,
     /// The form, changed, which the call shows without waiting.
     Widened,
 }
@@ -1051,6 +1060,7 @@ impl Shown {
         match prompt {
             "ui" => Some(Self::Form),
             "gallery" => Some(Self::Gallery),
+            "sections" => Some(Self::Sections),
             "widen" => Some(Self::Widened),
             _ => None,
         }
@@ -1090,6 +1100,15 @@ impl FakeSession {
                     surface::gallery(TOOL_IMAGE),
                 );
                 self.answer(&format!("m-{id}"), "Here is every component.");
+            }
+            Shown::Sections => {
+                self.ui(
+                    &call,
+                    ToolStatus::Completed,
+                    surface::DETAILS,
+                    surface::sections(),
+                );
+                self.answer(&format!("m-{id}"), "Here are the results.");
             }
             Shown::Widened => {
                 self.ui(

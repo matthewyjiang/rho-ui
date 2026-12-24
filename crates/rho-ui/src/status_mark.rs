@@ -34,7 +34,6 @@ pub(crate) enum Mark {
 pub(crate) struct StatusMark {
     icon: AnyElement,
     mark: Mark,
-    overhang: Rems,
 }
 
 impl StatusMark {
@@ -42,14 +41,7 @@ impl StatusMark {
         Self {
             icon: icon.into_any_element(),
             mark,
-            overhang: rems(0.),
         }
-    }
-
-    /// Hangs the mark this far past the right edge, off what it would cover.
-    pub(crate) fn overhang(mut self, by: Rems) -> Self {
-        self.overhang = by;
-        self
     }
 }
 
@@ -73,6 +65,6 @@ impl RenderOnce for StatusMark {
             .relative()
             .flex_none()
             .child(self.icon)
-            .child(mark.absolute().right(rems(-self.overhang.0)).rounded_full())
+            .child(mark.absolute().right_0().rounded_full())
     }
 }

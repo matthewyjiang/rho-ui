@@ -1922,8 +1922,12 @@ impl SessionView {
                 // A replay of the whole conversation placed its surfaces
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
-                let from = if kept == 0 {
+                if kept == 0 {
+                    self.surfaces.replay_all();
+                } else {
                     self.surfaces.replay();
+                }
+                let from = if kept == 0 {
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1962,7 +1966,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay();
+                self.surfaces.replay_all();
                 Loading::Attaching
             }
         };
@@ -2375,8 +2379,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        // The user is on to something else.
-        self.transcript.call_off_jump();
+        self.transcript.moves_on();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -2951,6 +2954,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3009,6 +3013,11 @@ impl SessionView {
     ) {
         let surface = panel.read(cx).surface().to_owned();
         match event {
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.toggle(target, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
@@ -3064,6 +3073,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| {

@@ -93,7 +93,7 @@ impl Transcript {
     /// work, and which of the row's list items is, unless the transcript is
     /// at its end.
     fn top_entry(&self, cx: &App) -> Option<(usize, usize)> {
-        if !self.scroll.is_scrolled_up(cx) {
+        if !self.scroll.is_leaving_end(cx) {
             return None;
         }
         let place = self.items.borrow().locate(self.scroll.top(cx).item_ix)?;

@@ -148,6 +148,7 @@ mod new_session;
 mod no_cap;
 mod older;
 mod onboarding;
+mod open_scroll;
 mod origins;
 mod outputs;
 mod page_update;

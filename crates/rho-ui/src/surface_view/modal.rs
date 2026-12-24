@@ -15,7 +15,12 @@ use gpui_kit::{
 };
 use rho_ui_core::surface::{Modal, Node, Target};
 
-use super::{icons::lucide, pointer::DialogScroll, Handle, Part, SurfacePanel};
+use super::{
+    icons::lucide,
+    pointer::DialogScroll,
+    render::{button_label, share_room, Fit},
+    Handle, Part, SurfacePanel,
+};
 
 impl SurfacePanel {
     pub(super) fn sync_dialogs(&mut self, call: Option<&str>, window: &mut Window, cx: &mut App) {
@@ -38,14 +43,23 @@ impl SurfacePanel {
     }
 
     /// The button that opens `modal`'s dialog.
-    pub(super) fn render_modal(&self, modal: &Modal, panel: &Handle) -> AnyElement {
+    pub(super) fn render_modal(
+        &self,
+        modal: &Modal,
+        panel: &Handle,
+        fit: Fit,
+        cx: &App,
+    ) -> AnyElement {
         let title = SharedString::from(modal.trigger.text.clone());
         let (opens, target) = (panel.clone(), modal.target.clone());
         let id = self.id(Part::Modal(&modal.target));
         Button::new(self.id(Part::Control(&modal.target)))
             .outline()
             .with_size(crate::design::FIELD)
-            .label(title.clone())
+            .map(|button| match fit {
+                Fit::Label => button.label(title.clone()),
+                Fit::Share => share_room(button).child(button_label(&modal.trigger, fit, None, cx)),
+            })
             .accessibility_label(modal.accessible_name.clone())
             .when_some(modal.trigger.icon.as_deref(), |button, icon| {
                 button.icon(Icon::new(lucide(icon)))
@@ -88,14 +102,16 @@ struct ModalBody {
 }
 
 impl Render for ModalBody {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let content = self.panel.upgrade().and_then(|panel| {
             let panel = panel.read(cx);
             let content = panel.modal_content(&self.target)?;
             // The lightbox can't open over a dialog. Keep Mermaid as readable
             // code here, with the usual formula rendering.
             let canvas = super::render::Canvas {
+                window,
                 panel: &self.panel,
+                in_dialog: true,
                 markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
             };
             let watch = panel.pointer.watch_dialog(&self.scroll);
