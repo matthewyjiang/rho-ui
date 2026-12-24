@@ -3135,8 +3135,12 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
         .expect("the rho home")
         .join("scratch");
     ui.click("new-session");
-    ui.wait_until("No project offered", |window, _, _| {
+    // The draft's session in /tmp is open first, as the ids below count it.
+    ui.wait_until("No project offered", |window, cx, app| {
         checked(window, "project-none") == Some(false)
+            && app
+                .draft()
+                .is_some_and(|draft| draft.read(cx).session_key().is_some())
     });
     ui.shot("picker");
 
