@@ -2244,8 +2244,6 @@ impl RhoApp {
     ) {
         if let Some(connection) = self.connection_mut(machine) {
             if connection.listed.as_ref() == Some(&listing) {
-                self.sidebar
-                    .update(cx, |sidebar, cx| sidebar.list_landed(machine, cx));
                 return;
             }
             connection.listed = Some(listing.clone());
