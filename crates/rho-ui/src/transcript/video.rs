@@ -24,14 +24,16 @@ use gpui_kit::{
     Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::HostFile;
-use rho_ui_media::{reserve, Component, Error, INPUT_LIMIT};
+use rho_ui_media::{reserve, Component, Error, Payload, Refusal, INPUT_LIMIT};
 use std::collections::HashMap;
 
 use super::video_block;
 use crate::{
     design::space,
     folders::{self, NoHost, ReadError},
+    link_menu,
     machines::Place,
+    path_links::PathLinks,
     pictures::{PictureRead, Pictures},
     workspaces::Workspaces,
 };
@@ -65,15 +67,22 @@ struct Held(Entity<Viewer>);
 pub(super) struct Source {
     place: Place,
     workspaces: Entity<Workspaces>,
+    links: Entity<PathLinks>,
     binding: Entity<Binding>,
     viewers: Entity<Viewers>,
 }
 
 impl Source {
-    pub(super) fn new(place: &Place, workspaces: &Entity<Workspaces>, cx: &mut App) -> Self {
+    pub(super) fn new(
+        place: &Place,
+        workspaces: &Entity<Workspaces>,
+        links: &Entity<PathLinks>,
+        cx: &mut App,
+    ) -> Self {
         Self {
             place: place.clone(),
             workspaces: workspaces.clone(),
+            links: links.clone(),
             binding: cx.new(|cx| Binding {
                 epoch: workspaces.read(cx).epoch(&place.machine),
                 visit: 0,
@@ -222,7 +231,10 @@ enum State {
 
 enum Failure {
     Missing,
+    /// The file is there and can be read, but this computer lacks something
+    /// to play it, or it can't be played here at all: another app may.
     Unavailable(Component),
+    Refused(SharedString),
     Other(SharedString),
 }
 
@@ -231,8 +243,12 @@ impl Failure {
         match self {
             Self::Missing => ("video-missing", "File not found.".into()),
             Self::Unavailable(component) => ("video-unavailable", lacking(*component).into()),
-            Self::Other(why) => ("video-failure", why.clone()),
+            Self::Refused(why) | Self::Other(why) => ("video-failure", why.clone()),
         }
+    }
+
+    fn leaves_the_file(&self) -> bool {
+        matches!(self, Self::Unavailable(_) | Self::Refused(_))
     }
 }
 
@@ -371,10 +387,8 @@ impl Viewer {
                     Ok(HostFile::Bytes(bytes)) => bytes,
                     Ok(HostFile::Gone) => return Err(Failure::Missing),
                     Ok(HostFile::TooLarge) => {
-                        return Err(Failure::Other(
-                            format!("Video exceeds the {} MiB file limit.", INPUT_LIMIT >> 20)
-                                .into(),
-                        ))
+                        let text = over(Payload::Input, INPUT_LIMIT + 1, INPUT_LIMIT);
+                        return Err(Failure::Refused(text.into()));
                     }
                     Err(why @ ReadError::NoHost(NoHost::Older { .. })) => {
                         return Err(Failure::Other(why.to_string().into()))
@@ -444,17 +458,70 @@ fn message(error: Error) -> Failure {
         );
         format!("Couldn’t decode this video ({reason}).").into()
     };
-    Failure::Other(match error {
+    Failure::Refused(match error {
         Error::Unavailable(component) => return Failure::Unavailable(component),
-        Error::Unsupported => "This video format isn’t supported.".into(),
+        Error::Busy | Error::Cancelled => return Failure::Other(error.to_string().into()),
+        Error::Unsupported(why) => refusal(why),
+        Error::Budget {
+            payload,
+            requested,
+            limit,
+        } => over(payload, requested, limit).into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
         Error::Worker => decode_failure(&error.to_string()),
-        Error::Allocation | Error::Budget { .. } | Error::Busy | Error::Cancelled => {
-            error.to_string().into()
-        }
+        Error::Allocation => error.to_string().into(),
     })
+}
+
+/// Only the reason: the button beside it says what to do.
+fn refusal(why: Refusal) -> SharedString {
+    match why {
+        Refusal::Container => "Only MP4 video can be played here.",
+        Refusal::Fragmented => "Fragmented MP4 video can’t be played here.",
+        Refusal::Codec(Some(name)) => {
+            return format!("{name} video can’t be played here.").into();
+        }
+        Refusal::Codec(None) => "This video’s codec can’t be played here.",
+        Refusal::Size(width, height) => {
+            return format!("This video is {width}×{height}. The limit is 1920×1080.").into();
+        }
+        Refusal::Color => "Only video with 8-bit 4:2:0 color can be played here.",
+        Refusal::Interlaced => "Interlaced video can’t be played here.",
+        Refusal::Changes => "Video that changes its format midway can’t be played here.",
+        Refusal::NoStart => "This video has no keyframe to start from.",
+        Refusal::Cuts => "This video’s edits can’t be played here.",
+        Refusal::NoPicture => "This file has no picture.",
+        Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
+        Refusal::Sound => "Only video with mono 48 kHz AAC-LC sound can be played here.",
+        Refusal::SoundTiming => "This video’s sound timing can’t be played here.",
+        Refusal::Layout => "This MP4’s layout can’t be played here.",
+    }
+    .into()
+}
+
+fn over(payload: Payload, requested: usize, limit: usize) -> String {
+    const MIB: usize = 1 << 20;
+    // Both in blocks of so many samples.
+    let lasts = |samples: usize| {
+        let seconds = (requested * samples).div_ceil(48_000);
+        let limit = limit * samples / 48_000;
+        format!("This video lasts {seconds} seconds. The limit is {limit}.")
+    };
+    match payload {
+        Payload::Input => format!("Video exceeds the {} MiB file limit.", limit / MIB),
+        Payload::Pictures => {
+            format!("This video has {requested} pictures. The limit is {limit}.")
+        }
+        Payload::SoundPackets => lasts(1024),
+        Payload::Length => lasts(1),
+        Payload::Decoded => format!(
+            "This video needs {} MiB of memory. The limit is {}.",
+            requested.div_ceil(MIB),
+            limit / MIB
+        ),
+    }
 }
 
 fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
@@ -508,6 +575,16 @@ impl Render for Viewer {
                 .into_any_element(),
             State::Failed(reason) => {
                 let (id, why) = reason.description();
+                let elsewhere = reason.leaves_the_file().then(|| {
+                    let links = self.source.links.clone();
+                    let (label, act) = link_menu::open_video(links.read(cx), &self.path);
+                    Button::new("video-open")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(Lucide::ExternalLink))
+                        .label(label)
+                        .on_click(move |_, w, cx| link_menu::act(act.clone(), &links, w, cx))
+                });
                 h_flex()
                     .id("video-error")
                     .aria_label(why.clone())
@@ -515,13 +592,19 @@ impl Render for Viewer {
                     .w_full()
                     .gap(space::SIBLING)
                     .child(
-                        v_flex().flex_1().min_w_0().text_sm().child(name).child(
-                            div()
-                                .id(id)
-                                .test_support()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(why),
-                        ),
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .child(name)
+                            .child(
+                                div()
+                                    .id(id)
+                                    .test_support()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(why),
+                            )
+                            .children(elsewhere.map(|open| h_flex().pt(space::PART).child(open))),
                     )
                     .child(close)
                     .into_any_element()
@@ -533,7 +616,7 @@ impl Render for Viewer {
                     .on_prepaint(cx.processor(Self::pause_unseen))
                     .into_any_element(),
                 Err(why) => {
-                    self.fail(Failure::Other(why), cx);
+                    self.fail(why, cx);
                     div().into_any_element()
                 }
             },

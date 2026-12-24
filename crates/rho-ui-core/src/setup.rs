@@ -11,6 +11,7 @@ use crate::{
     daemon::{DaemonError, Start},
     link::{self, quote, Link, ScriptError},
     rho_install::find_rho_sh,
+    server::wire::OnRestart,
 };
 
 /// How long the setup script may take on the host. Over an ssh connection
@@ -57,23 +58,16 @@ pub(crate) struct Setup {
 pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, DaemonError> {
     let host = link.name();
     let script = setup_script(rho, start);
+    // Cut midway it leaves a daemon or none, and the next setup starts one.
+    // Where it hangs it runs again and again, so a restart that waited for
+    // it might never come.
     let stdout = link
-        .script(script.into_bytes(), Some(SETUP_DEADLINE))
+        .script(script.into_bytes(), Some(SETUP_DEADLINE), OnRestart::Ends)
         .await
         .map_err(|error| {
             let why = match error {
                 ScriptError::Session(error) => return error,
-                // The page can hear the server's heartbeat but not that
-                // of the SSH connection beyond it. Keep trying that host.
-                ScriptError::TimedOut(_) if matches!(link, Link::Server(server) if server.over_ssh()) => {
-                    return DaemonError::Offline(format!("Can't reach {host}. Check that it's awake and online."))
-                }
-                // The SSH and server connect paths turn this into Offline
-                // if their own heartbeat stalled during setup.
-                ScriptError::TimedOut(deadline) => format!(
-                    "{host} didn't finish starting Rho within {} s. Check that its login shell doesn't wait for input.",
-                    deadline.as_secs()
-                ),
+                ScriptError::TimedOut(deadline) => return no_answer(link, deadline),
                 ScriptError::NoSlot { waited, at_once } => format!(
                     "couldn't start Rho: {}",
                     link::no_slot(host, waited, at_once)
@@ -91,6 +85,27 @@ pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, D
     parse_setup(&String::from_utf8_lossy(&stdout)).map_err(|problem| {
         DaemonError::Unreachable(format!("couldn't read {host}'s Rho setup: {problem}"))
     })
+}
+
+/// What it means that `link`'s machine didn't answer within `deadline`. A
+/// page tries again: it hears the server's heartbeat, but not that of the
+/// ssh connection beyond it, and its deadline also runs out while its
+/// computer sleeps. Over ssh, the connect turns this into
+/// [`DaemonError::Offline`] if the heartbeat stalled meanwhile.
+fn no_answer(link: &Link, deadline: Duration) -> DaemonError {
+    let host = link.name();
+    let why = format!(
+        "{host} didn't finish starting Rho within {} s. Check that its login shell doesn't wait for input.",
+        deadline.as_secs()
+    );
+    match link {
+        Link::Server(server) if server.over_ssh() => DaemonError::Offline(format!(
+            "Can't reach {host}. Check that it's awake and online."
+        )),
+        Link::Server(_) => DaemonError::Offline(why),
+        #[cfg(ssh)]
+        Link::Ssh(_) => DaemonError::Unreachable(why),
+    }
 }
 
 /// The POSIX sh script [`run`] feeds `sh -s` on the host, so the user's
@@ -148,6 +163,10 @@ exec "${{SHELL:-/bin/sh}}" -l -c 'printf "\n%s\n" {ENV_MARKER}; env'
     )
 }
 
+/// What rho says on stderr when no daemon runs. One that runs but doesn't
+/// answer has it say something else.
+const NOT_RUNNING: &str = "Error: rho daemon is not running";
+
 /// What of `rho daemon status --json` the client reads.
 #[derive(Deserialize)]
 struct DaemonStatus {
@@ -170,9 +189,10 @@ enum StartReport {
 /// that speaks an older protocol than the rho installed there. If
 /// restarting it into that rho lets rho-ui connect, or at least leaves a
 /// daemon only as old as that rho, as restarting this machine's does, that
-/// is [`DaemonError::Incompatible`], with its cost. Anything else is rho's
-/// words: a daemon newer than that rho, or a rho newer than rho-ui, whose
-/// daemon rho-ui couldn't connect to.
+/// is [`DaemonError::Incompatible`], with its cost. No daemon there is
+/// [`DaemonError::NotRunning`]. Anything else is rho's words: a daemon newer
+/// than that rho, or a rho newer than rho-ui, whose daemon rho-ui couldn't
+/// connect to.
 fn failed(host: &str, why: &str) -> DaemonError {
     let (mut refusal, mut words) = (None, Vec::new());
     for line in why.lines() {
@@ -191,10 +211,14 @@ fn failed(host: &str, why: &str) -> DaemonError {
         {
             DaemonError::Incompatible(mismatch)
         }
-        _ => DaemonError::Unreachable(format!(
-            "couldn't start Rho on {host}: {}",
-            words.join("\n").trim()
-        )),
+        _ => {
+            let why = format!("couldn't start Rho on {host}: {}", words.join("\n").trim());
+            if words.contains(&NOT_RUNNING) {
+                DaemonError::NotRunning(why)
+            } else {
+                DaemonError::Unreachable(why)
+            }
+        }
     }
 }
 
@@ -281,6 +305,7 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::Redial;
 
     fn vars(environment: ClientEnvironment) -> Vec<(String, String)> {
         environment.into_iter().collect()
@@ -336,6 +361,15 @@ mod tests {
         assert_eq!(error.to_string(), "Rho isn't installed on box");
     }
 
+    /// A page tries a server that didn't answer in time again: its deadline
+    /// also runs out while its computer sleeps.
+    #[test]
+    fn a_page_tries_again_after_no_answer() {
+        let server = crate::ServerTarget::new("http://127.0.0.1:8765", "token", "1.0.0");
+        let error = no_answer(&Link::Server(server.link()), SETUP_DEADLINE);
+        assert_eq!(error.redial(), Redial::Again, "{error}");
+    }
+
     /// Connecting again to a daemon that restarts or is replaced runs
     /// the script with [`Start::Never`]: it asks the daemon for its socket
     /// but starts none.
@@ -373,6 +407,20 @@ exit 0
             "daemon start --json\ndaemon status --json\n"
         );
         assert_eq!(ran(Start::Never), "daemon status --json\n");
+    }
+
+    /// A machine where rho finds no daemon is told from one whose daemon
+    /// doesn't answer.
+    #[test]
+    fn no_daemon_there_is_told_from_one_that_doesnt_answer() {
+        let after = "Rho isn't answering there yet";
+        let none = failed(
+            "box",
+            &format!("Error: rho daemon is not running\n{after}\n"),
+        );
+        assert!(matches!(none, DaemonError::NotRunning(_)), "{none:?}");
+        let silent = failed("box", &format!("Error: timed out\n{after}\n"));
+        assert!(matches!(silent, DaemonError::Unreachable(_)), "{silent:?}");
     }
 
     /// A start that fails offers to restart the daemon only where the

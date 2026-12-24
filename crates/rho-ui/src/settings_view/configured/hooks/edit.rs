@@ -25,18 +25,16 @@ use gpui_kit::{
     Subscription, Window,
 };
 use rho_ui_core::{
-    suggested_hook_id, HookDraft, HookEvent, HookProblem, HooksConfigScope, HooksFileScope,
-    HooksFileStatus, HooksListResponse, HooksProjectTrust, TimeUnit,
+    suggested_hook_id, Became, HookConfigEntry, HookDraft, HookEditError, HookEvent, HookProblem,
+    HooksConfigScope, HooksFileScope, HooksFileStatus, HooksListResponse, HooksProjectTrust,
+    TimeUnit,
 };
 
 use super::{HooksPage, EVENTS};
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
-use crate::{
-    configured::{Configured, Outcome},
-    machines::MachineId,
-    workspaces::tilde,
-};
+use crate::settings_view::settle::{self, Reading, Saves, Settles, Trouble, DISCONNECTED};
+use crate::{configured::Configured, machines::MachineId, workspaces::tilde};
 
 /// The dialog's width, in rems: room for a command line.
 const WIDTH_REMS: f32 = 38.;
@@ -150,11 +148,10 @@ pub(super) struct Opened {
     pub(super) file: HooksConfigScope,
 }
 
-/// Where the dialog stands.
-enum Phase {
-    /// Being filled in; why the daemon refused the last save, if it did.
-    Editing(Option<SharedString>),
-    Saving,
+/// A hook as a save sends it, and the file it goes in.
+pub(super) struct Sent {
+    draft: HookDraft,
+    file: HooksConfigScope,
 }
 
 #[derive(Clone)]
@@ -175,7 +172,8 @@ impl SelectItem for EventChoice {
 /// The dialog's content.
 pub(super) struct HookForm {
     target: Where,
-    /// The draft it opened on, which keeps the keys the form doesn't show.
+    /// The draft it opened on, or that a save it lost the answer to left,
+    /// which keeps the keys the form doesn't show.
     base: HookDraft,
     file: HooksConfigScope,
     events: Entity<SelectState<SearchableVec<EventChoice>>>,
@@ -188,7 +186,7 @@ pub(super) struct HookForm {
     /// Whether the name is the user's, which the command then no longer
     /// names.
     named: bool,
-    phase: Phase,
+    saves: Saves<Sent, HookEditError>,
     /// Whether Save was tried, after which every problem shows.
     tried: Tried,
     exit: Exit,
@@ -221,7 +219,86 @@ impl Leaves for HookForm {
     }
 
     fn is_saving(&self) -> bool {
-        matches!(self.phase, Phase::Saving)
+        self.saves.is_saving()
+    }
+
+    fn stop(&mut self) {
+        self.saves.stop();
+    }
+}
+
+impl Settles for HookForm {
+    type Sent = Sent;
+    type Now = Vec<HookConfigEntry>;
+    type Base = HookDraft;
+    type Conflict = HookEditError;
+
+    const NOUN: &'static str = "hook";
+
+    fn saves(&mut self) -> &mut Saves<Sent, HookEditError> {
+        &mut self.saves
+    }
+
+    fn look(&self, sent: &Sent, cx: &mut App) -> Option<Reading<Vec<HookConfigEntry>>> {
+        let (machine, file) = (&self.target.machine, sent.file.clone());
+        let read = self.target.configured.update(cx, |configured, cx| {
+            configured.read_hooks(machine, file, cx)
+        })?;
+        Some(cx.spawn(async move |_| read.await.map_err(|why| why.to_string().into())))
+    }
+
+    fn became(&self, sent: &Sent, now: Vec<HookConfigEntry>) -> Became<HookDraft, HookEditError> {
+        sent.draft.became(&sent.file, &now)
+    }
+
+    fn go_on_from(
+        &mut self,
+        base: HookDraft,
+        sent: Sent,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let edited = self.draft(cx) != sent.draft;
+        self.base = base;
+        let target = &self.target;
+        target
+            .configured
+            .update(cx, |configured, cx| configured.reread(&target.machine, cx));
+        edited
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let draft = self.draft(cx);
+        if !self.problems(&draft).is_empty() {
+            self.tried = Tried::Yes;
+            cx.notify();
+            return;
+        }
+        let (machine, file) = (&self.target.machine, self.file.clone());
+        let sent = Sent {
+            draft: draft.clone(),
+            file: file.clone(),
+        };
+        let answer = self.target.configured.update(cx, |configured, cx| {
+            configured.save_hook(machine, file, draft, cx)
+        });
+        if let Some(answer) = answer {
+            // A hook can't be renamed or moved, so another name is another.
+            self.saves
+                .keep_lost_if(|lost| lost.file == sent.file && lost.draft.id == sent.draft.id);
+            settle::sent(self, answer, sent, window, cx, |this, (), _, window, cx| {
+                exit::close(this, window, cx);
+            });
+            return;
+        }
+        let why = if self.target.configured.read(cx).hooks_busy(machine) {
+            let place = &self.target.place;
+            format!("A change to a hook on {place} is still landing; save again in a moment.")
+                .into()
+        } else {
+            DISCONNECTED.into()
+        };
+        settle::say(self, Trouble::Refused(why), window, cx);
     }
 }
 
@@ -283,6 +360,7 @@ impl HookForm {
                 this.edited(cx);
             }
         }));
+        edits.push(settle::follow(&target.configured, window, cx));
         Self {
             events,
             target,
@@ -295,16 +373,22 @@ impl HookForm {
             command,
             timeout,
             env,
-            phase: Phase::Editing(None),
+            saves: Saves::default(),
             tried: Tried::Not,
             exit: Exit::default(),
             _edits: edits,
         }
     }
 
+    /// Whether which hook it is, by its name and file, is settled: one in its
+    /// file can't be renamed, and one just sent may be there.
+    fn is_placed(&self) -> bool {
+        !self.base.is_new() || self.saves.is_unanswered()
+    }
+
     /// Names a new hook after its command, until the user names it.
     fn name_from_command(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.named {
+        if self.named || self.is_placed() {
             return;
         }
         let command = self.command.read(cx).value().to_string();
@@ -317,7 +401,7 @@ impl HookForm {
     fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         match event {
             InputEvent::Change => self.edited(cx),
-            InputEvent::PressEnter { .. } => self.submit(window, cx),
+            InputEvent::PressEnter { .. } => settle::save(self, window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
         }
     }
@@ -325,9 +409,7 @@ impl HookForm {
     /// A field changed: what the daemon said of the last save no longer
     /// applies.
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
-        if let Phase::Editing(Some(_)) = self.phase {
-            self.phase = Phase::Editing(None);
-        }
+        self.saves.edited();
         cx.notify();
     }
 
@@ -364,51 +446,5 @@ impl HookForm {
         let adding = self.base.is_new();
         let taken = &self.target.spot(&self.file).taken;
         draft.problems(&self.file, |id| adding && taken.iter().any(|it| it == id))
-    }
-
-    /// Sends the draft, unless it lacks something, which then shows.
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if matches!(self.phase, Phase::Saving) {
-            return;
-        }
-        let draft = self.draft(cx);
-        if !self.problems(&draft).is_empty() {
-            self.tried = Tried::Yes;
-            cx.notify();
-            return;
-        }
-        let (machine, file) = (self.target.machine.clone(), self.file.clone());
-        let task = self.target.configured.update(cx, |configured, cx| {
-            configured.save_hook(&machine, file, draft, cx)
-        });
-        let Some(task) = task else {
-            let said = format!(
-                "A change to a hook on {} is still landing; save again in a moment.",
-                self.target.place
-            );
-            self.phase = Phase::Editing(Some(said.into()));
-            cx.notify();
-            return;
-        };
-        self.phase = Phase::Saving;
-        cx.notify();
-        // Kit drops the dialog's content once it closes; the save still
-        // answers to it.
-        let view = cx.entity();
-        cx.spawn_in(window, async move |_, cx| {
-            let result = task.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let saved = match result {
-                    Outcome::Done(_) => Ok(()),
-                    Outcome::Failed(why) => Err(why),
-                };
-                let title = "Couldn't save the hook";
-                if let Some(why) = exit::answered(this, saved, title, window, cx) {
-                    this.phase = Phase::Editing(Some(why));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }

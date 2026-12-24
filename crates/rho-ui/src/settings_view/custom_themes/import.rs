@@ -92,8 +92,9 @@ pub(crate) fn open(window: &mut Window, cx: &mut App) {
 }
 
 impl Import {
+    /// Whether the paste field holds text, folded away or not.
     fn has_pasted(&self, cx: &App) -> bool {
-        self.file.is_none() && self.text(cx).is_some()
+        !self.paste.read(cx).value().trim().is_empty()
     }
 
     /// The text to add: the file's, else what's pasted.

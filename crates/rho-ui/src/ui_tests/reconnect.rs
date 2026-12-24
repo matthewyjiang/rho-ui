@@ -3,9 +3,16 @@
 
 #![cfg(unix)]
 
+use std::collections::BTreeSet;
+
+use super::live_line::{is_seen, long, wheel};
 use super::*;
 use crate::machines::{MachineId, MachineStatus, RemoteMachine};
-use rho_ui_core::{fake_sshd::FakeSshd, REDIAL_WAIT};
+use rho_ui_core::{
+    fake_daemon::{Answers, StreamPart},
+    fake_sshd::FakeSshd,
+    REDIAL_WAIT,
+};
 
 /// An open session on a remote machine carries on across its ssh link
 /// stalling and then dropping, with no Retry. A stalled link gets a fresh
@@ -41,9 +48,6 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     ui.wait_until("the link gone", |_, cx, app| {
         app.machine_status(&there, cx) == Some(MachineStatus::Connecting)
     });
-    assert!(waiting(&mut ui), "it waits for the link");
-    let card = ui.label("link-notice").unwrap_or_default();
-    assert!(card.starts_with("Reconnecting to box:"), "{card}");
     ui.send("still there?");
     // A few tries the network fails, on the test's clock, then up to 1m 20s.
     for _ in 0..3 {
@@ -106,6 +110,214 @@ fn a_remote_session_carries_on_across_a_stalled_and_a_dropped_link() {
     ));
 }
 
+/// A link that drops for a moment changes nothing on screen, in the session
+/// or the sidebar, while it is down or as it comes back. One that is down
+/// for longer is said to be, until it is back.
+#[test]
+fn a_moments_drop_changes_nothing_on_screen() {
+    let remote = FakeDaemon::start(Script::default());
+    let old = SessionId::from("old");
+    remote.open_pull_request(&old, &serve_pictures());
+    let (_dir, remote, sshd, mut ui) = open_old_on("reconnect-moment", remote);
+    // Its agent watches the pull request, as its row says while it is
+    // active.
+    keep(&remote, &["old"]);
+    remote.edit_pull_requests(&old, |set| {
+        let pr = branch_pr(set).clone();
+        let origin = PullRequestLinkOrigin::Agent;
+        let mut link = LinkedPullRequest::new(pr.id.clone(), pr.url.clone(), origin, 1);
+        link.watched = true;
+        link.summary = Some(pr);
+        set.linked.push(link);
+    });
+    ui.wait_until("its pull request's marks", |window, _, _| {
+        let labels = labels(window);
+        [
+            "#12, checks failing, watched by the agent",
+            "Watching a pull request",
+        ]
+        .iter()
+        .all(|mark| labels.iter().any(|label| label == mark))
+    });
+    ui.settle();
+    let before = on_screen(&mut ui);
+    let unchanged = |ui: &mut Harness, when: &str| {
+        let now = on_screen(ui);
+        let changed: Vec<_> = now.symmetric_difference(&before).collect();
+        assert!(changed.is_empty(), "{when}: {changed:#?}");
+    };
+
+    sshd.cut();
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    unchanged(&mut ui, "down");
+    ui.cx.advance_clock(REDIAL_WAIT);
+    ui.poll(
+        WAIT,
+        "the link back",
+        |ui| {
+            unchanged(ui, "coming back");
+            remote.attaches("old") == 2 && !ui.cx.update(|cx| is_down(ui.app.read(cx), cx))
+        },
+        Harness::labels_seen,
+    );
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+    unchanged(&mut ui, "back");
+
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down again", |_, cx, app| is_down(app, cx));
+    for second in 0..=10 {
+        unchanged(&mut ui, &format!("{second} s into the drop"));
+        ui.cx.advance_clock(Duration::from_secs(1));
+    }
+    let said = |window: &Window| {
+        ["link-notice", "machine-connecting-box"].map(|id| is_visible(window, id))
+    };
+    ui.wait_until("it said", |window, _, _| said(window) == [true; 2]);
+    sshd.reachable();
+    ui.click("link-reconnect");
+    ui.wait_until("it no longer said", |window, _, _| {
+        said(window) == [false; 2]
+    });
+}
+
+/// So it is while a turn runs, read at its end or above it: the live line, the
+/// pill and the turn's steps stay.
+#[test]
+fn a_moments_drop_changes_nothing_of_a_running_turn() {
+    let (_dir, remote, sshd, mut ui) = open_turn_on_box("reconnect-turn");
+    for (reads, says) in [("its end", "live-line"), ("above", "jump-to-latest")] {
+        if reads == "above" {
+            wheel(&mut ui, 600.);
+        }
+        ui.settle();
+        ui.settle();
+        assert!(is_seen(&mut ui, says), "{reads}");
+        let before = on_screen(&mut ui);
+        let unchanged = |ui: &mut Harness, when: &str| {
+            let now = on_screen(ui);
+            let changed: Vec<_> = now.symmetric_difference(&before).collect();
+            assert!(changed.is_empty(), "{reads}, {when}: {changed:#?}");
+        };
+
+        remote.hold(Answers::Attaches);
+        sshd.cut();
+        ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+        unchanged(&mut ui, "down");
+        ui.cx.advance_clock(REDIAL_WAIT);
+        wait_for_attach(&remote, &mut ui, |ui| unchanged(ui, "coming back"));
+        ui.settle();
+        unchanged(&mut ui, "attaching");
+        release_attach(&remote, &mut ui);
+        unchanged(&mut ui, "back");
+        ui.settle();
+        unchanged(&mut ui, "back a while");
+    }
+}
+
+/// A turn that ends while the link is down for a moment shows as running until
+/// the session has caught up, and then as finished. Once the link was said to
+/// be down, a turn shows as running only when the session has caught up.
+#[test]
+fn a_turn_a_drop_hides_shows_as_far_as_it_is_known() {
+    let (_dir, remote, sshd, mut ui) = open_turn_on_box("reconnect-turn-end");
+    let old = SessionId::from("old");
+    wheel(&mut ui, 600.);
+    ui.settle();
+    ui.settle();
+    let button = |ui: &mut Harness| ui.label("jump-to-latest").unwrap_or_default();
+    let (works, plain) = ("Jump to latest, Working", "Jump to latest");
+    assert_eq!(button(&mut ui), works);
+
+    remote.hold(Answers::Attaches);
+    sshd.cut();
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    remote.stream(&old, StreamPart::Done(""));
+    ui.cx.advance_clock(REDIAL_WAIT);
+    wait_for_attach(&remote, &mut ui, |_| {});
+    ui.settle();
+    assert_eq!(button(&mut ui), works, "not caught up");
+    release_attach(&remote, &mut ui);
+    ui.settle();
+    assert!(!ui.session().state().is_busy());
+    assert_eq!(button(&mut ui), plain, "it ended");
+
+    ui.send("stream");
+    ui.wait_for_session("the next turn", |session| session.state().is_busy());
+    ui.settle();
+    wheel(&mut ui, 600.);
+    ui.settle();
+    assert_eq!(button(&mut ui), works);
+    remote.hold(Answers::Attaches);
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down for longer", |_, cx, app| is_down(app, cx));
+    ui.cx.advance_clock(PAST_A_MOMENT);
+    ui.wait_until("it said", |window, _, _| is_visible(window, "link-notice"));
+    assert_eq!(button(&mut ui), plain, "said to be down");
+    sshd.reachable();
+    ui.click("link-reconnect");
+    wait_for_attach(&remote, &mut ui, |ui| {
+        assert_eq!(button(ui), plain, "coming back");
+    });
+    release_attach(&remote, &mut ui);
+    ui.settle();
+    assert_eq!(button(&mut ui), works, "it runs on");
+}
+
+/// [`open_old_on_box`], where a turn of session "old" runs: it wrote a long
+/// message, then ran commands.
+fn open_turn_on_box(name: &'static str) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    let (dir, remote, sshd, mut ui) = open_old_on_box(name, Script::default());
+    ui.send("stream");
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    remote.stream(&SessionId::from("old"), StreamPart::Reply(&long("Read")));
+    remote.work("old", 4);
+    ui.wait_for_session("its steps", |session| {
+        matches!(session.entries().last(), Some(Entry::Tool(tool)) if tool.status() == ToolStatus::Done)
+    });
+    (dir, remote, sshd, ui)
+}
+
+/// Waits until the session asked to be followed again, which box's daemon
+/// holds, and checks `each` frame until then.
+fn wait_for_attach(remote: &FakeDaemon, ui: &mut Harness, each: impl Fn(&mut Harness)) {
+    ui.poll(
+        WAIT,
+        "the attach under way",
+        |ui| {
+            ui.frame();
+            each(ui);
+            remote.waiting(Answers::Attaches) == 1
+        },
+        Harness::labels_seen,
+    );
+}
+
+fn release_attach(remote: &FakeDaemon, ui: &mut Harness) {
+    remote.release(Answers::Attaches);
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+}
+
+/// What each element on screen is and says.
+fn on_screen(ui: &mut Harness) -> BTreeSet<String> {
+    ui.frame();
+    let shown = |window: &Window| {
+        let elements = window.elements();
+        let visible = elements.iter().filter(|element| element.visible());
+        visible
+            .map(|element| {
+                let (id, label) = (element.path().last(), element.label());
+                let (value, disabled) = (element.value(), element.disabled());
+                format!("{id:?} {label:?} {value:?} {disabled:?}")
+            })
+            .collect()
+    };
+    ui.cx
+        .update_window(ui.window, |_, window, _| shown(window))
+        .expect("the window is open")
+}
+
 /// A stall that clears by itself before a fresh link gets through leaves
 /// the session on its link, and a message sent during it goes once, on
 /// that link, once it moves again.
@@ -116,9 +328,9 @@ fn a_message_sent_during_a_stall_goes_once_the_link_moves_again() {
     // No fresh link gets through: the redial waits on the test's clock.
     sshd.unreachable();
     sshd.stall();
-    ui.wait_until("the session waiting", |window, _, _| {
-        is_visible(window, "link-notice")
-    });
+    ui.wait_until("the stall", |_, cx, app| is_down(app, cx));
+    ui.cx.advance_clock(PAST_A_MOMENT);
+    ui.frame();
     // It counts from the last word from the host, 5 s before the stall.
     let line = ui.label("machine-connecting-box").unwrap_or_default();
     assert!(line.starts_with("Reconnecting to box · quiet "), "{line}");
@@ -221,7 +433,7 @@ fn a_message_confirmed_after_its_turn_ended_leaves_the_session_idle() {
         |ui| {
             ui.cx.advance_clock(REDIAL_WAIT);
             ui.frame();
-            ui.label("waiting").is_none() && ui.label("link-notice").is_none()
+            ui.label("waiting").is_none() && !ui.cx.update(|cx| is_down(ui.app.read(cx), cx))
         },
         Harness::labels_seen,
     );
@@ -320,9 +532,7 @@ fn a_follow_up_waiting_out_a_stall_can_be_taken_back() {
     ui.click("composer-stop");
     assert_eq!(ui.composer_text(), "look further", "the message is back");
     sshd.resume();
-    ui.wait_until("following again", |window, _, _| {
-        !is_visible(window, "link-notice")
-    });
+    ui.wait_until("following again", |_, cx, app| !is_down(app, cx));
     assert_eq!(remote.attaches(&child), 0, "nothing holds it");
     assert_eq!(remote.prompts(&child), 0);
 }
@@ -350,10 +560,17 @@ fn stall_after_a_subagent(
     });
     sshd.unreachable();
     sshd.stall();
-    ui.wait_until("the link waiting", |window, _, _| {
-        is_visible(window, "link-notice")
-    });
+    ui.wait_until("the link waiting", |_, cx, app| is_down(app, cx));
     (dir, remote, sshd, ui, child)
+}
+
+/// Longer than an outage goes unsaid.
+const PAST_A_MOMENT: Duration = Duration::from_secs(12);
+
+/// Whether box's link is down, whether or not the views say so yet.
+pub(super) fn is_down(app: &RhoApp, cx: &App) -> bool {
+    let machines = app.machine_list().read(cx);
+    machines.outage(&MachineId::remote("box")).is_some()
 }
 
 /// Opens UI test `name` with remote machine "box" behind a fake sshd, its
@@ -458,12 +675,12 @@ fn withdrawing_a_stalled_follow_up_does_not_revive_an_unloaded_observer() {
     ui.settle();
     sshd.unreachable();
     sshd.stall();
-    ui.wait_until("stalled", |w, _, _| is_visible(w, "link-notice"));
+    ui.wait_until("stalled", |_, cx, app| is_down(app, cx));
     ui.send("look further");
     ui.act(|w, cx| w.press("escape", cx));
     assert_eq!(ui.composer_text(), "look further");
     sshd.resume();
-    ui.wait_until("recovered", |w, _, _| !is_visible(w, "link-notice"));
+    ui.wait_until("recovered", |_, cx, app| !is_down(app, cx));
     ui.settle();
     assert_eq!(remote.attaches("old"), 1);
     assert_eq!(remote.prompts("old"), 0);

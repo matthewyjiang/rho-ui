@@ -1,8 +1,10 @@
 //! The toolbar above the browser's page: the address, Take over or Hand
 //! back, which says who drives, and the overflow menu. While the person
 //! drives, back, forward and reload come before the address, which is a
-//! field; in a narrow panel back and forward go into the menu. While the
-//! agent drives, nothing here acts on the page, so nothing else shows.
+//! field; in a narrow panel they go into the menu, reload only for a finger.
+//! On a phone, a button after the address shows the keyboard for the page.
+//! While the agent drives, nothing here acts on the page, so nothing else
+//! shows.
 
 use std::{ops::Range, rc::Rc};
 
@@ -11,10 +13,10 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{Escape, Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
     tooltip::Tooltip,
-    ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, StyleSized as _,
+    ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, Size, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -26,7 +28,10 @@ use gpui_kit::{
 use rho_ui_core::{BrowserDestination, BrowserDriver, BrowserState, BrowserTab};
 
 use super::{takes_address, BrowserSurface};
-use crate::design::{space, IconLine, OnIconLine as _, TOOL};
+use crate::{
+    design::{space, IconLine, OnIconLine as _, TOOL},
+    keys,
+};
 
 /// The narrowest the address gets before the toolbar's other parts give
 /// way: 120 px, a host such as `widgets.acme.test`.
@@ -45,46 +50,123 @@ const WHOLE_LINES: usize = 12;
 /// Catppuccin Latte from 0.155.
 const HAND_BACK_TINTS: [f32; 3] = [0.08, 0.12, 0.15];
 
+/// What the person points with, which the toolbar and tabs are sized for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Pointing {
+    Mouse,
+    /// Buttons are 32 px, 8 apart.
+    Finger,
+}
+
+impl Pointing {
+    pub(super) fn of(cx: &App) -> Self {
+        if keys::by_touch(cx) {
+            Self::Finger
+        } else {
+            Self::Mouse
+        }
+    }
+
+    /// The size of a button, and of the address.
+    pub(super) fn tool(self) -> Size {
+        match self {
+            Self::Mouse => TOOL,
+            Self::Finger => Size::Medium,
+        }
+    }
+
+    /// How wide and high [`Self::tool`] is.
+    fn side(self) -> Rems {
+        match self {
+            Self::Mouse => Rems(1.5),
+            Self::Finger => Rems(2.),
+        }
+    }
+
+    /// The gap between the toolbar's controls, and over and under them, as a
+    /// finger's tabs are right above.
+    fn gap(self) -> Rems {
+        match self {
+            Self::Mouse => space::PART,
+            Self::Finger => space::SIBLING,
+        }
+    }
+}
+
 /// What fits in the toolbar beside the address at its width. Take over or
 /// Hand back and the overflow menu always fit: the rest gives way first.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Room {
-    /// Everything, Take over and Hand back with their labels.
-    Full,
-    /// Take over and Hand back as their icons.
-    Tight,
-    /// Back and forward in the overflow menu too.
-    Narrow,
+#[derive(Clone, Copy)]
+struct Room {
+    /// Take over and Hand back have their labels, not only their icons.
+    label: bool,
+    /// How many of [`STEPS`] are in the overflow menu, from the first on.
+    in_menu: usize,
 }
 
 impl Room {
-    /// The toolbar's parts but the switch and the steps, at the 16 px rem:
-    /// its padding 16 px, the address at [`ADDRESS_MIN`] 120, the menu 24,
-    /// the gaps between them and the switch 12.
-    const LEAST: Rems = Rems(3.25 + ADDRESS_MIN.0);
-    /// Back, forward and reload, 24 px each, with the gaps after them.
-    const STEPS: Rems = Rems(5.5);
-    /// The switch's icon alone, 24 px.
-    const ICON: Rems = Rems(1.5);
     /// The switch's padding and border beside its label.
     const LABEL_EXTRA: Rems = Rems(1.125);
 
-    /// The room a toolbar `width` wide has while `driver` drives, its
-    /// switch's label `label` wide, at `rem` pixels a rem.
-    fn of(width: Pixels, driver: Option<BrowserDriver>, label: Pixels, rem: Pixels) -> Self {
-        let steps = if driver == Some(BrowserDriver::User) {
-            Self::STEPS
-        } else {
-            Rems::ZERO
-        };
-        let least = (Self::LEAST + steps).to_pixels(rem);
-        if width >= least + Self::LABEL_EXTRA.to_pixels(rem) + label {
-            Self::Full
-        } else if width >= least + Self::ICON.to_pixels(rem) || steps == Rems::ZERO {
-            Self::Tight
-        } else {
-            Self::Narrow
+    /// What gives way for a mouse, in turn: the label, which its tooltip has.
+    const FOR_MOUSE: [Self; 3] = [Self::labelled(0), Self::icon(0), Self::icon(2)];
+    /// For a finger, the label goes last: no pointer rests on the icon to
+    /// read it, and holding a finger there presses it.
+    const FOR_FINGER: [Self; 4] = [
+        Self::labelled(0),
+        Self::labelled(2),
+        Self::labelled(3),
+        Self::icon(3),
+    ];
+
+    const fn labelled(in_menu: usize) -> Self {
+        Self {
+            label: true,
+            in_menu,
         }
+    }
+
+    const fn icon(in_menu: usize) -> Self {
+        Self {
+            label: false,
+            in_menu,
+        }
+    }
+
+    /// The room a toolbar `width` wide has while `driver` drives with
+    /// `pointing`, its switch's label `label` wide, at `rem` pixels a rem.
+    fn of(
+        width: Pixels,
+        driver: Option<BrowserDriver>,
+        label: Pixels,
+        pointing: Pointing,
+        rem: Pixels,
+    ) -> Self {
+        let driving = driver == Some(BrowserDriver::User);
+        let each = pointing.side() + pointing.gap();
+        // The padding, the address with its wider gaps, and the menu.
+        let least = space::SIBLING * 2. + ADDRESS_MIN + space::SIBLING + each;
+        let always = match pointing {
+            _ if !driving => Rems::ZERO,
+            // The address is set off from what is before it.
+            Pointing::Mouse => space::PART,
+            // The keyboard's button.
+            Pointing::Finger => each,
+        };
+        let fits = |room: &&Self| {
+            let steps = if driving { &STEPS[room.in_menu..] } else { &[] };
+            let steps = steps.iter().fold(Rems::ZERO, |width, _| width + each);
+            let switch = if room.label {
+                Self::LABEL_EXTRA.to_pixels(rem) + label
+            } else {
+                pointing.side().to_pixels(rem)
+            };
+            width >= (least + always + steps).to_pixels(rem) + switch
+        };
+        let (rooms, narrowest): (&[Self], Self) = match pointing {
+            Pointing::Mouse => (&Self::FOR_MOUSE, Self::FOR_MOUSE[2]),
+            Pointing::Finger => (&Self::FOR_FINGER, Self::FOR_FINGER[3]),
+        };
+        rooms.iter().find(fits).copied().unwrap_or(narrowest)
     }
 }
 
@@ -129,21 +211,33 @@ impl Switch {
     }
 }
 
-/// Back and forward, in the toolbar or its overflow menu: their ids,
-/// icons, labels and where they go.
-const STEPS: [(&str, Lucide, &str, BrowserDestination); 2] = [
-    (
-        "browser-back",
-        Lucide::ArrowLeft,
-        "Back",
-        BrowserDestination::Back,
-    ),
-    (
-        "browser-forward",
-        Lucide::ArrowRight,
-        "Forward",
-        BrowserDestination::Forward,
-    ),
+/// Back, forward or reload, in the toolbar or its overflow menu.
+struct Step {
+    id: &'static str,
+    icon: Lucide,
+    label: &'static str,
+    to: BrowserDestination,
+}
+
+static STEPS: [Step; 3] = [
+    Step {
+        id: "browser-back",
+        icon: Lucide::ArrowLeft,
+        label: "Back",
+        to: BrowserDestination::Back,
+    },
+    Step {
+        id: "browser-forward",
+        icon: Lucide::ArrowRight,
+        label: "Forward",
+        to: BrowserDestination::Forward,
+    },
+    Step {
+        id: "browser-reload",
+        icon: Lucide::RotateCw,
+        label: "Reload",
+        to: BrowserDestination::Reload,
+    },
 ];
 
 #[cfg(test)]
@@ -172,57 +266,37 @@ impl BrowserSurface {
         let connected = self.down(cx).is_none();
         let switch = driver.map(Switch::of);
         let rem = window.rem_size();
+        let pointing = Pointing::of(cx);
         let label = switch.map_or(Pixels::ZERO, |switch| text_width(switch.label, window));
-        let room = self
-            .width
-            .get()
-            .map_or(Room::Full, |width| Room::of(width, driver, label, rem));
+        let room = self.width.get().map_or(Room::FOR_MOUSE[0], |width| {
+            Room::of(width, driver, label, pointing, rem)
+        });
         // They act on a tab.
         let steps_act = tab.is_some() && connected;
-        let nav = |id: &'static str, icon: Lucide, label: &'static str, to: BrowserDestination| {
-            Button::new(id)
-                .ghost()
-                .with_size(TOOL)
-                .icon(icon)
-                .disabled(!steps_act)
-                .accessibility_label(label)
-                .tooltip(label)
-                .tooltip_placement(Placement::Bottom)
-                .on_click(cx.listener(move |this, _, _, cx| this.navigate(to.clone(), cx)))
-        };
-        let [back, forward] = STEPS.map(|(id, icon, label, to)| nav(id, icon, label, to));
-        let reload = nav(
-            "browser-reload",
-            Lucide::RotateCw,
-            "Reload",
-            BrowserDestination::Reload,
-        );
-        // A person types an address while they drive, to start a browser
-        // that isn't running, which takes it over, and while that starts.
-        let browser = self.browser(cx);
-        let typed = driving || takes_address(browser.as_ref()) || self.driving.opening.is_some();
-        let address = if typed {
-            let url = tab
-                .map(|tab| tab.url.clone())
-                .or_else(|| self.driving.opening.clone())
-                .or_else(|| self.driving.typed_for_new_tab());
-            self.url_field(url.as_deref(), ground, line, window, cx)
+        let (in_menu, shown) = if driving {
+            STEPS.split_at(room.in_menu)
         } else {
-            let url = tab.map_or_default(|tab| tab.url.as_str());
-            address(url, line, cx.theme().foreground, cx)
-                .border_color(gpui_kit::transparent_black())
-                .into_any_element()
+            Default::default()
         };
-        let address = div()
-            .flex_1()
-            .min_w_0()
-            .when(driving, |address| address.ml(space::PART))
-            .when(switch.is_some(), |address| address.mr(space::PART))
-            .child(address);
-        let switch =
-            switch.map(|switch| Self::driver_switch(switch, room, cx).disabled(!connected));
+        let steps = shown
+            .iter()
+            .map(|step| {
+                Self::step_button(step, cx)
+                    .with_size(pointing.tool())
+                    .disabled(!steps_act)
+            })
+            .collect::<Vec<_>>();
+        let address = self.address_part(tab, driver, ground, line, window, cx);
+        let switch = switch.map(|switch| {
+            Self::driver_switch(switch, room, cx)
+                .h(pointing.side())
+                .min_w(pointing.side())
+                .disabled(!connected)
+        });
+        let keyboard = (driving && pointing == Pointing::Finger)
+            .then(|| self.keyboard_button(cx).disabled(!steps_act));
         // Nothing in it acts on a browser that isn't there.
-        let runs = browser.is_some_and(|browser| {
+        let runs = self.browser(cx).is_some_and(|browser| {
             matches!(
                 browser.state,
                 BrowserState::Running | BrowserState::Starting
@@ -231,7 +305,8 @@ impl BrowserSurface {
         let menu = runs.then(|| {
             let items = MenuItems {
                 connected,
-                steps: (driving && room == Room::Narrow).then_some(steps_act),
+                steps: in_menu,
+                steps_act,
                 new_tab: driving.then_some(self.driving.new_tab.is_none()),
             };
             more_menu(items, cx)
@@ -254,30 +329,80 @@ impl BrowserSurface {
             .test_support()
             .relative()
             .flex_shrink_0()
-            .gap(space::PART)
+            .gap(pointing.gap())
             .px(space::SIBLING)
-            .py(space::PART)
+            .py(pointing.gap())
             .border_b_1()
             .border_color(cx.theme().border)
             .bg(ground)
             .child(measure)
-            .when(driving, |bar| {
-                bar.when(room != Room::Narrow, |bar| bar.child(back).child(forward))
-                    .child(reload)
-            })
+            .children(steps)
             .child(address)
+            .children(keyboard)
             .children(switch)
             .children(menu)
+            .into_any_element()
+    }
+
+    /// Takes `step` in the tab on screen.
+    fn step_button(step: &'static Step, cx: &Context<'_, Self>) -> Button {
+        Button::new(step.id)
+            .ghost()
+            .icon(step.icon)
+            .accessibility_label(step.label)
+            .tooltip(step.label)
+            .tooltip_placement(Placement::Bottom)
+            .on_click(cx.listener(move |this, _, _, cx| this.navigate(step.to.clone(), cx)))
+    }
+
+    /// The address in the toolbar, which takes the room that the rest leaves.
+    /// A person types one while they drive, to start a browser that isn't
+    /// running, which takes it over, and while that starts.
+    fn address_part(
+        &mut self,
+        tab: Option<&BrowserTab>,
+        driver: Option<BrowserDriver>,
+        ground: Hsla,
+        line: IconLine,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let driving = driver == Some(BrowserDriver::User);
+        let typed =
+            driving || takes_address(self.browser(cx).as_ref()) || self.driving.opening.is_some();
+        let address = if typed {
+            let url = tab
+                .map(|tab| tab.url.clone())
+                .or_else(|| self.driving.opening.clone())
+                .or_else(|| self.driving.typed_for_new_tab());
+            self.url_field(url, ground, line, window, cx)
+        } else {
+            let url = tab.map_or_default(|tab| tab.url.as_str());
+            address(url, line, cx.theme().foreground, cx)
+                .border_color(gpui_kit::transparent_black())
+                .into_any_element()
+        };
+        div()
+            .flex_1()
+            .min_w_0()
+            .when(Pointing::of(cx) == Pointing::Mouse, |address| {
+                address
+                    .when(driving, |address| address.ml(space::PART))
+                    .when(driver.is_some(), |address| address.mr(space::PART))
+            })
+            .child(address)
             .into_any_element()
     }
 
     /// The address as a field the person types a URL into, Enter loading
     /// it. Until it is focused, it reads as the agent's does, over the
     /// field: Kit's cuts a long text mid-letter, in one color. Focusing it
-    /// selects the whole URL.
+    /// selects the whole URL. It shows the URL last entered while that is
+    /// asked for or refused, else `own`, the page's: Esc puts that back, and
+    /// gives the page the keyboard.
     fn url_field(
         &mut self,
-        url: Option<&str>,
+        own: Option<String>,
         ground: Hsla,
         line: IconLine,
         window: &mut Window,
@@ -287,9 +412,12 @@ impl BrowserSurface {
         let connected = self.down(cx).is_none();
         let typing = field.focus_handle(cx).is_focused(window);
         // A new tab's address is empty, ready to type in.
-        let url = url.filter(|url| *url != BLANK).unwrap_or_default();
+        let own = own.filter(|url| url != BLANK).unwrap_or_default();
+        let own = SharedString::from(own);
+        let url = (self.driving.entered.as_ref())
+            .map_or_else(|| own.clone(), |entered| entered.url().to_owned().into());
         if !typing && field.read(cx).value() != url {
-            field.update(cx, |field, cx| field.set_value(url.to_owned(), window, cx));
+            field.update(cx, |field, cx| field.set_value(url.clone(), window, cx));
         }
         // Here, not on the field's Focus event, which comes again as the
         // window gets the focus back, amid an edit.
@@ -305,7 +433,7 @@ impl BrowserSurface {
             theme.muted_foreground
         };
         let at_rest = (!typing && !url.is_empty()).then(|| {
-            address(url, line, host, cx)
+            address(&url, line, host, cx)
                 .absolute()
                 .inset_0()
                 .border_color(theme.input)
@@ -325,12 +453,15 @@ impl BrowserSurface {
         });
         div()
             .relative()
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                this.leave_url(&own, window, cx);
+            }))
             .child(
                 Input::new(&field)
                     .id("browser-url-field")
                     .aria_label("Address")
                     .disabled(!connected)
-                    .with_size(TOOL)
+                    .with_size(Pointing::of(cx).tool())
                     .text_xs(),
             )
             .children(at_rest)
@@ -338,9 +469,29 @@ impl BrowserSurface {
     }
 
     /// Gives the address the keyboard, to type a URL.
-    fn type_url(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn type_url(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let field = self.url_input(window, cx);
         window.focus(&field.focus_handle(cx), cx);
+        if keys::by_touch(cx) {
+            // GPUI asks for it only as the first field gets the focus, and an
+            // iPhone shows it only within the tap.
+            window.request_virtual_keyboard();
+        }
+    }
+
+    /// Leaves the address as it was, at `url`, for the page.
+    fn leave_url(&mut self, url: &SharedString, window: &mut Window, cx: &mut Context<'_, Self>) {
+        cx.stop_propagation();
+        self.driving.entered = None;
+        cx.notify();
+        let field = self.url_input(window, cx);
+        field.update(cx, |field, cx| {
+            field.set_value(url.clone(), window, cx);
+            field.select_all(window, cx);
+        });
+        if self.driving(cx) {
+            window.focus(&self.driving.focus, cx);
+        }
     }
 
     /// The field [`Self::url_field`] shows, made the first time.
@@ -362,6 +513,7 @@ impl BrowserSurface {
                     // Kit's field says Enter while disabled too.
                     if !url.trim().is_empty() && this.down(cx).is_none() {
                         this.enter_url(url, cx);
+                        window.focus(&this.driving.focus, cx);
                     }
                 }
                 // The refusal was of what it said before.
@@ -383,16 +535,14 @@ impl BrowserSurface {
         field
     }
 
-    /// `switch`, its icon alone in a toolbar short of [`Room::Full`]. Hand
+    /// `switch`, with its label if there is `room`, else its icon. Hand
     /// back is the toolbar's one color, the ring's: the person has the page.
     fn driver_switch(switch: Switch, room: Room, cx: &Context<'_, Self>) -> Button {
         let button = Button::new(switch.id)
             .xsmall()
-            .h_6()
-            .min_w_6()
             .flex_none()
             .map(|button| {
-                if room == Room::Full {
+                if room.label {
                     button.label(switch.label).px(space::SIBLING)
                 } else {
                     button
@@ -476,6 +626,7 @@ fn address(
     cx: &App,
 ) -> impl gpui_kit::StatefulInteractiveElement + gpui_kit::Styled + IntoElement + use<> {
     let theme = cx.theme();
+    let tool = Pointing::of(cx).tool();
     let (text, host) = read_as(url);
     let text = SharedString::from(text.to_owned());
     let named = if text.is_empty() {
@@ -493,8 +644,8 @@ fn address(
         .test_support()
         .role(Role::Label)
         .aria_label(named)
-        .input_h(TOOL)
-        .input_px(TOOL)
+        .input_h(tool)
+        .input_px(tool)
         .rounded(theme.radius)
         .border_1()
         .text_color(theme.muted_foreground)
@@ -514,8 +665,9 @@ fn address(
 struct MenuItems {
     /// Whether the menu opens: none of it acts while the connection is down.
     connected: bool,
-    /// Back and forward, which the toolbar has no room for.
-    steps: Option<bool>,
+    /// What the toolbar has no room for, and whether it acts.
+    steps: &'static [Step],
+    steps_act: bool,
     new_tab: Option<bool>,
 }
 
@@ -524,30 +676,28 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
     let surface = cx.entity().downgrade();
     Button::new("browser-more")
         .ghost()
-        .with_size(TOOL)
+        .with_size(Pointing::of(cx).tool())
         .icon(Lucide::EllipsisVertical)
         .disabled(!items.connected)
         .accessibility_label("More")
         .tooltip("More")
         .tooltip_placement(Placement::Bottom)
         .dropdown_menu(move |menu, _, _| {
-            let menu = match items.steps {
-                Some(act) => STEPS.into_iter().fold(menu, |menu, (_, icon, label, to)| {
-                    let surface = surface.clone();
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::new(icon))
-                            .disabled(!act)
-                            .on_click(move |_, _, cx| {
-                                let to = to.clone();
-                                let _ = surface.update(cx, |this, cx| {
-                                    this.while_connected(cx, |this, cx| this.navigate(to, cx));
+            let menu = items.steps.iter().fold(menu, |menu, step| {
+                let surface = surface.clone();
+                menu.item(
+                    PopupMenuItem::new(step.label)
+                        .icon(Icon::new(step.icon))
+                        .disabled(!items.steps_act)
+                        .on_click(move |_, _, cx| {
+                            let _ = surface.update(cx, |this, cx| {
+                                this.while_connected(cx, |this, cx| {
+                                    this.navigate(step.to.clone(), cx);
                                 });
-                            }),
-                    )
-                }),
-                None => menu,
-            };
+                            });
+                        }),
+                )
+            });
             let menu = match items.new_tab {
                 Some(act) => {
                     let surface = surface.clone();
@@ -580,7 +730,27 @@ fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoEle
 
 #[cfg(test)]
 mod tests {
-    use super::read_as;
+    use super::*;
+
+    /// For a finger, back and forward go into the menu, then reload, and
+    /// only then does Hand back lose its label.
+    #[test]
+    fn a_finger_loses_the_label_last() {
+        let rem = Pixels::from(16.);
+        let mut rooms = Vec::new();
+        for width in (15_u8..=30).rev() {
+            let room = Room::of(
+                Rems(f32::from(width)).to_pixels(rem),
+                Some(BrowserDriver::User),
+                Rems(4.).to_pixels(rem),
+                Pointing::Finger,
+                rem,
+            );
+            rooms.push((room.label, room.in_menu));
+        }
+        rooms.dedup();
+        assert_eq!(rooms, [(true, 0), (true, 2), (true, 3), (false, 3)]);
+    }
 
     /// The part that stands out is the host the page comes from, whatever
     /// the rest of the URL poses as.

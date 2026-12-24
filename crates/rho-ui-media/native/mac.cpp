@@ -10,18 +10,21 @@ template <typename T> struct Owned {
 
 struct DecodedImage {
     size_t width, height;
-    uint8_t *output;
+    Frames frames;
     bool received = false;
 };
 
-void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
+// `place` is the packet's own: pictures come back in the order they are
+// stored, not shown.
+void receive(void *ctx, void *place, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
              CMTime, CMTime) {
     auto &picture = *static_cast<DecodedImage *>(ctx);
+    uint8_t *dest;
+    if (picture.frames.take(reinterpret_cast<uintptr_t>(place), dest) != Frames::show) return;
     if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
         CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
         CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
     bool valid = CVPixelBufferGetPlaneCount(image) == 2;
-    auto dest = picture.output;
     for (size_t plane = 0; valid && plane < 2; ++plane) {
         auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
@@ -75,12 +78,13 @@ int pictures(Track track, DecodedImage &picture) {
         if (rc) return rc;
         if (track.stopped()) return failed;
         picture.received = false;
-        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, nullptr, nullptr);
+        const size_t place = track.places[i];
+        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, reinterpret_cast<void *>(place), nullptr);
+        if (track.slots[place] == hidden) continue; // Even one that failed.
         if (rc) return rc;
         if (!picture.received) return failed;
-        picture.output += picture.width * picture.height * 3 / 2;
     }
-    return ok;
+    return picture.frames.missing() ? failed : ok;
 }
 
 struct AudioInput {
@@ -126,9 +130,9 @@ int sound(Track track, int16_t *pcm) {
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
+int rho_media_decode(uint16_t w, uint16_t h, Track track, void *output, OutputError *) {
     if (track.stopped()) return failed;
     if (!w) return sound(track, static_cast<int16_t *>(output));
-    DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
+    DecodedImage picture{w, h, Frames(track, output, size_t(w) * h * 3 / 2)};
     return pictures(track, picture);
 }

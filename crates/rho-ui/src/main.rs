@@ -54,6 +54,7 @@ mod kinetic;
 mod lightbox;
 mod line_ends;
 mod link_menu;
+mod live;
 mod live_diff;
 #[cfg(test)]
 mod local;
@@ -140,13 +141,13 @@ mod worktrees;
 use std::path::{Path, PathBuf};
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
-use gpui_kit::component::input::{Copy, Enter, Paste};
+use gpui_kit::component::input::{Copy, Enter, Paste, Replace};
 use gpui_kit::AppContext as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::QuitMode;
 use gpui_kit::{
     px, size, Action, App, AssetSource, Axis, DevicePixels, KeyBinding, KeyBindingContextPredicate,
-    NoAction, SharedString, SvgSize, WindowBounds, WindowOptions,
+    NoAction, SharedString, SvgSize, Unbind, WindowBounds, WindowOptions,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
@@ -239,6 +240,12 @@ fn bind_app_keys(cx: &mut App) {
         shortcut("alt-up", PreviousTurn, Some("SessionView"), cx),
         shortcut("alt-down", NextTurn, Some("SessionView"), cx),
     ]);
+    if mac {
+        // Kit's file editor takes Cmd+Shift+F to replace, which Cmd+F has a
+        // button for. `NoAction` would take it from [`SearchSessions`] too.
+        let replace = Unbind(Replace.name().into());
+        cx.bind_keys([KeyBinding::new("cmd-shift-f", replace, Some("Input"))]);
+    }
 }
 
 gpui_kit::actions!(
@@ -563,7 +570,10 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = brand::asset(path).or_else(|| logos::asset(path)) {
+        if let Some(bundled) = brand::asset(path)
+            .or_else(|| logos::asset(path))
+            .or_else(|| live::asset(path))
+        {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {

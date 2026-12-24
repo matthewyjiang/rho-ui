@@ -11,8 +11,8 @@ use std::future::Future;
 
 use gpui_kit::{App, Context, Task};
 use rho_ui_core::{
-    agent_settings::ConfigRevision, Daemon, DaemonError, Enablement, HookDraft, HookEditError,
-    HookTrust, HooksConfigScope, HooksFileRead,
+    agent_settings::ConfigRevision, Daemon, DaemonError, Enablement, HookConfigEntry, HookDraft,
+    HookEditError, HookTrust, HooksConfigScope, HooksFileRead,
 };
 
 use super::{ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
@@ -134,14 +134,15 @@ impl Configured {
     }
 
     /// Asks `machine`'s daemon to write `draft` to `file`; answers with
-    /// what came of it, for the dialog.
+    /// what came of it, for the dialog. `None`, sending nothing, while
+    /// another change to a hook is on its way or the machine is gone.
     pub(crate) fn save_hook(
         &mut self,
         machine: &MachineId,
         file: HooksConfigScope,
         draft: HookDraft,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Outcome>> {
+    ) -> Option<Task<Result<(), HookEditError>>> {
         let key = HookKey {
             file: file.clone(),
             id: draft.id.trim().to_owned(),
@@ -149,6 +150,18 @@ impl Configured {
         self.track_hook(machine, key, HookChange::Save, cx, {
             async move |daemon: Daemon| daemon.save_hook(&file, &draft).await
         })
+    }
+
+    /// Reads the hooks of `file` on `machine`, to find out what became of a
+    /// save. `None` once the machine is gone.
+    pub(crate) fn read_hooks(
+        &self,
+        machine: &MachineId,
+        file: HooksConfigScope,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<Vec<HookConfigEntry>, HookEditError>>> {
+        let daemon = self.entry(machine)?.daemon.clone();
+        Some(cx.spawn(async move |_, _| Ok(daemon.hooks_to_edit(&file).await?.hooks)))
     }
 
     /// Reads the user's hooks file on `machine`, as text, for Edit file….
@@ -193,7 +206,7 @@ impl Configured {
         change: HookChange,
         cx: &mut Context<'_, Self>,
         run: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Option<Task<Outcome>>
+    ) -> Option<Task<Result<(), HookEditError>>>
     where
         F: Future<Output = Result<(), HookEditError>> + 'static,
     {
@@ -203,15 +216,15 @@ impl Configured {
         if self.hooks_busy(machine) {
             return None;
         }
-        self.track(
-            machine,
-            changes,
-            (key, change, None),
-            cx,
-            async move |daemon| match run(daemon).await {
-                Ok(()) => Outcome::Done(None),
-                Err(error) => Outcome::Failed(error.to_string().into()),
-            },
-        )
+        self.track(machine, changes, (key, change, None), cx, run)
+    }
+}
+
+impl From<Result<(), HookEditError>> for Outcome {
+    fn from(answer: Result<(), HookEditError>) -> Self {
+        match answer {
+            Ok(()) => Self::Done(None),
+            Err(error) => Self::Failed(error.to_string().into()),
+        }
     }
 }

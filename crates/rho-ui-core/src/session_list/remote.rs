@@ -545,6 +545,41 @@ mod tests {
         assert_eq!(ids, [on(&mac(), "worker")]);
     }
 
+    /// An older list of its own daemon's says nothing of a deleted worker
+    /// that its starter's daemon still names. It keeps one renamed or
+    /// marked that only that daemon names, as it is.
+    #[test]
+    fn an_older_list_keeps_a_worker_another_machine_names_unless_deleted() {
+        use crate::SessionMark;
+        let mut list = SessionList::default();
+        list.set_daemon(&workstation(), Some(&daemon(1)));
+        list.set_daemon(&mac(), Some(&daemon(2)));
+        list.set_saved(&workstation(), vec![lead()]);
+        list.set_remote(&workstation(), vec![heard_worker(None)]);
+        list.set_saved(&mac(), vec![worker()]);
+        let id = on(&mac(), "worker");
+        list.remove(&id);
+        rebuild(&mut list, 30);
+        assert!(list.row(&id).expect("still named").only_heard());
+
+        let pinned = Some(SessionMark::Pinned { at: 11 });
+        let before = || {
+            vec![SavedSession {
+                mark: pinned,
+                ..worker()
+            }]
+        };
+        let (this, none) = (HashSet::from([id]), HashSet::new());
+        let mut saved = before();
+        list.keep_changed(&none, &this, &mut saved);
+        assert!(saved.is_empty(), "deleted");
+
+        let mut saved = before();
+        list.keep_changed(&this, &none, &mut saved);
+        let said = (saved[0].title.as_deref(), saved[0].mark);
+        assert_eq!(said, (Some("Build the Swift app"), pinned));
+    }
+
     /// The lead's daemon lists its worker on the mac while rho-ui can't
     /// reach the mac: the worker belongs to its family as heard. Once the
     /// mac's daemon lists it, its row is that one, the live one, with what

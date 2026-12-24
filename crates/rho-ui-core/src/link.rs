@@ -8,7 +8,11 @@ use std::{ffi::OsStr, time::Duration};
 
 #[cfg(ssh)]
 use crate::ssh::SshLink;
-use crate::{daemon::DaemonError, platform, server::ServerLink};
+use crate::{
+    daemon::DaemonError,
+    platform,
+    server::{wire::OnRestart, ServerLink},
+};
 
 /// How long a script that has a deadline may run: a tripwire for a
 /// script stuck on a hung disk. It was sized for the longest rho-ui ran,
@@ -121,7 +125,8 @@ impl Link {
         input.push(b'\n');
         input.extend(script.as_bytes());
         let name = self.name();
-        self.script(input, deadline).await.map_err(|error| {
+        let ran = self.script(input, deadline, OnRestart::Waits).await;
+        ran.map_err(|error| {
             let why = match error {
                 ScriptError::Session(error) => return error,
                 ScriptError::TimedOut(deadline) => {
@@ -141,7 +146,8 @@ impl Link {
     }
 
     /// Runs `input` with `sh -s` on the machine, within `deadline` if any,
-    /// and returns what it printed. Dropping the future stops the script.
+    /// and returns what it printed. Dropping the future stops the script. A
+    /// restart of `rho-ui serve` does with it as `on_restart` says.
     ///
     /// # Errors
     ///
@@ -150,13 +156,14 @@ impl Link {
         &self,
         input: Vec<u8>,
         deadline: Option<Duration>,
+        on_restart: OnRestart,
     ) -> Result<Vec<u8>, ScriptError> {
         match self {
             #[cfg(ssh)]
             Self::Ssh(ssh) => ssh.script(input, deadline).await,
             // Boxed: this future is some 14 kB, which every script's caller
             // would otherwise carry in its own.
-            Self::Server(server) => Box::pin(server.script(input, deadline)).await,
+            Self::Server(server) => Box::pin(server.script(input, deadline, on_restart)).await,
         }
     }
 }

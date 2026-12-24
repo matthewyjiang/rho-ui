@@ -99,6 +99,11 @@ impl ServerTarget {
         self
     }
 
+    /// Whether it is the server's own machine, not one it reaches over ssh.
+    pub(crate) fn is_own(&self) -> bool {
+        self.machine.is_none()
+    }
+
     /// Lists SSH aliases on the server, or signs in to the host selected
     /// by [`Self::with_machine`], with the key the person just approved, if any.
     ///
@@ -193,7 +198,8 @@ impl ServerTarget {
 #[derive(Clone, Debug)]
 pub struct ServerLink {
     target: Arc<ServerTarget>,
-    /// The heartbeat of the daemon connection it came from, if it did.
+    /// The heartbeat of the daemon connection it came from, or its own
+    /// ([`Self::watched`]).
     pulse: Option<Arc<Pulse>>,
 }
 
@@ -216,7 +222,7 @@ impl ServerLink {
     }
 
     /// This link with a heartbeat of its own, which beats while anything
-    /// holds it: for a connection to the daemon.
+    /// holds it: for a connection to the daemon, or a script with no deadline.
     pub(crate) fn watched(&self) -> Self {
         Self {
             target: Arc::clone(&self.target),
@@ -276,14 +282,19 @@ impl ServerLink {
     ///
     /// The script's WebSocket is its own: a lost network can leave it dead,
     /// yet open, while the daemon's recovers. So without a deadline it ends
-    /// once the daemon connection this link came from stalls. A link that
-    /// came from none waits on ([`ServerTarget::link`]).
+    /// once this link's heartbeat stalls or ends. A link without one waits on
+    /// ([`ServerTarget::link`]).
     pub(crate) async fn script(
         &self,
         input: Vec<u8>,
         deadline: Option<Duration>,
+        on_restart: wire::OnRestart,
     ) -> Result<Vec<u8>, ScriptError> {
-        let url = self.url(wire::SCRIPT, &[]);
+        let query: &[_] = match on_restart {
+            wire::OnRestart::Waits => &[],
+            wire::OnRestart::Ends => &[("on_restart", "ends")],
+        };
+        let url = self.url(wire::SCRIPT, query);
         let target = Arc::clone(&self.target);
         let ran = async move {
             let (mut send, mut receive) = ws::open(&url, &target)
@@ -331,14 +342,14 @@ impl ServerLink {
             }
             Err(gone())
         };
-        let stalls = self.stalls();
+        let watched = self.pulse.clone().map(|pulse| (pulse.watch(), pulse));
         let lost = async move {
-            let Some(mut stalls) = stalls else {
+            let Some((mut stalls, pulse)) = watched else {
                 return pending().await;
             };
             // Any change: a stall may end before this is polled.
             if stalls.borrow().is_none() {
-                let _ = stalls.changed().await;
+                select(pin!(stalls.changed()), pin!(pulse.lost())).await;
             }
         };
         let ran = async move {
@@ -439,7 +450,9 @@ pub(crate) async fn connect(
     };
     let (client, notifications, hello, setup) = match reached.await {
         // The link failed under the script or the handshake.
-        Err(DaemonError::Unreachable(why)) if server.is_lost() || server.is_away().await => {
+        Err(DaemonError::Unreachable(why) | DaemonError::NotRunning(why))
+            if server.is_lost() || server.is_away().await =>
+        {
             return Err(DaemonError::Offline(why));
         }
         reached => reached?,

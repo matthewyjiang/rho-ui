@@ -14,8 +14,8 @@ use gpui_kit::{
 };
 
 use super::{
-    rail, status, surface, title_line, Clock, SidebarEvent, SidebarView, GUTTER_REMS, LINE_REMS,
-    MACHINE_LABEL_REMS, TITLE_REMS,
+    children::Under, rail, status, surface, title_line, Clock, SidebarEvent, SidebarView,
+    GUTTER_REMS, LINE_REMS, MACHINE_LABEL_REMS, TITLE_REMS,
 };
 use crate::design::{space, TOOL};
 use crate::machines::{MachineId, MachineTag};
@@ -242,62 +242,16 @@ impl SidebarView {
     }
 
     fn agent_button(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let counts = self.list.agent_counts(&row.id)?;
-        if counts.waiting == 0
-            && (row.status().is_some() || counts.working + counts.failed + counts.done == 0)
-        {
-            return None;
-        }
-        let theme = cx.theme();
-        let (label, _) = super::tally_words(
-            counts.agents,
-            &[
-                (counts.waiting, theme.warning, "needs you", "need you"),
-                (counts.failed, theme.danger, "failed", "failed"),
-                (counts.done, theme.success, "done", "done"),
-                (counts.working, theme.muted_foreground, "working", "working"),
-            ],
-        );
-        let (number, word, icon, color) = if counts.waiting > 0 {
-            (
-                counts.waiting,
-                if counts.waiting == 1 {
-                    "needs you"
-                } else {
-                    "need you"
-                },
-                Lucide::CircleAlert,
-                theme.warning,
-            )
-        } else if counts.failed > 0 {
-            (counts.failed, "failed", Lucide::CircleX, theme.danger)
-        } else if counts.done > 0 {
-            (counts.done, "done", Lucide::CircleCheck, theme.success)
-        } else {
-            (
-                counts.working,
-                "working",
-                Lucide::CircleDashed,
-                theme.muted_foreground,
-            )
-        };
+        let counts = self.list.counts_shown(row)?;
+        let under = Under::of(counts, row.status(), cx.theme())?;
         let id = row.id.clone();
         let button = Button::new(SharedString::from(format!("{}-agents", row.element_id)))
             .ghost()
             .tab_stop(false)
             .with_size(TOOL)
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .child(
-                h_flex()
-                    .gap(space::PART)
-                    .text_xs()
-                    .text_color(color)
-                    .child(Icon::new(icon).xsmall())
-                    .when(row.status().is_none(), |line| {
-                        line.child(format!("{number} {word}"))
-                    }),
-            )
+            .accessibility_label(under.label.clone())
+            .tooltip(under.label.clone())
+            .child(under.mark())
             // It does something else than its row.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {

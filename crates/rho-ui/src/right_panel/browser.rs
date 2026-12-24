@@ -26,6 +26,7 @@
 mod chrome;
 mod drive;
 mod frame;
+mod keyboard;
 mod marks;
 mod notice;
 mod tabs;
@@ -233,6 +234,7 @@ impl BrowserSurface {
     /// Watches the tab only while it is on screen.
     pub(super) fn set_visibility(&mut self, visibility: Visibility, cx: &mut Context<'_, Self>) {
         if self.visibility != visibility {
+            self.drop_keyboard(cx);
             self.visibility = visibility;
             self.sync(cx);
         }
@@ -283,7 +285,7 @@ impl BrowserSurface {
         self.settle_new_tab(browser.as_ref(), cx);
         // A refused address goes with the field that showed it.
         if !driving && !takes_address(browser.as_ref()) && self.driving.opening.is_none() {
-            self.driving.url_refused = None;
+            self.driving.entered = None;
         }
         // The agent moved: the panel follows it again.
         let agent_on = browser.as_ref().map(|browser| &browser.current);
@@ -295,6 +297,9 @@ impl BrowserSurface {
             self.viewing = None;
         }
         self.settle_refusals(browser.as_ref());
+        if !self.is_live(cx) {
+            self.forget_typed();
+        }
         let tab = browser.and_then(|browser| self.shown_tab(&browser));
         if self.frames.of(tab.as_deref().unwrap_or_default()).is_none() {
             self.frames.clear();
@@ -542,6 +547,7 @@ impl BrowserSurface {
         self.resize = None;
         self.watch = None;
         self.owed = None;
+        self.forget_typed();
     }
 
     /// The tab on screen's frame, for UI tests.
@@ -774,7 +780,11 @@ impl BrowserSurface {
             )
         });
         let ring = self.ring(window, cx).map(|ring| match placed {
-            Some((drawn, frame_box)) => on_page(drawn, frame_box).child(ring),
+            // On the page's edges, or the box's where it cuts the page off.
+            Some((drawn, frame_box)) => {
+                let size = drawn.size.min(&frame_box.size);
+                on_page(Drawn { size, ..drawn }, frame_box).child(ring)
+            }
             // The page's size isn't known yet.
             None => div().absolute().inset_0().child(ring),
         });
@@ -889,7 +899,7 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &Ap
             state_of("browser-starting", Spinner::new(), "Starting…", None, cx)
         }
         Some(BrowserState::Unloaded) => {
-            state_of("browser-unloaded", globe(), "Closed while idle", None, cx)
+            state_of("browser-unloaded", globe(), "Browser closed", None, cx)
         }
         Some(BrowserState::Crashed) => state_of(
             "browser-crashed",
@@ -905,6 +915,7 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &Ap
 
 impl Render for BrowserSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        self.keyboard_follows_focus(window, cx);
         let browser = self.browser(cx);
         let line = IconLine::of(rems(0.75), window, cx);
         let shown = browser.as_ref().and_then(|browser| self.shown_tab(browser));
@@ -950,8 +961,14 @@ impl Render for BrowserSurface {
         let measure = self.measure(on_tab.unwrap_or(BrowserDriver::Agent), window, cx);
         let stopped = (self.stopped.as_ref()).filter(|_| drawn);
         let stopped = stopped.map(|stopped| stopped.why.clone());
+        let refused = refused.filter(|_| !drawn && down.is_none());
+        // A page on its way has the keyboard already, as Enter in the address
+        // gives it.
+        let awaited = ((shown.is_none() || refused.is_some())
+            && self.driving.focus.is_focused(window))
+        .then(|| self.driving.focus.clone().tab_stop(false));
         let body = match shown.as_deref() {
-            Some(tab) => match refused.filter(|_| !drawn && down.is_none()) {
+            Some(tab) => match refused {
                 // Outside the page's view, which takes the keys: Retry's
                 // are no input to a page the person can't see.
                 Some(why) => Self::cannot_show(why, cx),
@@ -978,6 +995,7 @@ impl Render for BrowserSurface {
             // A press on the page lets go of the address, and of why it was
             // refused.
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
+            .when_some(awaited, |body, focus| body.track_focus(&focus))
             .child(body)
             .children(undrawn)
             .child(

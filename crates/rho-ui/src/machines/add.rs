@@ -15,6 +15,30 @@ use crate::settings::{update, Settings};
 struct Writer(Rc<Mutex<()>>);
 impl Global for Writer {}
 
+/// The machines being added now, one clone each: a restart of rho-ui waits
+/// for them.
+#[derive(Default)]
+struct AddAttempts(Rc<()>);
+impl Global for AddAttempts {}
+
+/// A machine being added, for as long as this is kept.
+pub(crate) struct AddAttempt {
+    _counted: Rc<()>,
+}
+
+impl AddAttempt {
+    pub(crate) fn begin(cx: &mut App) -> Self {
+        Self {
+            _counted: Rc::clone(&cx.default_global::<AddAttempts>().0),
+        }
+    }
+
+    pub(crate) fn is_under_way(cx: &App) -> bool {
+        cx.try_global::<AddAttempts>()
+            .is_some_and(|attempts| Rc::strong_count(&attempts.0) > 1)
+    }
+}
+
 pub(crate) enum AddError {
     Duplicate,
     Keychain(KeychainError),
@@ -38,7 +62,8 @@ impl Verified {
     }
 
     /// Once the keychain write starts, finish or clean it up even if the
-    /// settings window closes while the keychain waits to be unlocked.
+    /// settings window closes while the keychain waits to be unlocked. It
+    /// holds a restart itself, as the form's attempt ends with that window.
     pub(crate) fn save(
         self,
         join: Option<gpui_kit::Entity<super::Machines>>,
@@ -46,6 +71,7 @@ impl Verified {
     ) -> Task<Result<MachineId, AddError>> {
         let writer = Rc::clone(&cx.default_global::<Writer>().0);
         let (send, receive) = oneshot::channel();
+        let attempt = AddAttempt::begin(cx);
         cx.spawn(async move |cx| {
             let _guard = writer.lock().await;
             let result = self.commit(cx).await;
@@ -53,6 +79,7 @@ impl Verified {
                 cx.update(|cx| list.update(cx, |machines, cx| machines.start_join(id, cx)));
             }
             let _ = send.send(result);
+            drop(attempt);
         })
         .detach();
         cx.spawn(async move |_| {

@@ -462,6 +462,16 @@ impl SessionList {
         self.agents.get(id).map(|agents| agents.counts)
     }
 
+    /// What `row` says of its agents, if anything: those that need the user
+    /// beside its own status, and without one, any that press, instead of
+    /// its age.
+    pub fn counts_shown(&self, row: &Row) -> Option<Counts> {
+        self.agent_counts(&row.id).filter(|counts| {
+            let presses = counts.failed + counts.done + counts.working > 0;
+            counts.waiting > 0 || (row.status().is_none() && presses)
+        })
+    }
+
     /// The only agent that needs the user, if exactly one does.
     pub fn only_request(&self, id: &SessionKey) -> Option<&SessionKey> {
         self.agents.get(id)?.only_request.as_ref()

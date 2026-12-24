@@ -10,10 +10,12 @@
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 
 pub mod audio;
+mod avc;
 mod mp4;
 mod native;
 mod progress;
 mod supervisor;
+mod timeline;
 
 #[cfg(test)]
 #[path = "../tests/decoder/mod.rs"]
@@ -58,6 +60,54 @@ pub enum Component {
     MediaFoundation,
 }
 
+/// What a readable file has that can't be played here.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// It isn't an MP4.
+    Container,
+    /// An MP4 written in pieces, as while recording.
+    Fragmented,
+    /// Pictures other than H.264's, by name where it is known.
+    Codec(Option<&'static str>),
+    /// Wider or higher than allowed, in pixels, either way up.
+    Size(u32, u32),
+    /// Colors other than 8-bit 4:2:0.
+    Color,
+    /// Two half pictures woven into one.
+    Interlaced,
+    /// A second set of H.264 parameters, midway.
+    Changes,
+    /// No keyframe at or before the first picture to show.
+    NoStart,
+    /// Several edits, or one that changes the speed or delays a track.
+    Cuts,
+    /// No pictures at all.
+    NoPicture,
+    /// Tracks that are extra, disabled or left out of the movie.
+    Tracks,
+    /// Sound other than mono AAC-LC at 48 kHz.
+    Sound,
+    /// Gaps in the sound, or a clock other than its rate.
+    SoundTiming,
+    /// Tables, references or sizes that this reader doesn't take.
+    Layout,
+}
+
+/// What a clip has too much of.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Payload {
+    /// The file, in bytes.
+    Input,
+    /// Pictures in the file.
+    Pictures,
+    /// Blocks of sound in the file.
+    SoundPackets,
+    /// Samples at 48 kHz, from start to end.
+    Length,
+    /// The decoded pictures and sound, in bytes.
+    Decoded,
+}
+
 /// Why a clip could not be decoded. No partial output is returned.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -71,12 +121,12 @@ pub enum Error {
     Allocation,
     /// Truncated or inconsistent container.
     Invalid,
-    /// Not the supported self-contained AVC profile with optional AAC.
-    Unsupported,
+    /// A readable file, but not one that can be played here.
+    Unsupported(Refusal),
     /// A clip budget was exceeded.
     Budget {
         /// Which payload was over budget.
-        payload: &'static str,
+        payload: Payload,
         /// Requested amount.
         requested: usize,
         /// Maximum amount permitted.
@@ -121,12 +171,12 @@ impl fmt::Display for Error {
             Self::Worker => f.write_str("decoder thread failed"),
             Self::Allocation => f.write_str("not enough memory for this clip"),
             Self::Invalid => f.write_str("invalid or incomplete MP4"),
-            Self::Unsupported => f.write_str("unsupported clip format"),
+            Self::Unsupported(why) => write!(f, "unsupported clip: {why:?}"),
             Self::Budget {
                 payload,
                 requested,
                 limit,
-            } => write!(f, "{payload}: requested {requested}, limit {limit}"),
+            } => write!(f, "{payload:?}: requested {requested}, limit {limit}"),
             Self::Unavailable(component) => write!(f, "{component:?} unavailable"),
             Self::Output { stage, stream, .. } => write!(f, "{stream} decoder failed at {stage}"),
             Self::Decode(code) => write!(f, "system decoder failed ({code})"),
@@ -136,7 +186,13 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn check(payload: &'static str, requested: usize, limit: usize) -> Result<(), Error> {
+impl From<Refusal> for Error {
+    fn from(why: Refusal) -> Self {
+        Self::Unsupported(why)
+    }
+}
+
+fn check(payload: Payload, requested: usize, limit: usize) -> Result<(), Error> {
     if requested > limit {
         return Err(Error::Budget {
             payload,
@@ -152,14 +208,16 @@ enum Sound {
     Recorded,
 }
 
-/// One contiguous 48 kHz mono timeline, with constant-rate video.
+/// One contiguous 48 kHz mono timeline, and pictures that each start at
+/// their own sample of it.
 pub struct Clip {
     video: Vec<u8>,
     pcm: Vec<i16>,
     sound: Sound,
     width: u16,
     height: u16,
-    samples_per_frame: usize,
+    /// The sample each picture starts at: rising, from zero.
+    starts: Vec<usize>,
     _permit: Permit,
 }
 
@@ -196,7 +254,7 @@ fn storage(pixels: usize, frames: usize, audio_samples: usize) -> Result<usize, 
         .checked_mul(2)
         .and_then(|n| video_size.checked_add(n))
         .ok_or(Error::Invalid)?;
-    check("decoded bytes", size, DECODED_LIMIT)?;
+    check(Payload::Decoded, size, DECODED_LIMIT)?;
     Ok(video_size)
 }
 
@@ -207,7 +265,7 @@ fn charges_padded_audio_against_the_same_budget_as_video() {
     assert_eq!(
         storage(1920 * 1078, 54, 107 * 1024),
         Err(Error::Budget {
-            payload: "decoded bytes",
+            payload: Payload::Decoded,
             requested: 167_650_560 + 107 * 2048,
             limit: 160 * 1024 * 1024,
         })
@@ -231,7 +289,7 @@ impl Request {
             .as_ref()
             .map_or(0, |aac| aac.packets.len() * 1024);
         let capacity = audio_samples.max(movie.duration);
-        let video_size = storage(pixels, movie.video.len(), capacity)?;
+        let video_size = storage(pixels, movie.timeline.starts.len(), capacity)?;
         checkpoint(cancel)?;
         let mut video = Vec::new();
         video
@@ -264,7 +322,7 @@ impl Request {
             sound,
             width: movie.width,
             height: movie.height,
-            samples_per_frame: movie.samples_per_frame,
+            starts: movie.timeline.starts,
         })
     }
 }
@@ -282,7 +340,8 @@ impl Clip {
         }
         let pixels = usize::from(self.width) * usize::from(self.height);
         let size = pixels + pixels / 2;
-        let frame = (sample / self.samples_per_frame).min(self.video.len() / size - 1);
+        // The first starts at zero, and the last is held to the end.
+        let frame = self.starts.partition_point(|&start| start <= sample) - 1;
         let begin = frame * size;
         Some(Position {
             nv12: &self.video[begin..begin + size],

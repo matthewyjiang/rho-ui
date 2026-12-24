@@ -34,6 +34,7 @@ use rho_ui_core::{
 };
 
 use crate::{
+    configured::Unsaved,
     folders::NoHost,
     machines::MachineId,
     pictures::Signing,
@@ -317,18 +318,29 @@ impl Forges {
 
     /// Writes `draft` to `machine`'s `config.toml`, for the dialog a person
     /// saved it in, then lists its forges again, which says whether it
-    /// works.
+    /// works. `None`, sending nothing, while it isn't connected.
     pub(crate) fn save(
         &self,
         machine: &MachineId,
         draft: ForgeDraft,
         cx: &mut Context<'_, Self>,
-    ) -> Task<Result<(), SharedString>> {
+    ) -> Option<Task<Result<(), ForgeEditError>>> {
         let mut hosts = vec![forge_host(&draft.host)];
         hosts.extend(draft.origin().map(|entry| entry.key.clone()));
         self.edit(machine, hosts, cx, async move |daemon: Daemon| {
             daemon.save_forge(&draft).await
         })
+    }
+
+    /// Reads the entries of `machine`'s `config.toml`, to find out what
+    /// became of a save. `None` while it isn't connected.
+    pub(crate) fn read_entries(
+        &self,
+        machine: &MachineId,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Entries>> {
+        let daemon = self.workspaces.read(cx).daemon(machine)?.clone();
+        Some(cx.spawn(async move |_, _| read_entries(&daemon).await))
     }
 
     /// Takes `entry`, as the page showed it, out of `machine`'s `config.toml`, then
@@ -340,30 +352,32 @@ impl Forges {
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
         let hosts = vec![entry.key.clone()];
-        self.edit(machine, hosts, cx, async move |daemon: Daemon| {
+        let removed = self.edit(machine, hosts, cx, async move |daemon: Daemon| {
             daemon.remove_forge(&entry).await
-        })
+        });
+        let Some(removed) = removed else {
+            return Task::ready(Err(pull_requests::not_connected(machine)));
+        };
+        cx.spawn(async move |_, _| removed.await.map_err(|why| said(&why)))
     }
 
     /// Runs `edit`, of the entries of `hosts`, on `machine`'s daemon, then
     /// lists its forges again, whatever came of it: one refused since the
-    /// file changed shows what it holds now.
+    /// file changed shows what it holds now. `None` while the machine isn't
+    /// connected.
     fn edit<F>(
         &self,
         machine: &MachineId,
         hosts: Vec<String>,
         cx: &mut Context<'_, Self>,
         edit: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Task<Result<(), SharedString>>
+    ) -> Option<Task<Result<(), ForgeEditError>>>
     where
         F: Future<Output = Result<(), ForgeEditError>> + 'static,
     {
-        let Some(daemon) = self.workspaces.read(cx).daemon(machine).cloned() else {
-            let why = pull_requests::not_connected(machine);
-            return Task::ready(Err(why));
-        };
+        let daemon = self.workspaces.read(cx).daemon(machine)?.clone();
         let machine = machine.clone();
-        cx.spawn(async move |this, cx| {
+        Some(cx.spawn(async move |this, cx| {
             let edited = edit(daemon).await;
             let _ = this.update(cx, |this, cx| {
                 this.list(&machine, cx);
@@ -371,8 +385,8 @@ impl Forges {
                     entry.edited.extend(hosts);
                 }
             });
-            edited.map_err(|why| without_source(&why.to_string()).into())
-        })
+            edited
+        }))
     }
 
     /// Drops what is known of `machine`'s forges, as it reconnected or is
@@ -453,7 +467,21 @@ fn changed_hosts<'a>(
 
 async fn read_entries(daemon: &Daemon) -> Entries {
     let read = daemon.forge_entries().await;
-    read.map_err(|why| without_source(&why.to_string()).into())
+    read.map_err(|why| said(&why))
+}
+
+/// Why a forge's entry wasn't read or changed, as the page says it.
+fn said(why: &ForgeEditError) -> SharedString {
+    without_source(&why.to_string()).into()
+}
+
+impl From<ForgeEditError> for Unsaved {
+    fn from(error: ForgeEditError) -> Self {
+        match error {
+            ForgeEditError::Daemon(error) if error.lost_answer() => Self::Unanswered,
+            error => Self::Refused(said(&error)),
+        }
+    }
 }
 
 /// `why` a TOML file doesn't parse, without the line of the file it quotes

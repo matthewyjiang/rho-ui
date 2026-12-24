@@ -1,4 +1,4 @@
-//! A turn that was stopped or failed says so in its header, and a failed
+//! A turn that was stopped or failed says so in its line, and a failed
 //! one offers the way on.
 
 use rho_ui_core::fake_daemon::{Answers, StreamPart};
@@ -38,7 +38,7 @@ fn starts(ui: &mut Harness, id: &'static str, want: &str) {
     );
 }
 
-/// Stop shows from the press that it works, and leaves "Stopped after" on
+/// Stop shows from the press that it works, and leaves "Stopped" on
 /// a turn that only wrote text. A failed turn says Failed, for good, and
 /// offers Retry, which sends its message again whole, or once it ran a
 /// tool, Continue.
@@ -58,7 +58,7 @@ fn a_turn_cut_short_says_so_and_a_failed_one_goes_on() {
     ui.wait_for_label("composer-stop", "Stopping…");
     shots(&mut ui, "stopping");
     ui.fake().release(Answers::Cancels);
-    starts(&mut ui, "worked-0", "Stopped after ");
+    starts(&mut ui, "worked-0", "Stopped, took ");
     shots(&mut ui, "stopped");
 
     let blue = crate::attachments::png(160, 90, BLUE);
@@ -66,7 +66,7 @@ fn a_turn_cut_short_says_so_and_a_failed_one_goes_on() {
     ui.send("stream");
     stream(&mut ui, 2, None, "Looking at the second table, ");
     ui.fake().stream(&id, StreamPart::Failed);
-    starts(&mut ui, "worked-1", "Failed after ");
+    starts(&mut ui, "worked-1", "Failed, took ");
     ui.wait_until("Retry", |window, _, _| is_usable(window, "turn-retry"));
     shots(&mut ui, "failed");
     ui.type_in("typed meanwhile");
@@ -82,10 +82,10 @@ fn a_turn_cut_short_says_so_and_a_failed_one_goes_on() {
     assert_eq!(sent.text(), "stream");
     assert_eq!(image_bytes(sent.attachments()), [blue.as_slice()]);
     assert_eq!(ui.composer_text(), "typed meanwhile");
-    starts(&mut ui, "worked-1", "Failed after ");
+    starts(&mut ui, "worked-1", "Failed, took ");
 
     ui.fake().stream(&id, StreamPart::Failed);
-    starts(&mut ui, "worked-2", "Failed after ");
+    starts(&mut ui, "worked-2", "Failed · ");
     ui.wait_until("Continue alone", |window, _, _| {
         is_usable(window, "turn-continue") && !is_visible(window, "turn-retry")
     });

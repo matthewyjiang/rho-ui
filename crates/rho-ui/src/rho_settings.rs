@@ -22,11 +22,11 @@ use crate::machines::MachineId;
 /// until someone chooses one.
 pub(crate) const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
 
-/// Whether the machine's rho has a conversation model, which rho leaves
-/// unchosen until someone picks one.
+/// Whether the machine's rho has a model it leaves unchosen until someone
+/// picks one: the conversation's, or the permission classifier's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Model {
-    /// Its daemon's settings haven't been read.
+    /// Its daemon's settings haven't been read, or don't say.
     Unread,
     Unchosen,
     Chosen,
@@ -45,10 +45,17 @@ pub(crate) enum LeadsRunOn {
     ClaudeCode,
 }
 
-/// Whether `settings`, from a file that loads, list `key` with no value.
-fn is_unchosen(settings: &AgentSettings, key: &str) -> bool {
+/// Whether `settings` name a model under `key`: unread where their file
+/// doesn't load or they don't list `key`.
+fn model(settings: &AgentSettings, key: &str) -> Model {
     let key = SettingKey::new(key);
-    settings.spec(&key).is_some() && settings.value(&key).is_none() && settings.errors().is_empty()
+    if settings.spec(&key).is_none() || !settings.errors().is_empty() {
+        return Model::Unread;
+    }
+    match settings.value(&key) {
+        Some(_) => Model::Chosen,
+        None => Model::Unchosen,
+    }
 }
 
 /// What is known of one machine's rho settings.
@@ -260,21 +267,20 @@ impl RhoSettings {
         };
         // A rho before 3.10 always has a model; a file that doesn't load
         // isn't for the onboarding to fix.
-        if is_unchosen(settings, CONVERSATION_MODEL) {
-            Model::Unchosen
-        } else {
-            Model::Chosen
+        match model(settings, CONVERSATION_MODEL) {
+            Model::Unchosen => Model::Unchosen,
+            Model::Unread | Model::Chosen => Model::Chosen,
         }
     }
 
-    /// Whether `machine`'s rho is known to have no permission classifier
-    /// model, without which it runs nothing in Auto. Not while its settings
-    /// aren't read, don't load, or don't list the model.
-    pub(crate) fn lacks_classifier(&self, machine: &MachineId) -> bool {
-        matches!(
-            self.loaded(machine),
-            Some(Loaded::Ready(settings)) if is_unchosen(settings, PERMISSION_CLASSIFIER)
-        )
+    /// Whether `machine`'s rho has a permission classifier model, without
+    /// which it runs nothing in Auto: unread too while its settings don't
+    /// load or don't list the model.
+    pub(crate) fn classifier_model(&self, machine: &MachineId) -> Model {
+        match self.loaded(machine) {
+            Some(Loaded::Ready(settings)) => model(settings, PERMISSION_CLASSIFIER),
+            _ => Model::Unread,
+        }
     }
 
     /// Answers once `machine`'s settings are read, or won't be; `None` when
@@ -494,14 +500,18 @@ impl RhoSettings {
         changed: AgentSettingsChanged,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(MachineSettings {
-            loaded: Loaded::Ready(settings),
-            ..
-        }) = self.entry_mut(machine)
-        {
+        let Some(entry) = self.entry_mut(machine) else {
+            return;
+        };
+        let is_read = entry.read_task.is_ready();
+        if let Loaded::Ready(settings) = &mut entry.loaded {
             settings.apply(changed);
             self.drop_moot(machine);
             cx.notify();
+        }
+        // What is being read may be from before the change.
+        if !is_read {
+            self.read(machine, cx);
         }
     }
 

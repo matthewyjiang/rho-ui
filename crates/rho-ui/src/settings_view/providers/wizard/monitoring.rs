@@ -49,7 +49,7 @@ impl Diagnosis {
             Self::Plugin => "Check the v8 management URL and that an eligible account advertises a quota plugin.",
             Self::Redirect => "Use the final management URL. Redirects aren’t followed.",
             Self::Throttled => "Too many requests. Try again later.",
-            Self::Timeout(seconds) => return format!("Test timed out after {seconds} seconds. Check the service and network."),
+            Self::Timeout(seconds) => return format!("Test timed out after {}. Check the service and network.", crate::words::counted(*seconds, "second")),
             Self::Budget { name, limit, observed } => return format!("{name}: received {observed} bytes, limit {limit} bytes. Check the server’s inventory."),
             Self::Lost=>"No reply. Check the connection before trying again.",
             Self::Inventory => "Couldn’t verify coverage. Check the service and credential inventory.",

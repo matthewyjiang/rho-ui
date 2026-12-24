@@ -152,7 +152,7 @@ impl<'a> Railed<'a> {
     }
 
     /// Whether it may fold behind a run's fold row: a card unless it needs
-    /// the reader. A message never does: it opens a turn, whose header
+    /// the reader. A message never does: it opens a turn, whose line
     /// would be left under the fold row.
     fn may_fold(&self) -> bool {
         match self {

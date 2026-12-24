@@ -9,7 +9,7 @@
 //! itself ([`Entry::Wake`]); a UI can fold a turn's working once it
 //! finishes.
 
-use std::{ops::Range, path::Path, time::Duration};
+use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
 
 use crate::{CutShort, Entry, Message, SessionId, ToolCall, ToolKind, ToolStatus};
 
@@ -195,14 +195,13 @@ impl Timeline {
         Some(first..first + last + 1)
     }
 
-    /// How long `turn` worked, by the daemon's clock, for its "Worked for"
-    /// line: from when it began, as its prompt or wake says, to the last
-    /// time the daemon sent of its replies, thoughts or calls, or to when
-    /// it was cut short ([`Self::cut_short`]). Live and
-    /// replayed alike, whoever began the turn and whichever client watched
-    /// it; a replay's times are to the second. `None` when the daemon said
-    /// no time for its start, as one from before it timed its events does
-    /// in a replay.
+    /// How long `turn` worked, by the daemon's clock: from when it began, as
+    /// its prompt or wake says, to the last time the daemon sent of its
+    /// replies, thoughts or calls, or to when it was cut short
+    /// ([`Self::cut_short`]). Live and replayed alike, whoever began the turn
+    /// and whichever client watched it; a replay's times are to the second.
+    /// `None` when the daemon said no time for its start, as one from before
+    /// it timed its events does in a replay.
     #[must_use]
     pub fn worked(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
         let opener = self.opener(turn, entries)?;
@@ -231,8 +230,8 @@ impl Timeline {
         Some(self.opener(turn, entries)?.cut()?.why)
     }
 
-    /// Whether `row` of `turn` folds behind the turn's "Worked for" line
-    /// once the turn ends: it lies in the turn's [`Self::working`]. A
+    /// Whether `row` of `turn` folds behind the turn's line once the
+    /// turn ends: it lies in the turn's [`Self::working`]. A
     /// compaction or a handoff stays out, as the model sees what came
     /// before it only as a summary, which matters after the turn too; so
     /// does a child's card, as the child goes on after the turn, and a
@@ -307,28 +306,27 @@ impl Lead {
     }
 }
 
-/// Sums up a work row. Names the first two kinds of action in a fixed order
-/// (sessions, edits, commands, reads, searches, fetches, others) and counts
-/// the rest; a row of thoughts alone is "Thought (×2)". The calls that
+/// Sums up a run of steps, as a work row or a finished turn's line says it.
+/// Names the first two kinds of action in a fixed order (sessions,
+/// subagents, edits, commands, reads, searches, fetches, others), and says
+/// "and more" for the rest; thoughts alone are "Thought (×2)". The calls that
 /// name a session count once per session they name, as "worked with 2
-/// sessions": a lead prompts and waits on the same worker. Reads count
-/// once per file, as "read 1 file" for three reads of one; edits count by
-/// call, as "made 4 edits" for four of one file.
+/// sessions": a lead prompts and waits on the same worker; those of a
+/// subagent once per run. Reads count once per file, as "read 1 file" for
+/// three reads of one; edits count by call, as "made 4 edits" for four of one
+/// file.
 pub fn summary(entries: &[Entry]) -> Summary {
     let mut counts = [0usize; ORDER.len()];
-    let mut counted = Vec::new();
+    let mut counted = HashSet::new();
     let mut thoughts = 0;
     for step in entries.iter().filter_map(Entry::as_step) {
         match step {
             Step::Tool(tool) if is_thinking(tool) => thoughts += 1,
             Step::Tool(tool) => {
-                if let Some(unit) = Unit::of(tool) {
-                    if counted.contains(&unit) {
-                        continue;
-                    }
-                    counted.push(unit);
+                if Unit::of(tool).is_some_and(|unit| !counted.insert(unit)) {
+                    continue;
                 }
-                counts[slot(Lead::of(tool))] += 1;
+                counts[Kind::of(tool).slot()] += 1;
             }
             Step::Thought(_) => thoughts += 1,
         }
@@ -340,77 +338,105 @@ pub fn summary(entries: &[Entry]) -> Summary {
         };
         return Summary { text, lead: None };
     };
-    let mut parts: Vec<String> = counts
+    let mut kinds = counts
         .iter()
         .enumerate()
         .filter(|(_, count)| **count > 0)
-        .take(2)
-        .map(|(ix, &count)| phrase(ix, count))
-        .collect();
-    let named: usize = parts.len();
-    let rest: usize = counts.iter().filter(|count| **count > 0).skip(named).sum();
-    if rest > 0 {
-        parts.push(format!("performed {rest} other {}", plural(rest, "action")));
-    }
-    let mut line = match parts.as_slice() {
-        [one] => one.clone(),
-        [a, b] => format!("{a} and {b}"),
-        [a, b, c] => format!("{a}, {b}, and {c}"),
-        _ => unreachable!("at most two named kinds and the rest"),
+        .map(|(ix, &count)| phrase(ix, count));
+    let mut line = match (kinds.next(), kinds.next(), kinds.next()) {
+        (Some(a), Some(b), Some(_)) => format!("{a}, {b}, and more"),
+        (Some(a), Some(b), None) => format!("{a} and {b}"),
+        (one, ..) => one.unwrap_or_default(),
     };
     if let Some(first) = line.get_mut(..1) {
         first.make_ascii_uppercase();
     }
     Summary {
         text: line,
-        lead: Some(ORDER[lead].0),
+        lead: Some(ORDER[lead].0.lead()),
     }
 }
 
 /// What [`summary`] counts a call once per, where it isn't per call.
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq, Eq, Hash)]
 enum Unit<'a> {
     /// The session the call acted on.
     Session(&'a SessionId),
+    /// The subagent's run it started.
+    Run(&'a str),
     /// The file a read names.
     File(&'a Path),
 }
 
 impl<'a> Unit<'a> {
     fn of(tool: &'a ToolCall) -> Option<Self> {
-        match tool.session() {
-            Some(session) => Some(Self::Session(session)),
-            None => tool.file().map(Self::File),
+        match (tool.session(), tool.subagent()) {
+            (Some(session), _) => Some(Self::Session(session)),
+            (None, Some(run)) => Some(Self::Run(run)),
+            (None, None) => tool.file().map(Self::File),
         }
+    }
+}
+
+/// A kind of action [`summary`] counts by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// Calls that started a subagent.
+    Subagents,
+    Of(Lead),
+}
+
+impl Kind {
+    fn of(tool: &ToolCall) -> Self {
+        match tool.subagent() {
+            Some(_) => Self::Subagents,
+            None => Self::Of(Lead::of(tool)),
+        }
+    }
+
+    /// What [`Lead::of`] says of its calls.
+    fn lead(self) -> Lead {
+        match self {
+            Self::Subagents => Lead::Tool(ToolKind::Other),
+            Self::Of(lead) => lead,
+        }
+    }
+
+    /// Its place in [`ORDER`]; a tool kind that doesn't name counts as
+    /// another tool.
+    fn slot(self) -> usize {
+        ORDER
+            .iter()
+            .position(|(known, ..)| *known == self)
+            .unwrap_or(ORDER.len() - 1)
     }
 }
 
 /// The kinds of action in the order [`summary`] names them, each with its
 /// verb and what it counts.
-const ORDER: [(Lead, &str, &str); 7] = [
-    (Lead::Sessions, "worked with", "session"),
+const ORDER: [(Kind, &str, &str); 8] = [
+    (Kind::Of(Lead::Sessions), "worked with", "session"),
+    (Kind::Subagents, "started", "subagent"),
     // Calls, not files: four edits of one file are "made 4 edits".
-    (Lead::Tool(ToolKind::Edit), "made", "edit"),
-    (Lead::Tool(ToolKind::Execute), "ran", "command"),
+    (Kind::Of(Lead::Tool(ToolKind::Edit)), "made", "edit"),
+    (Kind::Of(Lead::Tool(ToolKind::Execute)), "ran", "command"),
     // Files: three reads of one file are "read 1 file".
-    (Lead::Tool(ToolKind::Read), "read", "file"),
-    (Lead::Tool(ToolKind::Search), "searched code", "time"),
-    (Lead::Tool(ToolKind::Fetch), "fetched", "page"),
-    (Lead::Tool(ToolKind::Other), "used", "tool"),
+    (Kind::Of(Lead::Tool(ToolKind::Read)), "read", "file"),
+    (
+        Kind::Of(Lead::Tool(ToolKind::Search)),
+        "searched code",
+        "time",
+    ),
+    (Kind::Of(Lead::Tool(ToolKind::Fetch)), "fetched", "page"),
+    (Kind::Of(Lead::Tool(ToolKind::Other)), "used", "tool"),
 ];
 
-/// A kind's place in [`ORDER`]; a tool kind it doesn't name counts as
-/// another tool.
-fn slot(lead: Lead) -> usize {
-    ORDER
-        .iter()
-        .position(|(known, ..)| *known == lead)
-        .unwrap_or(ORDER.len() - 1)
-}
-
 fn phrase(slot: usize, count: usize) -> String {
-    let (_, verb, noun) = ORDER[slot];
-    format!("{verb} {count} {}", plural(count, noun))
+    match ORDER[slot] {
+        // "Once" says nothing more.
+        (Kind::Of(Lead::Tool(ToolKind::Search)), verb, _) if count == 1 => verb.to_owned(),
+        (_, verb, noun) => format!("{verb} {count} {}", plural(count, noun)),
+    }
 }
 
 fn plural(count: usize, noun: &str) -> String {
@@ -487,6 +513,9 @@ mod tests {
                 "session" => serde_json::json!({"type": "tool_call",
                     "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
                     "content": [{"type": "session", "session": text}]}),
+                "agent run" => serde_json::json!({"type": "tool_call",
+                    "id": format!("t{n}"), "title": "x", "kind": "other", "status": "completed",
+                    "content": [{"type": "subagent", "run": text}]}),
                 "thought" => serde_json::json!({"type": "thought_chunk",
                     "message": format!("m{n}"), "text": text}),
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
@@ -622,7 +651,7 @@ mod tests {
     }
 
     #[test]
-    fn summaries_name_two_kinds_and_count_the_rest() {
+    fn summaries_name_two_kinds_and_more() {
         let tools = |kinds: &[&'static str]| {
             entries(&kinds.iter().map(|kind| ("tool", *kind)).collect::<Vec<_>>())
         };
@@ -648,7 +677,7 @@ mod tests {
         );
         assert_eq!(
             summary_text(&tools(&["fetch", "search", "edit", "read", "other"])),
-            "Made 1 edit, read 1 file, and performed 3 other actions"
+            "Made 1 edit, read 1 file, and more"
         );
         assert_eq!(
             summary_text(&entries(&[
@@ -674,13 +703,23 @@ mod tests {
         ]);
         assert_eq!(
             summary_text(&lead),
-            "Worked with 2 sessions, read 1 file, and performed 1 other action",
+            "Worked with 2 sessions, read 1 file, and more",
             "sessions count once each, ahead of every other kind"
         );
         assert_eq!(summary(&lead).lead, Some(Lead::Sessions));
         assert_eq!(
             summary_text(&entries(&[("thought", "a"), ("tool", "think")])),
             "Thought (×2)"
+        );
+        assert_eq!(summary_text(&tools(&["search"])), "Searched code");
+        assert_eq!(
+            summary_text(&tools(&["search", "search"])),
+            "Searched code 2 times"
+        );
+        let subagents = entries(&[("tool", "edit"), ("agent run", "r1"), ("agent run", "r2")]);
+        assert_eq!(
+            summary_text(&subagents),
+            "Started 2 subagents and made 1 edit"
         );
     }
 

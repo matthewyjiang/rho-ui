@@ -192,12 +192,6 @@ fn open_steps(ui: &mut Harness) -> [usize; 2] {
     };
     let steps = [ix("t-big-read"), ix("t-big-edit")];
     ui.toggle_turn("worked-0");
-    // Both steps sit in one work row, under its summary.
-    let row = id(format!("work-{}", steps[0]));
-    ui.wait_until("the work row", |window, _, _| {
-        is_visible(window, row.clone())
-    });
-    ui.act(|window, cx| window.within(row).click("work-summary", cx));
     for step in steps {
         ui.wait_until("the step", |window, _, _| {
             is_visible(window, id(format!("step-{step}")))

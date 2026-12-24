@@ -32,10 +32,16 @@
 //! views: each redraws only when it changes, so a hover in one never
 //! rebuilds the others.
 
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
 
 use web_time::Instant;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent},
@@ -50,10 +56,10 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
+    server, Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
-    NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, SessionListing,
-    Start, LEAD_AGENT,
+    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing, Start,
+    DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -87,6 +93,7 @@ use relist::relist_after;
 #[cfg(test)]
 pub(crate) use relist::RELIST;
 
+use self::link::Redialing;
 use crate::machines::RemoteMachine;
 use crate::{
     app_update::AppUpdate,
@@ -117,12 +124,15 @@ use crate::{
     },
     session_list::{DraftRow, LiveSession},
     session_search::{self, OpenHit},
-    session_view::{Initial, Link, SessionEvent, SessionView},
+    session_view::{under_live, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
     shared_setup::SharedSetup,
-    sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    sidebar::{
+        ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
+    },
+    title_bar::TOP_ROW_REMS,
     transcript::Beside,
     unsaved_files::UnsavedFiles,
     unsent::DraftId,
@@ -149,20 +159,12 @@ pub(crate) const UPGRADE_POLL: Duration = Duration::from_secs(30);
 /// new one for its version.
 const UPGRADE_NOTICED: Duration = Duration::from_secs(2);
 
-/// How long rho-ui keeps connecting again to a daemon it expected to
-/// restart before it says the daemon didn't come back. A tripwire just
-/// past rho's own bound: `rho daemon restart`, and `rho update`, wait up to
-/// 10 s for the restarted daemon (`DAEMON_RESTART_TIMEOUT` in rho's
-/// `crates/rho/src/daemon/client.rs`), which covers the up to 4 s the
-/// restart drains turns first (`DRAIN_TIMEOUT`); rho measured the restart
-/// itself at 22 ms median idle and 306 ms at most with all cores busy.
-pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
-
-/// How long rho-ui waits between those tries. On Unix a connection made
+/// How long rho-ui waits between its tries to reach a daemon it expects
+/// back from a restart, until [`RESTART_DEADLINE`]. On Unix a connection made
 /// while the daemon restarts waits in its socket's backlog, so the first
 /// try usually lands; the retries are for a daemon that isn't listening
 /// yet, as on Windows or over ssh. Below the slowest restart rho measured
-/// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
+/// with no session open (306 ms), so one lands soon after it's back.
 pub(crate) const RESTART_RETRY: Duration = Duration::from_millis(250);
 
 /// How long rho-ui waits before it reads a session list the daemon refused
@@ -173,11 +175,10 @@ const SESSIONS_RETRY: Duration = rho_ui_core::JobFeed::POLL;
 
 /// How long rho-ui connects again, without starting a daemon, to one that
 /// another client replaces ([`DaemonEnding::Replace`]) before it starts
-/// one itself: rho's bound for a replacement to answer, its
-/// `DAEMON_RESTART_TIMEOUT` (`crates/rho/src/daemon/client.rs`), which
-/// rho's protocol docs name for this wait. A daemon that ended some way
+/// one itself: rho's bound for a replacement to answer, which its protocol
+/// docs name for this wait. A daemon that ended some way
 /// this rho-ui doesn't know is waited for as long, then taken as stopped.
-pub(crate) const REPLACE_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const REPLACE_WAIT: Duration = DAEMON_RESTART_TIMEOUT;
 
 /// Why a direct connection to a daemon that says how it ends closed
 /// without a word: as when it crashes, or something killed it.
@@ -284,10 +285,10 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
-    /// Dials the machine again while its ssh link stalled or dropped, or
-    /// while the network keeps rho-ui from reaching it, for the connection
-    /// that gets through to take over ([`link`]).
-    redial: Option<Task<()>>,
+    /// Dials the machine again while its link stalled or dropped, or while
+    /// rho-ui can't reach it and goes on trying, for the connection that
+    /// gets through to take over ([`link`]).
+    redial: Option<Redialing>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
     /// Reads what the daemon says of the machines linked with it while
@@ -302,13 +303,18 @@ struct Connection {
     sessions_task: Task<()>,
     /// Where that read stands.
     sessions_read: SessionsRead,
+    /// The sessions the user renamed or marked since that read's list was
+    /// asked for, which it may show as they were.
+    changed: HashSet<SessionKey>,
+    /// Those deleted since, which it may still have.
+    deleted: HashSet<SessionKey>,
     /// What the sidebar shows of a read, so one that says the same leaves
     /// it be; `None` once a change made here, by the daemon's work, or that
     /// an open session told of, may have moved it on.
     listed: Option<SessionListing>,
     /// How many renames and marks made here its daemon hasn't answered.
-    /// The sidebar shows them already, and a list read meanwhile may not:
-    /// none is read until the last is answered.
+    /// The sidebar shows them already, and a list asked for meanwhile may
+    /// not: none is until the last is answered.
     saving: usize,
     /// The sessions a draft's first message starts in a new worktree or
     /// folder, held from their attach until a view takes them or they are
@@ -327,6 +333,10 @@ enum SessionsRead {
     Idle,
     /// One is under way.
     Reading,
+    /// One is under way, and the connection's first jobs came since it
+    /// began: another follows it if it falls short of them
+    /// ([`RhoApp::falls_short`]).
+    BeforeJobs,
     /// One is under way, and sessions changed since it began: another
     /// follows it.
     Outdated,
@@ -479,6 +489,8 @@ impl Connection {
             children: HashMap::new(),
             sessions_task: Task::ready(()),
             sessions_read: SessionsRead::Idle,
+            changed: HashSet::new(),
+            deleted: HashSet::new(),
             listed: None,
             saving: 0,
             starting: Vec::new(),
@@ -926,8 +938,10 @@ impl RhoApp {
                 .update(cx, |auths, cx| auths.forget(&gone.machine, cx));
             self.worktrees
                 .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
-            self.configured
-                .update(cx, |configured, cx| configured.forget(&gone.machine, cx));
+            self.configured.update(cx, |configured, cx| {
+                configured.forget(&gone.machine, cx);
+                configured.forget_lacking(&gone.machine);
+            });
             self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
             self.forges
                 .update(cx, |forges, cx| forges.forget(&gone.machine, cx));
@@ -972,6 +986,9 @@ impl RhoApp {
             // Nor have the worktrees listed on this one.
             self.worktrees
                 .update(cx, |worktrees, cx| worktrees.moved(&machine, cx));
+            // Nor lack its servers what they lacked on this one.
+            self.configured
+                .update(cx, |configured, _| configured.forget_lacking(&machine));
             self.connect(&machine, window, cx);
         }
         cx.notify();
@@ -1105,11 +1122,7 @@ impl RhoApp {
         };
         let id = machine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let connected = match start {
-                Start::IfNone => Daemon::connect(target).await,
-                Start::Never => Daemon::connect_running(target).await,
-            };
-            let events = match connected {
+            let events = match link::connect(target, start).await {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
                         this.connected(&id, &daemon, window, cx);
@@ -1274,7 +1287,8 @@ impl RhoApp {
     /// Connecting to `machine` failed with `error`. A daemon rho-ui
     /// expects back may not answer yet: until its [`Awaited::until`] that is
     /// tried again, quietly, and then once more starting it, if it said
-    /// another daemon replaces it. A refusal for its protocol is final.
+    /// another daemon replaces it. A refusal for its protocol is final, and so
+    /// is one of this page.
     fn connect_failed(
         &mut self,
         machine: &MachineId,
@@ -1287,7 +1301,9 @@ impl RhoApp {
             .connection(machine)
             .and_then(|connection| connection.awaited);
         match awaited {
-            _ if matches!(error, DaemonError::Incompatible(_)) => {
+            _ if matches!(error, DaemonError::Incompatible(_))
+                || matches!(error, DaemonError::Unreachable(why) if server::refused_page(why)) =>
+            {
                 self.failed(machine, error, window, cx);
             }
             Some(awaited) if now < awaited.until => self.connect_again_soon(machine, window, cx),
@@ -1302,7 +1318,7 @@ impl RhoApp {
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
     /// so, and wait for the user's Reconnect or Start, or for a try that gets
-    /// through where the network is what failed ([`Self::keep_trying`]).
+    /// through where rho-ui goes on trying ([`Self::keep_trying`]).
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -1348,11 +1364,10 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = match (ConnectionFailure::of(error, circumstances), error) {
-            (ConnectionFailure::Failed(why), _) if error.redial() == Redial::Again => {
-                self.keep_trying(machine, window, cx);
-                MachineStatus::Offline(why.into())
-            }
+        let failure = ConnectionFailure::of(error, circumstances);
+        let tried_on = self.keep_trying(machine, &failure, error, window, cx);
+        let status = match (failure, error) {
+            (ConnectionFailure::Failed(why), _) if tried_on => MachineStatus::Offline(why.into()),
             (ConnectionFailure::Failed(why), DaemonError::Ssh(failure)) => {
                 MachineStatus::Failed(crate::machines::Failure {
                     why: why.into(),
@@ -1419,13 +1434,18 @@ impl RhoApp {
         if same {
             return false;
         }
+        let first = connection.jobs.is_none();
         connection.jobs = Some(active.to_vec());
         connection.children.clone_from(&jobs.children);
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_jobs(machine, active, &jobs.children, cx);
         });
         self.prs.update(cx, |prs, cx| prs.work_changed(machine, cx));
-        self.sessions_changed(machine, cx);
+        if first {
+            self.first_jobs(machine, cx);
+        } else {
+            self.refresh_sessions(machine, cx);
+        }
         true
     }
 
@@ -1592,7 +1612,7 @@ impl RhoApp {
                         .update(cx, |prs, cx| prs.replaced(&session, set.clone(), cx));
                 }
                 // Its mark changed: the machine's sessions are listed
-                // again, in place of a list read before the change, as
+                // again, after a list being read as it changed, as
                 // whoever marked this session may have marked the sessions
                 // it started, which nothing here follows.
                 if update.mark_changed().is_some() {
@@ -1725,7 +1745,7 @@ impl RhoApp {
                 self.rename_session(id.clone(), title.clone(), window, cx);
             }
             SidebarEvent::Mark { marks } => self.mark_sessions(marks.clone(), window, cx),
-            SidebarEvent::Seen(id) => self.see_session(id, cx),
+            SidebarEvent::Seen(id, sight) => self.see_session(id, *sight, cx),
             SidebarEvent::OpenLimits => self.open_limits(window, cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
@@ -2190,36 +2210,62 @@ impl RhoApp {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.remove(id, cx));
         self.prs.update(cx, |prs, cx| prs.deleted(id, cx));
+        if let Some(connection) = self.connection_mut(&id.machine) {
+            connection.deleted.insert(id.clone());
+        }
         self.refresh_sessions(&id.machine, cx);
     }
 
-    /// Reads `machine`'s saved sessions again, now that its daemon's work
-    /// changed them. A read under way goes on, and another follows it:
-    /// starting over at each change, a busy daemon's list would never land,
-    /// and the sessions its leads started would each stand on their own.
-    fn sessions_changed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if let Some(connection) = self.connection_mut(machine) {
-            connection.listed = None;
-            if connection.sessions_read != SessionsRead::Idle {
-                connection.sessions_read = SessionsRead::Outdated;
-                return;
-            }
-        }
-        self.refresh_sessions(machine, cx);
-    }
-
-    /// Reads `machine`'s saved sessions in the background, in place of a
-    /// read under way, which may show them as they were before a change the
-    /// user made. For a change the daemon's work made, see
-    /// [`Self::sessions_changed`]. While changes made here are being saved,
-    /// the read waits for the last ([`Self::saved`]).
+    /// Reads `machine`'s saved sessions again in the background, as they
+    /// changed. A read under way goes on, and another follows it: starting
+    /// over at each change, a busy daemon's list would never land, and the
+    /// sessions its leads started would each stand on their own. While
+    /// changes made here are being saved, the read waits for the last
+    /// ([`Self::saved`]).
     fn refresh_sessions(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
         let Some(connection) = self.connection_mut(machine) else {
             return;
         };
         connection.listed = None;
-        if connection.saving == 0 {
+        if connection.sessions_read != SessionsRead::Idle {
+            connection.sessions_read = SessionsRead::Outdated;
+        } else if connection.saving == 0 {
             self.read_sessions(machine, cx);
+        }
+    }
+
+    /// `machine`'s jobs came for the first time since it connected, which
+    /// alone doesn't outdate its list: that is read again only if it
+    /// [falls short](Self::falls_short) of them.
+    fn first_jobs(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        let short = self.falls_short(machine, cx);
+        let Some(connection) = self.connection_mut(machine) else {
+            return;
+        };
+        connection.listed = None;
+        match connection.sessions_read {
+            SessionsRead::Reading => connection.sessions_read = SessionsRead::BeforeJobs,
+            SessionsRead::Idle if short => self.refresh_sessions(machine, cx),
+            SessionsRead::Idle | SessionsRead::BeforeJobs | SessionsRead::Outdated => {}
+        }
+    }
+
+    /// Whether `machine`'s last list of its saved sessions lacks one its
+    /// jobs name, or was refused.
+    fn falls_short(&self, machine: &MachineId, cx: &App) -> bool {
+        self.sidebar.read(cx).list().lacks_job(machine)
+            || self.machines.read(cx).sessions_refused(machine)
+    }
+
+    /// `machine`'s saved sessions are asked for now: the list has what
+    /// changed until now, but for changes still being saved.
+    fn sessions_asked(&mut self, machine: &MachineId) {
+        if let Some(connection) = self.connection_mut(machine) {
+            connection.sessions_read = SessionsRead::Reading;
+            if connection.saving == 0 {
+                connection.changed.clear();
+                connection.deleted.clear();
+            }
         }
     }
 
@@ -2235,18 +2281,15 @@ impl RhoApp {
         };
         let id = machine.clone();
         let task = cx.spawn(async move |this, cx| loop {
+            if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
+                return;
+            }
             // On the executor's clock, which tests move.
             let mut began = cx.background_executor().now();
             let mut result = daemon.list_sessions().await;
             if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
                 cx.background_executor().timer(SESSIONS_RETRY).await;
-                // This read has what changed until now.
-                let again = this.update(cx, |this, _| {
-                    if let Some(connection) = this.connection_mut(&id) {
-                        connection.sessions_read = SessionsRead::Reading;
-                    }
-                });
-                if again.is_err() {
+                if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
                     return;
                 }
                 began = cx.background_executor().now();
@@ -2257,7 +2300,6 @@ impl RhoApp {
                 this.listed_for_restore(&id, result.as_ref().ok())
             });
             let read = this.update(cx, |this, cx| {
-                let read = this.next_sessions_read(&id);
                 let (error, sessions) = match result {
                     Ok(listing) => {
                         let sessions = listing.sessions.len();
@@ -2265,7 +2307,10 @@ impl RhoApp {
                         (None, sessions)
                     }
                     // The event pump reports the connection's end.
-                    Err(DaemonError::Closed) => return None,
+                    Err(DaemonError::Closed) => {
+                        this.next_sessions_read(&id, cx);
+                        return None;
+                    }
                     Err(error) => {
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.list_refused(&id, cx));
@@ -2273,6 +2318,7 @@ impl RhoApp {
                     }
                 };
                 this.set_listing_error(&id, Listing::Sessions, error, cx);
+                let read = this.next_sessions_read(&id, cx);
                 Some((read, relist_after(sessions, took)))
             });
             if let Ok(Some(pending)) = pending {
@@ -2287,12 +2333,10 @@ impl RhoApp {
                 continue;
             }
             cx.background_executor().timer(wait).await;
+            // A change being saved has the list read once it is.
             let reads = this.update(cx, |this, _| {
-                let visible = this.visibility.is_visible();
-                if let Some(connection) = this.connection_mut(&id).filter(|_| visible) {
-                    connection.sessions_read = SessionsRead::Reading;
-                }
-                visible
+                let saving = this.connection_mut(&id).is_none_or(|it| it.saving > 0);
+                this.visibility.is_visible() && !saving
             });
             if !matches!(reads, Ok(true)) {
                 return;
@@ -2319,18 +2363,25 @@ impl RhoApp {
             connection.listed = Some(listing.clone());
         }
         self.listed_for_unsent(machine, &listing, cx);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_saved(machine, listing, cx));
+        let connection = self.connection_mut(machine);
+        let (changed, deleted) =
+            connection.map_or_default(|it| (it.changed.clone(), it.deleted.clone()));
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_saved(machine, listing, &changed, &deleted, cx);
+        });
     }
 
-    /// A change the user made to `machine`'s sessions is on its way to the
-    /// daemon: drops a read of them under way, whose list would put back
-    /// what the sidebar showed before, and holds further ones until
-    /// [`Self::saved`], given the connection's epoch, which this returns.
-    fn saving(&mut self, machine: &MachineId) -> Option<u64> {
+    /// A change the user made to `changed`, sessions of `machine`, is on its
+    /// way to the daemon: the sidebar goes on showing it over the list of a
+    /// read under way, and further reads wait until [`Self::saved`], given
+    /// the connection's epoch, which this returns.
+    fn saving(
+        &mut self,
+        machine: &MachineId,
+        changed: impl IntoIterator<Item = SessionKey>,
+    ) -> Option<u64> {
         let connection = self.connection_mut(machine)?;
-        connection.sessions_task = Task::ready(());
-        connection.sessions_read = SessionsRead::Idle;
+        connection.changed.extend(changed);
         connection.saving += 1;
         Some(connection.epoch)
     }
@@ -2349,14 +2400,25 @@ impl RhoApp {
     }
 
     /// Moves on from a read of `machine`'s saved sessions that ended: to
-    /// another if it was outdated, else to none.
-    fn next_sessions_read(&mut self, machine: &MachineId) -> SessionsRead {
+    /// another if it was outdated, unless a change is being saved, which
+    /// one follows, else to none.
+    fn next_sessions_read(&mut self, machine: &MachineId, cx: &App) -> SessionsRead {
+        let short = self.falls_short(machine, cx);
         let Some(connection) = self.connection_mut(machine) else {
             return SessionsRead::Idle;
         };
-        connection.sessions_read = match connection.sessions_read {
-            SessionsRead::Outdated => SessionsRead::Reading,
-            SessionsRead::Idle | SessionsRead::Reading => SessionsRead::Idle,
+        let outdated = match connection.sessions_read {
+            SessionsRead::Outdated => true,
+            SessionsRead::BeforeJobs => short,
+            SessionsRead::Idle | SessionsRead::Reading => false,
+        };
+        if outdated {
+            connection.listed = None;
+        }
+        connection.sessions_read = if outdated && connection.saving == 0 {
+            SessionsRead::Reading
+        } else {
+            SessionsRead::Idle
         };
         connection.sessions_read
     }
@@ -3370,7 +3432,7 @@ impl RhoApp {
             });
             return;
         };
-        let epoch = self.saving(&id.machine);
+        let epoch = self.saving(&id.machine, [id.clone()]);
         cx.spawn_in(window, async move |this, cx| {
             let result = daemon.rename_session(&id.id, &title).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3393,21 +3455,31 @@ impl RhoApp {
     }
 
     /// Tells session `id`'s daemon that the user saw it. A failure, or a
-    /// machine not connected, says nothing to the user: the row shows Done
-    /// again, as its daemon still says.
-    fn see_session(&self, id: &SessionKey, cx: &mut Context<'_, Self>) {
-        let unheard = |sidebar: &Entity<SidebarView>, id: &SessionKey, cx: &mut App| {
-            sidebar.update(cx, |sidebar, cx| sidebar.unheard_seen(id, cx));
-        };
+    /// machine not connected, says nothing to the user: a row whose Done
+    /// that cleared shows it again, as its daemon still says, and a
+    /// connection that was gone has the daemon told once it is back.
+    fn see_session(&self, id: &SessionKey, sight: Sight, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.daemon(&id.machine).cloned() else {
-            unheard(&self.sidebar, id, cx);
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.unheard_seen(id, sight, Retry::Reconnected, cx);
+            });
             return;
         };
         let id = id.clone();
         cx.spawn(async move |this, cx| {
-            if daemon.see_session(&id.id).await.is_err() {
-                let _ = this.update(cx, |this, cx| unheard(&this.sidebar, &id, cx));
-            }
+            let Err(error) = daemon.see_session(&id.id).await else {
+                return;
+            };
+            let retry = if error.lost_answer() {
+                Retry::Reconnected
+            } else {
+                Retry::No
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.unheard_seen(&id, sight, retry, cx);
+                });
+            });
         })
         .detach();
     }
@@ -3417,8 +3489,7 @@ impl RhoApp {
     /// each, one after another, then lists each machine's sessions again:
     /// the list holds each mark as the daemon stamped it, or, from the first
     /// the daemon refused on, the one the session had, and the user is told
-    /// why. A list still being read goes unanswered, as it would put back
-    /// the marks the sidebar shows these sessions without. A machine not
+    /// why. The marks stand over a list still being read. A machine not
     /// connected, the user is told, and the sidebar keeps the marks it had.
     fn mark_sessions(
         &mut self,
@@ -3455,7 +3526,7 @@ impl RhoApp {
             self.not_connected(machine, title, window, cx);
             return;
         };
-        let epoch = self.saving(machine);
+        let epoch = self.saving(machine, marks.iter().map(|(id, _)| id.clone()));
         let machine = machine.clone();
         cx.spawn_in(window, async move |this, cx| {
             let mut result = Ok(());
@@ -4194,7 +4265,7 @@ impl RhoApp {
                             .update(cx, |workspaces, cx| workspaces.read(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
-                        this.sessions_changed(&view.read(cx).key().machine, cx);
+                        this.refresh_sessions(&view.read(cx).key().machine, cx);
                     }
                 }
                 SessionEvent::OpenSubagent { session, title } => {
@@ -4477,6 +4548,10 @@ impl RhoApp {
         let strip = window_chrome::top_strip(window, cx);
         let untitled = |pane: AnyElement| {
             div()
+                .when(Room::of(window) == Room::Page, |page| {
+                    // For the button that opens the sidebar.
+                    page.pt(rems(TOP_ROW_REMS))
+                })
                 .relative()
                 .flex_1()
                 .min_w_0()
@@ -4492,7 +4567,10 @@ impl RhoApp {
         });
         match (&self.pane, onboarding) {
             (_, Some(onboarding)) => untitled(onboarding),
-            (Pane::Session(view), _) => view.clone().cached(style).into_any_element(),
+            (Pane::Session(view), _) => {
+                let pane = under_live(view, window, cx);
+                gpui_kit::base::StyledExt::refine_style(pane, &style).into_any_element()
+            }
             (Pane::Draft(view), _) => view.clone().cached(style).into_any_element(),
             (Pane::Empty, _) => {
                 // A page's reader may take it for an app with no sessions;
@@ -4825,14 +4903,21 @@ impl RhoApp {
                 this.sidebar.read(cx).save_width();
             }))
     }
+
+    /// Tells the sidebar and the right panel what the window has room for.
+    fn set_room(&self, fits: Room, cx: &mut Context<'_, Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
+        PanelLayout::set_room(fits, cx);
+    }
 }
 
 impl Render for RhoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        crate::web::follow_focus(window, cx);
         let fits = Room::of(window);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
-        PanelLayout::set_room(fits, cx);
+        self.set_room(fits, cx);
         let root = self
             .action_root(cx)
             .relative()
@@ -4890,26 +4975,30 @@ impl Render for RhoApp {
             }
             None => self.render_main(pane_style(), window, cx),
         };
-        // The sidebar opens and shuts between its rail and its open width;
-        // the right panel stays drawn until it is shut.
+        // The sidebar opens and shuts between its rail and its open width,
+        // or over the page, from nothing; the right panel stays drawn until
+        // it is shut.
         let ((open, rail), (openness, heading)) = {
             let sidebar = self.sidebar.read(cx);
             (sidebar.widths(cx), sidebar.openness())
         };
-        let open = match fits {
-            Room::Page => window_fit::over_width(over::SIDEBAR_MOST, window),
-            Room::Sides => open,
+        let (open, rail) = match fits {
+            Room::Page => {
+                let open = window_fit::over_width(over::SIDEBAR_MOST, window);
+                (open, rems(0.))
+            }
+            Room::Sides => (open, rail),
         };
         let shown = openness.sample(heading, (rail, open), window, cx);
         // The panel fits beside the sidebar as it is drawn, so the two move
         // together and leave the pane its room.
-        let sidebar_drawn = shown.drawn();
+        let (sidebar_is_drawn, sidebar_drawn) = (shown.is_drawn(), shown.drawn());
         let edge = cx.theme().sidebar_border;
         let sidebar = self.sidebar.clone().into();
         let sidebar = motion::column(sidebar, (rail, open), shown, Anchor::Start, edge);
         let (openness, heading) = PanelLayout::openness(cx);
         let width = match fits {
-            Room::Page => window_fit::over_width(over::PANEL_MOST, window),
+            Room::Page => over::panel_width(window),
             Room::Sides => PanelLayout::width(row, sidebar_drawn.0, cx),
         };
         let shown = openness.sample(heading, (rems(0.), width), window, cx);
@@ -4920,16 +5009,17 @@ impl Render for RhoApp {
         });
         let line = h_flex().size_full().items_stretch();
         let line = match fits {
-            Room::Page => line
-                .child(div().flex_shrink_0().w(rail))
-                .child(main)
-                .children(self.render_over(sidebar, panel, cx)),
+            Room::Page => {
+                let sidebar = sidebar_is_drawn.then_some(sidebar);
+                line.child(main)
+                    .children(self.render_over(sidebar, panel, cx))
+            }
             Room::Sides => Self::follow_edges(line, cx)
                 .child(sidebar)
                 .child(main)
                 .children(panel),
         };
-        root.child(line)
+        root.child(line.id("page-and-sides").test_support())
             .children(window_chrome::drag_areas(cx))
             .children(window_chrome::caption_buttons(window, cx))
             .into_any_element()

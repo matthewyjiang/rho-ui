@@ -3,7 +3,9 @@ stops, or puts an error in the console. How to add one: docs/testing.md."""
 
 import hashlib
 import io
+import json
 import random
+import re
 from pathlib import Path
 
 import pytest
@@ -242,6 +244,18 @@ def test_a_page_behind_another_tab_sends_a_notification(page, daemon):
     page.wait("the session", lambda: page.says("Done."))
 
 
+@on_a_phone
+def test_a_page_that_is_back_in_front_says_its_session_is_seen(page, daemon):
+    open_session_on_a_phone(page)
+    page.wait("the open told", lambda: daemon.sights("tally") == 1)
+    daemon.start_turn("tally")
+    daemon.finish_turn("tally")
+    page.wait("the turn's end told", lambda: daemon.sights("tally") == 2)
+    page.leave()
+    page.tab.bring_to_front()
+    page.wait("the return told, with nothing Done", lambda: daemon.sights("tally") == 3)
+
+
 def test_two_tabs_keep_each_others_settings(page, second_page, machine):
     settings = machine.home / ".config/rho-ui/settings"
     # A page takes no news while Settings is open, so each has an old copy.
@@ -260,6 +274,35 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
     assert not page.keyboard_is_up()
     page.tap("input-state")  # The composer's text: its middle has buttons.
     page.wait("the keyboard", page.keyboard_is_up)
+
+
+@on_a_phone
+def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
+    # As iOS can leave one once its keyboard is gone, whatever its styles say.
+    page.tab.evaluate("""() => {
+        const below = document.createElement("div");
+        below.style.height = "50px";
+        document.documentElement.append(below);
+        scrollTo(0, 50);
+    }""")
+    assert page.tab.evaluate("scrollY") == 50
+    # The body cuts off what is under it.
+    ends = """() => {
+        const [app, body] = ["canvas", "body"].map((of) => document.querySelector(of).getBoundingClientRect());
+        return [app.top, body.bottom - app.bottom];
+    }"""
+    page.wait("the app to fit in what shows", lambda: page.tab.evaluate(ends) == [0, 0])
+
+
+@on_a_phone
+def test_a_phone_on_its_side_keeps_the_phones_layout(page):
+    page.tab.set_viewport_size({"width": 844, "height": 390})
+    page.wait("the page on its side", lambda: page.find("toggle-sidebar") and page.tab.evaluate("innerWidth") == 844)
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    # The desktop's would stay beside it.
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
 
 
 @on_a_phone
@@ -294,6 +337,26 @@ def test_a_word_composed_again_is_replaced(page):
     page.wait("the text", lambda: page.value("composer").endswith("word"))
     assert page.value("composer") == "say the word"
 
+    # And one corrected and composed again before the browser's next frame,
+    # with which it says where the caret is.
+    page.tab.evaluate("""async () => {
+        const box = document.activeElement;
+        const send = (event, type, data) =>
+            box.dispatchEvent(new event(type, { data, inputType: "insertCompositionText", isComposing: true }));
+        box.setSelectionRange(4, 7);
+        await new Promise((heard) => document.addEventListener("selectionchange", () => setTimeout(heard), { once: true }));
+        document.execCommand("insertText", false, "hat");
+        box.setSelectionRange(4, 7);
+        send(CompositionEvent, "compositionstart", "hat");
+        send(CompositionEvent, "compositionupdate", "that");
+        send(InputEvent, "beforeinput", "that");
+        box.setRangeText("that", 4, 7, "end");
+        send(InputEvent, "input", "that");
+        send(CompositionEvent, "compositionend", "that");
+    }""")
+    page.wait("the word", lambda: "that" in page.value("composer"))
+    assert page.value("composer") == "say that word"
+
 
 def test_text_without_a_key_follows_pasted_windows_lines(page):
     open_session(page)
@@ -313,6 +376,217 @@ def test_text_without_a_key_follows_pasted_windows_lines(page):
     page.wait("the selection", lambda: page.selected() == whole)
     page.tab.evaluate("document.execCommand('copy')")
     page.wait("the copy", lambda: page.clipboard() == whole)
+
+
+@on_a_phone
+def test_a_phones_keyboard_types_and_corrects_in_the_agents_browser(page, daemon):
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-browser")
+    tab = {"tab": "tab-1", "title": "Sign in", "url": "https://acme.test/login", "loading": False}
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "agent"}))
+    page.wait("the page", lambda: page.find("browser-frame"))
+    page.tap("browser-frame")
+    page.tap("browser-take-over")
+    page.wait("the button", lambda: page.find("browser-keyboard"))
+    page.tap("browser-frame")
+    page.wait_still("the page", lambda: page.find("browser-frame"))
+    assert not page.keyboard_is_up(), "a tap may be on a link"
+
+    page.tap("browser-keyboard")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(336)
+
+    def field(text):
+        """What the page's field holds, that had "me" in it."""
+        for typed in daemon.typed_in_browser():
+            text = text[:-1] if typed == "Backspace" else text + typed
+        return text
+
+    holds = lambda text: page.wait(f"{text!r}", lambda: field("me") == text)
+    # The keyboard knows of no text in it.
+    page.wait("something to delete", page.boxed)
+    page.press("Backspace")
+    holds("m")
+    # Android's keyboards compose on from a word they find at the caret.
+    found = re.search(r"\w*$", page.boxed())[0]
+    page.compose_over_last(found, found + "teh")
+    holds("mteh")
+    page.replace_last("teh", "the")
+    holds("mthe")
+    # As some keyboards correct a word: by composing it again.
+    page.compose_over_last("the", "then")
+    holds("mthen")
+    page.press("Backspace")
+    holds("mthe")
+    # A tap that moves the page's caret ends a word half composed, in its field.
+    page.compose("matt")
+    page.tap("browser-frame")
+    holds("mthematt")
+    assert page.keyboard_is_up()
+    page.insert("x")
+    holds("mthemattx")
+    # The caret may be elsewhere once the page moves, as after that tap: the
+    # keyboard finds no word of before to correct.
+    tab["url"] = "https://acme.test/login?next"
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "user"}))
+    page.wait("the word forgotten", lambda: "x" not in page.boxed())
+    assert "matt" not in page.boxed()
+    page.compose("yz")
+
+    page.tap("browser-keyboard")
+    page.wait("the keyboard to go", lambda: not page.keyboard_is_up())
+    page.cover(0)
+    holds("mthemattxyz")
+    page.tap("browser-url-field")
+    page.wait("the address's keyboard", page.keyboard_is_up)
+
+    # So does hiding the page.
+    page.tap("browser-keyboard")
+    page.wait("something to compose in", page.boxed)
+    page.compose("!")
+    page.tap("toggle-right-panel")
+    holds("mthemattxyz!")
+
+
+@on_a_phone
+def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    # Another app in front and back again leaves a word of ours whole.
+    page.compose("mat")
+    page.leave()
+    page.tab.bring_to_front()
+    page.insert("t")
+    page.wait("the word", lambda: page.value("composer") == "matt")
+
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-browser")
+    tab = {"tab": "tab-1", "title": "Sign in", "url": "https://acme.test/login", "loading": False}
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "user"}))
+    page.wait("the button", lambda: page.find("browser-keyboard"))
+    page.tap("browser-frame")
+    page.tap("browser-keyboard")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(336)
+    typed = lambda *what: page.wait(f"{what}", lambda: daemon.typed_in_browser() == list(what))
+
+    # A user name and then a password, each with a tap on the next field.
+    page.composes_on("start", "mat")
+    page.tap("browser-frame")
+    typed("mat")
+    page.composes_on("matt", "end", "start", "s3")
+    typed("mat")
+    page.tap("browser-frame")
+    typed("mat", "s3")
+    page.composes_on("s3cret", "end", "start", "next", "end")
+    typed("mat", "s3", "next")
+
+    page.composes_on("start", "la")
+    page.tap("browser-url-field")
+    typed("mat", "s3", "next", "la")
+    page.composes_on("last", "end")
+    page.type("a")
+    page.wait("the address", lambda: (page.value("browser-url-field") or "").endswith("a"))
+    assert page.value("browser-url-field") == "a"
+
+    page.composes_on("start", "b")
+    page.tap("browser-keyboard")
+    page.frame()
+    page.composes_on("bc", "end", "start", "go", "end")
+    typed("mat", "s3", "next", "la", "go")
+
+
+@pytest.mark.parametrize("browser", ["Safari", "Chromium"])
+def test_a_word_half_composed_stays_out_of_the_next_field(page, browser):
+    open_session(page)
+    if browser == "Safari":
+        page.composes_on("start", "sec")
+    else:
+        page.compose("sec")
+    page.wait("the word", lambda: page.value("composer") == "sec")
+    page.press("Mod+Shift+f")
+    page.wait("the search", lambda: page.value("dialog") == "")
+    if browser == "Safari":
+        page.composes_on("secret", "end")
+    else:
+        # The composition is over once the text box holds the search's text.
+        page.wait("the word to end", lambda: page.boxed() == "")
+    page.insert("y")
+    page.wait("the letter", lambda: "y" in page.value("dialog"))
+    assert page.value("dialog") == "y"
+    assert page.value("composer") == "sec"
+
+
+def test_a_word_half_composed_stays_out_of_the_next_file(page, machine):
+    for name in ("one", "two"):
+        (machine.folder / f"{name}.txt").write_text(name)
+
+    def show(name, text):
+        page.click(f"files-entry-{name}.txt")
+        page.wait(name, lambda: page.value("files-text") == text)
+        left, top, *_ = page.wait_still("its text", lambda: page.find("files-text"))["box"]
+        page.tab.mouse.click(left + 150, top + 12)
+        page.frame()
+
+    open_session(page, "files")
+    show("one", "one")
+    page.wait("the caret", lambda: page.boxed() == "one" and page.caret() == 3)
+    page.composes_on("start", "mat")
+    page.wait("the word", lambda: page.value("files-text") == "onemat")
+    show("two", "two")
+    page.composes_on("matt", "end")
+    page.insert("x")
+    page.wait("the letter", lambda: "x" in page.value("files-text"))
+    assert page.value("files-text") == "twox"
+    show("one", "onemat")
+
+
+@pytest.mark.parametrize("computer", ["ipad"], indirect=True)
+def test_a_word_begun_with_no_field_in_use_goes_on_in_the_message(page):
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    # From a keyboard of its own: the message box takes the focus as it begins.
+    page.composes_on("start", "k")
+    page.wait("the message box", page.keyboard_is_up)
+    page.frame()
+    page.composes_on("ka", "end")
+    page.wait("the word", lambda: page.value("composer") == "ka")
+
+
+@on_a_phone
+def test_a_tap_amid_a_word_keeps_it(page):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.type("one ")
+    page.compose("two")
+    page.wait("the word", lambda: page.value("composer") == "one two")
+    # No keyboard covers the page, as with a floating one.
+    left, top, *_ = page.find("composer")["box"]
+    page.tab.touchscreen.tap(left + 18, top + 24)
+    page.wait("the caret at the start", lambda: page.caret() == 0)
+    page.compose("new")
+    page.browser_tab.send("Input.insertText", {"text": "new"})
+    page.wait("the next word", lambda: "new" in page.value("composer"))
+    assert page.value("composer") == "newone two"
+
+
+def test_a_word_ends_as_the_text_it_was_converted_to(page):
+    open_session(page)
+    # Safari may tell of the text chosen only as the word ends.
+    page.tab.evaluate("""addEventListener("compositionupdate", (event) => {
+        if (event.data === "仮名") event.stopImmediatePropagation();
+    }, true)""")
+    page.compose("kana")
+    page.wait("the letters", lambda: page.value("composer") == "kana")
+    page.browser_tab.send("Input.insertText", {"text": "仮名"})
+    page.type("!")
+    page.wait("the end", lambda: page.value("composer").endswith("!"))
+    assert page.value("composer") == "仮名!"
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
@@ -344,6 +618,21 @@ def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machin
     page.wait("the session", lambda: page.says("Done."))
     assert daemon.updates() == 1
     assert "update" not in (machine.home / "rho-runs").read_text().splitlines(), "rho update never ran"
+
+
+def test_coming_back_to_the_tab_reaches_a_daemon_that_was_gone(network, page, machine):
+    page.open(network.url)
+    open_session(page)
+    page.type("half a thought")
+    with machine.daemon_lost() as times_asked:
+        with network.lost():
+            page.wait("the notice", lambda: page.find("link-notice"))
+            page.hold_waits()
+        # The page waits no more after the try this begins.
+        page.wait("a try", lambda: page.come_back() or times_asked())
+    # More than once, as one return leaves a try that just began to finish.
+    page.wait("the notice to go", lambda: page.come_back() or not page.find("link-notice"))
+    assert page.value("composer") == "half a thought"
 
 
 def test_a_file_is_downloaded_whole(page, machine):

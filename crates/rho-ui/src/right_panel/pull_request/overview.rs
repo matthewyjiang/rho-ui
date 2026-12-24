@@ -11,7 +11,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
 use rho_ui_core::{
-    session_list::{Check, Naming, TreePr, Urgency},
+    session_list::{Check, Naming, Note, TreePr, Urgency},
     set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
 };
 
@@ -38,7 +38,7 @@ pub(super) struct Overview {
 /// What a list or board over several sessions folds into a line.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Fold {
-    /// The drafts with nothing failing.
+    /// The drafts that nothing blocks.
     Drafts,
     /// Those whose summary couldn't be read.
     Unread,
@@ -479,15 +479,17 @@ fn title<'a>(pr: &TreePr<'a>) -> &'a str {
     }
 }
 
-/// How a PR's row says `check`, in the Agents tab's words.
-fn check_shown(check: Check, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
+/// How a PR's row says `note`, its checks in the Agents tab's words.
+fn note_shown(note: Note, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
     let theme = cx.theme();
     let muted = theme.muted_foreground;
-    match check {
-        Check::Failing => ("CI failing", Lucide::CircleX, theme.danger),
-        Check::Running => ("CI running", Lucide::CircleDashed, muted),
-        Check::Passed => ("CI passed", Lucide::CircleCheck, theme.success),
-        Check::Unknown => ("CI unknown", Lucide::CircleQuestionMark, muted),
+    match note {
+        Note::Checks(Check::Failing) => ("CI failing", Lucide::CircleX, theme.danger),
+        Note::Checks(Check::Running) => ("CI running", Lucide::CircleDashed, muted),
+        Note::Checks(Check::Passed) => ("CI passed", Lucide::CircleCheck, theme.success),
+        Note::Checks(Check::Unknown) => ("CI unknown", Lucide::CircleQuestionMark, muted),
+        Note::Conflicts => ("Conflicts", Lucide::TriangleAlert, theme.warning),
+        Note::Ready => ("Ready to merge", Lucide::GitMerge, theme.success),
     }
 }
 
@@ -507,10 +509,10 @@ fn retry_helps(trouble: &PullRequestTrouble) -> bool {
 /// How a PR's row is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
-    /// Its state, name, CI and session on one line.
+    /// Its state, name, note and session on one line.
     Row,
     /// In a lane that says its state, too narrow for all that: its session
-    /// has a line of its own, and its CI wraps.
+    /// has a line of its own, and its note wraps.
     Card,
 }
 
@@ -546,10 +548,10 @@ fn retry_button(
         }))
 }
 
-/// A row's state, name and `check`.
+/// A row's state, name and `note`.
 fn state_line(
     row: &PrRow<'_>,
-    check: Option<(&'static str, Lucide, gpui_kit::Hsla)>,
+    note: Option<(&'static str, Lucide, gpui_kit::Hsla)>,
     cx: &App,
 ) -> Div {
     let PrRow { pr, shape, .. } = *row;
@@ -581,7 +583,7 @@ fn state_line(
                 .gap_x_2()
                 .child(div().min_w_0().truncate().child(name)),
         })
-        .when_some(check, |this, (words, icon, color)| {
+        .when_some(note, |this, (words, icon, color)| {
             this.when(shape == Shape::Row, |this| this.child("·"))
                 .child(
                     h_flex()
@@ -595,7 +597,7 @@ fn state_line(
         .when(is_stale, |this| this.child("· Stale"))
 }
 
-/// A PR's row, which opens it: its title, state, name and CI. One whose
+/// A PR's row, which opens it: its title, state, name and note. One whose
 /// summary couldn't be read says why, beside Retry where that may help.
 pub(super) fn card(
     row: &PrRow<'_>,
@@ -614,9 +616,9 @@ pub(super) fn card(
     let why = pr
         .link
         .and_then(|link| link_trouble(link, &session.machine));
-    let check = pr.standing.check.map(|check| check_shown(check, cx));
+    let note = pr.standing.note.map(|note| note_shown(note, cx));
     let mut label = format!("{}  {title} · {state}", full_name(&id));
-    if let Some((words, ..)) = check {
+    if let Some((words, ..)) = note {
         label.push_str(" · ");
         label.push_str(words);
     }
@@ -638,7 +640,7 @@ pub(super) fn card(
         Shape::Row => (whose, None),
         Shape::Card => (None, whose),
     };
-    let line = state_line(row, check, cx).when_some(beside, |this, whose| {
+    let line = state_line(row, note, cx).when_some(beside, |this, whose| {
         this.w_full()
             .min_w_0()
             .child("·")

@@ -147,6 +147,7 @@ pub(super) fn away(machines: &Machines, machine: &MachineId, cx: &App) -> &'stat
     match machines.presence(machine, KnownDaemons::of(machine, cx).as_ref()) {
         Presence::Asleep(_) => "Asleep",
         Presence::Down(Connection::Stopped) => "Stopped",
+        Presence::NoRho => "Rho isn't running",
         Presence::Online | Presence::UnreachableSince(_) | Presence::Down(_) => "Unreachable",
     }
 }

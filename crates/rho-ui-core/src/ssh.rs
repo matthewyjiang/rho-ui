@@ -213,7 +213,7 @@ pub(crate) async fn connect(
     // The one place a failure past signing in is told apart: the link
     // failed under the script or the handshake.
     let (client, notifications, hello, setup) = reached.await.map_err(|error| match error {
-        DaemonError::Unreachable(why)
+        DaemonError::Unreachable(why) | DaemonError::NotRunning(why)
             if connection.is_closed() || connection.pulse().is_stalled() =>
         {
             DaemonError::Offline(why)

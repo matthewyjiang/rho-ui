@@ -26,9 +26,8 @@ use crate::{
     settings_view::{
         configured::Spot,
         controls::Open,
-        file_dialog::{
-            Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox, DISCONNECTED,
-        },
+        file_dialog::{Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox},
+        settle::DISCONNECTED,
     },
     words::size,
 };

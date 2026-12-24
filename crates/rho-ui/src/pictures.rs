@@ -330,6 +330,29 @@ impl Pictures {
         }
     }
 
+    /// The picture at `src` in text `entry` was read, but doesn't decode. One
+    /// from the web may load whole the next time.
+    fn refuse(&mut self, entry: usize, src: &str, cx: &mut Context<'_, Self>) {
+        let Some(load) = self.loads.get_mut(&(entry, src.to_owned())) else {
+            return;
+        };
+        let Load::Read(preview) = load else {
+            return;
+        };
+        let why = "Its image data doesn't decode.".into();
+        *load = match &mut self.source {
+            Source::Files(_) => Load::Failed(why),
+            Source::Web(web) => {
+                // What `fetch` counted: a still, as a GIF with no frame
+                // that decodes was never read.
+                let (width, height) = preview.pixels();
+                web.decoded -= u64::from(width) * u64::from(height) * 4;
+                Load::Unread(why)
+            }
+        };
+        cx.emit(PictureRead { entry });
+    }
+
     /// Moves the pictures along by `added` entries, put before the first
     /// as older history loads.
     pub(crate) fn prepend(&mut self, added: usize) {
@@ -1028,6 +1051,8 @@ impl Plugin {
             Load::Read(preview) => {
                 let (widest, aspect) = wanted.room(preview.pixels(), window);
                 let image = preview.image();
+                let (pictures, entry, src) =
+                    (self.pictures.clone(), self.entry, wanted.src.clone());
                 let shown = div()
                     .w_full()
                     .max_w(widest)
@@ -1035,7 +1060,14 @@ impl Plugin {
                     .rounded(theme.radius)
                     .overflow_hidden()
                     .child(
-                        decoded::near(move || {
+                        decoded::near(move |window, cx| {
+                            if decoded::fails(&image, window, cx) {
+                                // Once this frame is drawn, as its row's
+                                // height changes.
+                                cx.defer(move |cx| {
+                                    pictures.update(cx, |it, cx| it.refuse(entry, &src, cx));
+                                });
+                            }
                             decoded::playing(&image, |img| img).into_any_element()
                         })
                         .size_full(),

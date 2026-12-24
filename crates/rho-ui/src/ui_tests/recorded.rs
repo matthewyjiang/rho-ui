@@ -25,7 +25,7 @@ const LOCAL: &str = include_str!("../../tests/fixtures/recorded/local.jsonl");
 const WORKSTATION: &str = include_str!("../../tests/fixtures/recorded/workstation.jsonl");
 
 /// Scrolls the transcript of `entries` entries up to its first turn's
-/// "Worked for" line, a page at a time over a reply or step whose middle is
+/// line, a page at a time over a reply or step whose middle is
 /// on screen: the list measures the rows it scrolls to as it goes.
 fn scroll_to_top(ui: &mut Harness, entries: usize) {
     // Replies first: an open step's diff scrolls by itself.
@@ -166,7 +166,7 @@ fn open_recorded(
 }
 
 /// A turn a real rho daemon ran, recorded as it streamed, replays whole
-/// from the fake daemon: its work folds behind "Worked for" and opens to a
+/// from the fake daemon: its work folds behind a line that sums it up and opens to a
 /// line per step, and its edit opens to the diff its live card had, which
 /// rho's saved transcripts don't keep. The Diff panel shows the change the
 /// turn left in its folder, and the sidebar lists both machines' sessions.
@@ -185,7 +185,7 @@ fn a_recorded_session_replays_with_its_work() {
     ui.wait_for_session("the recorded turn", |session| {
         !session.is_replaying() && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
-    // "Worked for" takes the daemon's times: they agree with how long the
+    // The turn's time is by the daemon's times: they agree with how long the
     // turn ran, from its start to its end, to a second.
     let worked = turn_took(&mut ui, 0).expect("the recorded turn's time");
     let ran = Duration::from_millis(turn.took_ms);
@@ -196,7 +196,6 @@ fn a_recorded_session_replays_with_its_work() {
     let entries = ui.session().entries().to_vec();
     scroll_to_top(&mut ui, entries.len());
     ui.toggle_turn("worked-0");
-    // The run of work opens from its first entry's summary line.
     let runs: Vec<String> = (0..entries.len()).map(|ix| format!("work-{ix}")).collect();
     ui.wait_until("the turn's work", |window, _, _| {
         runs.iter().any(|run| is_visible(window, run.clone()))
@@ -209,7 +208,7 @@ fn a_recorded_session_replays_with_its_work() {
             .expect("a run shows")
             .clone();
     });
-    ui.act(|window, cx| window.within(run).click("work-summary", cx));
+    ui.list_steps(run);
     ui.cx.advance_clock(Duration::from_secs(1));
     // The first edit, as its live card drew it: lines added and removed.
     let edit = entries

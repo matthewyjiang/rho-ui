@@ -25,7 +25,7 @@ def walk(page, name):
     else:
         width, height = view.get("window", [1200, 1600])  # As the desktop's, TALL.
         page.tab.set_viewport_size({"width": width, "height": height})
-        page.wait(f"{name} at its size", lambda: (page.find("sidebar") or {"box": [0] * 4})["box"][3] == height)
+        page.wait(f"{name} at its size", lambda: (page.find("page-and-sides") or {"box": [0] * 4})["box"][2:] == [width, height])
 
     within = {view["within"]} if "within" in view else set()
 

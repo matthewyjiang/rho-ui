@@ -4,6 +4,7 @@
 pub mod agent_settings;
 mod app_offer;
 mod background;
+mod became;
 mod bridge;
 mod browser_step;
 mod child;
@@ -69,6 +70,7 @@ pub mod usage;
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+pub use became::Became;
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
@@ -81,8 +83,8 @@ pub use completion::{
     mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
 };
 pub use connection::{
-    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, REDIAL_WAIT,
-    RETRY_WAIT_MOST,
+    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, DAEMON_RESTART_TIMEOUT,
+    REDIAL_WAIT, RESTART_DEADLINE, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 pub use daemon::uploads::{
@@ -137,8 +139,8 @@ pub use link::Link;
 pub use machine::{MachineId, Place, SessionKey, LOCAL};
 pub use marks::{provider_mark, Mark};
 pub use mcp_draft::{
-    paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
-    PasteError,
+    paste as paste_mcp_config, stored_names, DraftProblem, DraftSource, DraftValue, McpRuns,
+    McpServerDraft, PasteError,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use oauth_redirect::RedirectListener;

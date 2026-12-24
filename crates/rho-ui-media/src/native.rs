@@ -21,6 +21,9 @@ impl Packet {
 struct Track {
     packets: *const Packet,
     count: usize,
+    places: *const usize,
+    slots: *const usize,
+    shown: usize,
     config: Packet,
     sps: Packet,
     pps: Packet,
@@ -49,13 +52,16 @@ unsafe extern "C" fn entered(context: *const c_void, step: *const c_char) {
     progress::enter(job.stream, step.to_str().unwrap_or("unknown"));
 }
 
-fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8], job: &Job<'_>) -> Track {
+fn track(packets: &[Packet], config: &[u8], job: &Job<'_>) -> Track {
     Track {
         packets: packets.as_ptr(),
         count: packets.len(),
+        places: std::ptr::null(),
+        slots: std::ptr::null(),
+        shown: 0,
         config: Packet::new(config),
-        sps: Packet::new(sps),
-        pps: Packet::new(pps),
+        sps: Packet::new(&[]),
+        pps: Packet::new(&[]),
         context: std::ptr::from_ref(job).cast(),
         cancelled,
         entered,
@@ -81,7 +87,6 @@ unsafe extern "C" {
     fn rho_media_decode(
         width: u16,
         height: u16,
-        period: usize,
         track: Track,
         output: *mut c_void,
         error: *mut OutputError,
@@ -95,7 +100,11 @@ fn packets(slices: &[&[u8]]) -> Vec<Packet> {
 pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> Result<(), Error> {
     let frames = packets(&movie.video);
     let pixels = usize::from(movie.width) * usize::from(movie.height);
-    if dest.len() != pixels * 3 / 2 * frames.len() {
+    let timeline = &movie.timeline;
+    if dest.len() != pixels * 3 / 2 * timeline.starts.len() {
+        return Err(Error::Invalid);
+    }
+    if timeline.places.len() != frames.len() {
         return Err(Error::Invalid);
     }
     let job = Job {
@@ -104,20 +113,22 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
     };
     progress::enter(job.stream, "adapter");
     let mut error = OutputError::default();
-    // SAFETY: all packet storage lives through this synchronous call, and
-    // dest has room for one packed NV12 frame per packet (native/media.h).
+    let track = Track {
+        places: timeline.places.as_ptr(),
+        slots: timeline.slots.as_ptr(),
+        shown: timeline.starts.len(),
+        sps: Packet::new(movie.avcc.sps),
+        pps: Packet::new(movie.avcc.pps),
+        ..track(&frames, movie.avcc.record, &job)
+    };
+    // SAFETY: all packet storage and tables live through this synchronous
+    // call. There is one place per packet and one slot per place, and dest
+    // has room for one packed NV12 frame per slot (native/media.h).
     let result = unsafe {
         rho_media_decode(
             movie.width,
             movie.height,
-            movie.samples_per_frame,
-            track(
-                &frames,
-                movie.avcc.record,
-                movie.avcc.sps,
-                movie.avcc.pps,
-                &job,
-            ),
+            track,
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -146,8 +157,7 @@ pub(super) fn audio(
         rho_media_decode(
             0,
             0,
-            1024,
-            track(&samples, audio.config, &[], &[], &job),
+            track(&samples, audio.config, &job),
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )

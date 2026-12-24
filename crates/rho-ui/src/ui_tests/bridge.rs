@@ -12,6 +12,7 @@ use rho_ui_core::{
 
 use super::add_setup::leave_setup;
 use super::machines::{inspect_machine, open_add_machine};
+use super::updates::offer_app_update;
 use super::*;
 use crate::machines::Reach;
 
@@ -709,6 +710,7 @@ fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
 /// A bridge daemon that refused rho-ui's hello for being older still
 /// updates rho over that connection. Busy, it restarts onto the new rho
 /// once its tasks end, which the row says; then rho-ui connects to it.
+/// rho-ui's own update, in the same run, doesn't wait for those tasks.
 #[test]
 fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     let remote = remote(HostMethods::Served);
@@ -738,7 +740,22 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     });
     ui.shot("older");
 
-    ui.click("machine-rho-update-devbox");
+    let (installs, _restarts) = offer_app_update(&mut ui, None);
+    close_dialogs(&mut ui);
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    ui.click("update-one-devbox");
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    ui.wait_until("the countdown", |window, cx, app| {
+        matches!(entry(app, cx), Some(UpdatesEntry::Restarting { .. }))
+            && window.find("update-state-devbox").label() == Some("Restarts when 2 tasks end")
+    });
+    ui.shot("countdown");
+
+    close_dialogs(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     let waits = format!("{NEWER} · restarts when 2 tasks end");
     ui.wait_until(&waits, |window, _, _| {
         window

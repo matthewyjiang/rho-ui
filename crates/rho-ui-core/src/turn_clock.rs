@@ -1,6 +1,6 @@
-//! Which of a transcript's turns runs, and since when, for its header:
-//! "Working for 38s". Once a turn ends, its "Worked for" comes from the
-//! daemon's times ([`crate::Timeline::worked`]). [`TurnInstant`] is the
+//! Which of a transcript's turns runs, and since when, for the
+//! time beside what it does. Once a turn ends, how long it worked comes from
+//! the daemon's times ([`crate::Timeline::worked`]). [`TurnInstant`] is the
 //! clock both run on, and a turn's waits too, such as a retry's
 //! ([`crate::Delay::Retrying`]).
 
@@ -178,6 +178,13 @@ impl TurnClock {
         self.running.map(|running| running.since)
     }
 
+    /// Whether the running turn's prompt is in older history not loaded yet.
+    #[must_use]
+    pub fn began_in_older_history(&self) -> bool {
+        self.running
+            .is_some_and(|running| running.opened == Opened::Older)
+    }
+
     /// Whether `turn` is over: every turn before the running one, and every
     /// turn while none runs.
     #[must_use]
@@ -290,15 +297,18 @@ impl TurnClock {
     /// opens a turn of its own, as it will when the session replays: the
     /// turn it joined ends, and the running one is `turn`, timed from
     /// `now`. A wake that opens the running turn itself joins none.
-    /// Returns the joined turn.
+    /// Returns the joined turn, unless its prompt is in older history: it
+    /// has no index until a page brings it.
     pub fn split(&mut self, turn: usize, now: TurnInstant) -> Option<usize> {
-        let joined = self.running.filter(|running| running.turn < turn)?;
+        let joined = self
+            .running
+            .filter(|running| running.turn < turn || running.opened == Opened::Older)?;
         self.running = Some(Running {
             turn,
             since: now,
             opened: Opened::Loaded,
         });
-        self.ended(joined)
+        self.ended(joined).filter(|&joined| joined < turn)
     }
 
     /// `running`'s turn, if the clock counts it.
@@ -393,6 +403,30 @@ mod tests {
                 "{case}"
             );
         }
+    }
+
+    /// A steer ends a turn whose prompt is in older history too, and keeps
+    /// its own place and time once a page brings that prompt.
+    #[test]
+    fn a_steer_ends_a_turn_that_began_in_older_history() {
+        let attach = TurnInstant::now();
+        let mut clock = TurnClock::default();
+        clock.attached(Some(10 * MINUTE), attach);
+        clock.caught_up(TurnState::Running, attach);
+        assert!(clock.began_in_older_history());
+
+        let steered = later(attach, 60, 60);
+        clock.extend(1);
+        assert_eq!(clock.split(0, steered), None);
+        assert!(!clock.began_in_older_history());
+        assert_eq!(clock.running_since(), Some(steered));
+
+        clock.prepend(2);
+        assert!(clock.is_finished(1), "the steered turn ended");
+        assert_eq!(
+            clock.caught_up(TurnState::Idle, steered),
+            Some(TurnChange::Ended(Some(2)))
+        );
     }
 
     /// A wait counts down through the time the device slept, which only

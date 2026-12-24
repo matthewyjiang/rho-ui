@@ -107,12 +107,13 @@ pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     confirm::{Confirmation, Stakes},
     design::{space, CHROME, PANE_INSET, TOOL},
+    failure,
     machines::{Place, SessionKey},
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
     row_keys::RowKey,
-    session_view::{SessionEvent, SessionView},
+    session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
     status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
@@ -141,6 +142,10 @@ pub(crate) const MIN_PANE_REMS: f32 = 30.;
 /// A tab's size in the header, and its +. Tabs carry labels, so they stay a
 /// size under the header's controls, to fit more of them.
 const TAB: Size = Size::Small;
+
+/// The widest the tooltip of a greyed-out surface gets before it wraps: 320
+/// px at the default scale, inside a phone's screen.
+const REFUSED_TIP_REMS: f32 = 20.;
 
 /// What the panel can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2018,15 +2023,32 @@ impl RightPanel {
                         .child(Icon::new(surface.icon()).small().flex_shrink_0())
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 );
-            let row = match refused.clone() {
-                Some(why) => row
-                    .disabled(true)
-                    .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
-                None => row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick(surface, window, cx);
-                })),
-            };
-            rows.push(row.into_any_element());
+            rows.push(match refused.clone() {
+                Some(why) => {
+                    let said = why.clone();
+                    let row = row.disabled(true).tooltip(move |window, cx| {
+                        Tooltip::new(why.clone())
+                            .max_w(rems(REFUSED_TIP_REMS))
+                            .build(window, cx)
+                    });
+                    // Kit's disabled row takes no click. A finger can't rest
+                    // on it for the tooltip, so a tap says why.
+                    div()
+                        .id(SharedString::from(format!("refused-{}", surface.id())))
+                        .on_click(move |_, window, cx| {
+                            if window.last_input_was_touch() {
+                                failure::explain(said.clone(), window, cx);
+                            }
+                        })
+                        .child(row)
+                        .into_any_element()
+                }
+                None => row
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick(surface, window, cx);
+                    }))
+                    .into_any_element(),
+            });
         }
         v_flex()
             .id("panel-surface-list")
@@ -2039,7 +2061,7 @@ impl RightPanel {
     }
 
     /// What `tab`'s surface shows of `set`'s session.
-    fn render_surface(set: &TabSet, tab: &Tab, cx: &App) -> AnyElement {
+    fn render_surface(set: &TabSet, tab: &Tab, window: &Window, cx: &App) -> AnyElement {
         match tab {
             // The session on screen is open.
             Tab::Background => set.view.upgrade().map_or_else(
@@ -2056,7 +2078,9 @@ impl RightPanel {
             Tab::History(history) => history.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
-            Tab::SideChat { view, .. } => view.clone().into_any_element(),
+            Tab::SideChat { view, .. } => {
+                under_live(view, window, cx).size_full().into_any_element()
+            }
         }
     }
 }
@@ -2179,7 +2203,7 @@ impl Render for RightPanel {
         let body = match self.set() {
             None => message("No session open.", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {
-                Some(tab) => Self::render_surface(set, tab, cx),
+                Some(tab) => Self::render_surface(set, tab, window, cx),
                 None => self.render_list(set, cx).into_any_element(),
             },
         };

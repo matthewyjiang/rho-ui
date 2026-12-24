@@ -518,8 +518,8 @@ pub use host::{
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
-    McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
-    MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
+    McpFault, McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO,
+    MCP_INTRO_TEXT, MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_login::{MCP_AUTHORIZE_URL, MCP_SIGN_IN_URL};
 pub use mcp_probe::{Probed, PROBE_TOOLS};
@@ -744,7 +744,8 @@ pub fn refused_start(cost: RestartCost) -> String {
 /// for tests that stand in a fake `rho` or the like. A handle written through
 /// this process would leak into the processes other tests spawn meanwhile,
 /// until they exec, and running the file then fails with "Text file busy"
-/// (ETXTBSY).
+/// (ETXTBSY). So does writing to a program that is running, so the new one
+/// is written beside `path` and renamed over it.
 ///
 /// # Panics
 ///
@@ -753,7 +754,10 @@ pub fn write_program(path: &Path, text: &str) {
     let status = std::process::Command::new("sh")
         .args([
             "-c",
-            r#"printf '%s' "$1" > "$2" && chmod 755 "$2""#,
+            r#"new=$2.$$
+printf '%s' "$1" > "$new" && chmod 755 "$new" && mv -f "$new" "$2" && exit
+rm -f "$new"
+exit 1"#,
             "sh",
             text,
         ])
@@ -1724,6 +1728,52 @@ impl FakeDaemon {
         }
     }
 
+    /// Ends session `id`'s turn with a batch of `reads` parallel calls, as
+    /// rho replays one whose results came apart from their
+    /// calls: every call opens, then each result follows without naming its
+    /// call, saved as it comes. The turn's cancel stops the last.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn read_in_parallel(&self, id: &str, reads: usize) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        let call = |n: usize| ToolCallId::new(format!("read-{n}"));
+        let shown = |n: usize, status| {
+            let path = format!("src/part_{n}.rs");
+            let header = ToolHeader::call("read_file", Some(path));
+            card(status, ToolFamily::FileCommand, header)
+        };
+        for n in 0..reads {
+            session.tool(
+                &call(n),
+                (&format!("read_file(src/part_{n}.rs)"), ToolKind::Read),
+                ToolStatus::InProgress,
+                Vec::new(),
+                shown(n, ToolStatus::InProgress),
+            );
+        }
+        for n in 0..reads.saturating_sub(1) {
+            session.publish(SessionEvent::tool_call(ToolCallUpdate {
+                id: call(n),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                raw_input: None,
+                content: Some(vec![text(&"let part = whole.split();\n".repeat(40))]),
+                locations: None,
+                display: Some(shown(n, ToolStatus::Completed).into()),
+            }));
+            let _ = session.save();
+        }
+        session.cancelled(&call(reads.saturating_sub(1)));
+        session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
+    }
+
     /// Prompts session `id` with `prompt` as the session that started it
     /// does through session control: rho gives that session a question its
     /// turn asks ([`rho_protocol::InputRequest::held_by`]).
@@ -1839,6 +1889,15 @@ impl FakeDaemon {
             .sessions
             .get(id)
             .map_or_default(|session| session.seen)
+    }
+
+    /// How many times clients said a person saw session `id`, Done or not.
+    pub fn sights(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .map_or(0, |session| session.sights)
     }
 
     /// The mark session `id` has saved, if it has one.
@@ -2861,6 +2920,8 @@ struct FakeSession {
     /// its job says: stamped as rho's are ([`Self::publish_as`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
+    /// How many `rho/session/seen` it got.
+    sights: usize,
     /// Who is behind its turn, as its job says; `None` until
     /// [`FakeDaemon::set_prompted_by`] says, as a daemon before rho 3.28.
     prompted_by: Option<rho_protocol::PromptedBy>,
@@ -3002,6 +3063,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
+            sights: 0,
             prompted_by: None,
             queue: None,
             worktree: None,
@@ -4342,6 +4404,9 @@ struct State {
     session_holds: usize,
     /// The MCP servers `rho/mcp/probe` tested, in order.
     probes: Vec<Probed>,
+    /// The write of an MCP server or its secret to fail, by how many are
+    /// made before it.
+    mcp_fault: Option<(usize, McpFault)>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
@@ -4594,6 +4659,7 @@ impl State {
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),
+            mcp_fault: None,
             upgrade: None,
             in_progress: 0,
             clients: None,
@@ -4754,5 +4820,42 @@ impl State {
         self.sessions
             .get_mut(id.as_str())
             .ok_or_else(|| RpcError::new(ErrorCode::SessionNotFound, format!("no session {id}")))
+    }
+}
+
+// Linux alone: macOS and Windows have other rules for a running program.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Command, Stdio},
+    };
+
+    /// Tests put another fake `rho` where the app may still run the last.
+    #[test]
+    fn a_running_program_is_written_over() {
+        let dir = tempfile::tempdir().expect("a folder");
+        // Not a script, which is only busy while it starts.
+        let program = dir.path().join("cat");
+        let copied = Command::new("cp").arg("/bin/cat").arg(&program).status();
+        assert!(copied.is_ok_and(|copied| copied.success()), "cp");
+        let mut running = Command::new(&program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the old program runs");
+
+        super::write_program(&program, "#!/bin/sh\necho new\n");
+
+        let next = Command::new(&program).output().expect("the new one runs");
+        assert_eq!(next.stdout, b"new\n");
+        let mut input = running.stdin.take().expect("its input");
+        input.write_all(b"old").expect("the old one still reads");
+        drop(input);
+        let mut said = String::new();
+        let mut output = running.stdout.take().expect("its output");
+        output.read_to_string(&mut said).expect("its answer");
+        assert_eq!(said, "old");
+        assert!(running.wait().expect("it ends").success());
     }
 }

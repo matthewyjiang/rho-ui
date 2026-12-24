@@ -16,13 +16,15 @@ mod view;
 use std::cell::Cell;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Window,
+use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
+use rho_ui_core::{
+    forge_host, Became, ForgeDraft, ForgeEditError, ForgeProblem, ForgeServer, ForgeVariable,
+    TableEntry,
 };
-use rho_ui_core::{forge_host, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable};
 
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
+use crate::settings_view::settle::{self, Reading, Saves, Settles, Trouble, DISCONNECTED};
 use crate::{forge::Forges, machines::MachineId};
 
 /// The dialog's width, in rems: room for a command line, as the MCP
@@ -41,13 +43,6 @@ pub(super) struct Where {
     pub(super) forges: Entity<Forges>,
 }
 
-/// Where the dialog stands.
-enum Phase {
-    /// Being filled in; why the last save didn't land, if it didn't.
-    Editing(Option<SharedString>),
-    Saving,
-}
-
 /// One variable an adapter gets.
 struct Row {
     /// Tells it from the others, for its elements' ids.
@@ -60,8 +55,8 @@ struct Row {
 /// The dialog's content.
 struct ForgeForm {
     target: Where,
-    /// The draft it opened on, which keeps the fields the form doesn't
-    /// show.
+    /// The draft it opened on, or that a save it lost the answer to left,
+    /// which keeps the fields the form doesn't show.
     base: ForgeDraft,
     host: Entity<InputState>,
     /// What was picked to serve the host ([`ForgeDraft::served_by`]).
@@ -70,7 +65,7 @@ struct ForgeForm {
     command: Entity<InputState>,
     variables: Vec<Row>,
     next_key: usize,
-    phase: Phase,
+    saves: Saves<ForgeDraft, ForgeEditError>,
     /// Whether Save was tried, after which every problem shows.
     tried: Tried,
     exit: Exit,
@@ -126,7 +121,81 @@ impl Leaves for ForgeForm {
     }
 
     fn is_saving(&self) -> bool {
-        matches!(self.phase, Phase::Saving)
+        self.saves.is_saving()
+    }
+
+    fn stop(&mut self) {
+        self.saves.stop();
+    }
+}
+
+impl Settles for ForgeForm {
+    type Sent = ForgeDraft;
+    type Now = Vec<TableEntry>;
+    type Base = ForgeDraft;
+    type Conflict = ForgeEditError;
+
+    const NOUN: &'static str = "forge";
+
+    fn saves(&mut self) -> &mut Saves<ForgeDraft, ForgeEditError> {
+        &mut self.saves
+    }
+
+    fn look(&self, _: &ForgeDraft, cx: &mut App) -> Option<Reading<Vec<TableEntry>>> {
+        let target = &self.target;
+        target
+            .forges
+            .update(cx, |forges, cx| forges.read_entries(&target.machine, cx))
+    }
+
+    fn became(
+        &self,
+        sent: &ForgeDraft,
+        now: Vec<TableEntry>,
+    ) -> Became<ForgeDraft, ForgeEditError> {
+        sent.became(&now)
+    }
+
+    fn go_on_from(
+        &mut self,
+        base: ForgeDraft,
+        sent: ForgeDraft,
+        _: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let edited = self.draft(cx) != sent;
+        self.base = base;
+        let target = &self.target;
+        target
+            .forges
+            .update(cx, |forges, cx| forges.follow_config(&target.machine, cx));
+        edited
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        // Now, or leaving the field later would look like an edit since.
+        self.host_from_url(window, cx);
+        let draft = self.draft(cx);
+        if !self.problems(&draft, cx).is_empty() {
+            // Over a save that was refused, whose host someone took.
+            exit::take_back(self, window, cx);
+            self.tried = Tried::Yes;
+            cx.notify();
+            return;
+        }
+        let target = &self.target;
+        let sent = draft.clone();
+        let answer = target
+            .forges
+            .update(cx, |forges, cx| forges.save(&target.machine, draft, cx));
+        match answer {
+            Some(answer) => {
+                settle::sent(self, answer, sent, window, cx, |this, (), _, window, cx| {
+                    exit::close(this, window, cx);
+                });
+            }
+            None => settle::say(self, Trouble::Refused(DISCONNECTED.into()), window, cx),
+        }
     }
 }
 
@@ -159,6 +228,7 @@ impl ForgeForm {
         );
         // Which hosts are taken.
         edits.push(cx.observe(&target.forges, |_, _, cx| cx.notify()));
+        edits.push(settle::follow(&target.forges, window, cx));
         let mut form = Self {
             target,
             server: base.server,
@@ -167,7 +237,7 @@ impl ForgeForm {
             command,
             variables: Vec::new(),
             next_key: 0,
-            phase: Phase::Editing(None),
+            saves: Saves::default(),
             tried: Tried::Not,
             exit: Exit::default(),
             linked,
@@ -206,9 +276,7 @@ impl ForgeForm {
 
     /// A field changed: why the last save didn't land no longer applies.
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
-        if let Phase::Editing(Some(_)) = self.phase {
-            self.phase = Phase::Editing(None);
-        }
+        self.saves.edited();
         cx.notify();
     }
 
@@ -274,43 +342,11 @@ impl ForgeForm {
 
     fn problems(&self, draft: &ForgeDraft, cx: &App) -> Vec<ForgeProblem> {
         let forges = self.target.forges.read(cx);
-        // Those that can't be read, the save says.
+        // Those that can't be read, the save says, and whether the host is
+        // taken by what an earlier one sent.
         let entries = forges.entries(&self.target.machine).unwrap_or_default();
+        let entries = if self.saves.may_land() { &[] } else { entries };
         draft.problems(|host| entries.iter().any(|entry| entry.key == host))
-    }
-
-    /// Sends the draft, unless it lacks something, which then shows.
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if matches!(self.phase, Phase::Saving) {
-            return;
-        }
-        let draft = self.draft(cx);
-        if !self.problems(&draft, cx).is_empty() {
-            self.tried = Tried::Yes;
-            cx.notify();
-            return;
-        }
-        let machine = &self.target.machine;
-        let task = self
-            .target
-            .forges
-            .update(cx, |forges, cx| forges.save(machine, draft, cx));
-        self.phase = Phase::Saving;
-        cx.notify();
-        // Kit drops the dialog's content once it closes; the save still
-        // answers to it.
-        let view = cx.entity();
-        cx.spawn_in(window, async move |_, cx| {
-            let saved = task.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let title = "Couldn't save the forge";
-                if let Some(why) = exit::answered(this, saved, title, window, cx) {
-                    this.phase = Phase::Editing(Some(why));
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 }
 

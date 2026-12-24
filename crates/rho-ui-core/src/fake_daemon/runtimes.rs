@@ -818,7 +818,14 @@ impl State {
         let missing = self.claude_missing(environment);
         let install =
             matches!(self.claude_adapter, ClaudeAdapter::Missing(_)).then_some(CLAUDE_INSTALL);
-        Ok(runtime_list(self.antigravity, self.devin, missing, install))
+        let mut listed = runtime_list(self.antigravity, self.devin, missing, install);
+        if !self.config.lists_auto() {
+            let rho = (listed.runtimes.iter_mut()).find(|info| info.runtime == AgentRuntime::Rho);
+            if let Some(modes) = rho.and_then(|info| info.permission_modes.as_mut()) {
+                modes.retain(|mode| *mode != PermissionMode::Auto);
+            }
+        }
+        Ok(listed)
     }
 
     /// Why a client of `environment` can't run Claude Code, if it can't.
