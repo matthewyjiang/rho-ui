@@ -30,8 +30,7 @@ use gpui_kit::component::{
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::agent_settings::ConfigRevision;
 
@@ -41,6 +40,7 @@ use super::{
 };
 use crate::configured::{Configured, Unsaved};
 use crate::design::space;
+use crate::failure;
 
 /// The dialog's width, in rems: a hook's `command` line, or an agent's
 /// frontmatter line, without wrapping.
@@ -156,8 +156,9 @@ enum Trouble {
     /// The file edited isn't there any more.
     Gone,
     /// The connection went before the daemon said whether it saved it:
-    /// [`FileEditor::lost`], until the file says.
-    Unanswered,
+    /// [`FileEditor::lost`], until the file says. With why it can't, once
+    /// the user asked to save again.
+    Unanswered(Option<SharedString>),
 }
 
 /// A save as it was sent.
@@ -359,7 +360,10 @@ impl<R: Clone + PartialEq + 'static> Leaves for FileEditor<R> {
     }
 
     fn unsaved(&self, cx: &App) -> Option<Loss> {
-        (self.base().is_some() && self.is_edited(cx)).then(|| self.edits())
+        // Even as it was before a save that may have landed, the text isn't
+        // known to be the file's.
+        let unsaved = self.is_edited(cx) || self.unanswered();
+        (self.base().is_some() && unsaved).then(|| self.edits())
     }
 
     fn stop(&mut self) {
@@ -440,8 +444,8 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     fn unanswered(&self) -> bool {
         matches!(
             self.phase,
-            Phase::Editing(_, Some(Trouble::Unanswered))
-                | Phase::Rereading(_, Trouble::Unanswered, _)
+            Phase::Editing(_, Some(Trouble::Unanswered(_)))
+                | Phase::Rereading(_, Trouble::Unanswered(_), _)
         )
     }
 
@@ -478,7 +482,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             return;
         };
         let base = base.clone();
-        if !matches!(trouble, Some(Trouble::Unanswered)) {
+        if !matches!(trouble, Some(Trouble::Unanswered(_))) {
             self.write(base, window, cx);
             return;
         }
@@ -495,7 +499,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
     /// Reads the file, if the machine is back, to find out what became of a
     /// save whose answer was lost, while the user goes on editing.
     fn check(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !matches!(self.phase, Phase::Editing(_, Some(Trouble::Unanswered))) {
+        if !matches!(self.phase, Phase::Editing(_, Some(Trouble::Unanswered(_)))) {
             return;
         }
         if self.checking.is_some() {
@@ -532,14 +536,17 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         let (Some(lost), Some(base)) = (self.lost.take(), self.base().cloned()) else {
             return;
         };
-        let Ok(now) = now else {
-            self.lost = Some(lost);
-            self.edit_again(Trouble::Unanswered, window, cx);
-            return;
+        let now = match now {
+            Ok(now) => now,
+            Err(why) => {
+                self.lost = Some(lost);
+                self.edit_again(Trouble::Unanswered(Some(why)), window, cx);
+                return;
+            }
         };
-        match (lost.became(&now), then) {
-            (Became::Landed, then) => self.landed(now, lost, then, window, cx),
-            (Became::Untouched, then) => {
+        match lost.became(&now) {
+            Became::Landed => self.landed(now, lost, then, window, cx),
+            Became::Untouched => {
                 self.lost = Some(lost);
                 let dropped = "The connection dropped before Rho wrote it. Save again.";
                 self.edit_again(Trouble::Said(dropped.into()), window, cx);
@@ -547,15 +554,22 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
                     self.write(base, window, cx);
                 }
             }
-            (Became::Changed, _) => {
-                self.read = lost.target.read;
-                self.edit_again(Trouble::Changed, window, cx);
-            }
-            (Became::Gone, _) => {
-                self.read = lost.target.read;
-                self.edit_again(Trouble::Gone, window, cx);
-            }
+            Became::Changed => self.conflicts(&lost, Trouble::Changed, window, cx),
+            Became::Gone => self.conflicts(&lost, Trouble::Gone, window, cx),
         }
+    }
+
+    /// The file `sent` was for isn't as it was: the ways on from there are
+    /// about that one, which may not be where the dialog read its own.
+    fn conflicts(
+        &mut self,
+        sent: &Sent<R>,
+        trouble: Trouble,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.read = Rc::clone(&sent.target.read);
+        self.edit_again(trouble, window, cx);
     }
 
     /// `sent` landed, as `now` shows. Without a change since, all is saved;
@@ -597,10 +611,17 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             .as_ref()
             .is_none_or(|beside| beside.ready(&shown, cx));
         if !ready || self.nothing_to_save(cx) {
+            exit::take_back(self, window, cx);
             self.phase = Phase::Editing(base, None);
             cx.notify();
             return;
         }
+        // Whether this lands or not, the user goes on from the version they
+        // agreed to replace. A file made anew ends its lines as the old did.
+        let base = FileText {
+            text: over.text.clone().or(base.text),
+            revision: over.revision.clone(),
+        };
         let over = match self.another(&over, cx) {
             Some(another) => FileText {
                 text: None,
@@ -621,7 +642,9 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         let task = match save(&over, text.clone(), cx) {
             Ok(task) => task,
             Err(why) => {
-                self.edit_again(Trouble::Said(why), window, cx);
+                exit::take_back(self, window, cx);
+                self.phase = Phase::Editing(base, Some(Trouble::Said(why)));
+                cx.notify();
                 return;
             }
         };
@@ -633,41 +656,72 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         };
         self.phase = Phase::Saving(base);
         cx.notify();
-        cx.spawn_in(window, async move |this, cx| {
-            let answer = task.await;
-            let refused = match answer {
+        // Kit drops the dialog's content once it closes; the save still
+        // answers to it.
+        let view = cx.entity();
+        cx.spawn_in(window, async move |_, cx| {
+            let refused = match task.await {
                 Ok(()) => {
-                    let _ = this.update_in(cx, exit::close);
+                    let _ = view.update_in(cx, exit::close);
                     return;
                 }
                 Err(Unsaved::Unanswered) => {
-                    let _ = this.update_in(cx, |this, window, cx| {
+                    let _ = view.update_in(cx, |this, window, cx| {
+                        // The question before it closed said as much.
+                        if this.exit.is_closed() {
+                            return;
+                        }
                         this.lost = Some(sent);
-                        this.edit_again(Trouble::Unanswered, window, cx);
+                        this.edit_again(Trouble::Unanswered(None), window, cx);
                         this.check(window, cx);
                     });
                     return;
                 }
                 Err(refused) => refused,
             };
-            Self::refused(&this, &sent, refused, cx).await;
+            Self::refused(&view, &sent, refused, cx).await;
         })
         .detach();
     }
 
+    /// Whether the dialog closed before its save was `refused`: then a
+    /// notice says so, and nothing more is sent.
+    fn left(&self, refused: &Unsaved, window: &mut Window, cx: &mut App) -> bool {
+        if self.exit.is_closed() {
+            let why = match refused {
+                Unsaved::Refused(why) => why.clone(),
+                Unsaved::Changed | Unsaved::Unanswered => "The file changed.".into(),
+            };
+            failure::tell("Couldn't save the file", why, window, cx);
+        }
+        self.exit.is_closed()
+    }
+
     /// Finds out why `sent` was refused, and says so.
     async fn refused(
-        this: &WeakEntity<Self>,
+        view: &Entity<Self>,
         sent: &Sent<R>,
         refused: Unsaved,
         cx: &mut AsyncWindowContext,
     ) {
         // Perhaps since an earlier save, whose answer was lost, landed
         // only now.
-        let read = this.update(cx, |this, cx| (this.lost.as_ref()?.target.read)(cx));
-        if let Ok(Some(read)) = read {
+        let read = view.update_in(cx, |this, window, cx| {
+            if this.left(&refused, window, cx) {
+                return Err(());
+            }
+            let lost = this.lost.as_ref();
+            Ok(lost.and_then(|lost| (lost.target.read)(cx)))
+        });
+        let Ok(Ok(read)) = read else {
+            return;
+        };
+        if let Some(read) = read {
             let now = read.await;
-            let went_on = this.update_in(cx, |this, window, cx| {
+            let went_on = view.update_in(cx, |this, window, cx| {
+                if this.left(&refused, window, cx) {
+                    return true;
+                }
                 let Ok(now) = now else {
                     return false;
                 };
@@ -685,18 +739,19 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
                 return;
             }
         }
-        let why = match refused {
-            Unsaved::Refused(why) => Some(why),
-            Unsaved::Changed | Unsaved::Unanswered => None,
+        let now = match &refused {
+            Unsaved::Refused(why) => Err(why.clone()),
+            Unsaved::Changed | Unsaved::Unanswered => {
+                match view.update_in(cx, |_, _, cx| (sent.target.read)(cx)) {
+                    Ok(read) => answered(read).await,
+                    Err(_) => return,
+                }
+            }
         };
-        let now = match why {
-            Some(why) => Err(why),
-            None => match this.update(cx, |_, cx| (sent.target.read)(cx)) {
-                Ok(read) => answered(read).await,
-                Err(_) => return,
-            },
-        };
-        let _ = this.update_in(cx, |this, window, cx| {
+        let _ = view.update_in(cx, |this, window, cx| {
+            if this.left(&refused, window, cx) {
+                return;
+            }
             let trouble = match now.map(|now| sent.became(&now)) {
                 // It holds the text all the same, whoever wrote it.
                 Ok(Became::Landed) => return exit::close(this, window, cx),
@@ -704,8 +759,8 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
                     let busy = "Another Rho is changing the file. Save again in a moment.";
                     Trouble::Said(busy.into())
                 }
-                Ok(Became::Gone) => Trouble::Gone,
-                Ok(Became::Changed) => Trouble::Changed,
+                Ok(Became::Gone) => return this.conflicts(sent, Trouble::Gone, window, cx),
+                Ok(Became::Changed) => return this.conflicts(sent, Trouble::Changed, window, cx),
                 Err(why) => Trouble::Said(why),
             };
             this.edit_again(trouble, window, cx);
@@ -737,7 +792,6 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         let read = (self.read)(cx);
         self.reread(read, window, cx, |this, now, window, cx| match now {
             Ok(now) if now.text.is_some() => {
-                exit::take_back(this, window, cx);
                 this.is_new = false;
                 this.lost = None;
                 this.show(now, window, cx);
@@ -803,9 +857,10 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             }
             Phase::Unread(why) => ("Not read", why),
             Phase::Editing(_, Some(Trouble::Said(why))) => ("Not saved", why),
-            Phase::Editing(_, Some(Trouble::Unanswered)) => {
+            Phase::Editing(_, Some(Trouble::Unanswered(why))) => {
                 let title = Some("This may not have saved");
-                let why = "The connection dropped first.";
+                let dropped = || "The connection dropped first.".into();
+                let why = why.clone().unwrap_or_else(dropped);
                 let unsure = alerted(id, AlertVariant::Warning, title, why);
                 return Some(unsure.into_any_element());
             }

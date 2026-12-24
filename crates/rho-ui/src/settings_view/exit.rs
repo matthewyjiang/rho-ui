@@ -11,9 +11,10 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogEntrance, DialogId},
     WindowExt as _,
 };
-use gpui_kit::{App, Context, Entity, ParentElement as _, Render, Window};
+use gpui_kit::{App, Context, Entity, ParentElement as _, Render, SharedString, Window};
 
 use crate::confirm::{open_dialog, Confirmation, Stakes};
+use crate::failure;
 
 /// Where a dialog stands with its ways out.
 #[derive(Default)]
@@ -147,6 +148,30 @@ pub(super) fn take_back<T: Leaves>(this: &mut T, window: &mut Window, cx: &mut A
     if let Some(question) = this.exit().question.take() {
         window.close_dialog_by_id(question, cx);
     }
+}
+
+/// A form's save was answered: closes the dialog, or returns why it stays
+/// open. One closed already leaves a notice instead, titled `title`.
+pub(super) fn answered<T: Leaves>(
+    this: &mut T,
+    saved: Result<(), SharedString>,
+    title: &'static str,
+    window: &mut Window,
+    cx: &mut Context<'_, T>,
+) -> Option<SharedString> {
+    let why = match saved {
+        Ok(()) => {
+            close(this, window, cx);
+            return None;
+        }
+        Err(why) => why,
+    };
+    if this.exit().closed {
+        failure::tell(title, why, window, cx);
+        return None;
+    }
+    take_back(this, window, cx);
+    Some(why)
 }
 
 /// Closes the dialog, and the question over it.

@@ -475,11 +475,14 @@ impl Beside<Found> for ModelForm {
         });
     }
 
-    /// A valid file keeps its model.
+    /// A valid file keeps its model. One opened valid shows that model
+    /// fixed, so only a prompt added or repaired here can have landed for
+    /// another.
     fn another(&self, over: &FileText<Found>, _: &str, cx: &App) -> Option<Another<Found>> {
         let prompt = over.revision.prompt.as_ref()?;
-        let (saved, model) = (named_model(prompt)?, self.fields.read(cx).model(cx)?);
-        (self.adds && is_used(prompt) && saved != model).then(|| Another {
+        let fields = self.fields.read(cx);
+        let (saved, model) = (named_model(prompt)?, fields.model(cx)?);
+        (!fields.opened.fixed && is_used(prompt) && saved != model).then(|| Another {
             saved: format!("the prompt for {saved}"),
             adds: format!("one for {model}"),
             absent: Found {

@@ -30,7 +30,6 @@ use rho_ui_core::{
 };
 
 use super::{HooksPage, EVENTS};
-use crate::failure;
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
 use crate::{
@@ -399,19 +398,13 @@ impl HookForm {
         cx.spawn_in(window, async move |_, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                match result {
-                    Outcome::Done(_) if this.exit.is_closed() => {}
-                    Outcome::Done(_) => {
-                        exit::close(this, window, cx);
-                    }
-                    Outcome::Failed(why) if this.exit.is_closed() => {
-                        // The dialog is gone; say it somewhere.
-                        failure::tell("Couldn't save the hook", why, window, cx);
-                    }
-                    Outcome::Failed(why) => {
-                        exit::take_back(this, window, cx);
-                        this.phase = Phase::Editing(Some(why));
-                    }
+                let saved = match result {
+                    Outcome::Done(_) => Ok(()),
+                    Outcome::Failed(why) => Err(why),
+                };
+                let title = "Couldn't save the hook";
+                if let Some(why) = exit::answered(this, saved, title, window, cx) {
+                    this.phase = Phase::Editing(Some(why));
                 }
                 cx.notify();
             });

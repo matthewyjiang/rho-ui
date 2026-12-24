@@ -23,7 +23,6 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
-use crate::failure;
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
 use crate::{
@@ -337,27 +336,24 @@ impl ServerForm {
         cx.spawn_in(window, async move |_, cx| {
             let outcome = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                match outcome {
-                    Outcome::Done(_) if this.exit.is_closed() => {}
+                let saved = match outcome {
+                    Outcome::Done(_) if this.exit.is_closed() => return,
                     // The notice heads the group with what it did.
                     Outcome::Done(_) => {
                         crate::view_focus::secret_over(cx);
-                        exit::close(this, window, cx);
                         if let Some(identity) = sign_in {
                             let target = this.target.clone();
                             window.defer(cx, move |window, cx| {
                                 target.sign_in(&identity, window, cx);
                             });
                         }
+                        Ok(())
                     }
-                    Outcome::Failed(why) if this.exit.is_closed() => {
-                        // The dialog is gone; say it somewhere.
-                        failure::tell("Couldn't save the server", why, window, cx);
-                    }
-                    Outcome::Failed(why) => {
-                        exit::take_back(this, window, cx);
-                        this.phase = Phase::Editing(Some(why));
-                    }
+                    Outcome::Failed(why) => Err(why),
+                };
+                let title = "Couldn't save the server";
+                if let Some(why) = exit::answered(this, saved, title, window, cx) {
+                    this.phase = Phase::Editing(Some(why));
                 }
                 cx.notify();
             });

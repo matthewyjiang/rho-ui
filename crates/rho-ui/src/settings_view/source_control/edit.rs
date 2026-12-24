@@ -23,7 +23,7 @@ use rho_ui_core::{forge_host, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariab
 
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
-use crate::{failure, forge::Forges, machines::MachineId};
+use crate::{forge::Forges, machines::MachineId};
 
 /// The dialog's width, in rems: room for a command line, as the MCP
 /// server's dialog has.
@@ -303,19 +303,9 @@ impl ForgeForm {
         cx.spawn_in(window, async move |_, cx| {
             let saved = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                match saved {
-                    Ok(()) if this.exit.is_closed() => {}
-                    Ok(()) => {
-                        exit::close(this, window, cx);
-                    }
-                    // The dialog is gone; say it somewhere.
-                    Err(why) if this.exit.is_closed() => {
-                        failure::tell("Couldn't save the forge", why, window, cx);
-                    }
-                    Err(why) => {
-                        exit::take_back(this, window, cx);
-                        this.phase = Phase::Editing(Some(why));
-                    }
+                let title = "Couldn't save the forge";
+                if let Some(why) = exit::answered(this, saved, title, window, cx) {
+                    this.phase = Phase::Editing(Some(why));
                 }
                 cx.notify();
             });

@@ -79,7 +79,7 @@ fn says_nothing(ui: &mut Harness, ids: &'static str) {
 /// Every way out of a dialog that saves asks first, saying that the save was
 /// sent, and going back shows the text as it was. An answer that comes then
 /// takes the question with the dialog, and one after the dialog closed
-/// leaves the next one open.
+/// leaves the next one open, and says what was refused.
 #[test]
 fn a_save_on_its_way_can_be_left() {
     let mut ui = open_prompts("saves-leave", Script::default());
@@ -126,6 +126,24 @@ fn a_save_on_its_way_can_be_left() {
     });
     ui.settle();
     ui.act(|window, _| assert!(is_visible(window, TEMPLATE), "the next dialog stays"));
+
+    // One that is refused then says so.
+    ui.click("prompt-file-cancel");
+    wait_gone(&mut ui, TEMPLATE);
+    open_file(&mut ui, "instructions/open", INSTRUCTIONS);
+    retype(&mut ui, "instructions-file-text", "refused");
+    send(&mut ui, "instructions-file-save", Answers::GlobalFileWrites);
+    ui.click("instructions-file-cancel");
+    ui.click("confirm-ok");
+    wait_gone(&mut ui, INSTRUCTIONS);
+    ui.fake().edit_instructions_file(Some(b"theirs"));
+    ui.fake().release(Answers::GlobalFileWrites);
+    ui.wait_until("the notice", |window, _, _| {
+        labels(window)
+            .iter()
+            .any(|label| label == "Couldn't save the file")
+    });
+    assert_eq!(instructions(&ui).as_deref(), Some("theirs"));
 }
 
 /// The dialogs of a hook, an MCP server and a forge can be left the same way
@@ -247,7 +265,14 @@ fn a_lost_save_of_a_file_is_settled_once_the_machine_is_back() {
     ui.wait_until("the conflict", |window, _, _| {
         is_visible(window, "instructions-file-load")
     });
-    ui.click("instructions-file-overwrite");
+    // Overwriting it is lost too, and the next save still does what the user
+    // agreed to.
+    let overwrite = "instructions-file-overwrite";
+    lose(&mut ui, INSTRUCTIONS, overwrite, WRITES, |_| {});
+    back(&mut ui);
+    said(&mut ui, INSTRUCTIONS, "Not saved");
+    assert_eq!(instructions(&ui).as_deref(), Some("theirs"));
+    ui.click(SAVE);
     wait_gone(&mut ui, INSTRUCTIONS);
     assert_eq!(instructions(&ui).as_deref(), Some("sent"));
 }

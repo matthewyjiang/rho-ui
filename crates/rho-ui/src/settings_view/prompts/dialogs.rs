@@ -268,15 +268,17 @@ impl Beside<Replaces> for TemplateForm {
         Some(self.name.focus_handle(cx))
     }
 
-    /// The name is the file's own, which its text doesn't change.
-    fn loaded(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
+    /// The name typed stays; one that isn't the file's renames it.
+    fn loaded(&self, file: &FileText<Replaces>, window: &mut Window, cx: &mut App) {
+        self.saved(file, window, cx);
+    }
 
     fn adds(&self) -> bool {
         self.opened.borrow().is_empty()
     }
 
     fn edited(&self, cx: &App) -> bool {
-        self.name.read(cx).value() != *self.opened.borrow()
+        self.name.read(cx).value().trim() != *self.opened.borrow()
     }
 
     fn load_loses(&self, _: &App) -> bool {
