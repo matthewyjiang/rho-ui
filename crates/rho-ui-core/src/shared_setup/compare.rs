@@ -360,9 +360,8 @@ impl Published<'_> {
             }
             match held.allows(self.value) {
                 Allows::Effects(effects) => !effects.is_empty(),
-                Allows::Unknown | Allows::UpdateRequired => {
-                    reading.specs.asks(held.local()?, self.value)
-                }
+                Allows::UpdateRequired => true,
+                Allows::Unknown => reading.specs.asks(held.local()?, self.value),
             }
         } else {
             let mut sides = self.sides().iter();

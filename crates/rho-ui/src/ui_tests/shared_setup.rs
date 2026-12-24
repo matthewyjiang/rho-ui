@@ -271,6 +271,8 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     ui.click("sync-settings-sync");
     ui.settle();
     shots(&mut ui, "confirm");
+    scale_window(&mut ui, 100, (390., 844.));
+    shots(&mut ui, "confirm-phone");
     ui.act(|window, _| {
         let labels = labels(window);
         for says in [

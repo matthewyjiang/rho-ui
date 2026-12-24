@@ -905,22 +905,22 @@ fn ask_to_sync(
                 v_flex()
                     .gap(space::GROUP)
                     .text_sm()
-                    .when(!changes.is_empty(), |this| {
+                    .when(!changes.is_empty() || !later.is_empty(), |this| {
                         this.child(
                             v_flex()
                                 .max_h(height)
                                 .gap(space::GROUP)
                                 .overflow_y_scrollbar()
-                                .children(changes.iter().map(|changes| changed(changes, cx))),
+                                .children(changes.iter().map(|changes| changed(changes, cx)))
+                                .children(later.iter().enumerate().map(|(ix, later)| {
+                                    div()
+                                        .id(("sync-changes-later", ix))
+                                        .test_support()
+                                        .aria_label(later.clone())
+                                        .child(later.clone())
+                                })),
                         )
                     })
-                    .children(later.iter().enumerate().map(|(ix, later)| {
-                        div()
-                            .id(("sync-changes-later", ix))
-                            .test_support()
-                            .aria_label(later.clone())
-                            .child(later.clone())
-                    }))
                     .child(
                         div()
                             .text_color(muted)
