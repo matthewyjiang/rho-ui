@@ -113,8 +113,8 @@ impl PullRequestSurface {
         } else {
             self.missing(tree, &gone, cx)
         };
-        if found.is_empty() && missing.is_none() {
-            return (agent, Listed::Nothing(Nothing::of(count)));
+        if found.is_empty() {
+            return (agent, Listed::Nothing(Nothing::of(count), missing));
         }
         let rows = if overview.board {
             self.tree_board(&found, &drawn, cx)

@@ -14,7 +14,7 @@ use std::{
 
 use web_time::Instant;
 
-use gpui_kit::{App, Context, Entity, EntityId, Image, SharedString, Task};
+use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
     same_pr, set_prs, BranchLookup, Daemon, ForgePullRequestAction, LinkedPullRequest,
@@ -86,16 +86,6 @@ pub(crate) enum Which {
     Branch,
     /// One linked to it, by the user or the agent.
     Linked(PullRequestId),
-}
-
-/// How closely a listed session's pull requests are followed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Follow {
-    /// Every [`LIST_EVERY`].
-    Closely,
-    /// It does nothing now, and it isn't on screen nor a main session:
-    /// every [`ENDED_EVERY`] once it rests ([`MachinePrs::rests`]).
-    Loosely,
 }
 
 /// What the Pull request surface on screen shows.
@@ -405,9 +395,8 @@ struct MachinePrs {
     list: Cadence<()>,
     /// When the last `list` that answered for each session was sent.
     listed_at: HashMap<SessionId, Instant>,
-    /// The listed sessions its last `list` left out, and how many in a row
-    /// did. One can be a lookup that failed; [`Self::is_gone`] waits for
-    /// another.
+    /// How many lists in a row left out each session with no set in
+    /// `sessions`: see [`Self::is_gone`].
     left_out: HashMap<SessionId, u32>,
     /// Events taken from this connection, and the count at each session's
     /// last: see [`Self::answered`].
@@ -430,6 +419,7 @@ impl MachinePrs {
             return false;
         }
         self.sessions.insert(session.clone(), set);
+        self.left_out.remove(session);
         true
     }
 
@@ -453,34 +443,30 @@ impl MachinePrs {
 
     /// Whether `session`, which has done nothing since `idle`, needs no
     /// `list` sent `now`: its pull requests have all ended, it had time to
-    /// show another, and it was listed within [`ENDED_EVERY`]. One a list
-    /// left out is asked about again.
+    /// show another, and it was listed within [`ENDED_EVERY`].
     fn rests(&self, session: &SessionId, idle: Instant, now: Instant) -> bool {
         now >= idle + RESTS_AFTER
-            && !self.left_out.contains_key(session)
             && self.sessions.get(session).is_some_and(all_ended)
             && (self.listed_at.get(session)).is_some_and(|&at| now < at + ENDED_EVERY)
     }
 
-    /// Whether the daemon has nothing under `session`: it was deleted.
+    /// Whether the daemon has nothing under `session`, as far as its lists
+    /// tell: nothing is known of it, and two in a row left it out. One
+    /// does that too when its lookup fails, so none takes away what is
+    /// known; only [`PullRequests::deleted`] does.
     fn is_gone(&self, session: &SessionId) -> bool {
         self.left_out.get(session).is_some_and(|&lists| lists > 1)
     }
 
-    /// Notes whether a `list` that asked for `session` `told` of it. Whether
-    /// that changes whether it is gone.
-    fn noted(&mut self, session: &SessionId, told: &HashSet<&SessionId>) -> bool {
-        let was = self.is_gone(session);
-        if told.contains(session) {
-            self.left_out.remove(session);
-        } else {
-            *self.left_out.entry(session.clone()).or_default() += 1;
+    /// Notes that a `list` that asked for `session` left it out. Whether it
+    /// is gone since.
+    fn omitted(&mut self, session: &SessionId) -> bool {
+        if self.sessions.contains_key(session) {
+            return false;
         }
-        let gone = self.is_gone(session);
-        if gone {
-            self.sessions.remove(session);
-        }
-        gone != was
+        let lists = self.left_out.entry(session.clone()).or_default();
+        *lists += 1;
+        *lists == 2
     }
 
     /// A request sent now.
@@ -491,10 +477,16 @@ impl MachinePrs {
         }
     }
 
-    /// Stores `set`, from an event. Whether it changed.
-    fn evented(&mut self, session: &SessionId, set: SessionPullRequests) -> bool {
+    /// Notes an event for `session`, newer than any answer to what was
+    /// asked before.
+    fn event(&mut self, session: &SessionId) {
         self.events += 1;
         self.last_event.insert(session.clone(), self.events);
+    }
+
+    /// Stores `set`, from an event. Whether it changed.
+    fn evented(&mut self, session: &SessionId, set: SessionPullRequests) -> bool {
+        self.event(session);
         self.store(session, set)
     }
 
@@ -580,8 +572,9 @@ pub(crate) struct PullRequests {
     machines: HashMap<MachineId, MachinePrs>,
     connections: u64,
     /// The sidebar's sessions, and the one on screen with those under it.
-    listed: Vec<(SessionKey, Follow)>,
-    /// Since when each of those followed [`Follow::Loosely`] is.
+    listed: Vec<SessionKey>,
+    /// Since when each is idle, of those listed since it last worked or was
+    /// on screen. One that leaves the list keeps its time.
     idle: HashMap<SessionKey, Instant>,
     shown: Option<Shown>,
     /// The surface that asked for `shown`: two may show the same, and only
@@ -598,6 +591,11 @@ pub(crate) struct PullRequests {
     avatars: Avatars,
     _forges_changed: gpui_kit::Subscription,
 }
+
+/// This session was deleted.
+pub(crate) struct SessionDeleted(pub(crate) SessionKey);
+
+impl EventEmitter<SessionDeleted> for PullRequests {}
 
 impl PullRequests {
     pub(crate) fn new(
@@ -652,12 +650,7 @@ impl PullRequests {
             },
         );
         // What they did while it was away may show only now.
-        let now = cx.background_executor().now();
-        for (session, idle) in &mut self.idle {
-            if session.machine == *machine {
-                *idle = now;
-            }
-        }
+        self.idle.retain(|session, _| session.machine != *machine);
         cx.notify();
         self.list_now(machine, cx);
         if self
@@ -680,16 +673,33 @@ impl PullRequests {
         if self.machines.remove(machine).is_none() {
             return;
         }
-        let waiting = self.show.is_running()
-            && self
-                .show
-                .last
-                .as_ref()
-                .is_some_and(|(shown, _)| shown.session.machine == *machine);
-        // One asked for after it, of another machine's PR, goes now.
+        self.drop_show(|session| session.machine == *machine, cx);
+        cx.notify();
+    }
+
+    /// Drops the `show` under way if it is of a session that `is_gone`. One
+    /// asked for after it, of another's PR, goes now.
+    fn drop_show(&mut self, is_gone: impl Fn(&SessionKey) -> bool, cx: &mut Context<'_, Self>) {
+        let last = self.show.last.as_ref();
+        let waiting =
+            self.show.is_running() && last.is_some_and(|(shown, _)| is_gone(&shown.session));
         if waiting && self.show.cancel() {
             self.show_now(cx);
         }
+    }
+
+    /// `session` was deleted: what is known of it goes, and nothing asked
+    /// before brings it back.
+    pub(crate) fn deleted(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
+        self.idle.remove(session);
+        if let Some(entry) = self.machines.get_mut(&session.machine) {
+            entry.event(&session.id);
+            entry.sessions.remove(&session.id);
+        }
+        // Its daemon would refuse to show it, as if it failed.
+        self.shown.take_if(|shown| shown.session == *session);
+        self.drop_show(|shown| shown == session, cx);
+        cx.emit(SessionDeleted(session.clone()));
         cx.notify();
     }
 
@@ -745,29 +755,29 @@ impl PullRequests {
 
     /// Lists `listed` for the sidebar: its sessions, and the one on screen
     /// with those under it, each on its machine. A machine that gained one
-    /// is listed at once.
+    /// is listed at once. Those not in `closely` do nothing now, and may
+    /// rest ([`MachinePrs::rests`]).
     pub(crate) fn set_listed(
         &mut self,
-        listed: Vec<(SessionKey, Follow)>,
+        listed: Vec<SessionKey>,
+        closely: &HashSet<&SessionKey>,
         cx: &mut Context<'_, Self>,
     ) {
+        let now = cx.background_executor().now();
+        self.idle.retain(|session, _| !closely.contains(session));
+        for session in &listed {
+            if !closely.contains(session) && !self.idle.contains_key(session) {
+                self.idle.insert(session.clone(), now);
+            }
+        }
         if self.listed == listed {
             return;
         }
-        let before: HashSet<&SessionKey> = self.listed.iter().map(|(session, _)| session).collect();
+        let before: HashSet<&SessionKey> = self.listed.iter().collect();
         let gained: HashSet<MachineId> = listed
             .iter()
-            .filter(|(session, _)| !before.contains(session))
-            .map(|(session, _)| session.machine.clone())
-            .collect();
-        let now = cx.background_executor().now();
-        self.idle = listed
-            .iter()
-            .filter(|(_, follow)| *follow == Follow::Loosely)
-            .map(|(session, _)| {
-                let since = self.idle.get(session).copied().unwrap_or(now);
-                (session.clone(), since)
-            })
+            .filter(|session| !before.contains(session))
+            .map(|session| session.machine.clone())
             .collect();
         self.listed = listed;
         for machine in gained {
@@ -781,7 +791,7 @@ impl PullRequests {
     /// [`LIST_EVERY`]: its machine is listed now. While the window is
     /// unfocused nothing is listed, and the next list waits for its period.
     pub(crate) fn followed(&mut self, session: &SessionKey, cx: &mut Context<'_, Self>) {
-        if self.listed.iter().any(|(listed, _)| listed == session) {
+        if self.listed.contains(session) {
             self.list_now(&session.machine, cx);
         }
     }
@@ -872,7 +882,8 @@ impl PullRequests {
             .get(&session.id)
     }
 
-    /// Whether `session`'s daemon has nothing under it: it was deleted.
+    /// Whether `session`'s daemon has nothing under it, as far as its lists
+    /// tell.
     pub(crate) fn is_gone(&self, session: &SessionKey) -> bool {
         self.machines
             .get(&session.machine)
@@ -1290,6 +1301,12 @@ impl PullRequests {
         }
     }
 
+    /// Whether `session` is among those listed.
+    #[cfg(test)]
+    pub(crate) fn lists(&self, session: &SessionKey) -> bool {
+        self.listed.contains(session)
+    }
+
     /// Whether a `list` is under way on `machine`.
     #[cfg(test)]
     pub(crate) fn is_listing(&self, machine: &MachineId) -> bool {
@@ -1299,8 +1316,7 @@ impl PullRequests {
     }
 
     /// How often `machine` is listed: [`LOOKING_EVERY`] while its last
-    /// answer holds a listed session still looking, or leaves one out for
-    /// the first time, else [`LIST_EVERY`].
+    /// answer holds a listed session still looking, else [`LIST_EVERY`].
     fn list_period(&self, machine: &MachineId) -> Duration {
         let Some(entry) = self.machines.get(machine) else {
             return LIST_EVERY;
@@ -1308,11 +1324,9 @@ impl PullRequests {
         let mut listed = self
             .listed
             .iter()
-            .filter(|(session, _)| session.machine == *machine);
-        let looking = listed.any(|(session, _)| {
-            entry.sessions.get(&session.id).is_some_and(still_looking)
-                || entry.left_out.get(&session.id) == Some(&1)
-        });
+            .filter(|session| session.machine == *machine);
+        let looking =
+            listed.any(|session| entry.sessions.get(&session.id).is_some_and(still_looking));
         if looking {
             LOOKING_EVERY
         } else {
@@ -1363,17 +1377,17 @@ impl PullRequests {
         let mut listed = self
             .listed
             .iter()
-            .filter(|(session, _)| session.machine == *machine)
+            .filter(|session| session.machine == *machine)
             .peekable();
         if listed.peek().is_none() {
             return;
         }
         let sessions: Vec<SessionId> = listed
-            .filter(|(session, _)| {
+            .filter(|session| {
                 let idle = self.idle.get(session);
                 !idle.is_some_and(|&idle| entry.rests(&session.id, idle, now))
             })
-            .map(|(session, _)| session.id.clone())
+            .map(|session| session.id.clone())
             .collect();
         let (daemon, asked) = (entry.daemon.clone(), entry.asked());
         entry.list.start((), now);
@@ -1415,7 +1429,9 @@ impl PullRequests {
             let told: HashSet<&SessionId> = sets.iter().map(|(session, _)| session).collect();
             for session in named {
                 entry.listed_at.insert(session.clone(), sent);
-                gone |= entry.noted(session, &told);
+                if !told.contains(session) {
+                    gone |= entry.omitted(session);
+                }
             }
         }
         let sets = answered.unwrap_or_default();

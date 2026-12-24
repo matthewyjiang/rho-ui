@@ -64,7 +64,9 @@ use crate::{
     design::IconLine,
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
-    pull_requests::{self, every_post, PullRequests, Seen, Selection, Shown, Which},
+    pull_requests::{
+        self, every_post, PullRequests, Seen, Selection, SessionDeleted, Shown, Which,
+    },
     settings_view::AddForge,
     time,
     updates::UpdateRho,
@@ -99,7 +101,7 @@ pub(super) struct PullRequestSurface {
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
     page: PageScroll,
-    _subscriptions: [Subscription; 4],
+    _subscriptions: [Subscription; 5],
 }
 
 /// The PR the surface shows.
@@ -146,6 +148,15 @@ impl PullRequestSurface {
                 this.sync_pictures(cx);
                 this.forget_stale_refusal(cx);
                 cx.notify();
+            }),
+            cx.subscribe(&prs, |this, _, SessionDeleted(session), cx| {
+                if this
+                    .selected
+                    .as_ref()
+                    .is_some_and(|pr| pr.session == *session)
+                {
+                    this.back(cx);
+                }
             }),
             cx.subscribe(&pictures, |_, _, _: &PictureRead, cx| cx.notify()),
             // What GPUI decoded of its images goes with it.
@@ -224,11 +235,7 @@ impl PullRequestSurface {
         let Some(selected) = &self.selected else {
             return;
         };
-        let prs = self.prs.read(cx);
-        if prs.is_gone(&selected.session) {
-            return self.select(None, cx);
-        }
-        let Some(set) = prs.of(&selected.session) else {
+        let Some(set) = self.prs.read(cx).of(&selected.session) else {
             return;
         };
         if matches!(selected.pr, Selection::Branch(_))

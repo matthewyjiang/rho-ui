@@ -91,7 +91,7 @@ use crate::{
     motion::{Heading, Openness, Pace},
     project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
     projects::Projects,
-    pull_requests::{Focus, Follow, PullRequests},
+    pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
@@ -1159,15 +1159,11 @@ impl SidebarView {
             .chain(panel.iter().map(|member| &member.id));
         for id in ids {
             if seen.insert(id) {
-                let follow = if closely.contains(id) {
-                    Follow::Closely
-                } else {
-                    Follow::Loosely
-                };
-                listed.push((id.clone(), follow));
+                listed.push(id.clone());
             }
         }
-        self.prs.update(cx, |prs, cx| prs.set_listed(listed, cx));
+        self.prs
+            .update(cx, |prs, cx| prs.set_listed(listed, &closely, cx));
         cx.notify();
     }
 

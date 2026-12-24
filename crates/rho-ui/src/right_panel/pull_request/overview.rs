@@ -294,7 +294,11 @@ impl PullRequestSurface {
                 .page
                 .page(div().id("pr-results").test_support().child(list), top)
                 .into_any_element(),
-            Listed::Nothing(why) => empty(why, &reading, &self.session.machine, cx),
+            Listed::Nothing(why, missing) => v_flex()
+                .flex_1()
+                .child(empty(why, &reading, &self.session.machine, cx))
+                .children(missing)
+                .into_any_element(),
         };
         let view = v_flex()
             .id("pr-overview")
@@ -346,7 +350,7 @@ impl PullRequestSurface {
             })
             .collect();
         let list = if rows.is_empty() {
-            Listed::Nothing(Nothing::of(choices.len()))
+            Listed::Nothing(Nothing::of(choices.len()), None)
         } else if overview.board {
             Listed::Rows(board(&rows, &self.under_way, cx))
         } else {
@@ -384,7 +388,8 @@ impl PullRequestSurface {
 /// What the overview lists, under its search.
 pub(super) enum Listed {
     Rows(AnyElement),
-    Nothing(Nothing),
+    /// Nothing, and the line that says what isn't listed.
+    Nothing(Nothing, Option<AnyElement>),
 }
 
 /// Why it lists nothing.

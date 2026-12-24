@@ -15,10 +15,7 @@ use crate::{
     SessionPullRequests, SetPr,
 };
 
-use super::{lead_tree::read_priority, plain_title, Row, SessionList};
-
-/// What a session without a title is called, as only its job lists it.
-const UNTITLED: &str = "Untitled session";
+use super::{lead_tree::read_priority, plain_title, Row, SessionList, UNTITLED};
 
 /// A session whose pull requests the panel lists.
 #[derive(Clone, Debug, PartialEq, Eq)]

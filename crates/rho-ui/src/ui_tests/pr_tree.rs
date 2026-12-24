@@ -269,6 +269,38 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
         "pr-missing",
         "Not listed: 1 session on mac (not connected) and the lead “Rewrite the docs”.",
     );
+    assert!(ui.bounds_of("pr-empty").bottom() <= ui.bounds_of("pr-missing").top());
+    shots(&mut ui, "empty");
+}
+
+/// Deleting a worker while its PR is open returns to the list without it,
+/// and nothing asks its Rho for it again.
+#[test]
+fn deleting_a_worker_closes_its_pr() {
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = a_lead_with_prs(&home);
+    let machines = Machines {
+        rho_home: Some(home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("pr-tree-delete", daemon.target(), Some(daemon), machines);
+    open_panel(&mut ui, "session-local-lead");
+    click_row(&mut ui, 3);
+    ui.wait_for_label("pull-request-owner", "Lex numbers");
+    ui.search_sidebar("Lex numbers");
+    ui.act(|window, cx| window.right_click("session-local-w1", cx));
+    click_menu_item(&mut ui, "Delete…");
+    click_label(&mut ui, "Delete");
+    ui.wait_until("the list without its PRs", |window, _, _| {
+        is_visible(window, row(1)) && !is_visible(window, row(3))
+    });
+    let worker = "w1".into();
+    let shows = ui.fake().pull_request_shows(&worker).len();
+    let lists = |fake: &FakeDaemon| fake.pull_request_lists_of(&"orch".into());
+    let before = lists(ui.fake());
+    ui.cx.advance_clock(Duration::from_mins(1));
+    ui.wait_for_daemon("the minute's list", |fake| lists(fake) > before);
+    assert_eq!(ui.fake().pull_request_shows(&worker).len(), shows);
 }
 
 /// Only the rows in view are drawn, yet Tab goes through all of them, and
@@ -316,18 +348,24 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
 }
 
 /// A child at rest whose PRs all ended is listed every few minutes, not
-/// every minute, once it had time to show what its last work opened; one
-/// at work is in the next list.
+/// every minute, once it had time to show what its last work opened, also
+/// after the user looked at another session; one at work is in the next
+/// list. One a list leaves out keeps what is known of it.
 #[test]
 fn a_resting_child_is_listed_less_often() {
     use PullRequestRollup::Passing;
     use PullRequestState::{Merged, Open};
     let home = tempfile::tempdir().expect("a rho home");
     let daemon = a_lead(&home);
-    // Only its job lists it, as once its worktree is gone.
-    daemon.take_folder("deleted");
     let merged = link(4, "Lex integers", Merged, Passing);
     links(&daemon, "w1", vec![merged.clone()]);
+    links(
+        &daemon,
+        "gone",
+        vec![link(5, "Lex escapes", Merged, Passing)],
+    );
+    // Only its job lists it: only its lead's panel asks for it.
+    daemon.take_folder("gone");
     links(&daemon, "orch", vec![link(3, "Lex signs", Open, Passing)]);
     let machines = Machines {
         rho_home: Some(home.path().to_path_buf()),
@@ -370,19 +408,27 @@ fn a_resting_child_is_listed_less_often() {
         minute(&mut ui);
     }
     assert_eq!(lists(ui.fake(), "w1"), rests + 2);
-    // One deleted meanwhile is asked about again once a list leaves it out.
-    ui.fake().delete_keeping_job("deleted");
-    for _ in 0..6 {
+    let rests = lists(ui.fake(), "gone");
+    // The search leaves out the lead's row, which asks for its workers too.
+    ui.search_sidebar("first");
+    ui.click("session-local-s1");
+    let gone = SessionKey::local("gone");
+    ui.wait_until("it isn't listed", |window, cx, app| {
+        !is_visible(window, "pr-missing") && !app.pull_requests().read(cx).lists(&gone)
+    });
+    ui.search_sidebar("Ship");
+    ui.click("session-local-lead");
+    ui.wait_until("the lead's panel", |window, _, _| {
+        is_visible(window, "pr-missing")
+    });
+    for _ in 0..5 {
         minute(&mut ui);
     }
-    ui.wait_for_label(
-        "pr-missing",
-        "Not listed: 1 deleted session and the lead “Rewrite the docs”.",
-    );
+    assert_eq!(lists(ui.fake(), "gone"), rests + 1);
 
     ui.fake()
         .pose("w1", rho_ui_core::fake_daemon::Pose::Working);
-    ui.wait_for_label("session-local-lead-activity", "1 working · 1 of 2 merged");
+    ui.wait_for_label("session-local-lead-activity", "1 working · 2 of 3 merged");
     links(
         ui.fake(),
         "w1",
@@ -390,4 +436,10 @@ fn a_resting_child_is_listed_less_often() {
     );
     minute(&mut ui);
     ui.wait_until("its new link", |_, cx, app| knows(cx, app, "w1", 9));
+
+    ui.fake().delete_keeping_job("w1");
+    for _ in 0..3 {
+        minute(&mut ui);
+    }
+    ui.wait_until("it still known", |_, cx, app| knows(cx, app, "w1", 9));
 }
