@@ -1,0 +1,298 @@
+//! A hook's and a forge's form after a save whose answer was lost.
+
+use serde_json::{json, Value};
+
+use super::*;
+
+const WRITES: Answers = Answers::EntryWrites;
+
+/// A form that saves an entry, by its elements' ids.
+#[derive(Clone, Copy)]
+struct Form {
+    ids: &'static str,
+    save: &'static str,
+    cancel: &'static str,
+    /// Where it says what became of the last save.
+    said: &'static str,
+}
+
+const HOOK: Form = Form {
+    ids: "hooks-form",
+    save: "hooks-save",
+    cancel: "hooks-cancel",
+    said: "hooks-form-refused",
+};
+
+const FORGE: Form = Form {
+    ids: "forge-form",
+    save: "forge-save",
+    cancel: "forge-cancel",
+    said: "forge-refused",
+};
+
+const HOST: &str = "git.example.com";
+
+impl Form {
+    /// Saves, and loses the answer as the daemon crashes. `became` is what
+    /// the write came to on its disk.
+    fn lose(self, ui: &mut Harness, became: impl Fn(&FakeDaemon)) {
+        send(ui, self.save, WRITES);
+        ui.fake().crash();
+        self.says(ui, "This may not have saved");
+        became(ui.fake());
+        ui.fake().release(WRITES);
+    }
+
+    /// Waits for it to say what starts as `start`.
+    fn says(self, ui: &mut Harness, start: &'static str) {
+        ui.wait_until(start, |window, _, _| {
+            label_of(window, self.said).is_some_and(|it| it.starts_with(start))
+        });
+    }
+
+    /// Waits for it to say nothing, still open.
+    fn says_nothing(self, ui: &mut Harness) {
+        ui.wait_until("nothing said", |window, _, _| {
+            window.try_find(self.ids).is_some() && window.try_find(self.said).is_none()
+        });
+    }
+
+    fn saves(self, ui: &mut Harness) {
+        ui.click(self.save);
+        wait_gone(ui, self.ids);
+    }
+}
+
+/// Opens Edit… or another item of row `menu`, whose form shows `field`.
+fn pick(ui: &mut Harness, menu: &'static str, item: &str, field: &'static str) {
+    ui.wait_until(menu, |window, _, _| window.try_find(menu).is_some());
+    ui.click(menu);
+    click_menu_item(ui, item);
+    shows(ui, field);
+}
+
+fn shows(ui: &mut Harness, field: &'static str) {
+    ui.wait_until(field, |window, _, _| is_visible(window, field));
+}
+
+/// Asserts that `field` holds `name` and takes nothing typed: that goes on
+/// into the field used last.
+fn keeps_name(ui: &mut Harness, field: &'static str, name: &str) {
+    retype(ui, field, "other");
+    ui.act(|window, _| assert_eq!(window.find(field).value(), Some(name)));
+}
+
+fn add_hook(ui: &mut Harness, command: &str) {
+    ui.wait_until("the hooks", |window, _, _| {
+        window
+            .try_find("hooks-add")
+            .is_some_and(|add| add.disabled() != Some(true))
+    });
+    reveal(ui, "hooks-add");
+    ui.click("hooks-add");
+    shows(ui, "hooks-command");
+    retype(ui, "hooks-command", command);
+}
+
+/// The user's hooks file with a hook `id` that runs `command`.
+fn hooks_with(id: &str, command: &str) -> String {
+    format!(
+        "version = 1\n\n[[hook]]\nid = \"{id}\"\non = \"before_tool_use\"\n\
+         command = [\"{command}\"]\ntimeout = \"30s\"\n"
+    )
+}
+
+/// A new hook that landed closes its form, or is what the next save goes
+/// over; one that changed or never landed says so.
+#[test]
+fn a_lost_save_of_a_hook_is_settled() {
+    let mut ui = open_with_s1("saves-lost-hook", Script::default());
+    let landed = |command: &'static str| {
+        move |fake: &FakeDaemon| fake.edit_hooks_file(Some(&hooks_with(command, command)))
+    };
+    add_hook(&mut ui, "lint");
+    HOOK.lose(&mut ui, landed("lint"));
+    shots(&mut ui, "unsure");
+    back(&mut ui);
+    wait_gone(&mut ui, HOOK.ids);
+
+    // Which hook it is can't change while it may be there already.
+    add_hook(&mut ui, "fmt");
+    HOOK.lose(&mut ui, landed("fmt"));
+    keeps_name(&mut ui, "hooks-name", "fmt");
+    retype(&mut ui, "hooks-command", "fmt --all");
+    HOOK.says(&mut ui, "This may not have saved");
+    back(&mut ui);
+    HOOK.says_nothing(&mut ui);
+    HOOK.saves(&mut ui);
+    let file = ui.fake().hooks_file().expect("the hooks file");
+    assert_eq!(file.matches("id = \"fmt\"").count(), 1, "{file}");
+    assert!(file.contains("\"--all\""), "{file}");
+
+    // It didn't land: what was typed since is saved as ever, under another
+    // name too.
+    add_hook(&mut ui, "test");
+    HOOK.lose(&mut ui, |_| {});
+    // Nothing was asked of a machine that isn't there.
+    ui.click(HOOK.save);
+    HOOK.says(
+        &mut ui,
+        "This may not have saved: The machine isn't connected.",
+    );
+    back(&mut ui);
+    HOOK.says(&mut ui, "Not saved");
+    shots(&mut ui, "untouched");
+    retype(&mut ui, "hooks-name", "check");
+    HOOK.saves(&mut ui);
+    let file = ui.fake().hooks_file().expect("the hooks file");
+    assert!(file.contains("id = \"check\""), "{file}");
+    assert!(!file.contains("id = \"test\""), "{file}");
+
+    // Someone else's has its name.
+    add_hook(&mut ui, "docs");
+    HOOK.lose(&mut ui, |fake| {
+        fake.edit_hooks_file(Some(&hooks_with("docs", "theirs")));
+    });
+    back(&mut ui);
+    HOOK.says(&mut ui, "Not saved: docs is in the hooks file already");
+}
+
+/// A forge renamed, by a save that landed, is renamed again by the next. One
+/// that is gone says so, and one that can't be read leaves it open whether
+/// the save landed.
+#[test]
+fn a_lost_save_of_a_forge_is_settled() {
+    let mut ui = open_with_s1("saves-lost-forge", Script::default());
+    let entry = |ui: &Harness, host: &str| ui.fake().config_table_entry(ConfigTable::Forges, host);
+    let put = |fake: &FakeDaemon, host: &str, value: Option<Value>| {
+        fake.edit_config_table(ConfigTable::Forges, host, value);
+    };
+    put(ui.fake(), HOST, Some(json!({"gh": "gh", "timeout": "30s"})));
+    ui.fake()
+        .set_forges(vec![gh_forge(HOST, ForgeSource::Config)]);
+    open_settings_page(&mut ui, "Source control");
+    let refresh = |ui: &mut Harness| {
+        ui.wait_until("Refresh", |window, _, _| {
+            is_usable(window, "source-control-refresh")
+        });
+        ui.click("source-control-refresh");
+    };
+    refresh(&mut ui);
+    let menu = "source-control-git.example.com-menu";
+    pick(&mut ui, menu, "Edit…", "forge-host");
+    retype(&mut ui, "forge-host", "new.example.com");
+    FORGE.lose(&mut ui, |fake| {
+        put(fake, HOST, None);
+        put(
+            fake,
+            "new.example.com",
+            Some(json!({"gh": "gh", "timeout": "30s"})),
+        );
+    });
+    retype(&mut ui, "forge-host", "newer.example.com");
+    back(&mut ui);
+    FORGE.says_nothing(&mut ui);
+    FORGE.saves(&mut ui);
+    assert_eq!(entry(&ui, HOST), None);
+    assert_eq!(entry(&ui, "new.example.com"), None, "renamed, not added");
+    assert_eq!(
+        entry(&ui, "newer.example.com"),
+        Some(json!({"gh": "gh", "timeout": "30s"}))
+    );
+
+    // The new host has it, but the old one does too: another's.
+    put(ui.fake(), HOST, Some(json!({"gh": "gh"})));
+    refresh(&mut ui);
+    pick(&mut ui, menu, "Edit…", "forge-host");
+    retype(&mut ui, "forge-host", "copy.example.com");
+    FORGE.lose(&mut ui, |fake| {
+        put(fake, "copy.example.com", Some(json!({"gh": "gh"})));
+    });
+    back(&mut ui);
+    FORGE.says(
+        &mut ui,
+        "Not saved: copy.example.com has a forge in config.toml already.",
+    );
+    ui.click(FORGE.cancel);
+    wait_gone(&mut ui, FORGE.ids);
+
+    // It never landed.
+    pick(&mut ui, menu, "Edit…", "forge-gh");
+    retype(&mut ui, "forge-gh", "/opt/gh");
+    FORGE.lose(&mut ui, |_| {});
+    back(&mut ui);
+    FORGE.says(&mut ui, "Not saved: The connection dropped");
+    FORGE.saves(&mut ui);
+    assert_eq!(entry(&ui, HOST), Some(json!({"gh": "/opt/gh"})));
+
+    // It lands after all, once the page looked: the next save goes over it.
+    ui.click("source-control-add");
+    shows(&mut ui, "forge-host");
+    retype(&mut ui, "forge-host", "late.example.com");
+    FORGE.lose(&mut ui, |fake| {
+        fake.set_forges(vec![
+            gh_forge(HOST, ForgeSource::Config),
+            gh_forge("late.example.com", ForgeSource::Config),
+        ]);
+    });
+    back(&mut ui);
+    FORGE.says(&mut ui, "Not saved: The connection dropped");
+    put(ui.fake(), "late.example.com", Some(json!({"gh": "gh"})));
+    retype(&mut ui, "forge-gh", "/opt/late");
+    FORGE.saves(&mut ui);
+    assert_eq!(
+        entry(&ui, "late.example.com"),
+        Some(json!({"gh": "/opt/late"}))
+    );
+
+    // Gone.
+    pick(&mut ui, menu, "Edit…", "forge-gh");
+    retype(&mut ui, "forge-gh", "/usr/bin/gh");
+    FORGE.lose(&mut ui, |fake| put(fake, HOST, None));
+    back(&mut ui);
+    FORGE.says(
+        &mut ui,
+        "Not saved: git.example.com isn't in config.toml any more.",
+    );
+    ui.click(FORGE.cancel);
+    wait_gone(&mut ui, FORGE.ids);
+
+    ui.click("source-control-add");
+    shows(&mut ui, "forge-host");
+    retype(&mut ui, "forge-host", "last.example.com");
+    FORGE.lose(&mut ui, |fake| fake.break_config_file("line 1: no value"));
+    back(&mut ui);
+    ui.click(FORGE.save);
+    FORGE.says(&mut ui, "This may not have saved: line 1: no value");
+}
+
+/// After a form closed, its save's notice says what is known: a refusal as
+/// rho said it, or that nobody knows.
+#[test]
+fn a_closed_forms_notice_says_only_what_is_known() {
+    let mut ui = open_with_s1("saves-closed", Script::default());
+    let told = |ui: &mut Harness, title: &'static str| {
+        ui.wait_until(title, |window, _, _| {
+            labels(window).iter().any(|label| label == title)
+        });
+    };
+    let leave = |ui: &mut Harness, form: Form| {
+        send(ui, form.save, WRITES);
+        ui.click(form.cancel);
+        ui.click("confirm-ok");
+        wait_gone(ui, form.ids);
+    };
+    add_hook(&mut ui, "lint");
+    leave(&mut ui, HOOK);
+    ui.fake()
+        .edit_hooks_file(Some(&hooks_with("theirs", "theirs")));
+    ui.fake().release(WRITES);
+    told(&mut ui, "Couldn't save the hook");
+
+    add_hook(&mut ui, "lint");
+    leave(&mut ui, HOOK);
+    ui.fake().crash();
+    told(&mut ui, "The hook may not have been saved");
+    shots(&mut ui, "unsure");
+    ui.fake().release(WRITES);
+}

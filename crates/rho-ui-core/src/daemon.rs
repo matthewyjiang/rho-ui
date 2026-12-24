@@ -339,6 +339,14 @@ pub enum DaemonError {
 const UNREADABLE: &str = "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
                           Update Rho UI.";
 
+impl DaemonError {
+    /// Whether the connection went before the daemon answered, so it may
+    /// have done what it was asked.
+    pub fn lost_answer(&self) -> bool {
+        matches!(self, Self::Closed | Self::Stopping(_))
+    }
+}
+
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {
         // A prompt whose turn ended before it began says why in its outcome.

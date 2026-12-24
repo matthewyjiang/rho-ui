@@ -37,6 +37,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod rho;
+mod settle;
 mod skills;
 mod source_control;
 mod theme_picker;
