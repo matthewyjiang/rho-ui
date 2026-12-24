@@ -14,8 +14,8 @@ use futures::future::join_all;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
 use rho_ui_core::{
     shared_setup::{
-        plain, sync, AfterStop, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending,
-        Reach, Reading, Refusal, Standing, Stopped, Trouble, Unfinished,
+        plain, sync, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending, Reach,
+        Reading, Refusal, Standing, Stopped, Trouble, Unfinished,
     },
     Daemon, DaemonError,
 };
@@ -346,14 +346,16 @@ impl SharedSetup {
     }
 
     /// Has every machine that syncs stop, as the person confirmed: those
-    /// connected now, and through them those asleep.
-    pub(crate) fn stop(&mut self, after: AfterStop, cx: &mut Context<'_, Self>) {
+    /// connected now, and through them those asleep. Those of `restore` get
+    /// their previous settings back; one that connected since they confirmed
+    /// isn't among them.
+    pub(crate) fn stop(&mut self, restore: &[MachineId], cx: &mut Context<'_, Self>) {
         if self.busy {
             return;
         }
         let overview = self.overview(cx);
         let asked: Vec<_> = overview
-            .stops(after)
+            .stops(restore)
             .into_iter()
             .filter_map(|(machine, params)| {
                 let daemon = self.connected.get(&machine)?.daemon.clone();
@@ -374,19 +376,19 @@ impl SharedSetup {
                 .into_iter()
                 .map(|(machine, daemon, params)| async move {
                     let stopped = daemon.stop_sharing(&params).await;
-                    (machine, stopped)
+                    (machine, params.undo, stopped)
                 });
             let stopped = join_all(stops).await;
             let _ = this.update(cx, |this, cx| {
-                let told = |(_, stopped): &(_, _)| matches!(stopped, Ok(Stopped::Now { .. }));
+                let told = |(_, _, stopped): &(_, _, _)| matches!(stopped, Ok(Stopped::Now { .. }));
                 if stopped.iter().any(told) {
                     // They stop as they wake, so what they said before is no
                     // part of a later setup.
                     this.last.retain(|machine, _| !asleep.contains(machine));
                 }
-                for (machine, stopped) in stopped {
+                for (machine, undo, stopped) in stopped {
                     this.leftovers
-                        .extend(leftover(&machine, stopped, after, &overview));
+                        .extend(leftover(&machine, stopped, undo, &overview));
                 }
                 this.finish(cx);
             });
@@ -452,19 +454,18 @@ impl SharedSetup {
     }
 }
 
-/// What `machine`'s answer to a stop left undone, if anything. `overview`,
-/// from before the stop, has the settings' labels.
+/// What `machine`'s answer to a stop left undone, if anything; `undo` if it
+/// was asked to restore too. `overview`, from before the stop, has the
+/// settings' labels.
 fn leftover(
     machine: &MachineId,
     stopped: Result<Stopped, DaemonError>,
-    after: AfterStop,
+    undo: bool,
     overview: &Overview,
 ) -> Option<Leftover> {
     let machine = machine.clone();
     match stopped {
-        Ok(Stopped::Before) => {
-            (after == AfterStop::Previous).then_some(Leftover::StoppedBefore { machine })
-        }
+        Ok(Stopped::Before) => undo.then_some(Leftover::StoppedBefore { machine }),
         Ok(Stopped::Now { kept }) if kept.is_empty() => None,
         Ok(Stopped::Now { kept }) => {
             let held = overview.machines().iter().find(|held| held.id == machine);

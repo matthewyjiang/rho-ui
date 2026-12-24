@@ -29,8 +29,8 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::shared_setup::{
-    AfterStop, Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges,
-    Obstacle, Overview, Reach, Trouble,
+    Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges, Obstacle,
+    Overview, Reach, Trouble,
 };
 
 use super::{
@@ -351,10 +351,7 @@ impl SettingsView {
             let count = u64::try_from(syncing.len()).unwrap_or(u64::MAX);
             format!("Syncing {}", counted(count, "machine"))
         };
-        let restorable = overview.machines().iter().any(|machine| {
-            matches!(&machine.reach, Reach::Read(reading)
-                if reading.is_syncing() && reading.can_restore())
-        });
+        let restorable = !overview.restorable().is_empty();
         let reachable = syncing.iter().any(|machine| machine.awake);
         let view = cx.weak_entity();
         SettingItem::render(move |options, _, cx| {
@@ -399,7 +396,7 @@ impl SettingsView {
                             .label("Stop syncing")
                             .loading(busy)
                             .disabled(busy || !reachable)
-                            .on_click(move |_, _, cx| stop_all(&stop, AfterStop::Current, cx)),
+                            .on_click(move |_, _, cx| stop_all(&stop, &[], cx)),
                     )
                 })
         })
@@ -787,11 +784,13 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
     })
 }
 
-fn stop_all(view: &WeakEntity<SettingsView>, after: AfterStop, cx: &mut App) {
+/// Has every machine stop; only those of `restore` get their previous
+/// settings back.
+fn stop_all(view: &WeakEntity<SettingsView>, restore: &[MachineId], cx: &mut App) {
     let _ = view.update(cx, |this, cx| {
         this.shared_setup
             .setup
-            .update(cx, |setup, cx| setup.stop(after, cx));
+            .update(cx, |setup, cx| setup.stop(restore, cx));
     });
 }
 
@@ -805,7 +804,7 @@ fn ask_to_stop(view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut App
         confirm: "Stop syncing".into(),
     }
     .ask(window, cx, move |_, cx| {
-        stop_all(&view, AfterStop::Current, cx);
+        stop_all(&view, &[], cx);
         update(cx, |settings| settings.switch_off(&SYNC_SETTINGS));
     });
 }
@@ -817,12 +816,9 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         return;
     };
     let overview = entity.read(cx).overview(cx);
-    let restores = |id: &MachineId| {
-        overview.machines().iter().any(|machine| {
-            machine.id == *id
-                && matches!(&machine.reach, Reach::Read(reading) if reading.can_restore())
-        })
-    };
+    // As the question says it: one that connects meanwhile only stops.
+    let restorable = overview.restorable();
+    let restores = |id: &MachineId| restorable.contains(id);
     let keep: Vec<SharedString> = overview
         .syncing()
         .iter()
@@ -850,7 +846,7 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         confirm: "Restore".into(),
     }
     .ask(window, cx, move |_, cx| {
-        stop_all(&view, AfterStop::Previous, cx);
+        stop_all(&view, &restorable, cx);
     });
 }
 

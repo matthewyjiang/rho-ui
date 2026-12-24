@@ -438,12 +438,16 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
     let found = (lab.name.as_str(), lab.machine, lab.awake);
     assert_eq!(found, ("lab", Some(MachineId::remote("lab")), false));
 
-    let stops = all.stops(AfterStop::Previous);
+    let stops = all.stops(&all.restorable());
     let [(id, params)] = stops.as_slice() else {
         panic!("only the machine that answers is asked: {stops:?}");
     };
     assert_eq!(*id, MachineId::remote("workstation"));
     assert!(params.undo);
+    assert!(
+        !all.stops(&[])[0].1.undo,
+        "only a machine that was asked about"
+    );
     assert_eq!(params.stop_others, [writer(2), anew, unknown]);
 
     // The Mac heard of the stop, and told workstation.

@@ -259,16 +259,6 @@ pub struct Syncing {
     writers: Vec<SharedWriter>,
 }
 
-/// What [`Overview::stops`] leaves the machines with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AfterStop {
-    /// The settings they have now.
-    Current,
-    /// The ones they had before they synced, but for those changed since. A
-    /// machine that is asleep keeps its current ones.
-    Previous,
-}
-
 /// What keeps a machine from passing settings on to those listed before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Obstacle {
@@ -404,8 +394,10 @@ impl Overview {
     }
 
     /// What to ask of each machine that syncs and answers, so that all stop:
-    /// they pass it on to those asleep. Links stay as they are.
-    pub fn stops(&self, after: AfterStop) -> Vec<(MachineId, SharedStopParams)> {
+    /// they pass it on to those asleep. Links stay as they are, and so do the
+    /// settings, but on the machines of `restore`: they get back what they had
+    /// before they synced, except for what changed since.
+    pub fn stops(&self, restore: &[MachineId]) -> Vec<(MachineId, SharedStopParams)> {
         let syncing = self.syncing();
         let asleep: Vec<SharedWriter> = syncing
             .iter()
@@ -419,16 +411,23 @@ impl Overview {
                     return None;
                 };
                 let mut params = SharedStopParams::new(reading.setup.writer.clone()?);
-                params.undo = after == AfterStop::Previous && reading.can_restore();
+                params.undo = restore.contains(&machine.id) && reading.can_restore();
                 params.stop_others.clone_from(&asleep);
                 Some((machine.id.clone(), params))
             })
             .collect()
     }
 
-    /// Whether [`AfterStop::Previous`] may turn Bypass on: it does on a
-    /// machine that had it before, and Rho doesn't say which did. One in
-    /// Bypass now doesn't count.
+    /// The machines that answer and can still get back the settings they had
+    /// before they synced, for [`Self::stops`].
+    pub fn restorable(&self) -> Vec<MachineId> {
+        let can_restore = |machine: &&Machine| matches!(&machine.reach, Reach::Read(reading) if reading.can_restore());
+        let machines = self.machines.iter().filter(can_restore);
+        machines.map(|machine| machine.id.clone()).collect()
+    }
+
+    /// Whether restoring may turn Bypass on: it does on a machine that had it
+    /// before, and Rho doesn't say which did. One in Bypass now doesn't count.
     pub fn may_restore_bypass(&self) -> bool {
         let key = SettingKey::new(PERMISSION_MODE);
         self.machines.iter().any(|machine| {

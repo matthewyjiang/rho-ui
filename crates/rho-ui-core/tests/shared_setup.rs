@@ -7,9 +7,9 @@ use rho_ui_core::{
         FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
     },
     shared_setup::{
-        sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges,
-        Left, Machine, Moved, NotSynced, Obstacle, Overview, Pending, Reach, Refusal, Standing,
-        Stopped, Trouble, Wanted,
+        sync, use_on, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges, Left,
+        Machine, Moved, NotSynced, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped,
+        Trouble, Wanted,
     },
     Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
@@ -143,7 +143,7 @@ fn an_unreadable_file_is_no_empty_answer() {
             assert_eq!(reading.trouble(), Some(says));
         }
         let all = Overview::new(vec![read("workstation", &daemon).await]);
-        let [(_, stop)] = &all.stops(AfterStop::Current)[..] else {
+        let [(_, stop)] = &all.stops(&[])[..] else {
             panic!("it syncs");
         };
         daemon.stop_sharing(stop).await.expect("it stops");
@@ -169,7 +169,7 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
             read("workstation", &daemon).await,
             machine("Mac", Reach::Asleep(None)),
         ]);
-        let stops = all.stops(AfterStop::Current);
+        let stops = all.stops(&[]);
         let [(_, params)] = stops.as_slice() else {
             panic!("only the machine that answers is asked: {stops:?}");
         };
@@ -181,7 +181,7 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
         let both = Overview::new(vec![read("Mac", &there).await]);
         first.pass_settings_to(&mac);
         assert!(!mac.shares_settings());
-        let [(_, late)] = &both.stops(AfterStop::Current)[..] else {
+        let [(_, late)] = &both.stops(&[])[..] else {
             panic!("Mac synced when it was read");
         };
         assert_eq!(there.stop_sharing(late).await, Ok(Stopped::Before));
