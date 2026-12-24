@@ -507,7 +507,7 @@ fn a_restore_asks_again_once_a_machine_is_lost() {
     shots(&mut ui, "restore");
     assert!(node0.shares_settings() && ui.fake().shares_settings());
     ui.click("confirm-ok");
-    ui.wait_until("both stopped", |window, _, _| {
+    ui.wait_until("workstation stopped", |window, _, _| {
         !is_visible(window, "sync-settings-status")
     });
     assert!(!ui.fake().shares_settings());

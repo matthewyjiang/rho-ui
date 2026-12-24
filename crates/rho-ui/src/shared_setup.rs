@@ -57,7 +57,7 @@ pub(crate) enum Leftover {
         except: Vec<(MachineId, Vec<SharedString>)>,
     },
     /// Nothing was stopped or put back: these machines, which the person
-    /// confirmed too, can't get their previous settings back now.
+    /// confirmed, can't get their previous settings back now.
     NothingRestored { machines: Vec<MachineId> },
     /// It had stopped already, so nothing was put back.
     StoppedBefore { machine: MachineId },
@@ -282,8 +282,13 @@ impl SharedSetup {
             }
             Err(error) => Reach::Unreadable(plain(&error.to_string())),
         };
+        let again = held.reading;
+        if !may_sync(&self.overview(cx)) {
+            // Over for good, whatever starts to sync later.
+            forget_lost(&mut self.leftovers, |_| true);
+        }
         cx.notify();
-        held.reading
+        again
     }
 
     /// The connected machines whose Rho knows shared settings.
@@ -336,11 +341,7 @@ impl SharedSetup {
         };
         let holds = |left: &&Leftover| match left {
             Leftover::StillSyncing { machine, .. } => still_syncs(machine),
-            // Until none syncs, which isn't known while they reconnect.
-            Leftover::NothingRestored { .. } => {
-                let mut machines = overview.machines().iter();
-                !overview.syncing().is_empty() || machines.any(|held| held.reach == Reach::Loading)
-            }
+            Leftover::NothingRestored { .. } => may_sync(overview),
             _ => true,
         };
         let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
@@ -418,8 +419,9 @@ impl SharedSetup {
     }
 
     /// Restores as the person confirmed in `asked`, if that still says what
-    /// happens. Else nothing is sent to any machine, as a stop can't be taken
-    /// back, and this returns the question to ask instead, if there is one.
+    /// happens, by what each machine said last. Else nothing is sent to any
+    /// machine, as a stop can't be taken back, and this returns the question
+    /// to ask instead, if there is one.
     pub(crate) fn restore(
         &mut self,
         asked: &RestoreQuestion,
@@ -433,10 +435,12 @@ impl SharedSetup {
         match self.restore_question(cx) {
             Some(now) if asked.covers(&now) => self.stop_all(&machines, cx),
             Some(now) => return Some(now),
-            None => {
+            None if may_sync(&self.overview(cx)) => {
                 self.leftovers = vec![Leftover::NothingRestored { machines }];
                 cx.notify();
             }
+            // Another app stopped them all, which the page shows.
+            None => {}
         }
         None
     }
@@ -563,6 +567,12 @@ impl SharedSetup {
     }
 }
 
+/// Whether a machine syncs, or may: that isn't known while one connects.
+fn may_sync(overview: &Overview) -> bool {
+    let mut machines = overview.machines().iter();
+    !overview.syncing().is_empty() || machines.any(|held| held.reach == Reach::Loading)
+}
+
 /// Drops the machines that are `done` from what says that nothing was
 /// restored on them.
 fn forget_lost(leftovers: &mut Vec<Leftover>, done: impl Fn(&MachineId) -> bool) {
@@ -654,5 +664,36 @@ pub(crate) fn pending_words(why: &Pending) -> SharedString {
         Pending::UpdateRequired => "Rho update required".into(),
         Pending::SignInRequired { provider } => format!("Not signed in to {provider}").into(),
         Pending::Refused(why) => why.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A yes counts for a question that says the same or warned needlessly,
+    /// never for one that names other machines or warns anew.
+    #[test]
+    fn a_yes_counts_only_for_the_question_as_it_was_shown() {
+        let question = |restores: &[&'static str], keeps: &[&'static str], warns| RestoreQuestion {
+            restores: restores
+                .iter()
+                .map(|name| (MachineId::remote(name), (*name).into()))
+                .collect(),
+            keeps: keeps.iter().map(|name| (*name).into()).collect(),
+            warns,
+        };
+        let quiet = question(&["node0"], &["lab"], false);
+        let warned = question(&["node0"], &["lab"], true);
+        assert!(quiet.covers(&quiet) && warned.covers(&warned));
+        assert!(warned.covers(&quiet), "warned needlessly");
+        assert!(!quiet.covers(&warned), "warns anew");
+        for now in [
+            question(&["node0", "lab"], &[], false),
+            question(&["node0"], &[], false),
+            question(&["node0"], &["lab", "mac"], false),
+        ] {
+            assert!(!warned.covers(&now), "{now:?}");
+        }
     }
 }
