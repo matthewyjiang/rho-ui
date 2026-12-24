@@ -197,11 +197,8 @@ fn machines_are_compared_then_sync_then_stop() {
     ui.settle();
     shots(&mut ui, "confirm");
     let changes = "Permission mode: Supervised → Bypass";
-    ui.act(|window, _| {
-        assert!(labels(window).iter().any(|label| label == changes));
-        let warning = label_of(window, "sync-bypass");
-        assert_eq!(warning.as_deref(), Some(BYPASS_ALLOWS));
-    });
+    ui.act(|window, _| assert!(labels(window).iter().any(|label| label == changes)));
+    assert_eq!(ui.label("sync-bypass").as_deref(), Some(BYPASS_ALLOWS));
     ui.click("sync-settings-cancel");
     ui.settle();
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("supervised")));
@@ -337,11 +334,8 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     ui.click("sync-settings-sync");
     ui.settle();
     shots(&mut ui, "confirm-bypass");
-    ui.act(|window, _| {
-        let warning = label_of(window, "sync-bypass");
-        let says = format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}");
-        assert_eq!(warning, Some(says));
-    });
+    let says = format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}");
+    assert_eq!(ui.label("sync-bypass"), Some(says));
     ui.click("sync-settings-confirm");
     ui.wait_until("the machines synced again", |window, _, _| {
         is_visible(window, "sync-settings-status")
