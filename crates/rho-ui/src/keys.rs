@@ -75,7 +75,13 @@ fn in_app_window() -> bool {
 /// screen, over half of a phone's: in a page, after a tap, on a device used
 /// with fingers. A tap on a field asks for that; any other doesn't.
 pub(crate) fn raises_keyboard(window: &Window, cx: &App) -> bool {
-    in_page(cx) && window.last_input_was_touch() && by_finger()
+    by_touch(cx) && window.last_input_was_touch()
+}
+
+/// Whether the person uses the page with fingers, on a device whose keyboard
+/// is on its screen.
+pub(crate) fn by_touch(cx: &App) -> bool {
+    in_page(cx) && by_finger()
 }
 
 /// Whether the device is mostly used with fingers, as a laptop with a touch
@@ -88,7 +94,7 @@ pub(crate) fn by_finger() -> bool {
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn by_finger() -> bool {
+pub(crate) fn by_finger() -> bool {
     true
 }
 
@@ -149,7 +155,9 @@ pub(crate) enum Panel {
 
 /// Whether `panel` lets `keystroke` go on to the browser the app runs in:
 /// paste, reload and the address bar, and in a tab, the keys for tabs and
-/// windows. Never on the desktop.
+/// windows; from the browser panel, also zoom, full screen (F11) and the
+/// developer tools (F12), which are no use to a page far away. Never on the
+/// desktop.
 /// Off a Mac, a shell's own Ctrl keys stay the terminal's, such as Ctrl+R
 /// and Ctrl+L.
 pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bool {
@@ -161,9 +169,13 @@ pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bo
     let tab = in_tab(cx);
     let letter = matches!(key, "v" | "r" | "l") || (tab && matches!(key, "t" | "n" | "w"));
     let digit = tab && matches!(key.as_bytes(), [b'1'..=b'9']);
+    let zoom = panel == Panel::Browser && matches!(key, "+" | "=" | "-" | "0");
+    if matches!(key, "f11" | "f12") {
+        return panel == Panel::Browser;
+    }
     if mac_keys(cx) {
         let switch = matches!(key, "{" | "}") || (held.alt && matches!(key, "left" | "right"));
-        let kept = letter || digit || (tab && switch) || matches!(key, "k" | "p" | "q");
+        let kept = letter || digit || zoom || (tab && switch) || matches!(key, "k" | "p" | "q");
         return held.platform && !held.control && kept;
     }
     if key == "f5" {
@@ -176,7 +188,7 @@ pub(crate) fn browser_keeps(keystroke: &Keystroke, panel: Panel, cx: &App) -> bo
     switch
         || match panel {
             Panel::Terminal => letter && held.shift,
-            Panel::Browser => letter || digit,
+            Panel::Browser => letter || digit || zoom,
         }
 }
 
@@ -430,6 +442,10 @@ mod tests {
             (OperatingSystem::Mac, "cmd-z", [false, false]),
             (OperatingSystem::Mac, "ctrl-r", [false, false]),
             (OperatingSystem::Mac, "v", [false, false]),
+            (OperatingSystem::Mac, "cmd-=", [false, true]),
+            (OperatingSystem::Mac, "cmd-0", [false, true]),
+            (OperatingSystem::Mac, "ctrl-0", [false, false]),
+            (OperatingSystem::Mac, "f12", [false, true]),
             (OperatingSystem::Linux, "ctrl-shift-v", [true, true]),
             (OperatingSystem::Linux, "ctrl-v", [false, true]),
             (OperatingSystem::Linux, "ctrl-r", [false, true]),
@@ -437,6 +453,15 @@ mod tests {
             (OperatingSystem::Linux, "ctrl-c", [false, false]),
             (OperatingSystem::Linux, "ctrl-tab", [true, true]),
             (OperatingSystem::Linux, "f5", [false, true]),
+            (OperatingSystem::Linux, "f11", [false, true]),
+            (OperatingSystem::Linux, "f12", [false, true]),
+            (OperatingSystem::Linux, "ctrl-shift-+", [false, true]),
+            (OperatingSystem::Linux, "ctrl-=", [false, true]),
+            (OperatingSystem::Linux, "ctrl--", [false, true]),
+            (OperatingSystem::Linux, "ctrl-0", [false, true]),
+            (OperatingSystem::Linux, "0", [false, false]),
+            (OperatingSystem::Linux, "ctrl-f", [false, false]),
+            (OperatingSystem::Linux, "ctrl-s", [false, false]),
         ];
         for (os, keys, lets_go) in expected {
             page_on(os).update(|cx| {

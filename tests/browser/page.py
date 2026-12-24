@@ -159,6 +159,70 @@ class Page:
         """Whether a phone would show its keyboard for what has the focus."""
         return self.tab.evaluate("document.activeElement.inputMode") == "text"
 
+    def cover(self, height):
+        """Has an on-screen keyboard cover the page's last `height` pixels,
+        as Chromium shows none."""
+        self.tab.evaluate("""height => {
+            const shown = visualViewport;
+            Object.defineProperty(shown, "height", { value: innerHeight - height, configurable: true });
+            shown.dispatchEvent(new Event("resize"));
+        }""", height)
+
+    def boxed(self):
+        """The text of that hidden text box."""
+        return self.tab.evaluate("document.activeElement.value")
+
+    def insert(self, text):
+        """Types `text` as a phone's keyboard does, whose keys have no name."""
+        self.unnamed_key()
+        self.tab.keyboard.insert_text(text)
+
+    def unnamed_key(self):
+        """The key Android sends ahead of each edit."""
+        self.browser_tab.send("Input.dispatchKeyEvent", {
+            "type": "rawKeyDown", "key": "Unidentified", "windowsVirtualKeyCode": 229,
+        })
+
+    def replace_last(self, word, by):
+        """Corrects `word`, just typed, as a phone's keyboard does."""
+        self.tab.evaluate("n => { const box = document.activeElement;"
+                          " box.setSelectionRange(box.value.length - n, box.value.length); }", len(word))
+        self.insert(by)
+
+    def compose_over_last(self, word, by):
+        """The same, as an input method's composition over `word`."""
+        self.compose(by, over=word)
+        self.browser_tab.send("Input.insertText", {"text": by})
+
+    def compose(self, text, over=""):
+        """Has an input method compose `text`, and not commit it yet."""
+        end = len(self.boxed())
+        self.unnamed_key()
+        self.browser_tab.send("Input.imeSetComposition", {
+            "text": text, "selectionStart": len(text), "selectionEnd": len(text),
+            "replacementStart": end - len(over), "replacementEnd": end,
+        })
+
+    def composes_on(self, *steps):
+        """Composes as an iPhone does, by its events: "start", each text the
+        word grows to, and "end". Chromium ends a composition once its field
+        loses the focus, and WebKit goes on with it."""
+        self.tab.evaluate("""steps => {
+            const box = document.activeElement;
+            const compose = (type, data) => box.dispatchEvent(new CompositionEvent("composition" + type, { data }));
+            const edit = (type, data) =>
+                box.dispatchEvent(new InputEvent(type, { data, inputType: "insertCompositionText", isComposing: true }));
+            for (const step of steps) {
+                if (step === "start") { compose("start", ""); globalThis.word = ""; continue; }
+                if (step === "end") { compose("end", word); continue; }
+                compose("update", step);
+                edit("beforeinput", step);
+                box.setRangeText(step, box.selectionEnd - word.length, box.selectionEnd, "end");
+                globalThis.word = step;
+                edit("input", step);
+            }
+        }""", steps)
+
     def selected(self):
         """The text selected in the hidden text box that GPUI gives the
         browser's keyboard, which follows the field in use."""

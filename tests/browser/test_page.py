@@ -3,7 +3,9 @@ stops, or puts an error in the console. How to add one: docs/testing.md."""
 
 import hashlib
 import io
+import json
 import random
+import re
 from pathlib import Path
 
 import pytest
@@ -331,6 +333,127 @@ def test_text_without_a_key_follows_pasted_windows_lines(page):
     page.wait("the selection", lambda: page.selected() == whole)
     page.tab.evaluate("document.execCommand('copy')")
     page.wait("the copy", lambda: page.clipboard() == whole)
+
+
+@on_a_phone
+def test_a_phones_keyboard_types_and_corrects_in_the_agents_browser(page, daemon):
+    page.tap("toggle-sidebar")
+    page.tap("session-local-tally")
+    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-browser")
+    tab = {"tab": "tab-1", "title": "Sign in", "url": "https://acme.test/login", "loading": False}
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "agent"}))
+    page.wait("the page", lambda: page.find("browser-frame"))
+    page.tap("browser-frame")
+    page.tap("browser-take-over")
+    page.wait("the button", lambda: page.find("browser-keyboard"))
+    page.tap("browser-frame")
+    page.wait_still("the page", lambda: page.find("browser-frame"))
+    assert not page.keyboard_is_up(), "a tap may be on a link"
+
+    page.tap("browser-keyboard")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(336)
+
+    def field(text):
+        """What the page's field holds, that had "me" in it."""
+        for typed in daemon.typed_in_browser():
+            text = text[:-1] if typed == "Backspace" else text + typed
+        return text
+
+    holds = lambda text: page.wait(f"{text!r}", lambda: field("me") == text)
+    # The keyboard knows of no text in it.
+    page.wait("something to delete", page.boxed)
+    page.press("Backspace")
+    holds("m")
+    # Android's keyboards compose on from a word they find at the caret.
+    found = re.search(r"\w*$", page.boxed())[0]
+    page.compose_over_last(found, found + "teh")
+    holds("mteh")
+    page.replace_last("teh", "the")
+    holds("mthe")
+    # As some keyboards correct a word: by composing it again.
+    page.compose_over_last("the", "then")
+    holds("mthen")
+    page.press("Backspace")
+    holds("mthe")
+    # A tap that moves the page's caret ends a word half composed, in its field.
+    page.compose("matt")
+    page.tap("browser-frame")
+    holds("mthematt")
+    assert page.keyboard_is_up()
+    page.insert("x")
+    holds("mthemattx")
+    # The caret may be elsewhere once the page moves, as after that tap: the
+    # keyboard finds no word of before to correct.
+    tab["url"] = "https://acme.test/login?next"
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "user"}))
+    page.wait("the word forgotten", lambda: "x" not in page.boxed())
+    assert "matt" not in page.boxed()
+    page.compose("yz")
+
+    page.tap("browser-keyboard")
+    page.wait("the keyboard to go", lambda: not page.keyboard_is_up())
+    page.cover(0)
+    holds("mthemattxyz")
+    page.tap("browser-url-field")
+    page.wait("the address's keyboard", page.keyboard_is_up)
+
+    # So does hiding the page.
+    page.tap("browser-keyboard")
+    page.wait("something to compose in", page.boxed)
+    page.compose("!")
+    page.tap("toggle-right-panel")
+    holds("mthemattxyz!")
+
+
+@on_a_phone
+def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    # Another app in front and back again leaves a word of ours whole.
+    page.compose("mat")
+    page.leave()
+    page.tab.bring_to_front()
+    page.insert("t")
+    page.wait("the word", lambda: page.value("composer") == "matt")
+
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-browser")
+    tab = {"tab": "tab-1", "title": "Sign in", "url": "https://acme.test/login", "loading": False}
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "user"}))
+    page.wait("the button", lambda: page.find("browser-keyboard"))
+    page.tap("browser-frame")
+    page.tap("browser-keyboard")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(336)
+    typed = lambda *what: page.wait(f"{what}", lambda: daemon.typed_in_browser() == list(what))
+
+    # A user name and then a password, each with a tap on the next field.
+    page.composes_on("start", "mat")
+    page.tap("browser-frame")
+    typed("mat")
+    page.composes_on("matt", "end", "start", "s3")
+    typed("mat")
+    page.tap("browser-frame")
+    typed("mat", "s3")
+    page.composes_on("s3cret", "end", "start", "next", "end")
+    typed("mat", "s3", "next")
+
+    page.composes_on("start", "la")
+    page.tap("browser-url-field")
+    typed("mat", "s3", "next", "la")
+    page.composes_on("last", "end")
+    page.type("a")
+    page.wait("the address", lambda: (page.value("browser-url-field") or "").endswith("a"))
+    assert page.value("browser-url-field") == "a"
+
+    page.composes_on("start", "b")
+    page.tap("browser-keyboard")
+    page.composes_on("bc", "end", "start", "go", "end")
+    typed("mat", "s3", "next", "la", "go")
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):

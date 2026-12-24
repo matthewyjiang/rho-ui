@@ -9,7 +9,8 @@ use std::{
     path::Path,
 };
 
-use rho_ui_core::fake_daemon::{Answers, FakeDaemon, FakeUpdate, Pose, MCP_GITHUB};
+use rho_ui_core::fake_daemon::{Answers, BrowserCall, FakeDaemon, FakeUpdate, Pose, MCP_GITHUB};
+use rho_ui_core::{BrowserInput, BrowserKeyAction, SessionBrowser, SessionId};
 use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
@@ -27,6 +28,12 @@ fn main() -> io::Result<()> {
 /// `daemon.prompts("tally")` sends it (`rho.py`). A step that asks
 /// something new adds it here.
 fn answer(fake: &FakeDaemon, question: &str) -> Value {
+    // Session "tally"'s browser, as rho's own JSON says it.
+    if let Some(browser) = question.strip_prefix("set_browser ") {
+        let browser: SessionBrowser = serde_json::from_str(browser).expect("a browser");
+        fake.set_browser(&SessionId::from("tally"), browser);
+        return Value::Null;
+    }
     let words: Vec<&str> = question.split(' ').collect();
     match words[..] {
         // How many prompts session `id` got.
@@ -70,6 +77,24 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         // under way.
         ["mcp_return"] => json!(fake.mcp_login_return()),
         ["mcp_signed_in"] => json!(fake.mcp_signed_in(MCP_GITHUB)),
+        // What the person typed into the agent's browser: each text, and
+        // the name of each key pressed.
+        ["typed_in_browser"] => json!(fake
+            .browser_calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                BrowserCall::Input(_, BrowserInput::Text { text }) => Some(text),
+                BrowserCall::Input(
+                    _,
+                    BrowserInput::Key {
+                        action: BrowserKeyAction::Down,
+                        key,
+                        ..
+                    },
+                ) => Some(key),
+                _ => None,
+            })
+            .collect::<Vec<_>>()),
         _ => panic!("the browser test's daemon doesn't know {question:?}"),
     }
 }
