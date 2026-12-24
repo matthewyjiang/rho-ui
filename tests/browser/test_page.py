@@ -263,6 +263,24 @@ def test_only_a_tap_on_a_field_raises_a_phones_keyboard(page):
 
 
 @on_a_phone
+def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
+    # As iOS can leave one once its keyboard is gone, whatever its styles say.
+    page.tab.evaluate("""() => {
+        const below = document.createElement("div");
+        below.style.height = "50px";
+        document.documentElement.append(below);
+        scrollTo(0, 50);
+    }""")
+    assert page.tab.evaluate("scrollY") == 50
+    # The body cuts off what is under it.
+    ends = """() => {
+        const [app, body] = ["canvas", "body"].map((of) => document.querySelector(of).getBoundingClientRect());
+        return [app.top, body.bottom - app.bottom];
+    }"""
+    page.wait("the app to fit in what shows", lambda: page.tab.evaluate(ends) == [0, 0])
+
+
+@on_a_phone
 def test_text_typed_over_a_selection_that_begins_alike_is_kept(page):
     open_session_on_a_phone(page)
     page.tap("input-state")
@@ -344,6 +362,21 @@ def test_rho_updates_through_its_daemon_and_the_page_connects_again(page, machin
     page.wait("the session", lambda: page.says("Done."))
     assert daemon.updates() == 1
     assert "update" not in (machine.home / "rho-runs").read_text().splitlines(), "rho update never ran"
+
+
+def test_coming_back_to_the_tab_reaches_a_daemon_that_was_gone(network, page, machine):
+    page.open(network.url)
+    open_session(page)
+    page.type("half a thought")
+    with machine.daemon_lost() as times_asked:
+        with network.lost():
+            page.wait("the notice", lambda: page.find("link-notice"))
+            page.hold_waits()
+        # The page waits no more after the try this begins.
+        page.wait("a try", lambda: page.come_back() or times_asked())
+    # More than once, as one return leaves a try that just began to finish.
+    page.wait("the notice to go", lambda: page.come_back() or not page.find("link-notice"))
+    assert page.value("composer") == "half a thought"
 
 
 def test_a_file_is_downloaded_whole(page, machine):

@@ -211,7 +211,7 @@ fn settled() {
     }
 }
 
-fn is_hidden() -> bool {
+pub(super) fn is_hidden() -> bool {
     document().is_some_and(|page| page.visibility_state() == VisibilityState::Hidden)
 }
 

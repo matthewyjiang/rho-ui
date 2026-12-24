@@ -284,7 +284,9 @@ impl State {
         };
         Some(match presence {
             Presence::Online | Presence::Down(Connection::Connected) => "Online".to_owned(),
-            Presence::Asleep(_) | Presence::UnreachableSince(_) => presence.words()?,
+            Presence::Asleep(_) | Presence::UnreachableSince(_) | Presence::NoRho => {
+                presence.words()?
+            }
             Presence::Down(Connection::Connecting) => "Connecting".to_owned(),
             Presence::Down(Connection::Stopped) => "Stopped".to_owned(),
             Presence::Down(Connection::Outdated) => "Needs update".to_owned(),
@@ -306,6 +308,7 @@ impl State {
             self,
             Self::Is(
                 Presence::UnreachableSince(_)
+                    | Presence::NoRho
                     | Presence::Down(Connection::Outdated | Connection::Unreachable),
             )
         )

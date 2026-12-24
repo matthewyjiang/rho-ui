@@ -27,6 +27,7 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 - Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Closing the page loses unsent ones, so the browser asks first. A reload keeps pictures and text files, up to about 3 MB together.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
 - In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
+- With a finger, hold where a mouse would right-click, as on a session in the sidebar for its menu.
 - On a Linux server without a desktop, `rho-ui` needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora or Amazon Linux 2023.
 
 ## Keyboard

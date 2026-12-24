@@ -180,6 +180,7 @@ mod same_controls;
 mod saves;
 mod secret_ask;
 mod select_past_view;
+mod server_link;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;

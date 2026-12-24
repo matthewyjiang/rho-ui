@@ -65,11 +65,11 @@ class Page:
 
     def open(self, url):
         self.tab.goto(url)
-        self.wait("the page to open", lambda: self.find("open-settings"))
+        self.wait("the page to open", lambda: self.find("toggle-sidebar"))
 
     def reload(self):
         self.tab.reload()
-        self.wait("the page to open again", lambda: self.find("open-settings"))
+        self.wait("the page to open again", lambda: self.find("toggle-sidebar"))
 
     def _heard(self, kind, text, source=""):
         self.console.append(f"[{kind}] {text} {source}".rstrip())
@@ -174,6 +174,19 @@ class Page:
         self.context.new_page().bring_to_front()
         # Not `wait`: a frame it asked for just before may never be drawn.
         self.tab.wait_for_function("!document.hasFocus()", polling=16, timeout=LIMIT * 1000)
+
+    def hold_waits(self):
+        """No wait that the page begins from now on ends, but the shortest, as
+        in a page the browser froze."""
+        self.tab.evaluate("""() => {
+            const wait = setTimeout;
+            globalThis.setTimeout = (then, time, ...given) => time > 100 ? 0 : wait(then, time, ...given);
+        }""")
+
+    def come_back(self):
+        """Tells the page that it shows again, as the browser does when its
+        user comes back from another tab. Playwright has every tab show."""
+        self.tab.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
 
     def allow_notifications(self):
         """Allows them, as in the browser's own settings, and keeps those the

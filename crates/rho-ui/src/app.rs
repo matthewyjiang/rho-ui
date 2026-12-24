@@ -36,6 +36,7 @@ use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Duration};
 
 use web_time::Instant;
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent},
@@ -52,8 +53,8 @@ use gpui_kit::{
 use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
-    NewSessionMark, PendingUpgrade, Prompt, Redial, Runtime, Session, SessionId, SessionListing,
-    Start, LEAD_AGENT,
+    NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing, Start,
+    LEAD_AGENT,
 };
 
 mod attention;
@@ -87,6 +88,7 @@ use relist::relist_after;
 #[cfg(test)]
 pub(crate) use relist::RELIST;
 
+use self::link::Redialing;
 use crate::machines::RemoteMachine;
 use crate::{
     app_update::AppUpdate,
@@ -122,6 +124,7 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    title_bar::TOP_ROW_REMS,
     transcript::Beside,
     unsaved_files::UnsavedFiles,
     unsent::DraftId,
@@ -283,10 +286,10 @@ struct Connection {
     /// Connects to the daemon, then pumps its events. Dropping or replacing
     /// it stops both.
     task: Task<()>,
-    /// Dials the machine again while its ssh link stalled or dropped, or
-    /// while the network keeps rho-ui from reaching it, for the connection
-    /// that gets through to take over ([`link`]).
-    redial: Option<Task<()>>,
+    /// Dials the machine again while its link stalled or dropped, or while
+    /// rho-ui can't reach it and goes on trying, for the connection that
+    /// gets through to take over ([`link`]).
+    redial: Option<Redialing>,
     /// Follows the daemon's jobs while connected; see [`jobs`].
     jobs_task: Task<()>,
     /// Reads what the daemon says of the machines linked with it while
@@ -1104,11 +1107,7 @@ impl RhoApp {
         };
         let id = machine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let connected = match start {
-                Start::IfNone => Daemon::connect(target).await,
-                Start::Never => Daemon::connect_running(target).await,
-            };
-            let events = match connected {
+            let events = match link::connect(target, start).await {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
                         this.connected(&id, &daemon, window, cx);
@@ -1301,7 +1300,7 @@ impl RhoApp {
     /// `machine`'s daemon couldn't be reached, because of `error`, didn't
     /// come back from a restart in time, or stopped. Its open sessions say
     /// so, and wait for the user's Reconnect or Start, or for a try that gets
-    /// through where the network is what failed ([`Self::keep_trying`]).
+    /// through where rho-ui goes on trying ([`Self::keep_trying`]).
     fn failed(
         &mut self,
         machine: &MachineId,
@@ -1347,11 +1346,10 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = match (ConnectionFailure::of(error, circumstances), error) {
-            (ConnectionFailure::Failed(why), _) if error.redial() == Redial::Again => {
-                self.keep_trying(machine, window, cx);
-                MachineStatus::Offline(why.into())
-            }
+        let failure = ConnectionFailure::of(error, circumstances);
+        let tried_on = self.keep_trying(machine, &failure, error, window, cx);
+        let status = match (failure, error) {
+            (ConnectionFailure::Failed(why), _) if tried_on => MachineStatus::Offline(why.into()),
             (ConnectionFailure::Failed(why), DaemonError::Ssh(failure)) => {
                 MachineStatus::Failed(crate::machines::Failure {
                     why: why.into(),
@@ -4475,6 +4473,10 @@ impl RhoApp {
         let strip = window_chrome::top_strip(window, cx);
         let untitled = |pane: AnyElement| {
             div()
+                .when(Room::of(window) == Room::Page, |page| {
+                    // For the button that opens the sidebar.
+                    page.pt(rems(TOP_ROW_REMS))
+                })
                 .relative()
                 .flex_1()
                 .min_w_0()
@@ -4891,26 +4893,30 @@ impl Render for RhoApp {
             }
             None => self.render_main(pane_style(), window, cx),
         };
-        // The sidebar opens and shuts between its rail and its open width;
-        // the right panel stays drawn until it is shut.
+        // The sidebar opens and shuts between its rail and its open width,
+        // or over the page, from nothing; the right panel stays drawn until
+        // it is shut.
         let ((open, rail), (openness, heading)) = {
             let sidebar = self.sidebar.read(cx);
             (sidebar.widths(cx), sidebar.openness())
         };
-        let open = match fits {
-            Room::Page => window_fit::over_width(over::SIDEBAR_MOST, window),
-            Room::Sides => open,
+        let (open, rail) = match fits {
+            Room::Page => {
+                let open = window_fit::over_width(over::SIDEBAR_MOST, window);
+                (open, rems(0.))
+            }
+            Room::Sides => (open, rail),
         };
         let shown = openness.sample(heading, (rail, open), window, cx);
         // The panel fits beside the sidebar as it is drawn, so the two move
         // together and leave the pane its room.
-        let sidebar_drawn = shown.drawn();
+        let (sidebar_is_drawn, sidebar_drawn) = (shown.is_drawn(), shown.drawn());
         let edge = cx.theme().sidebar_border;
         let sidebar = self.sidebar.clone().into();
         let sidebar = motion::column(sidebar, (rail, open), shown, Anchor::Start, edge);
         let (openness, heading) = PanelLayout::openness(cx);
         let width = match fits {
-            Room::Page => window_fit::over_width(over::PANEL_MOST, window),
+            Room::Page => over::panel_width(window),
             Room::Sides => PanelLayout::width(row, sidebar_drawn.0, cx),
         };
         let shown = openness.sample(heading, (rems(0.), width), window, cx);
@@ -4921,16 +4927,17 @@ impl Render for RhoApp {
         });
         let line = h_flex().size_full().items_stretch();
         let line = match fits {
-            Room::Page => line
-                .child(div().flex_shrink_0().w(rail))
-                .child(main)
-                .children(self.render_over(sidebar, panel, cx)),
+            Room::Page => {
+                let sidebar = sidebar_is_drawn.then_some(sidebar);
+                line.child(main)
+                    .children(self.render_over(sidebar, panel, cx))
+            }
             Room::Sides => Self::follow_edges(line, cx)
                 .child(sidebar)
                 .child(main)
                 .children(panel),
         };
-        root.child(line)
+        root.child(line.id("page-and-sides").test_support())
             .children(window_chrome::drag_areas(cx))
             .children(window_chrome::caption_buttons(window, cx))
             .into_any_element()
