@@ -9,6 +9,12 @@ inputs:
       Also install Mesa's lavapipe Vulkan driver, which the UI tests render
       on, on Linux and Windows. A build without tests doesn't need it.
     default: "false"
+  ffmpeg:
+    description: >-
+      Also install FFmpeg's and PulseAudio's libraries on Linux, which the
+      video tests decode with. rho-ui loads them when it plays a video; no
+      build needs them, and a release build mustn't.
+    default: "false"
 runs:
   using: composite
   steps:
@@ -22,7 +28,8 @@ runs:
     # 13 of 85 Linux jobs and the step took 2 to 7 min there (median 24 s;
     # CI runs 46731161250 to 46875980983). Only main saves, as for the
     # Rust cache: a new runner image misses once, then main saves its own.
-    # That is CI's key, with lavapipe; a release, without, always fetches.
+    # CI's tests save one set, with lavapipe and FFmpeg, and its browser job
+    # the plain one, which a release restores too.
     # Bump the key's v when the install changes, or to drop a bad entry.
     - name: Name the system packages
       if: runner.os == 'Linux'
@@ -30,10 +37,14 @@ runs:
       shell: bash
       env:
         LAVAPIPE: ${{ inputs.lavapipe }}
+        FFMPEG: ${{ inputs.ffmpeg }}
       run: |
         packages="libfontconfig-dev libwayland-dev libxkbcommon-x11-dev libx11-xcb-dev"
         if [ "$LAVAPIPE" = true ]; then
           packages="$packages libvulkan1 mesa-vulkan-drivers"
+        fi
+        if [ "$FFMPEG" = true ]; then
+          packages="$packages libavcodec60 libpulse0"
         fi
         {
           echo "packages=$packages"
@@ -75,7 +86,8 @@ runs:
         read -ra packages <<< "$PACKAGES"
         sudo mkdir -p "$DIR/partial"
         sudo timeout 10m apt-get "${apt_options[@]}" update
-        sudo timeout 10m apt-get "${apt_options[@]}" -o Dir::Cache::Archives="$DIR" install -y --no-install-recommends "${packages[@]}"
+        # 51 MB took 8.5 min from a crawling mirror (run 51328352761).
+        sudo timeout 20m apt-get "${apt_options[@]}" -o Dir::Cache::Archives="$DIR" install -y --no-install-recommends "${packages[@]}"
         # apt's lock and partial downloads are root's alone; the cache
         # saves as the runner's user.
         sudo rm -rf "$DIR/lock" "$DIR/partial"

@@ -63,7 +63,7 @@ use crate::{
     path_links::{self, Located},
     row_keys::RowCursor,
     web_gaps::Gap,
-    work::deferred::size,
+    words::size,
     workspaces::{tilde, Workspaces},
 };
 

@@ -4,11 +4,10 @@ title: Rho versions
 
 Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
-For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
+For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
-| 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. **Update** on a machine shows only when a newer Rho is out. A question a child session's starter leaves unanswered passes up to the session the starter reports to. |
 | 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
 | 3.15 | **Settings → Agents**. |
@@ -26,6 +25,8 @@ For Rho 3.1 to 3.11, see [Older Rho versions](./versions-older).
 | 3.28 | Installing [Claude Code's adapter](./claude-code-adapter) from the model picker or first-run setup. A project saved on another system, whose path means nothing on this machine, no longer keeps the machine's other projects from showing their names, branches and icons. [Syncing settings](./machines#syncing-settings) copies an MCP server's stored secrets with it. [Notifications](./notifications) only for turns you wait on. Before, every main session's turn notifies, and no child session's. |
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [syncing settings](./machines#syncing-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
+| 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
+| 3.32 | Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
 

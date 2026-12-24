@@ -101,6 +101,9 @@ pub enum Answers {
     Cancels,
     /// Upload publication, after every chunk but before dispatch.
     Uploads,
+    /// `rho/session/tree`, read as it is asked but answered once released,
+    /// as over a slow link.
+    Trees,
     /// A command refresh before it reads newly installed templates.
     CommandReads,
     /// A fork waiting to copy its parent.
@@ -141,8 +144,8 @@ pub enum Answers {
     /// one that waits on a slow forge is: it says what was so when it was
     /// asked.
     ForgeLists,
-    /// The writes of the global instructions and prompt templates, made and
-    /// answered once released, as over a slow link.
+    /// The writes of the global instructions, prompt templates and per-model
+    /// prompts, made and answered once released, as over a slow link.
     GlobalFileWrites,
     /// `rho/runtime/sign_in_status`, read as it is asked but answered once
     /// released, as an agent's own check takes a while.
@@ -153,9 +156,20 @@ pub enum Answers {
     /// `rho/runtime/login_code`, taken and answered once released, as an
     /// agent is slow to check a code.
     AgentLoginCodes,
+    /// The answers to `rho/skills/delete`, whose skill is already gone.
+    SkillDeletes,
     /// `rho/model/list`, read and answered once released, as when a
     /// provider is slow to answer.
     ModelLists,
+    /// A `rho/worktree/list` that measures, read as it is asked but answered
+    /// once released, as reading every file of big worktrees takes a while.
+    WorktreeSizes,
+    /// A `rho/worktree/list` that doesn't measure, read as it is asked but
+    /// answered once released, as when it waits behind others' measuring.
+    WorktreeLists,
+    /// `rho/worktree/delete`, carried out and answered once released, as by
+    /// a daemon slow to get to it.
+    WorktreeDeletes,
 }
 
 /// One [`Hold`] for each kind of [`Answers`], made as it is first asked for.

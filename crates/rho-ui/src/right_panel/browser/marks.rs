@@ -8,82 +8,95 @@
 //! driving has the page laid out at their own size.
 
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    div, point, rems, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    Pixels, Point, Styled as _, Window,
+    black, div, white, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Styled as _, Window,
 };
 use rho_ui_core::MarkAt;
 
 use super::frame::{window_pixels, Drawn};
 use super::BrowserSurface;
-use crate::design::space;
+use crate::{design::space, themes::luminance};
 
 /// How wide a click's ping is.
-const PING_REMS: f32 = 1.375;
+const PING: Rems = Rems(1.375);
+
+/// How tall an outline's label is.
+const LABEL: Rems = Rems(1.25);
 
 impl BrowserSurface {
     /// The mark of the newest browser call over tab `tab`'s frame, laid out
-    /// in the frame's box, if the call acted on that tab.
-    pub(super) fn mark(&self, tab: &str, window: &Window, cx: &App) -> Option<AnyElement> {
+    /// in the frame as `drawn`, if the call acted on that tab.
+    pub(super) fn mark(
+        &self,
+        tab: &str,
+        drawn: Drawn,
+        window: &Window,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let view = self.view.upgrade()?;
         let mark = view
             .read(cx)
             .browser_mark()
             .filter(|mark| mark.tab == tab && !self.driving(cx))?;
-        let drawn = self.drawn(cx)?;
-        // The marks are laid out in the frame's box.
-        let frame_box = self.frame_box.get()?.origin;
         let theme = cx.theme();
+        let length = |css: f64| window_pixels(css * drawn.scale);
         let mark = match mark.at {
             MarkAt::Point(x, y) => {
-                let side = rems(PING_REMS).to_pixels(window.rem_size());
-                let at = on_screen(drawn, (x, y)) - frame_box;
-                div()
+                let side = PING.to_pixels(window.rem_size());
+                ringed(side / 2., theme)
                     .id("browser-ping")
                     .test_support()
-                    .absolute()
-                    .left(at.x - side / 2.)
-                    .top(at.y - side / 2.)
+                    .left(length(x) - side / 2.)
+                    .top(length(y) - side / 2.)
                     .size(side)
-                    .rounded_full()
-                    .border_2()
-                    .border_color(theme.info)
                     .bg(theme.info.opacity(0.2))
                     .into_any_element()
             }
             // The box is in the viewport rho measured it in.
             MarkAt::Element(element) if element.viewport == drawn.viewport => {
                 let rect = element.rect;
-                let corner =
-                    |x: u32, y: u32| on_screen(drawn, (f64::from(x), f64::from(y))) - frame_box;
-                let at = corner(rect.x, rect.y);
-                let end = corner(rect.x + rect.width, rect.y + rect.height);
-                div()
+                let (left, top) = (length(rect.x.into()), length(rect.y.into()));
+                let height = length(rect.height.into());
+                let outline = ringed(theme.radius, theme)
                     .id("browser-outline")
                     .test_support()
-                    .absolute()
-                    .left(at.x)
-                    .top(at.y)
-                    .w(end.x - at.x)
-                    .h(end.y - at.y)
+                    .left(left)
+                    .top(top)
+                    .w(length(rect.width.into()))
+                    .h(height)
+                    .bg(theme.info.opacity(0.1));
+                let label = div()
+                    .id("browser-outline-label")
+                    .test_support()
+                    .flex_none()
+                    .max_w_full()
+                    .truncate()
+                    .px(space::PART)
                     .rounded(theme.radius)
-                    .border_2()
-                    .border_color(theme.info)
-                    .bg(theme.info.opacity(0.1))
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_full()
-                            .left_0()
-                            .px(space::PART)
-                            .rounded(theme.radius)
-                            .bg(theme.info)
-                            .text_color(theme.info_foreground)
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(element.element.clone()),
-                    )
+                    .bg(theme.info)
+                    .text_color(ink(theme))
+                    .text_xs()
+                    .line_height(LABEL)
+                    .font_family(theme.mono_font_family.clone())
+                    .child(element.element.clone());
+                let line = LABEL.to_pixels(window.rem_size());
+                let label = div()
+                    .absolute()
+                    .top(label_top(top, height, line, drawn.size.height))
+                    .left_0()
+                    .w_full()
+                    .flex()
+                    // Up to the element's left edge, or less where the label
+                    // needs the room before the page's right edge.
+                    .child(div().w(left).min_w_0())
+                    .child(label);
+                div()
+                    .absolute()
+                    .inset_0()
+                    .child(outline)
+                    .child(label)
                     .into_any_element()
             }
             MarkAt::Element(_) => return None,
@@ -92,12 +105,45 @@ impl BrowserSurface {
     }
 }
 
-/// Where in the window point `(x, y)` of the page `drawn` shows is drawn,
-/// in CSS pixels of its viewport.
-fn on_screen(drawn: Drawn, (x, y): (f64, f64)) -> Point<Pixels> {
-    drawn.origin
-        + point(
-            window_pixels(x * drawn.scale),
-            window_pixels(y * drawn.scale),
+/// The luminance at which black and white contrast alike with a color, 4.58
+/// to 1: (l + 0.05)² = 0.05 × 1.05.
+const EVEN_LUMINANCE: f32 = 0.179;
+
+/// Black or white, whichever contrasts more with the theme's mark color.
+fn ink(theme: &Theme) -> Hsla {
+    if luminance(theme.info) > EVEN_LUMINANCE {
+        black()
+    } else {
+        white()
+    }
+}
+
+/// A mark with corners of `radius`, ringed in the mark color with a line of
+/// [`ink`] inside, as the page under it may be as pale or dark as either.
+fn ringed(radius: Pixels, theme: &Theme) -> Div {
+    div()
+        .absolute()
+        .rounded(radius)
+        .border_2()
+        .border_color(theme.info)
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(radius)
+                .border_1()
+                .border_color(ink(theme)),
         )
+}
+
+/// Where a label `line` tall goes for an element at `top`, `height` tall, on
+/// a page `page` tall: above it, else below, else inside its top edge.
+fn label_top(top: Pixels, height: Pixels, line: Pixels, page: Pixels) -> Pixels {
+    if top >= line {
+        top - line
+    } else if top + height + line <= page {
+        top + height
+    } else {
+        top
+    }
 }

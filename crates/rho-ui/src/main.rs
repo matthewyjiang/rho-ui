@@ -387,6 +387,7 @@ gpui_kit::assets::icon_assets!(
         // The folder chooser's messages: no match, a machine away.
         SearchX,
         Unplug,
+        MousePointer2,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,

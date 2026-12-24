@@ -176,3 +176,5 @@
 /rho-ui/guide/terminal-keys.html
 /rho-ui/guide/browser-limits
 /rho-ui/guide/browser-limits.html
+/rho-ui/guide/skills
+/rho-ui/guide/skills.html

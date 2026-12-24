@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gpui_kit::{App, Window};
 
 use super::row::Row;
-use crate::settings_view::file_dialog::{FileDialog, FileText, Save, DISCONNECTED};
+use crate::settings_view::file_dialog::{FileDialog, FileText, Save, Unsent};
 
 /// What Edit… or View… opens on.
 #[derive(Clone)]
@@ -47,7 +47,7 @@ impl Opens {
                         cx,
                     )
                 });
-                saved.ok_or_else(|| DISCONNECTED.into())
+                saved.ok_or(Unsent::Disconnected)
             });
             save
         });

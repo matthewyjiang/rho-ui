@@ -122,6 +122,7 @@ mod reports;
 mod runtime_sign_in;
 mod search;
 mod seen;
+mod skills;
 mod sync_secrets;
 mod tool_output;
 mod tree;
@@ -164,7 +165,7 @@ pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use tool_output::OutputError;
 pub use tree::{RewindPreview, TreeError};
-pub use worktrees::ReportedWorktree;
+pub use worktrees::{FolderSizes, ReportedWorktree};
 
 /// How to reach the daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]

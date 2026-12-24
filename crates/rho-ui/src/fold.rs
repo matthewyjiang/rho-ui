@@ -197,8 +197,7 @@ impl Element for Reveal {
         let Some(child) = &mut self.child else {
             return;
         };
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            child.paint(window, cx);
-        });
+        let mask = (self.shown < 1.).then_some(ContentMask { bounds });
+        window.with_content_mask(mask, |window| child.paint(window, cx));
     }
 }

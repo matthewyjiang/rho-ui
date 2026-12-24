@@ -387,6 +387,10 @@ impl HostService for Fake {
         self
     }
 
+    fn worktrees(&self) -> &impl rho_protocol::WorktreeService {
+        self
+    }
+
     fn devices(&self) -> &impl rho_protocol::DeviceService {
         self
     }
@@ -547,13 +551,20 @@ impl FsService for Fake {
 
     async fn read(&self, caller: Caller, params: FsReadParams) -> Result<FsRead, RpcError> {
         let folder = path(&params.folder);
-        if !folder.is_dir() {
+        // The skills are on no disk.
+        let skill_file = self.lock().skills.file(&folder, params.path.as_str());
+        if skill_file.is_none() && !folder.is_dir() {
             return Err(failed(format!("{} isn't a folder", folder.display())));
         }
         let file = folder.join(params.path.as_str());
         let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
         let inline = usize::try_from(params.inline_limit()).unwrap_or(usize::MAX);
         let read = blocking(move || -> Result<Option<(u64, Vec<u8>)>, String> {
+            if let Some(mut bytes) = skill_file {
+                let size = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
+                bytes.truncate(limit.saturating_add(1));
+                return Ok(Some((size, bytes)));
+            }
             if !file.is_file() {
                 return Ok(None);
             }

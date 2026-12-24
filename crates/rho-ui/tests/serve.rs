@@ -13,16 +13,16 @@ use std::{
     sync::{Arc, Condvar, Mutex},
 };
 
-use futures::{executor::block_on, StreamExt as _};
+use futures::{channel::mpsc, executor::block_on, StreamExt as _};
 use rho_ui_core::{
-    fake_daemon::{write_program, FakeDaemon, Script},
+    fake_daemon::{write_program, Answers, FakeDaemon, FakeUpdate, Script},
     fake_sshd::{ClientKey, FakeSshd, HostKey},
     server::{
         wire::{self, SettingsFile, StateWrite},
         SharedNews, SharedState, NO_SERVER,
     },
-    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, GuestPackError, GuestPackSource,
-    OpenWith, Redial, Runtime, ServerTarget,
+    Checkout, Daemon, DaemonEvent, DaemonEvents, DaemonTarget, DaemonUpdate, GuestPackError,
+    GuestPackSource, OpenWith, Redial, RhoInstall, Runtime, ServerTarget, UpdateProgress,
 };
 
 /// `rho-ui serve`, running until dropped.
@@ -766,6 +766,73 @@ fn a_remote_machine_through_the_server_runs_sessions_and_scripts_there() {
         1,
         "one connection for the daemon and scripts"
     );
+}
+
+/// Updating rho through `rho-ui serve` has the daemon there do it, saying
+/// how it goes. Without the server's key, as a guest's page is, nothing is
+/// updated: neither the daemon nor `rho` is asked.
+#[test]
+fn an_update_through_the_server_goes_through_the_daemon_and_needs_the_key() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    let rho = home.join(".local/bin/rho");
+    let program = std::fs::read_to_string(&rho).expect("the fake rho");
+    let logs = program.replacen('\n', "\necho \"$*\" >> \"$HOME/rho-runs\"\n", 1);
+    write_program(&rho, &logs);
+    let runs = || std::fs::read_to_string(home.join("rho-runs")).unwrap_or_default();
+    fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+    let server = Server::start(&home);
+    let update = |target: ServerTarget| {
+        let (progress, said) = mpsc::unbounded();
+        let updated = block_on(RhoInstall::Server(target).update(progress));
+        (updated, block_on(said.collect::<Vec<_>>()))
+    };
+
+    for token in ["", "wrong"] {
+        let guest = ServerTarget::new(format!("http://{}", server.address), token);
+        let (refused, said) = update(guest);
+        assert!(refused.is_err(), "{refused:?}");
+        assert_eq!(said, []);
+    }
+    assert_eq!((fake.updates(), runs()), (0, String::new()));
+
+    let (updated, said) = update(server.target());
+    let to = "99.0.0".to_owned();
+    assert_eq!(
+        updated,
+        Ok(Some(DaemonUpdate::Installed { to, waiting_for: 0 }))
+    );
+    assert_eq!(said, [UpdateProgress::Said("Downloading rho".to_owned())]);
+    assert_eq!(runs(), "daemon status --json\n", "rho update never ran");
+}
+
+/// An update through the server ends once the page's heartbeat does, as
+/// when the network went: the daemon's own WebSocket, on which nothing is
+/// sent meanwhile, may never hear of it.
+#[test]
+fn an_update_whose_heartbeat_ends_ends() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    fake.hold(Answers::Updates);
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let target = ServerTarget::new(format!("http://{}", proxy.address), &server.token);
+    let (progress, mut said) = mpsc::unbounded();
+    fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tell.send(block_on(RhoInstall::Server(target).update(progress)));
+    });
+    assert!(block_on(said.next()).is_some(), "the update is under way");
+    // The heartbeat's is the first.
+    let links = proxy.take();
+    let _ = links[0].page.shutdown(Shutdown::Both);
+    let ended = told.recv_timeout(DOWNLOAD_WAIT).expect("the update ends");
+    assert!(ended.is_err(), "{ended:?}");
 }
 
 /// A settings file that exists but can't be read, as one with bytes that

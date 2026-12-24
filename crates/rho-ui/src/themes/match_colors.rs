@@ -66,7 +66,7 @@ fn with_luminance(hue: f32, saturation: f32, wanted: f32) -> Hsla {
 }
 
 /// An opaque color's relative luminance, as WCAG 2 defines it.
-fn luminance(color: Hsla) -> f32 {
+pub(crate) fn luminance(color: Hsla) -> f32 {
     let Rgba { r, g, b, .. } = color.to_rgb();
     let linear = |c: f32| {
         if c <= 0.04045 {

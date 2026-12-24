@@ -90,9 +90,9 @@ pub use daemon::{
     link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
     BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent,
     DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
-    Excerpt, ExcerptRole, FeedWait, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
-    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
-    LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
+    Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess,
+    GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists,
+    JobFeed, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
     ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
     McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
     McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
@@ -284,11 +284,12 @@ pub use rho_protocol::{
     HookConfigEntry, HooksConfigGetResponse, HooksConfigScope, McpConfigGetResponse,
     McpProbeOutcome, McpServerEntry,
 };
-/// The global instructions and prompt templates, as
-/// [`Daemon::instructions_file`] and [`Daemon::prompt_templates`] read them,
-/// as rho-protocol has them.
+/// The global instructions, prompt templates and per-model prompts, as
+/// [`Daemon::instructions_file`], [`Daemon::prompt_templates`] and
+/// [`Daemon::model_prompts`] read them, as rho-protocol has them.
 pub use rho_protocol::{
-    InstructionsFileGetResponse, PromptTemplate, PromptTemplateFile, PromptTemplateOverride,
+    InstructionsFileGetResponse, ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus,
+    ModelPromptsListResponse, PromptTemplate, PromptTemplateFile, PromptTemplateOverride,
     PromptTemplateSource, PromptTemplateStatus, PromptTemplatesListResponse,
 };
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
@@ -328,6 +329,18 @@ pub use rho_protocol::{RuntimeSignInState, RuntimeSignInStatusResponse};
 /// What [`Daemon::check_worktrees`] and [`Daemon::prune_worktrees`] report
 /// of each session worktree, as rho-protocol has it.
 pub use rho_protocol::{SessionWorktree, WorktreeVerdict};
+/// The skills a session would find, as [`Daemon::skills`] lists them and
+/// [`Daemon::skill_file`] reads one, as rho-protocol has them.
+pub use rho_protocol::{
+    SkillAccess, SkillFile, SkillFolder, SkillInfo, SkillOverride, SkillSource, SkillStatus,
+    SkillsFileGetResponse, SkillsListResponse,
+};
+/// What [`Daemon::worktree_folders`] lists and [`Daemon::delete_worktrees`]
+/// takes and answers, as rho-protocol has it.
+pub use rho_protocol::{
+    WorktreeContents, WorktreeDeleteOutcome, WorktreeDeleteResult, WorktreeDeletion,
+    WorktreeFolder, WorktreeHead, WorktreeLoss, WorktreeRefusal, WorktreeToDelete,
+};
 pub use runtime::{
     Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
     RuntimeOptionValue,
@@ -348,5 +361,5 @@ pub use ssh::{SshLink, SshTarget};
 pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
-pub use tool_card::{SearchLine, ToolBody, ToolCard, ToolFact};
+pub use tool_card::{FilePatch, SearchLine, ToolBody, ToolCard, ToolFact};
 pub use turn_clock::{TurnChange, TurnClock, TurnInstant, TurnState};

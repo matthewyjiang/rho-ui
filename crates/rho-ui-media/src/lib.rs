@@ -73,6 +73,8 @@ pub enum Error {
     Invalid,
     /// Not the supported self-contained AVC profile with optional AAC.
     Unsupported,
+    /// The sound and picture cannot share one presentation interval.
+    LengthMismatch,
     /// A clip budget was exceeded.
     Budget {
         /// Which payload was over budget.
@@ -122,6 +124,7 @@ impl fmt::Display for Error {
             Self::Allocation => f.write_str("not enough memory for this clip"),
             Self::Invalid => f.write_str("invalid or incomplete MP4"),
             Self::Unsupported => f.write_str("unsupported clip format"),
+            Self::LengthMismatch => f.write_str("sound and picture have different lengths"),
             Self::Budget {
                 payload,
                 requested,
@@ -230,7 +233,8 @@ impl Request {
             .audio
             .as_ref()
             .map_or(movie.duration, |aac| aac.packets.len() * 1024);
-        let video_size = storage(pixels, movie.video.len(), audio_samples)?;
+        let capacity = audio_samples.max(movie.duration);
+        let video_size = storage(pixels, movie.video.len(), capacity)?;
         checkpoint(cancel)?;
         let mut video = Vec::new();
         video
@@ -241,15 +245,16 @@ impl Request {
         native::video(&movie, &mut video, cancel)?;
         checkpoint(cancel)?;
         let mut pcm = Vec::new();
-        pcm.try_reserve_exact(audio_samples)
+        pcm.try_reserve_exact(capacity)
             .map_err(|_| Error::Allocation)?;
         pcm.resize(audio_samples, 0);
         checkpoint(cancel)?;
         let sound = if let Some(aac) = movie.audio {
             native::audio(&aac, &mut pcm, cancel)?;
             checkpoint(cancel)?;
-            pcm.copy_within(aac.priming.., 0);
-            pcm.truncate(movie.duration);
+            pcm.copy_within(aac.priming..aac.priming + aac.playable, 0);
+            pcm.truncate(aac.playable);
+            pcm.resize(movie.duration, 0);
             Sound::Recorded
         } else {
             Sound::Silent

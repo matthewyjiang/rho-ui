@@ -39,6 +39,7 @@ pub(super) struct DetailedRow {
     id: SharedString,
     title: SharedString,
     warnings: Vec<SharedString>,
+    wraps_last_warning: bool,
     lines: Vec<SharedString>,
     controls: Controls,
     facts: Option<Facts>,
@@ -73,6 +74,7 @@ impl DetailedRow {
             id: id.into(),
             title: title.into(),
             warnings: split(warnings),
+            wraps_last_warning: false,
             lines: split(lines),
             controls: Rc::new(move |options, window, cx| {
                 controls(options, window, cx).into_any_element()
@@ -88,6 +90,13 @@ impl DetailedRow {
         self
     }
 
+    /// Wraps the last warning instead of cutting it, and shows it however
+    /// many come before it, for one that must be read whole.
+    pub(super) fn wrap_last_warning(mut self) -> Self {
+        self.wraps_last_warning = true;
+        self
+    }
+
     /// Lets search find the row by `keyword` too, besides its title and
     /// its lines.
     pub(super) fn keyword(mut self, keyword: impl Into<SharedString>) -> Self {
@@ -98,6 +107,19 @@ impl DetailedRow {
     /// Every line, as the row shows them.
     fn all(&self) -> impl Iterator<Item = &SharedString> {
         self.warnings.iter().chain(&self.lines)
+    }
+
+    /// The lines the row has room for, by their place in [`Self::all`].
+    fn shown(&self) -> impl Iterator<Item = (usize, &SharedString)> {
+        let last = self.warnings.len().saturating_sub(1);
+        let crowded = self.wraps_last_warning && last >= SHOWN;
+        self.all().enumerate().filter(move |(ix, _)| {
+            if crowded {
+                *ix < SHOWN - 1 || *ix == last
+            } else {
+                *ix < SHOWN
+            }
+        })
     }
 
     pub(super) fn item(self) -> SettingItem {
@@ -120,14 +142,15 @@ impl DetailedRow {
             .w_full()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .children(self.all().take(SHOWN).enumerate().map(|(ix, line)| {
+            .children(self.shown().enumerate().map(|(place, (ix, line))| {
+                let wraps = self.wraps_last_warning && ix + 1 == self.warnings.len();
                 div()
-                    .id(SharedString::from(format!("{}-shown-{ix}", self.id)))
+                    .id(SharedString::from(format!("{}-shown-{place}", self.id)))
                     .test_support()
                     .aria_label(line.clone())
                     .w_full()
                     .min_w_0()
-                    .truncate()
+                    .when(!wraps, gpui_kit::Styled::truncate)
                     .when(ix < self.warnings.len(), |line| {
                         line.text_color(cx.theme().foreground)
                     })
@@ -147,11 +170,13 @@ impl DetailedRow {
             let more = Button::new(SharedString::from(format!("{}-all", self.id)))
                 .text()
                 .min_w_0()
+                .max_w_full()
+                .flex_shrink_1()
                 .tooltip("Show details")
                 .accessibility_label(format!("Show all of {}", self.title))
                 .child(name)
                 .on_click(move |_, window, cx| row.open(window, cx));
-            h_flex().child(more)
+            h_flex().w_full().child(more)
         } else {
             name
         };

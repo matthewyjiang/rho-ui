@@ -2,6 +2,7 @@
 //! dismiss it, however long the work took and whatever they look at when it
 //! fails; a notice that something went well goes by itself, as Kit's do.
 
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     h_flex,
     notification::{Notification, NotificationType},
@@ -65,6 +66,9 @@ pub(crate) fn closed_by_tap(
             .h(rems(LINE_REMS))
             .child(icon(tone, cx));
         let words = v_flex()
+            .id("notice-words")
+            .test_support()
+            .aria_label(title.clone())
             .flex_1()
             .min_w_0()
             .child(line().font_semibold().child(title.clone()))

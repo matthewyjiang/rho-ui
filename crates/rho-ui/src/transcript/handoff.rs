@@ -35,7 +35,7 @@ use rho_ui_core::{
     ModelChoice, ModelOptions, ModelRef, ProviderEntry, Runtime,
 };
 
-use super::{code_actions, message_style, rule_line, small_text, Action, ActionHandler};
+use super::{code_actions, message_style, rule_line, small_text, Action, ActionHandler, Ix};
 use crate::design::space;
 use crate::previews::Previews;
 use crate::work::Disclosure;
@@ -306,7 +306,7 @@ fn runtime_name(side: &HandoffSide, previews: Previews) -> SharedString {
 
 /// What the transcript draws handoff `ix` with.
 pub(super) struct Notice<'a> {
-    pub(super) ix: usize,
+    pub(super) ix: Ix,
     pub(super) handoff: &'a Handoff,
     pub(super) labels: ModelLabels<'a>,
     /// Its summary, parsed, once it has one.
@@ -510,7 +510,7 @@ impl Notice<'_> {
 
     /// The Summary disclosure, of the notice `id`.
     fn summary_toggle(&self, id: &str) -> AnyElement {
-        let (act, entry) = (Rc::clone(self.act), self.ix);
+        let (act, entry) = (Rc::clone(self.act), self.ix.now);
         Button::new(SharedString::from(format!("{id}-summary")))
             .ghost()
             .xsmall()

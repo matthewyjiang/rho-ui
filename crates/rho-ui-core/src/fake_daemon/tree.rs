@@ -6,7 +6,7 @@
 //! with [`tree_start`] and [`tree_turn`]; a session has none until then, as
 //! one that saved nothing. As rho's daemon, it previews between turns only
 //! (`SessionBusy`), of a session some client follows (`SessionNotLoaded`),
-//! and reads the tree then too, or during turns as [`TreeReads`] says.
+//! and reads the tree then too, or always as [`TreeReads`] says.
 //! [`FakeDaemon::tree_changes`] says what clients asked for.
 //!
 //! A preview plans every checkpoint at or after the one asked about on the
@@ -40,9 +40,11 @@ use super::{FakeDaemon, FakeSession, State, UiSessionId};
 /// When the fake answers `rho/session/tree`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TreeReads {
-    /// Between turns only, as rho up to 3.30: `SessionBusy` during one.
+    /// Between a loaded session's turns only, as rho up to 3.31:
+    /// `SessionBusy` during one, and `SessionNotLoaded` unloaded.
     BetweenTurns,
-    /// During a turn too, then without checkpoints, as rho 3.31.
+    /// During a turn and unloaded too, then without checkpoints, as rho
+    /// 3.32.
     Always,
 }
 
@@ -300,8 +302,7 @@ impl State {
         session.require(SessionCapability::Rewind)?;
         let mut rows = session.tree.rows.clone();
         if let Err(error) = session.between_turns() {
-            let busy = error.code == ErrorCode::SessionBusy.code();
-            if reads == TreeReads::BetweenTurns || !busy {
+            if reads == TreeReads::BetweenTurns {
                 return Err(error);
             }
             for row in &mut rows {

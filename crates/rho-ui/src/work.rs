@@ -33,7 +33,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     presentation, CutShort, Delay, Entry, Lead, OutputKind, RetryReason, SearchLine, SessionId,
-    ToolBody, ToolCall, ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
+    ToolBody, ToolCall, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
 use crate::design::space;
@@ -49,7 +49,7 @@ use crate::{
         find::{Field, Find, Marks},
         message_style, small_text,
         streaming::Release,
-        Action, Keys, Linked, Phase, IMAGE_HEIGHT,
+        Action, Ix, Keys, Linked, Phase, IMAGE_HEIGHT,
     },
 };
 
@@ -118,7 +118,8 @@ pub(crate) enum Cut {
     Body,
     /// Text `n` of a call without a card ([`presentation::shown_texts`]).
     Text(usize),
-    /// The patch that is content `n`, shown as text.
+    /// Patch `n` of the call ([`presentation::shown_patches`]), shown as
+    /// text.
     Patch(usize),
 }
 
@@ -129,13 +130,15 @@ impl Cut {
             Self::Command => presentation::full_title(tool),
             Self::Body => match tool.card()?.body() {
                 ToolBody::Text(text) | ToolBody::Code { text, .. } => Some(text),
-                ToolBody::None | ToolBody::Markdown(_) | ToolBody::Search(_) => None,
+                ToolBody::None
+                | ToolBody::Markdown(_)
+                | ToolBody::Search(_)
+                | ToolBody::Diff(_) => None,
             },
             Self::Text(n) => presentation::shown_texts(tool).nth(n),
-            Self::Patch(n) => match tool.content().get(n)? {
-                ToolContent::Diff { patch, .. } => Some(patch),
-                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
-            },
+            Self::Patch(n) => presentation::shown_patches(tool)
+                .nth(n)
+                .map(|(_, patch)| patch),
         }
     }
 }
@@ -147,8 +150,8 @@ pub(crate) type WholeText = Rc<dyn Fn(usize, Cut, &App) -> SharedString>;
 /// A cut text's whole, for its Copy all.
 #[derive(Clone, Copy)]
 struct CopyAll<'a> {
-    /// The call's entry index.
-    ix: usize,
+    /// The call's entry.
+    ix: Ix,
     cut: Cut,
     whole: &'a WholeText,
 }
@@ -159,7 +162,7 @@ impl CopyAll<'_> {
         let whole = Rc::clone(whole);
         Clipboard::new(SharedString::from(format!("copy-all-{ix}-{cut:?}")))
             .label("Copy all")
-            .value_fn(move |_, cx| whole(ix, cut, cx))
+            .value_fn(move |_, cx| whole(ix.now, cut, cx))
     }
 }
 
@@ -169,15 +172,15 @@ pub(crate) struct DiffView {
     /// The tool call's entry index.
     pub(crate) entry: usize,
     state: Entity<DiffState>,
-    /// Which of the tool's contents it shows, by index. The rest show as
-    /// plain text.
+    /// Which of the tool's patches it shows, by index
+    /// ([`presentation::shown_patches`]). The rest show as plain text.
     shown: Vec<usize>,
     /// Rows the patches take, counting a file header as two and a half:
     /// Kit's viewer scrolls its own rows, so it needs a height.
     rows: f32,
-    /// Whether it heads each file with its name: for several files, or a
-    /// moved one, whose header says from where. The step's line names a
-    /// lone file.
+    /// Whether it heads each file with its name: for several files, a
+    /// moved one, whose header says from where, or one the step's line
+    /// doesn't name.
     headers: bool,
 }
 
@@ -250,10 +253,20 @@ impl DiffView {
 /// A tool call's patches, as Kit parsed them.
 struct Patches {
     files: Vec<DiffFile>,
-    /// The contents they came from, by index.
+    /// The patches they came from, by index.
     shown: Vec<usize>,
     rows: f32,
     headers: bool,
+}
+
+/// The rows a one-file `patch` takes below its header: its hunks' lines, a
+/// removed `-- x` too, which reads `--- x` there as a header does.
+fn patch_rows(patch: &str) -> usize {
+    patch
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| !line.starts_with('\\'))
+        .count()
 }
 
 /// The files in `tool`'s patches, and the rows they take. A patch Kit can't
@@ -262,30 +275,26 @@ fn parse_patches(tool: &ToolCall) -> Patches {
     let mut files = Vec::new();
     let mut shown = Vec::new();
     let mut rows = 0usize;
-    for (ix, content) in tool.content().iter().enumerate() {
-        let ToolContent::Diff { patch, .. } = content else {
-            continue;
-        };
+    for (ix, (_, patch)) in presentation::shown_patches(tool).enumerate() {
         let Ok(parsed) = DiffFile::parse(patch) else {
             continue;
         };
         files.extend(parsed);
         shown.push(ix);
-        rows += patch
-            .lines()
-            .filter(|line| {
-                line.starts_with("@@")
-                    || (line.starts_with([' ', '+', '-'])
-                        && !line.starts_with("+++")
-                        && !line.starts_with("---"))
-            })
-            .count();
+        rows += patch_rows(patch);
     }
     let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    let from_card = match tool.card().map(rho_ui_core::ToolCard::body) {
+        Some(ToolBody::Diff(files)) => files.as_slice(),
+        _ => &[],
+    };
     let headers = files.len() > 1
         || files
             .iter()
-            .any(|file| file.status() == DiffFileStatus::Renamed);
+            .any(|file| file.status() == DiffFileStatus::Renamed)
+        || from_card
+            .iter()
+            .any(|file| !tool.label().contains(&*file.path.to_string_lossy()));
     // With no header, one row more for the borders and the taller `@@` rows.
     let chrome = if headers {
         2.5 * count(files.len())
@@ -345,7 +354,7 @@ fn details(step: Step<'_>) -> Option<Details<'_>> {
         Step::Tool(tool) => match tool.card().map(rho_ui_core::ToolCard::body)? {
             ToolBody::Markdown(text) => Some(Details::Markdown(text)),
             ToolBody::Code { language, text } => Some(Details::Code { language, text }),
-            ToolBody::None | ToolBody::Text(_) | ToolBody::Search(_) => None,
+            ToolBody::None | ToolBody::Text(_) | ToolBody::Search(_) | ToolBody::Diff(_) => None,
         },
     }
 }
@@ -434,6 +443,10 @@ impl BodyView {
         &self.state
     }
 
+    pub(crate) fn row(&self) -> usize {
+        self.row.get()
+    }
+
     /// The view's text as it parsed it, if it has parsed what it was last
     /// given: until then find's matches in it may index older text, and a
     /// code body's can't map onto it ([`Self::marked_range`]).
@@ -470,7 +483,7 @@ impl BodyView {
         }
     }
 
-    fn render(&self, links: &Entity<PathLinks>, whole: &WholeText, cx: &App) -> AnyElement {
+    fn render(&self, ix: Ix, links: &Entity<PathLinks>, whole: &WholeText, cx: &App) -> AnyElement {
         let view = crate::decoded::text_view(&self.state)
             .on_link_click(crate::link_menu::on_url_click(links))
             .selectable(true);
@@ -480,7 +493,7 @@ impl BodyView {
                 .into_any_element(),
             BodyKind::Code { hidden, .. } => {
                 let copy = CopyAll {
-                    ix: self.entry,
+                    ix,
                     cut: Cut::Body,
                     whole,
                 };
@@ -547,8 +560,10 @@ impl<'a> Step<'a> {
 pub(crate) struct WorkRow<'a> {
     pub(crate) release: Option<&'a Release>,
     pub(crate) entries: &'a [Entry],
-    /// The first entry's index in the session.
-    pub(crate) start: usize,
+    pub(crate) start: Ix,
+    /// The entry that names it: the first, but in a run older history
+    /// joined.
+    pub(crate) name: Ix,
     /// Whether the steps are listed.
     pub(crate) steps: Disclosure,
     /// Whether each step shows its details, one per entry.
@@ -600,6 +615,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         release,
         entries,
         start,
+        name,
         steps: listed,
         details,
         images,
@@ -623,14 +639,14 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             .zip(details)
             .enumerate()
             .filter_map(|(n, (entry, &details))| {
-                let ix = start + n;
+                let ix = start.plus(n);
                 let state = StepState {
                     ix,
                     details,
                     newest: live && n + 1 == entries.len(),
                     images: images.get(n).map_or(&[], Vec::as_slice),
-                    diff: diffs.iter().find(|diff| diff.entry == ix),
-                    body: bodies.iter().find(|body| body.entry == ix),
+                    diff: diffs.iter().find(|diff| diff.entry == ix.now),
+                    body: bodies.iter().find(|body| body.entry == ix.now),
                     find,
                     links,
                     sessions,
@@ -640,16 +656,27 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
                     whole,
                     lines,
                 };
-                Some(step(Step::shown(entry, ix, release)?, state, &on_fold, cx))
+                Some(step(
+                    Step::shown(entry, ix.now, release)?,
+                    state,
+                    &on_fold,
+                    cx,
+                ))
             })
     };
+    let id = SharedString::from(format!("work-{name}"));
     if entries.len() == 1 {
-        return v_flex().w_full().children(steps()).into_any_element();
+        // Under the same ID as with the steps that may join it.
+        return v_flex()
+            .id(id)
+            .w_full()
+            .children(steps())
+            .into_any_element();
     }
 
     let summary = rho_ui_core::summary(entries);
-    let name = SharedString::from(summary.text.clone());
-    let last = |entry| Step::shown(entry, start + entries.len() - 1, release);
+    let says = SharedString::from(summary.text.clone());
+    let last = |entry| Step::shown(entry, start.now + entries.len() - 1, release);
     let (icon, label) = match entries.last().and_then(last) {
         // Folded, the line shows what runs now; listed, that step is right
         // below, so the line sums up the row instead.
@@ -671,13 +698,13 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
     let summary = line(Some(icon), label, None, Some(listed), cx)
         .id("work-summary")
         .test_support()
-        .aria_label(name)
+        .aria_label(says)
         .aria_expanded(listed.is_open())
         .font_medium()
         .text_color(cx.theme().foreground)
         .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx));
     v_flex()
-        .id(SharedString::from(format!("work-{start}")))
+        .id(id)
         .test_support()
         .w_full()
         .child(lines.mark(summary, Fold::Steps, cx))
@@ -721,7 +748,7 @@ fn summary_icon(entries: &[Entry], lead: Option<Lead>, cx: &App) -> AnyElement {
 /// links to.
 #[derive(Clone, Copy)]
 struct StepState<'a> {
-    ix: usize,
+    ix: Ix,
     details: Disclosure,
     newest: bool,
     images: &'a [Preview],
@@ -751,7 +778,7 @@ impl StepState<'_> {
     /// while it holds find's current match, so the transcript can scroll
     /// to it.
     fn height(&self, fields: impl Fn(Field) -> bool) -> Height {
-        if self.find.current_in(self.ix).is_some_and(fields) {
+        if self.find.current_in(self.ix.now).is_some_and(fields) {
             Height::Whole
         } else {
             Height::Capped
@@ -829,9 +856,9 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         let line = line
             .aria_expanded(details.is_open())
             .on_click(unless_selecting(move |window, cx| {
-                toggle(Fold::Details(ix), window, cx);
+                toggle(Fold::Details(ix.now), window, cx);
             }));
-        state.lines.mark(line, Fold::Details(ix), cx)
+        state.lines.mark(line, Fold::Details(ix.now), cx)
     } else {
         line
     };
@@ -916,7 +943,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
         Step::Thought(_) => {
             let text = body.map_or_else(
                 || div().into_any_element(),
-                |body| body.render(state.links, state.whole, cx),
+                |body| body.render(ix, state.links, state.whole, cx),
             );
             part("output", ix, output_height, text, cx).into_any_element()
         }
@@ -962,7 +989,7 @@ enum Height {
 /// `height` lets it grow. Kit's scroll area, not a raw `overflow_y_scroll`:
 /// the transcript takes every wheel event no scroll area inside it claims,
 /// and only Kit's areas claim them.
-fn part(name: &str, ix: usize, height: Height, content: AnyElement, cx: &App) -> impl IntoElement {
+fn part(name: &str, ix: Ix, height: Height, content: AnyElement, cx: &App) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("{name}-{ix}")))
         .test_support()
@@ -1050,7 +1077,7 @@ fn delay_text(delay: Delay) -> String {
 /// and GPUI keeps hover and click state per element id, so turns sharing
 /// one id would hover and open as one. `keys` marks it for the keyboard.
 pub(crate) fn turn_header(
-    turn: usize,
+    turn: Ix,
     header: Header,
     on_click: impl Fn(&mut Window, &mut App) + 'static,
     keys: &Keys,
@@ -1095,7 +1122,7 @@ pub(crate) fn turn_header(
         .mx(-space::SIBLING)
         .px(space::SIBLING)
         .on_click(move |_, window, cx| on_click(window, cx));
-    keys.mark(line, Action::Worked { turn }, cx)
+    keys.mark(line, Action::Worked { turn: turn.now }, cx)
         .into_any_element()
 }
 
@@ -1424,7 +1451,7 @@ fn note_texts(tool: &ToolCall) -> impl Iterator<Item = (&str, &ToolFact)> {
 }
 
 /// Step `ix`'s notes ([`note_texts`]), with what find marks in them.
-fn notes(tool: &ToolCall, ix: usize, find: &Find, cx: &App) -> Option<AnyElement> {
+fn notes(tool: &ToolCall, ix: Ix, find: &Find, cx: &App) -> Option<AnyElement> {
     let notes: Vec<AnyElement> = note_texts(tool)
         .enumerate()
         .map(|(n, (text, fact))| {
@@ -1487,7 +1514,7 @@ pub(crate) fn searched(step: Step<'_>) -> Searched<'_> {
     texts.extend(notes.map(|(n, (text, _))| (Field::Note(n), Cow::Borrowed(text))));
     match tool.card().map(rho_ui_core::ToolCard::body) {
         // A Markdown body is searched as it renders ([`rendered_body`]).
-        Some(ToolBody::None | ToolBody::Markdown(_)) => {}
+        Some(ToolBody::None | ToolBody::Markdown(_) | ToolBody::Diff(_)) => {}
         Some(ToolBody::Text(text)) => {
             texts.push((Field::Output(0), Cow::Borrowed(shown_tail(text))));
         }
@@ -1526,14 +1553,15 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
         ..
     } = state;
     let mut parts: Vec<AnyElement> = match tool.card().map(rho_ui_core::ToolCard::body) {
-        Some(ToolBody::None) => Vec::new(),
+        // Its patches follow.
+        Some(ToolBody::None | ToolBody::Diff(_)) => Vec::new(),
         Some(ToolBody::Text(text)) => {
             let marks = find.marks(ix, Field::Output(0), cx);
             let copy = state.copy_all(Cut::Body);
             vec![monospace(text, marks, copy, cx).into_any_element()]
         }
         Some(ToolBody::Markdown(_) | ToolBody::Code { .. }) => body
-            .map(|body| body.render(links, state.whole, cx))
+            .map(|body| body.render(ix, links, state.whole, cx))
             .into_iter()
             .collect(),
         Some(ToolBody::Search(lines)) => vec![search_results(lines, ix, find, cx)],
@@ -1547,30 +1575,26 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             .collect(),
     };
     parts.extend(
-        tool.content()
-            .iter()
+        presentation::shown_patches(tool)
             .enumerate()
-            .filter(|(ix, _)| diff.is_none_or(|diff| !diff.shown.contains(ix)))
-            .filter_map(|(n, content)| match content {
-                ToolContent::Diff { path, patch } => Some(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(path.display().to_string()),
-                        )
-                        .child(monospace(
-                            patch,
-                            Marks::unmarked(SharedString::from(format!("patch-{n}"))),
-                            state.copy_all(Cut::Patch(n)),
-                            cx,
-                        ))
-                        .into_any_element(),
-                ),
-                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
+            .filter(|(n, _)| diff.is_none_or(|diff| !diff.shown.contains(n)))
+            .map(|(n, (file, patch))| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(file.display().to_string()),
+                    )
+                    .child(monospace(
+                        patch,
+                        Marks::unmarked(SharedString::from(format!("patch-{n}"))),
+                        state.copy_all(Cut::Patch(n)),
+                        cx,
+                    ))
+                    .into_any_element()
             }),
     );
     (!parts.is_empty()).then(|| v_flex().gap_2().children(parts).into_any_element())
@@ -1579,7 +1603,7 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
 /// The images step `ix`, a call of `tool`, made, as tiles in a row that
 /// wraps; each opens in the lightbox, captioned with the call, when
 /// clicked.
-fn tool_images(tool: &ToolCall, ix: usize, images: &[Preview]) -> AnyElement {
+fn tool_images(tool: &ToolCall, ix: Ix, images: &[Preview]) -> AnyElement {
     let caption = SharedString::from(tool.label().to_owned());
     let tiles = images.iter().enumerate().map(|(n, preview)| {
         let id = SharedString::from(format!("step-{ix}-image-{n}"));
@@ -1640,7 +1664,7 @@ fn code_view(view: TextView) -> TextView {
 /// What a search found, step `ix`'s output: each file, then its matching
 /// lines under it, each with its line number and what matched marked, cut
 /// at the edge rather than wrapped.
-fn search_results(lines: &[SearchLine], ix: usize, find: &Find, cx: &App) -> AnyElement {
+fn search_results(lines: &[SearchLine], ix: Ix, find: &Find, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let mark = HighlightStyle {
         color: Some(theme.foreground),
@@ -1739,6 +1763,14 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// A changed line that reads like a file header still takes a row, so
+    /// the diff isn't drawn too short for it.
+    #[test]
+    fn a_changed_line_like_a_header_takes_a_row() {
+        let patch = "diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -1,2 +1,1 @@\n a\n--- c\n\\ No newline at end of file\n+++ d\n";
+        assert_eq!(patch_rows(patch), 4);
+    }
 
     #[test]
     fn tail_keeps_the_last_lines() {

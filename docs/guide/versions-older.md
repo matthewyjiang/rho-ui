@@ -2,7 +2,7 @@
 title: Older Rho versions
 ---
 
-What Rho 3.1 to 3.11 added in Rho UI. For later releases, see [Rho versions](./versions).
+What Rho 3.1 to 3.12 added in Rho UI. For later releases, see [Rho versions](./versions).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
@@ -15,3 +15,4 @@ What Rho 3.1 to 3.11 added in Rho UI. For later releases, see [Rho versions](./v
 | 3.9 | Edit, retry, branches, **History** and [rewind](./rewind). The agent asking you for [MCP server keys](./mcp-keys). A session that isn't open here reads Waiting, not Done, while its background processes run. **Restart** and **Stop** say how many other clients they disconnect. Restarting a busy remote daemon into a newer Rho installed there. |
 | 3.10 | Sessions on Claude Code or Antigravity. The agent's browser, in a Rho built with it. Subagents under their session. A child session past the agent budget waits for a slot rather than failing. Updating Rho on Windows without a terminal, except Cargo and mise installs. Rho UI's first-run setup, as Rho starts with no model. |
 | 3.11 | Child sessions on Claude Code or Antigravity, chosen under **Child Sessions**. A question a child session asks goes to its starter first, and doesn't count as needing you. A message with attachments [steers](./steering) a running turn. Files, Changes and file links. Browsing folders to add a project, and cloning one. Leads and **No project**. Branches and project icons in the sidebar. Pull request comments, merges and pictures. The daemon updating Rho itself. A bridge that carries files, git and pull requests. The agent's browser laid out at the panel's size while you drive it. |
+| 3.12 | The terminal. `rho daemon bridge setup` and one-time pairing strings. Paired devices. A bridge that carries the terminal. **Update** on a machine shows only when a newer Rho is out. A question a child session's starter leaves unanswered passes up to the session the starter reports to. |

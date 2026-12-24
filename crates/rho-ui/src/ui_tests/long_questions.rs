@@ -40,13 +40,20 @@ fn a_long_questionnaire_scrolls_between_its_title_and_its_buttons() {
             !shown_whole(window, "question-scope-other"),
             "the question is taller than the card's room, so it scrolls"
         );
-        let view = window.find("session-view").bounds().size.height;
-        let card = window.find("input-card").bounds().size.height;
-        assert!(
-            card <= view * CARD_MAX_SHARE + px(1.),
-            "the transcript keeps its strip: {card:?} of {view:?}"
-        );
+        assert_share(window);
     });
+    // The window loses height, and is drawn only as often as that asks for,
+    // not by `frame`.
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.resize(size(px(1200.), px(560.)));
+            window.bounds_changed(cx);
+        })
+        .expect("window is open");
+    ui.cx
+        .update_window(ui.window, |_, window, _| assert_share(window))
+        .expect("window is open");
+    scale_window(&mut ui, 150, (1200., 800.));
 
     // GPUI tells of focus moving only in the active window, as the user's is.
     ui.act(|window, _| window.activate_window());
@@ -122,6 +129,16 @@ fn assert_pinned(window: &Window, ids: &[&'static str]) {
             window.viewport_size()
         );
     }
+}
+
+/// Asserts the card leaves the transcript its share of the session view.
+fn assert_share(window: &Window) {
+    let view = window.find("session-view").bounds().size.height;
+    let card = window.find("input-card").bounds().size.height;
+    assert!(
+        card <= view * CARD_MAX_SHARE + px(1.),
+        "the transcript keeps its strip: {card:?} of {view:?}"
+    );
 }
 
 /// Whether element `id` shows whole: in the window, and inside the card's
