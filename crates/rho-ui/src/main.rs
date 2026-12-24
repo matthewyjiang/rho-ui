@@ -138,13 +138,13 @@ mod worktrees;
 use std::path::{Path, PathBuf};
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
-use gpui_kit::component::input::{Copy, Enter, Paste};
+use gpui_kit::component::input::{Copy, Enter, Paste, Replace};
 use gpui_kit::AppContext as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::QuitMode;
 use gpui_kit::{
     px, size, Action, App, AssetSource, Axis, DevicePixels, KeyBinding, KeyBindingContextPredicate,
-    NoAction, SharedString, SvgSize, WindowBounds, WindowOptions,
+    NoAction, SharedString, SvgSize, Unbind, WindowBounds, WindowOptions,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
@@ -237,6 +237,12 @@ fn bind_app_keys(cx: &mut App) {
         shortcut("alt-up", PreviousTurn, Some("SessionView"), cx),
         shortcut("alt-down", NextTurn, Some("SessionView"), cx),
     ]);
+    if mac {
+        // Kit's file editor takes Cmd+Shift+F to replace, which Cmd+F has a
+        // button for. `NoAction` would take it from [`SearchSessions`] too.
+        let replace = Unbind(Replace.name().into());
+        cx.bind_keys([KeyBinding::new("cmd-shift-f", replace, Some("Input"))]);
+    }
 }
 
 gpui_kit::actions!(

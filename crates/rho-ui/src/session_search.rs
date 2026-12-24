@@ -169,7 +169,10 @@ pub(crate) fn open(
             .entrance(DialogEntrance::Fade)
             .w(window.rem_size() * WIDTH_REMS)
             .p_0()
-            .content(move |content, _, _| content.child(view.clone()))
+            .content(move |content, _, _| {
+                let search = v_flex().id("session-search").test_support().min_h_0();
+                content.child(search.child(view.clone()))
+            })
     });
     Some(palette)
 }
