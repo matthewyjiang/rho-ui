@@ -16,6 +16,7 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
+    notification::NotificationType,
     scroll::ScrollableElement as _,
     setting::{SettingField, SettingItem, SettingPage},
     switch::Switch,
@@ -30,7 +31,7 @@ use gpui_kit::{
 };
 use rho_ui_core::shared_setup::{
     Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges, Obstacle,
-    Overview, Reach, Trouble,
+    Overview, Reach, Syncing, Trouble,
 };
 
 use super::{
@@ -40,6 +41,7 @@ use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Stakes},
     design::{space, ROW_LINE},
     experimental::SYNC_SETTINGS,
+    failure::closed_by_tap,
     machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
     rho_settings::RhoSettings,
     session_settings::BYPASS_ALLOWS,
@@ -284,10 +286,10 @@ impl SettingsView {
                 (true, false) => Some("Edit…"),
             };
             let stops = !syncing.is_empty();
-            // Only a machine that answers can stop, and tell the others.
-            let stuck = stops && !syncing.iter().any(|machine| machine.awake);
+            let still = StillSyncing::of(&syncing, self.machine_list.read(cx));
             let name = SYNC_SETTINGS.name;
             SettingField::<SharedString>::render(move |options, _, _| {
+                let still = still.clone();
                 let (open, toggle) = (view.clone(), view.clone());
                 h_flex()
                     .gap(space::SIBLING)
@@ -307,9 +309,13 @@ impl SettingsView {
                         Switch::new("experimental-sync")
                             .accessibility_label(name)
                             .checked(on)
-                            .disabled(busy || stuck)
+                            .disabled(busy)
                             .with_size(options.size())
                             .on_click(move |on: &bool, window, cx| {
+                                if let Some(still) = still.as_ref().filter(|_| !*on) {
+                                    say_why_none_stops(still, window, cx);
+                                    return;
+                                }
                                 if !*on && stops {
                                     ask_to_stop(toggle.clone(), window, cx);
                                     return;
@@ -350,7 +356,12 @@ impl SettingsView {
         let busy = self.shared_setup.setup.read(cx).is_busy();
         let syncing = overview.syncing();
         let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
-        let text = format!("Synced: {}", names.join(", "));
+        let still = StillSyncing::of(&syncing, self.machine_list.read(cx));
+        let is_synced = still.is_none();
+        let text = still.map_or_else(
+            || format!("Synced: {}", names.join(", ")),
+            |still| still.status(),
+        );
         let restorable = !overview.restorable().is_empty();
         let setup = self.shared_setup.setup.clone();
         SettingItem::render(move |options, _, cx| {
@@ -369,12 +380,14 @@ impl SettingsView {
                         .gap(space::PART)
                         .text_sm()
                         .text_color(muted)
-                        .child(
-                            Icon::new(Lucide::CircleCheck)
-                                .small()
-                                .flex_shrink_0()
-                                .text_color(cx.theme().success),
-                        )
+                        .when(is_synced, |line| {
+                            line.child(
+                                Icon::new(Lucide::CircleCheck)
+                                    .small()
+                                    .flex_shrink_0()
+                                    .text_color(cx.theme().success),
+                            )
+                        })
                         .child(div().min_w_0().child(text.clone())),
                 )
                 .when(restorable, |this| {
@@ -806,6 +819,102 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
             .child(Icon::new(Lucide::TriangleAlert).small().flex_shrink_0())
             .child(div().min_w_0().child(text.clone()))
     })
+}
+
+/// How a machine that syncs is away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Away {
+    Asleep,
+    Stopped,
+    Unreachable,
+    /// It may be there, but Rho UI doesn't have its settings.
+    Unread,
+}
+
+/// The machines that still sync while none that syncs answers: only one that
+/// answers can stop, and tell the others. Rho doesn't say whether one of them
+/// was told to stop and hasn't heard of it yet.
+#[derive(Clone, Debug)]
+struct StillSyncing(Vec<(Away, Vec<SharedString>)>);
+
+impl StillSyncing {
+    /// Of `syncing`; `None` if one of them answers, or none syncs.
+    fn of(syncing: &[Syncing], machines: &Machines) -> Option<Self> {
+        if syncing.is_empty() || syncing.iter().any(|machine| machine.awake) {
+            return None;
+        }
+        let mut still: Vec<(Away, Vec<SharedString>)> = Vec::new();
+        for machine in syncing {
+            let daemon = machine.daemon();
+            let id = machine.machine.clone();
+            let id = id.or_else(|| daemon.map(MachineId::linked));
+            let away = match id.map(|id| machines.presence(&id, daemon)) {
+                Some(Presence::Asleep(_)) => Away::Asleep,
+                Some(Presence::Down(Connection::Stopped)) => Away::Stopped,
+                Some(Presence::UnreachableSince(_) | Presence::Down(Connection::Unreachable)) => {
+                    Away::Unreachable
+                }
+                Some(Presence::Online | Presence::Down(_)) | None => Away::Unread,
+            };
+            let name = SharedString::from(&machine.name);
+            match still.iter_mut().find(|(known, _)| *known == away) {
+                Some((_, names)) => names.push(name),
+                None => still.push((away, vec![name])),
+            }
+        }
+        Some(Self(still))
+    }
+
+    /// What the page says in place of "Synced".
+    fn status(&self) -> String {
+        let said = self.0.iter().map(|(away, names)| {
+            let sync = if names.len() == 1 { "syncs" } else { "sync" };
+            match away.said_of(names) {
+                Some(said) => format!("{said} and still {sync}"),
+                None => format!("{} still {sync}", listed(names)),
+            }
+        });
+        said.collect::<Vec<_>>().join(". ")
+    }
+
+    /// Why the switch can't stop them now.
+    fn why(&self) -> String {
+        let said = self.0.iter().map(|(away, names)| {
+            let said = away.said_of(names);
+            said.map_or_else(
+                || format!("{} can't be read now.", listed(names)),
+                |said| format!("{said}."),
+            )
+        });
+        let retry = match self.0.as_slice() {
+            [(Away::Asleep, names)] if names.len() == 1 => "Try again when it wakes.",
+            [(Away::Asleep, _)] => "Try again when one wakes.",
+            _ => "Try again later.",
+        };
+        let said = said.collect::<Vec<_>>().join(" ");
+        format!("{said} {retry}")
+    }
+}
+
+impl Away {
+    /// That the machines `names` are away like this, if that is known.
+    fn said_of(self, names: &[SharedString]) -> Option<String> {
+        let word = match self {
+            Self::Asleep => "asleep",
+            Self::Stopped => "stopped",
+            Self::Unreachable => "unreachable",
+            Self::Unread => return None,
+        };
+        let are = if names.len() == 1 { "is" } else { "are" };
+        Some(format!("{} {are} {word}", listed(names)))
+    }
+}
+
+/// The switch was turned off while no machine that syncs answers.
+fn say_why_none_stops(still: &StillSyncing, window: &mut Window, cx: &mut App) {
+    let why = still.why();
+    let notice = closed_by_tap(NotificationType::Info, why, None, |_, _| None);
+    window.push_notification(notice.id::<StillSyncing>(), cx);
 }
 
 /// Asks before the switch goes off while machines sync.

@@ -188,6 +188,45 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
     });
 }
 
+/// A machine that fell asleep unnoticed never answers its own stop, so the
+/// others pass it on; but not to one that is to restore, which would then
+/// stop without its previous settings.
+#[test]
+fn a_stop_is_passed_on_to_a_machine_that_seems_awake() {
+    block_on(async {
+        for restores in [false, true] {
+            let (first, mac) = (fake(), fake());
+            first.link_with(&mac);
+            let (daemon, there) = (connect(&first).await, connect(&mac).await);
+            for daemon in [&daemon, &there] {
+                daemon.start_sharing().await.expect("it starts");
+            }
+            let all = Overview::new(vec![
+                read("workstation", &daemon).await,
+                read("Mac", &there).await,
+            ]);
+            let restore = [MachineId::remote("Mac")];
+            let stops = all.stops(if restores { &restore } else { &[] });
+            let [(_, params), (_, unanswered)] = stops.as_slice() else {
+                panic!("both are asked: {stops:?}");
+            };
+            assert_eq!(unanswered.undo, restores);
+            let stopped = daemon.stop_sharing(params).await;
+            assert_eq!(stopped, Ok(Stopped::Now { kept: Vec::new() }));
+            first.pass_settings_to(&mac);
+            assert_eq!(mac.shares_settings(), restores);
+            // Its own call arrives late: a second stop, or the restore.
+            let late = there.stop_sharing(unanswered).await;
+            let expected = if restores {
+                Stopped::Now { kept: Vec::new() }
+            } else {
+                Stopped::Before
+            };
+            assert_eq!(late, Ok(expected));
+        }
+    });
+}
+
 /// No link, or one that lets either side do less than a new one, marks the
 /// machine listed later, whichever of the two limits the other.
 #[test]

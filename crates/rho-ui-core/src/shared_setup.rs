@@ -270,6 +270,13 @@ pub struct Syncing {
     writers: Vec<SharedWriter>,
 }
 
+impl Syncing {
+    /// Its Rho.
+    pub fn daemon(&self) -> Option<&DaemonId> {
+        self.writers.first().map(|writer| &writer.machine)
+    }
+}
+
 /// What keeps a machine from passing settings on to those listed before it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Obstacle {
@@ -424,16 +431,19 @@ impl Overview {
         })
     }
 
-    /// What to ask of each machine that syncs and answers, so that all stop:
-    /// they pass it on to those asleep. Links stay as they are, and so do the
-    /// settings, but on the machines of `restore`: they get back what they had
-    /// before they synced, except for what changed since.
+    /// What to ask of each machine that syncs and answers, so that all stop.
+    /// Each also passes it on to the others, as one may have fallen asleep
+    /// unnoticed. Links stay as they are, and so do the settings, but on the
+    /// machines of `restore`: they get back what they had before they synced,
+    /// except for what changed since. The stop isn't passed on to those, as
+    /// one that heard of it first would stop without its restore.
     pub fn stops(&self, restore: &[MachineId]) -> Vec<(MachineId, SharedStopParams)> {
         let syncing = self.syncing();
-        let asleep: Vec<SharedWriter> = syncing
+        let restores = |id: &MachineId| restore.contains(id);
+        let passed_on: Vec<&SharedWriter> = syncing
             .iter()
-            .filter(|machine| !machine.awake)
-            .flat_map(|machine| machine.writers.iter().cloned())
+            .filter(|syncing| !syncing.machine.as_ref().is_some_and(restores))
+            .flat_map(|syncing| &syncing.writers)
             .collect();
         self.machines
             .iter()
@@ -441,9 +451,13 @@ impl Overview {
                 let Reach::Read(reading) = &machine.reach else {
                     return None;
                 };
-                let mut params = SharedStopParams::new(reading.setup.writer.clone()?);
-                params.undo = restore.contains(&machine.id) && reading.can_restore();
-                params.stop_others.clone_from(&asleep);
+                let own = reading.setup.writer.as_ref()?;
+                let mut params = SharedStopParams::new(own.clone());
+                params.undo = restores(&machine.id) && reading.can_restore();
+                let others = passed_on
+                    .iter()
+                    .filter(|other| other.machine != own.machine);
+                params.stop_others = others.map(|other| (*other).clone()).collect();
                 Some((machine.id.clone(), params))
             })
             .collect()

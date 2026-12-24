@@ -339,13 +339,19 @@ impl SharedSetup {
             let held = overview.machines().iter().find(|held| held.id == *id);
             held.is_none_or(|held| held.reach.reading().is_none_or(Reading::is_syncing))
         };
+        let syncing = overview.syncing();
+        // The page says of each that it still syncs, as none can stop now.
+        let is_said = |id: &MachineId| {
+            !syncing.iter().any(|syncing| syncing.awake)
+                && syncing.iter().any(|s| s.machine.as_ref() == Some(id))
+        };
         let holds = |left: &&Leftover| match left {
-            Leftover::StillSyncing { machine, .. } => still_syncs(machine),
+            Leftover::StillSyncing { machine, .. } => still_syncs(machine) && !is_said(machine),
             Leftover::NothingRestored { .. } => may_sync(overview),
             _ => true,
         };
         let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
-        if !overview.syncing().is_empty() && !self.busy {
+        if !syncing.is_empty() && !self.busy {
             leftovers.extend(not_synced(self.waiting(&overview.without_stopped())));
         }
         leftovers

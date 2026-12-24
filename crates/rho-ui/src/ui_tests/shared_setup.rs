@@ -300,8 +300,49 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     });
 }
 
-/// A machine that was asleep when the others stopped is told so by them, so
-/// what it said before is no part of a later setup.
+/// While only a machine that sleeps still syncs, the switch stays on, and
+/// says why it can't stop that one now.
+#[test]
+fn a_machine_asleep_still_syncs_after_a_stop() {
+    let (local, mac) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    futures::executor::block_on(sync_both(&local, &mac));
+    let db = asleep(&local, &mac);
+    mac.pass_settings_to(&local);
+    let mut ui = open_knowing("shared-setup-still", local, &[("mac", None)], db);
+    open_experimental(&mut ui);
+    let says =
+        |window: &Window, says| label_of(window, "sync-settings-status").as_deref() == Some(says);
+    ui.wait_until("both syncing", |window, _, _| {
+        says(window, "Synced: workstation, mac")
+    });
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("mac alone syncing", |window, _, _| {
+        says(window, "mac is asleep and still syncs")
+    });
+    ui.settle();
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "confirm-ok"));
+        let why = label_of(window, "notice-words");
+        assert_eq!(
+            why.as_deref(),
+            Some("mac is asleep. Try again when it wakes.")
+        );
+        let switch = window.try_find("experimental-sync");
+        assert_eq!(switch.and_then(|switch| switch.checked()), Some(true));
+    });
+    shots(&mut ui, "asleep");
+}
+
+/// A machine that was away when the others stopped still syncs until it
+/// hears of it from them, and the page says so. Then what it said before is
+/// no part of a later setup.
 #[test]
 fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     let (local, node0, lab) = (
@@ -318,6 +359,9 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
         futures::executor::block_on(sync_both(first, second));
     }
     node0.link_with(&lab);
+    for (from, to) in [(&lab, &local), (&lab, &node0), (&node0, &local)] {
+        from.pass_settings_to(to);
+    }
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
     open_experimental(&mut ui);
@@ -332,6 +376,15 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     ui.click("experimental-sync");
     ui.settle();
     ui.click("confirm-ok");
+    ui.wait_until("lab-gpu alone syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref()
+            == Some("lab-gpu is stopped and still syncs")
+    });
+    ui.fake().pass_settings_to(&lab);
+    assert!(!lab.shares_settings());
+    for (from, to) in [(&lab, ui.fake()), (&lab, &node0), (&node0, ui.fake())] {
+        from.pass_settings_to(to);
+    }
     ui.wait_until("no machine syncing", |window, _, _| {
         !is_visible(window, "sync-settings-status")
     });
