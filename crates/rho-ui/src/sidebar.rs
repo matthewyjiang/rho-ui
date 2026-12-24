@@ -496,8 +496,9 @@ pub(crate) struct SidebarView {
     viewport: Pixels,
     _subscriptions: [Subscription; 7],
     _tick: Task<()>,
-    /// Redraws every second while a machine's link is down, for how long
-    /// its line says it has been.
+    /// Every second while a machine's link is down, counts it for the
+    /// outage ([`Machines::count_outages`]) and redraws, for how long its
+    /// line says it has been.
     _outage_tick: Task<()>,
 }
 
@@ -584,10 +585,15 @@ impl SidebarView {
                 break;
             }
         });
-        let outage_tick = cx.spawn(async move |this, cx| loop {
+        let outage_tick = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let tick = this.update(cx, |this, cx| {
+            let tick = this.update_in(cx, |this, window, cx| {
                 if this.machines.read(cx).any_outage() {
+                    this.machines.update(cx, |machines, cx| {
+                        if machines.count_outages(window.visibility()) {
+                            cx.notify();
+                        }
+                    });
                     cx.notify();
                 }
             });
@@ -2429,7 +2435,7 @@ impl SidebarView {
                     ..
                 }
             );
-        let outage = machines.outage(machine);
+        let outage = machines.said_outage(machine);
         // Where rho-ui couldn't get through: its link is down, or it
         // couldn't connect. Not a refusal, which is the user's to fix
         // however the machine is.

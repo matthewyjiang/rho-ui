@@ -15,7 +15,7 @@ use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, Styled as _};
 use rho_ui_core::{AwayReason, DaemonId, LinkState};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Connection, MachineId, MachineStatus, Machines};
+use super::{Connection, Entry, MachineId, MachineStatus, Machines};
 use crate::design::pill;
 use crate::store::{Key, StateDb};
 use crate::time;
@@ -216,9 +216,11 @@ impl Machines {
     /// rho-ui's own link, then its connection. Another machine reaching it
     /// makes only a machine seen through a link online: one rho-ui dials
     /// itself and can't reach is down however others reach it.
+    /// One whose link dropped a moment ago still reads as online.
     pub(crate) fn presence(&self, id: &MachineId, daemon: Option<&DaemonId>) -> Presence {
         let status = self.status(id);
-        if matches!(status, Some(MachineStatus::Ready { .. })) {
+        let dropped_unsaid = self.entry(id).is_some_and(Entry::dropped_unsaid);
+        if dropped_unsaid || matches!(status, Some(MachineStatus::Ready { .. })) {
             return Presence::Online;
         }
         let said = daemon.into_iter().flat_map(|daemon| {
@@ -259,9 +261,10 @@ fn since(presence: Presence) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::SharedString;
+    use gpui_kit::{SharedString, WindowVisibility};
+    use web_time::Instant;
 
-    use super::super::{Keychain, Machine, MachineIcon, RemoteMachine, Serves};
+    use super::super::{Down, Keychain, Machine, MachineIcon, RemoteMachine, Serves};
     use super::*;
 
     fn machine(name: &str) -> Machine {
@@ -357,6 +360,23 @@ mod tests {
             machines.presence(&mac, Some(&daemon)),
             Presence::UnreachableSince(at(60))
         );
+    }
+
+    /// A machine whose link dropped a moment ago still reads as there, until
+    /// the views say its link is down.
+    #[test]
+    fn a_machine_is_there_until_its_outage_is_said() {
+        let mut machines = Machines::default();
+        machines.set(vec![machine("mac")]);
+        let mac = MachineId::remote("mac");
+        machines.set_status(&mac, MachineStatus::Connecting);
+        machines.link_down(&mac, Down::Dropped, Instant::now(), Duration::ZERO);
+        assert_eq!(machines.presence(&mac, None), Presence::Online);
+        while !machines.count_outages(WindowVisibility::Visible) {}
+        assert!(matches!(
+            machines.presence(&mac, None),
+            Presence::UnreachableSince(_)
+        ));
     }
 
     /// A daemon is the machine's whose hello named it last: the same daemon

@@ -3499,22 +3499,14 @@ impl SessionView {
     fn render_link(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
+            // Nothing, too, once the link is back and the session is being
+            // followed again.
             Link::Waiting(_) => {
                 let machine = self.key().machine;
                 let machines = self.machines.read(cx);
-                let label = machines.label(&machine);
-                let notice = match machines.outage(&machine) {
-                    Some(outage) => {
-                        let now = cx.background_executor().now();
-                        outage.notice(&label, now)
-                    }
-                    // The link is back, and the session is being followed
-                    // again.
-                    None => Notice {
-                        title: format!("Reconnecting to {label}"),
-                        text: "Waiting for connection…".to_owned(),
-                    },
-                };
+                let outage = machines.said_outage(&machine)?;
+                let now = cx.background_executor().now();
+                let notice = outage.notice(&machines.label(&machine), now);
                 (Alert::info, notice)
             }
             // A restarted daemon holds no session yet.
@@ -3543,10 +3535,6 @@ impl SessionView {
         let label = format!("{title}: {text}");
         let button = match &self.link {
             Link::Following | Link::Reconnecting => None,
-            // The link is back, and the session is being followed again.
-            Link::Waiting(_) if self.machines.read(cx).outage(&self.key().machine).is_none() => {
-                None
-            }
             Link::Waiting(_) | Link::Lost => {
                 let connect = DaemonAction::Connect(self.key().machine);
                 let machines = self.machines.clone();

@@ -822,7 +822,7 @@ fn heard(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::time::Duration;
 
     use futures::{SinkExt as _, StreamExt as _};
@@ -1020,7 +1020,7 @@ mod tests {
     }
 
     /// Takes a page's WebSocket at `listener` and sends it `messages`.
-    async fn accept(
+    pub(in crate::server) async fn accept(
         listener: &TcpListener,
         messages: impl IntoIterator<Item = Message>,
     ) -> WebSocketStream<TcpStream> {
