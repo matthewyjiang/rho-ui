@@ -1079,6 +1079,31 @@ fn a_kept_mode_does_not_go_out_with_the_classifier() {
     );
 }
 
+/// A machine whose network went is dialed again for as long as that lasts.
+/// Meanwhile it is away, and still read as it was, not being read for good.
+#[cfg(unix)]
+#[test]
+fn a_machine_whose_network_went_is_away() {
+    let (local, there) = two_that_differ();
+    override_elsewhere(&local, COMPACT_THRESHOLD, SettingValue::Integer(60));
+    let (_dir, there, sshd, mut ui) =
+        super::reconnect::open_box_beside("shared-network", local, there);
+    open_all(&mut ui);
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("box named above", |window, _, _| {
+        is_visible(window, "rho-settings-notes")
+    });
+    ui.cx.advance_clock(super::reconnect::PAST_A_MOMENT);
+    ui.settle();
+    scroll_page(&mut ui, End::Bottom);
+    let asked = type_target(&mut ui, "40");
+    assert!(asked.contains("box may use it when it wakes"), "{asked}");
+    ui.click("confirm-cancel");
+    ui.settle();
+    assert_eq!(compaction(&there), percents(70, 50));
+}
+
 /// A machine that is away goes on keeping its values once it hears of what
 /// was shared meanwhile.
 #[test]
