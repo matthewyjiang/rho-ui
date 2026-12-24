@@ -124,7 +124,9 @@ pub use input::{
 pub use jobs::{
     Job, JobActivity, Jobs, LastTurn, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs,
 };
-pub use join::{add_through, Added, Join, JoinRow, JoinStep, NotAdded};
+pub use join::{
+    add_through, add_through_checked, AddFailure, Added, Join, JoinRow, JoinStep, NotAdded,
+};
 #[cfg(keychain)]
 pub use keychain::Keychain;
 pub use keychain::KeychainError;

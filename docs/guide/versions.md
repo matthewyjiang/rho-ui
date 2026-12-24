@@ -2,7 +2,7 @@
 title: Rho versions
 ---
 
-Rho UI works with Rho 3 or later, and leaves out what a machine's Rho is too old for, or says to [update it](./update-rho).
+Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
 For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
 
@@ -28,4 +28,6 @@ For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
 | 3.32 | Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. |
 
-Rho UI can identify the sessions a session started only with the Rho this Rho UI release was built against, or newer. **Updates** lists an older one once an update is out.
+To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
+
+Identifying child sessions requires the Rho version this release was built against or newer. **Updates** lists older versions when an update is available.

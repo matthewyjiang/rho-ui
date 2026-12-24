@@ -53,7 +53,7 @@ pub(crate) fn open(
 
 /// Opens the dialog on `machine`, for a message that asks to update Rho
 /// there: its row comes first, and the next run includes it.
-pub(super) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
     let updates = cx.global::<AppUpdates>().0.clone();
     let machines = updates.read(cx).machines.clone();
     let asked = Item::Rho(machine.clone());

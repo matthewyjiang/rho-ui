@@ -38,7 +38,7 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::{open, tasks};
+pub(crate) use dialog::{open, open_on, tasks};
 use update_rho::Remedy;
 pub(crate) use update_rho::{control_name, AppUpdates, UpdateRho};
 

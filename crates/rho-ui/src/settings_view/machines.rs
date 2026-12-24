@@ -66,6 +66,7 @@ mod inspector;
 mod join;
 mod link_dialog;
 mod link_inspector;
+mod linked;
 mod links;
 mod list;
 mod mcp;
@@ -392,6 +393,9 @@ impl SettingsView {
     /// A toolbar action opens the inspector itself, not a graph selection.
     /// In the graph scroll view the inspector follows the canvas.
     fn open_panel(&mut self, inspected: Inspected, cx: &mut Context<'_, Self>) {
+        if inspected == Inspected::AddMachine {
+            self.machine_list.update(cx, Machines::refresh_join_choices);
+        }
         self.inspect(Some(inspected), cx);
         if MachinesView::get(&self.machines.links, cx) == View::Graph {
             self.machines.view_scroll.scroll_to_top_of_item(1);
@@ -643,7 +647,13 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
-                let height = if inspector.is_some() {
+                let height = if inspected == Some(Inspected::AddMachine)
+                    && !self.mesh(cx).peers.is_empty()
+                {
+                    // Leave room for two linked rows and the form together,
+                    // checked at 1366×1000 and 390×844 in the headless app.
+                    fill * 0.4
+                } else if inspector.is_some() {
                     inspected_height(fill)
                 } else {
                     fill
@@ -711,9 +721,13 @@ impl SettingsView {
     ) -> Option<ObservedElement<Stateful<Div>>> {
         let sections = match inspected {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
-            Inspected::Peer(id) => self.peer_inspector(&id, cx),
+            Inspected::Peer(id) => self.linked_sections(Some(&id), cx),
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
-            Inspected::AddMachine => vec![self.add_section(cx).into_any_element()],
+            Inspected::AddMachine => {
+                let mut sections = self.linked_sections(None, cx);
+                sections.push(self.add_section(cx).into_any_element());
+                sections
+            }
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
             Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),

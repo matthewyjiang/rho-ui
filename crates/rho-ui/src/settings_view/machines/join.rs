@@ -1,7 +1,4 @@
-//! Adding the machines a bridge machine is linked with, as this client
-//! pairs with it (rho 3.19), as the add form offers: in that machine's
-//! inspector, how each machine is coming along ([`ViaJoin`]), with Try
-//! again or Pair… where a person can help.
+//! Progress and recovery for adding linked machines.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -12,13 +9,12 @@ use gpui_kit::{
     div, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
-use rho_ui_core::{Folders, JoinRow, JoinStep, LinkState, MachineLink, NotAdded};
+use rho_ui_core::{Grant, JoinRow, JoinStep, LinkState, MachineLink, NotAdded};
 
 use super::rows::section;
 use super::{list, SettingsView};
-use crate::design::space;
 use crate::machine_icon::MachineIcon;
-use crate::machines::{MachineId, Presence, ViaJoin};
+use crate::machines::{JoinIssue, MachineId, Presence, ViaJoin};
 use crate::settings::Settings;
 use crate::updates::UpdateRho;
 
@@ -47,7 +43,7 @@ impl SettingsView {
                 ),
                 UpdateRho::new("join", via).into_any_element(),
             ],
-            ViaJoin::Running(join) => {
+            ViaJoin::Running(join, _) => {
                 let links = machines.links_of(via).unwrap_or_default();
                 let added = join.added() + 1;
                 let total = join.rows().len() + 1;
@@ -55,7 +51,7 @@ impl SettingsView {
                     .chain([via_row(via, &label, cx)])
                     .chain(join.rows().iter().map(|row| {
                         let link = links.iter().find(|link| link.machine == row.machine.id);
-                        divided(machine_row(via, &label, row, link, &view, cx), cx)
+                        divided(machine_row(via, machines, row, link, &view, cx), cx)
                     }))
                     .collect()
             }
@@ -119,10 +115,10 @@ fn via_row(via: &MachineId, label: &SharedString, cx: &App) -> AnyElement {
     };
     join_row(
         SharedString::from(format!("join-row-{via}")),
-        (icon, label.clone(), Some("Paired with Rho UI".into())),
+        icon,
+        label.clone(),
         status,
         None,
-        cx,
     )
 }
 
@@ -138,15 +134,16 @@ enum Help {
     /// Retry, as after its code expired or its bridge couldn't be
     /// reached.
     Retry,
+    Update,
     /// Pair with it directly, by its own pairing string.
     Pair,
 }
 
 /// The row of `row`'s machine, which `via`, called `label`, lists as
 /// `link`: who it is, how it is coming along, and what a person can do.
-fn machine_row(
+pub(super) fn machine_row(
     via: &MachineId,
-    label: &SharedString,
+    machines: &crate::machines::Machines,
     row: &JoinRow,
     link: Option<&MachineLink>,
     view: &WeakEntity<SettingsView>,
@@ -163,31 +160,59 @@ fn machine_row(
     let icon = MachineIcon::Server
         .with_status(Size::Medium, dot)
         .into_any_element();
-    let (subtitle, status, help) = said(row, label, link, presence, cx);
+    let label = list::label(via, cx);
+    let (mut status, mut help) = said(row, via, &label, link, presence, cx);
+    let mut trust = None;
+    match (
+        machines
+            .join_through(via)
+            .and_then(|join| join.issue(daemon)),
+        &row.step,
+    ) {
+        (
+            Some(JoinIssue::Network(refusal)),
+            JoinStep::NotAdded(NotAdded::Unreachable { address, .. }),
+        ) => {
+            if let Some(why) = super::bridge::refusal_note(refusal) {
+                status.text = format!("{address}: {why}").into();
+            }
+            if let rho_ui_core::BridgeRefusal::Untrusted { network, .. } = refusal {
+                trust.clone_from(network);
+            }
+        }
+        (Some(JoinIssue::HostOff), JoinStep::NotAdded(_)) => {
+            status.text = format!("{label} isn't accepting connections").into();
+            let action = super::devices::pairing::turn_on_for_join(via, daemon, machines, view, cx);
+            return join_row(
+                SharedString::from(format!("join-row-{daemon}")),
+                icon,
+                row.machine.name.clone().into(),
+                status,
+                action.map(gpui_kit::IntoElement::into_any_element),
+            );
+        }
+        (Some(JoinIssue::PeerOff), JoinStep::NotAdded(_)) => {
+            status.text = format!("{} isn't accepting connections", row.machine.name).into();
+            help = None;
+        }
+        _ => {}
+    }
     let view = view.clone();
     let action = help.map(|help| match help {
-        Help::Retry => {
-            let (via, machine) = (via.clone(), daemon.clone());
-            Button::new(SharedString::from(format!("join-retry-{daemon}")))
+        Help::Update => {
+            let via = via.clone();
+            Button::new(SharedString::from(format!("join-update-{daemon}")))
                 .outline()
                 .small()
-                .label("Retry")
-                .on_click(move |_, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        let Some(through) = this.machines.links.daemon(&via, cx) else {
-                            return;
-                        };
-                        this.machine_list.update(cx, |machines, cx| {
-                            machines.retry_join(&via, &machine, &through, cx);
-                        });
-                    });
-                })
+                .label("Update")
+                .on_click(move |_, window, cx| crate::updates::open_on(&via, window, cx))
                 .into_any_element()
         }
+        Help::Retry => retry(via, daemon, view, trust).into_any_element(),
         Help::Pair => Button::new(SharedString::from(format!("join-pair-{daemon}")))
             .outline()
             .small()
-            .label("Pair manually…")
+            .label("Use pairing code")
             .on_click(move |_, window, cx| {
                 let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
             })
@@ -195,11 +220,41 @@ fn machine_row(
     });
     join_row(
         SharedString::from(format!("join-row-{daemon}")),
-        (icon, row.machine.name.clone().into(), subtitle),
+        icon,
+        row.machine.name.clone().into(),
         status,
         action,
-        cx,
     )
+}
+
+fn retry(
+    via: &MachineId,
+    daemon: &rho_ui_core::DaemonId,
+    view: WeakEntity<SettingsView>,
+    trust: Option<rho_ui_core::LocalNetwork>,
+) -> Button {
+    let (via, machine) = (via.clone(), daemon.clone());
+    let asks = trust.is_some();
+    let retry = move |_: &mut gpui_kit::Window, cx: &mut App| {
+        let _ = view.update(cx, |this, cx| {
+            let Some(through) = this.machines.links.daemon(&via, cx) else {
+                return;
+            };
+            this.machine_list.update(cx, |machines, cx| {
+                machines.retry_join(&via, &machine, trust.clone(), &through, cx);
+            });
+        });
+    };
+    let id = SharedString::from(format!("join-retry-{daemon}"));
+    if asks {
+        super::bridge::trust_button(id, retry).small()
+    } else {
+        Button::new(id)
+            .outline()
+            .small()
+            .label("Retry")
+            .on_click(move |_, window, cx| retry(window, cx))
+    }
 }
 
 /// What `row`'s row says under its machine's name, how it is coming along,
@@ -207,14 +262,14 @@ fn machine_row(
 /// `label`, lists it as `link` (the design's §6 words).
 fn said(
     row: &JoinRow,
+    via: &MachineId,
     label: &SharedString,
     link: Option<&MachineLink>,
     presence: Option<Presence>,
     cx: &App,
-) -> (Option<SharedString>, Status, Option<Help>) {
+) -> (Status, Option<Help>) {
     let theme = cx.theme();
     let name = &row.machine.name;
-    let away = presence.and_then(Presence::words).map(SharedString::from);
     let status = |icon, text: String, color| Status {
         icon,
         text: text.into(),
@@ -222,7 +277,6 @@ fn said(
     };
     match &row.step {
         JoinStep::Pending | JoinStep::Adding => (
-            away,
             status(
                 Lucide::LoaderCircle,
                 "Adding…".to_owned(),
@@ -231,69 +285,59 @@ fn said(
             None,
         ),
         JoinStep::Added => (
-            Some(format!("{label} vouched for Rho UI · {name} made its own key").into()),
             status(Lucide::CircleCheck, "Added".to_owned(), theme.success),
             None,
         ),
-        JoinStep::NotAdded(NotAdded::Asleep) => (
-            away,
-            status(
-                Lucide::Moon,
-                "Asleep. Adds when it wakes".to_owned(),
-                theme.muted_foreground,
-            ),
-            None,
-        ),
+        JoinStep::NotAdded(NotAdded::Asleep) => {
+            let (icon, words) = if matches!(presence, Some(Presence::Asleep(_))) {
+                (Lucide::Moon, "Asleep")
+            } else if matches!(link.map(|link| &link.state), Some(LinkState::Connecting)) {
+                (Lucide::LoaderCircle, "Connecting")
+            } else {
+                (Lucide::TriangleAlert, "Unreachable")
+            };
+            (status(icon, words.to_owned(), theme.muted_foreground), None)
+        }
         JoinStep::NotAdded(NotAdded::NeedsUpdate) => (
-            link.and_then(|link| match &link.state {
-                LinkState::NeedsUpdate { version } => Some(format!("Rho {version}").into()),
-                _ => None,
-            }),
             status(
                 Lucide::TriangleAlert,
-                // Not in Rho UI, so nothing here can update it.
-                format!("Needs Rho 3.19. Run rho update on {name}"),
+                "Rho update required".to_owned(),
                 theme.warning,
             ),
             None,
         ),
         JoinStep::NotAdded(NotAdded::VouchBlocked | NotAdded::StaleAcceptance) => {
             let why = match link.and_then(|link| link.may_there.as_ref()) {
-                Some(grant) if matches!(grant.folders, Folders::Only(_)) => {
-                    format!("{label} has limited folder access here")
-                }
-                _ => format!("Devices through {label} aren’t accepted here"),
+                Some(grant) if *grant != Grant::default() => "Restricted access".to_owned(),
+                _ => "Doesn't accept linked devices".to_owned(),
             };
-            (
-                Some(why.into()),
-                status(
-                    Lucide::Info,
-                    "Auto-pairing blocked".to_owned(),
-                    theme.warning,
-                ),
-                Some(Help::Pair),
-            )
+            (status(Lucide::Info, why, theme.warning), Some(Help::Pair))
         }
+        JoinStep::NotAdded(NotAdded::PairDirectly) if !super::is_bridge(via, cx) => (
+            status(
+                Lucide::TriangleAlert,
+                format!("Update Rho on {label}"),
+                theme.warning,
+            ),
+            Some(Help::Update),
+        ),
         JoinStep::NotAdded(NotAdded::PairDirectly) => (
-            None,
             status(
                 Lucide::Info,
-                format!("Pair directly on {name}"),
+                "Doesn't accept linked devices".to_owned(),
                 theme.muted_foreground,
             ),
             Some(Help::Pair),
         ),
-        JoinStep::NotAdded(NotAdded::Unreachable { address, why }) => (
-            Some(format!("{name}'s bridge at {address}: {why}").into()),
+        JoinStep::NotAdded(NotAdded::Unreachable { address, .. }) => (
             status(
                 Lucide::TriangleAlert,
-                format!("Can't reach {name} from here"),
+                format!("Can't reach {name} at {address}"),
                 theme.danger,
             ),
             Some(Help::Retry),
         ),
         JoinStep::NotAdded(NotAdded::Expired) => (
-            None,
             status(
                 Lucide::TriangleAlert,
                 "Its code expired".to_owned(),
@@ -302,64 +346,42 @@ fn said(
             Some(Help::Retry),
         ),
         JoinStep::NotAdded(NotAdded::Failed(why)) => (
-            Some(why.clone().into()),
-            status(
-                Lucide::TriangleAlert,
-                format!("Couldn't add {name}"),
-                theme.danger,
-            ),
+            status(Lucide::TriangleAlert, why.clone(), theme.danger),
             Some(Help::Retry),
         ),
     }
 }
 
-/// One machine's row: its `icon`, `name` and `subtitle`, then its
-/// `status` and the `action` a person can take, named `id` with what it
-/// says for assistive technology and the UI tests.
 fn join_row(
     id: SharedString,
-    (icon, name, subtitle): (AnyElement, SharedString, Option<SharedString>),
+    icon: AnyElement,
+    name: SharedString,
     status: Status,
     action: Option<AnyElement>,
-    cx: &App,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
-    let spoken = match &subtitle {
-        Some(subtitle) => format!("{name}, {subtitle}: {}", status.text),
-        None => format!("{name}: {}", status.text),
-    };
-    h_flex()
+    let spoken = format!("{name}: {}", status.text);
+    v_flex()
         .id(id)
         .test_support()
         .aria_label(SharedString::from(spoken))
         .w_full()
-        .gap_3()
-        .child(icon)
+        .gap_2()
         .child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .gap(space::PART)
-                .child(div().min_w_0().truncate().text_sm().child(name))
-                .children(subtitle.map(|subtitle| {
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(muted)
-                        .child(subtitle)
-                })),
+            h_flex()
+                .gap_2()
+                .child(icon)
+                .child(div().flex_1().min_w_0().truncate().text_sm().child(name)),
         )
         .child(
             h_flex()
-                .flex_shrink_0()
+                .items_start()
                 .gap_1()
                 .text_xs()
                 .text_color(status.color)
                 .child(Icon::new(status.icon).xsmall().text_color(status.color))
-                .child(status.text),
+                .child(div().flex_1().min_w_0().child(status.text)),
         )
-        .children(action)
+        .children(action.map(|action| h_flex().child(action)))
         .into_any_element()
 }
 

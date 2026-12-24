@@ -12,7 +12,7 @@
 //! reads run on their own, one at a time.
 
 mod everywhere;
-mod pairing;
+pub(super) mod pairing;
 mod qr;
 mod vouched;
 

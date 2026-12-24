@@ -949,6 +949,10 @@ impl RhoApp {
         daemon: Option<&DaemonIdentity>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(identity) = daemon {
+            self.machines
+                .update(cx, |machines, cx| machines.retire_joins(&identity.id, cx));
+        }
         KnownDaemons::set(machine, daemon.map(|daemon| &daemon.id), cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_daemon(machine, daemon, cx));
