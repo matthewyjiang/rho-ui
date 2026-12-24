@@ -625,29 +625,30 @@ fn an_action_the_connection_ends_under_is_not_refused() {
         ui.act(|window, cx| window.input("held.test", cx));
         ui.act(|window, cx| window.press("enter", cx));
     };
-    let cases: [(_, fn(&mut Harness), fn(&FakeDaemon)); 3] = [
-        ("browser-crash-reload", reload, FakeDaemon::crash),
-        ("browser-crash-url", load, FakeDaemon::crash),
-        ("browser-stop-reload", reload, FakeDaemon::stop),
-    ];
-    for (name, act, end) in cases {
-        let (mut ui, _) = browse(name);
-        take_over(&mut ui);
-        ui.fake().hold(Answers::BrowserActions);
-        act(&mut ui);
-        ui.wait_for_daemon("the action held", |fake| {
-            fake.waiting(Answers::BrowserActions) == 1
-        });
-        end(ui.fake());
-        ui.wait_until("the connection down", |window, _, _| {
-            is_visible(window, "browser-down")
-        });
-        ui.act(|window, _| {
-            for notice in ["browser-action-refused", "browser-url-refused"] {
-                assert!(!is_visible(window, notice), "{name}: {notice}");
-            }
-        });
-    }
+    ends_under("browser-crash-reload", reload, FakeDaemon::crash);
+    ends_under("browser-crash-url", load, FakeDaemon::crash);
+    ends_under("browser-stop-reload", reload, FakeDaemon::stop);
+}
+
+/// Has a person `act` on the page, and the connection `end` before the
+/// daemon answers.
+fn ends_under(name: &'static str, act: impl Fn(&mut Harness), end: impl Fn(&FakeDaemon)) {
+    let (mut ui, _) = browse(name);
+    take_over(&mut ui);
+    ui.fake().hold(Answers::BrowserActions);
+    act(&mut ui);
+    ui.wait_for_daemon("the action held", |fake| {
+        fake.waiting(Answers::BrowserActions) == 1
+    });
+    end(ui.fake());
+    ui.wait_until("the connection down", |window, _, _| {
+        is_visible(window, "browser-down")
+    });
+    ui.act(|window, _| {
+        for notice in ["browser-action-refused", "browser-url-refused"] {
+            assert!(!is_visible(window, notice), "{name}: {notice}");
+        }
+    });
 }
 
 /// The person's inputs the fake daemon got, in order: mouse presses and
