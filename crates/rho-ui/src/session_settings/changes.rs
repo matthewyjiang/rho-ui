@@ -193,12 +193,12 @@ impl Changes {
         };
         let before = shown(self);
         self.queue_of(whose).changes.push_back(change);
-        let shows = shown(self) != before;
-        if !shows {
+        let goes = shown(self) != before;
+        if !goes {
             self.queue_of(whose).changes.pop_back();
         }
         self.prune_effort();
-        shows
+        goes
     }
 
     fn queue_of(&mut self, whose: Whose) -> &mut Queue {
@@ -663,7 +663,7 @@ mod tests {
             "nothing goes to Large"
         );
         changes.answered(Whose::Session, Answer::Took);
-        assert_eq!(changes.next(), Some(max.clone()));
+        assert_eq!(changes.next(), Some(max));
 
         // Queued, then replaced or cleared.
         let mut changes = Changes::default();
