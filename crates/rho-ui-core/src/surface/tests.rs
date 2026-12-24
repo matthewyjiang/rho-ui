@@ -188,6 +188,31 @@ fn the_gallery_reads_into_every_component() {
     )));
 }
 
+/// A modal whose trigger is a button takes the button's icon and title.
+#[test]
+fn a_modal_triggered_by_a_button_takes_its_label() {
+    let title = "**Token store for the auth rollout?**";
+    let store = store_of(vec![
+        create(),
+        components(&json!([
+            {"id": "root", "component": "Modal", "trigger": "button", "content": "body"},
+            {"id": "button", "component": "Button", "child": "row",
+                "action": {"event": {"name": "open"}}},
+            {"id": "row", "component": "Row", "children": ["icon", "title"]},
+            {"id": "icon", "component": "Icon", "name": "help"},
+            {"id": "title", "component": "Text", "text": title},
+            {"id": "body", "component": "Text", "text": "Keyring or file?"},
+        ])),
+    ]);
+    let tree = store.tree("s").expect("the modal has a root");
+    let Node::Modal(modal) = &tree.root else {
+        panic!("expected a modal: {:?}", tree.root);
+    };
+    assert_eq!(modal.trigger.text, title);
+    assert_eq!(modal.trigger.icon.as_deref(), Some("help"));
+    assert_eq!(modal.accessible_name, title);
+}
+
 /// An input a template repeats writes to its own item: its binding is
 /// the template's relative path resolved in the item's scope.
 #[test]

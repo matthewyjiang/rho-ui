@@ -504,6 +504,11 @@ impl Label {
             match node {
                 Node::Text(shown) => text.push(shown.text.as_str()),
                 Node::Icon(Icon { name }) => icon = icon.or_else(|| name.clone()),
+                // A modal's trigger is often a button.
+                Node::Button(button) => {
+                    text.push(button.label.text.as_str());
+                    icon = icon.or_else(|| button.label.icon.clone());
+                }
                 _ => {}
             }
         }
