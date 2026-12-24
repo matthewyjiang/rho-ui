@@ -372,7 +372,7 @@ fn playable_samples(
     // FFmpeg 4.4 rounds the edit down to whole movie ticks. Only trim if
     // the packets contain more whole ticks than the edit presents.
     let ticks = available.checked_mul(movie_scale).ok_or(Invalid)? / 48_000;
-    if audio_track.length == 0 || audio_track.length < ticks {
+    if audio_track.length < ticks {
         return Ok(audio_track.length.checked_mul(48_000).ok_or(Invalid)? / movie_scale);
     }
     Ok(available)
@@ -426,30 +426,33 @@ fn presentation_follows_the_longer_track() {
     let scale = first(b"mdhd") + 16;
     let video = first(b"elst") + 12;
     let audio = last(b"elst") + 12;
-    let delta = last(b"stts") + 24;
+    let priming = audio + 4;
     let over = Error::Budget {
         payload: "presentation samples",
         requested: 32 * 48_000,
         limit: MAX_SAMPLES,
     };
-    // Picture duration, sound edit (ms), last packet, (playable sound, end).
-    for (millis, length, samples, expected) in [
-        (1000_u32, 1000_u32, 896_u32, Ok((48_000, 48_000))),
-        (1000, 999, 895, Ok((47_999, 48_000))),
-        (1000, 250, 896, Ok((12_000, 48_000))),
-        (500, 1000, 896, Ok((48_000, 48_000))),
-        (500, 7_200_000, 1, Ok((47_105, 47_105))),
-        (1000, 0, 896, Ok((0, 48_000))),
-        (32_000, 1000, 896, Err(over)),
+    // Picture and sound edits (ms), samples after priming, (sound, end).
+    for (millis, length, available, expected) in [
+        (1000_u32, 1000_u32, 48_000_u32, Ok((Some(48_000), 48_000))),
+        (1000, 999, 47_999, Ok((Some(47_999), 48_000))),
+        (1000, 250, 48_000, Ok((Some(12_000), 48_000))),
+        (500, 1000, 48_000, Ok((Some(48_000), 48_000))),
+        (500, 7_200_000, 47_105, Ok((Some(47_105), 47_105))),
+        (1000, 0, 47, Ok((Some(47), 48_000))),
+        (1000, 0, 48, Ok((None, 48_000))),
+        (1000, 1000, 0, Ok((None, 48_000))),
+        (32_000, 1000, 48_000, Err(over)),
     ] {
         // The eight pictures in bars.mp4 span 16,384 media ticks.
         bytes[scale..scale + 4].copy_from_slice(&(16_384_000 / millis).to_be_bytes());
         bytes[video..video + 4].copy_from_slice(&millis.to_be_bytes());
         bytes[audio..audio + 4].copy_from_slice(&length.to_be_bytes());
-        bytes[delta..delta + 4].copy_from_slice(&samples.to_be_bytes());
+        // 47 full AAC packets and a final 896 samples.
+        bytes[priming..priming + 4].copy_from_slice(&(49_024 - available).to_be_bytes());
         let movie = Movie::parse(&bytes, &AtomicBool::new(false));
         assert_eq!(
-            movie.map(|m| (m.audio.map_or(0, |a| a.playable), m.duration)),
+            movie.map(|m| (m.audio.map(|a| a.playable), m.duration)),
             expected
         );
     }
