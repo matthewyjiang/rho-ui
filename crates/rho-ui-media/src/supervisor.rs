@@ -39,7 +39,7 @@ impl Permit {
     pub fn decode(self, bytes: Vec<u8>) -> Result<Decode, Error> {
         let request = Request {
             bytes,
-            permit: self,
+            _permit: self,
         };
         progress::enter("decoder", "thread start");
         crate::check(
@@ -47,7 +47,7 @@ impl Permit {
             request.bytes.len(),
             crate::INPUT_LIMIT,
         )?;
-        Decode::start(move |cancel| request.decode(cancel))
+        Decode::start(move |cancel, ready| request.decode(cancel, ready))
     }
 }
 
@@ -59,7 +59,7 @@ struct Completion {
     waker: Option<Waker>,
 }
 
-/// Await for the complete clip. Drop to cancel, or call [`Self::cancel`] and
+/// Await for the clip and its first picture. Drop to cancel, or call [`Self::cancel`] and
 /// then await to know when native cleanup has finished. Cancellation cannot
 /// interrupt a synchronous system call or isolate a native crash.
 #[derive(Debug)]
@@ -67,36 +67,44 @@ struct Completion {
 pub struct Decode {
     cancel: Arc<AtomicBool>,
     completion: Arc<Mutex<Completion>>,
+    /// The clip is handed over, and closes itself.
+    taken: bool,
 }
 
 impl Decode {
-    fn start(
-        work: impl FnOnce(&AtomicBool) -> Result<Clip, Error> + Send + 'static,
+    pub(crate) fn start(
+        work: impl FnOnce(&Arc<AtomicBool>, &mut dyn FnMut(Clip)) -> Result<(), Error> + Send + 'static,
     ) -> Result<Self, Error> {
         let job = Self {
             cancel: Arc::default(),
             completion: Arc::default(),
+            taken: false,
         };
         let cancel = Arc::clone(&job.cancel);
         let completion = Arc::downgrade(&job.completion);
         thread::Builder::new()
             .name("media-decode".into())
             .spawn(move || {
-                let result =
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(&cancel)))
-                        .unwrap_or(Err(Error::Worker))
-                        .map(Arc::new);
-                let Some(completion) = completion.upgrade() else {
-                    return;
+                let complete = |result: Outcome| {
+                    let Some(completion) = completion.upgrade() else {
+                        return;
+                    };
+                    let waker = {
+                        let mut state = completion.lock().expect("decode completion lock");
+                        state.result = Some(result);
+                        state.waker.take()
+                    };
+                    drop(completion);
+                    if let Some(waker) = waker {
+                        waker.wake();
+                    }
                 };
-                let waker = {
-                    let mut state = completion.lock().expect("decode completion lock");
-                    state.result = Some(result);
-                    state.waker.take()
-                };
-                drop(completion);
-                if let Some(waker) = waker {
-                    waker.wake();
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    work(&cancel, &mut |clip| complete(Ok(Arc::new(clip))))
+                }))
+                .unwrap_or(Err(Error::Worker));
+                if let Err(error) = result {
+                    complete(Err(error));
                 }
             })
             .map_err(|_| Error::Worker)?;
@@ -112,7 +120,7 @@ impl Decode {
 impl Future for Decode {
     type Output = Outcome;
 
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Outcome> {
         let waker = cx.waker().clone();
         let mut state = self.completion.lock().expect("decode completion lock");
         let Some(result) = state.result.take() else {
@@ -125,6 +133,7 @@ impl Future for Decode {
         if self.cancel.load(Ordering::Relaxed) {
             Poll::Ready(Err(Error::Cancelled))
         } else {
+            self.taken = true;
             Poll::Ready(result)
         }
     }
@@ -132,7 +141,9 @@ impl Future for Decode {
 
 impl Drop for Decode {
     fn drop(&mut self) {
-        self.cancel();
+        if !self.taken {
+            self.cancel();
+        }
     }
 }
 
@@ -163,20 +174,13 @@ mod tests {
         let (entered, ready) = mpsc::channel();
         let (release, held) = mpsc::channel();
         let (observed, cancelled) = mpsc::channel();
-        let mut job = Decode::start(move |cancel| {
+        let mut job = Decode::start(move |cancel, ready| {
+            let _permit = permit;
             entered.send(thread::current().id()).unwrap();
             held.recv_timeout(WAIT).expect("worker release within 10 s");
             observed.send(cancel.load(Ordering::Relaxed)).unwrap();
-            Ok(Clip {
-                video: vec![0; 6],
-                pcm: vec![0],
-                sound: crate::Sound::Silent,
-                width: 2,
-                height: 2,
-                turn: crate::turn::Turn::default(),
-                starts: vec![0],
-                _permit: permit,
-            })
+            ready(Clip::still(vec![0], crate::Sound::Silent));
+            Ok(())
         })
         .unwrap();
         let worker = ready.recv_timeout(WAIT).expect("worker entry within 10 s");
@@ -196,6 +200,6 @@ mod tests {
             Pin::new(&mut job).poll(&mut cx),
             Poll::Ready(Err(Error::Cancelled))
         ));
-        assert!(reserve().is_ok());
+        crate::test_decoder::released();
     }
 }

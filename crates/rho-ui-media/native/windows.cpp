@@ -484,4 +484,15 @@ int rho_pictures_copy(void *handle, uint8_t *frame, OutputError *error) {
     });
 }
 
+int rho_pictures_restart(void *handle, OutputError *error) {
+    auto &decoder = use(handle, error);
+    decoder.begun = decoder.draining = false;
+    decoder.output.Reset();
+    decoder.enter("flush");
+    TRY(decoder.transform->ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0));
+    decoder.enter("start of stream");
+    TRY(decoder.transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
+    return ok;
+}
+
 void rho_pictures_close(void *handle) { delete static_cast<Decoder *>(handle); }

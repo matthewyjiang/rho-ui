@@ -20,14 +20,18 @@ struct Decoder {
     size_t place = 0;
     bool given = false; // `next` has said that `image` is there.
     bool finished = false;
+    bool broken = false; // The session may be gone, as after a sleep.
 
     explicit Decoder(const Pictures &s) : stream(s) {}
     ~Decoder() {
-        if (session) {
-            VTDecompressionSessionInvalidate(session);
-            CFRelease(session);
-        }
+        close();
         drop();
+    }
+    void close() {
+        if (!session) return;
+        VTDecompressionSessionInvalidate(session);
+        CFRelease(session);
+        session = nullptr;
     }
     void drop() {
         if (image) CFRelease(image);
@@ -45,6 +49,9 @@ struct Decoder {
         if (rc) return rc;
         auto dimensions = CMVideoFormatDescriptionGetDimensions(format.value);
         if (dimensions.width != stream.width || dimensions.height != stream.height) return failed;
+        return start();
+    }
+    int start() {
         Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
         int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
@@ -71,7 +78,9 @@ struct Decoder {
         if (rc) return rc;
         place = at;
         given = false;
-        return VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
+        rc = VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
+        broken = rc;
+        return rc;
     }
     int copy(uint8_t *dest) const {
         const size_t width = stream.width;
@@ -164,6 +173,16 @@ int rho_pictures_next(void *handle, size_t *place, OutputError *) {
 
 int rho_pictures_copy(void *handle, uint8_t *output, OutputError *) {
     return static_cast<Decoder *>(handle)->copy(output);
+}
+
+int rho_pictures_restart(void *handle, OutputError *) {
+    auto &decoder = *static_cast<Decoder *>(handle);
+    decoder.drop();
+    decoder.finished = false;
+    if (!decoder.broken) return ok; // Its next packet is a keyframe.
+    decoder.close();
+    decoder.broken = false;
+    return decoder.start();
 }
 
 void rho_pictures_close(void *handle) { delete static_cast<Decoder *>(handle); }

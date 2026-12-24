@@ -254,6 +254,9 @@ fn start_decoder() {
     std::thread::spawn(move || {
         // The clip holds the playback slot: drop it before the test goes on.
         drop(futures::executor::block_on(job));
+        while rho_ui_media::reserve().is_err() {
+            std::thread::yield_now();
+        }
         let _ = done.send(());
     });
     let ended = ended.recv_timeout(STUCK);
