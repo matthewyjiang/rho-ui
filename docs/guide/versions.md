@@ -29,4 +29,4 @@ For Rho 3.1 to 3.13, see [Older Rho versions](./versions-older).
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
 
-Identifying child sessions requires the Rho version this release was built against or newer. **Updates** lists older versions when an update is available.
+**Updates** lists older versions when an update is available.
