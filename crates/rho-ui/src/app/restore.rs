@@ -1,5 +1,7 @@
 //! A plain launch, as a page's always is, may select one session, on the
-//! first listing of its original connection. Never resolve it through a sidebar alias.
+//! first listing of its original connection, or before it on the remembered
+//! one, whose daemon then says if the session is gone. Never resolve it
+//! through a sidebar alias.
 
 use gpui_kit::{AnyWindowHandle, App, Context, InteractiveElement, Window};
 use rho_ui_core::{DaemonId, SessionListing};
@@ -174,6 +176,14 @@ impl RhoApp {
         shown.is_some()
     }
 
+    /// Whether `list` has the session of `machine` waiting to reopen.
+    pub(super) fn restores_from(&self, machine: &MachineId, list: &SessionListing) -> bool {
+        self.restore.as_ref().is_some_and(|pending| {
+            pending.key.machine == *machine
+                && list.sessions.iter().any(|row| row.id() == &pending.key.id)
+        })
+    }
+
     pub(super) fn listed_for_restore(
         &mut self,
         machine: &MachineId,
@@ -212,6 +222,7 @@ impl RhoApp {
         else {
             return;
         };
+        let key = id.clone();
         self.select_saved(
             id,
             row.cwd.clone(),
@@ -226,5 +237,8 @@ impl RhoApp {
             window,
             cx,
         );
+        if let Some(open) = self.sessions.iter_mut().find(|open| open.id == key) {
+            open.reopened = true;
+        }
     }
 }

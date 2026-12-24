@@ -45,6 +45,16 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
             fake.finish(id);
             Value::Null
         }
+        // Answers no session list until `release_lists`, as a busy daemon.
+        ["hold_lists"] => {
+            fake.hold(Answers::SessionLists);
+            Value::Null
+        }
+        ["release_lists"] => {
+            fake.release(Answers::SessionLists);
+            Value::Null
+        }
+        ["waiting_lists"] => json!(fake.waiting(Answers::SessionLists)),
         // How many terminals' shells run.
         ["running_shells"] => json!(fake.running_shells()),
         // Whether an export waits for `send_export`, which answers it with

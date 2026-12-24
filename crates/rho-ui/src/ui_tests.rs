@@ -167,6 +167,7 @@ mod reasoning_bar;
 mod reasoning_change;
 mod reconnect;
 mod recorded;
+mod remembered;
 mod remote_machines;
 mod restore;
 mod row_state;

@@ -908,6 +908,13 @@ impl SessionList {
         self.listed.insert(machine.clone());
     }
 
+    /// The saved sessions of `machine` are remembered ones: its daemon has
+    /// yet to list them, and a session whose starter they lack waits for
+    /// that. The list needs a rebuild after.
+    pub fn list_awaited(&mut self, machine: &MachineId) {
+        self.listed.remove(machine);
+    }
+
     /// `machine`'s daemon refused to list its saved sessions: the sessions
     /// only its jobs name show as they say, without waiting for their
     /// starters. Returns whether it hadn't listed them yet; the list needs
