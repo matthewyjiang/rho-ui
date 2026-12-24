@@ -5,17 +5,16 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
-    sync::Arc,
 };
 
 use crate::{
-    Kind, PullRequestMergeable, PullRequestRollup, PullRequestState, SessionKey,
-    SessionPullRequests, TurnInstant,
+    Kind, PullRequestMergeable, PullRequestRollup, PullRequestState, PullRequestSummary,
+    SessionKey, SessionPullRequests, TurnInstant,
 };
 
 use super::{
     family::{Counts, Families},
-    pr_tree::Check,
+    pr_tree::{Check, Note, Standing, Urgency},
     shelf, Activity, Attention, Row, SessionList, Status,
 };
 
@@ -84,7 +83,7 @@ impl LeadSummary {
     fn count_pr(&mut self, pr: PrState) {
         self.total += 1;
         self.merged += usize::from(pr.state == PullRequestState::Merged);
-        self.failing += usize::from(pr.check() == Some(Check::Failing));
+        self.failing += usize::from(pr.check == Some(Check::Failing));
     }
 }
 
@@ -105,8 +104,10 @@ pub struct PrState {
     pub number: u32,
     /// Whether it is open, a draft, merged or closed.
     pub state: PullRequestState,
-    /// How its checks stand.
-    pub checks: PullRequestRollup,
+    /// How its checks stand, while they say something.
+    pub check: Option<Check>,
+    /// How it stands.
+    pub standing: Standing,
 }
 
 /// How far a workstream got.
@@ -125,34 +126,17 @@ pub enum Progress {
     Pr(u32),
 }
 
-/// How the pull requests of a session at rest stand; `phase` picks the
-/// most pressing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Phase {
-    /// An open pull request's checks fail.
-    CiFailing,
-    /// An open pull request's checks run.
-    CiRunning,
-    /// Its open pull requests' checks pass.
-    CiPassed,
-    /// It is a draft.
-    Draft,
-    /// It merged.
-    Merged,
-    /// It closed unmerged.
-    Closed,
-    /// It is open, with no checks to say.
-    Open,
-}
-
 /// What a session's row in an Agents tab says of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Says {
     /// What its row in the sidebar says.
     Status(Status),
-    /// How its pull requests stand, where the sidebar's row says only its
+    /// How its pull request stands, where the sidebar's row says only its
     /// age.
-    Pr(Phase),
+    Note(Note),
+    /// The state of its pull request: one with nothing to note, or a draft
+    /// that nothing blocks.
+    State(PullRequestState),
 }
 
 /// What a session's row in an Agents tab comes to: "2 of 4 merged ·
@@ -390,24 +374,25 @@ impl SessionList {
     pub fn session_rollup(&self, row: &Row, pr: Option<PrState>) -> Rollup {
         let progress = pr.map(|pr| Progress::Pr(pr.number));
         let prs = pr.as_slice();
-        self.rolled_up(row, progress, prs, phase(prs))
+        self.rolled_up(row, progress, prs, stands(prs))
     }
 
     /// `row`'s rollup, which says its status and what is under it, and only
-    /// without either `phase`. `progress` counts `prs`.
+    /// without either what its pull requests come to, `stands`. `progress`
+    /// counts `prs`.
     fn rolled_up(
         &self,
         row: &Row,
         progress: Option<Progress>,
         prs: &[PrState],
-        phase: Option<Phase>,
+        stands: Option<Says>,
     ) -> Rollup {
         let under = self.counts_shown(row);
-        let phase = phase.filter(|_| under.is_none());
-        let says = (row.status().map(Says::Status)).or(phase.map(Says::Pr));
+        let stands = stands.filter(|_| under.is_none());
+        let says = (row.status().map(Says::Status)).or(stands);
         let said = match says {
-            Some(Says::Pr(phase)) => phase.check(),
-            Some(Says::Status(_)) | None => None,
+            Some(Says::Note(note)) => note.check(),
+            Some(Says::Status(_) | Says::State(_)) | None => None,
         };
         let state = match (progress, says, prs) {
             // One not read yet has none to show.
@@ -421,7 +406,8 @@ impl SessionList {
         Rollup {
             progress,
             state,
-            check: check(prs).filter(|&check| Some(check) != said),
+            check: (prs.iter().filter_map(|pr| pr.check).min())
+                .filter(|&check| Some(check) != said),
             says,
             under,
         }
@@ -475,11 +461,11 @@ impl SessionList {
                 of: prs.len(),
             }),
         };
-        let phase = match kind {
+        let stands = match kind {
             StreamKind::Orchestrator => None,
-            StreamKind::Worker => phase(prs),
+            StreamKind::Worker => stands(prs),
         };
-        self.rolled_up(head, progress, prs, phase)
+        self.rolled_up(head, progress, prs, stands)
     }
 }
 
@@ -542,56 +528,21 @@ impl<'a> Links<'a> {
     }
 
     fn states(self) -> impl Iterator<Item = PrState> + 'a {
-        self.distinct.into_iter().map(|(key, summary)| PrState {
-            number: key.number(),
-            state: summary.map_or(PullRequestState::Unknown, |pr| pr.state),
-            checks: summary.map_or(PullRequestRollup::None, |pr| pr.rollup),
-        })
+        self.distinct
+            .into_iter()
+            .map(|(key, summary)| PrState::of(key.number(), summary))
     }
 }
 
-/// How `prs`, a worker's own pull requests, stand: their checks first.
-fn phase(prs: &[PrState]) -> Option<Phase> {
-    let checks = |want: Check| prs.iter().any(|pr| pr.check() == Some(want));
-    let state = |want: PullRequestState| prs.iter().any(|pr| pr.state == want);
-    let ended = |pr: &PrState| {
-        matches!(
-            pr.state,
-            PullRequestState::Closed | PullRequestState::Merged
-        )
-    };
-    if checks(Check::Failing) {
-        Some(Phase::CiFailing)
-    } else if checks(Check::Running) {
-        Some(Phase::CiRunning)
-    } else if !prs.is_empty() && prs.iter().all(ended) {
-        Some(if state(PullRequestState::Closed) {
-            Phase::Closed
-        } else {
-            Phase::Merged
-        })
-    } else if state(PullRequestState::Draft) {
-        Some(Phase::Draft)
-    } else if checks(Check::Passed) {
-        Some(Phase::CiPassed)
-    } else if state(PullRequestState::Open) {
-        Some(Phase::Open)
-    } else {
-        None
-    }
-}
-
-/// How the checks of `prs` stand together: as those of the one that
-/// presses most, and unknown only when none says anything else.
-fn check(prs: &[PrState]) -> Option<Check> {
-    [
-        Check::Failing,
-        Check::Running,
-        Check::Passed,
-        Check::Unknown,
-    ]
-    .into_iter()
-    .find(|&want| prs.iter().any(|pr| pr.check() == Some(want)))
+/// How `prs`, a session's own pull requests, stand: as the most pressing by
+/// [`Standing`]. Of two that press alike, one whose checks say more, then one
+/// that closed unmerged, speaks.
+fn stands(prs: &[PrState]) -> Option<Says> {
+    let pressing = prs.iter().min_by_key(|pr| {
+        let merged = pr.state == PullRequestState::Merged;
+        (pr.standing.urgency, pr.check.is_none(), pr.check, merged)
+    })?;
+    pressing.says()
 }
 
 impl Progress {
@@ -605,61 +556,36 @@ impl Progress {
     }
 }
 
-impl Phase {
-    /// The word a row says it with, as it says its status
-    /// ([`Status::word`]).
-    pub fn word(self) -> &'static str {
-        match self {
-            Phase::CiFailing => "CI failing",
-            Phase::CiRunning => "CI running",
-            Phase::CiPassed => "CI passed",
-            Phase::Draft => "Draft",
-            Phase::Merged => "Merged",
-            Phase::Closed => "Closed",
-            Phase::Open => "Open",
-        }
-    }
-
-    /// How checks stand, if it is about them.
-    fn check(self) -> Option<Check> {
-        match self {
-            Phase::CiFailing => Some(Check::Failing),
-            Phase::CiRunning => Some(Check::Running),
-            Phase::CiPassed => Some(Check::Passed),
-            Phase::Draft | Phase::Merged | Phase::Closed | Phase::Open => None,
-        }
-    }
-}
-
-impl Says {
-    /// The word it says it with.
-    pub fn word(self) -> Arc<str> {
-        match self {
-            Says::Status(status) => status.word(),
-            Says::Pr(phase) => phase.word().into(),
-        }
-    }
-}
-
-impl Rollup {
-    /// How it reads on one line: "2 of 4 merged · Working", "#320, checks
-    /// failing · Watching"; empty when it says nothing. What it says of the
-    /// sessions under it is left out.
-    pub fn label(self) -> String {
-        let progress = self.progress.map(|progress| {
-            let checks = (self.check).map_or_default(|check| format!(", {}", check.words()));
-            format!("{}{checks}", progress.label())
-        });
-        let says = self.says.map(|says| says.word().to_string());
-        let parts: Vec<String> = progress.into_iter().chain(says).collect();
-        parts.join(" · ")
-    }
-}
-
 impl PrState {
-    /// How its checks stand, while they say something ([`Check::of`]).
-    fn check(self) -> Option<Check> {
-        Check::at(self.state, self.checks)
+    /// The pull request `number`, as `summary` has it; `None` before it is
+    /// read.
+    pub fn of(number: u32, summary: Option<&PullRequestSummary>) -> Self {
+        Self {
+            number,
+            state: summary.map_or(PullRequestState::Unknown, |pr| pr.state),
+            check: summary.and_then(Check::of),
+            standing: Standing::of(summary, None),
+        }
+    }
+
+    /// How it stands, in one word or two: what its row in the Pull request
+    /// panel notes, else its state.
+    fn says(self) -> Option<Says> {
+        match self.standing {
+            // On purpose unlike the panel, whose row shows the state beside
+            // the note: a draft that nothing blocks is a draft, whatever its
+            // checks, which have their dot.
+            Standing {
+                urgency: Urgency::Draft,
+                ..
+            } => Some(Says::State(PullRequestState::Draft)),
+            Standing {
+                note: Some(note), ..
+            } => Some(Says::Note(note)),
+            Standing { note: None, .. } => {
+                (self.state != PullRequestState::Unknown).then_some(Says::State(self.state))
+            }
+        }
     }
 }
 
@@ -669,7 +595,7 @@ mod tests {
 
     use crate::TurnInstant;
 
-    use crate::{JobActivity, SessionMark};
+    use crate::{JobActivity, PullRequestReview, SessionMark};
 
     use super::*;
     use crate::session_list::{
@@ -695,11 +621,9 @@ mod tests {
     }
 
     fn pr(number: u32, state: PullRequestState, checks: PullRequestRollup) -> PrState {
-        PrState {
-            number,
-            state,
-            checks,
-        }
+        let mut link = linked("repo", number, state);
+        link.summary.as_mut().expect("read link").rollup = checks;
+        PrState::of(number, link.summary.as_ref())
     }
 
     /// Lists `saved`, with `jobs` running as `activity` and `done` marked
@@ -832,40 +756,61 @@ mod tests {
     #[test]
     fn a_solo_worker_says_its_status_then_its_pr() {
         use JobActivity::{Waiting, Working};
-        use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
-        use PullRequestState::{Closed, Draft, Merged, Open, Unknown};
-        let says = |phase| Some(Says::Pr(phase));
+        use PullRequestMergeable::{Clean, Conflicting};
+        use PullRequestRollup::{Failing, None as NoChecks, Passing};
+        use PullRequestState::{Draft, Merged, Open, Unknown};
+        let passed = Some(Check::Passed);
+        let note = |note| Some(Says::Note(note));
+        let state = |state| Some(Says::State(state));
         let needs_you = Some(Says::Status(Status::NeedsYou(None)));
         let works = Some(Says::Status(Status::Working(None)));
         let cases = [
             (None, None, None, None),
-            (None, Some((Open, NoChecks)), None, says(Phase::Open)),
-            (None, Some((Open, Pending)), None, says(Phase::CiRunning)),
-            (None, Some((Open, Passing)), None, says(Phase::CiPassed)),
-            (None, Some((Draft, NoChecks)), None, says(Phase::Draft)),
             (
                 None,
-                Some((Draft, Passing)),
-                Some(Check::Passed),
-                says(Phase::Draft),
+                Some((Open, Passing, None)),
+                None,
+                note(Note::Checks(Check::Passed)),
             ),
-            (None, Some((Draft, Failing)), None, says(Phase::CiFailing)),
-            (None, Some((Closed, Failing)), None, says(Phase::Closed)),
-            (None, Some((Merged, Failing)), None, says(Phase::Merged)),
+            (
+                None,
+                Some((Open, Passing, Some(Clean))),
+                None,
+                note(Note::Ready),
+            ),
+            (
+                None,
+                Some((Open, Passing, Some(Conflicting))),
+                passed,
+                note(Note::Conflicts),
+            ),
+            (None, Some((Draft, Passing, None)), passed, state(Draft)),
+            (None, Some((Merged, Failing, None)), None, state(Merged)),
+            (None, Some((Unknown, NoChecks, None)), None, None),
             (
                 Some(Working),
-                Some((Open, Failing)),
+                Some((Open, Failing, None)),
                 Some(Check::Failing),
                 works,
             ),
-            (Some(Waiting), Some((Merged, Passing)), None, needs_you),
-            (Some(Working), Some((Unknown, NoChecks)), None, works),
+            (
+                Some(Waiting),
+                Some((Merged, Passing, None)),
+                None,
+                needs_you,
+            ),
+            (Some(Working), Some((Unknown, NoChecks, None)), None, works),
         ];
         for (activity, read, check, says) in cases {
             let jobs = Vec::from_iter(activity.map(|activity| ("s1", activity)));
             let solo = vec![lead(), under("s1", "lead", Some("pr-worker"))];
             let list = list_of(solo, &jobs, &[]);
-            let pr = read.map(|(state, checks)| pr(7, state, checks));
+            let pr = read.map(|(state, checks, mergeable)| {
+                let mut summary = linked("repo", 7, state).summary.expect("read link");
+                (summary.rollup, summary.mergeable) = (checks, mergeable);
+                summary.review = Some(PullRequestReview::None);
+                PrState::of(7, Some(&summary))
+            });
             let mut got = list.rollup(&stream(&list), |_| pr);
             // When it began is the list's.
             if let Some(Says::Status(Status::Working(at) | Status::NeedsYou(at))) = &mut got.says {
@@ -881,6 +826,27 @@ mod tests {
                 under: None,
             };
             assert_eq!(got, want, "{activity:?}, {pr:?}");
+        }
+    }
+
+    /// A worker with several PRs says how the most pressing stands, by the
+    /// order the Pull request panel lists them in, whichever comes first.
+    #[test]
+    fn a_worker_says_what_presses_most_of_its_prs() {
+        use PullRequestRollup::{None as NoChecks, Passing, Pending};
+        use PullRequestState::{Closed, Draft, Merged, Open};
+        let passed = Says::Note(Note::Checks(Check::Passed));
+        for (one, other, want) in [
+            ((Open, Passing), (Open, Pending), passed),
+            ((Open, Passing), (Draft, Pending), passed),
+            ((Open, Passing), (Open, NoChecks), passed),
+            ((Draft, Passing), (Merged, Passing), Says::State(Draft)),
+            ((Closed, Passing), (Merged, Passing), Says::State(Closed)),
+        ] {
+            let (one, other) = (pr(1, one.0, one.1), pr(2, other.0, other.1));
+            for prs in [[one, other], [other, one]] {
+                assert_eq!(stands(&prs), Some(want), "{prs:?}");
+            }
         }
     }
 
@@ -1138,7 +1104,10 @@ mod tests {
             (None, Some(Check::Failing)),
             "never as if one of its own pull requests spoke for all"
         );
-        assert_eq!(rollup(solo).says, Some(Says::Pr(Phase::CiPassed)));
+        assert_eq!(
+            rollup(solo).says,
+            Some(Says::Note(Note::Checks(Check::Passed)))
+        );
         assert_eq!((summary.merged, summary.total, summary.failing), (1, 4, 1));
         assert_eq!(
             rollup(orch).progress,
@@ -1216,7 +1185,7 @@ mod tests {
                 progress: Some(Progress::Pr(7)),
                 state: None,
                 check: None,
-                says: Some(Says::Pr(Phase::Draft)),
+                says: Some(Says::State(PullRequestState::Draft)),
                 under: None,
             }
         );

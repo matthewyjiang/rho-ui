@@ -159,10 +159,19 @@ impl Note {
             _ => check.map(Self::Checks),
         }
     }
+
+    /// How the checks stand, if it says that.
+    pub(super) fn check(self) -> Option<Check> {
+        match self {
+            Self::Checks(check) => Some(check),
+            Self::Ready => Some(Check::Passed),
+            Self::Conflicts => None,
+        }
+    }
 }
 
-/// How an open pull request's checks stand.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How an open pull request's checks stand, most pressing first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Check {
     /// One failed.
     Failing,
@@ -178,15 +187,10 @@ impl Check {
     /// `pr`'s, while they say something: one that ended has them as
     /// history, and one with no checks has none to show.
     pub fn of(pr: &PullRequestSummary) -> Option<Self> {
-        Self::at(pr.state, pr.rollup)
-    }
-
-    /// [`Self::of`] a pull request in `state` whose checks are `rollup`.
-    pub(super) fn at(state: PullRequestState, rollup: PullRequestRollup) -> Option<Self> {
-        if !matches!(state, PullRequestState::Open | PullRequestState::Draft) {
+        if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
             return None;
         }
-        match rollup {
+        match pr.rollup {
             PullRequestRollup::Failing => Some(Self::Failing),
             PullRequestRollup::Pending => Some(Self::Running),
             PullRequestRollup::Passing => Some(Self::Passed),

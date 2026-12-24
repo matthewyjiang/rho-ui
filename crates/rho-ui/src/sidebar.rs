@@ -160,7 +160,7 @@ mod press;
 #[cfg(test)]
 pub(crate) use children::Under;
 #[cfg(test)]
-pub(crate) use lead_card::says_icon;
+pub(crate) use lead_card::says_shown;
 pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
 
