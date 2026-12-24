@@ -257,7 +257,7 @@ impl Entry {
                 one,
                 tasks,
             } => format!("{one} updates after {tasks} tasks"),
-            Self::Waiting { count, .. } => format!("{count} machines update after their tasks"),
+            Self::Waiting { count, .. } => format!("{count} updates wait for tasks"),
             Self::UpToDate => "Up to date".to_owned(),
         }
     }
@@ -911,7 +911,9 @@ impl Updates {
         }
         let now = cx.background_executor().now();
         match self.run.as_ref().map(|run| run.stage) {
-            Some(Stage::Done(until)) if now < until => Some(Entry::UpToDate),
+            Some(Stage::Done(until)) if now < until && !self.check_failed(cx) => {
+                Some(Entry::UpToDate)
+            }
             _ => None,
         }
     }
@@ -975,8 +977,8 @@ impl Updates {
         self.app_update.read(cx).server()?.hold()
     }
 
-    /// What to say while no update is out: that there is none only if every
-    /// check found that out.
+    /// What to say while no update is out: that there is nothing to update
+    /// only once rho-ui's check ended and none of Rho's failed.
     pub(crate) fn none_out(&self, cx: &App) -> &'static str {
         let check = if self.check_failed(cx) {
             Check::Failed
