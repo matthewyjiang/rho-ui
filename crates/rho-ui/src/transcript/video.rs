@@ -2,6 +2,10 @@
 //! the one presentation slot and reads the named file on this session's host.
 
 mod bar;
+#[cfg(target_family = "wasm")]
+#[path = "video/page.rs"]
+mod player;
+#[cfg(not(target_family = "wasm"))]
 mod player;
 
 use futures::{
@@ -480,11 +484,11 @@ impl Render for Viewer {
                 let (id, why) = reason.description();
                 let elsewhere = reason.leaves_the_file().then(|| {
                     let links = self.source.links.clone();
-                    let (label, act) = link_menu::open_video(links.read(cx), &self.path);
+                    let (label, icon, act) = link_menu::open_video(links.read(cx), &self.path, cx);
                     Button::new("video-open")
                         .outline()
                         .small()
-                        .icon(Icon::new(Lucide::ExternalLink))
+                        .icon(Icon::new(icon))
                         .label(label)
                         .on_click(move |_, w, cx| link_menu::act(act.clone(), &links, w, cx))
                 });

@@ -29,7 +29,7 @@ use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
-    download,
+    download, keys,
     path_links::{LinksEvent, Located, PathLinks},
     right_panel::PanelRequest,
     web_link,
@@ -153,6 +153,7 @@ impl From<Act> for Pick {
 
 const OPEN_FILE: &str = "Open in default app";
 const OPEN_COPY: &str = "Open a copy in default app";
+const DOWNLOAD: &str = "Download";
 
 /// What showing a file in the file manager is called where rho-ui runs.
 pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
@@ -251,7 +252,7 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
         ]),
         Runs::Remote => entries.push(item(OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path()))),
         Runs::BehindPage => {
-            entries.push(item("Download", Lucide::Download, Act::Download(path())));
+            entries.push(item(DOWNLOAD, Lucide::Download, Act::Download(path())));
         }
     }
     entries.extend([
@@ -270,16 +271,14 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
 
 /// What a video that can't be played here offers instead, in the words of
 /// its file's menu, for `path` among the files `links` finds.
-#[cfg_attr(
-    target_family = "wasm",
-    expect(dead_code, reason = "a page plays no video")
-)]
-pub(crate) fn open_video(links: &PathLinks, path: &str) -> (&'static str, Act) {
+pub(crate) fn open_video(links: &PathLinks, path: &str, cx: &App) -> (&'static str, Lucide, Act) {
     let path = links.absolute(path);
-    if links.machine().is_local() {
-        (OPEN_FILE, Act::OpenVideo(path))
+    if keys::in_page(cx) {
+        (DOWNLOAD, Lucide::Download, Act::Download(path))
+    } else if links.machine().is_local() {
+        (OPEN_FILE, Lucide::ExternalLink, Act::OpenVideo(path))
     } else {
-        (OPEN_COPY, Act::OpenCopy(path))
+        (OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path))
     }
 }
 

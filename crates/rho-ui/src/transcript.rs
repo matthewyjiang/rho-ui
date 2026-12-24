@@ -37,7 +37,6 @@ mod scrollbar;
 pub(crate) mod streaming;
 mod texts;
 pub(crate) mod turn_rail;
-#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
 mod video_block;
 pub(crate) use scroll::Foot;
@@ -462,7 +461,6 @@ pub(crate) struct Transcript {
     /// Per entry: a user message's attachments, or a tool's images, ready
     /// to draw.
     attachments: Vec<Vec<Preview>>,
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     videos: video::Source,
     /// The images the session's messages show by path.
     pictures: Entity<Pictures>,
@@ -526,7 +524,6 @@ impl Transcript {
         let scroll = Scroll::new(scroller.clone());
         let links = cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone()));
         Self {
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             videos: video::Source::new(cwd, workspaces, &links, cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links,
@@ -1098,7 +1095,6 @@ impl Transcript {
     /// moved, as a discarded response's do; [`Self::sync`] builds what is
     /// there now.
     pub(crate) fn truncate(&mut self, from: usize, entries: &[Entry], cx: &mut App) {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.leave_videos(cx);
         self.release = self.release.take().filter(|hold| hold.entry < from);
         let rows = self.timeline.truncate(from);
@@ -1322,7 +1318,6 @@ impl Transcript {
     /// Whether part `part` of entry `ix` may show a video. Kit parses a text
     /// again when its plugins change, which drops a selection in it, so only
     /// a part with a video gets the video plugin as its turn ends.
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn has_video(&self, ix: usize, part: usize) -> bool {
         let part = self.markdown.get(ix).and_then(|parts| parts.get(part));
         part.is_some_and(|part| part.shown.contains("```video"))
@@ -1746,9 +1741,12 @@ impl Transcript {
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
                     let shown = Shown {
-                        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         // A long running turn can start on a page we haven't loaded.
-                        videos: (self.feed == Feed::Live && !running && (turn.is_some() || self.clock.running_turn().is_none()) && self.has_video(*entry, part)).then_some(&self.videos),
+                        videos: (self.feed == Feed::Live
+                            && !running
+                            && (turn.is_some() || self.clock.running_turn().is_none())
+                            && self.has_video(*entry, part))
+                        .then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
@@ -2070,7 +2068,6 @@ fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> Any
 
 /// What a message row draws besides its entry.
 struct Shown<'a> {
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     videos: Option<&'a video::Source>,
     /// The message's text, if it has any: for a reply, its part `part`.
     text: Option<&'a Entity<TextViewState>>,
@@ -2212,7 +2209,6 @@ fn reply_part(
         text,
         part,
         ends_message,
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         videos,
         attachments: _,
         search,
@@ -2239,16 +2235,7 @@ fn reply_part(
         .map(|offer| moves::continue_button(ix, &reach, offer));
     let text = text.map(|text| {
         let extensions = message_extensions(pictures, links, ix.now, search);
-        let page = crate::keys::in_page(cx);
-        let extensions = if page {
-            extensions.plugin(video_block::InPage {
-                links: links.clone(),
-            })
-        } else {
-            extensions
-        };
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        let extensions = match videos.filter(|_| !page) {
+        let extensions = match videos {
             Some(source) => extensions.plugin(source.plugin(ix.now, text, pictures)),
             None => extensions,
         };

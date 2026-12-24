@@ -34,7 +34,6 @@ macro_rules! gaps {
 }
 
 gaps! {
-    Video => "Videos in replies play only in the desktop app.",
     Pdf => "PDF previews work only in the desktop app.",
     Bridge => "Machines reached over a WebSocket bridge work only in the desktop app, which keeps their tokens in your keychain.",
 }
@@ -83,6 +82,7 @@ const NO_CONTROL: &[&str] = &[
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
     "An animated WebP shows only its first frame.",
+    "Which videos in replies play depends on the browser, so the page and the desktop app may not play the same ones.",
     "On a phone, signing in to an MCP server fails if the phone closes the connection while you approve. Finish it on a computer.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",

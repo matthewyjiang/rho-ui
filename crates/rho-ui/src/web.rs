@@ -23,6 +23,7 @@ mod seen;
 mod start_word;
 mod tab;
 mod typing;
+pub(crate) mod video;
 pub(crate) mod webp;
 
 pub(crate) use typing::follow_focus;
