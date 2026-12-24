@@ -5,7 +5,7 @@ use std::path::Path;
 
 use gpui_kit::{component::message_scroller::MessageScrollerState, ListOffset};
 
-use rho_ui_core::surface::Target;
+use rho_ui_core::{fake_daemon::StreamPart, surface::Target};
 
 use super::*;
 use crate::{
@@ -89,7 +89,8 @@ fn wait_for_place(ui: &mut Harness) {
 
 /// Going through many sessions keeps the views of the last few, and of one
 /// with a message typed in it. A session whose view went opens again where
-/// it was scrolled, with the sections opened in its surfaces.
+/// it was scrolled, with the sections opened in its surfaces, also if a
+/// reply grew below one after the user left.
 #[test]
 fn only_the_sessions_shown_last_keep_their_view() {
     let daemon = FakeDaemon::start(Script {
@@ -123,14 +124,27 @@ fn only_the_sessions_shown_last_keep_their_view() {
     ui.wait_for_session("the sections turn", |session| {
         session.state() == &RunState::Idle
     });
+    ui.send("stream");
+    ui.wait_for_session("the next turn", |session| session.state().is_busy());
     ui.settle();
     ui.act(|window, cx| window.click(title.clone(), cx));
+    ui.settle();
+    let (next, visits) = visits.split_first().expect("a visit");
+    open_saved(&mut ui, next, next);
+    let reply = "A line of the reply.\n\n".repeat(100);
+    ui.fake().stream(
+        &SessionId::from(sections.as_str()),
+        StreamPart::Done(&reply),
+    );
     for id in visits {
         open_saved(&mut ui, id, id);
     }
 
     ui.wait_until("the first view to go", move |_, _, _| {
         old.upgrade().is_none()
+    });
+    ui.wait_until("the section's view to go", |_, _, app| {
+        !(app.viewed().iter()).any(|key| key.id.as_str() == sections)
     });
     let kept = viewed(&mut ui);
     for gone in ["old", sections.as_str()] {
@@ -147,6 +161,8 @@ fn only_the_sessions_shown_last_keep_their_view() {
     ui.wait_until("the section still open", |window, _, _| {
         (window.try_find(title.clone())).is_some_and(|title| title.expanded() == Some(true))
     });
+    wait_for_place(&mut ui);
+    ui.act(|window, _| assert!(is_visible(window, title.clone())));
     open_saved(&mut ui, "s1", "first");
     assert_eq!(ui.composer_text(), "half a thought");
 }

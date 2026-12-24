@@ -602,6 +602,12 @@ impl Scroll {
         self.scroller.read(cx).is_scrolled_up()
     }
 
+    /// Whether the list is scrolled up, or may be once it is laid out: held at
+    /// its end as items changed. While it isn't on screen, it isn't laid out.
+    pub(super) fn is_leaving_end(&self, cx: &App) -> bool {
+        self.is_scrolled_up(cx) || self.held.get() && self.changed.get()
+    }
+
     /// Whether the reader reads what is in view: scrolled up, or in a section
     /// they opened, also with the transcript's end in view.
     pub(super) fn is_read(&self, cx: &App) -> bool {
