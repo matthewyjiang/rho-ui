@@ -7,7 +7,7 @@
 //! a lead's `sessions` calls do, links to it, with what it is doing now. When
 //! the row is all its finished turn did, the turn's line stands for its own.
 
-use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
@@ -30,8 +30,8 @@ use gpui_kit::{
     StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    Entry, Lead, OutputKind, SearchLine, SessionId, ToolBody, ToolCall, ToolFact, ToolKind,
-    ToolStatus,
+    presentation, Entry, Lead, OutputKind, SearchLine, SessionId, ToolBody, ToolCall, ToolFact,
+    ToolKind, ToolStatus,
 };
 
 use crate::design::space;

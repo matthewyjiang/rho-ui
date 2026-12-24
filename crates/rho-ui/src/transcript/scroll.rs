@@ -25,7 +25,6 @@ use gpui_kit::{
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
-use crate::design;
 use crate::parts::Edit;
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;

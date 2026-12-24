@@ -165,12 +165,12 @@ impl Transcript {
     /// files".
     fn did(&self, turn: usize, entries: &[Entry]) -> Option<SharedString> {
         let rows = self.timeline.rows().get(self.timeline.working(turn)?)?;
-        let start = rows.first()?.start();
-        let end = match rows.last()? {
-            Row::Message(entry) => entry + 1,
-            Row::Work(run) => run.end,
+        let entries_of = |row: &Row| match row {
+            Row::Message(entry) => *entry..*entry + 1,
+            Row::Work(run) => run.clone(),
         };
-        Some(rho_ui_core::summary(entries.get(start..end)?).text.into())
+        let run = entries_of(rows.first()?).start..entries_of(rows.last()?).end;
+        Some(rho_ui_core::summary(entries.get(run)?).text.into())
     }
 
     /// The line under `turn`'s prompt once it finished, if it took steps or

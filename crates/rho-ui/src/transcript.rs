@@ -84,7 +84,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Delay, Entry, Handoff, HandoffState, ModelChoice,
+    surface::SurfaceRef, ChildCall, Compaction, Entry, Handoff, HandoffState, ModelChoice,
     ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent, TurnChange,
     TurnClock, TurnInstant, TurnState, UserMessage,
 };

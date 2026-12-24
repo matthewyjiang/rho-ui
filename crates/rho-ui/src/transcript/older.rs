@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, Timeline};
 
+use super::finished::Working;
 use super::{previews, Transcript};
 use crate::design::CONTENT_WIDTH;
 use crate::work::Disclosure;

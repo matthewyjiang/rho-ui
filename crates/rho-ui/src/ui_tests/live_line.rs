@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui_kit::{point, ScrollDelta, ScrollEvent};
+use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 use rho_ui_core::fake_daemon::StreamPart;
 
 use super::older::places;

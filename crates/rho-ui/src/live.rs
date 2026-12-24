@@ -270,6 +270,8 @@ impl Live {
             },
         )
         .absolute()
+        .top_0()
+        .left_0()
         .size_full()
         .into_any_element()
     }
@@ -416,6 +418,8 @@ fn over(element: AnyElement, foot: Foot) -> AnyElement {
         },
     )
     .absolute()
+    .top_0()
+    .left_0()
     .size_full()
     .into_any_element()
 }
