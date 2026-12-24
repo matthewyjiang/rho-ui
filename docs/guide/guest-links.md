@@ -8,70 +8,33 @@ Run the proxy on the machine running the session.
 
 ## Install or upgrade the pack
 
-Opening **Share session** downloads the page guests see from Rho UI's GitHub release to the host, checked by SHA-256. A newer Rho UI replaces an older or hand-installed pack. Active links keep their loaded copy.
+Opening **Share session** downloads the page guests see to the host. A newer Rho UI replaces an older one. Active links keep their loaded copy.
 
-Install it by hand if the host lacks `curl` or internet access, or you reach it through a bridge. As the daemon user, set `RHO_HOME` to match the daemon. Replace `TAG` with a [release](https://github.com/matthewyjiang/rho-ui/releases) from v0.25.0 on. Don’t unzip it.
+If you reach the host through a bridge, install it yourself, on the host and as the user who runs Rho.
 
 Linux or macOS:
 
 ```sh
-(
-  set -eu
-  umask 077
-  dir="${RHO_HOME:-$HOME/.rho}/guest"
-  mkdir -p "$dir"
-  cd "$dir"
-  stage=$(mktemp -d .stage.XXXXXXXX)
-  base=https://github.com/matthewyjiang/rho-ui/releases/download/TAG
-  pack=rho-ui-guest-v1.zip
-  for file in SHA256SUMS "$pack"; do
-    curl -fsSL "$base/$file" -o "$stage/$file"
-  done
-  expected=$(awk -v p="$pack" '$2 == p {print $1}' "$stage/SHA256SUMS")
-  if command -v sha256sum >/dev/null; then
-    hash=$(sha256sum "$stage/$pack")
-  else
-    hash=$(shasum -a 256 "$stage/$pack")
-  fi
-  [ "${hash%% *}" = "$expected" ] || { echo 'Checksum mismatch' >&2; exit 1; }
-  rm -f rho-ui-guest-v1.release
-  mv -f "$stage/$pack" "$pack"
-  rm "$stage/SHA256SUMS"
-  rmdir "$stage"
-)
+curl -fsSL https://matthewyjiang.github.io/rho-ui/install-guest.sh | sh
 ```
 
-Windows PowerShell:
+Windows, in PowerShell:
 
 ```powershell
-& {
-  $ErrorActionPreference = 'Stop'
-  $root = if ($env:RHO_HOME) { $env:RHO_HOME } else { "$HOME\.rho" }
-  $dir = Join-Path $root guest
-  $null = New-Item -ItemType Directory -Force -Path $dir
-  $stage = (New-Item -ItemType Directory -Path "$dir\$([guid]::NewGuid())").FullName
-  $base = 'https://github.com/matthewyjiang/rho-ui/releases/download/TAG'
-  $pack = 'rho-ui-guest-v1.zip'
-  foreach ($file in 'SHA256SUMS', $pack) {
-    Invoke-WebRequest -UseBasicParsing "$base/$file" -OutFile "$stage\$file"
-  }
-  $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "$stage\$pack").Hash
-  if ((Get-Content -LiteralPath "$stage\SHA256SUMS") -notcontains "$hash  $pack") {
-    throw 'Checksum mismatch'
-  }
-  $record = "$dir\rho-ui-guest-v1.release"
-  if (Test-Path -LiteralPath $record) { Remove-Item -Force -LiteralPath $record }
-  $target = Join-Path $dir $pack
-  if ([IO.File]::Exists($target)) {
-    [IO.File]::Replace("$stage\$pack", $target, "$stage\previous.zip")
-    Remove-Item -LiteralPath "$stage\previous.zip"
-  } else {
-    [IO.File]::Move("$stage\$pack", $target)
-  }
-  Remove-Item -LiteralPath "$stage\SHA256SUMS"
-  Remove-Item -LiteralPath $stage
-}
+irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex
 ```
+
+For an older [release](https://github.com/matthewyjiang/rho-ui/releases), from 0.25.0 on:
+
+```sh
+curl -fsSL https://matthewyjiang.github.io/rho-ui/install-guest.sh | RHO_UI_VERSION=0.30.0 sh
+```
+
+```powershell
+$env:RHO_UI_VERSION = "0.30.0"; irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex
+```
+
+Set `RHO_HOME` if Rho has it set. Without internet there, copy a release's `rho-ui-guest-v1.zip`, still zipped, into `guest` in the Rho home (`~/.rho`).
 
 ## Share a session
 

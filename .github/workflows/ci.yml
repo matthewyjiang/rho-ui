@@ -299,14 +299,18 @@ jobs:
       - name: Check install.sh
         if: runner.os == 'Linux'
         run: shellcheck scripts/install.sh crates/rho-ui-core/src/guest_pack/install.sh
-      - name: Check install.ps1
+      - name: Check the install.ps1 scripts
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
-          $errors
-          exit $errors.Count
+          $failed = 0
+          foreach ($script in "scripts\install.ps1", "crates\rho-ui-core\src\guest_pack\install.ps1") {
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile("$pwd\$script", [ref]$null, [ref]$errors) | Out-Null
+              $errors
+              $failed += $errors.Count
+          }
+          exit $failed
       # install.sh's own tests run with rho-ui-core's
       # (release_install_tests.rs). install.ps1 writes the user's PATH and
       # Start menu, so it runs only here: a made-up release over a running
@@ -347,6 +351,40 @@ jobs:
           $running | Stop-Process
           # The program and the two moved aside, all running.
           if ($ended -or $left.Count -ne 3) { throw "expected three programs, all running" }
+      # As a person runs it, over a pack the daemon has open, from a made-up
+      # release: the newest, then one whose pack isn't the one it lists.
+      # install.sh's tests are guest_pack_tests.rs.
+      - name: Install the guest page with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $env:RHO_HOME = "$env:RUNNER_TEMP\a [rho] home"
+          $guest = "$env:RHO_HOME\guest"
+          $pack = "$guest\rho-ui-guest-v1.zip"
+          [IO.Directory]::CreateDirectory($guest) | Out-Null
+          [IO.File]::WriteAllText($pack, "old pack")
+          $sum = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes("new pack")))).Hash
+          function Invoke-WebRequest([switch]$UseBasicParsing, $TimeoutSec, $Headers, $Method, $Uri) {
+              $body = switch -Wildcard ($Uri) {
+                  "*/SHA256SUMS" { "$sum  rho-ui-guest-v1.zip`n" }
+                  "*/v0.30.0/*.zip" { "new pack" }
+                  default { "changed" }
+              }
+              @{
+                  BaseResponse = @{ ResponseUri = "https://github.com/matthewyjiang/rho-ui/releases/tag/v0.30.0" }
+                  RawContentStream = [IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($body))
+              }
+          }
+          $daemon = [IO.File]::Open($pack, "Open", "Read", "Read, Write, Delete")
+          foreach ($version in "", "v0.31.0") {
+              $env:RHO_UI_VERSION = $version
+              Get-Content -Raw crates/rho-ui-core/src/guest_pack/install.ps1 | Invoke-Expression
+              $there = [IO.File]::ReadAllText($pack) + " " + [IO.File]::ReadAllText("$guest\rho-ui-guest-v1.release")
+              if ($there -ne "new pack 0.30.0`n") { throw "after '$version' there is: $there" }
+              $left = [IO.Directory]::GetFileSystemEntries($guest)
+              if ($left.Count -ne 2) { throw "left behind: $left" }
+          }
+          $daemon.Close()
 
       - uses: ./.github/actions/setup
       - *cache-names

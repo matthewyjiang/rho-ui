@@ -707,3 +707,59 @@ fn sharing_again_downloads_nothing() {
         assert!(status.active.is_some());
     });
 }
+
+/// Without arguments, as `curl | sh` runs it, the script takes the home and
+/// the release from the environment, and its exit code says how it went.
+/// Where there is no rho home it makes none, and one cut off on its way
+/// runs nothing.
+#[cfg(unix)]
+#[test]
+fn a_person_runs_the_script_without_arguments() {
+    let page = Page::with_pack(b"new pack");
+    let bin = tempfile::tempdir().expect("a folder for curl");
+    stand_in_curl(bin.path(), &page);
+    let run = |script: &str, home: &Path, version: &str| {
+        let mut sh = std::process::Command::new("/bin/sh")
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.path().display()))
+            .env("RHO_HOME", home)
+            .env("RHO_UI_VERSION", version)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("sh runs");
+        // A script that ends early leaves the rest unread.
+        let _ = sh
+            .stdin
+            .take()
+            .expect("its input")
+            .write_all(script.as_bytes());
+        sh.wait().expect("sh ends").success()
+    };
+    let (folder, home) = rho_home();
+
+    let call = INSTALL.rfind("\nguest_pack").expect("the last line");
+    for (end, _) in INSTALL[..=call].match_indices('\n') {
+        run(&INSTALL[..end], &home, "");
+    }
+    assert!(!home.join("guest").exists());
+    let missing = folder.path().join("no home");
+    assert!(!run(INSTALL, &missing, ""));
+    assert!(!missing.exists());
+    assert_eq!(page.asked(), 0);
+
+    std::fs::create_dir(home.join("guest")).expect("the guest folder");
+    for (version, works) in [("0.28.0", false), ("", true), ("v0.27.0", true)] {
+        for (name, bytes) in release("0.26.0", b"old pack") {
+            std::fs::write(home.join("guest").join(name), bytes).expect("the pack there");
+        }
+        assert_eq!(run(INSTALL, &home, version), works, "{version:?}");
+        let want = if works {
+            release("0.27.0", b"new pack")
+        } else {
+            release("0.26.0", b"old pack")
+        };
+        assert_eq!(installed(&home), want, "{version:?}");
+    }
+}
