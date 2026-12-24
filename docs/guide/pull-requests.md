@@ -6,7 +6,7 @@ title: Pull requests
 
 ![PR board](/shots/pr-overview.webp)
 
-The title bar’s PR, and links in the transcript or a lead’s brief to the session’s own PRs, open detail directly. Other PR links open in your browser.
+The title bar’s PR, and links in the transcript or a lead’s brief to a PR the panel lists, open detail directly. Other PR links open in your browser.
 
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 

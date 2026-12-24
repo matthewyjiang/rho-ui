@@ -17,7 +17,9 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    same_pr, BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
+    same_pr,
+    session_list::{PrTree, TreePr},
+    BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
     PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
     SessionPullRequests,
@@ -960,16 +962,31 @@ impl PullRequests {
         Some(Selection::Linked(link.id.clone()))
     }
 
-    /// The PR at `url`, if it is one of `session`'s: a link to it opens in
-    /// the Pull request surface, and any other in the browser.
-    pub(crate) fn at_url(&self, session: &SessionKey, url: &str) -> Option<PullRequestId> {
-        let set = self.of(session)?;
+    /// The PRs of `tree`, each under its owner: those the Pull request
+    /// surface of its top session lists, and shows from a link.
+    pub(crate) fn of_tree(&self, tree: &PrTree) -> Vec<TreePr<'_>> {
+        tree.pull_requests(|session| self.of(session))
+    }
+
+    /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
+    /// Pull request surface, and any other in the browser.
+    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PullRequestId> {
         let at = |other: &str| web_link::same_page(other, url);
-        let linked = set.linked.iter().find(|link| at(&link.url));
-        let branch = set.branch_pull_request().filter(|pr| at(&pr.url));
-        linked
-            .map(|link| link.id.clone())
-            .or_else(|| branch.map(|pr| pr.id.clone()))
+        self.of_tree(tree)
+            .into_iter()
+            .find(|pr| {
+                pr.link.is_some_and(|link| at(&link.url))
+                    || pr.summary.is_some_and(|summary| at(&summary.url))
+            })
+            .map(|pr| pr.id.clone())
+    }
+
+    /// The session of `tree` that PR `id` shows under, if it is one of the
+    /// tree's.
+    pub(crate) fn owner<'t>(&self, tree: &'t PrTree, id: &PullRequestId) -> Option<&'t SessionKey> {
+        let prs = self.of_tree(tree);
+        let pr = prs.iter().find(|pr| same_pr(pr.id, id))?;
+        Some(&tree.members[pr.owner].id)
     }
 
     /// Links the PR `text` names to `session`, as the user typed it; the

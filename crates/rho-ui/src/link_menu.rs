@@ -1,7 +1,7 @@
 //! The right-click menu on a link in a session's messages and tool calls: a
-//! web page, a pull request the session links, or a file a path names. Its
-//! first item does what a click does, and says where to; the others open it
-//! elsewhere, or copy it.
+//! web page, a pull request the session or one under it has, or a file a path
+//! names. Its first item does what a click does, and says where to; the
+//! others open it elsewhere, or copy it.
 //!
 //! What a menu offers is [`entries`], from the link and what the session
 //! can do with it ([`Here`]); a click's own choice is [`left_click`]. A
@@ -39,7 +39,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuLink {
     /// A link in a message, of any scheme, and the pull request it is if
-    /// the session links it.
+    /// the session or one under it has it.
     Url {
         url: String,
         pull_request: Option<PullRequestId>,
@@ -341,12 +341,18 @@ pub(crate) fn act(act: Act, links: &Entity<PathLinks>, window: &mut Window, cx: 
 
 /// A `TextView`'s link handler for a session's messages and tool output:
 /// a click on a link, or a right click for its menu, goes to the session
-/// through `links` ([`LinksEvent::Url`], [`LinksEvent::UrlMenu`]).
+/// through `links` ([`LinksEvent::Url`], [`LinksEvent::UrlMenu`]). With a
+/// modifier held, a click takes a web page, a pull request's too, to the
+/// system's browser.
 pub(crate) fn on_url_click(
     links: &Entity<PathLinks>,
 ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
     let links = links.clone();
-    move |url, event, _, cx| {
+    move |url, event, window, cx| {
+        let browse = event.modifiers().modified() && web_link::opens(event);
+        if browse && web_link::web_url(url).is_some() && !is_loopback(url) {
+            return web_link::open(url, event, window, cx);
+        }
         let url = url.to_string();
         let event = match Press::of(event) {
             Some(Press::Open) => LinksEvent::Url(url),
