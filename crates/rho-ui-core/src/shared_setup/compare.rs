@@ -280,7 +280,8 @@ impl Comparison {
     /// `overview` has them: asleep, or with settings that can't be read. One
     /// not read in this run counts as having what is shared.
     pub fn changes_later(&self, overview: &Overview) -> Vec<LaterChanges> {
-        let chosen = self.published(overview);
+        let among = overview.only_syncing();
+        let chosen = self.published(&among);
         let mut later: Vec<LaterChanges> = Vec::new();
         for syncing in overview.syncing() {
             let mut machines = overview.machines().iter();
@@ -319,15 +320,16 @@ impl Comparison {
 
     /// The answers that make a new shared value where machines share one
     /// already. Where none do, each machine is asked before it takes one.
-    fn published<'a>(&'a self, overview: &'a Overview) -> Vec<Published<'a>> {
+    /// `syncing` has only machines that sync.
+    fn published<'a>(&'a self, syncing: &'a Overview) -> Vec<Published<'a>> {
         let differences = self.differences.iter();
         differences
             .filter_map(|difference| {
                 let Answer::Use(chosen) = difference.answer else {
                     return None;
                 };
-                let row = overview.row(&difference.item);
-                let mut readings = overview.machines().iter().filter_map(|m| m.reach.reading());
+                let row = syncing.row(&difference.item);
+                let mut readings = syncing.machines().iter().filter_map(|m| m.reach.reading());
                 let published = Published {
                     label: &difference.label,
                     value: &difference.choices.get(chosen)?.value,

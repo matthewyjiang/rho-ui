@@ -436,6 +436,39 @@ fn machines_another_app_set_up_show_the_switch_on() {
     );
 }
 
+/// A machine that goes away while the restore question is open would stop
+/// without its previous settings, so nothing is asked of any machine.
+#[test]
+fn a_restore_that_lost_a_machine_changes_nothing() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    local.link_with(&node0);
+    futures::executor::block_on(sync_both(&local, &node0));
+    let mut ui = open("shared-setup-lost", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.wait_until("both syncing", |window, _, _| {
+        is_usable(window, "sync-settings-restore")
+            && label_of(window, "sync-settings-status").as_deref()
+                == Some("Synced: workstation, node0")
+    });
+    ui.click("sync-settings-restore");
+    ui.settle();
+    node0.stop();
+    ui.wait_until("node0 stopped", |_, cx, app| {
+        app.machine_status(&MachineId::remote("node0"), cx) == Some(MachineStatus::Stopped)
+    });
+    ui.click("confirm-ok");
+    ui.wait_until("that nothing was restored", |window, _, _| {
+        label_of(window, "sync-settings-left").as_deref()
+            == Some("Nothing restored. Previous settings can't be restored on node0")
+    });
+    ui.settle();
+    shots(&mut ui, "restore");
+    assert!(ui.fake().shares_settings());
+}
+
 /// A machine whose settings can't be read says so and can't be ticked,
 /// rather than counting as one with no settings.
 #[test]

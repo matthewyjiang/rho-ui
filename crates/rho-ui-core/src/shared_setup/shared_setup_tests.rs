@@ -391,6 +391,16 @@ fn a_conflict_with_a_sleeping_machine_is_asked_about() {
             later(&["nuc"], Later::Unread)
         ]
     );
+
+    // Once the Mac stopped, its 70% is no part of what they share, so
+    // sharing 85% changes nothing.
+    if let Reach::Read(first) = &mut told.machines[0].reach {
+        first.setup.not_syncing.push(daemon(2));
+        if let SharedSettings::Available { items } = &mut first.setup.settings {
+            items[0].records.truncate(1);
+        }
+    }
+    assert_eq!(comparison.changes_later(&told), []);
 }
 
 /// Machines that sync are found through each other: one asleep by what

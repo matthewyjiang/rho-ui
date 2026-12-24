@@ -56,6 +56,9 @@ pub(crate) enum Leftover {
         machines: Vec<MachineId>,
         except: Vec<(MachineId, Vec<SharedString>)>,
     },
+    /// Nothing was stopped or put back: these machines, which the person
+    /// confirmed too, can't get their previous settings back now.
+    NothingRestored { machines: Vec<MachineId> },
     /// It had stopped already, so nothing was put back.
     StoppedBefore { machine: MachineId },
     /// These settings, by label, aren't in use there yet, and why.
@@ -286,12 +289,8 @@ impl SharedSetup {
     }
 
     /// What isn't done, as `overview` has it: what the last run left, as long
-    /// as that holds, and what waits on a machine that syncs. Nothing once
-    /// the switch is off.
-    pub(crate) fn leftovers(&self, overview: &Overview, cx: &App) -> Vec<Leftover> {
-        if !Self::shows_on(overview, cx) {
-            return Vec::new();
-        }
+    /// as that holds, and what waits on a machine that syncs.
+    pub(crate) fn leftovers(&self, overview: &Overview) -> Vec<Leftover> {
         let still_syncs = |id: &MachineId| {
             let held = overview.machines().iter().find(|held| held.id == *id);
             held.is_none_or(|held| held.reach.reading().is_none_or(Reading::is_syncing))
@@ -305,6 +304,12 @@ impl SharedSetup {
             leftovers.extend(not_synced(self.waiting(overview)));
         }
         leftovers
+    }
+
+    /// Forgets what the last run left, once the person turns the switch.
+    pub(crate) fn forget_leftovers(&mut self, cx: &mut Context<'_, Self>) {
+        self.leftovers.clear();
+        cx.notify();
     }
 
     /// The settings a machine that syncs doesn't use yet: those it says so
@@ -347,7 +352,8 @@ impl SharedSetup {
     /// Has every machine that syncs stop, as the person confirmed: those
     /// connected now, and through them those asleep. Those of `restore` get
     /// their previous settings back; one that connected since they confirmed
-    /// isn't among them.
+    /// isn't among them. If one of `restore` can't have that now, nothing is
+    /// asked of any: the others would stop it for good without a restore.
     pub(crate) fn stop(&mut self, restore: &[MachineId], cx: &mut Context<'_, Self>) {
         if self.busy {
             return;
@@ -361,6 +367,16 @@ impl SharedSetup {
                 Some((machine, daemon, params))
             })
             .collect();
+        let restores = |id: &&MachineId| {
+            let mut asked = asked.iter();
+            asked.any(|(machine, _, params)| machine == *id && params.undo)
+        };
+        let lost: Vec<MachineId> = restore.iter().filter(|id| !restores(id)).cloned().collect();
+        if !lost.is_empty() {
+            self.leftovers = vec![Leftover::NothingRestored { machines: lost }];
+            cx.notify();
+            return;
+        }
         let asleep: Vec<MachineId> = overview
             .syncing()
             .into_iter()

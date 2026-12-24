@@ -314,6 +314,10 @@ impl SettingsView {
                                     ask_to_stop(toggle.clone(), window, cx);
                                     return;
                                 }
+                                let _ = toggle.update(cx, |this, cx| {
+                                    let setup = &this.shared_setup.setup;
+                                    setup.update(cx, SharedSetup::forget_leftovers);
+                                });
                                 update(cx, |settings| match on {
                                     true => settings.switch_on(&SYNC_SETTINGS),
                                     false => settings.switch_off(&SYNC_SETTINGS),
@@ -334,7 +338,7 @@ impl SettingsView {
         }
         items.extend(
             setup
-                .leftovers(&overview, cx)
+                .leftovers(&overview)
                 .iter()
                 .map(|left| leftover_item(left, &overview)),
         );
@@ -762,6 +766,12 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
             Some(machine),
             format!("{} keeps its current settings", name(machine)),
         ),
+        Leftover::NothingRestored { machines } => {
+            let names: Vec<SharedString> = machines.iter().map(|id| name(id).into()).collect();
+            let names = listed(&names);
+            let text = format!("Nothing restored. Previous settings can't be restored on {names}");
+            (None, text)
+        }
         Leftover::PartlyRestored { machines, except } => {
             let names: Vec<SharedString> = machines.iter().map(|id| name(id).into()).collect();
             let except: Vec<SharedString> = except
@@ -861,8 +871,6 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
     }
     .ask_warning(bypass, window, cx, move |_, cx| {
         stop_all(&view, &restorable, cx);
-        // It showed on, so it stays on, with what isn't restored below it.
-        update(cx, |settings| settings.switch_on(&SYNC_SETTINGS));
     });
 }
 

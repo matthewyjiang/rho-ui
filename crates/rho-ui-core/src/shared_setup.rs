@@ -396,6 +396,16 @@ impl Overview {
         syncing
     }
 
+    /// Only the machines that sync: what one that stopped last had isn't
+    /// shared any more.
+    fn only_syncing(&self) -> Self {
+        let syncing = self.syncing();
+        self.only(|machine| {
+            let mut ids = syncing.iter().map(|syncing| syncing.machine.as_ref());
+            ids.any(|id| id == Some(&machine.id))
+        })
+    }
+
     /// Whether `daemon` told a machine that answers now that it doesn't sync.
     fn stopped(&self, daemon: &DaemonId) -> bool {
         self.machines.iter().any(|machine| {
