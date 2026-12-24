@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 use rho_protocol::{
     methods::{SharedCount, SharedLocal, SharedMachine},
-    Applies, IntegerUnit, LinkState, SettingKind,
+    Applies, IntegerUnit, LinkState, ModelSelection, SettingKind,
 };
 
 use super::*;
@@ -383,4 +383,71 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
     }
     let names: Vec<_> = told.syncing().into_iter().map(|m| m.name).collect();
     assert_eq!(names, ["workstation"]);
+}
+
+fn model(provider: &str, model: &str) -> ModelSelection {
+    ModelSelection::Rho {
+        provider: provider.to_owned(),
+        model: model.to_owned(),
+    }
+}
+
+/// The words an approval rests on name the provider when it changes, though
+/// the models' names differ too.
+#[test]
+fn a_change_of_provider_shows() {
+    let key = SettingKey::new("internal_agents.permission-classifier");
+    let specs = Specs(Vec::new());
+    let set = |provider, name| {
+        vec![SettingChange::Set {
+            key: key.clone(),
+            value: SettingValue::Model(model(provider, name)),
+        }]
+    };
+    let from = set("one", "small");
+    for (to, says) in [
+        (set("one", "large"), ["small", "large"]),
+        (set("two", "large"), ["one/small", "two/large"]),
+    ] {
+        let words = [(&from, &to), (&to, &from)];
+        let words = words.map(|(value, other)| specs.text(&key, value, &[other]));
+        assert_eq!(words, says);
+    }
+}
+
+/// A looser mode counts as said only while every machine reads the change
+/// alike: a default may be another mode on an older Rho.
+#[test]
+fn what_machines_read_apart_was_not_said() {
+    let key = SettingKey::new("behavior.permission_mode");
+    let with_default = |n, default: &str| {
+        let mut reading = reading(n, Vec::new(), Vec::new(), SharedStatus::Separate);
+        reading.specs = Specs(vec![SettingSpec {
+            key: key.clone(),
+            kind: SettingKind::Text,
+            default: Some(SettingValue::Text(default.to_owned())),
+            ..percent(THRESHOLD, "Permission mode", 0)
+        }]);
+        reading
+    };
+    let before = vec![SettingChange::Set {
+        key: key.clone(),
+        value: SettingValue::Text("supervised".to_owned()),
+    }];
+    let after = vec![SettingChange::Reset { key: key.clone() }];
+    let effect = Effect::Mode {
+        key: key.clone(),
+        from: "supervised".to_owned(),
+        to: "auto".to_owned(),
+    };
+    for (first, said) in [("auto", true), ("plan", false)] {
+        let all = overview(vec![with_default(1, first), with_default(2, "auto")]);
+        let node0 = MachineId::remote("node0");
+        let effects = std::slice::from_ref(&effect);
+        assert_eq!(
+            all.says(&node0, &key, &before, &after, effects),
+            said,
+            "{first}"
+        );
+    }
 }

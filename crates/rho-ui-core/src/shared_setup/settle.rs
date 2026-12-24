@@ -60,6 +60,7 @@ pub enum Left {
 
 /// One machine that syncs and answers, with the setting as it last said.
 struct Party<'a> {
+    overview: &'a Overview,
     machine: &'a MachineId,
     daemon: &'a Daemon,
     writer: SharedWriter,
@@ -145,6 +146,7 @@ fn parties<'a>(overview: &'a Overview, daemons: &'a Daemons, key: &SettingKey) -
             reading.trouble().is_none().then_some(())?;
             let item = reading.item(key).cloned();
             Some(Party {
+                overview,
                 machine: &machine.id,
                 daemon: daemons.get(&machine.id)?,
                 writer: reading.setup.writer.clone()?,
@@ -341,8 +343,10 @@ async fn bring(
         // Asked with a yes to nothing, Rho there says what is in the way.
         Allows::Unknown => Vec::new(),
     };
-    let was_shown = |effect: &Effect| says(party.specs, shown, &wanted.value, effect);
-    if !agreed.iter().all(was_shown) {
+    let said = party
+        .overview
+        .says(party.machine, &wanted.item, shown, &wanted.value, &agreed);
+    if !said {
         return Ok(Some(Left::ApprovalRequired));
     }
     let follow = SharedFollowParams::new(
@@ -362,6 +366,51 @@ fn waits(item: &SharedItem) -> Option<Left> {
         SharedStatus::Following => None,
         SharedStatus::ApprovalRequired => Some(Left::ApprovalRequired),
         status => Some(Left::Pending(pending(status).unwrap_or(Pending::NotThere))),
+    }
+}
+
+impl Overview {
+    /// Whether "from `before` to `after`" of the group `item`, as a screen
+    /// puts it, says all of `effects`, so that [`use_on`] has `machine` use
+    /// `after` without asking. Never when these machines don't all read both
+    /// values alike, as with another default: the screen has the words of
+    /// one of them.
+    ///
+    /// A screen may use it only to decide what to show: nobody agreed to
+    /// anything by it. `effects` are those of [`Allows::Effects`]; an answer
+    /// that isn't known is never an empty list.
+    pub fn says(
+        &self,
+        machine: &MachineId,
+        item: &SettingKey,
+        before: &SharedValue,
+        after: &SharedValue,
+        effects: &[Effect],
+    ) -> bool {
+        if effects.is_empty() {
+            return true;
+        }
+        let words = |specs: &Specs| {
+            let from = specs.text(item, before, &[after]);
+            (from, specs.text(item, after, &[before]))
+        };
+        let machines = self.machines().iter();
+        let mut own = None;
+        let mut read = Vec::new();
+        for (listed, reading) in machines.filter_map(|m| Some((m, m.reach.reading()?))) {
+            if listed.id == *machine {
+                own = Some(&reading.specs);
+            }
+            if reading.spec(item).is_some() {
+                read.push(words(&reading.specs));
+            }
+        }
+        own.is_some_and(|own| {
+            read.iter().all(|theirs| *theirs == words(own))
+                && effects
+                    .iter()
+                    .all(|effect| says(own, before, after, effect))
+        })
     }
 }
 

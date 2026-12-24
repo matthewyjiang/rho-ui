@@ -135,17 +135,24 @@ impl Specs {
     }
 }
 
-/// A model by its own name, or with its provider beside another provider's
-/// of that name.
+/// A model by its own name, or with its provider beside another provider's:
+/// a change of provider always shows, as an approval may rest on these words.
 fn model_text(model: &ModelSelection, others: &[&SettingValue]) -> String {
-    let ModelSelection::Rho { model: name, .. } = model else {
+    let ModelSelection::Rho {
+        provider,
+        model: name,
+    } = model
+    else {
         return selection_name(model);
     };
-    let ambiguous = others.iter().any(|other| {
-        matches!(other, SettingValue::Model(other @ ModelSelection::Rho { model: theirs, .. })
-            if theirs == name && other != model)
+    let provider_differs = others.iter().any(|other| match other {
+        SettingValue::Model(ModelSelection::Rho {
+            provider: theirs, ..
+        }) => theirs != provider,
+        SettingValue::Model(_) => true,
+        _ => false,
     });
-    if ambiguous {
+    if provider_differs {
         selection_name(model)
     } else {
         name.clone()

@@ -119,7 +119,10 @@ impl Comparison {
             let machines: Vec<MachineValue> = held
                 .iter()
                 .map(|(machine, reading, value)| {
-                    let same = |known: &&SharedValue| reading.specs.same(known, value);
+                    // Also to the first machine, whose words the choices have.
+                    let same = |known: &&SharedValue| {
+                        reading.specs.same(known, value) && first.specs.same(known, value)
+                    };
                     let choice = values.iter().position(same).unwrap_or_else(|| {
                         values.push(value);
                         values.len() - 1
