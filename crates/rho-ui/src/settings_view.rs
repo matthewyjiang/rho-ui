@@ -1155,7 +1155,7 @@ impl Render for SettingsView {
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
-        let experimental = front.page(experimental::page(front));
+        let experimental = self.experimental_page(front, cx);
         let app: [_; APP_PAGES] = [
             appearance,
             notifications,
