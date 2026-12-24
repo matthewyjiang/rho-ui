@@ -387,8 +387,12 @@ impl SharedSetup {
                     this.last.retain(|machine, _| !asleep.contains(machine));
                 }
                 for (machine, undo, stopped) in stopped {
-                    this.leftovers
-                        .extend(leftover(&machine, stopped, undo, &overview));
+                    // One that had stopped already is done, unless it was to
+                    // restore too.
+                    if undo || stopped != Ok(Stopped::Before) {
+                        this.leftovers
+                            .extend(leftover(&machine, stopped, &overview));
+                    }
                 }
                 this.finish(cx);
             });
@@ -454,18 +458,16 @@ impl SharedSetup {
     }
 }
 
-/// What `machine`'s answer to a stop left undone, if anything; `undo` if it
-/// was asked to restore too. `overview`, from before the stop, has the
-/// settings' labels.
+/// What `machine`'s answer to a stop that restores left undone, if anything.
+/// `overview`, from before the stop, has the settings' labels.
 fn leftover(
     machine: &MachineId,
     stopped: Result<Stopped, DaemonError>,
-    undo: bool,
     overview: &Overview,
 ) -> Option<Leftover> {
     let machine = machine.clone();
     match stopped {
-        Ok(Stopped::Before) => undo.then_some(Leftover::StoppedBefore { machine }),
+        Ok(Stopped::Before) => Some(Leftover::StoppedBefore { machine }),
         Ok(Stopped::Now { kept }) if kept.is_empty() => None,
         Ok(Stopped::Now { kept }) => {
             let held = overview.machines().iter().find(|held| held.id == machine);
