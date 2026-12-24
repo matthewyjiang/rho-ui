@@ -1,5 +1,5 @@
 //! Changes and Files read the workspace again under a reader partway down
-//! them (`right_panel/diff.rs`, `right_panel/files.rs`).
+//! them (`right_panel/diff/view.rs`, `right_panel/files.rs`).
 
 use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 
