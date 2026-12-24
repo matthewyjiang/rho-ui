@@ -221,6 +221,11 @@ impl SharedSetup {
         let Some(held) = self.connected.get_mut(machine) else {
             return false;
         };
+        held.reading = std::mem::take(&mut held.stale);
+        // An answer from before the last change would undo it on screen.
+        if held.reading && held.reach != Reach::Loading {
+            return true;
+        }
         held.reach = match read {
             Ok(reading) => {
                 self.last.insert(machine.clone(), reading.clone());
@@ -228,7 +233,6 @@ impl SharedSetup {
             }
             Err(error) => Reach::Unreadable(error.to_string()),
         };
-        held.reading = std::mem::take(&mut held.stale);
         cx.notify();
         held.reading
     }
