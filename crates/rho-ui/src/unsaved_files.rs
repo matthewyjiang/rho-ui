@@ -327,6 +327,14 @@ pub(crate) struct Saved {
     pub(crate) now: Arc<Loaded>,
 }
 
+/// What the user has unsaved in an editor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Typed {
+    /// Only a word still being composed, which may yet be canceled.
+    Word,
+    Text,
+}
+
 /// Every file with unsaved text.
 pub(crate) struct UnsavedFiles {
     db: StateDb,
@@ -481,6 +489,7 @@ impl UnsavedFiles {
         folder: &Path,
         (held, forms): (Option<&Arc<Loaded>>, &Forms),
         text: &Rope,
+        typed: Typed,
         cx: &mut Context<'_, Self>,
     ) -> Option<u64> {
         if let Some(file) = self.files.get_mut(key) {
@@ -488,10 +497,12 @@ impl UnsavedFiles {
                 return Some(file.revision);
             }
             // While a save is under way, its answer is lost, or the file
-            // changed, it may hold another text than the one edited.
+            // changed, it may hold another text than the one edited. A canceled
+            // word leaves no old text to want back, so the file needn't go on
+            // asking.
             let settled = file.saving.is_none()
                 && (file.lost.is_empty() || file.trouble.is_none())
-                && !file.trouble.as_ref().is_some_and(Trouble::asks);
+                && (typed == Typed::Word || !file.trouble.as_ref().is_some_and(Trouble::asks));
             let base = file.base_text.as_deref();
             if settled && base.is_some_and(|base| same_text(text, base)) {
                 self.forget(key, cx);

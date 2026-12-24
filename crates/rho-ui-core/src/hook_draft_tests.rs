@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use rho_protocol::{HookConfigEntry, HookEvent, HooksConfigScope};
 use serde_json::json;
 
+use crate::{Became, HookEditError};
+
 use super::{suggested_id, HookDraft, HookProblem, TimeUnit};
 
 const USER: HooksConfigScope = HooksConfigScope::User;
@@ -286,4 +288,61 @@ fn a_read_command_saves_as_it_was() {
         let value = draft.write(&USER).expect("it writes");
         assert_eq!(value["command"], command, "{}", draft.command);
     }
+}
+
+/// A save landed when its file holds the hook sent, however rho spells it;
+/// else it is as before, or someone else's.
+#[test]
+fn the_file_says_what_became_of_a_save() {
+    let entry = |value: serde_json::Value| HookConfigEntry::new("lint".to_owned(), value);
+    let held = |timeout: &str| {
+        entry(json!({"on": "before_tool_use", "command": ["lint"], "timeout": timeout}))
+    };
+    let new = HookDraft {
+        id: "lint".to_owned(),
+        command: "lint".to_owned(),
+        timeout: "60".to_owned(),
+        ..HookDraft::default()
+    };
+    for spelled in ["60s", "1m"] {
+        let became = new.became(&USER, &[held(spelled)]);
+        assert!(
+            matches!(&became, Became::Landed(now) if !now.is_new()),
+            "{spelled}: {became:?}"
+        );
+    }
+    assert!(matches!(new.became(&USER, &[]), Became::Untouched));
+    assert!(matches!(
+        new.became(&USER, &[held("5s")]),
+        Became::Conflict(HookEditError::Taken(_))
+    ));
+
+    let mut edited = HookDraft::from_entry(&held("5s"));
+    edited.timeout = "60".to_owned();
+    assert!(matches!(
+        edited.became(&USER, &[held("1m")]),
+        Became::Landed(_)
+    ));
+    assert!(matches!(
+        edited.became(&USER, &[held("5s")]),
+        Became::Untouched
+    ));
+    assert!(matches!(
+        edited.became(&USER, &[held("7s")]),
+        Became::Conflict(HookEditError::Changed(_))
+    ));
+    assert!(matches!(
+        edited.became(&USER, &[]),
+        Became::Conflict(HookEditError::Missing(_))
+    ));
+
+    // rho leaves out `enabled = true`.
+    let mut on = held("5s");
+    on.value["enabled"] = json!(true);
+    let mut on = HookDraft::from_entry(&on);
+    on.timeout = "60".to_owned();
+    assert!(matches!(
+        on.became(&USER, &[held("60s")]),
+        Became::Landed(_)
+    ));
 }

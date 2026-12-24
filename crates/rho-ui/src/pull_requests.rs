@@ -550,6 +550,10 @@ pub(crate) struct PullRequests {
     /// How to act on a machine's pull requests, and fetch their pictures.
     workspaces: Entity<Workspaces>,
     machines: HashMap<MachineId, MachinePrs>,
+    /// The sets each machine's last connection left, until the next one's
+    /// first list: what the title bar and the sidebar say meanwhile, so a
+    /// link that drops for a moment takes no mark away.
+    left: HashMap<MachineId, HashMap<SessionId, SessionPullRequests>>,
     connections: u64,
     /// The sidebar's sessions, and the one on screen with those under it.
     listed: Vec<SessionKey>,
@@ -589,6 +593,7 @@ impl PullRequests {
             forges,
             workspaces,
             machines: HashMap::new(),
+            left: HashMap::new(),
             connections: 0,
             listed: Vec::new(),
             idle: HashMap::new(),
@@ -647,11 +652,15 @@ impl PullRequests {
     }
 
     /// `machine`'s connection is gone, or the machine is: what it said
-    /// goes with it. A `show` still waiting on that connection goes too,
-    /// as it would hold up the show of every machine's PRs.
+    /// goes with it, but for the marks ([`Self::left`]). A `show` still
+    /// waiting on that connection goes too, as it would hold up the show of
+    /// every machine's PRs.
     pub(crate) fn forget(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if self.machines.remove(machine).is_none() {
+        let Some(gone) = self.machines.remove(machine) else {
             return;
+        };
+        if !gone.sessions.is_empty() {
+            self.left.insert(machine.clone(), gone.sessions);
         }
         self.drop_show(|session| session.machine == *machine, cx);
         cx.notify();
@@ -904,7 +913,8 @@ impl PullRequests {
     /// bar: its branch's, else the last linked one read, which the Pull
     /// request surface opens on ([`Self::which`]).
     pub(crate) fn mark(&self, session: &SessionKey) -> Option<Mark<'_>> {
-        let set = self.of(session)?;
+        let left = || self.left.get(&session.machine)?.get(&session.id);
+        let set = self.of(session).or_else(left)?;
         let pr = set.branch_pull_request().or_else(|| {
             set.linked
                 .iter()
@@ -927,11 +937,12 @@ impl PullRequests {
     /// isn't done while it does. Of a session no longer listed, that is
     /// what its daemon said while it was.
     pub(crate) fn watching(&self) -> HashSet<SessionKey> {
-        self.machines
-            .iter()
-            .flat_map(|(machine, entry)| {
-                entry
-                    .sessions
+        let heard = self.machines.iter();
+        heard
+            .map(|(machine, entry)| (machine, &entry.sessions))
+            .chain(&self.left)
+            .flat_map(|(machine, sessions)| {
+                sessions
                     .iter()
                     .filter(|(_, set)| set.linked.iter().any(|linked| linked.watched))
                     .map(|(session, _)| SessionKey::new(machine.clone(), session.clone()))
@@ -1422,7 +1433,9 @@ impl PullRequests {
             }
         }
         let changed = gone || !stored.is_empty() || entry.health() != before;
+        let heard = entry.failed.is_none();
         let again = entry.list.finish();
+        let changed = (heard && self.left.remove(machine).is_some()) || changed;
         // Every notify redraws the sidebar and syncs the panel's tabs: only
         // when something changed.
         if changed {

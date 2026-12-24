@@ -2049,7 +2049,7 @@ impl SessionView {
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
-            self.fetch_outputs(window, cx);
+            self.fetch_outputs(cx);
             self.surfaces.sync(&mut self.session, window, cx);
             self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
@@ -3499,22 +3499,14 @@ impl SessionView {
     fn render_link(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
+            // Nothing, too, once the link is back and the session is being
+            // followed again.
             Link::Waiting(_) => {
                 let machine = self.key().machine;
                 let machines = self.machines.read(cx);
-                let label = machines.label(&machine);
-                let notice = match machines.outage(&machine) {
-                    Some(outage) => {
-                        let now = cx.background_executor().now();
-                        outage.notice(&label, now)
-                    }
-                    // The link is back, and the session is being followed
-                    // again.
-                    None => Notice {
-                        title: format!("Reconnecting to {label}"),
-                        text: "Waiting for connection…".to_owned(),
-                    },
-                };
+                let outage = machines.said_outage(&machine)?;
+                let now = cx.background_executor().now();
+                let notice = outage.notice(&machines.label(&machine), now);
                 (Alert::info, notice)
             }
             // A restarted daemon holds no session yet.
@@ -3543,10 +3535,6 @@ impl SessionView {
         let label = format!("{title}: {text}");
         let button = match &self.link {
             Link::Following | Link::Reconnecting => None,
-            // The link is back, and the session is being followed again.
-            Link::Waiting(_) if self.machines.read(cx).outage(&self.key().machine).is_none() => {
-                None
-            }
             Link::Waiting(_) | Link::Lost => {
                 let connect = DaemonAction::Connect(self.key().machine);
                 let machines = self.machines.clone();
@@ -3856,8 +3844,8 @@ impl SessionView {
     fn transcript_handlers(view: &WeakEntity<Self>) -> Handlers {
         let act: ActionHandler = {
             let view = view.clone();
-            Rc::new(move |action, window, cx| {
-                let _ = view.update(cx, |this, cx| this.act(action, window, cx));
+            Rc::new(move |action, _, cx| {
+                let _ = view.update(cx, |this, cx| this.act(action, cx));
             })
         };
         let open: rail::OpenHandler = {
@@ -3893,8 +3881,8 @@ impl SessionView {
         };
         let retry_outputs: OutputRetry = {
             let view = view.clone();
-            Rc::new(move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
+            Rc::new(move |_, cx| {
+                let _ = view.update(cx, SessionView::retry_outputs);
             })
         };
         let whole: WholeText = {
@@ -4158,7 +4146,9 @@ impl SessionView {
     /// when its parse lands: find may have been waiting for that parse.
     fn scroller_changed(&mut self, _: Entity<MessageScrollerState>, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.find_reparsed(drawn, cx);
+        if self.transcript.find_reparsed(drawn, cx) {
+            self.fetch_outputs(cx);
+        }
         self.older_scrolled(cx);
         cx.notify();
     }
@@ -4212,6 +4202,7 @@ impl SessionView {
         let from = at.and_then(|at| self.session.entry_at(&at)).unwrap_or(0);
         self.transcript
             .find_from(&query, self.session.entries(), from, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 
@@ -4225,6 +4216,8 @@ impl SessionView {
         let query = bar.query(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find(&query, drawn, cx);
+        // A match may open its step.
+        self.fetch_outputs(cx);
         self.seek_find(window, cx);
         cx.notify();
     }
@@ -4233,6 +4226,7 @@ impl SessionView {
     fn find_step(&mut self, direction: Direction, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_step(direction, drawn, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 

@@ -251,6 +251,10 @@ impl HookDraft {
         // overrides: a hook read on an unknown one may hold `on` and
         // `tools` there.
         let mut fields = self.rest.clone();
+        // On is the hook without the key, which rho leaves out too.
+        if fields.get("enabled") == Some(&Value::Bool(true)) {
+            fields.remove("enabled");
+        }
         if self.event != HookEvent::Unknown {
             fields.remove("tools");
             let on = serde_json::to_value(self.event).unwrap_or(Value::Null);

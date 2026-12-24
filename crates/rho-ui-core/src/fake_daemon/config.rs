@@ -40,8 +40,12 @@ pub enum PermissionClassifier {
     #[default]
     Unlisted,
     /// As rho's: listed, with no model at first. Until it has one, Auto is
-    /// refused for the sessions a session starts.
+    /// refused for the sessions a session starts, and `rho/runtime/list`
+    /// leaves it out of the modes of rho's loop.
     Listed,
+    /// As rho's before 3.32: as [`Self::Listed`], but `rho/runtime/list`
+    /// lists Auto all the same.
+    ListedWithAuto,
 }
 
 /// One setting of [`agent_schema`]: `place` is its category and section,
@@ -218,6 +222,7 @@ pub(super) struct FakeConfig {
     writers: Vec<Option<ConfigWriter>>,
     /// How many `rho/config/get` requests it answered.
     reads: usize,
+    classifier: PermissionClassifier,
 }
 
 impl FakeConfig {
@@ -233,7 +238,7 @@ impl FakeConfig {
             AgentCap::Numbers => Vec::new(),
         };
         let mut schema = agent_schema(cap);
-        if classifier == PermissionClassifier::Listed {
+        if classifier != PermissionClassifier::Unlisted {
             schema.settings.push(permission_classifier());
         }
         let schema = ConfigSchemaAnswer::new(schema, unlimited);
@@ -269,6 +274,7 @@ impl FakeConfig {
             state,
             writers: Vec::new(),
             reads: 0,
+            classifier,
         }
     }
 
@@ -368,6 +374,11 @@ impl FakeConfig {
         let state = self.state.borrow();
         let classifier = state.values.get(&SettingKey::new(PERMISSION_CLASSIFIER));
         classifier.is_none_or(|entry| entry.value.is_some())
+    }
+
+    /// Whether `rho/runtime/list` lists Auto among the modes of rho's loop.
+    pub(super) fn lists_auto(&self) -> bool {
+        self.classifier == PermissionClassifier::ListedWithAuto || self.runs_auto()
     }
 
     /// Moves the revision with no value changed, as a hand edit of a key

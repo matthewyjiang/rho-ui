@@ -2,7 +2,9 @@
 //! the hidden text box it takes text from. Delete this, `keys.rs`'s
 //! `browser_types` and `Composing`, the terminal's exception for Enter, and
 //! what `web/index.html` does to that text box, each once
-//! `gpui_platform_web` handles it itself.
+//! `gpui_platform_web` handles it itself; so too what
+//! `right_panel/browser/keyboard.rs` asks of that box, its stand-in text,
+//! `is_up`, `end_composing` and `refill_box`, and `drive.rs`'s `NAMELESS`.
 
 use std::{cell::Cell, rc::Rc};
 

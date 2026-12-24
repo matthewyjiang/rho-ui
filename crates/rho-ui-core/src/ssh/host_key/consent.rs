@@ -66,7 +66,7 @@ pub(super) fn verify(
         } else {
             offer.name
         };
-        append(&mut file, &name, key).map_err(failed)?;
+        append(&mut file.0, &name, key).map_err(failed)?;
     }
     Ok(())
 }
@@ -127,7 +127,7 @@ fn check_path(path: &Path, kind: Kind) -> io::Result<()> {
     Ok(())
 }
 
-fn open(directory: &Path, path: &Path) -> io::Result<File> {
+fn open(directory: &Path, path: &Path) -> io::Result<Locked> {
     #[cfg(unix)]
     let mut dir = fs::DirBuilder::new();
     #[cfg(not(unix))]
@@ -157,15 +157,29 @@ fn open(directory: &Path, path: &Path) -> io::Result<File> {
     }
     let file = options.create(true).read(true).append(true).open(path)?;
     #[cfg(unix)]
+    file.try_lock()?;
+    let file = Locked(file);
+    #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        file.try_lock()?;
-        let metadata = file.metadata()?;
+        let metadata = file.0.metadata()?;
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(io::Error::other("unsafe known_hosts file"));
         }
     }
     Ok(file)
+}
+
+/// The open `known_hosts`, which no other Rho UI writes meanwhile.
+struct Locked(File);
+
+/// Closing alone would leave the lock to a child this process is just
+/// starting, which shares the open file until it runs its own program.
+#[cfg(unix)]
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// OpenSSH's `|1|` host record: a fresh digest-sized salt per entry.
@@ -272,5 +286,24 @@ mod tests {
             .contains("private.example"));
         let listed = super::super::read(&route).expect("ordinary verifier");
         assert_eq!(verdict(&listed, &offered), Verdict::Known);
+    }
+
+    /// A child that is just starting still has the file open after we close
+    /// it. The next key must save all the same.
+    #[cfg(unix)]
+    #[test]
+    fn the_lock_ends_with_ours_while_another_copy_is_open() {
+        let home = tempfile::tempdir().expect("a temporary home");
+        let directory = home.path().join(".ssh");
+        let path = directory.join("known_hosts");
+        let ours = open(&directory, &path).expect("the first lock");
+        let _child = ours.0.try_clone().expect("a copy of the open file");
+        let second = open(&directory, &path).map(drop);
+        assert_eq!(
+            second.map_err(|error| error.kind()),
+            Err(io::ErrorKind::WouldBlock)
+        );
+        drop(ours);
+        open(&directory, &path).expect("the lock ended with ours");
     }
 }

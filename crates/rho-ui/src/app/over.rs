@@ -1,24 +1,32 @@
 //! A narrow window's sidebar and right panel, which lie over the page, one
-//! at a time ([`crate::window_fit`]). One shuts when the user goes
-//! somewhere from it, presses beside it or presses Escape; meanwhile the
-//! page under it takes no press, and Tab stays in it.
+//! at a time ([`crate::window_fit`]), and the button on the page that opens
+//! the sidebar. A side shuts when the user goes somewhere from it, presses
+//! its toggle, which is where the page's own was, or beside it, or presses
+//! Escape; meanwhile the page under it takes no press, and Tab stays in it.
 
 use gpui_kit::base::{FocusTrapElement as _, TestSupportExt as _};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    div, AnyElement, App, Context, Div, InteractiveElement, IntoElement as _, KeyDownEvent,
+    div, rems, AnyElement, App, Context, Div, InteractiveElement, IntoElement as _, KeyDownEvent,
     ParentElement as _, Rems, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use super::{RhoApp, SidebarView};
-use crate::{right_panel::PanelLayout, window_fit::Room};
+use crate::{
+    design::PANE_INSET, right_panel::PanelLayout, title_bar::TOP_ROW_REMS, window_fit::Room,
+};
 
 /// The widest the sidebar lies over the page, in rems: its titles need no
 /// more.
 pub(super) const SIDEBAR_MOST: f32 = 24.;
 
 /// The widest the right panel does: its diffs and files take all they get.
-pub(super) const PANEL_MOST: f32 = 40.;
+const PANEL_MOST: f32 = 40.;
+
+/// How wide the right panel lies over the page: over all of a phone's.
+pub(super) fn panel_width(window: &Window) -> Rems {
+    rems((window.viewport_size().width / window.rem_size()).min(PANEL_MOST))
+}
 
 impl RhoApp {
     pub(super) fn is_covered(&self, cx: &App) -> bool {
@@ -85,24 +93,44 @@ impl RhoApp {
         }))
     }
 
-    /// The columns of the `sidebar`, its rail where shut, and of the
-    /// `panel`, over the page, with what covers the page under the open one.
+    /// What lies over the page: the button that opens the sidebar, and the
+    /// columns of the `sidebar` and the `panel` that are drawn, with what
+    /// covers the page under the open one.
     pub(super) fn render_over(
         &self,
-        sidebar: Div,
+        sidebar: Option<Div>,
         panel: Option<Div>,
-        cx: &Context<'_, Self>,
+        cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
         // Each has one ID, open or shutting: the scroll positions in it are
         // kept under it.
         let sidebar_open = self.sidebar.read(cx).is_over();
-        let sidebar = lay_over(sidebar, cx).left_0();
-        let sidebar = if sidebar_open {
-            let focus = &self.over_focus;
-            sidebar.focus_trap("sidebar-over", focus).into_any_element()
-        } else {
-            sidebar.id("sidebar-over").into_any_element()
-        };
+        // Until the sidebar, whose own toggle takes its place, is drawn.
+        // Every page keeps its place in its top row
+        // ([`crate::title_bar::page_row_start`]).
+        let page_button = sidebar.is_none().then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left(PANE_INSET)
+                .h(rems(TOP_ROW_REMS))
+                .flex()
+                .items_center()
+                .child(
+                    self.sidebar
+                        .update(cx, |sidebar, cx| sidebar.page_button(cx)),
+                )
+                .into_any_element()
+        });
+        let sidebar = sidebar.map(|sidebar| {
+            let sidebar = lay_over(sidebar, cx).left_0();
+            if sidebar_open {
+                let focus = &self.over_focus;
+                sidebar.focus_trap("sidebar-over", focus).into_any_element()
+            } else {
+                sidebar.id("sidebar-over").into_any_element()
+            }
+        });
         let panel = panel.map(|panel| {
             let panel = lay_over(panel, cx).right_0();
             if PanelLayout::is_over(cx) {
@@ -126,20 +154,23 @@ impl RhoApp {
         });
         // The open one last, over what covers the rest.
         let (under, over) = if sidebar_open {
-            (panel, Some(sidebar))
+            (panel, sidebar)
         } else {
-            (Some(sidebar), panel)
+            (sidebar, panel)
         };
-        under.into_iter().chain(beside).chain(over).collect()
+        (page_button.into_iter())
+            .chain(under)
+            .chain(beside)
+            .chain(over)
+            .collect()
     }
 
     /// How much of the row the sidebar keeps from the page, as laid out in
-    /// `room`: its rail alone where it opens over the page.
+    /// `room`: none where it opens over the page.
     pub(super) fn sidebar_beside(&self, room: Room, cx: &App) -> Rems {
-        let sidebar = self.sidebar.read(cx);
         match room {
-            Room::Page => sidebar.widths(cx).1,
-            Room::Sides => sidebar.width(cx),
+            Room::Page => Rems(0.),
+            Room::Sides => self.sidebar.read(cx).width(cx),
         }
     }
 }

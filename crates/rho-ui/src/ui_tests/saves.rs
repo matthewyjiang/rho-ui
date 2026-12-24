@@ -12,6 +12,8 @@ use super::*;
 use crate::machines::DaemonAction;
 use rho_ui_core::{ConfigTable, SkillFolder};
 
+mod forms;
+
 const INSTRUCTIONS: &str = "instructions-file";
 const TEMPLATE: &str = "prompt-file";
 const PROMPT: &str = "model-prompt-file";

@@ -281,6 +281,8 @@ cp "$HOME/release/${last##*/}" "$out" || { printf 404; exit 22; }
 #[cfg(unix)]
 #[test]
 fn guest_status_after_ssh_stall() {
+    use super::reconnect::is_down;
+
     let (_home, remote, sshd, mut ui) = super::reconnect::open_old_on_box(
         "guest-stall",
         Script {
@@ -297,9 +299,9 @@ fn guest_status_after_ssh_stall() {
     let grant = remote.guest_grant().unwrap();
     sshd.unreachable();
     sshd.stall();
-    wait(&mut ui, "link-notice");
+    ui.wait_until("stalled", |_, cx, app| is_down(app, cx));
     sshd.resume();
-    ui.wait_until("recovered", |w, _, _| !is_visible(w, "link-notice"));
+    ui.wait_until("recovered", |_, cx, app| !is_down(app, cx));
     ui.act(|window, _| assert!(!is_visible(window, "share-copy")));
     ui.shot("offline");
     ui.act(|w, cx| w.press("escape", cx));

@@ -30,10 +30,9 @@ use crate::{
     settings_view::{
         configured::form::{lined, Tried},
         controls::Open,
-        file_dialog::{
-            Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox, DISCONNECTED,
-        },
+        file_dialog::{Another, Beside, FileDialog, FileText, Read, Save, Target, TextBox},
         prompts::dialogs::form,
+        settle::DISCONNECTED,
     },
 };
 

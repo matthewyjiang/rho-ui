@@ -179,6 +179,7 @@ mod same_controls;
 mod saves;
 mod secret_ask;
 mod select_past_view;
+mod server_link;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
@@ -6748,6 +6749,48 @@ fn a_gif_cut_short_in_a_reply_shows() {
     ui.click("session-local-s1");
     ui.poll(WAIT, "it to be let go", |ui| taken(ui) == 0, said);
     assert!(!is_kept(&mut ui), "GPUI let it go too");
+}
+
+/// A picture whose header reads but whose pixels don't, as in a file cut
+/// short, says so: in a reply by the card of one that isn't there, and on
+/// an attachment's tile, which can still be sent. A whole one's doesn't.
+#[test]
+fn a_picture_cut_short_says_so() {
+    let mut cut = crate::attachments::png(640, 320, RED);
+    cut.truncate(cut.len() / 2);
+    let (_dir, mut ui, [plot, _]) = reply_with_pictures("cut-short-png", cut.clone());
+    let shows = |window: &Window, inside: &'static str, id: &'static str| {
+        let inside = ElementId::from(inside);
+        let mut found = window.find_all(id).into_iter();
+        found.any(|element| element.visible() && element.path().contains(&inside))
+    };
+    ui.wait_until("the plot's card", |window, _, _| {
+        shows(window, plot, "picture-failed")
+    });
+    ui.paste(pasted_png(64, 64, RED));
+    ui.paste(gpui_kit::Image::from_bytes(ImageFormat::Png, cut));
+    ui.wait_until("the attachment's mark", |window, _, _| {
+        shows(window, "composer-attachment-2", "picture-broken")
+    });
+    ui.act(|window, _| {
+        let whole = "composer-attachment-1";
+        assert!(!shows(window, whole, "picture-broken"), "the whole one");
+        assert!(is_visible(window, "composer-send"));
+    });
+    ui.shot("reply-and-attachment");
+    ui.click("composer-send");
+    ui.wait_until("the sent one's mark", |window, _, _| {
+        shows(window, "user-3-attachment-1", "picture-broken")
+    });
+    // The message fades in, and so does the lightbox.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("sent");
+    ui.click("user-3-attachment-1");
+    ui.wait_until("its mark in the lightbox", |window, _, _| {
+        shows(window, "lightbox-picture", "picture-broken")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("lightbox");
 }
 
 /// `bytes`, an image of `kind`, as a `data:` URL.

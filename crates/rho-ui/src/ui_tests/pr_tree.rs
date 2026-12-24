@@ -1,7 +1,7 @@
 //! The Pull request panel over a session's whole tree: a lead's
 //! workstreams and their workers, on this machine and another.
 
-use rho_ui_core::{DaemonId, DaemonIdentity};
+use rho_ui_core::{DaemonId, DaemonIdentity, PullRequestMergeable, PullRequestReview};
 
 use super::*;
 
@@ -19,6 +19,16 @@ fn link(
     let mut link = linked_pr("github.com", number, title, PullRequestLinkOrigin::Agent);
     let summary = link.summary.as_mut().expect("read");
     (summary.state, summary.rollup) = (state, rollup);
+    link
+}
+
+/// An open PR whose checks passed and that needs no review, `mergeable` so.
+fn passed(number: u32, title: &str, mergeable: PullRequestMergeable) -> LinkedPullRequest {
+    let (state, rollup) = (PullRequestState::Open, PullRequestRollup::Passing);
+    let mut link = link(number, title, state, rollup);
+    let summary = link.summary.as_mut().expect("read");
+    summary.mergeable = Some(mergeable);
+    summary.review = Some(PullRequestReview::None);
     link
 }
 
@@ -96,6 +106,14 @@ fn a_lead_with_prs(home: &tempfile::TempDir) -> FakeDaemon {
     );
     links(
         &daemon,
+        "orch",
+        vec![
+            passed(9, "Lex keywords", PullRequestMergeable::Clean),
+            passed(8, "Lex comments", PullRequestMergeable::Conflicting),
+        ],
+    );
+    links(
+        &daemon,
         "w1",
         vec![
             link(2, "Lex exponents", Draft, Passing),
@@ -139,11 +157,13 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         ui.label("pr-missing").as_deref() == Some(missing)
     });
     ui.wait_until("the open PRs", |window, _, _| {
-        [1, 3, 12]
+        [1, 3, 8, 9, 12]
             .iter()
             .all(|&number| is_visible(window, row(number)))
     });
-    assert!(is_above(&mut ui, 3, 12) && is_above(&mut ui, 12, 1));
+    for pair in [3, 12, 1].windows(2) {
+        assert!(is_above(&mut ui, pair[0], pair[1]), "{pair:?}");
+    }
     ui.act(|window, _| {
         for number in [2, 4, 5, 6, 7] {
             assert!(!is_visible(window, row(number)), "#{number} is folded");
@@ -218,6 +238,14 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         window.try_find(row(4)).is_some() && window.try_find(row(5)).is_some()
     });
     shots(&mut ui, "board");
+
+    super::pr_overview::resize(&mut ui, 2000.);
+    shots(&mut ui, "board-narrow");
+    ui.click("pr-layout");
+    ui.wait_until("the list again", |window, _, _| {
+        !is_visible(window, "pr-board") && is_visible(window, row(8))
+    });
+    shots(&mut ui, "list-narrow");
 }
 
 /// A worker's PR on another machine is read and unlinked through that

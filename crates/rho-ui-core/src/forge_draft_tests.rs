@@ -1,6 +1,8 @@
 use rho_protocol::TableEntry;
 use serde_json::json;
 
+use crate::{Became, ForgeEditError};
+
 use super::{forge_host, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable};
 
 fn adapter(command: &str) -> ForgeDraft {
@@ -183,4 +185,32 @@ fn an_entry_of_another_shape_makes_no_draft() {
         let entry = TableEntry::new(host.to_owned(), shape);
         assert!(ForgeDraft::from_entry(&entry).is_none(), "{}", entry.value);
     }
+}
+
+/// A renamed forge landed only once its new host has what was sent and the
+/// old one is gone.
+#[test]
+fn a_rename_landed_only_with_its_old_host_gone() {
+    let entry =
+        |host: &str| TableEntry::new(host.to_owned(), json!({"gh": "gh", "timeout": "30s"}));
+    let (old, new) = (entry("ghe.example.com"), entry("new.example.com"));
+    let mut draft = ForgeDraft::from_entry(&old).expect("the form shows it");
+    draft.host = "New.example.com".to_owned();
+    let landed = draft.became(std::slice::from_ref(&new));
+    assert!(
+        matches!(&landed, Became::Landed(now) if now.origin() == Some(&new)),
+        "{landed:?}"
+    );
+    assert!(matches!(
+        draft.became(std::slice::from_ref(&old)),
+        Became::Untouched
+    ));
+    assert!(matches!(
+        draft.became(&[old, new]),
+        Became::Conflict(ForgeEditError::Taken(_))
+    ));
+    assert!(matches!(
+        draft.became(&[]),
+        Became::Conflict(ForgeEditError::Missing(_))
+    ));
 }

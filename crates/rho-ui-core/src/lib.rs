@@ -4,6 +4,7 @@
 pub mod agent_settings;
 mod app_offer;
 mod background;
+mod became;
 mod bridge;
 mod browser_step;
 mod child;
@@ -68,6 +69,7 @@ pub mod usage;
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+pub use became::Became;
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{

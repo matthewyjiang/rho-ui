@@ -12,8 +12,9 @@
 //! open anyway, as when they close the other side.
 //!
 //! In a narrow window ([`Room::Page`]), a phone's, none of this applies: both
-//! sides are shut, and one the user opens lies over the page. That is kept
-//! apart from what they chose in a wider window, and never saved.
+//! sides are shut, the sidebar with no rail, and one the user opens lies over
+//! the page. That is kept apart from what they chose in a wider window, and
+//! never saved.
 
 use gpui_kit::component::{notification::NotificationSettings, ActiveTheme as _, Theme};
 use gpui_kit::{px, rems, App, Pixels, Rems, Window};
@@ -29,7 +30,7 @@ use crate::right_panel::MIN_PANE_REMS;
 )]
 pub(crate) const DESKTOP_LEAST: Pixels = px(720.);
 
-/// What a side over the page leaves of it, to press to shut the side.
+/// What the sidebar over the page leaves of it, to press to shut it.
 #[expect(
     clippy::disallowed_methods,
     reason = "a finger's width doesn't follow the UI scale"
@@ -55,7 +56,8 @@ impl Room {
     }
 }
 
-/// How wide a side lies over the page: all but [`BESIDE`], up to `most` rems.
+/// How wide the sidebar lies over the page: all but [`BESIDE`], up to `most`
+/// rems.
 pub(crate) fn over_width(most: f32, window: &Window) -> Rems {
     let room = window.viewport_size().width - BESIDE;
     rems((room / window.rem_size()).min(most))

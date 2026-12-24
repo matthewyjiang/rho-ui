@@ -155,6 +155,7 @@ mod filter;
 mod inbox;
 mod keys;
 mod lead_card;
+mod page_button;
 mod press;
 #[cfg(test)]
 pub(crate) use children::Under;
@@ -499,8 +500,9 @@ pub(crate) struct SidebarView {
     viewport: Pixels,
     _subscriptions: [Subscription; 7],
     _tick: Task<()>,
-    /// Redraws every second while a machine's link is down, for how long
-    /// its line says it has been.
+    /// Every second while a machine's link is down, counts it for the
+    /// outage ([`Machines::count_outages`]) and redraws, for how long its
+    /// line says it has been.
     _outage_tick: Task<()>,
 }
 
@@ -587,10 +589,15 @@ impl SidebarView {
                 break;
             }
         });
-        let outage_tick = cx.spawn(async move |this, cx| loop {
+        let outage_tick = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let tick = this.update(cx, |this, cx| {
+            let tick = this.update_in(cx, |this, window, cx| {
                 if this.machines.read(cx).any_outage() {
+                    this.machines.update(cx, |machines, cx| {
+                        if machines.count_outages(window.visibility()) {
+                            cx.notify();
+                        }
+                    });
                     cx.notify();
                 }
             });
@@ -2011,18 +2018,20 @@ impl SidebarView {
                     .text_color(theme.muted_foreground)
                     .child(right),
             );
+        let view = cx.weak_entity();
+        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
+        let slot = div().w_full().h(rems(SHELVED_ROW_REMS));
+        // Over a phone's page the card would have no room beside the
+        // sidebar, and would lie on the rows, which then take no finger.
+        if self.layout.squeeze().is_narrow() {
+            return slot.child(line).into_any_element();
+        }
         let trigger = HoverCard::new(SharedString::from(&row.element_id))
             .anchor(Anchor::LeftCenter)
             .trigger_style(StyleRefinement::default().size_full())
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
-        let view = cx.weak_entity();
-        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
-        div()
-            .w_full()
-            .h(rems(SHELVED_ROW_REMS))
-            .child(trigger.trigger(line))
-            .into_any_element()
+        slot.child(trigger.trigger(line)).into_any_element()
     }
 
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
@@ -2430,7 +2439,7 @@ impl SidebarView {
                     ..
                 }
             );
-        let outage = machines.outage(machine);
+        let outage = machines.said_outage(machine);
         // Where rho-ui couldn't get through: its link is down, or it
         // couldn't connect. Not a refusal, which is the user's to fix
         // however the machine is.
@@ -2672,7 +2681,9 @@ impl Render for SidebarView {
         let contents = self
             .render_open(window, cx)
             .when_some(shown.fade(), Styled::opacity);
-        let stand_in = (shown.stand_in() > 0.).then(|| {
+        // Over the page, which has a button of its own, it has no rail.
+        let narrow = self.layout.squeeze().is_narrow();
+        let stand_in = (shown.stand_in() > 0. && !narrow).then(|| {
             div()
                 .absolute()
                 .top_0()
@@ -2688,7 +2699,7 @@ impl Render for SidebarView {
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the sidebar sits in. Over the page, its width is the
             // window's to say.
-            .children((!self.layout.squeeze().is_narrow()).then(|| {
+            .children((!narrow).then(|| {
                 resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
                     .on_drag(ResizeSidebar, |drag, _, _, cx| {

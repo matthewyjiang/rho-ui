@@ -475,7 +475,9 @@ fn the_servers_restart_waits_for_what_a_page_cant_keep() {
     assert!(counts, "the tab has room for the picture");
     // As much text as a browser's tab leaves no room for beside it.
     page.browser.room.set(Kept::WithoutFiles);
-    page.ui.type_in(&"typed on ".repeat(6_000));
+    // Pasted, as typing it draws a frame for each letter.
+    let long = ClipboardItem::new_string("typed on ".repeat(6_000));
+    page.ui.paste_entries(long.entries);
     page.ui.cx.advance_clock(tick);
     page.ui.frame();
     assert_eq!(page.entry(), Some(UpdatesEntry::Held(Hold::Files)));

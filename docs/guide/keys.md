@@ -66,6 +66,7 @@ In the image viewer, <kbd>+</kbd>, <kbd>-</kbd>, <kbd>0</kbd> (fit) and <kbd>1</
 | --- | --- |
 | <kbd>Ctrl</kbd>+<kbd>S</kbd> | Save the file the panel shows, wherever the keyboard is but a dialog or, off macOS, a terminal |
 | <kbd>Tab</kbd> | Indent. <kbd>Escape</kbd> goes to the tree |
+| <kbd>Ctrl</kbd>+<kbd>F</kbd> | Find in the file. Off macOS, <kbd>Ctrl</kbd>+<kbd>H</kbd> replaces |
 
 ## Lists
 

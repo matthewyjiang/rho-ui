@@ -171,9 +171,7 @@ impl Preview {
 
     pub(crate) fn card_with_target(&self, target: Option<&SharedString>) -> Card {
         match self {
-            Self::Image(image) => Card::new()
-                .axis(Axis::Vertical)
-                .media(AttachmentMedia::new().src(decoded::source(&image.image))),
+            Self::Image(image) => Card::new().axis(Axis::Vertical).media(image.media()),
             Self::File {
                 name,
                 detail,
@@ -365,11 +363,14 @@ impl ImagePreview {
             .axis(Axis::Vertical)
             .w(rems(height * self.aspect))
             .h(rems(height))
-            .media(
-                AttachmentMedia::new()
-                    .src(decoded::source(&self.image))
-                    .size_full(),
-            )
+            .media(self.media().size_full())
+    }
+
+    /// The image in a card, or that it doesn't decode.
+    fn media(&self) -> AttachmentMedia {
+        AttachmentMedia::new()
+            .src(decoded::source(&self.image))
+            .overlay(decoded::or_broken(&self.image))
     }
 }
 

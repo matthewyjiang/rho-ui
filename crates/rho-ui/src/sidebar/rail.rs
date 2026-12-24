@@ -1,7 +1,9 @@
 //! The collapsed sidebar: a rail of buttons in the open sidebar's places.
 //! The toggle and Settings stay where they were, New session sits under the
 //! toggle, and a machine that isn't connected, a clone that runs, or a
-//! session that waits, failed, is Done or works, still shows as an icon.
+//! session that waits, failed, is Done or works, still shows as an icon
+//! ([`Mark`]). A phone's page has no room for it, and shows one of those
+//! icons on its button instead ([`super::page_button`]).
 //! Which [`Layout`] the sidebar has, and how wide it is open, is remembered
 //! across runs.
 
@@ -9,11 +11,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    Context, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _, Window,
+    App, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled as _, Window,
 };
 
 use super::{
@@ -36,7 +39,8 @@ pub(super) enum Layout {
     /// The whole sidebar.
     #[default]
     Open,
-    /// A rail of buttons; see [`SidebarView::render_rail`].
+    /// A rail of buttons; see [`SidebarView::render_rail`]. In a narrow
+    /// window, nothing.
     Rail,
 }
 
@@ -246,9 +250,7 @@ impl SidebarView {
                         v_flex()
                             .gap_1()
                             .pt_2()
-                            .children(self.machines_button(cx))
-                            .children(self.clones_button(cx))
-                            .children(busy_buttons(self.list.busy(), cx)),
+                            .children(self.marks(cx).into_iter().map(|mark| mark.button(cx))),
                     ),
             )
             .child(
@@ -260,6 +262,43 @@ impl SidebarView {
                     .child(super::commands_button())
                     .child(settings_button(cx)),
             )
+    }
+}
+
+/// What a [`Mark`] asks of the user, least first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Asks {
+    /// Nothing: a session works, a clone runs, or a machine is stopped or
+    /// dialed again.
+    Nothing,
+    /// To look at a session that is Done.
+    Look,
+    /// To put right a turn that failed, or a machine's connection.
+    Fix,
+    /// To answer a session that waits.
+    Answer,
+}
+
+/// An icon that stands for something the closed sidebar has to tell.
+pub(super) struct Mark {
+    pub(super) id: &'static str,
+    /// What it stands for, in words.
+    pub(super) label: SharedString,
+    pub(super) icon: Icon,
+    pub(super) color: Hsla,
+    pub(super) asks: Asks,
+}
+
+impl Mark {
+    /// Its button in the rail, which opens the sidebar.
+    fn button(self, cx: &Context<'_, SidebarView>) -> Button {
+        Button::new(self.id)
+            .ghost()
+            .with_size(CHROME)
+            .icon(self.icon.text_color(self.color))
+            .accessibility_label(self.label.clone())
+            .tooltip(self.label)
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)))
     }
 }
 
@@ -275,18 +314,25 @@ enum Trouble {
 }
 
 impl SidebarView {
-    /// The rail's stand-in for what the footer says of the machines rho-ui
-    /// isn't connected to: which one, or how many, in the color of the
-    /// worst. It opens the sidebar, whose footer says why and what to do. A
-    /// machine still connecting has yet to fail, one asleep is where it
-    /// should be, and one without rho has nothing to connect to, so none of
-    /// them shows.
-    fn machines_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+    /// What the closed sidebar has to tell, in the rail's order.
+    pub(super) fn marks(&self, cx: &App) -> Vec<Mark> {
+        (self.machines_mark(cx).into_iter())
+            .chain(self.clones_mark(cx))
+            .chain(busy_marks(self.list.busy(), cx.theme()))
+            .collect()
+    }
+
+    /// What the footer says of the machines rho-ui isn't connected to:
+    /// which one, or how many, in the color of the worst. The open
+    /// sidebar's footer says why and what to do. A machine still connecting
+    /// has yet to fail, one asleep is where it should be, and one without
+    /// rho has nothing to connect to, so none of them shows.
+    fn machines_mark(&self, cx: &App) -> Option<Mark> {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
         let mut lost = Vec::new();
         for (id, status, _) in machines.troubles() {
-            let outage = machines.outage(id);
+            let outage = machines.said_outage(id);
             let trouble = match (Connection::of(Some(status)), status) {
                 _ if outage.is_some() => Trouble::Quiet,
                 (Connection::Connected | Connection::Connecting, _) => continue,
@@ -317,19 +363,18 @@ impl SidebarView {
             [(_, id, None)] => unreachable_note(machines, id)?,
             several => format!("{} machines aren't connected", several.len()),
         };
-        let color = match worst {
-            Trouble::Quiet => cx.theme().muted_foreground,
-            Trouble::Outdated => cx.theme().warning,
-            Trouble::Unreachable => cx.theme().danger,
+        let (color, asks) = match worst {
+            Trouble::Quiet => (cx.theme().muted_foreground, Asks::Nothing),
+            Trouble::Outdated => (cx.theme().warning, Asks::Fix),
+            Trouble::Unreachable => (cx.theme().danger, Asks::Fix),
         };
-        let button = Button::new("rail-machines")
-            .ghost()
-            .with_size(CHROME)
-            .icon(Icon::new(Lucide::Unplug).text_color(color))
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)));
-        Some(button)
+        Some(Mark {
+            id: "rail-machines",
+            label: label.into(),
+            icon: Icon::new(Lucide::Unplug),
+            color,
+            asks,
+        })
     }
 }
 
@@ -349,55 +394,55 @@ pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Bu
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)))
 }
 
-/// The rail's stand-ins for the rows: an icon for the sessions that wait,
-/// one for those whose turn failed, one for those Done and one for those
-/// working, in their rows' colors. Each says how many in its tooltip and
-/// opens the sidebar, which shows which.
-fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
-    let theme = cx.theme();
+/// What stands for the rows: an icon for the sessions that wait, one for
+/// those whose turn failed, one for those Done and one for those working, in
+/// their rows' colors. Each says how many in words; the open sidebar shows
+/// which.
+pub(super) fn busy_marks(busy: Busy, theme: &Theme) -> impl Iterator<Item = Mark> {
+    let muted = theme.muted_foreground;
     [
         (
             "rail-waiting",
             busy.waiting,
             (Lucide::CircleAlert, theme.warning),
             ["needs you", "need you"],
+            Asks::Answer,
         ),
         (
             "rail-failed",
             busy.failed,
             status_icon(Status::Failed, theme),
             ["failed", "failed"],
+            Asks::Fix,
         ),
         (
             "rail-done",
             busy.done,
             status_icon(Status::Done, theme),
             ["done", "done"],
+            Asks::Look,
         ),
         (
             "rail-working",
             busy.working,
-            (Lucide::CircleDashed, theme.muted_foreground),
+            (Lucide::CircleDashed, muted),
             ["working", "working"],
+            Asks::Nothing,
         ),
     ]
     .into_iter()
     .filter(|&(_, count, ..)| count > 0)
-    .map(|(id, count, (icon, color), [one, many])| {
-        let label = if count == 1 {
-            format!("1 session {one}")
+    .map(|(id, count, (icon, color), [one, many], asks)| Mark {
+        id,
+        label: if count == 1 {
+            format!("1 session {one}").into()
         } else {
-            format!("{count} sessions {many}")
-        };
-        Button::new(id)
-            .ghost()
-            .with_size(CHROME)
-            .icon(Icon::new(icon).text_color(color))
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)))
+            format!("{count} sessions {many}").into()
+        },
+        icon: Icon::new(icon),
+        color,
+        asks,
     })
-    .collect()
 }
 
 #[cfg(test)]

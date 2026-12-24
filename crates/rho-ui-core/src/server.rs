@@ -99,6 +99,11 @@ impl ServerTarget {
         self
     }
 
+    /// Whether it is the server's own machine, not one it reaches over ssh.
+    pub(crate) fn is_own(&self) -> bool {
+        self.machine.is_none()
+    }
+
     /// Lists SSH aliases on the server, or signs in to the host selected
     /// by [`Self::with_machine`], with the key the person just approved, if any.
     ///
@@ -439,7 +444,9 @@ pub(crate) async fn connect(
     };
     let (client, notifications, hello, setup) = match reached.await {
         // The link failed under the script or the handshake.
-        Err(DaemonError::Unreachable(why)) if server.is_lost() || server.is_away().await => {
+        Err(DaemonError::Unreachable(why) | DaemonError::NotRunning(why))
+            if server.is_lost() || server.is_away().await =>
+        {
             return Err(DaemonError::Offline(why));
         }
         reached => reached?,

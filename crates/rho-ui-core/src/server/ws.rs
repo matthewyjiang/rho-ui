@@ -40,6 +40,21 @@ impl Unopened {
             _ => None,
         }
     }
+
+    /// Why a browser's WebSocket at `url` didn't open, by the `status` of the
+    /// answer to whether the server takes the page, `None` without one, and
+    /// its headers. The server refuses a token with 401 alone: a status that
+    /// says nothing else here is what a tunnel or proxy in front of it says
+    /// while the server is away.
+    #[cfg(any(target_family = "wasm", test))]
+    fn asked(status: Option<u16>, header: impl Fn(&str) -> Option<String>, url: &str) -> Self {
+        match status {
+            Some(401) => Self::Refused(format!("the server refused {url}")),
+            _ => status
+                .and_then(|status| Self::page(status, header))
+                .unwrap_or_else(|| Self::Away("the browser couldn't connect".to_owned())),
+        }
+    }
 }
 
 impl std::fmt::Display for Unopened {
@@ -292,20 +307,10 @@ mod imp {
         if let Some(opened) = dial(url, server).await? {
             return Ok(opened);
         }
-        let refused = || Unopened::Refused(format!("the server refused {url}"));
         let answer = ask(server).await;
-        match answer.as_ref().map(web_sys::Response::status) {
-            Some(401) => Err(refused()),
-            // A server from before `PULSE` can't say, and takes no POST. The
-            // try before may have failed just before the network came back.
-            Some(404 | 405) => dial(url, server).await?.ok_or_else(refused),
-            _ => Err(answer
-                .and_then(|answer| {
-                    let header = |name: &str| answer.headers().get(name).ok().flatten();
-                    Unopened::page(answer.status(), header)
-                })
-                .unwrap_or_else(|| Unopened::Away("the browser couldn't connect".to_owned()))),
-        }
+        let status = answer.as_ref().map(web_sys::Response::status);
+        let header = |name: &str| answer.as_ref()?.headers().get(name).ok().flatten();
+        Err(Unopened::asked(status, header, url))
     }
 
     /// What `server`, the page's own, answers when asked whether it
@@ -427,6 +432,22 @@ mod imp {
     impl Receive {
         pub(crate) fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<Option<Frame>> {
             std::pin::Pin::new(&mut self.messages).poll_next(cx)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A page whose tunnel answers for a server that is away tries again,
+    /// rather than say its token is out of date.
+    #[test]
+    fn only_a_401_refuses_the_token() {
+        let asked = |status| Unopened::asked(status, |_| None, "url");
+        assert!(matches!(asked(Some(401)), Unopened::Refused(_)));
+        for status in [None, Some(200), Some(403), Some(404), Some(405), Some(502)] {
+            assert!(matches!(asked(status), Unopened::Away(_)), "{status:?}");
         }
     }
 }

@@ -21,10 +21,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
-use super::{HookForm, Phase, LABEL_REMS};
+use super::{HookForm, LABEL_REMS};
 use crate::design::space;
-use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
-use crate::settings_view::exit;
+use crate::settings_view::configured::form::{alerted, lined, Lines};
+use crate::settings_view::{exit, settle};
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,7 +97,7 @@ impl HookForm {
 
     /// When it runs, and on which tools.
     fn when(&self, lines: &Lines<Spot>, draft: &HookDraft) -> Vec<Field> {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         let event = Select::new(&self.events)
             .id("hooks-event")
             .accessibility_label("When")
@@ -116,7 +116,7 @@ impl HookForm {
 
     /// What it runs, and for how long at most.
     fn runs(&self, lines: &Lines<Spot>, cx: &mut Context<'_, Self>) -> Vec<Field> {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         let command = field().label("Command").child(
             Input::new(&self.command)
                 .id("hooks-command")
@@ -158,12 +158,11 @@ impl HookForm {
 
     /// Its name.
     fn name_field(&self, lines: &Lines<Spot>) -> Field {
-        let saving = matches!(self.phase, Phase::Saving);
-        let editing = !self.base.is_new();
+        let saving = self.saves.is_busy();
         let name = field().label("Name").child(
             Input::new(&self.name)
                 .id("hooks-name")
-                .disabled(saving || editing),
+                .disabled(saving || self.is_placed()),
         );
         lined(name, lines.at(Spot::Name), "hooks-name-line")
     }
@@ -171,9 +170,8 @@ impl HookForm {
     /// The file it goes in, first: that decides how the command names its
     /// program, and whether the hook runs yet.
     fn file_field(&self, cx: &mut Context<'_, Self>) -> Field {
-        let saving = matches!(self.phase, Phase::Saving);
-        let editing = !self.base.is_new();
-        if editing {
+        let saving = self.saves.is_busy();
+        if self.is_placed() {
             return field().label("File").child(
                 div()
                     .text_sm()
@@ -210,7 +208,7 @@ impl HookForm {
 
     /// Cancel and Save.
     fn footer(&self, cx: &mut Context<'_, Self>) -> DialogFooter {
-        let saving = matches!(self.phase, Phase::Saving);
+        let saving = self.saves.is_busy();
         let (cancel, submit) = (cx.entity().downgrade(), cx.entity().downgrade());
         let label = if self.base.is_new() {
             "Add hook"
@@ -233,7 +231,7 @@ impl HookForm {
                     .loading(saving)
                     .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = submit.update(cx, |this, cx| this.submit(window, cx));
+                        let _ = submit.update(cx, |this, cx| settle::save(this, window, cx));
                     }),
             )
     }
@@ -260,10 +258,6 @@ impl Render for HookForm {
                 format!("Rho on {place} skips this project's hooks."),
             )
         });
-        let refusal = match &self.phase {
-            Phase::Editing(Some(why)) => Some(refused("hooks-form-refused", why)),
-            _ => None,
-        };
         v_flex()
             .id("hooks-form")
             .test_support()
@@ -277,7 +271,7 @@ impl Render for HookForm {
                     .pt_3()
                     .child(execution),
             )
-            .children(refusal)
+            .children(self.saves.alert("hooks-form-refused"))
             .child(self.footer(cx))
     }
 }
