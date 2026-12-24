@@ -78,6 +78,9 @@ pub(crate) enum Hold {
     SignIn,
     /// A machine is being added, and isn't saved yet.
     Machine,
+    /// Rho is being updated or installed on a machine: how that ends would
+    /// show nowhere.
+    Rho,
     /// Something of these in another tab.
     OtherTab,
 }
@@ -230,6 +233,7 @@ impl Entry {
             Self::Held(Hold::Download) => "Restarts after a download".to_owned(),
             Self::Held(Hold::SignIn) => "Restarts after a sign-in".to_owned(),
             Self::Held(Hold::Machine) => "Restarts after a machine connects".to_owned(),
+            Self::Held(Hold::Rho) => "Restarts after Rho installs".to_owned(),
             Self::Held(Hold::OtherTab) => "Restarts after another tab".to_owned(),
             Self::RestartingNow => "Restarting Rho UI".to_owned(),
             Self::Held(Hold::Upload) => "Restarts after an upload".to_owned(),
@@ -1160,8 +1164,12 @@ impl Updates {
             Stage::Running => {}
             Stage::Countdown(_) | Stage::Held(_) | Stage::PutOff | Stage::Done(_) => return,
         }
-        let installing =
-            |row: &&Row| row.state == RowState::Installing || (!run.app && row.state.busy());
+        let installs = self.installs.read(cx);
+        let installing = |row: &&Row| match &row.item {
+            _ if !run.app => row.state.busy(),
+            Item::App => row.state == RowState::Installing,
+            Item::Rho(machine) => installs.is_changing(machine),
+        };
         if held || (run.app && !installed) || ran.iter().any(installing) {
             return;
         }

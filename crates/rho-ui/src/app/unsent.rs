@@ -274,6 +274,7 @@ impl RhoApp {
             )
             .chain(restart_loses_text(cx).then_some(Hold::Text))
             .chain(AddAttempt::is_under_way(cx).then_some(Hold::Machine))
+            .chain((self.installs.read(cx).any_changing()).then_some(Hold::Rho))
             .min()
     }
 }
