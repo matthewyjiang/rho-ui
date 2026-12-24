@@ -28,9 +28,10 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
-    FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, AnyElement, App, AppContext as _, AsyncWindowContext, Context, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
+    Window,
 };
 use rho_ui_core::agent_settings::ConfigRevision;
 
@@ -211,7 +212,11 @@ enum Phase<R> {
     Editing(FileText<R>, Option<Trouble>),
     /// Reading it again, to act on that. Nothing is sent before it's in, so
     /// a way out drops the read, back to why the last save failed.
-    Rereading(FileText<R>, Trouble, Task<()>),
+    Rereading(
+        FileText<R>,
+        Trouble,
+        #[expect(dead_code, reason = "held for its drop, which ends the read")] Task<()>,
+    ),
     Saving(FileText<R>),
 }
 
@@ -632,7 +637,7 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             let answer = task.await;
             let refused = match answer {
                 Ok(()) => {
-                    let _ = this.update_in(cx, |this, window, cx| exit::close(this, window, cx));
+                    let _ = this.update_in(cx, exit::close);
                     return;
                 }
                 Err(Unsaved::Unanswered) => {
@@ -645,53 +650,66 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
                 }
                 Err(refused) => refused,
             };
-            // Perhaps since an earlier save, whose answer was lost, landed
-            // only now.
-            let read = this.update(cx, |this, cx| (this.lost.as_ref()?.target.read)(cx));
-            if let Ok(Some(read)) = read {
-                let now = read.await;
-                let went_on = this.update_in(cx, |this, window, cx| {
-                    let (Ok(now), Some(lost)) = (now, this.lost.take()) else {
-                        return false;
-                    };
-                    if !matches!(lost.became(&now), Became::Landed) {
-                        this.lost = Some(lost);
-                        return false;
-                    }
-                    this.landed(now, lost, Then::Save, window, cx);
-                    true
-                });
-                if went_on.unwrap_or(true) {
-                    return;
-                }
-            }
-            let why = match refused {
-                Unsaved::Refused(why) => Some(why),
-                Unsaved::Changed | Unsaved::Unanswered => None,
-            };
-            let now = match why {
-                Some(why) => Err(why),
-                None => match this.update(cx, |_, cx| (sent.target.read)(cx)) {
-                    Ok(read) => answered(read).await,
-                    Err(_) => return,
-                },
-            };
-            let _ = this.update_in(cx, |this, window, cx| {
-                let trouble = match now.map(|now| sent.became(&now)) {
-                    // It holds the text all the same, whoever wrote it.
-                    Ok(Became::Landed) => return exit::close(this, window, cx),
-                    Ok(Became::Untouched) => {
-                        let busy = "Another Rho is changing the file. Save again in a moment.";
-                        Trouble::Said(busy.into())
-                    }
-                    Ok(Became::Gone) => Trouble::Gone,
-                    Ok(Became::Changed) => Trouble::Changed,
-                    Err(why) => Trouble::Said(why),
-                };
-                this.edit_again(trouble, window, cx);
-            });
+            Self::refused(&this, &sent, refused, cx).await;
         })
         .detach();
+    }
+
+    /// Finds out why `sent` was refused, and says so.
+    async fn refused(
+        this: &WeakEntity<Self>,
+        sent: &Sent<R>,
+        refused: Unsaved,
+        cx: &mut AsyncWindowContext,
+    ) {
+        // Perhaps since an earlier save, whose answer was lost, landed
+        // only now.
+        let read = this.update(cx, |this, cx| (this.lost.as_ref()?.target.read)(cx));
+        if let Ok(Some(read)) = read {
+            let now = read.await;
+            let went_on = this.update_in(cx, |this, window, cx| {
+                let Ok(now) = now else {
+                    return false;
+                };
+                let Some(lost) = this.lost.take() else {
+                    return false;
+                };
+                if !matches!(lost.became(&now), Became::Landed) {
+                    this.lost = Some(lost);
+                    return false;
+                }
+                this.landed(now, lost, Then::Save, window, cx);
+                true
+            });
+            if went_on.unwrap_or(true) {
+                return;
+            }
+        }
+        let why = match refused {
+            Unsaved::Refused(why) => Some(why),
+            Unsaved::Changed | Unsaved::Unanswered => None,
+        };
+        let now = match why {
+            Some(why) => Err(why),
+            None => match this.update(cx, |_, cx| (sent.target.read)(cx)) {
+                Ok(read) => answered(read).await,
+                Err(_) => return,
+            },
+        };
+        let _ = this.update_in(cx, |this, window, cx| {
+            let trouble = match now.map(|now| sent.became(&now)) {
+                // It holds the text all the same, whoever wrote it.
+                Ok(Became::Landed) => return exit::close(this, window, cx),
+                Ok(Became::Untouched) => {
+                    let busy = "Another Rho is changing the file. Save again in a moment.";
+                    Trouble::Said(busy.into())
+                }
+                Ok(Became::Gone) => Trouble::Gone,
+                Ok(Became::Changed) => Trouble::Changed,
+                Err(why) => Trouble::Said(why),
+            };
+            this.edit_again(trouble, window, cx);
+        });
     }
 
     /// Back to editing the text as it is, with why it wasn't saved.

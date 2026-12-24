@@ -99,16 +99,16 @@ pub(super) fn open_listed(
 /// The text names it from then on, so they may still call it something else.
 pub(super) fn open_new(
     machine: &MachineId,
-    name: String,
+    name: &str,
     configured: &Entity<Configured>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let form = Rc::new(SkillForm {
-        adds: Some(name.clone()),
+        adds: Some(name.to_owned()),
         ..SkillForm::new(machine, configured)
     });
-    let text = starter(&name);
+    let text = starter(name);
     let read: Read<Replaces> = Rc::new(move |_| {
         Some(Task::ready(Ok(FileText {
             text: Some(text.clone()),

@@ -33,6 +33,7 @@ impl Exit {
 }
 
 /// What a question before a loss says.
+#[derive(Clone, Copy)]
 pub(super) struct Loss {
     pub(super) title: &'static str,
     pub(super) consequence: &'static str,
