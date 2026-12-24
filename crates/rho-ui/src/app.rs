@@ -54,7 +54,7 @@ use rho_ui_core::{
     Attached, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs, Kind,
     NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing, Start,
-    LEAD_AGENT,
+    DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
 };
 
 mod attention;
@@ -151,20 +151,12 @@ pub(crate) const UPGRADE_POLL: Duration = Duration::from_secs(30);
 /// new one for its version.
 const UPGRADE_NOTICED: Duration = Duration::from_secs(2);
 
-/// How long rho-ui keeps connecting again to a daemon it expected to
-/// restart before it says the daemon didn't come back. A tripwire just
-/// past rho's own bound: `rho daemon restart`, and `rho update`, wait up to
-/// 10 s for the restarted daemon (`DAEMON_RESTART_TIMEOUT` in rho's
-/// `crates/rho/src/daemon/client.rs`), which covers the up to 4 s the
-/// restart drains turns first (`DRAIN_TIMEOUT`); rho measured the restart
-/// itself at 22 ms median idle and 306 ms at most with all cores busy.
-pub(crate) const RESTART_DEADLINE: Duration = Duration::from_secs(15);
-
-/// How long rho-ui waits between those tries. On Unix a connection made
+/// How long rho-ui waits between its tries to reach a daemon it expects
+/// back from a restart, until [`RESTART_DEADLINE`]. On Unix a connection made
 /// while the daemon restarts waits in its socket's backlog, so the first
 /// try usually lands; the retries are for a daemon that isn't listening
 /// yet, as on Windows or over ssh. Below the slowest restart rho measured
-/// (306 ms, see [`RESTART_DEADLINE`]), so one lands soon after it's back.
+/// with no session open (306 ms), so one lands soon after it's back.
 pub(crate) const RESTART_RETRY: Duration = Duration::from_millis(250);
 
 /// How long rho-ui waits before it reads a session list the daemon refused
@@ -175,11 +167,10 @@ const SESSIONS_RETRY: Duration = rho_ui_core::JobFeed::POLL;
 
 /// How long rho-ui connects again, without starting a daemon, to one that
 /// another client replaces ([`DaemonEnding::Replace`]) before it starts
-/// one itself: rho's bound for a replacement to answer, its
-/// `DAEMON_RESTART_TIMEOUT` (`crates/rho/src/daemon/client.rs`), which
-/// rho's protocol docs name for this wait. A daemon that ended some way
+/// one itself: rho's bound for a replacement to answer, which its protocol
+/// docs name for this wait. A daemon that ended some way
 /// this rho-ui doesn't know is waited for as long, then taken as stopped.
-pub(crate) const REPLACE_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const REPLACE_WAIT: Duration = DAEMON_RESTART_TIMEOUT;
 
 /// Why a direct connection to a daemon that says how it ends closed
 /// without a word: as when it crashes, or something killed it.

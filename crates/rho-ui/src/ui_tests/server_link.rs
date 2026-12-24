@@ -4,11 +4,8 @@
 #![cfg(unix)]
 
 use super::*;
-use crate::{
-    app::{RESTART_DEADLINE, RESTART_RETRY},
-    serve::in_process::InProcess,
-};
-use rho_ui_core::REDIAL_WAIT;
+use crate::{app::RESTART_RETRY, serve::in_process::InProcess};
+use rho_ui_core::{REDIAL_WAIT, RESTART_DEADLINE};
 
 /// The server's machine, whose `rho` a test has find no daemon.
 struct ServerMachine {

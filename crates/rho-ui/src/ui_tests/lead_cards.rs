@@ -354,7 +354,8 @@ fn open_with(name: &'static str, rems: f32, script: Script) -> Tree {
 /// surface should turn a task with no links into merge progress.
 #[test]
 fn a_leads_progress_follows_links_without_changing_its_work() {
-    use crate::session_list::{Phase, Progress, Rollup};
+    use crate::session_list::{Progress, Rollup, Says, Status};
+    use rho_ui_core::session_list::Check;
     let home = tempfile::tempdir().expect("a rho home");
     let folder = home.path().join("leads/release");
     std::fs::create_dir_all(&folder).expect("the lead's folder");
@@ -385,13 +386,16 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         is_visible(window, "agents-item-local-audit")
     });
     let before = ui.label(activity).expect("working lead");
-    let working = Phase::Working.word();
+    let working = Status::Working(None).word();
     ui.wait_for_label(rollup, &working);
     let progress = Progress::Merged { merged: 1, of: 2 };
     assert!(!before.contains(&Progress::Merged { merged: 0, of: 1 }.label()));
     let linked = Rollup {
         progress: Some(progress),
-        phase: Phase::Working,
+        state: None,
+        check: Some(Check::Passed),
+        says: Some(Says::Status(Status::Working(None))),
+        under: None,
     }
     .label();
     ui.shot("audit");
@@ -416,7 +420,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         "both links removed",
         |ui| {
             ui.label(activity).as_ref() == Some(&before)
-                && ui.label(rollup).as_deref() == Some(working.as_str())
+                && ui.label(rollup).as_deref() == Some(&*working)
         },
     );
     ui.click("agents-item-local-audit");
@@ -545,8 +549,8 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
     }
     ui.search_sidebar("");
     let workers = [
-        ("w-keys", "#307 · Needs you"),
-        ("w-docs", "#309 · Working"),
+        ("w-keys", "#307, checks passing · Needs you"),
+        ("w-docs", "#309, checks running · Working"),
         ("w-icons", "#310 · CI passed"),
     ];
     let item = |id: &str| format!("agents-item-local-{id}");
@@ -574,7 +578,10 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
             .all(|id| is_visible(window, id))
     });
     let rollup = ui.label("agents-item-local-o-sidebar-rollup");
-    assert_eq!(rollup.as_deref(), Some("1 of 2 merged · Needs you"));
+    assert_eq!(
+        rollup.as_deref(),
+        Some("1 of 2 merged, checks running · Needs you · 4 agents · 1 needs you · 2 working")
+    );
     ui.act(|window, _| {
         let top = |id: &str| window.find(id.to_owned()).bounds().top();
         let left = |id: &str| window.find(format!("{id}-title")).bounds().left();
@@ -583,6 +590,22 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
         assert!(left("agents-item-local-w-cards") > left("agents-item-local-o-sidebar"));
     });
     ui.shot("lead");
+
+    // Marked Done, a workstream with a worker that needs the user stays.
+    ui.fake().finish("o-picker");
+    ui.fake().set_mark("o-picker", &NewSessionMark::Done);
+    ui.wait_for_label(
+        "session-local-lead-ui-activity",
+        "3 need you · 1 of 2 merged",
+    );
+    ui.act(|window, _| {
+        for id in ["o-picker", "w-keys"] {
+            assert!(
+                is_visible(window, format!("agents-item-local-{id}")),
+                "{id}"
+            );
+        }
+    });
 
     // A needs-you row opens the asking worker.
     ui.click("agents-ask-local-w-fold-0");

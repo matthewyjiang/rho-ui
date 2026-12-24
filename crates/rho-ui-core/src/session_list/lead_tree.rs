@@ -5,14 +5,19 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    sync::Arc,
 };
 
 use crate::{
-    Kind, PullRequestMergeable, PullRequestRollup, PullRequestState, QueuePlace, SessionKey,
+    Kind, PullRequestMergeable, PullRequestRollup, PullRequestState, SessionKey,
     SessionPullRequests, TurnInstant,
 };
 
-use super::{family::Families, shelf, Activity, Attention, Row, SessionList, Status};
+use super::{
+    family::{Counts, Families},
+    pr_tree::Check,
+    shelf, Activity, Attention, Row, SessionList, Status,
+};
 
 /// The agent an orchestrator runs as: rho's built-in `orchestrator`.
 const ORCHESTRATOR: &str = "orchestrator";
@@ -56,7 +61,8 @@ pub struct LeadTree {
 /// A lead's active work and outstanding requests under it, as of its last rebuild.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeadSummary {
-    /// Workstreams with a session running, asking another session or queued.
+    /// Workstreams with a session running, waiting on background work,
+    /// asking another session or queued.
     pub working: usize,
     /// Sessions waiting for the person, excluding the lead itself.
     pub waiting: usize,
@@ -78,7 +84,7 @@ impl LeadSummary {
     fn count_pr(&mut self, pr: PrState) {
         self.total += 1;
         self.merged += usize::from(pr.state == PullRequestState::Merged);
-        self.failing += usize::from(pr.checks() == Some(PullRequestRollup::Failing));
+        self.failing += usize::from(pr.check() == Some(Check::Failing));
     }
 }
 
@@ -119,66 +125,61 @@ pub enum Progress {
     Pr(u32),
 }
 
-/// What a workstream is doing; `phase` picks the most pressing.
+/// How the pull requests of a session at rest stand; `phase` picks the
+/// most pressing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
-    /// It or one of its workers waits on the person.
-    NeedsYou,
-    /// Its session's runtime lost the conversation.
-    CantRestore,
-    /// rho or the user marked it Done ([`Row::finished`]).
-    Done,
-    /// A worker's pull request merged.
-    Merged,
-    /// It or one of its workers runs a turn.
-    Working,
-    /// It asks the lead, which answers or asks the person itself.
-    Asking,
-    /// It or a worker waits for a slot in the agent budget: where, once
-    /// the daemon places it.
-    Queued(Option<QueuePlace>),
-    /// Its last turn failed, or one of its workers' did.
-    Failed,
     /// An open pull request's checks fail.
     CiFailing,
     /// An open pull request's checks run.
     CiRunning,
     /// Its open pull requests' checks pass.
     CiPassed,
-    /// A worker's pull request is a draft.
+    /// It is a draft.
     Draft,
-    /// A worker's pull request closed unmerged.
+    /// It merged.
+    Merged,
+    /// It closed unmerged.
     Closed,
-    /// Its pull request is open, with no checks to say.
+    /// It is open, with no checks to say.
     Open,
-    /// Nothing runs, and no pull request says anything.
-    Idle,
 }
 
-/// What a workstream comes to, on its row's second line: "2 of 4 merged ·
-/// Working", "#320 · CI running". A worker with no pull request yet says
-/// only its phase.
+/// What a session's row in an Agents tab says of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Says {
+    /// What its row in the sidebar says.
+    Status(Status),
+    /// How its pull requests stand, where the sidebar's row says only its
+    /// age.
+    Pr(Phase),
+}
+
+/// What a session's row in an Agents tab comes to: "2 of 4 merged ·
+/// Working", "#320 · CI running". `says` is its own session's
+/// alone; `progress` and `under` count the sessions under it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rollup {
     /// How far it got, if there is progress to report.
     pub progress: Option<Progress>,
-    /// What it does.
-    pub phase: Phase,
+    /// The state of the one pull request `progress` names, unless `says` is
+    /// how it stands.
+    pub state: Option<PullRequestState>,
+    /// How the checks of the pull requests `progress` counts stand, unless
+    /// `says` is that.
+    pub check: Option<Check>,
+    /// What it does; at rest, how its pull request stands, unless it is an
+    /// orchestrator or has `under` to say.
+    pub says: Option<Says>,
+    /// What it says of the sessions under its own, as its row in the
+    /// sidebar does ([`SessionList::counts_shown`]).
+    pub under: Option<Counts>,
 }
 
 impl Row {
     /// Whether it runs as an orchestrator.
     fn runs_orchestrator(&self) -> bool {
         (self.parent.as_ref()).is_some_and(|parent| parent.child.runs(ORCHESTRATOR))
-    }
-
-    /// What it comes to as a worker, by its pull request `pr`: on its own
-    /// as a workstream, or under its orchestrator in an Agents tab.
-    pub fn rollup(&self, pr: Option<PrState>) -> Rollup {
-        Rollup {
-            progress: pr.map(|pr| Progress::Pr(pr.number)),
-            phase: phase(self, &[], pr.as_slice(), StreamKind::Worker),
-        }
     }
 
     /// Whether rho or the user marked it Done, and it has done nothing
@@ -384,8 +385,50 @@ impl SessionList {
             .fold(under_lead(stream.row), Ord::min)
     }
 
-    /// Rolls up one independent PR per session. Use [`Self::linked_rollup`]
-    /// when link identities are available.
+    /// What `row` comes to by its pull request `pr`, as a row of its own in
+    /// an Agents tab.
+    pub fn session_rollup(&self, row: &Row, pr: Option<PrState>) -> Rollup {
+        let progress = pr.map(|pr| Progress::Pr(pr.number));
+        let prs = pr.as_slice();
+        self.rolled_up(row, progress, prs, phase(prs))
+    }
+
+    /// `row`'s rollup, which says its status and what is under it, and only
+    /// without either `phase`. `progress` counts `prs`.
+    fn rolled_up(
+        &self,
+        row: &Row,
+        progress: Option<Progress>,
+        prs: &[PrState],
+        phase: Option<Phase>,
+    ) -> Rollup {
+        let under = self.counts_shown(row);
+        let phase = phase.filter(|_| under.is_none());
+        let says = (row.status().map(Says::Status)).or(phase.map(Says::Pr));
+        let said = match says {
+            Some(Says::Pr(phase)) => phase.check(),
+            Some(Says::Status(_)) | None => None,
+        };
+        let state = match (progress, says, prs) {
+            // One not read yet has none to show.
+            (Some(Progress::Pr(_)), None | Some(Says::Status(_)), [pr])
+                if pr.state != PullRequestState::Unknown =>
+            {
+                Some(pr.state)
+            }
+            _ => None,
+        };
+        Rollup {
+            progress,
+            state,
+            check: check(prs).filter(|&check| Some(check) != said),
+            says,
+            under,
+        }
+    }
+
+    /// [`Self::linked_rollup`] by one independent PR per session, where
+    /// link identities aren't available.
     pub fn rollup(&self, stream: &Stream, pr: impl Fn(&SessionKey) -> Option<PrState>) -> Rollup {
         let mut sessions = self.stream_pr_sessions(stream).map(pr);
         let own = sessions.next().flatten();
@@ -393,7 +436,8 @@ impl SessionList {
         self.stream_rollup(stream, &prs, usize::from(own.is_some()))
     }
 
-    /// Rolls up all distinct pull requests linked to a stream or its workers.
+    /// What `stream`'s row says: what its session does, beside the progress
+    /// of all distinct pull requests linked to it or its workers.
     pub fn linked_rollup<'a>(
         &self,
         stream: &Stream,
@@ -407,10 +451,12 @@ impl SessionList {
         self.stream_rollup(stream, &links.states().collect::<Vec<_>>(), own)
     }
 
+    /// `stream`'s rollup by `prs`, `own` of which are its own session's.
+    /// How an orchestrator's stand together is its progress's to say.
     fn stream_rollup(&self, stream: &Stream, prs: &[PrState], own: usize) -> Rollup {
         let head = &self.rows[stream.row];
-        let workers: Vec<&Row> = stream.workers.iter().map(|&ix| &self.rows[ix]).collect();
-        let has_workers = !workers.is_empty() || self.unlisted_workers.contains_key(&head.id);
+        let has_workers =
+            !stream.workers.is_empty() || self.unlisted_workers.contains_key(&head.id);
         // An unlisted child only affects a solo worker if it adds a PR.
         let kind = if prs.len() > own {
             StreamKind::Orchestrator
@@ -429,10 +475,11 @@ impl SessionList {
                 of: prs.len(),
             }),
         };
-        Rollup {
-            progress,
-            phase: phase(head, &workers, prs, kind),
-        }
+        let phase = match kind {
+            StreamKind::Orchestrator => None,
+            StreamKind::Worker => phase(prs),
+        };
+        self.rolled_up(head, progress, prs, phase)
     }
 }
 
@@ -503,56 +550,48 @@ impl<'a> Links<'a> {
     }
 }
 
-/// What a workstream of `kind` is doing, led by `head`, with `workers` and
-/// their pull requests `prs` (a worker's own, on its own): the person
-/// first, then what stops it, then its own Done or merge, then work, then
-/// a failed turn, then how its pull requests stand. A worker's failed turn
-/// comes before its merge too.
-fn phase(head: &Row, workers: &[&Row], prs: &[PrState], kind: StreamKind) -> Phase {
-    let rows = || std::iter::once(head).chain(workers.iter().copied());
-    let status_of = |test: fn(Status) -> bool| rows().filter_map(Row::status).find(|&s| test(s));
-    let checks = |want: PullRequestRollup| prs.iter().any(|pr| pr.checks() == Some(want));
+/// How `prs`, a worker's own pull requests, stand: their checks first.
+fn phase(prs: &[PrState]) -> Option<Phase> {
+    let checks = |want: Check| prs.iter().any(|pr| pr.check() == Some(want));
     let state = |want: PullRequestState| prs.iter().any(|pr| pr.state == want);
-    let all_merged = !prs.is_empty() && prs.iter().all(|pr| pr.state == PullRequestState::Merged);
-    if status_of(|s| matches!(s, Status::NeedsYou(_))).is_some() {
-        Phase::NeedsYou
-    } else if head.status() == Some(Status::CantRestore) {
-        Phase::CantRestore
-    } else if kind == StreamKind::Worker && all_merged && head.status() != Some(Status::Failed) {
-        Phase::Merged
-    } else if head.finished() {
-        Phase::Done
-    } else if head.status() == Some(Status::Asking) {
-        Phase::Asking
-    } else if status_of(|s| matches!(s, Status::Working(_) | Status::Background)).is_some() {
-        Phase::Working
-    } else if let Some(Status::Queued(place)) = status_of(|s| matches!(s, Status::Queued(_))) {
-        Phase::Queued(place)
-    } else if status_of(|s| s == Status::Failed).is_some() {
-        Phase::Failed
-    } else if checks(PullRequestRollup::Failing) {
-        Phase::CiFailing
-    } else if checks(PullRequestRollup::Pending) {
-        Phase::CiRunning
-    } else if kind == StreamKind::Worker
-        && state(PullRequestState::Closed)
-        && prs.iter().all(|pr| {
-            matches!(
-                pr.state,
-                PullRequestState::Closed | PullRequestState::Merged
-            )
+    let ended = |pr: &PrState| {
+        matches!(
+            pr.state,
+            PullRequestState::Closed | PullRequestState::Merged
+        )
+    };
+    if checks(Check::Failing) {
+        Some(Phase::CiFailing)
+    } else if checks(Check::Running) {
+        Some(Phase::CiRunning)
+    } else if !prs.is_empty() && prs.iter().all(ended) {
+        Some(if state(PullRequestState::Closed) {
+            Phase::Closed
+        } else {
+            Phase::Merged
         })
-    {
-        Phase::Closed
-    } else if kind == StreamKind::Worker && state(PullRequestState::Draft) {
-        Phase::Draft
-    } else if checks(PullRequestRollup::Passing) {
-        Phase::CiPassed
+    } else if state(PullRequestState::Draft) {
+        Some(Phase::Draft)
+    } else if checks(Check::Passed) {
+        Some(Phase::CiPassed)
     } else if state(PullRequestState::Open) {
-        Phase::Open
+        Some(Phase::Open)
     } else {
-        Phase::Idle
+        None
     }
+}
+
+/// How the checks of `prs` stand together: as those of the one that
+/// presses most, and unknown only when none says anything else.
+fn check(prs: &[PrState]) -> Option<Check> {
+    [
+        Check::Failing,
+        Check::Running,
+        Check::Passed,
+        Check::Unknown,
+    ]
+    .into_iter()
+    .find(|&want| prs.iter().any(|pr| pr.check() == Some(want)))
 }
 
 impl Progress {
@@ -567,47 +606,60 @@ impl Progress {
 }
 
 impl Phase {
-    /// The word a workstream's rollup says it with, as a row says its
-    /// status ([`Status::word`]).
-    pub fn word(self) -> String {
-        let word = match self {
-            Phase::NeedsYou => "Needs you",
-            Phase::CantRestore => "Can't restore",
-            Phase::Done => "Done",
-            Phase::Merged => "Merged",
-            Phase::Working => "Working",
-            Phase::Asking => "Asking",
-            Phase::Queued(place) => return super::queued(place),
-            Phase::Failed => "Failed",
+    /// The word a row says it with, as it says its status
+    /// ([`Status::word`]).
+    pub fn word(self) -> &'static str {
+        match self {
             Phase::CiFailing => "CI failing",
             Phase::CiRunning => "CI running",
             Phase::CiPassed => "CI passed",
             Phase::Draft => "Draft",
+            Phase::Merged => "Merged",
             Phase::Closed => "Closed",
             Phase::Open => "Open",
-            Phase::Idle => "Idle",
-        };
-        word.to_owned()
+        }
     }
-}
 
-impl Rollup {
-    /// How it reads on one line: "2 of 4 merged · Working", or its phase
-    /// alone.
-    pub fn label(self) -> String {
-        match self.progress {
-            Some(progress) => format!("{} · {}", progress.label(), self.phase.word()),
-            None => self.phase.word(),
+    /// How checks stand, if it is about them.
+    fn check(self) -> Option<Check> {
+        match self {
+            Phase::CiFailing => Some(Check::Failing),
+            Phase::CiRunning => Some(Check::Running),
+            Phase::CiPassed => Some(Check::Passed),
+            Phase::Draft | Phase::Merged | Phase::Closed | Phase::Open => None,
         }
     }
 }
 
+impl Says {
+    /// The word it says it with.
+    pub fn word(self) -> Arc<str> {
+        match self {
+            Says::Status(status) => status.word(),
+            Says::Pr(phase) => phase.word().into(),
+        }
+    }
+}
+
+impl Rollup {
+    /// How it reads on one line: "2 of 4 merged · Working", "#320, checks
+    /// failing · Watching"; empty when it says nothing. What it says of the
+    /// sessions under it is left out.
+    pub fn label(self) -> String {
+        let progress = self.progress.map(|progress| {
+            let checks = (self.check).map_or_default(|check| format!(", {}", check.words()));
+            format!("{}{checks}", progress.label())
+        });
+        let says = self.says.map(|says| says.word().to_string());
+        let parts: Vec<String> = progress.into_iter().chain(says).collect();
+        parts.join(" · ")
+    }
+}
+
 impl PrState {
-    /// How its checks stand, while they say something: a merged or closed
-    /// pull request's are history.
-    fn checks(self) -> Option<PullRequestRollup> {
-        matches!(self.state, PullRequestState::Open | PullRequestState::Draft)
-            .then_some(self.checks)
+    /// How its checks stand, while they say something ([`Check::of`]).
+    fn check(self) -> Option<Check> {
+        Check::at(self.state, self.checks)
     }
 }
 
@@ -690,24 +742,12 @@ mod tests {
             .expect("lead row")
     }
 
-    /// A rollup case: its name, the jobs running, the sessions rho marked
-    /// Done, each worker's PR, and the phase it comes to.
-    type Case<'a> = (
-        &'a str,
-        &'a [(&'a str, JobActivity)],
-        &'a [&'a str],
-        &'a HashMap<&'a str, PrState>,
-        Phase,
-    );
-
-    /// An orchestrator's workstream counts its workers' merged PRs, and
-    /// says what presses most among it and them: the person, then work,
-    /// then a worker waiting for a slot, then failing CI, then running CI.
-    /// One rho marked Done is done whatever its workers do, and one with no
-    /// worker yet says so.
+    /// An orchestrator's workstream counts its workers' merged PRs, with
+    /// how the checks of the open ones stand, and says what the
+    /// orchestrator does, never what its workers do.
     #[test]
-    fn a_workstream_rolls_up_its_orchestrators_workers() {
-        use JobActivity::{Queued, Waiting, Working};
+    fn a_workstream_counts_its_workers_prs_and_says_its_own_status() {
+        use JobActivity::{Background, Queued, Waiting, Working};
         use PullRequestRollup::{Failing, Passing, Pending};
         use PullRequestState::{Merged, Open};
         let orchestrated = || {
@@ -724,52 +764,53 @@ mod tests {
             ("w2", pr(2, Open, Failing)),
             ("w3", pr(3, Open, Pending)),
         ]);
-        let mut passing = failing.clone();
-        passing.insert("w2", pr(2, Open, Passing));
-        let cases: [Case<'_>; 6] = [
-            ("at rest", &[], &[], &failing, Phase::CiFailing),
-            ("CI passes", &[], &[], &passing, Phase::CiRunning),
+        let mut running = failing.clone();
+        running.insert("w2", pr(2, Open, Passing));
+        let says = |status| Some(Says::Status(status));
+        let under_it = |waiting, working| {
+            Some(Counts {
+                agents: 3,
+                waiting,
+                working,
+                ..Counts::default()
+            })
+        };
+        let cases = [
+            (vec![], &failing, Check::Failing, None, None),
+            (vec![], &running, Check::Running, None, None),
             (
-                "a worker waits for a slot",
-                &[("w3", Queued(None))],
-                &[],
+                vec![("w1", Queued(None)), ("w2", Waiting), ("w3", Working)],
                 &failing,
-                Phase::Queued(None),
+                Check::Failing,
+                None,
+                under_it(1, 2),
             ),
             (
-                "a worker works",
-                &[("w3", Working)],
-                &[],
+                vec![("orch", Background), ("w2", Waiting)],
                 &failing,
-                Phase::Working,
+                Check::Failing,
+                says(Status::Background),
+                under_it(1, 0),
             ),
             (
-                "a worker asks",
-                &[("w3", Working), ("w2", Waiting)],
-                &[],
+                vec![("orch", Background), ("w2", Working)],
                 &failing,
-                Phase::NeedsYou,
-            ),
-            (
-                "rho marks it done",
-                &[("w3", Working)],
-                &["orch"],
-                &failing,
-                Phase::Done,
+                Check::Failing,
+                says(Status::Background),
+                None,
             ),
         ];
-        for (case, jobs, done, prs, phase) in cases {
-            let list = list_of(orchestrated(), jobs, done);
-            let rollup = list.rollup(&stream(&list), |key| {
-                prs.iter()
-                    .find(|(text, _)| id(text) == *key)
-                    .map(|(_, pr)| *pr)
-            });
+        for (jobs, prs, check, says, under) in cases {
+            let list = list_of(orchestrated(), &jobs, &[]);
+            let rollup = list.rollup(&stream(&list), |key| prs.get(key.id.as_str()).copied());
             let want = Rollup {
                 progress: Some(Progress::Merged { merged: 1, of: 3 }),
-                phase,
+                state: None,
+                check: Some(check),
+                says,
+                under,
             };
-            assert_eq!(rollup, want, "{case}");
+            assert_eq!(rollup, want, "{jobs:?}");
         }
 
         let alone = vec![lead(), under("orch", "lead", Some(ORCHESTRATOR))];
@@ -777,57 +818,69 @@ mod tests {
         let rollup = list.rollup(&stream(&list), |_| None);
         let want = Rollup {
             progress: Some(Progress::NoWorkers),
-            phase: Phase::Idle,
+            state: None,
+            check: None,
+            says: None,
+            under: None,
         };
         assert_eq!(rollup, want, "an orchestrator with no worker yet");
     }
 
-    /// A worker on its own says its PR's number and what it comes to, on
-    /// the same ladder as an orchestrator: the person first, then a merge,
-    /// then rho's Done, then its own work, then its PR's checks and state.
+    /// A worker on its own says its PR's number and what it does itself,
+    /// and at rest how its PR stands. Whichever it says, how the checks
+    /// stand isn't lost, nor said twice.
     #[test]
-    fn a_solo_worker_rolls_up_its_own_pr() {
+    fn a_solo_worker_says_its_status_then_its_pr() {
         use JobActivity::{Waiting, Working};
         use PullRequestRollup::{Failing, None as NoChecks, Passing, Pending};
-        use PullRequestState::{Closed, Draft, Merged, Open};
+        use PullRequestState::{Closed, Draft, Merged, Open, Unknown};
+        let says = |phase| Some(Says::Pr(phase));
+        let needs_you = Some(Says::Status(Status::NeedsYou(None)));
+        let works = Some(Says::Status(Status::Working(None)));
         let cases = [
-            (None, false, None, Phase::Idle),
-            (None, false, Some(pr(7, Open, NoChecks)), Phase::Open),
-            (None, false, Some(pr(7, Open, Pending)), Phase::CiRunning),
-            (None, false, Some(pr(7, Open, Passing)), Phase::CiPassed),
-            (None, false, Some(pr(7, Draft, NoChecks)), Phase::Draft),
-            (None, false, Some(pr(7, Draft, Failing)), Phase::CiFailing),
-            (None, false, Some(pr(7, Closed, NoChecks)), Phase::Closed),
-            (None, true, None, Phase::Done),
-            (None, true, Some(pr(7, Merged, Passing)), Phase::Merged),
+            (None, None, None, None),
+            (None, Some((Open, NoChecks)), None, says(Phase::Open)),
+            (None, Some((Open, Pending)), None, says(Phase::CiRunning)),
+            (None, Some((Open, Passing)), None, says(Phase::CiPassed)),
+            (None, Some((Draft, NoChecks)), None, says(Phase::Draft)),
+            (
+                None,
+                Some((Draft, Passing)),
+                Some(Check::Passed),
+                says(Phase::Draft),
+            ),
+            (None, Some((Draft, Failing)), None, says(Phase::CiFailing)),
+            (None, Some((Closed, Failing)), None, says(Phase::Closed)),
+            (None, Some((Merged, Failing)), None, says(Phase::Merged)),
             (
                 Some(Working),
-                false,
-                Some(pr(7, Open, Failing)),
-                Phase::Working,
+                Some((Open, Failing)),
+                Some(Check::Failing),
+                works,
             ),
-            (
-                Some(Waiting),
-                false,
-                Some(pr(7, Merged, Passing)),
-                Phase::NeedsYou,
-            ),
+            (Some(Waiting), Some((Merged, Passing)), None, needs_you),
+            (Some(Working), Some((Unknown, NoChecks)), None, works),
         ];
-        for (activity, done, pr, phase) in cases {
-            let jobs: Vec<_> = activity
-                .into_iter()
-                .map(|activity| ("s1", activity))
-                .collect();
-            let done: &[&str] = if done { &["s1"] } else { &[] };
+        for (activity, read, check, says) in cases {
+            let jobs = Vec::from_iter(activity.map(|activity| ("s1", activity)));
             let solo = vec![lead(), under("s1", "lead", Some("pr-worker"))];
-            let list = list_of(solo, &jobs, done);
-            let stream = stream(&list);
+            let list = list_of(solo, &jobs, &[]);
+            let pr = read.map(|(state, checks)| pr(7, state, checks));
+            let mut got = list.rollup(&stream(&list), |_| pr);
+            // When it began is the list's.
+            if let Some(Says::Status(Status::Working(at) | Status::NeedsYou(at))) = &mut got.says {
+                *at = None;
+            }
             let want = Rollup {
                 progress: pr.map(|pr| Progress::Pr(pr.number)),
-                phase,
+                // What it does leaves out that its PR merged or closed.
+                state: (pr.filter(|pr| activity.is_some() && pr.state != Unknown))
+                    .map(|pr| pr.state),
+                check,
+                says,
+                under: None,
             };
-            let case = format!("{activity:?}, done {done:?}, {pr:?}");
-            assert_eq!(list.rollup(&stream, |_| pr), want, "{case}");
+            assert_eq!(got, want, "{activity:?}, {pr:?}");
         }
     }
 
@@ -843,9 +896,9 @@ mod tests {
     }
 
     /// A failed worker says so over its pull request's state, a merge too,
-    /// and its stream does once nothing in it works. Seeing it changes
-    /// nothing; its next turn or a Done mark does. A lead's own failure is
-    /// a main session's: seeing it clears it, and it doesn't count as Done.
+    /// and its lead counts it. Seeing it changes nothing; its next turn or
+    /// a Done mark does. A lead's own failure is a main session's: seeing
+    /// it clears it, and it doesn't count as Done.
     #[test]
     fn a_failed_worker_says_so_until_its_next_turn() {
         use JobActivity::Working;
@@ -858,39 +911,18 @@ mod tests {
                 under("w1", "orch", None),
             ]
         };
-        // The case, who works, whether the worker is marked Done, its PR,
-        // and what its row and its stream say.
         let open = pr(1, Open, Passing);
         let merged = pr(1, Merged, Passing);
+        // The case, who works, whether the worker is marked Done, its PR,
+        // and whether it says it failed.
         let cases = [
-            ("open", None, false, open, Phase::Failed, Phase::Failed),
-            ("merged", None, false, merged, Phase::Failed, Phase::Failed),
-            (
-                "its orchestrator works",
-                Some("orch"),
-                false,
-                open,
-                Phase::Failed,
-                Phase::Working,
-            ),
-            (
-                "its next turn",
-                Some("w1"),
-                false,
-                open,
-                Phase::Working,
-                Phase::Working,
-            ),
-            (
-                "marked Done",
-                None,
-                true,
-                open,
-                Phase::Done,
-                Phase::CiPassed,
-            ),
+            ("open", None, false, open, true),
+            ("merged", None, false, merged, true),
+            ("its orchestrator works", Some("orch"), false, open, true),
+            ("its next turn", Some("w1"), false, open, false),
+            ("marked Done", None, true, open, false),
         ];
-        for (case, works, done, pr, worker, stream_phase) in cases {
+        for (case, works, done, pr, fails) in cases {
             let jobs = Vec::from_iter(works.map(|text| (text, Working)));
             let done: &[&str] = if done { &["w1"] } else { &[] };
             for seen in [None, Some(6)] {
@@ -899,13 +931,12 @@ mod tests {
                 rebuild(&mut list, 10);
                 let of = |key: &SessionKey| (*key == id("w1")).then_some(pr);
                 let row = list.row(&id("w1")).expect("the worker");
-                assert_eq!(row.rollup(Some(pr)).phase, worker, "{case}");
-                let rollup = list.rollup(&stream(&list), of);
-                assert_eq!(rollup.phase, stream_phase, "{case}");
+                let says = list.session_rollup(row, Some(pr)).says;
+                let failed = says == Some(Says::Status(Status::Failed));
+                assert_eq!(failed, fails, "{case}");
                 let summary = list.lead_summary(lead_index(&list), of);
-                let count = usize::from(worker == Phase::Failed);
-                assert_eq!(summary.failed, count, "{case}");
-                let unseen = usize::from(worker == Phase::Failed && seen.is_none());
+                assert_eq!(summary.failed, usize::from(fails), "{case}");
+                let unseen = usize::from(fails && seen.is_none());
                 assert_eq!(list.busy().failed, unseen, "{case}");
             }
         }
@@ -1103,9 +1134,11 @@ mod tests {
             .expect("solo worker");
         let rollup = |s| list.linked_rollup(s, |key| sets.get(key));
         assert_eq!(
-            (rollup(orch).phase, rollup(solo).phase),
-            (Phase::CiFailing, Phase::CiPassed)
+            (rollup(orch).says, rollup(orch).check),
+            (None, Some(Check::Failing)),
+            "never as if one of its own pull requests spoke for all"
         );
+        assert_eq!(rollup(solo).says, Some(Says::Pr(Phase::CiPassed)));
         assert_eq!((summary.merged, summary.total, summary.failing), (1, 4, 1));
         assert_eq!(
             rollup(orch).progress,
@@ -1149,7 +1182,10 @@ mod tests {
             list.linked_rollup(&orch, prs),
             Rollup {
                 progress: Some(Progress::Merged { merged: 1, of: 1 }),
-                phase: Phase::Idle
+                state: None,
+                check: None,
+                says: None,
+                under: None,
             }
         );
         list.set_children(&here(), HashMap::new());
@@ -1178,7 +1214,10 @@ mod tests {
             rollup,
             Rollup {
                 progress: Some(Progress::Pr(7)),
-                phase: Phase::Draft
+                state: None,
+                check: None,
+                says: Some(Says::Pr(Phase::Draft)),
+                under: None,
             }
         );
 
@@ -1190,7 +1229,7 @@ mod tests {
             "worker" => Some(&worker),
             _ => None,
         });
-        assert_eq!(linked.phase, Phase::Idle);
+        assert_eq!(linked.says, None);
     }
 
     /// Two sessions can see different check results at the same forge timestamp.
@@ -1219,7 +1258,7 @@ mod tests {
                 "b" => Some(&passing),
                 _ => None,
             });
-            assert_eq!(rollup.phase, Phase::CiPassed);
+            assert_eq!(rollup.check, Some(Check::Passed));
         }
     }
 

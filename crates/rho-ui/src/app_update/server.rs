@@ -14,15 +14,11 @@ use rho_ui_core::{
         wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
         NoUpdate,
     },
-    AppOffer, OfferState, ServerTarget, REDIAL_WAIT,
+    AppOffer, OfferState, ServerTarget, REDIAL_WAIT, RESTART_DEADLINE,
 };
 
 use super::{AppUpdate, Source};
-use crate::{
-    app::{RESTART_DEADLINE, RESTART_RETRY},
-    store::SCHEMA_VERSION,
-    updates::Hold,
-};
+use crate::{app::RESTART_RETRY, store::SCHEMA_VERSION, updates::Hold};
 
 /// Why the server wasn't asked.
 const AWAY: &str = "The connection was lost. Try again.";

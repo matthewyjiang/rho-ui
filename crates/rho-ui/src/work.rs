@@ -1173,7 +1173,7 @@ fn session_status(status: Status, cx: &App) -> AnyElement {
         .aria_label(word.clone())
         .tooltip(move |window, cx| Tooltip::new(word.clone()).build(window, cx))
         .flex_shrink_0()
-        .child(icon.xsmall().text_color(color))
+        .child(Icon::new(icon).xsmall().text_color(color))
         .into_any_element()
 }
 

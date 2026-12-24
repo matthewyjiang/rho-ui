@@ -5,9 +5,14 @@
 
 use std::collections::BTreeSet;
 
+use super::live_line::{is_seen, long, wheel};
 use super::*;
 use crate::machines::{MachineId, MachineStatus, RemoteMachine};
-use rho_ui_core::{fake_sshd::FakeSshd, REDIAL_WAIT};
+use rho_ui_core::{
+    fake_daemon::{Answers, StreamPart},
+    fake_sshd::FakeSshd,
+    REDIAL_WAIT,
+};
 
 /// An open session on a remote machine carries on across its ssh link
 /// stalling and then dropping, with no Retry. A stalled link gets a fresh
@@ -174,6 +179,124 @@ fn a_moments_drop_changes_nothing_on_screen() {
     ui.wait_until("it no longer said", |window, _, _| {
         said(window) == [false; 2]
     });
+}
+
+/// So it is while a turn runs, read at its end or above it: the live line, the
+/// pill and the turn's steps stay.
+#[test]
+fn a_moments_drop_changes_nothing_of_a_running_turn() {
+    let (_dir, remote, sshd, mut ui) = open_turn_on_box("reconnect-turn");
+    for (reads, says) in [("its end", "live-line"), ("above", "jump-to-latest")] {
+        if reads == "above" {
+            wheel(&mut ui, 600.);
+        }
+        ui.settle();
+        ui.settle();
+        assert!(is_seen(&mut ui, says), "{reads}");
+        let before = on_screen(&mut ui);
+        let unchanged = |ui: &mut Harness, when: &str| {
+            let now = on_screen(ui);
+            let changed: Vec<_> = now.symmetric_difference(&before).collect();
+            assert!(changed.is_empty(), "{reads}, {when}: {changed:#?}");
+        };
+
+        remote.hold(Answers::Attaches);
+        sshd.cut();
+        ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+        unchanged(&mut ui, "down");
+        ui.cx.advance_clock(REDIAL_WAIT);
+        wait_for_attach(&remote, &mut ui, |ui| unchanged(ui, "coming back"));
+        ui.settle();
+        unchanged(&mut ui, "attaching");
+        release_attach(&remote, &mut ui);
+        unchanged(&mut ui, "back");
+        ui.settle();
+        unchanged(&mut ui, "back a while");
+    }
+}
+
+/// A turn that ends while the link is down for a moment shows as running until
+/// the session has caught up, and then as finished. Once the link was said to
+/// be down, a turn shows as running only when the session has caught up.
+#[test]
+fn a_turn_a_drop_hides_shows_as_far_as_it_is_known() {
+    let (_dir, remote, sshd, mut ui) = open_turn_on_box("reconnect-turn-end");
+    let old = SessionId::from("old");
+    wheel(&mut ui, 600.);
+    ui.settle();
+    ui.settle();
+    let button = |ui: &mut Harness| ui.label("jump-to-latest").unwrap_or_default();
+    let (works, plain) = ("Jump to latest, Working", "Jump to latest");
+    assert_eq!(button(&mut ui), works);
+
+    remote.hold(Answers::Attaches);
+    sshd.cut();
+    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    remote.stream(&old, StreamPart::Done(""));
+    ui.cx.advance_clock(REDIAL_WAIT);
+    wait_for_attach(&remote, &mut ui, |_| {});
+    ui.settle();
+    assert_eq!(button(&mut ui), works, "not caught up");
+    release_attach(&remote, &mut ui);
+    ui.settle();
+    assert!(!ui.session().state().is_busy());
+    assert_eq!(button(&mut ui), plain, "it ended");
+
+    ui.send("stream");
+    ui.wait_for_session("the next turn", |session| session.state().is_busy());
+    ui.settle();
+    wheel(&mut ui, 600.);
+    ui.settle();
+    assert_eq!(button(&mut ui), works);
+    remote.hold(Answers::Attaches);
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down for longer", |_, cx, app| is_down(app, cx));
+    ui.cx.advance_clock(PAST_A_MOMENT);
+    ui.wait_until("it said", |window, _, _| is_visible(window, "link-notice"));
+    assert_eq!(button(&mut ui), plain, "said to be down");
+    sshd.reachable();
+    ui.click("link-reconnect");
+    wait_for_attach(&remote, &mut ui, |ui| {
+        assert_eq!(button(ui), plain, "coming back");
+    });
+    release_attach(&remote, &mut ui);
+    ui.settle();
+    assert_eq!(button(&mut ui), works, "it runs on");
+}
+
+/// [`open_old_on_box`], where a turn of session "old" runs: it wrote a long
+/// message, then ran commands.
+fn open_turn_on_box(name: &'static str) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    let (dir, remote, sshd, mut ui) = open_old_on_box(name, Script::default());
+    ui.send("stream");
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    remote.stream(&SessionId::from("old"), StreamPart::Reply(&long("Read")));
+    remote.work("old", 4);
+    ui.wait_for_session("its steps", |session| {
+        matches!(session.entries().last(), Some(Entry::Tool(tool)) if tool.status() == ToolStatus::Done)
+    });
+    (dir, remote, sshd, ui)
+}
+
+/// Waits until the session asked to be followed again, which box's daemon
+/// holds, and checks `each` frame until then.
+fn wait_for_attach(remote: &FakeDaemon, ui: &mut Harness, each: impl Fn(&mut Harness)) {
+    ui.poll(
+        WAIT,
+        "the attach under way",
+        |ui| {
+            ui.frame();
+            each(ui);
+            remote.waiting(Answers::Attaches) == 1
+        },
+        Harness::labels_seen,
+    );
+}
+
+fn release_attach(remote: &FakeDaemon, ui: &mut Harness) {
+    remote.release(Answers::Attaches);
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
 }
 
 /// What each element on screen is and says.

@@ -214,6 +214,7 @@ fn body_text(body: &SessionMcpResourceContent) -> String {
         } => {
             let kind = mime_type.as_deref().unwrap_or("application/octet-stream");
             match base64::engine::general_purpose::STANDARD.decode(blob) {
+                Ok(bytes) if bytes.len() == 1 => format!("[binary resource: {kind}, 1 byte]"),
                 Ok(bytes) => format!("[binary resource: {kind}, {} bytes]", bytes.len()),
                 Err(_) => format!("[binary resource: {kind}, not valid base64]"),
             }

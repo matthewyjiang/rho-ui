@@ -3135,9 +3135,16 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
         .expect("the rho home")
         .join("scratch");
     ui.click("new-session");
-    ui.wait_until("No project offered", |window, _, _| {
-        checked(window, "project-none") == Some(false)
-    });
+    // Moved sooner, the draft would open no session in /tmp first.
+    ui.wait_until(
+        "the draft's session, No project offered",
+        |window, cx, app| {
+            checked(window, "project-none") == Some(false)
+                && app
+                    .draft()
+                    .is_some_and(|draft| draft.read(cx).session_key().is_some())
+        },
+    );
     ui.shot("picker");
 
     ui.click("project-none");
@@ -5234,35 +5241,39 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
 }
 
 /// A daemon rho-ui expected to restart, as its upgrade waited, is tried
-/// again quietly until it answers; one that doesn't by the deadline is
-/// said not to have come back.
+/// again quietly until it answers, for as long as rho itself waits; one
+/// that doesn't by the deadline is said not to have come back.
 #[test]
 fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     let mut ui = Harness::start("not-back", Script::default());
     let local = MachineId::local();
     connected(&mut ui, &local);
     upgrade_waits(&mut ui, "3.2.0");
-    ui.fake().turn_away(3);
+    ui.fake().turn_away(usize::MAX);
     ui.fake().restart();
     let restarting = local.clone();
     ui.wait_until("the restart", move |_, cx, app| {
         app.machine_status(&restarting, cx) == Some(MachineStatus::Connecting)
     });
-    advance_until(
-        &mut ui,
-        crate::app::RESTART_RETRY,
-        "back after a few tries",
-        |ui| {
-            let app = ui.app.clone();
-            ui.cx.update(|cx| {
-                matches!(
-                    app.read(cx).machine_status(&MachineId::local(), cx),
-                    Some(MachineStatus::Ready { .. })
-                )
-            })
-        },
-    );
-    assert_eq!(ui.fake().turning_away(), 0, "it took the retries");
+    ui.cx.advance_clock(rho_ui_core::DAEMON_RESTART_TIMEOUT);
+    // Small steps, as the tries take real time while the clock nears the
+    // deadline.
+    let step = Duration::from_millis(10);
+    // One try may have been under way as the clock moved.
+    let left = ui.fake().turning_away() - 1;
+    advance_until(&mut ui, step, "a try as late as rho waits", |ui| {
+        ui.fake().turning_away() < left
+    });
+    ui.fake().turn_away(0);
+    advance_until(&mut ui, step, "back after those tries", |ui| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).machine_status(&MachineId::local(), cx),
+                Some(MachineStatus::Ready { .. })
+            )
+        })
+    });
 
     upgrade_waits(&mut ui, "3.3.0");
     drop(ui.daemon.take());
@@ -5270,7 +5281,7 @@ fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     ui.wait_until("connecting again", move |_, cx, app| {
         app.machine_status(&gone, cx) == Some(MachineStatus::Connecting)
     });
-    let before = crate::app::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
+    let before = rho_ui_core::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
     ui.cx.advance_clock(before);
     ui.frame();
     let app = ui.app.clone();
