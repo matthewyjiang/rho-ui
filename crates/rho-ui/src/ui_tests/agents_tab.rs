@@ -183,7 +183,10 @@ fn a_leads_agents_rows_share_one_height() {
         "the tree",
         &[&streams[..], std::slice::from_ref(&worker)].concat(),
     );
-    ui.wait_for_label("agents-item-local-w1-rollup", "0 of 1 merged · Working");
+    ui.wait_for_label(
+        "agents-item-local-w1-rollup",
+        "0 of 1 merged, checks passing · Working",
+    );
     ui.wait_for_label("agents-item-local-w3-rollup", "#14 · CI passed");
     ui.act(|window, _| {
         let height = design::LIST_ROW.to_pixels(window.rem_size());
@@ -302,7 +305,7 @@ fn a_queued_session_says_where_it_waits() {
         })
         .expect("the started session's card");
     let card: &'static str = Box::leak(format!("child-{ix}-status").into_boxed_str());
-    let status = format!("{}-status", agent_row(AGENTS_SESSION));
+    let status = format!("{}-rollup", agent_row(AGENTS_SESSION));
     let status: &'static str = Box::leak(status.into_boxed_str());
 
     ui.fake().queue_session(AGENTS_SESSION, 2);

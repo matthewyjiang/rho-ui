@@ -74,8 +74,11 @@ fn an_orchestrator_on_claude_code_is_one_before_it_has_workers() {
     ui.act(|window, cx| window.right_click("session-local-lead", cx));
     click_menu_item(&mut ui, "Open Agents");
     ui.wait_for_panel();
-    ui.wait_for_label("agents-item-local-orch-rollup", "No workers yet · Idle");
-    ui.wait_for_label("agents-item-local-plain-rollup", "Idle");
+    ui.wait_for_label("agents-item-local-orch-rollup", "No workers yet");
+    ui.act(|window, _| {
+        assert!(is_visible(window, "agents-item-local-plain"));
+        assert!(!is_visible(window, "agents-item-local-plain-rollup"));
+    });
     shots(&mut ui, "agents");
 }
 

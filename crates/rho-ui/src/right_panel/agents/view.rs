@@ -205,8 +205,8 @@ impl AgentsSurface {
             .update(cx, |_, cx| cx.emit(SidebarEvent::PullRequest { id, pr }));
     }
 
-    /// What session `id` comes to, `rollup`, in its row `row_id`. The number
-    /// it says, `pr`'s, opens that pull request; Tab goes to it from the
+    /// What session `id` comes to, `rollup`, in its row `row_id`, if it says
+    /// anything. The number it says, `pr`'s, opens that pull request; Tab goes to it from the
     /// row the keyboard is at.
     fn rollup(
         &self,
@@ -215,7 +215,7 @@ impl AgentsSurface {
         rollup: Rollup,
         pr: Option<PullRequestId>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let here = self.cursor.at() == Some(&RowId::Session(id.clone()));
         let id = id.clone();
         let open = pr.map(|pr| {
@@ -235,15 +235,8 @@ impl AgentsSurface {
         row_id: &SharedString,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        match &agent.pr {
-            Some(pr) => {
-                let id = Some(pr.id.clone());
-                Some(self.rollup(&agent.id, row_id, pr.rollup, id, cx))
-            }
-            None => agent
-                .status
-                .map(|status| sidebar::status_mark(row_id, status, cx.theme())),
-        }
+        let pr = agent.pr.as_ref().map(|pr| pr.id.clone());
+        self.rollup(&agent.id, row_id, agent.rollup, pr, cx)
     }
 
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
@@ -459,7 +452,7 @@ impl AgentsSurface {
             .collect();
         let id = session.id.clone();
         let title = SharedString::from(session.display_title());
-        let row = row(&row_id, lead, title.clone(), marks, Some(state), cx)
+        let row = row(&row_id, lead, title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
         Item::row(RowId::Session(session.id.clone()), title, row)
     }

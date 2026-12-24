@@ -14,15 +14,15 @@ use gpui_kit::{
 use rho_ui_core::{InputRequest, PullRequestState};
 
 use super::{
-    inbox::row_height, project_line, status, surface, title_line, Clock, SidebarEvent, SidebarView,
-    LINE_REMS, MACHINE_LABEL_REMS,
+    inbox::row_height, project_line, status, status_icon, surface, title_line, Clock, SidebarEvent,
+    SidebarView, LINE_REMS, MACHINE_LABEL_REMS,
 };
 use crate::design::space;
 use crate::machines::{MachineTag, SessionKey};
-use crate::pr_mark::state_shown;
+use crate::pr_mark::{dot, state_shown};
 use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
-use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, StreamKind};
+use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, Says, StreamKind};
 
 impl SidebarView {
     pub(super) fn render_lead(
@@ -267,14 +267,18 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
-/// muted, then what it does, in its color with its icon. A pull request's
-/// number is a button, `id`'s `-pr`, which does `open_pr`.
+/// muted, with a dot for its checks as a pull request's mark has, then what
+/// it does, in its color with its icon. A pull request's number is a
+/// button, `id`'s `-pr`, which does `open_pr`. `None` when it says nothing.
 pub(crate) fn rollup_line(
     id: &str,
     rollup: Rollup,
     open_pr: Option<impl FnOnce(Button) -> Button>,
     theme: &Theme,
-) -> AnyElement {
+) -> Option<AnyElement> {
+    if rollup.progress.is_none() && rollup.says.is_none() {
+        return None;
+    }
     let progress = rollup.progress.map(|progress| {
         let label = progress.label();
         match (progress, open_pr) {
@@ -292,8 +296,28 @@ pub(crate) fn rollup_line(
             _ => div().flex_shrink_0().child(label).into_any_element(),
         }
     });
-    let (icon, color) = phase_mark(rollup.phase, theme);
-    h_flex()
+    let separated = progress.is_some();
+    let says = rollup.says.map(|says| {
+        let (icon, color) = says_icon(says, theme);
+        h_flex()
+            .min_w_0()
+            .gap_1()
+            .when(separated, |this| this.child("·"))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap_1()
+                    .text_color(color)
+                    .child(Icon::new(icon).xsmall().flex_shrink_0())
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .child(SharedString::from(says.word())),
+                    ),
+            )
+    });
+    let line = h_flex()
         .id(SharedString::from(format!("{id}-rollup")))
         .test_support()
         .aria_label(rollup.label())
@@ -302,37 +326,27 @@ pub(crate) fn rollup_line(
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .when_some(progress, |this, progress| this.child(progress).child("·"))
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap_1()
-                .text_color(color)
-                .child(Icon::new(icon).xsmall().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(rollup.phase.word())),
-        )
-        .into_any_element()
+        .children(progress)
+        .children(rollup.check.map(|check| dot(check, theme)))
+        .children(says);
+    Some(line.into_any_element())
 }
 
-/// The icon and color a workstream's rollup says `phase` in: as a
-/// session's row says its status, and a pull request's mark its state.
-fn phase_mark(phase: Phase, theme: &Theme) -> (Lucide, Hsla) {
+/// The icon and color of what a rollup says: a session's status as its row
+/// in the sidebar has it, and a pull request's state as its mark does.
+pub(crate) fn says_icon(says: Says, theme: &Theme) -> (Lucide, Hsla) {
     let pr = |state| {
         let (_, icon, color) = state_shown(state, theme);
         (icon, color)
     };
-    match phase {
-        Phase::NeedsYou => (Lucide::CircleAlert, theme.warning),
-        Phase::CantRestore => (Lucide::TriangleAlert, theme.warning),
-        Phase::Done | Phase::CiPassed => (Lucide::CircleCheck, theme.success),
-        Phase::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
-        Phase::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
-        Phase::Failed | Phase::CiFailing => (Lucide::CircleX, theme.danger),
-        Phase::Working | Phase::CiRunning => (Lucide::CircleDashed, theme.muted_foreground),
-        Phase::Merged => pr(PullRequestState::Merged),
-        Phase::Draft => pr(PullRequestState::Draft),
-        Phase::Closed => pr(PullRequestState::Closed),
-        Phase::Open => pr(PullRequestState::Open),
-        Phase::Idle => (Lucide::Circle, theme.muted_foreground),
+    match says {
+        Says::Status(status) => status_icon(status, theme),
+        Says::Pr(Phase::CiFailing) => (Lucide::CircleX, theme.danger),
+        Says::Pr(Phase::CiRunning) => (Lucide::CircleDashed, theme.muted_foreground),
+        Says::Pr(Phase::CiPassed) => (Lucide::CircleCheck, theme.success),
+        Says::Pr(Phase::Draft) => pr(PullRequestState::Draft),
+        Says::Pr(Phase::Merged) => pr(PullRequestState::Merged),
+        Says::Pr(Phase::Closed) => pr(PullRequestState::Closed),
+        Says::Pr(Phase::Open) => pr(PullRequestState::Open),
     }
 }

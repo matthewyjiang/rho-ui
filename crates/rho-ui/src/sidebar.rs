@@ -156,6 +156,8 @@ mod inbox;
 mod keys;
 mod lead_card;
 mod press;
+#[cfg(test)]
+pub(crate) use lead_card::says_icon;
 pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
 mod rail;
 
@@ -3092,7 +3094,8 @@ fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -
 }
 
 /// What a child is doing, as element `id`'s `-status`: [`status_icon`]
-/// and its word, as its row in the Agents tab and its card say it.
+/// and its word, as its card says it, and a lead's row in the Agents tab
+/// of the lead that started it.
 pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
     let (icon, color) = status_icon(status, theme);
     let word = SharedString::from(status.word());
@@ -3104,15 +3107,15 @@ pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement
         .gap_1()
         .text_xs()
         .text_color(color)
-        .child(icon.xsmall())
+        .child(Icon::new(icon).xsmall())
         .child(word)
         .into_any_element()
 }
 
 /// The icon a session's row shows `status` with, and its color; a step
 /// that links the session shows it the same way.
-pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
-    let (icon, color) = match status {
+pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Lucide, Hsla) {
+    match status {
         Status::Working(_) => (Lucide::CircleDashed, theme.muted_foreground),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
         Status::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
@@ -3123,8 +3126,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
         Status::Ended(RunEnd::Done) => (Lucide::Check, theme.muted_foreground),
         Status::Failed | Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
         Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
-    };
-    (Icon::new(icon), color)
+    }
 }
 
 /// What [`status`] says of the session's activity.
@@ -3158,6 +3160,7 @@ fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme)
     };
     let word = SharedString::from(status.word());
     let (icon, color) = status_icon(status, theme);
+    let icon = Icon::new(icon);
     // A status with no clock, as element `{row}-{suffix}`.
     let still = |icon: Icon, suffix: &str, aria: SharedString| {
         h_flex()

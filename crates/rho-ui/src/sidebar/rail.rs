@@ -359,7 +359,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
         (
             "rail-waiting",
             busy.waiting,
-            (Icon::new(Lucide::CircleAlert), theme.warning),
+            (Lucide::CircleAlert, theme.warning),
             ["needs you", "need you"],
         ),
         (
@@ -377,7 +377,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
         (
             "rail-working",
             busy.working,
-            (Icon::new(Lucide::CircleDashed), theme.muted_foreground),
+            (Lucide::CircleDashed, theme.muted_foreground),
             ["working", "working"],
         ),
     ]
@@ -392,7 +392,7 @@ fn busy_buttons(busy: Busy, cx: &Context<'_, SidebarView>) -> Vec<Button> {
         Button::new(id)
             .ghost()
             .with_size(CHROME)
-            .icon(icon.text_color(color))
+            .icon(Icon::new(icon).text_color(color))
             .accessibility_label(label.clone())
             .tooltip(label)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)))

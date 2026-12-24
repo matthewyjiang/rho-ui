@@ -137,15 +137,30 @@ impl Check {
     /// `pr`'s, while they say something: one that ended has them as
     /// history, and one with no checks has none to show.
     pub fn of(pr: &PullRequestSummary) -> Option<Self> {
-        if !matches!(pr.state, PullRequestState::Open | PullRequestState::Draft) {
+        Self::at(pr.state, pr.rollup)
+    }
+
+    /// [`Self::of`] a pull request in `state` whose checks are `rollup`.
+    pub(super) fn at(state: PullRequestState, rollup: PullRequestRollup) -> Option<Self> {
+        if !matches!(state, PullRequestState::Open | PullRequestState::Draft) {
             return None;
         }
-        match pr.rollup {
+        match rollup {
             PullRequestRollup::Failing => Some(Self::Failing),
             PullRequestRollup::Pending => Some(Self::Running),
             PullRequestRollup::Passing => Some(Self::Passed),
             PullRequestRollup::None => None,
             _ => Some(Self::Unknown),
+        }
+    }
+
+    /// How they stand, as a pull request's mark says it.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Failing => "checks failing",
+            Self::Running => "checks running",
+            Self::Passed => "checks passing",
+            Self::Unknown => "checks unknown",
         }
     }
 }

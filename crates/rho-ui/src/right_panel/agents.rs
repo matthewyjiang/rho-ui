@@ -3,9 +3,9 @@
 //! runs, which only it lists, and the sessions it started. They come in three parts by
 //! [`Stage`]: what needs the user, what is in progress, and what is
 //! finished. The finished part starts folded under a header that counts it,
-//! and stays as the user leaves it while the tab is open. A started
-//! session with a pull request says its number and status ("#307 · CI
-//! passed"). A lead's surface lists its whole
+//! and stays as the user leaves it while the tab is open. A row says what
+//! the sidebar says of its session, and of one at rest how its pull request
+//! stands ("#307 · CI passed"). A lead's surface lists its whole
 //! tree instead: what under it waits on the person, the questions first,
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A lead it
@@ -41,8 +41,8 @@ enum Stage {
     /// It waits for the user, or can't go on without them.
     NeedsYou,
     InProgress,
-    /// A subagent's run is over, a session's PR merged or closed, or it is
-    /// at rest with no PR open.
+    /// A subagent's run is over, or a session does nothing more and its PR
+    /// merged or closed, or it is at rest with none.
     Finished,
 }
 
@@ -99,57 +99,63 @@ impl From<Stage> for Part {
 struct Agent {
     id: SessionKey,
     title: SharedString,
-    /// What a sidebar row says of a session.
+    /// What its row in the sidebar says it does.
     status: Option<Status>,
+    /// What its row says: `status`, and its PR.
+    rollup: Rollup,
     child: Child,
     runtime: Option<Runtime>,
     /// A subagent's PR is its parent's, so a subagent has none.
     pr: Option<AgentPr>,
 }
 
-/// A started session's pull request: its state, and what the session
-/// comes to by it ("#307 · CI passed").
+/// A started session's pull request, and its state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AgentPr {
     id: PullRequestId,
     state: PullRequestState,
-    rollup: Rollup,
 }
 
 impl Agent {
     /// `row`'s agent, if `row` is a child, with its PR from `prs`.
     fn of(row: &Row, prs: &PullRequests) -> Option<Self> {
         let child = row.parent.as_ref()?.child.clone();
-        let pr = prs
-            .mark(&row.id)
-            .filter(|_| !child.is_delegated())
-            .map(|mark| AgentPr {
-                id: mark.pr.id.clone(),
-                state: mark.pr.state,
-                rollup: row.rollup(sidebar::pr_state(prs, &row.id)),
-            });
+        let own = !child.is_delegated();
+        let pr = prs.mark(&row.id).filter(|_| own).map(|mark| AgentPr {
+            id: mark.pr.id.clone(),
+            state: mark.pr.state,
+        });
         Some(Self {
             id: row.id.clone(),
             title: row.display_title().into(),
             status: row.status(),
+            rollup: row.rollup(sidebar::pr_state(prs, &row.id).filter(|_| own)),
             child,
             runtime: row.runtime,
             pr,
         })
     }
 
-    /// Waiting for the user comes first; then a subagent whose run is
-    /// over, a session whose PR merged or closed, or an agent at rest is
-    /// finished, unless its PR is still open; anything else is in progress,
-    /// a session whose last turn failed among them, as its work isn't done.
+    /// Whether it needs the user is as the sidebar says, and one that
+    /// works, waits, watches, asks or is queued is in progress, whatever its
+    /// PR says. The PR decides only for one that does nothing more by
+    /// itself: it is finished unless the PR is still open, or its last turn
+    /// failed with none merged or closed, as its work isn't done.
     fn stage(&self) -> Stage {
-        let pr_ended = || self.pr.as_ref().is_some_and(|pr| ended(pr.state));
+        let pr_ended = self.pr.as_ref().map(|pr| ended(pr.state));
         match self.status {
             Some(Status::NeedsYou(_) | Status::CantRestore) => Stage::NeedsYou,
+            Some(
+                Status::Working(_)
+                | Status::Asking
+                | Status::Background
+                | Status::Watching
+                | Status::Queued(_),
+            ) => Stage::InProgress,
             Some(Status::Ended(_)) => Stage::Finished,
-            _ if pr_ended() => Stage::Finished,
-            None | Some(Status::Done) if self.pr.is_none() => Stage::Finished,
-            _ => Stage::InProgress,
+            Some(Status::Failed) if pr_ended == Some(true) => Stage::Finished,
+            Some(Status::Done) | None if pr_ended != Some(false) => Stage::Finished,
+            Some(Status::Failed | Status::Done) | None => Stage::InProgress,
         }
     }
 }

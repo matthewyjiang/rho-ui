@@ -1,25 +1,35 @@
-use rho_ui_core::{PullRequestId, RunEnd};
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
+
+use gpui_kit::{assets::IconName, component::Theme, Hsla};
+use rho_ui_core::{
+    Kind, LastTurn, MachineId, PullRequestId, PullRequestRollup, RunEnd, SessionSeen,
+};
 
 use super::*;
-use crate::session_list::Phase;
+use crate::session_list::{
+    Activity, LiveSession, PrState, Rollup, SavedSession, Says, SessionList,
+};
 
 /// A session the lead started, titled by its ID, which its sidebar row
 /// says `status` of, with a PR in `pr`'s state if it has one.
 fn started(id: &str, status: Option<Status>, pr: Option<PullRequestState>) -> Agent {
-    let rollup = Rollup {
-        progress: None,
-        phase: Phase::Idle,
-    };
     Agent {
         id: SessionKey::local(id),
         title: id.into(),
         status,
+        rollup: Rollup {
+            progress: None,
+            check: None,
+            says: status.map(Says::Status),
+        },
         child: Child::started(None),
         runtime: None,
         pr: pr.map(|state| AgentPr {
             id: PullRequestId::new("github.com", "owner", "repo", 1),
             state,
-            rollup,
         }),
     }
 }
@@ -33,10 +43,10 @@ fn subagent(id: &str, status: Option<Status>) -> Agent {
 }
 
 /// An agent waiting for the user, or that can't go on without them, needs
-/// you; a subagent whose run is over, a session whose PR merged or closed,
-/// or one at rest with no PR is finished, and works its way back to in
-/// progress; the rest are in progress, a session at rest with an open PR
-/// and one whose last turn failed among them.
+/// you; one that still does something is in progress, merged PR or not; a
+/// subagent whose run is over, a session at rest whose PR merged or closed,
+/// or with none, is finished; a session at rest with an open PR and one
+/// whose last turn failed are in progress.
 #[test]
 fn agents_fall_in_parts_by_what_they_need() {
     use PullRequestState::{Closed, Merged, Open};
@@ -63,4 +73,150 @@ fn agents_fall_in_parts_by_what_they_need() {
             Finished, Finished, InProgress, InProgress
         ]
     );
+    for status in [
+        Status::Working(None),
+        Status::Background,
+        Status::Watching,
+        Status::Asking,
+        Status::Queued(None),
+    ] {
+        for pr in [merged, closed] {
+            let stage = started("s9", Some(status), pr).stage();
+            assert_eq!(stage, InProgress, "{status:?}, {pr:?}");
+        }
+    }
+}
+
+/// What a session does for its row to say `status`: its activity, whether
+/// its last turn failed, or ended unseen, and whether it watches a PR.
+fn doing(status: Status) -> (Activity, Option<LastTurn>, bool) {
+    let ended = |failed| {
+        Some(LastTurn {
+            seen: SessionSeen::new(Some(5), None),
+            failed,
+            ..LastTurn::default()
+        })
+    };
+    match status {
+        Status::Working(since) => (Activity::Working(since), None, false),
+        Status::NeedsYou(since) => (Activity::Waiting(since), None, false),
+        Status::Asking => (Activity::Asking, None, false),
+        Status::Background => (Activity::Background, None, false),
+        Status::Watching => (Activity::Idle, None, true),
+        Status::Done => (Activity::Idle, ended(false), false),
+        Status::Failed => (Activity::Idle, ended(true), false),
+        Status::CantRestore => (Activity::Lost, None, false),
+        Status::Queued(place) => (Activity::Queued(place), None, false),
+        Status::Ended(end) => (Activity::Ended(end), None, false),
+    }
+}
+
+/// A session with a child, and a lead with an orchestrator over a worker:
+/// `subject` does what gives it `status`, and the others rest.
+fn family(subject: &str, status: Status) -> SessionList {
+    let session = |id: &str, parent: Option<&str>, kind, agent: Option<&str>| SavedSession {
+        id: SessionKey::local(id),
+        cwd: PathBuf::from("/w"),
+        title: Some(id.into()),
+        updated: 1,
+        mark: None,
+        workspace: 0,
+        added: Vec::new(),
+        parent: parent.map(SessionKey::local),
+        parent_address: None,
+        started_by: None,
+        kind,
+        runtime: None,
+        agent: agent.map(str::to_owned),
+    };
+    let here = MachineId::local();
+    let key = SessionKey::local(subject);
+    let (activity, turn, watches) = doing(status);
+    let mut list = SessionList::default();
+    list.set_saved(
+        &here,
+        vec![
+            session("main", None, Kind::Session, None),
+            session("child", Some("main"), Kind::Session, None),
+            session("lead", None, Kind::Lead, None),
+            session("head", Some("lead"), Kind::Session, Some("orchestrator")),
+            session("worker", Some("head"), Kind::Session, None),
+        ],
+    );
+    let live = LiveSession {
+        id: key.clone(),
+        cwd: PathBuf::from("/w"),
+        title: None,
+        placeholder: "",
+        activity,
+        kind: Some(Kind::Session),
+        added_dirs: None,
+        runtime: None,
+    };
+    list.set_live(live, 0, None, 1);
+    list.set_last_turns(
+        &here,
+        turn.map(|turn| (key.clone(), turn)).into_iter().collect(),
+    );
+    let watching = if watches {
+        HashSet::from([key])
+    } else {
+        HashSet::new()
+    };
+    list.rebuild(1, &watching, |_, _, _: &[usize]| {
+        vec![("w", Path::new("/w"))]
+    });
+    list
+}
+
+/// A row says its session's status with the sidebar's word, icon and color,
+/// whatever its place in the tree and whatever its pull request says.
+#[test]
+fn every_status_shows_as_in_the_sidebar() {
+    type Look = (String, IconName, Hsla);
+    let theme = Theme::default();
+    let failing = PrState {
+        number: 7,
+        state: PullRequestState::Open,
+        checks: PullRequestRollup::Failing,
+    };
+    let merged = PrState {
+        state: PullRequestState::Merged,
+        ..failing
+    };
+    for status in [
+        Status::Working(None),
+        Status::NeedsYou(None),
+        Status::Asking,
+        Status::Background,
+        Status::Watching,
+        Status::Done,
+        Status::Failed,
+        Status::CantRestore,
+        Status::Queued(None),
+        Status::Ended(RunEnd::Done),
+        Status::Ended(RunEnd::Failed),
+        Status::Ended(RunEnd::Stopped),
+    ] {
+        for subject in ["child", "head", "worker"] {
+            let list = family(subject, status);
+            let row = list.row(&SessionKey::local(subject)).expect("listed");
+            assert_eq!(row.status(), Some(status), "{subject}'s row in the sidebar");
+            let (icon, color) = sidebar::status_icon(status, &theme);
+            let want: Look = (status.word().to_string(), icon, color);
+            for pr in [None, Some(failing), Some(merged)] {
+                let rollup = if subject == "head" {
+                    let tree = list.lead_tree(&SessionKey::local("lead")).expect("a lead");
+                    let stream = tree.active.first().or(tree.done.first()).expect("a stream");
+                    list.rollup(stream, |_| pr)
+                } else {
+                    row.rollup(pr)
+                };
+                let says = rollup.says.expect("a status");
+                let (icon, color) = sidebar::says_icon(says, &theme);
+                let got: Look = (says.word().to_string(), icon, color);
+                assert_eq!(got, want, "{status:?}, {subject}, {pr:?}");
+            }
+        }
+    }
 }
