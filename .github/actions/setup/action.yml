@@ -156,8 +156,12 @@ runs:
 
     # Rust and Zig: libghostty-vt's build script builds Ghostty with Zig.
     # Third-party actions are pinned by commit, as they make what the
-    # release ships; GitHub's own (actions/*) by major version.
+    # release ships; GitHub's own (actions/*) by major version. Only main
+    # saves the tools' cache, as for the others: 177 MB on Linux and 185 MB
+    # on Windows, which each PR saved again while main's was missing.
     - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      with:
+        cache_save: ${{ github.ref == 'refs/heads/main' }}
 
     # Ghostty's source for libghostty-vt, from the cache
     # (.github/actions/ghostty).
