@@ -545,6 +545,38 @@ def test_a_word_begun_with_no_field_in_use_goes_on_in_the_message(page):
     page.wait("the word", lambda: page.value("composer") == "ka")
 
 
+@on_a_phone
+def test_a_tap_amid_a_word_keeps_it(page):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.type("one ")
+    page.compose("two")
+    page.wait("the word", lambda: page.value("composer") == "one two")
+    # No keyboard covers the page, as with a floating one.
+    left, top, *_ = page.find("composer")["box"]
+    page.tab.touchscreen.tap(left + 18, top + 24)
+    page.wait("the caret at the start", lambda: page.caret() == 0)
+    page.compose("new")
+    page.browser_tab.send("Input.insertText", {"text": "new"})
+    page.wait("the next word", lambda: "new" in page.value("composer"))
+    assert page.value("composer") == "newone two"
+
+
+def test_a_word_ends_as_the_text_it_was_converted_to(page):
+    open_session(page)
+    # Safari may tell of the text chosen only as the word ends.
+    page.tab.evaluate("""addEventListener("compositionupdate", (event) => {
+        if (event.data === "仮名") event.stopImmediatePropagation();
+    }, true)""")
+    page.compose("kana")
+    page.wait("the letters", lambda: page.value("composer") == "kana")
+    page.browser_tab.send("Input.insertText", {"text": "仮名"})
+    page.type("!")
+    page.wait("the end", lambda: page.value("composer").endswith("!"))
+    assert page.value("composer") == "仮名!"
+
+
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     page.open(network.url)
     open_session(page)
