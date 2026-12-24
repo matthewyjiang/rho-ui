@@ -1028,6 +1028,7 @@ impl SessionView {
         let Some((sidebar, _)) = &self.session_list else {
             return;
         };
+        self.sync_started_source(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -3129,9 +3130,23 @@ impl SessionView {
         }
     }
 
+    /// Either a source event or a sidebar rename can change the link.
+    fn sync_started_source(&self, cx: &mut Context<'_, Self>) {
+        let source = self.session.started_sessions_source();
+        let inherited = source.filter(|source| !source.overridden);
+        let title = inherited.and_then(|source| {
+            let (sidebar, _) = self.session_list.as_ref()?;
+            let key = SessionKey::new(self.cwd.machine.clone(), source.session.clone());
+            sidebar.read(cx).session_title(&key)
+        });
+        self.settings
+            .update(cx, |settings, cx| settings.sync_source(source, title, cx));
+    }
+
     /// Shows the session's settings, changeable once the session is open,
     /// and offers its commands and skills in the composer.
     fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_started_source(cx);
         let allowed = self.settings_allowed();
         let turn = if self.session.state().is_busy() {
             Turn::UnderWay
@@ -3405,9 +3420,15 @@ impl SessionView {
             return;
         }
         match event {
+            SettingsEvent::OpenSource(id) => {
+                cx.emit(SessionEvent::GoToSession(id.clone()));
+                return;
+            }
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                self.session.set_options(options.clone());
+                if let Some(options) = options {
+                    self.session.set_options(options.clone());
+                }
             }
             SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();

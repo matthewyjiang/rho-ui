@@ -89,7 +89,7 @@ use super::{
     runtimes::{self, Antigravity, RuntimeMethods},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
-    started::{StartedChange, StartedRuntimes},
+    started::{StartedChange, StartedInheritance, StartedRuntimes},
     steers, surface,
     worktrees::WorktreeMethods,
     Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Started,
@@ -618,7 +618,7 @@ fn agents_turn(
     let parent = params.session.as_str();
     state
         .start_session(
-            parent,
+            Some(parent),
             AGENTS_SESSION,
             AGENTS_SESSION_TITLE,
             Started::Working,
@@ -1342,6 +1342,9 @@ impl Service for Fake {
         if state.started_runtimes == StartedRuntimes::Any {
             features.insert(DaemonFeature::StartedSessionRuntimes);
         }
+        if state.started_inheritance == StartedInheritance::Live {
+            features.insert(DaemonFeature::StartedSessionsInherit);
+        }
         state.runtimes.add_features(&mut features);
         if state.worktree_dir.methods == WorktreeMethods::Served {
             features.insert(DaemonFeature::WorktreeDelete);
@@ -1802,12 +1805,13 @@ impl Service for Fake {
     ) -> Result<SessionConfigureResponse, RpcError> {
         let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
         hold::released(wait).await?;
-        // Answered once the turn under way, if any, ends; the lock goes
-        // first, so the turn can.
-        let answered = {
+        // Some changes wait for turn end. Release the lock so it can end.
+        let answered = 'configure: {
             let mut state = self.lock();
             state.allow_change(&params.session, &params.change)?;
-            if let SessionChange::PermissionMode { mode } = &params.change {
+            if let SessionChange::PermissionMode { mode }
+            | SessionChange::StartedSessionPermissionMode { mode: Some(mode) } = &params.change
+            {
                 if state.told_to_refuse.mode == Some(*mode) {
                     return Err(RpcError::new(ErrorCode::InvalidParams, "not that mode"));
                 }
@@ -1826,33 +1830,31 @@ impl Service for Fake {
             if let SessionChange::StartedSessionRuntime { runtime, model } = &params.change {
                 state.check_started_runtime(*runtime, model.as_ref())?;
             }
+            let inheritance = state.started_inheritance;
             let session = state.session(&params.session)?;
-            match params.change {
-                SessionChange::StartedSessionPermissionMode { mode } => {
-                    session.change_started(StartedChange::Mode(mode))
-                }
-                SessionChange::StartedSessionModel { model } => {
-                    session.change_started(StartedChange::Model {
-                        runtime: AgentRuntime::Rho,
-                        model,
-                    })
-                }
+            let change = match params.change {
+                SessionChange::StartedSessionPermissionMode { mode } => StartedChange::Mode(mode),
+                SessionChange::StartedSessionModel { model } => StartedChange::Model {
+                    runtime: AgentRuntime::Rho,
+                    model,
+                },
                 SessionChange::StartedSessionRuntime { runtime, model } => {
-                    session.change_started(StartedChange::Model { runtime, model })
+                    StartedChange::Model { runtime, model }
                 }
-                SessionChange::StartedSessionReasoning { level } => {
-                    session.change_started(StartedChange::Reasoning(level))
-                }
+                SessionChange::StartedSessionReasoning { level } => StartedChange::Reasoning(level),
                 SessionChange::Model { model, .. }
                     if runtimes::model_runtime(&model) != session.engine() =>
                 {
-                    session.switch_runtime(model)?
+                    break 'configure session.switch_runtime(model)?;
                 }
                 SessionChange::Model { model, .. } if session.hands_off(&model) => {
-                    session.hand_off(model)
+                    break 'configure session.hand_off(model);
                 }
                 change => return session.configure(change),
-            }
+            };
+            let answer = session.change_started(change, inheritance);
+            state.update_followers(params.session.as_str());
+            answer
         };
         answered.await.unwrap_or_else(|_| {
             Err(RpcError::new(
@@ -2289,6 +2291,7 @@ impl Service for Fake {
             .collect();
         for gone in forks.iter().map(String::as_str).chain([id]) {
             if let Some(session) = state.sessions.remove(gone) {
+                state.update_followers(gone);
                 for publisher in session.publishers {
                     publisher.close(DetachReason::Deleted);
                 }
@@ -2816,6 +2819,22 @@ fn same_but_time(a: &JobListResponse, b: &JobListResponse) -> bool {
     reason = "the trait's methods return futures; a scripted answer has nothing to await"
 )]
 impl SettingsService for Fake {
+    async fn inherit_started_sessions(
+        &self,
+        params: rho_protocol::SessionStartedInheritParams,
+    ) -> Result<rho_protocol::SessionStartedInheritResponse, RpcError> {
+        if self.lock().started_inheritance == StartedInheritance::Before {
+            return Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                rho_protocol::methods::SESSION_STARTED_INHERIT,
+            ));
+        }
+        let wait = self.lock().answer_holds.of(Answers::Configures).arrive();
+        hold::released(wait).await?;
+        self.lock().inherit_started(&params.session)?;
+        Ok(rho_protocol::SessionStartedInheritResponse {})
+    }
+
     async fn read_usage_history(
         &self,
         params: rho_protocol::UsageHistoryReadParams,
