@@ -336,13 +336,12 @@ impl SharedSetup {
             }
             return reach;
         }
-        // Dialed again for as long as its network is gone, it is away.
-        let is_gone = machines.said_outage(machine).is_some();
         match machines.status(machine) {
-            Some(MachineStatus::Connecting) if is_gone => {
-                Reach::Asleep(self.last.get(machine).cloned())
+            None | Some(MachineStatus::Ready { .. }) => Reach::Loading,
+            // One dialed again after an outage that is said is away.
+            Some(MachineStatus::Connecting) if machines.said_outage(machine).is_none() => {
+                Reach::Loading
             }
-            None | Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) => Reach::Loading,
             Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Reach::NeedsUpdate,
             Some(_) => Reach::Asleep(self.last.get(machine).cloned()),
         }
