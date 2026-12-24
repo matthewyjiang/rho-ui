@@ -5,8 +5,8 @@
 use std::path::Path;
 
 use rho_protocol::{
-    methods, ErrorCode, ForgeActParams, ForgeFetchParams, ForgeListParams, ForgePullRequestAction,
-    ForgeStatusParams, GhStatus, ListedForge, PullRequestId, FORGE_FETCH_MAX_BYTES,
+    methods, ErrorCode, ForgeActParams, ForgeFetchParams, ForgeListParams, ForgeStatusParams,
+    GhStatus, ListedForge, FORGE_FETCH_MAX_BYTES,
 };
 
 use super::{host_path, Host, HostError, Streamed};
@@ -51,21 +51,19 @@ impl Host {
         Ok(self.client.request::<methods::ForgeStatus>(&params).await?)
     }
 
-    /// Does `action` to `pull_request` through the forge that serves its
+    /// Does `act` to its pull request through the forge that serves its
     /// host. Only a daemon that chooses forges
-    /// ([`crate::DaemonInfo::chooses_forges`]) serves it.
+    /// ([`crate::DaemonInfo::chooses_forges`]) serves it. A merge or a pinned
+    /// custom action carries what the person saw: the head commit, and the
+    /// summary's `seen` ([`ForgeActParams::seen`]). It is refused once either
+    /// moved.
     ///
     /// # Errors
     ///
     /// Fails in the forge's own words if it fails, if no forge serves the
     /// host, and if the connection is gone.
-    pub async fn act_on_pull_request(
-        &self,
-        pull_request: PullRequestId,
-        action: ForgePullRequestAction,
-    ) -> Result<(), HostError> {
-        let params = ForgeActParams::new(pull_request, action);
-        self.client.request::<methods::ForgeAct>(&params).await?;
+    pub async fn act_on_pull_request(&self, act: &ForgeActParams) -> Result<(), HostError> {
+        self.client.request::<methods::ForgeAct>(act).await?;
         Ok(())
     }
 
