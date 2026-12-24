@@ -68,6 +68,8 @@ pub(super) struct FakeShared {
     /// How many values it wrote, for their revisions.
     writes: usize,
     trouble: Option<FileTrouble>,
+    /// Its file breaks as it starts.
+    breaks_on_start: bool,
     signed_out: BTreeSet<String>,
     restorable: bool,
 }
@@ -181,7 +183,7 @@ fn observed(records: &[SharedRecord], seen: &[SharedCount]) -> Result<(), RpcErr
 
 /// How much a permission mode lets agents do, as rho ranks them.
 fn rank(value: Option<&SettingValue>) -> usize {
-    let modes = ["plan", "supervised", "allow-edits", "auto", "bypass"];
+    let modes = ["plan", "supervised", "allow_edits", "auto", "bypass"];
     match value {
         Some(SettingValue::Text(mode)) => modes.iter().position(|m| m == mode).unwrap_or(0),
         _ => 0,
@@ -307,6 +309,7 @@ impl FakeShared {
             starts: 0,
             writes: 0,
             trouble: None,
+            breaks_on_start: false,
             signed_out: BTreeSet::new(),
             restorable: true,
         }
@@ -505,6 +508,9 @@ impl State {
                 peers: BTreeMap::new(),
                 items: BTreeMap::new(),
             });
+            if self.shared.breaks_on_start {
+                self.shared.trouble = Some(FileTrouble::Broken);
+            }
             self.config.tell_shared();
         }
         Ok(self.shared.view(&self.config))
@@ -571,16 +577,19 @@ impl State {
                     let most = counts.entry(count.writer.clone()).or_insert(count.count);
                     *most = (*most).max(count.count);
                 }
+                // Rho signs with more than the name it syncs under.
+                let author =
+                    SharedWriter::new(writer.machine, format!("{}:run", writer.generation));
                 let one = std::num::NonZeroU64::MIN;
                 counts
-                    .entry(writer.clone())
+                    .entry(author.clone())
                     .and_modify(|count| *count = count.saturating_add(1))
                     .or_insert(one);
                 let counts = counts
                     .into_iter()
                     .map(|(writer, count)| SharedCount::new(writer, count))
                     .collect();
-                SharedRecord::new(item, value, writer, counts)
+                SharedRecord::new(item, value, author, counts)
             }
             SharedSetParams::Deliver { writer, record } => {
                 self.shared.active(&writer)?;
@@ -711,6 +720,11 @@ impl FakeDaemon {
         let mut state = self.service.lock();
         state.shared.trouble = trouble;
         state.config.tell_shared();
+    }
+
+    /// Has `config.toml` stop loading the moment the machine starts to share.
+    pub fn break_file_on_start(&self) {
+        self.service.lock().shared.breaks_on_start = true;
     }
 
     /// Has the machine signed out of `provider`, so no shared value may name

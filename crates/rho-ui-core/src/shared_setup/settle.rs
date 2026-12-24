@@ -6,14 +6,15 @@ use std::collections::BTreeMap;
 use futures::future::join_all;
 use rho_protocol::{
     methods::{
-        SharedFollowParams, SharedItem, SharedRecord, SharedSetParams, SharedStatus, SharedWriter,
+        SharedFollowParams, SharedItem, SharedLocal, SharedOnlyHereParams, SharedRecord,
+        SharedSetParams, SharedStatus, SharedWriter,
     },
     ModelSelection, SettingKey, SettingValue,
 };
 
 use super::{
-    allows, current, pending, rules::Specs, seen, Allows, Effect, Moved, Overview, Pending, Reach,
-    Refusal, SharedValue,
+    allows, current, pending, rules::Specs, seen, Allows, Difference, Effect, Moved, Overview,
+    Pending, Reach, Refusal, Shared, SharedValue, Side,
 };
 use crate::{Daemon, DaemonError, MachineId};
 
@@ -100,13 +101,7 @@ impl Party<'_> {
 /// [`Refusal::Moved`], or [`Left::ApprovalRequired`] for an effect.
 pub async fn use_on(overview: &Overview, daemons: &Daemons, wanted: &Wanted) -> Vec<Settled> {
     let mut parties = parties(overview, daemons, &wanted.item);
-    let shared: Vec<SharedRecord> = {
-        let held = overview.machines().iter().filter_map(|machine| {
-            let item = machine.reach.reading()?.item(&wanted.item)?;
-            Some(&item.records)
-        });
-        current(held.flatten()).into_iter().cloned().collect()
-    };
+    let shared = shared_changes(overview, &wanted.item);
     let holds = !shared.is_empty() && shared.iter().all(|record| record.value == wanted.value);
     let known = if holds {
         shared
@@ -129,6 +124,15 @@ pub async fn use_on(overview: &Overview, daemons: &Daemons, wanted: &Wanted) -> 
         .into_iter()
         .map(|party| settle(party, &known, wanted));
     join_all(settled).await
+}
+
+/// The changes to `key` that hold on all machines, as far as any knows.
+fn shared_changes(overview: &Overview, key: &SettingKey) -> Vec<SharedRecord> {
+    let held = overview.machines().iter().filter_map(|machine| {
+        let item = machine.reach.reading()?.item(key)?;
+        Some(&item.records)
+    });
+    current(held.flatten()).into_iter().cloned().collect()
 }
 
 fn parties<'a>(overview: &'a Overview, daemons: &'a Daemons, key: &SettingKey) -> Vec<Party<'a>> {
@@ -191,11 +195,70 @@ async fn publish(
         Err(DaemonError::Conflict(_)) => return Err(Refusal::Moved(Moved::Shared)),
         item => item?,
     };
-    let mut records = party.item.records.iter();
-    records
-        .find(|record| record.writer == party.writer && record.value == wanted.value)
-        .cloned()
-        .ok_or(Refusal::Moved(Moved::Shared))
+    // It covers every change the machine held, so it is the only one left.
+    match party.item.records.as_slice() {
+        [made] if made.value == wanted.value => Ok(made.clone()),
+        _ => Err(Refusal::Moved(Moved::Shared)),
+    }
+}
+
+/// Has the machines of `kept`, a difference that stays separate, keep their
+/// values as overrides where another value is shared, also where that one
+/// hasn't arrived yet. Returns those that couldn't.
+pub(super) async fn keep_separate(
+    overview: &Overview,
+    daemons: &Daemons,
+    kept: &Difference,
+) -> Vec<(MachineId, Refusal)> {
+    let row = overview.row(&kept.item);
+    let shared: &[Side] = match &row.shared {
+        Shared::Separate => return Vec::new(),
+        Shared::Value(side) => std::slice::from_ref(side),
+        Shared::Conflict(sides) => sides,
+    };
+    let changes = shared_changes(overview, &kept.item);
+    let own = parties(overview, daemons, &kept.item)
+        .into_iter()
+        .filter_map(|party| {
+            let held = kept.machines.iter().find(|m| m.machine == *party.machine)?;
+            let has_shared = |side: &Side| party.specs.same(&side.value, &held.value);
+            (!shared.iter().any(has_shared)).then_some((party, &held.value))
+        });
+    let pinned = own.map(|(party, value)| {
+        let changes = &changes;
+        async move {
+            let machine = party.machine.clone();
+            Some((machine, pin(party, changes, value).await.err()?))
+        }
+    });
+    join_all(pinned).await.into_iter().flatten().collect()
+}
+
+/// Makes `value`, which the person saw on `party`, its own beside `changes`.
+async fn pin(
+    mut party: Party<'_>,
+    changes: &[SharedRecord],
+    value: &SharedValue,
+) -> Result<(), Refusal> {
+    // A machine that has used no shared value yet takes these in without
+    // using them, so that one on its way doesn't cross this call.
+    let is_new = |local: &SharedLocal| local.revision.is_none();
+    if party.item.local.as_ref().is_some_and(is_new) {
+        for record in changes {
+            party.deliver(record).await?;
+        }
+    }
+    let local = party.item.local.clone();
+    let local = local.filter(|local| local.value == *value);
+    let pin = SharedOnlyHereParams::new(
+        party.writer.clone(),
+        party.item.item.clone(),
+        seen(&party.item),
+        local.ok_or(Refusal::Moved(Moved::Local))?,
+        value.clone(),
+    );
+    party.daemon.override_setting(&pin).await?;
+    Ok(())
 }
 
 /// Passes `known`, the wanted value's changes, to `party`, and has it use the
@@ -243,10 +306,9 @@ async fn bring(
     }
     let agreed = match allows(&party.item, &wanted.value) {
         Allows::Effects(effects) => effects,
-        Allows::Unknown | Allows::UpdateRequired => {
-            let why = pending(&party.item.status).unwrap_or(Pending::UpdateRequired);
-            return Ok(Some(Left::Pending(why)));
-        }
+        Allows::UpdateRequired => return Ok(Some(Left::Pending(Pending::UpdateRequired))),
+        // Asked with a yes to nothing, Rho there says what is in the way.
+        Allows::Unknown => Vec::new(),
     };
     let was_shown = |effect: &Effect| says(party.specs, shown, &wanted.value, effect);
     if !agreed.iter().all(was_shown) {
@@ -304,7 +366,11 @@ fn says(specs: &Specs, before: &SharedValue, after: &SharedValue, effect: &Effec
             let reasons = from.reasoning == to.reasoning
                 || (text(before, &reasoning) == from.reasoning
                     && text(after, &reasoning) == to.reasoning);
-            named(before, &from.model) && named(after, &to.model) && reasons && from.auth == to.auth
+            // What the screen doesn't say must stay as it is.
+            let mut unsaid = from.clone();
+            unsaid.model.clone_from(&to.model);
+            unsaid.reasoning.clone_from(&to.reasoning);
+            named(before, &from.model) && named(after, &to.model) && reasons && unsaid == *to
         }
         Effect::Endpoint { key, from, to } => text(before, key) == *from && text(after, key) == *to,
         _ => false,

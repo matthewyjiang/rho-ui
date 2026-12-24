@@ -314,10 +314,10 @@ fn a_comparison_lists_what_its_answers_change() {
     );
 
     let mut unchanged = Comparison::new(&differ(value(Some(85), None)));
-    assert!(unchanged.keep_answers(&comparison));
+    unchanged.keep_answers(&comparison);
     assert_eq!(unchanged, comparison);
     let mut moved = Comparison::new(&differ(value(Some(60), None)));
-    assert!(!moved.keep_answers(&comparison));
+    moved.keep_answers(&comparison);
     assert_eq!(moved.differences[0].answer, Answer::KeepSeparate);
 }
 
@@ -363,4 +363,13 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
     assert_eq!(*id, MachineId::remote("workstation"));
     assert!(params.undo);
     assert_eq!(params.stop_others, [writer(2), anew, unknown]);
+
+    // The Mac heard of the stop, and told workstation.
+    let mut told = all.clone();
+    if let Reach::Read(awake) = &mut told.machines[0].reach {
+        awake.setup.machines.clear();
+        awake.setup.not_syncing.push(daemon(2));
+    }
+    let names: Vec<_> = told.syncing().into_iter().map(|m| m.name).collect();
+    assert_eq!(names, ["workstation"]);
 }

@@ -29,10 +29,13 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::shared_setup::{
-    AfterStop, Answer, Comparison, Difference, Machine, MachineChanges, Overview, Reach, Trouble,
+    AfterStop, Answer, Comparison, Difference, Machine, MachineChanges, Obstacle, Overview, Reach,
+    Trouble,
 };
 
-use super::{experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS};
+use super::{
+    experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, EXPERIMENTAL_PAGE,
+};
 use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Stakes},
     design::space,
@@ -123,9 +126,13 @@ pub(super) fn note(
         Some(Trouble::Saving) => Some("Reading…".into()),
         Some(Trouble::Unreadable(why)) => Some(why.into()),
         Some(Trouble::UpdateRequired) => Some("Rho UI update required".into()),
-        None => overview
-            .is_restricted(&machine.id)
-            .then(|| "Restricted link".into()),
+        None => overview.obstacle(&machine.id).map(|obstacle| {
+            let note = match obstacle {
+                Obstacle::Restricted => "Restricted link",
+                Obstacle::NotLinked => "Not linked",
+            };
+            note.into()
+        }),
     }
 }
 
@@ -152,8 +159,8 @@ fn syncs(overview: &Overview, machine: &MachineId) -> bool {
 
 impl Compare {
     /// Whether `machine` is ticked: one that syncs is, one that can't be
-    /// compared isn't, and before any syncs every other one is but those
-    /// with a restricted link, unless the person chose.
+    /// compared isn't, and before any syncs every other one is that can pass
+    /// changes on, unless the person chose.
     fn is_ticked(&self, overview: &Overview, machine: &MachineId) -> bool {
         let ready = overview
             .machines()
@@ -165,10 +172,9 @@ impl Compare {
         if syncs(overview, machine) {
             return true;
         }
-        self.picked
-            .get(machine)
-            .copied()
-            .unwrap_or_else(|| overview.syncing().is_empty() && !overview.is_restricted(machine))
+        self.picked.get(machine).copied().unwrap_or_else(|| {
+            overview.syncing().is_empty() && overview.obstacle(machine).is_none()
+        })
     }
 
     /// Compares the ticked machines of `overview`, keeping the answers that
@@ -214,6 +220,13 @@ impl SettingsView {
         self.compare_again(cx);
         self.focus_no_field(window, cx);
         cx.notify();
+    }
+
+    /// Drops the comparison once another page is picked.
+    pub(super) fn leave_compare(&mut self, cx: &App) {
+        if self.panel.read(cx).selected_index().page_ix != EXPERIMENTAL_PAGE {
+            self.shared_setup.compare = None;
+        }
     }
 
     /// Leaves the comparison, with nothing changed.
@@ -314,7 +327,7 @@ impl SettingsView {
         }
         items.extend(
             setup
-                .leftovers()
+                .leftovers(&overview, cx)
                 .iter()
                 .map(|left| leftover_item(left, &overview)),
         );
@@ -735,6 +748,10 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
             Some(machine),
             format!("{} still syncs: {why}", name(machine)),
         ),
+        Leftover::StoppedBefore { machine } => (
+            Some(machine),
+            format!("{} keeps its current settings", name(machine)),
+        ),
         Leftover::NotRestored { machine, settings } => (
             Some(machine),
             format!(
@@ -745,6 +762,10 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
         ),
     };
     let id = SharedString::from(match id {
+        // One for each reason there.
+        Some(id) if matches!(left, Leftover::NotSynced { .. }) => {
+            format!("sync-settings-waits-{id}-{text}")
+        }
         Some(id) => format!("sync-settings-left-{id}"),
         None => "sync-settings-left".to_owned(),
     });

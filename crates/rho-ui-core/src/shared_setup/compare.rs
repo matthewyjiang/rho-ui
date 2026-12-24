@@ -51,6 +51,9 @@ pub struct MachineValue {
     pub name: String,
     /// Its value, in [`Difference::choices`].
     pub choice: usize,
+    /// That value as the machine writes it: it may name a default the choice
+    /// leaves unset.
+    pub(super) value: SharedValue,
 }
 
 /// A value of a [`Difference`].
@@ -125,6 +128,7 @@ impl Comparison {
                         machine: machine.id.clone(),
                         name: machine.name.clone(),
                         choice,
+                        value: (*value).clone(),
                     }
                 })
                 .collect();
@@ -172,9 +176,8 @@ impl Comparison {
     }
 
     /// Takes over the answers of `before`, an earlier comparison, to each
-    /// difference that still reads as the person saw it; whether every
-    /// answer that changes something could be kept.
-    pub fn keep_answers(&mut self, before: &Self) -> bool {
+    /// difference that is still as the person saw it.
+    pub fn keep_answers(&mut self, before: &Self) {
         for difference in &mut self.differences {
             let seen = before.differences.iter().find(|seen| {
                 seen.item == difference.item
@@ -185,15 +188,6 @@ impl Comparison {
                 difference.answer = seen.answer;
             }
         }
-        before
-            .differences
-            .iter()
-            .filter(|seen| seen.answer != Answer::KeepSeparate)
-            .all(|seen| {
-                self.differences
-                    .iter()
-                    .any(|kept| kept.item == seen.item && kept.answer == seen.answer)
-            })
     }
 
     /// What the answers change, machine by machine; one that nothing changes

@@ -170,6 +170,7 @@ impl SettingsView {
 
     /// Shows the page picked from the list, once Kit's panel has changed.
     pub(super) fn panel_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.leave_compare(cx);
         let pressed = std::mem::take(&mut self.narrow.pressed);
         let query = self.panel.read(cx).query(cx);
         if query != self.narrow.query {

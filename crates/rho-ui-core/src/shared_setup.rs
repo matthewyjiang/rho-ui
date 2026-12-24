@@ -33,12 +33,13 @@ use rho_protocol::{
     SettingChange, SettingKey, SettingSpec, SettingValue,
 };
 
-pub use crate::daemon::{Moved, Refusal, Stopped};
-use crate::{DaemonId, Grant, MachineId, MachineLink};
+pub use crate::daemon::{Refusal, Stopped};
+use crate::{DaemonId, Grant, LinkState, MachineId, MachineLink};
 pub use compare::{Answer, Change, Choice, Comparison, Difference, MachineChanges, MachineValue};
 pub use join::{sync, NotSynced, Unfinished};
 pub use rho_protocol::methods::{
-    SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedValue,
+    SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedMoved as Moved,
+    SharedValue,
 };
 pub use rules::plain;
 use rules::{current, Specs};
@@ -133,6 +134,12 @@ impl Reading {
         }
     }
 
+    /// Takes in the machine's links as they were read since: Rho doesn't say
+    /// that shared settings changed when a link does.
+    pub fn set_links(&mut self, links: Vec<MachineLink>) {
+        self.links = links;
+    }
+
     fn items(&self) -> &[SharedItem] {
         self.setup.items().unwrap_or_default()
     }
@@ -141,15 +148,29 @@ impl Reading {
         self.items().iter().find(|item| item.item == *key)
     }
 
-    /// Whether the link with `other` lets either machine do less than a new
-    /// link does.
-    fn restricts(&self, other: &DaemonId) -> bool {
-        self.links.iter().any(|link| {
-            let full = Grant::default();
-            link.machine == *other
-                && (link.may_here != full
-                    || link.may_there.as_ref().is_some_and(|grant| *grant != full))
-        })
+    /// How this machine's link with `other` keeps the two from passing
+    /// changes on; `None` for a link that doesn't.
+    fn obstacle(&self, other: &Self) -> Option<Obstacle> {
+        let full = Grant::default();
+        let ours = |from: &Self, to: &Self| {
+            let to = to.daemon.clone()?;
+            let mut links = from.links.iter();
+            links
+                .find(|link| {
+                    link.machine == to && !matches!(link.state, LinkState::Unlinked { .. })
+                })
+                .cloned()
+        };
+        let (here, there) = (ours(self, other), ours(other, self));
+        let links: Vec<MachineLink> = here.into_iter().chain(there).collect();
+        let limits = |link: &MachineLink| {
+            link.may_here != full || link.may_there.as_ref().is_some_and(|may| *may != full)
+        };
+        if links.is_empty() {
+            Some(Obstacle::NotLinked)
+        } else {
+            links.iter().any(limits).then_some(Obstacle::Restricted)
+        }
     }
 }
 
@@ -229,6 +250,16 @@ pub enum AfterStop {
     Previous,
 }
 
+/// What keeps a machine from passing settings on to those listed before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Obstacle {
+    /// Its link with one of them lets either side do less than a new link
+    /// does.
+    Restricted,
+    /// It is linked with none of them.
+    NotLinked,
+}
+
 /// Several machines' settings, side by side.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Overview {
@@ -258,28 +289,39 @@ impl Overview {
         )
     }
 
-    /// Whether `machine` has a link that lets one side do less than a new
-    /// link does, with a machine listed before it that has none.
-    pub fn is_restricted(&self, machine: &MachineId) -> bool {
-        let mut open: Vec<&Reading> = Vec::new();
-        for listed in &self.machines {
-            let Some(reading) = listed.reach.reading() else {
-                continue;
-            };
-            let restricted = open.iter().any(|before| {
-                let either = |a: &Reading, b: &Reading| {
-                    b.daemon.as_ref().is_some_and(|daemon| a.restricts(daemon))
-                };
-                either(before, reading) || either(reading, before)
-            });
-            if listed.id == *machine {
-                return restricted;
-            }
-            if !restricted {
-                open.push(reading);
-            }
+    /// What keeps `machine` from passing settings on to the others and
+    /// getting theirs; `None` for one that can, or wasn't read. The first
+    /// machine listed can, and so can each one with an unrestricted link to
+    /// one that can, and a restricted one to none of them.
+    pub fn obstacle(&self, machine: &MachineId) -> Option<Obstacle> {
+        let mut rest: Vec<(&MachineId, &Reading)> = self
+            .machines
+            .iter()
+            .filter_map(|listed| Some((&listed.id, listed.reach.reading()?)))
+            .collect();
+        if rest.is_empty() {
+            return None;
         }
-        false
+        let mut open = vec![rest.remove(0).1];
+        let obstacle = |open: &[&Reading], reading: &Reading| {
+            let with = |other: &&Reading| other.obstacle(reading);
+            let all: Vec<_> = open.iter().map(with).collect();
+            if all.contains(&Some(Obstacle::Restricted)) {
+                Some(Obstacle::Restricted)
+            } else if all.contains(&None) {
+                None
+            } else {
+                Some(Obstacle::NotLinked)
+            }
+        };
+        while let Some(next) = rest
+            .iter()
+            .position(|(_, reading)| obstacle(&open, reading).is_none())
+        {
+            open.push(rest.remove(next).1);
+        }
+        let (_, reading) = rest.iter().find(|(id, _)| *id == machine)?;
+        obstacle(&open, reading)
     }
 
     /// The machines that sync, those given here first. One that is asleep
@@ -296,7 +338,9 @@ impl Overview {
                 // Its own word counts, over what others last heard.
                 spoken_for.extend(reading.daemon.clone());
             }
-            if let Some(writer) = &reading.setup.writer {
+            // It stopped through another machine since it was read.
+            let stopped = !awake && reading.daemon.as_ref().is_some_and(|id| self.stopped(id));
+            if let Some(writer) = reading.setup.writer.as_ref().filter(|_| !stopped) {
                 spoken_for.insert(writer.machine.clone());
                 syncing.push(Syncing {
                     name: machine.name.clone(),
@@ -333,6 +377,14 @@ impl Overview {
             }
         }
         syncing
+    }
+
+    /// Whether `daemon` told a machine that answers now that it doesn't sync.
+    fn stopped(&self, daemon: &DaemonId) -> bool {
+        self.machines.iter().any(|machine| {
+            matches!(&machine.reach, Reach::Read(reading)
+                if reading.setup.not_syncing.contains(daemon))
+        })
     }
 
     /// What to ask of each machine that syncs and answers, so that all stop:
@@ -637,7 +689,7 @@ fn standing(
         .all(|change| item.records.iter().any(|held| held.covers(change)));
     match &item.status {
         _ if item.unanswered && !has_shared => Standing::Unanswered,
-        SharedStatus::Override => Standing::Override,
+        SharedStatus::Override if !item.unanswered => Standing::Override,
         // What it says is of an older change.
         _ if !has_every_change => Standing::Pending(Pending::NotThere),
         _ if agreed.is_none() => Standing::Conflict,

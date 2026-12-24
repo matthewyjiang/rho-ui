@@ -164,7 +164,7 @@ pub use pull_requests::PullRequestError;
 pub use push::PushError;
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
-pub use shared_setup::{Moved, Refusal, Stopped};
+pub use shared_setup::{Refusal, Stopped};
 pub use tool_output::OutputError;
 pub use tree::{RewindPreview, TreeError};
 pub use worktrees::{FolderSizes, ReportedWorktree};

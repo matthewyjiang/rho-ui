@@ -8,7 +8,7 @@ use rho_ui_core::{
     },
     shared_setup::{
         sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Left, Machine, Moved,
-        NotSynced, Overview, Reach, Refusal, Standing, Stopped, Trouble, Wanted,
+        NotSynced, Obstacle, Overview, Reach, Refusal, Standing, Stopped, Trouble, Wanted,
     },
     Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
@@ -186,14 +186,12 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
     });
 }
 
-/// A link that lets either side do less than a new one marks the machine
-/// listed later, whichever of the two limits the other.
+/// No link, or one that lets either side do less than a new one, marks the
+/// machine listed later, whichever of the two limits the other.
 #[test]
-fn a_restricted_link_marks_the_later_machine() {
+fn a_link_that_passes_nothing_on_marks_the_later_machine() {
     block_on(async {
         let (first, second) = (fake(), fake());
-        first.link_with(&second);
-        first.set_link(&second, &LinkState::Connecting, None);
         let (here, there) = (connect(&first).await, connect(&second).await);
         let limited = Grant {
             folders: Folders::Only(vec!["/srv".into()]),
@@ -204,12 +202,15 @@ fn a_restricted_link_marks_the_later_machine() {
                 read("workstation", &here).await,
                 read("lab-gpu", &there).await,
             ]);
-            ["workstation", "lab-gpu"].map(|name| all.is_restricted(&MachineId::remote(name)))
+            ["workstation", "lab-gpu"].map(|name| all.obstacle(&MachineId::remote(name)))
         };
-        assert_eq!(marks().await, [false, false]);
+        assert_eq!(marks().await, [None, Some(Obstacle::NotLinked)]);
+        first.link_with(&second);
+        first.set_link(&second, &LinkState::Connecting, None);
+        assert_eq!(marks().await, [None, None]);
         for (limits, other) in [(&first, &second), (&second, &first)] {
             limits.allow(other, &limited);
-            assert_eq!(marks().await, [false, true]);
+            assert_eq!(marks().await, [None, Some(Obstacle::Restricted)]);
             limits.allow(other, &Grant::default());
         }
     });
@@ -277,60 +278,79 @@ fn wanted(overview: &Overview, setting: &str, change: SettingChange, on: &[usize
 }
 
 /// Machines that start to sync get what the person chose, looser modes among
-/// it as the list named them, keep what was to stay separate, and say so
-/// once compared again: nothing is left to ask.
+/// it as the list named them, however each machine writes the value. They
+/// keep what was to stay separate, and say so once compared again: nothing
+/// is left to ask.
 #[test]
 fn starting_to_sync_does_what_the_comparison_said() {
     block_on(async {
-        let (first, second) = (fake(), fake());
-        first.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+        let (first, second, third) = (fake(), fake(), fake());
+        // The first has the default, which the third names.
         second.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+        third.edit_agent_setting(PERMISSION_MODE, mode("auto"));
         first.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(80));
-        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        let all = [("workstation", &first), ("node0", &second), ("Mac", &third)];
+        let fleet = Fleet::new(all).await;
         fleet.sync(PERMISSION_MODE, Answer::Use(0)).await;
 
-        assert_eq!(second.agent_setting(PERMISSION_MODE), Some(mode("bypass")));
+        assert_eq!(second.agent_setting(PERMISSION_MODE), Some(mode("auto")));
         let threshold = |fake: &FakeDaemon| fake.agent_setting(COMPACT_THRESHOLD);
         assert_ne!(threshold(&first), threshold(&second));
         let now = fleet.read().await;
-        assert_eq!(standings(&now), [Standing::Separate, Standing::Separate]);
+        assert_eq!(standings(&now), [const { Standing::Separate }; 3]);
         let modes = now.row(&SettingKey::new(PERMISSION_MODE)).machines;
         assert!(modes.iter().all(|held| held.standing == Standing::Synced));
     });
 }
 
 /// A setting that changed between the question and the yes changes nothing,
-/// and leaves no machine syncing.
+/// and leaves no machine syncing: neither one with an answer, nor one kept
+/// separate that matches now, nor what changes as the machines start.
 #[test]
 fn a_change_after_the_question_is_asked_about_again() {
-    block_on(async {
-        let (first, second) = (fake(), fake());
-        second.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
-        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
-        let mut agreed = Comparison::new(&fleet.read().await);
-        agreed.differences[0].answer = Answer::Use(0);
-        second.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(60));
-        let synced = sync(&fleet.machines, &fleet.daemons, &agreed).await;
-        assert_eq!(synced, Err(NotSynced::Changed));
-        assert!(!first.shares_settings() && !second.shares_settings());
-        assert_eq!(
-            second.agent_setting(COMPACT_THRESHOLD),
-            Some(SettingValue::Integer(60))
-        );
-    });
+    for (answer, now) in [
+        (Answer::Use(0), Some(60)),
+        (Answer::KeepSeparate, Some(80)),
+        (Answer::Use(0), None),
+    ] {
+        block_on(async {
+            let (first, second) = (fake(), fake());
+            first.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(80));
+            second.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+            let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+            let mut agreed = Comparison::new(&fleet.read().await);
+            agreed.differences[0].answer = answer;
+            match now {
+                Some(now) => {
+                    second.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(now));
+                }
+                None => second.break_file_on_start(),
+            }
+            let synced = sync(&fleet.machines, &fleet.daemons, &agreed).await;
+            assert_eq!(synced, Err(NotSynced::Changed), "{answer:?}, {now:?}");
+            assert!(!first.shares_settings() && !second.shares_settings());
+            assert_eq!(
+                second.agent_setting(COMPACT_THRESHOLD),
+                Some(SettingValue::Integer(now.unwrap_or(70)))
+            );
+        });
+    }
 }
 
 /// A machine that joins a value already shared, and is to stay separate,
-/// has its own as an override, which nothing asks about again. One that
-/// hears of the value before anyone answered is a question, not that.
+/// has its own as an override, which nothing asks about again: whether it
+/// heard of the value before anyone answered, which alone is a question and
+/// no override, or hears of it only later.
 #[test]
 fn a_difference_nobody_answered_is_not_an_override() {
     block_on(async {
-        let (first, second, third) = (fake(), fake(), fake());
-        third.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+        let (first, second, third, late) = (fake(), fake(), fake(), fake());
+        for own in [&third, &late] {
+            own.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+            first.link_with(own);
+        }
         let two = Fleet::new([("workstation", &first), ("node0", &second)]).await;
         two.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
-        first.link_with(&third);
 
         let all = [("workstation", &first), ("node0", &second), ("Mac", &third)];
         let all = Fleet::new(all).await;
@@ -345,6 +365,11 @@ fn a_difference_nobody_answered_is_not_an_override() {
         let kept = all.read().await;
         assert_eq!(standings(&kept)[2], Standing::Override);
         assert_eq!(Comparison::new(&kept).differences, []);
+
+        let join = Fleet::new([("workstation", &first), ("lab-gpu", &late)]).await;
+        join.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
+        first.pass_settings_to(&late);
+        assert_eq!(standings(&join.read().await)[1], Standing::Override);
     });
 }
 

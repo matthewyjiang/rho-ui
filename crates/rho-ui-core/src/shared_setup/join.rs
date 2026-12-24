@@ -1,13 +1,17 @@
 //! Having machines sync, as a person confirmed it: read them once more,
 //! start on each, then settle every setting as the comparison says.
 
-use futures::future::join_all;
+use futures::future::{join, join_all};
+use rho_protocol::{
+    methods::{SharedStopParams, SharedWriter},
+    SettingKey,
+};
 
 use super::{
-    plain, use_on, Answer, Comparison, Daemons, Left, Machine, Overview, Reach, Shared, Standing,
-    Wanted,
+    plain, settle::keep_separate, use_on, Answer, Comparison, Daemons, Left, Machine, Overview,
+    Reach, Wanted,
 };
-use crate::{DaemonError, MachineId};
+use crate::{Daemon, DaemonError, MachineId};
 
 /// Why machines didn't start to sync. No setting has changed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -29,7 +33,9 @@ pub enum NotSynced {
 pub struct Unfinished {
     /// Which machine.
     pub machine: MachineId,
-    /// The setting's label.
+    /// The setting's key, or the one that leads its group.
+    pub item: SettingKey,
+    /// Its label.
     pub setting: String,
     /// Why.
     pub left: Left,
@@ -42,27 +48,31 @@ pub struct Unfinished {
 ///
 /// # Errors
 ///
-/// When a machine can't be read or started, or what `agreed` changes isn't
-/// what it would change now. The machines that this had start are stopped
-/// again.
+/// When a machine can't be read or started, or the machines don't compare as
+/// in `agreed` any more. Those that this had start are stopped again.
 pub async fn sync(
     machines: &[(MachineId, String)],
     daemons: &Daemons,
     agreed: &Comparison,
 ) -> Result<Vec<Unfinished>, NotSynced> {
-    let before = read(machines, daemons).await?;
-    let mut comparison = Comparison::new(&before);
-    if !comparison.keep_answers(agreed) || comparison.changes() != agreed.changes() {
-        return Err(NotSynced::Changed);
-    }
-    start(&before, daemons).await?;
+    let before = read(machines, daemons, agreed).await?;
+    let started = start(&before, daemons).await?;
     // With the names they sync under, which every change needs.
-    let now = read(machines, daemons).await?;
-    Ok(settle_all(&now, daemons, &comparison).await)
+    match read(machines, daemons, agreed).await {
+        Ok(now) => Ok(settle_all(&now, daemons, agreed).await),
+        Err(why) => {
+            stop(started).await;
+            Err(why)
+        }
+    }
 }
 
-/// Reads every machine: one whose settings aren't known can't join.
-async fn read(machines: &[(MachineId, String)], daemons: &Daemons) -> Result<Overview, NotSynced> {
+/// Reads every machine, as long as all of them still compare as in `agreed`.
+async fn read(
+    machines: &[(MachineId, String)],
+    daemons: &Daemons,
+    agreed: &Comparison,
+) -> Result<Overview, NotSynced> {
     let read = machines.iter().map(|(id, name)| async move {
         let failed = |error| NotSynced::Failed {
             machine: id.clone(),
@@ -80,111 +90,120 @@ async fn read(machines: &[(MachineId, String)], daemons: &Daemons) -> Result<Ove
         })
     });
     let read: Result<Vec<_>, _> = join_all(read).await.into_iter().collect();
-    Ok(Overview::new(read?))
+    let overview = Overview::new(read?);
+    let mut comparison = Comparison::new(&overview);
+    comparison.keep_answers(agreed);
+    if comparison == *agreed {
+        Ok(overview)
+    } else {
+        Err(NotSynced::Changed)
+    }
 }
 
-/// Starts each machine that doesn't sync yet: all of them, or none.
-async fn start(overview: &Overview, daemons: &Daemons) -> Result<(), NotSynced> {
+/// Starts each machine that doesn't sync yet, all of them or none, and
+/// returns those it started, with the name each syncs under.
+async fn start<'a>(
+    overview: &Overview,
+    daemons: &'a Daemons,
+) -> Result<Vec<(&'a Daemon, SharedWriter)>, NotSynced> {
     let joining = overview.machines().iter().filter_map(|machine| {
         let syncs = machine.reach.reading()?.is_syncing();
         let daemon = daemons.get(&machine.id)?;
         (!syncs).then_some((&machine.id, daemon))
     });
-    let started = joining.map(|(id, daemon)| async move {
+    let answers = joining.map(|(id, daemon)| async move {
         let writer = daemon.start_sharing().await;
         (id, daemon, writer)
     });
-    let started = join_all(started).await;
-    let Some((machine, error)) = started
-        .iter()
-        .find_map(|(id, _, writer)| Some((*id, writer.as_ref().err()?)))
-    else {
-        return Ok(());
-    };
-    let undo = started.iter().filter_map(|(_, daemon, writer)| {
-        let writer = writer.as_ref().ok()?.clone();
-        Some(async move {
-            let stop = rho_protocol::methods::SharedStopParams::new(writer);
-            daemon.stop_sharing(&stop).await
-        })
-    });
-    // One that can't be stopped shares nothing, and shows as syncing.
-    join_all(undo).await;
-    Err(NotSynced::Failed {
-        machine: machine.clone(),
-        error: error.clone(),
-    })
+    let mut started = Vec::new();
+    let mut failed = None;
+    for (machine, daemon, writer) in join_all(answers).await {
+        match writer {
+            Ok(writer) => started.push((daemon, writer)),
+            Err(error) => {
+                failed.get_or_insert_with(|| NotSynced::Failed {
+                    machine: machine.clone(),
+                    error,
+                });
+            }
+        }
+    }
+    match failed {
+        None => Ok(started),
+        Some(why) => {
+            stop(started).await;
+            Err(why)
+        }
+    }
 }
 
+/// Has the machines that [`start`] started stop again. One that can't be
+/// asked shares nothing, and shows as syncing.
+async fn stop(started: Vec<(&Daemon, SharedWriter)>) {
+    let stops = started.into_iter().map(|(daemon, writer)| async move {
+        let params = SharedStopParams::new(writer);
+        daemon.stop_sharing(&params).await
+    });
+    join_all(stops).await;
+}
+
+/// Carries out `agreed`. Settings don't depend on each other, so all of them
+/// go at once.
 async fn settle_all(
     overview: &Overview,
     daemons: &Daemons,
-    comparison: &Comparison,
+    agreed: &Comparison,
 ) -> Vec<Unfinished> {
-    let mut unfinished = Vec::new();
     let label = |key| {
         let mut readings = overview.machines().iter().filter_map(|m| m.reach.reading());
         readings
             .find(|reading| reading.spec(key).is_some())
             .map_or_else(|| plain(key.as_str()), |reading| reading.label(key))
     };
-    let mut wanted: Vec<Wanted> = Vec::new();
-    for matched in &comparison.matched {
-        wanted.push(Wanted {
-            item: matched.item.clone(),
-            value: matched.value.clone(),
-            on: matched.machines.clone(),
-        });
-    }
-    for difference in &comparison.differences {
-        let value = |choice: usize| Some(difference.choices.get(choice)?.value.clone());
-        if let Answer::Use(chosen) = difference.answer {
-            let on = difference
-                .machines
-                .iter()
-                .filter_map(|held| Some((held.machine.clone(), value(held.choice)?)));
-            wanted.extend(value(chosen).map(|value| Wanted {
-                item: difference.item.clone(),
-                value,
-                on: on.collect(),
-            }));
-            continue;
-        }
-        // Kept separate: nothing to say, unless a value is shared already.
-        let row = overview.row(&difference.item);
-        if row.shared == Shared::Separate {
-            continue;
-        }
-        let keep = row
-            .machines
-            .iter()
-            .filter(|held| held.standing == Standing::Unanswered)
-            .filter_map(|held| Some((held, daemons.get(&held.machine)?, held.keep()?)));
-        for (held, daemon, params) in keep {
-            if let Err(why) = daemon.override_setting(&params).await {
-                unfinished.push(Unfinished {
-                    machine: held.machine.clone(),
-                    setting: difference.label.clone(),
-                    left: Left::Refused(why),
-                });
-            }
-        }
-    }
-    for wanted in &wanted {
-        let settled = use_on(overview, daemons, wanted).await;
-        unfinished.extend(settled.into_iter().filter_map(|settled| {
+    let unfinished = |machine: MachineId, item: &SettingKey, left: Left| Unfinished {
+        machine,
+        item: item.clone(),
+        setting: label(item),
+        left,
+    };
+    let matched = agreed.matched.iter().map(|matched| Wanted {
+        item: matched.item.clone(),
+        value: matched.value.clone(),
+        on: matched.machines.clone(),
+    });
+    let chosen = agreed.differences.iter().filter_map(|difference| {
+        let Answer::Use(chosen) = difference.answer else {
+            return None;
+        };
+        let machines = difference.machines.iter();
+        Some(Wanted {
+            item: difference.item.clone(),
+            value: difference.choices.get(chosen)?.value.clone(),
+            on: machines
+                .map(|held| (held.machine.clone(), held.value.clone()))
+                .collect(),
+        })
+    });
+    let used = matched.chain(chosen).map(|wanted| async move {
+        let settled = use_on(overview, daemons, &wanted).await;
+        settled
+            .into_iter()
             // Only those compared have an answer to carry out.
-            wanted
-                .on
-                .iter()
-                .any(|(machine, _)| *machine == settled.machine)
-                .then_some(())?;
-            Some(Unfinished {
-                machine: settled.machine,
-                setting: label(&wanted.item),
-                left: settled.left?,
-            })
-        }));
-    }
-    unfinished
+            .filter(|settled| wanted.on.iter().any(|(id, _)| *id == settled.machine))
+            .filter_map(|settled| Some(unfinished(settled.machine, &wanted.item, settled.left?)))
+            .collect::<Vec<_>>()
+    });
+    let separate = agreed
+        .differences
+        .iter()
+        .filter(|difference| difference.answer == Answer::KeepSeparate);
+    let kept = separate.map(|kept| async move {
+        let refused = keep_separate(overview, daemons, kept).await;
+        refused
+            .into_iter()
+            .map(|(machine, why)| unfinished(machine, &kept.item, Left::Refused(why)))
+            .collect::<Vec<_>>()
+    });
+    let (used, kept) = join(join_all(used), join_all(kept)).await;
+    used.into_iter().chain(kept).flatten().collect()
 }

@@ -14,8 +14,8 @@ use futures::future::join_all;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
 use rho_ui_core::{
     shared_setup::{
-        sync, AfterStop, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending, Reach,
-        Reading, Refusal, Stopped, Trouble, Unfinished,
+        plain, sync, AfterStop, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending,
+        Reach, Reading, Refusal, Standing, Stopped, Trouble, Unfinished,
     },
     Daemon, DaemonError,
 };
@@ -55,6 +55,8 @@ pub(crate) enum Leftover {
         machine: MachineId,
         settings: Vec<SharedString>,
     },
+    /// It had stopped already, so nothing was put back.
+    StoppedBefore { machine: MachineId },
     /// These settings, by label, aren't in use there yet, and why.
     NotSynced {
         machine: MachineId,
@@ -81,6 +83,7 @@ pub(crate) struct SharedSetup {
     /// is halfway, so it doesn't show.
     busy: bool,
     leftovers: Vec<Leftover>,
+    unfinished: Vec<Unfinished>,
     run: Task<()>,
     _subscriptions: [Subscription; 2],
 }
@@ -109,6 +112,7 @@ impl SharedSetup {
                 last: BTreeMap::new(),
                 busy: false,
                 leftovers: Vec::new(),
+                unfinished: Vec::new(),
                 run: Task::ready(()),
                 _subscriptions: [
                     cx.observe(rho_settings, |this: &mut Self, _, cx| this.follow(cx)),
@@ -233,7 +237,7 @@ impl SharedSetup {
                 self.last.insert(machine.clone(), reading.clone());
                 Reach::Read(reading)
             }
-            Err(error) => Reach::Unreadable(error.to_string()),
+            Err(error) => Reach::Unreadable(plain(&error.to_string())),
         };
         cx.notify();
         held.reading
@@ -261,7 +265,11 @@ impl SharedSetup {
 
     fn reach(&self, machine: &MachineId, machines: &Machines) -> Reach {
         if let Some(held) = self.connected.get(machine) {
-            return held.reach.clone();
+            let mut reach = held.reach.clone();
+            if let (Reach::Read(reading), Some(links)) = (&mut reach, machines.links_of(machine)) {
+                reading.set_links(links);
+            }
+            return reach;
         }
         match machines.status(machine) {
             None | Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) => Reach::Loading,
@@ -275,9 +283,61 @@ impl SharedSetup {
         self.busy
     }
 
-    /// What the last run left undone.
-    pub(crate) fn leftovers(&self) -> &[Leftover] {
-        &self.leftovers
+    /// What isn't done, as `overview` has it: what the last run left, as long
+    /// as that holds, and what waits on a machine that syncs. Nothing once
+    /// the feature is off and no machine syncs.
+    pub(crate) fn leftovers(&self, overview: &Overview, cx: &App) -> Vec<Leftover> {
+        let syncs = !overview.syncing().is_empty();
+        if !Self::is_on(cx) && !syncs {
+            return Vec::new();
+        }
+        let still_syncs = |id: &MachineId| {
+            let held = overview.machines().iter().find(|held| held.id == *id);
+            held.is_none_or(|held| held.reach.reading().is_none_or(Reading::is_syncing))
+        };
+        let holds = |left: &&Leftover| match left {
+            Leftover::StillSyncing { machine, .. } => still_syncs(machine),
+            _ => true,
+        };
+        let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
+        if Self::is_on(cx) && syncs && !self.busy {
+            leftovers.extend(not_synced(self.waiting(overview)));
+        }
+        leftovers
+    }
+
+    /// The settings a machine that syncs doesn't use yet: those it says so
+    /// of now, and those the last run couldn't set, unless they are since.
+    fn waiting(&self, overview: &Overview) -> Vec<Unfinished> {
+        let mut waiting = Vec::new();
+        for row in overview.rows() {
+            for (machine, held) in overview.machines().iter().zip(&row.machines) {
+                let left = match &held.standing {
+                    Standing::ApprovalRequired => Some(Left::ApprovalRequired),
+                    // It is on its way.
+                    Standing::Pending(Pending::NotThere) | Standing::Synced => None,
+                    Standing::Pending(why) => Some(Left::Pending(why.clone())),
+                    _ => {
+                        let mut last = self.unfinished.iter();
+                        last.find(|last| last.machine == held.machine && last.item == row.item)
+                            .map(|last| last.left.clone())
+                    }
+                };
+                let label = machine
+                    .reach
+                    .reading()
+                    .map(|reading| reading.label(&row.item));
+                if let (Some(left), Some(setting)) = (left, label) {
+                    waiting.push(Unfinished {
+                        machine: held.machine.clone(),
+                        item: row.item.clone(),
+                        setting,
+                        left,
+                    });
+                }
+            }
+        }
+        waiting
     }
 
     /// Has every machine that syncs stop, as the person confirmed: those
@@ -297,6 +357,7 @@ impl SharedSetup {
             .collect();
         self.busy = true;
         self.leftovers.clear();
+        self.unfinished.clear();
         self.run = cx.spawn(async move |this, cx| {
             let stops = asked
                 .into_iter()
@@ -308,7 +369,7 @@ impl SharedSetup {
             let _ = this.update(cx, |this, cx| {
                 for (machine, stopped) in stopped {
                     this.leftovers
-                        .extend(leftover(&machine, stopped, &overview));
+                        .extend(leftover(&machine, stopped, after, &overview));
                 }
                 this.finish(cx);
             });
@@ -334,17 +395,18 @@ impl SharedSetup {
         let daemons = self.daemons();
         self.busy = true;
         self.leftovers.clear();
+        self.unfinished.clear();
         self.run = cx.spawn(async move |this, cx| {
             let synced = sync(&names, &daemons, &agreed).await;
             let _ = this.update(cx, |this, cx| {
-                this.leftovers = match synced {
-                    Ok(unfinished) => not_synced(unfinished),
-                    Err(NotSynced::Changed) => vec![Leftover::Changed],
-                    Err(NotSynced::Failed { machine, error }) => vec![Leftover::Failed {
-                        machine,
-                        why: error.to_string().into(),
-                    }],
-                };
+                match synced {
+                    Ok(unfinished) => this.unfinished = unfinished,
+                    Err(NotSynced::Changed) => this.leftovers = vec![Leftover::Changed],
+                    Err(NotSynced::Failed { machine, error }) => {
+                        let why = plain(&error.to_string()).into();
+                        this.leftovers = vec![Leftover::Failed { machine, why }];
+                    }
+                }
                 this.finish(cx);
             });
         });
@@ -372,11 +434,14 @@ impl SharedSetup {
 fn leftover(
     machine: &MachineId,
     stopped: Result<Stopped, DaemonError>,
+    after: AfterStop,
     overview: &Overview,
 ) -> Option<Leftover> {
     let machine = machine.clone();
     match stopped {
-        Ok(Stopped::Before) => None,
+        Ok(Stopped::Before) => {
+            (after == AfterStop::Previous).then_some(Leftover::StoppedBefore { machine })
+        }
         Ok(Stopped::Now { kept }) if kept.is_empty() => None,
         Ok(Stopped::Now { kept }) => {
             let held = overview.machines().iter().find(|held| held.id == machine);
@@ -389,7 +454,7 @@ fn leftover(
         }
         Err(error) => Some(Leftover::StillSyncing {
             machine,
-            why: error.to_string().into(),
+            why: plain(&error.to_string()).into(),
         }),
     }
 }
@@ -401,6 +466,7 @@ fn not_synced(unfinished: Vec<Unfinished>) -> Vec<Leftover> {
         machine,
         setting,
         left,
+        ..
     } in unfinished
     {
         let why = left_words(&left);
@@ -431,6 +497,6 @@ fn left_words(left: &Left) -> SharedString {
     match left {
         Left::ApprovalRequired => "Approval required".into(),
         Left::Pending(why) | Left::Refused(Refusal::Unusable(why)) => pending(why),
-        Left::Refused(refusal) => refusal.to_string().into(),
+        Left::Refused(refusal) => plain(&refusal.to_string()).into(),
     }
 }

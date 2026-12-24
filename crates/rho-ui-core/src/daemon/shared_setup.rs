@@ -5,9 +5,9 @@
 
 use rho_protocol::{
     methods::{
-        self, SharedFollowParams, SharedGetParams, SharedItem, SharedMoved, SharedOnlyHereParams,
-        SharedSetParams, SharedSetup, SharedStartParams, SharedStatus, SharedStopParams,
-        SharedWriter,
+        self, SharedFollowParams, SharedGetParams, SharedItem, SharedMoved as Moved,
+        SharedOnlyHereParams, SharedSetParams, SharedSetup, SharedStartParams, SharedStatus,
+        SharedStopParams, SharedWriter,
     },
     ClientError, ConfigSchemaParams, DaemonFeature, ErrorCode, SettingKey,
 };
@@ -15,36 +15,12 @@ use rho_protocol::{
 use super::{Daemon, DaemonError, DaemonInfo};
 use crate::shared_setup::{pending, Pending, Reading};
 
-/// What changed since the person saw it, so that their answer isn't one to
-/// what holds now.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Moved {
-    /// The value for all machines.
-    Shared,
-    /// The machine's own value.
-    Local,
-    /// What the shared value would let agents do there.
-    Allows,
-    /// Something this client doesn't know.
-    Unknown,
-}
-
-impl From<SharedMoved> for Moved {
-    fn from(moved: SharedMoved) -> Self {
-        match moved {
-            SharedMoved::Shared => Self::Shared,
-            SharedMoved::Local => Self::Local,
-            SharedMoved::Allows => Self::Allows,
-            _ => Self::Unknown,
-        }
-    }
-}
-
 /// Why a machine didn't take a shared value or one of its own. Nothing was
 /// written then.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refusal {
-    /// It isn't as the person saw it: show the new state, and ask again.
+    /// It isn't as the person saw it, and which part: show the new state,
+    /// and ask again.
     #[error("The settings changed. Check them again.")]
     Moved(Moved),
     /// The value can't be used there, and why.
@@ -201,7 +177,7 @@ fn refusal(error: ClientError) -> Refusal {
         match error.error_code() {
             Some(ErrorCode::ConfigConflict) => {
                 let moved = data.and_then(|data| serde_json::from_value(data).ok());
-                return Refusal::Moved(moved.map_or(Moved::Unknown, |m: SharedMoved| m.into()));
+                return Refusal::Moved(moved.unwrap_or(Moved::Unknown));
             }
             Some(ErrorCode::InvalidParams) => {
                 let status = data.and_then(|data| serde_json::from_value(data).ok());

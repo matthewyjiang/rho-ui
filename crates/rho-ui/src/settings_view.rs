@@ -1134,6 +1134,7 @@ const APP_PAGES: usize = 5;
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
 const MACHINES_PAGE: usize = 2;
+const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
 const PROVIDERS_PAGE: usize = APP_PAGES + 1;
 const WORKTREES_PAGE: usize = APP_PAGES + 3;
 

@@ -11,7 +11,7 @@ Switch it on under [**Settings → Experimental**](./settings#experimental), the
 Rho UI compares the machines you tick. Settings that match are synced from then on. For each one that differs, choose a value for all the machines, or **Keep separate**. Nothing changes until you confirm the list of changes.
 
 - **A machine that is asleep can't be compared.** Add it later under **Edit…**.
-- **A machine with a [restricted link](./machine-access) starts unticked.** Tick it to let it take part: it then gets the same settings as the others.
+- **A machine with a [restricted link](./machine-access), or none, starts unticked.** Tick it to give it the same settings now. Later changes reach it only once the link lets both sides do everything.
 
 ## What syncs
 
