@@ -13,7 +13,7 @@ use rho_protocol::{
 };
 use tokio::sync::watch;
 
-use super::ConversationModel;
+use super::{ConversationModel, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
 
 /// The setting that caps how many agents run at once.
 const AGENT_CAP: &str = "behavior.agent_concurrency";
@@ -104,6 +104,58 @@ fn permission_classifier() -> SettingSpec {
         ),
         Applies::NextSession,
     )
+}
+
+/// The settings a daemon with [`SharedSettings::Served`] has besides: a
+/// group of two, and two more kinds of value.
+fn shared_specs() -> [SettingSpec; 4] {
+    let percent = SettingKind::Integer {
+        min: 1,
+        max: Some(100),
+        unit: Some(IntegerUnit::Percent),
+    };
+    let agent = ("agent", None);
+    [
+        spec(
+            COMPACT_THRESHOLD,
+            percent.clone(),
+            Some(SettingValue::Integer(85)),
+            agent,
+            (
+                "Compact threshold",
+                "Percent of the context window that starts a compaction.",
+            ),
+            Applies::NextTurn,
+        ),
+        spec(
+            COMPACT_TARGET,
+            percent,
+            Some(SettingValue::Integer(50)),
+            agent,
+            ("Compact target", "Must be below the threshold."),
+            Applies::NextTurn,
+        ),
+        spec(
+            "questionnaire.timeout_seconds",
+            SettingKind::Integer {
+                min: 0,
+                max: None,
+                unit: Some(IntegerUnit::Seconds),
+            },
+            Some(SettingValue::Integer(300)),
+            agent,
+            ("Questionnaire timeout", "How long a form waits."),
+            Applies::NextSession,
+        ),
+        spec(
+            "git.worktree_from_remote",
+            SettingKind::Bool,
+            Some(SettingValue::Bool(true)),
+            agent,
+            ("Start worktrees from the remote", ""),
+            Applies::Immediately,
+        ),
+    ]
 }
 
 /// rho's own settings as the fake describes them: three pages, with every
@@ -218,6 +270,9 @@ pub(super) struct FakeConfig {
     writers: Vec<Option<ConfigWriter>>,
     /// How many `rho/config/get` requests it answered.
     reads: usize,
+    /// Tells the clients that read the shared settings of any change to the
+    /// file or to what is shared.
+    shared_changed: watch::Sender<()>,
 }
 
 impl FakeConfig {
@@ -227,6 +282,7 @@ impl FakeConfig {
         model: ConversationModel,
         cap: AgentCap,
         classifier: PermissionClassifier,
+        shared: SharedSettings,
     ) -> Self {
         let unlimited = match cap {
             AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
@@ -235,6 +291,9 @@ impl FakeConfig {
         let mut schema = agent_schema(cap);
         if classifier == PermissionClassifier::Listed {
             schema.settings.push(permission_classifier());
+        }
+        if shared == SharedSettings::Served {
+            schema.settings.extend(shared_specs());
         }
         let schema = ConfigSchemaAnswer::new(schema, unlimited);
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
@@ -269,6 +328,7 @@ impl FakeConfig {
             state,
             writers: Vec::new(),
             reads: 0,
+            shared_changed: watch::Sender::new(()),
         }
     }
 
@@ -333,6 +393,65 @@ impl FakeConfig {
         }
         let revision = self.write(values, params.writer);
         Ok(ConfigSetResponse { revision })
+    }
+
+    /// Each setting, and the change that would make it as it is.
+    pub(super) fn changes(&self) -> Vec<(SettingSpec, SettingChange)> {
+        let state = self.state.borrow();
+        self.schema
+            .schema
+            .settings
+            .iter()
+            .filter_map(|spec| {
+                let entry = state.values.get(&spec.key)?;
+                let key = spec.key.clone();
+                let change = match (&entry.source, &entry.value) {
+                    (ValueSource::Global, Some(value)) => SettingChange::Set {
+                        key,
+                        value: value.clone(),
+                    },
+                    _ => SettingChange::Reset { key },
+                };
+                Some((spec.clone(), change))
+            })
+            .collect()
+    }
+
+    /// What `change` leaves its setting at.
+    pub(super) fn effect(&self, change: &SettingChange) -> Option<SettingValue> {
+        match change {
+            SettingChange::Set { value, .. } => Some(value.clone()),
+            SettingChange::Reset { key } => {
+                let mut specs = self.schema.schema.settings.iter();
+                specs.find(|spec| spec.key == *key)?.default.clone()
+            }
+        }
+    }
+
+    /// Writes `changes` as the daemon itself does for a shared value.
+    pub(super) fn write_changes(&mut self, changes: Vec<SettingChange>) {
+        let mut values = self.state.borrow().values.clone();
+        for change in changes {
+            let entry = SettingEntry {
+                value: self.effect(&change),
+                source: match change {
+                    SettingChange::Set { .. } => ValueSource::Global,
+                    SettingChange::Reset { .. } => ValueSource::Default,
+                },
+            };
+            values.insert(change.key().clone(), entry);
+        }
+        self.write(values, None);
+    }
+
+    /// Hears of every change to the file or to what is shared.
+    pub(super) fn shared_changed(&self) -> watch::Receiver<()> {
+        self.shared_changed.subscribe()
+    }
+
+    /// Says that what is shared changed.
+    pub(super) fn tell_shared(&self) {
+        self.shared_changed.send_replace(());
     }
 
     /// Sets `key` to `value` as a hand edit of the file does.
@@ -410,6 +529,7 @@ impl FakeConfig {
             values,
             errors: Vec::new(),
         }));
+        self.tell_shared();
         revision
     }
 

@@ -474,6 +474,7 @@ mod service;
 mod usage;
 pub use service::StreamPart;
 mod sessions;
+mod shared;
 mod shell;
 mod skills;
 pub use skills::SkillMethods;
@@ -543,6 +544,8 @@ use secrets::FakeSecrets;
 pub use secrets::StoredSecretCopies;
 use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
+use shared::FakeShared;
+pub use shared::{FileTrouble, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
 pub use started::StartedRuntimes;
 use started::{HeldChange, StartedChoice};
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
@@ -873,6 +876,9 @@ pub struct Script {
     pub skills: SkillMethods,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
+    /// Whether the daemon can keep its settings the same as other machines',
+    /// or is from before that.
+    pub shared_settings: SharedSettings,
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
@@ -4402,6 +4408,8 @@ struct State {
     /// Which machine it is, and what it knows of the others it is linked
     /// with.
     mesh: mesh::FakeMesh,
+    /// The settings it shares with them.
+    shared: FakeShared,
     /// What it says of its machine's `rho mcp serve`; `None` for a daemon
     /// from before `rho/mcp/get`.
     mcp_serve: Option<rho_protocol::McpGetResponse>,
@@ -4588,6 +4596,7 @@ impl State {
                 script.conversation_model,
                 script.agent_cap,
                 script.permission_classifier,
+                script.shared_settings,
             ),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
@@ -4618,6 +4627,7 @@ impl State {
             commands: commands::FakeCommands::new(&script),
             devices: devices::FakeDevices::new(script.devices, script.host),
             mesh: mesh::FakeMesh::new(script.mesh),
+            shared: FakeShared::new(script.shared_settings),
             mcp_serve: None,
             restart_at_prompt: false,
             version: match script.host {

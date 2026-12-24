@@ -1,0 +1,235 @@
+//! What a person is asked before machines sync: which settings they have in
+//! common, and one value for each of the others, or none.
+
+use rho_protocol::{methods::SharedValue, SettingKey};
+
+use super::{Overview, Reading, Shared, Standing};
+use crate::MachineId;
+
+/// Several machines' settings, compared.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Comparison {
+    /// The labels of the settings that do the same on every machine.
+    pub matching: Vec<String>,
+    /// The others, each with its [`Answer`].
+    pub differences: Vec<Difference>,
+    pub(super) matched: Vec<Matched>,
+}
+
+/// A setting, or a group that changes together, that does the same on every
+/// machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Matched {
+    pub(super) item: SettingKey,
+    /// One machine's value, or the shared one.
+    pub(super) value: SharedValue,
+    /// What each machine has, which may name a default another leaves unset.
+    pub(super) machines: Vec<(MachineId, SharedValue)>,
+}
+
+/// A setting, or a group that changes together, that differs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    /// The setting's key, or the one that leads its group.
+    pub item: SettingKey,
+    /// Its label.
+    pub label: String,
+    /// What each machine that knows the setting has.
+    pub machines: Vec<MachineValue>,
+    /// The values to choose from, each once.
+    pub choices: Vec<Choice>,
+    /// What the person chose.
+    pub answer: Answer,
+}
+
+/// What one machine has of a [`Difference`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineValue {
+    /// Which machine.
+    pub machine: MachineId,
+    /// Its name.
+    pub name: String,
+    /// Its value, in [`Difference::choices`].
+    pub choice: usize,
+}
+
+/// A value of a [`Difference`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// It in words.
+    pub text: String,
+    pub(super) value: SharedValue,
+}
+
+/// What a person wants for a [`Difference`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Answer {
+    /// Each machine keeps its own.
+    #[default]
+    KeepSeparate,
+    /// This one of [`Difference::choices`] on every machine.
+    Use(usize),
+}
+
+/// One line of what the answers change on a machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// The setting.
+    pub label: String,
+    /// What the machine has.
+    pub from: String,
+    /// What it gets.
+    pub to: String,
+}
+
+/// What the answers change on one machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MachineChanges {
+    /// Which machine.
+    pub machine: MachineId,
+    /// Its name.
+    pub name: String,
+    /// At least one.
+    pub changes: Vec<Change>,
+}
+
+impl Comparison {
+    /// Compares the machines of `overview` that were read, whether or not
+    /// they sync yet. Left out are a setting only one of them knows, and an
+    /// override someone chose, which has its answer.
+    pub fn new(overview: &Overview) -> Self {
+        let mut comparison = Self::default();
+        for row in overview.rows() {
+            let held: Vec<(&super::Machine, &Reading, &SharedValue)> = overview
+                .machines()
+                .iter()
+                .zip(&row.machines)
+                .filter(|(_, held)| held.standing != Standing::Override)
+                .filter_map(|(machine, held)| {
+                    Some((machine, machine.reach.reading()?, held.local()?))
+                })
+                .collect();
+            let [(_, first, _), _, ..] = held.as_slice() else {
+                continue;
+            };
+            let mut values: Vec<&SharedValue> = Vec::new();
+            let machines: Vec<MachineValue> = held
+                .iter()
+                .map(|(machine, reading, value)| {
+                    let same = |known: &&SharedValue| reading.specs.same(known, value);
+                    let choice = values.iter().position(same).unwrap_or_else(|| {
+                        values.push(value);
+                        values.len() - 1
+                    });
+                    MachineValue {
+                        machine: machine.id.clone(),
+                        name: machine.name.clone(),
+                        choice,
+                    }
+                })
+                .collect();
+            let shared = match &row.shared {
+                Shared::Value(side) => Some(&side.value),
+                Shared::Separate | Shared::Conflict(_) => None,
+            };
+            let is_shared =
+                |value: &&SharedValue| shared.is_none_or(|shared| first.specs.same(shared, value));
+            if let ([value], true) = (values.as_slice(), values.iter().all(is_shared)) {
+                let labels = row.members.iter().map(|member| first.label(member));
+                comparison.matching.extend(labels);
+                comparison.matched.push(Matched {
+                    item: row.item,
+                    value: shared.unwrap_or(value).clone(),
+                    machines: held
+                        .iter()
+                        .map(|(machine, _, value)| (machine.id.clone(), (*value).clone()))
+                        .collect(),
+                });
+                continue;
+            }
+            // One that only a machine not compared has.
+            if let Some(shared) =
+                shared.filter(|shared| !values.iter().any(|v| first.specs.same(v, shared)))
+            {
+                values.push(shared);
+            }
+            let choices = values
+                .iter()
+                .map(|value| Choice {
+                    text: first.specs.text(&row.item, value, &values),
+                    value: (*value).clone(),
+                })
+                .collect();
+            comparison.differences.push(Difference {
+                label: first.label(&row.item),
+                item: row.item,
+                machines,
+                choices,
+                answer: Answer::default(),
+            });
+        }
+        comparison
+    }
+
+    /// Takes over the answers of `before`, an earlier comparison, to each
+    /// difference that still reads as the person saw it; whether every
+    /// answer that changes something could be kept.
+    pub fn keep_answers(&mut self, before: &Self) -> bool {
+        for difference in &mut self.differences {
+            let seen = before.differences.iter().find(|seen| {
+                seen.item == difference.item
+                    && seen.machines == difference.machines
+                    && seen.choices == difference.choices
+            });
+            if let Some(seen) = seen {
+                difference.answer = seen.answer;
+            }
+        }
+        before
+            .differences
+            .iter()
+            .filter(|seen| seen.answer != Answer::KeepSeparate)
+            .all(|seen| {
+                self.differences
+                    .iter()
+                    .any(|kept| kept.item == seen.item && kept.answer == seen.answer)
+            })
+    }
+
+    /// What the answers change, machine by machine; one that nothing changes
+    /// on is left out.
+    pub fn changes(&self) -> Vec<MachineChanges> {
+        let mut changed: Vec<MachineChanges> = Vec::new();
+        for difference in &self.differences {
+            let Answer::Use(chosen) = difference.answer else {
+                continue;
+            };
+            let Some(to) = difference.choices.get(chosen) else {
+                continue;
+            };
+            for held in &difference.machines {
+                let Some(from) = difference
+                    .choices
+                    .get(held.choice)
+                    .filter(|_| held.choice != chosen)
+                else {
+                    continue;
+                };
+                let change = Change {
+                    label: difference.label.clone(),
+                    from: from.text.clone(),
+                    to: to.text.clone(),
+                };
+                match changed.iter_mut().find(|m| m.machine == held.machine) {
+                    Some(machine) => machine.changes.push(change),
+                    None => changed.push(MachineChanges {
+                        machine: held.machine.clone(),
+                        name: held.name.clone(),
+                        changes: vec![change],
+                    }),
+                }
+            }
+        }
+        changed
+    }
+}

@@ -1,0 +1,309 @@
+//! One value for all machines, as a person chose it on screen: publishing
+//! it, passing it on, and using it on the machines the screen named.
+
+use std::collections::BTreeMap;
+
+use futures::future::join_all;
+use rho_protocol::{
+    methods::{
+        SharedFollowParams, SharedItem, SharedRecord, SharedSetParams, SharedStatus, SharedWriter,
+    },
+    ModelSelection, SettingKey, SettingValue,
+};
+
+use super::{
+    allows, current, pending, rules::Specs, seen, Allows, Effect, Moved, Overview, Pending, Reach,
+    Refusal, SharedValue,
+};
+use crate::{Daemon, DaemonError, MachineId};
+
+/// The machines' connections, by the client's name for each.
+pub type Daemons = BTreeMap<MachineId, Daemon>;
+
+/// A value a person chose for all machines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wanted {
+    /// The setting's key, or the one that leads its group.
+    pub item: SettingKey,
+    /// The value of the whole group.
+    pub value: SharedValue,
+    /// The machines the screen said would change to it, each with the value
+    /// the person saw there. Any other keeps an override it has.
+    pub on: Vec<(MachineId, SharedValue)>,
+}
+
+/// How a machine came out of [`use_on`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settled {
+    /// Which machine.
+    pub machine: MachineId,
+    /// The setting as it stands there now, for [`super::Reading::take`];
+    /// `None` when the machine didn't say.
+    pub item: Option<SharedItem>,
+    /// What keeps the value from being in use there; `None` once it is.
+    pub left: Option<Left>,
+}
+
+/// What keeps a machine from using the value a person chose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Left {
+    /// It would allow more there than the screen said: a person must see
+    /// what, and agree.
+    ApprovalRequired,
+    /// It is waiting, and why.
+    Pending(Pending),
+    /// The machine refused.
+    Refused(Refusal),
+}
+
+/// One machine that syncs and answers, with the setting as it last said.
+struct Party<'a> {
+    machine: &'a MachineId,
+    daemon: &'a Daemon,
+    writer: SharedWriter,
+    item: SharedItem,
+    specs: &'a Specs,
+}
+
+impl Party<'_> {
+    /// Takes in `record`, unless the machine has it.
+    async fn deliver(&mut self, record: &SharedRecord) -> Result<(), DaemonError> {
+        if self.item.records.iter().any(|held| held.covers(record)) {
+            return Ok(());
+        }
+        self.item = self
+            .daemon
+            .share(&SharedSetParams::Deliver {
+                writer: self.writer.clone(),
+                record: record.clone(),
+            })
+            .await?;
+        Ok(())
+    }
+
+    /// Whether every change it holds is one of `known`, or older.
+    fn holds_only(&self, known: &[SharedRecord]) -> bool {
+        self.item
+            .records
+            .iter()
+            .all(|held| known.iter().any(|record| record.covers(held)))
+    }
+}
+
+/// Makes `wanted` the value for all machines that sync, and has the machines
+/// it names use it. Every machine of `overview` that syncs and answers is in
+/// the result; those that don't answer hear of it from the others.
+///
+/// Nothing is written over what the person didn't see: a change, a value or
+/// an effect that isn't as `overview` and `wanted` have it is
+/// [`Refusal::Moved`], or [`Left::ApprovalRequired`] for an effect.
+pub async fn use_on(overview: &Overview, daemons: &Daemons, wanted: &Wanted) -> Vec<Settled> {
+    let mut parties = parties(overview, daemons, &wanted.item);
+    let shared: Vec<SharedRecord> = {
+        let held = overview.machines().iter().filter_map(|machine| {
+            let item = machine.reach.reading()?.item(&wanted.item)?;
+            Some(&item.records)
+        });
+        current(held.flatten()).into_iter().cloned().collect()
+    };
+    let holds = !shared.is_empty() && shared.iter().all(|record| record.value == wanted.value);
+    let known = if holds {
+        shared
+    } else {
+        match publish(&mut parties, &shared, wanted).await {
+            Ok(record) => vec![record],
+            Err(why) => {
+                return parties
+                    .into_iter()
+                    .map(|party| Settled {
+                        machine: party.machine.clone(),
+                        item: Some(party.item),
+                        left: Some(Left::Refused(why.clone())),
+                    })
+                    .collect()
+            }
+        }
+    };
+    let settled = parties
+        .into_iter()
+        .map(|party| settle(party, &known, wanted));
+    join_all(settled).await
+}
+
+fn parties<'a>(overview: &'a Overview, daemons: &'a Daemons, key: &SettingKey) -> Vec<Party<'a>> {
+    let machines = overview.machines().iter();
+    machines
+        .filter_map(|machine| {
+            let Reach::Read(reading) = &machine.reach else {
+                return None;
+            };
+            reading.trouble().is_none().then_some(())?;
+            let item = reading.item(key).cloned();
+            Some(Party {
+                machine: &machine.id,
+                daemon: daemons.get(&machine.id)?,
+                writer: reading.setup.writer.clone()?,
+                // One that doesn't know the setting still passes it on.
+                item: item.unwrap_or_else(|| {
+                    SharedItem::new(key.clone(), None, Vec::new(), SharedStatus::Separate)
+                }),
+                specs: &reading.specs,
+            })
+        })
+        .collect()
+}
+
+/// Has one of `parties` stamp the wanted value over the changes in `shared`,
+/// and returns the new change. It must hold those changes first, as Rho
+/// refuses an edit made over others than it holds.
+async fn publish(
+    parties: &mut [Party<'_>],
+    shared: &[SharedRecord],
+    wanted: &Wanted,
+) -> Result<SharedRecord, Refusal> {
+    let has_it = |party: &Party<'_>| {
+        let local = party.item.local.as_ref();
+        local.is_some_and(|local| local.value == wanted.value)
+    };
+    let at = parties
+        .iter()
+        .position(has_it)
+        .or_else(|| parties.iter().position(|party| party.item.local.is_some()));
+    let party = at
+        .and_then(|at| parties.get_mut(at))
+        .ok_or(Refusal::Unusable(Pending::UpdateRequired))?;
+    for record in shared {
+        party.deliver(record).await?;
+    }
+    if !party.holds_only(shared) {
+        return Err(Refusal::Moved(Moved::Shared));
+    }
+    let local = party.item.local.clone();
+    let edit = SharedSetParams::Edit {
+        writer: party.writer.clone(),
+        item: wanted.item.clone(),
+        seen: seen(&party.item),
+        value: wanted.value.clone(),
+        local: local.filter(|local| local.value == wanted.value),
+    };
+    party.item = match party.daemon.share(&edit).await {
+        Err(DaemonError::Conflict(_)) => return Err(Refusal::Moved(Moved::Shared)),
+        item => item?,
+    };
+    let mut records = party.item.records.iter();
+    records
+        .find(|record| record.writer == party.writer && record.value == wanted.value)
+        .cloned()
+        .ok_or(Refusal::Moved(Moved::Shared))
+}
+
+/// Passes `known`, the wanted value's changes, to `party`, and has it use the
+/// value if `wanted` names it.
+async fn settle(mut party: Party<'_>, known: &[SharedRecord], wanted: &Wanted) -> Settled {
+    let left = match bring(&mut party, known, wanted).await {
+        Ok(left) => left,
+        Err(why) => Some(Left::Refused(why)),
+    };
+    Settled {
+        machine: party.machine.clone(),
+        item: Some(party.item),
+        left,
+    }
+}
+
+async fn bring(
+    party: &mut Party<'_>,
+    known: &[SharedRecord],
+    wanted: &Wanted,
+) -> Result<Option<Left>, Refusal> {
+    for record in known {
+        party.deliver(record).await?;
+    }
+    if !party.holds_only(known) {
+        return Err(Refusal::Moved(Moved::Shared));
+    }
+    if party.item.status == SharedStatus::Following {
+        return Ok(None);
+    }
+    let Some((_, shown)) = wanted
+        .on
+        .iter()
+        .find(|(machine, _)| machine == party.machine)
+    else {
+        return Ok(waits(&party.item));
+    };
+    let Some(local) = party.item.local.clone() else {
+        return Ok(Some(Left::Pending(Pending::UpdateRequired)));
+    };
+    if local.value != *shown {
+        return Err(Refusal::Moved(Moved::Local));
+    }
+    let agreed = match allows(&party.item, &wanted.value) {
+        Allows::Effects(effects) => effects,
+        Allows::Unknown | Allows::UpdateRequired => {
+            let why = pending(&party.item.status).unwrap_or(Pending::UpdateRequired);
+            return Ok(Some(Left::Pending(why)));
+        }
+    };
+    let was_shown = |effect: &Effect| says(party.specs, shown, &wanted.value, effect);
+    if !agreed.iter().all(was_shown) {
+        return Ok(Some(Left::ApprovalRequired));
+    }
+    let follow = SharedFollowParams::new(
+        party.writer.clone(),
+        wanted.item.clone(),
+        party.item.records.clone(),
+        local,
+        agreed,
+    );
+    party.item = party.daemon.follow_shared(&follow).await?;
+    Ok(waits(&party.item))
+}
+
+/// What `item` says keeps the shared value out of use, if anything.
+fn waits(item: &SharedItem) -> Option<Left> {
+    match &item.status {
+        SharedStatus::Following => None,
+        SharedStatus::ApprovalRequired => Some(Left::ApprovalRequired),
+        status => Some(Left::Pending(pending(status).unwrap_or(Pending::NotThere))),
+    }
+}
+
+/// Whether "from `before` to `after`", as the screen put it, says all of
+/// `effect`. One that comes from another setting, or from how a model is
+/// signed in to, isn't on the screen.
+fn says(specs: &Specs, before: &SharedValue, after: &SharedValue, effect: &Effect) -> bool {
+    let of = |value: &SharedValue, key: &SettingKey| {
+        let change = value.iter().find(|change| change.key() == key)?;
+        specs.effect(change).cloned()
+    };
+    let text = |value: &SharedValue, key: &SettingKey| match of(value, key) {
+        Some(SettingValue::Text(text)) => Some(text),
+        _ => None,
+    };
+    let model = |value: &SharedValue, key: &SettingKey| match of(value, key) {
+        Some(SettingValue::Model(model)) => Some(model),
+        _ => None,
+    };
+    match effect {
+        Effect::Mode { key, from, to } => {
+            text(before, key).as_ref() == Some(from) && text(after, key).as_ref() == Some(to)
+        }
+        Effect::Classifier {
+            key,
+            from: Some(from),
+            to: Some(to),
+        } => {
+            let named = |value: &SharedValue, model_named: &ModelSelection| {
+                model(value, key).as_ref() == Some(model_named)
+            };
+            let reasoning = SettingKey::new(format!("{key}.reasoning"));
+            let reasons = from.reasoning == to.reasoning
+                || (text(before, &reasoning) == from.reasoning
+                    && text(after, &reasoning) == to.reasoning);
+            named(before, &from.model) && named(after, &to.model) && reasons && from.auth == to.auth
+        }
+        Effect::Endpoint { key, from, to } => text(before, key) == *from && text(after, key) == *to,
+        _ => false,
+    }
+}

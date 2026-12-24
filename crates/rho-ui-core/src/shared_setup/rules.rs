@@ -1,0 +1,186 @@
+//! Which of several machines' changes hold, whether two values do the same,
+//! and how a value reads.
+
+use std::cmp::Ordering;
+
+use rho_protocol::{
+    methods::{same_shared_effect, SharedRecord, SharedValue},
+    SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
+};
+
+use crate::agent_settings::{no_cap, selection_name, unit_label, IntegerUnit, ModelSelection};
+
+/// The changes of `records` that no other one covers, each once: one, or
+/// more when machines changed a setting apart.
+pub(super) fn current<'a>(
+    records: impl IntoIterator<Item = &'a SharedRecord>,
+) -> Vec<&'a SharedRecord> {
+    let mut current: Vec<&SharedRecord> = Vec::new();
+    for record in records {
+        if !current.iter().any(|held| held.covers(record)) {
+            current.retain(|held| !record.covers(held));
+            current.push(record);
+        }
+    }
+    current
+}
+
+/// What one machine's Rho says its settings are.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Specs(pub(super) Vec<SettingSpec>);
+
+impl Specs {
+    pub(super) fn spec(&self, key: &SettingKey) -> Option<&SettingSpec> {
+        self.0.iter().find(|spec| spec.key == *key)
+    }
+
+    /// Where Rho lists `key`; a setting it doesn't know comes last.
+    pub(super) fn place(&self, key: &SettingKey) -> usize {
+        self.0
+            .iter()
+            .position(|spec| spec.key == *key)
+            .unwrap_or(self.0.len())
+    }
+
+    /// The setting's label, or its key when this Rho doesn't know it.
+    pub(super) fn label(&self, key: &SettingKey) -> String {
+        self.spec(key)
+            .map_or_else(|| plain(key.as_str()), |spec| plain(&spec.label))
+    }
+
+    /// The value `change` leaves the setting at: a reset leaves the
+    /// default, or none.
+    pub(super) fn effect<'a>(&'a self, change: &'a SettingChange) -> Option<&'a SettingValue> {
+        match change {
+            SettingChange::Set { value, .. } => Some(value),
+            SettingChange::Reset { key } => self.spec(key)?.default.as_ref(),
+        }
+    }
+
+    /// Whether `a` and `b`, two values of one group, do the same, as one
+    /// that names a default and one that resets to it do.
+    pub(super) fn same(&self, a: &SharedValue, b: &SharedValue) -> bool {
+        same_shared_effect(a, b, &self.0)
+    }
+
+    /// `value` of the group `item` as it reads beside `others`: the leading
+    /// setting, then each other one on which they differ, as in
+    /// `85%, target 50%`.
+    pub(super) fn text(
+        &self,
+        item: &SettingKey,
+        value: &SharedValue,
+        others: &[&SharedValue],
+    ) -> String {
+        let theirs = |key: &SettingKey| {
+            others
+                .iter()
+                .filter_map(|other| other.iter().find(|change| change.key() == key))
+                .filter_map(|change| self.effect(change))
+                .collect::<Vec<_>>()
+        };
+        let one = |change: &SettingChange| self.one(change, &theirs(change.key()));
+        let differs = |change: &SettingChange| {
+            others.iter().any(|other| {
+                other
+                    .iter()
+                    .find(|theirs| theirs.key() == change.key())
+                    .is_none_or(|theirs| self.effect(theirs) != self.effect(change))
+            })
+        };
+        let group = self.label(item);
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(leading) = value.iter().find(|change| change.key() == item) {
+            parts.push(one(leading));
+        }
+        for change in value
+            .iter()
+            .filter(|change| change.key() != item && differs(change))
+        {
+            let label = member_label(&group, &self.label(change.key()));
+            parts.push(format!("{label} {}", one(change)));
+        }
+        parts.join(", ")
+    }
+
+    fn one(&self, change: &SettingChange, others: &[&SettingValue]) -> String {
+        let Some(value) = self.effect(change) else {
+            return "Not set".to_owned();
+        };
+        let kind = self.spec(change.key()).map(|spec| &spec.kind);
+        let text = match (value, kind) {
+            (SettingValue::Bool(true), _) => "On".to_owned(),
+            (SettingValue::Bool(false), _) => "Off".to_owned(),
+            (value, Some(SettingKind::Integer { .. })) if *value == no_cap() => "No cap".to_owned(),
+            (SettingValue::Integer(number), Some(SettingKind::Integer { unit, .. })) => {
+                number_text(*number, *unit)
+            }
+            (SettingValue::Integer(number), _) => number.to_string(),
+            (SettingValue::Text(text), Some(SettingKind::Choice { choices })) => choices
+                .iter()
+                .find(|choice| choice.value == *text)
+                .map_or_else(|| text.clone(), |choice| choice.label.clone()),
+            (SettingValue::Text(text), _) => text.clone(),
+            (SettingValue::Model(model), _) => model_text(model, others),
+        };
+        plain(&text)
+    }
+}
+
+/// A model by its own name, or with its provider beside another provider's
+/// of that name.
+fn model_text(model: &ModelSelection, others: &[&SettingValue]) -> String {
+    let ModelSelection::Rho { model: name, .. } = model else {
+        return selection_name(model);
+    };
+    let ambiguous = others.iter().any(|other| {
+        matches!(other, SettingValue::Model(other @ ModelSelection::Rho { model: theirs, .. })
+            if theirs == name && other != model)
+    });
+    if ambiguous {
+        selection_name(model)
+    } else {
+        name.clone()
+    }
+}
+
+fn number_text(number: u64, unit: Option<IntegerUnit>) -> String {
+    match unit {
+        Some(IntegerUnit::Percent) => format!("{number}%"),
+        Some(IntegerUnit::Seconds) if number >= 60 && number.is_multiple_of(60) => {
+            format!("{} min", number / 60)
+        }
+        unit => match unit.and_then(unit_label) {
+            Some(unit) => format!("{number} {unit}"),
+            None => number.to_string(),
+        },
+    }
+}
+
+/// `label` after its group's own: `target` for `Compact target` beside
+/// `Compact threshold`.
+fn member_label(group: &str, label: &str) -> String {
+    let shared = group
+        .split(' ')
+        .zip(label.split(' '))
+        .take_while(|(a, b)| a.cmp(b) == Ordering::Equal)
+        .count();
+    let rest: Vec<&str> = label.split(' ').skip(shared).collect();
+    if rest.is_empty() {
+        label.to_lowercase()
+    } else {
+        rest.join(" ").to_lowercase()
+    }
+}
+
+/// `text`, which another machine wrote, on one line, without the characters
+/// that would reorder what stands beside it.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_whitespace() { ' ' } else { c })
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        })
+        .collect()
+}
