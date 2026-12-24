@@ -336,7 +336,7 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     ui.click("sync-settings-sync");
     ui.settle();
     shots(&mut ui, "confirm-bypass");
-    let says = format!("All machines are in Bypass. {BYPASS_ALLOWS}");
+    let says = format!("These machines are already in Bypass. {BYPASS_ALLOWS}");
     assert_eq!(ui.label("sync-bypass"), Some(says));
     ui.click("sync-settings-confirm");
     ui.wait_until("the machines synced again", |window, _, _| {

@@ -901,7 +901,7 @@ fn ask_to_sync(
             .iter()
             .all(|machine| machine.is_some_and(Machine::is_in_bypass));
         let mode = if already {
-            "All machines are in Bypass."
+            "These machines are already in Bypass."
         } else {
             "Permission mode for all machines: Bypass."
         };
