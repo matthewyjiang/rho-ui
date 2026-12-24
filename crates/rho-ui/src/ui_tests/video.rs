@@ -1,4 +1,5 @@
 use super::*;
+use crate::desktop::Handed;
 use rho_ui_core::fake_daemon::StreamPart;
 
 const BARS: &[u8] = include_bytes!("../../../rho-ui-media/tests/bars.mp4");
@@ -66,8 +67,85 @@ fn video_in_a_reply() {
     released(&mut ui);
     ui.click("video-play");
     ui.wait_until("missing file", |w, _, _| is_visible(w, "video-error"));
-    ui.act(|w, _| assert!(is_visible(w, "video-missing")));
+    ui.act(|w, _| assert!(is_visible(w, "video-missing") && !is_visible(w, "video-open")));
     ui.shot("missing");
+}
+
+/// A clip that can't be played opens in the system's app, but only as the
+/// MP4 it is in the end: a reply can name a link to a program too.
+#[test]
+fn a_refused_video_opens_in_another_app() {
+    let _turn = turn();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    let clip = folder.join("bars.mp4");
+    std::fs::write(&clip, b"nothing to play").unwrap();
+    let mut ui = replied("video-elsewhere", &folder, REPLY);
+    ui.click("video-play");
+    ui.wait_until("refused", |w, _, _| is_visible(w, "video-open"));
+    ui.shot("refused");
+    assert_eq!(opened_elsewhere(&mut ui), clip);
+    #[cfg(unix)]
+    {
+        let real = folder.join("real.mp4");
+        std::fs::rename(&clip, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &clip).unwrap();
+        assert_eq!(opened_elsewhere(&mut ui), real);
+        let program = folder.join("program.sh");
+        std::fs::rename(&real, &program).unwrap();
+        std::fs::remove_file(&clip).unwrap();
+        std::os::unix::fs::symlink(&program, &clip).unwrap();
+        let before = link_menu::notices(&mut ui);
+        ui.click("video-open");
+        ui.poll(
+            WAIT,
+            "why it doesn't open",
+            |ui| link_menu::notices(ui) > before,
+            Harness::labels_seen,
+        );
+        assert!(ui.handed.borrow().is_empty(), "a program doesn't open");
+    }
+}
+
+/// Clicks the way out of a clip that can't be played: the file it opens.
+fn opened_elsewhere(ui: &mut Harness) -> std::path::PathBuf {
+    let handed = Rc::clone(&ui.handed);
+    ui.click("video-open");
+    ui.poll(
+        WAIT,
+        "the clip handed to its app",
+        |ui| {
+            ui.frame();
+            !handed.borrow().is_empty()
+        },
+        Harness::labels_seen,
+    );
+    match &handed.take()[..] {
+        [Handed::File(path)] => path.clone(),
+        other => panic!("one file opened: {other:?}"),
+    }
+}
+
+/// A session in `folder` whose one turn ended with `reply`.
+fn replied(name: &'static str, folder: &std::path::Path, reply: &str) -> Harness {
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        name,
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Given(folder.to_owned())),
+            ..Machines::default()
+        },
+    );
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("stream", |s| s.state() != &RunState::Idle);
+    ui.fake()
+        .stream(&SessionId::from("new-1"), StreamPart::Done(reply));
+    ui.wait_for_session("the reply", |s| s.state() == &RunState::Idle);
+    ui.settle();
+    ui
 }
 
 /// A video whose row a selection keeps drawn out of view pauses there, and
@@ -82,25 +160,8 @@ fn a_video_pauses_out_of_view() {
     let dir = tempfile::tempdir().unwrap();
     let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
     std::fs::write(folder.join("bars.mp4"), LONG).unwrap();
-    let daemon = FakeDaemon::start(Script::default());
-    keep(&daemon, &["s1"]);
-    let mut ui = Harness::open_with(
-        "video-held",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            dir: Some(LaunchDir::Given(folder)),
-            ..Machines::default()
-        },
-    );
-    new_session_with(&mut ui, "stream");
-    ui.wait_for_session("stream", |s| s.state() != &RunState::Idle);
     let reply = format!("{REPLY}\n\n{}", "Under the video.\n\n".repeat(400));
-    let reply = reply.trim_end();
-    ui.fake()
-        .stream(&SessionId::from("new-1"), StreamPart::Done(reply));
-    ui.wait_for_session("the reply", |s| s.state() == &RunState::Idle);
-    ui.settle();
+    let mut ui = replied("video-held", &folder, reply.trim_end());
     let to_top = |ui: &mut Harness| {
         let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
         ui.cx
@@ -354,12 +415,23 @@ fn video_on_a_bridge() {
     }
     ui.click("video-close");
     released(&mut ui);
+
+    // One that can't be played opens as a copy, not as its local namesake.
+    std::fs::write(folder.join("bars.mp4"), b"nothing to play").unwrap();
+    ui.click("video-play");
+    ui.wait_until("refused", |w, _, _| is_visible(w, "video-open"));
+    ui.shot("refused");
+    let copy = opened_elsewhere(&mut ui);
+    assert_eq!(std::fs::read(copy).unwrap(), b"nothing to play");
+    ui.click("video-close");
+
+    let read = bridge.asked("rho/fs/read");
     bridge.swallow("rho/fs/read");
     ui.click("video-play");
     ui.wait_until("blocked remote read", |_, _, _| {
-        bridge.asked("rho/fs/read") == 3
+        bridge.asked("rho/fs/read") == read + 1
     });
     ui.click("session-local-motion");
     released(&mut ui);
-    assert_eq!(bridge.asked("rho/fs/read"), 3);
+    assert_eq!(bridge.asked("rho/fs/read"), read + 1);
 }
