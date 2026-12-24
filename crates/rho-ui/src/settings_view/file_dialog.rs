@@ -418,7 +418,8 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         self.phase = Phase::Editing(read, None);
     }
 
-    /// The file as the text was read from it.
+    /// The file as the text was read from it, or as the user agreed to
+    /// replace it since: what the next save goes over.
     fn base(&self) -> Option<&FileText<R>> {
         match &self.phase {
             Phase::Editing(base, _) | Phase::Rereading(base, ..) | Phase::Saving(base) => {
@@ -617,7 +618,8 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             return;
         }
         // Whether this lands or not, the user goes on from the version they
-        // agreed to replace. A file made anew ends its lines as the old did.
+        // agreed to replace. A file made anew keeps the old one's text here,
+        // to end its lines as that did.
         let base = FileText {
             text: over.text.clone().or(base.text),
             revision: over.revision.clone(),
@@ -690,7 +692,9 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
         if self.exit.is_closed() {
             let why = match refused {
                 Unsaved::Refused(why) => why.clone(),
-                Unsaved::Changed | Unsaved::Unanswered => "The file changed.".into(),
+                Unsaved::Changed | Unsaved::Unanswered => {
+                    "It changed after you opened it, or another Rho is changing it.".into()
+                }
             };
             failure::tell("Couldn't save the file", why, window, cx);
         }
