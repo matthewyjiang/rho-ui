@@ -417,11 +417,17 @@ impl SharedSetup {
     /// Ends a run: every machine is read again, as any may have changed.
     fn finish(&mut self, cx: &mut Context<'_, Self>) {
         self.busy = false;
+        self.refresh(cx);
+        cx.notify();
+    }
+
+    /// Reads every machine again. Rho looks at `config.toml` only when asked,
+    /// so nobody hears of an edit by hand until then.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<'_, Self>) {
         let machines: Vec<MachineId> = self.connected.keys().cloned().collect();
         for machine in &machines {
             self.read(machine, cx);
         }
-        cx.notify();
     }
 
     /// Whether the person switched the feature on.

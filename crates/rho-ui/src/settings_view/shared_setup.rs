@@ -82,6 +82,7 @@ impl SharedSetupFields {
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let setup = SharedSetup::shared(machines, rho_settings, cx);
+        setup.update(cx, SharedSetup::refresh);
         let subscription = cx.observe(&setup, |this, _, cx| {
             this.compare_again(cx);
             cx.notify();

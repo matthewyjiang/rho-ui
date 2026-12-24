@@ -894,7 +894,8 @@ pub enum DaemonEvent {
     AgentSettingsChanged(AgentSettingsChanged),
     /// What [`Daemon::shared_setup`] answers changed: a setting of the
     /// machine, what it shares, or with which machines. Sent once it was
-    /// read; read it again.
+    /// read; read it again. An edit of `config.toml` by hand counts from when
+    /// anything next has Rho read the file.
     SharedSetupChanged,
     /// What the user must do to finish a login [`Daemon::login`] started:
     /// open a page, and for a device code enter the code there.
