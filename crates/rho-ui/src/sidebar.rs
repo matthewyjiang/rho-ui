@@ -810,6 +810,19 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    /// [`Self::set_saved`] with the sessions remembered of `machine`, whose
+    /// daemon has yet to list them.
+    pub(crate) fn set_remembered(
+        &mut self,
+        machine: &MachineId,
+        listing: SessionListing,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.set_saved(machine, listing, cx);
+        self.list.list_awaited(machine);
+        self.rebuild(cx);
+    }
+
     /// `machine`'s daemon refused to list its saved sessions: see
     /// [`SessionList::list_refused`].
     pub(crate) fn list_refused(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {

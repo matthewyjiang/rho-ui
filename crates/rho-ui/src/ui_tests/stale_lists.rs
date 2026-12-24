@@ -67,7 +67,7 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
 #[test]
 fn a_session_list_refused_once_is_read_again_quietly() {
     let (local, remote) = (restore::machine(), restore::machine());
-    let state = restore::saved(&local, &remote);
+    let state = restore::saved_unlisted(&local, &remote);
     remote.fail_session_lists(1);
     let mut ui = restore::launch(&local, &remote, &state);
     advance_until(&mut ui, JobFeed::POLL, "the last session reopened", |ui| {

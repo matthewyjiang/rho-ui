@@ -115,6 +115,16 @@ const ADDED: &str = "
         text TEXT NOT NULL,
         UNIQUE (machine, path)
     ) STRICT;
+
+    -- Each session `daemon` last listed on `machine`, as JSON, to show until
+    -- it lists them again; see crate::app::remembered.
+    CREATE TABLE IF NOT EXISTS listed_sessions (
+        machine TEXT NOT NULL,
+        daemon TEXT NOT NULL,
+        session TEXT NOT NULL,
+        entry TEXT NOT NULL,
+        PRIMARY KEY (machine, daemon, session)
+    ) STRICT;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows

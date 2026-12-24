@@ -53,6 +53,16 @@ impl SessionMark {
         }
     }
 
+    /// What [`Self::from_wire`] reads as this mark.
+    pub(super) fn to_wire(self) -> rho_protocol::SessionMark {
+        match self {
+            Self::Done { at } => rho_protocol::SessionMark::Done { at },
+            Self::Snoozed { until } => rho_protocol::SessionMark::Snoozed { until },
+            Self::Pinned { at } => rho_protocol::SessionMark::Pinned { at },
+            Self::Kept { at } => rho_protocol::SessionMark::Kept { at },
+        }
+    }
+
     /// The mark a daemon saves for `new` at `at`, in Unix seconds, or
     /// `None` for a kind this client does not know: what a client shows
     /// from when it asks until its daemon answers with its own stamp.

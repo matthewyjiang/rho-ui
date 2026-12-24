@@ -8,7 +8,7 @@ title: Where things are kept
 | --- | --- | --- |
 | Settings | `~/.config/rho-ui/settings` | `%APPDATA%\rho-ui\config\settings` |
 | [Custom themes](./custom-themes) | `~/.config/rho-ui/themes/` | `%APPDATA%\rho-ui\config\themes\` |
-| What it remembers: projects, the sidebar's layout and filter | `~/.local/state/rho-ui/state.sqlite3` | `%APPDATA%\rho-ui\state\state.sqlite3` |
+| What it remembers: projects, the sidebar's layout and filter, each machine's last session list | `~/.local/state/rho-ui/state.sqlite3` | `%APPDATA%\rho-ui\state\state.sqlite3` |
 | Copies of remote files opened in a local app, deleted after a day | `~/.cache/rho-ui/opened/` | `%LOCALAPPDATA%\rho-ui\cache\opened\` |
 
 On Linux and macOS these follow `XDG_CONFIG_HOME`, `XDG_STATE_HOME` and `XDG_CACHE_HOME` when set. Pinned, settled and snoozed marks aren't here: each machine's Rho daemon keeps them.

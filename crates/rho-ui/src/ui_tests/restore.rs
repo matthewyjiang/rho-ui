@@ -39,12 +39,20 @@ pub(super) fn saved(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
     state
 }
 
+/// [`saved`], by a rho-ui that remembered no list, so the session waits for
+/// the daemon's.
+pub(super) fn saved_unlisted(local: &FakeDaemon, remote: &FakeDaemon) -> StateDb {
+    let state = saved(local, remote);
+    state.execute("DELETE FROM listed_sessions", []);
+    state
+}
+
 /// The same ID can appear locally before the saved machine answers.
 /// Only an explicit message may attach, and it waits for that attach.
 #[test]
 fn the_last_session_replays_without_joining() {
     let (local, remote) = (machine(), machine());
-    let state = saved(&local, &remote);
+    let state = saved_unlisted(&local, &remote);
     remote.hold(Answers::SessionLists);
     let mut ui = launch(&local, &remote, &state);
     ui.wait_until("local duplicate", |window, _, _| {
@@ -134,7 +142,7 @@ fn a_page_that_reloads_is_as_it_was() {
 #[test]
 fn a_draft_wins_over_late_restore() {
     let (local, remote) = (machine(), machine());
-    let state = saved(&local, &remote);
+    let state = saved_unlisted(&local, &remote);
     remote.hold(Answers::SessionLists);
     let mut ui = launch(&local, &remote, &state);
     ui.wait_until("waiting on box", |_, _, _| {

@@ -103,6 +103,7 @@ pub(crate) mod hook_trust;
 mod hooks_config;
 mod jobs;
 mod join;
+mod kept;
 mod limits;
 mod marks;
 mod mcp;
@@ -691,6 +692,7 @@ pub struct SessionSummary {
     cwd: PathBuf,
     added_dirs: Vec<PathBuf>,
     title: Option<String>,
+    first_message: Option<String>,
     updated_at: u64,
     agent: Option<String>,
     parent: Option<SessionId>,
@@ -707,7 +709,8 @@ impl SessionSummary {
             id: session.session.into(),
             cwd: session.cwd,
             added_dirs: session.added_dirs,
-            title: session.title.or(session.first_user_message),
+            title: session.title,
+            first_message: session.first_user_message,
             updated_at: session.updated_at,
             agent: None,
             parent: None,
@@ -750,7 +753,12 @@ impl SessionSummary {
     /// rho's title for the session, or until it has one, its first prompt
     /// on one line.
     pub fn title(&self) -> Option<&str> {
-        self.title.as_deref()
+        self.title.as_deref().or(self.first_message.as_deref())
+    }
+
+    /// Gives it `title`, as its daemon just did.
+    pub fn set_title(&mut self, title: String) {
+        self.title = Some(title);
     }
 
     /// When the session was last saved, in Unix seconds.
@@ -792,6 +800,13 @@ impl SessionSummary {
     /// while it has no mark, and from a daemon that keeps none.
     pub fn mark(&self) -> Option<SessionMark> {
         self.mark
+    }
+
+    /// Gives it the mark `new`, as its daemon just did, at `now` on this
+    /// machine's clock, but no earlier than its last save: the daemon's
+    /// clock, which dates that, may be ahead.
+    pub fn set_mark(&mut self, new: &rho_protocol::NewSessionMark, now: u64) {
+        self.mark = SessionMark::stamped(new, now.max(self.updated_at)).or(self.mark);
     }
 
     /// What runs the session's turns; `None` from a rho before 3.10, which
