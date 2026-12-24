@@ -92,7 +92,7 @@ use crate::machines::MachineId;
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
-use crate::rho_settings::{LeadsRunOn, Loaded, RhoSettings};
+use crate::rho_settings::{LeadsRunOn, Loaded, Model, RhoSettings};
 use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
@@ -920,13 +920,28 @@ impl SessionSettings {
     /// levels they can reason at, and the modes they can open in.
     fn started_view(&self, started: &StartedSessionDefaults, cx: &App) -> started::Shown {
         let info = (started.runtime()).and_then(|runtime| self.runtime_info(runtime));
+        let on_rho = started.runtime() == Some(Runtime::Rho);
+        let classifier = self.classifier_model(cx);
+        let auto_chosen = on_rho && started.mode() == StartedMode::Chosen(PermissionMode::Auto);
         let mut modes = self.started_modes(started);
-        let lacks_classifier = self.started_lack_classifier(started, cx);
-        let auto_chosen = started.mode() == StartedMode::Chosen(PermissionMode::Auto);
-        // Auto stays listed while it is chosen, as rho lists it for a
-        // session's own.
-        if lacks_classifier && !auto_chosen {
+        if on_rho {
+            // The settings say when Auto can run, as that changes: rho's
+            // list was read as the panel opened, and before rho 3.32 has
+            // Auto either way. A chosen Auto stays, to show as the choice.
+            let offers_auto = auto_chosen
+                || match classifier {
+                    Model::Chosen => true,
+                    Model::Unchosen => false,
+                    Model::Unread => modes.contains(&PermissionMode::Auto),
+                };
             modes.retain(|mode| *mode != PermissionMode::Auto);
+            if offers_auto {
+                // Strictest first, as rho lists them.
+                let bypass = modes
+                    .iter()
+                    .position(|mode| *mode == PermissionMode::Bypass);
+                modes.insert(bypass.unwrap_or(modes.len()), PermissionMode::Auto);
+            }
         }
         started::Shown {
             defaults: started.clone(),
@@ -948,26 +963,22 @@ impl SessionSettings {
             }),
             levels: self.started_levels(started, cx),
             modes,
-            needs_classifier: lacks_classifier && auto_chosen,
+            needs_classifier: auto_chosen && classifier == Model::Unchosen,
         }
     }
 
-    /// Whether the sessions it starts run on rho's loop, and rho there has
-    /// no model for the classifier Auto needs. rho lists Auto among its
-    /// loop's modes all the same, then refuses it.
-    fn started_lack_classifier(&self, started: &StartedSessionDefaults, cx: &App) -> bool {
-        started.runtime() == Some(Runtime::Rho)
-            && self.config.as_ref().is_some_and(|config| {
-                let settings = config.settings.read(cx);
-                settings.lacks_classifier(&config.machine)
-            })
+    /// Whether rho on the session's machine has the classifier model Auto
+    /// needs.
+    fn classifier_model(&self, cx: &App) -> Model {
+        (self.config.as_ref()).map_or(Model::Unread, |config| {
+            config.settings.read(cx).classifier_model(&config.machine)
+        })
     }
 
-    /// The modes the sessions it starts can be chosen to open in: those
-    /// their runtime takes, as the daemon lists them. On the session's own
-    /// runtime, unless that is rho's loop, these are the session's, and so
-    /// they are where the daemon doesn't say. A session on rho's loop goes
-    /// on leaving Auto out if it opened with no classifier model.
+    /// The modes the runtime of the sessions it starts takes, as the daemon
+    /// lists them. On the session's own runtime, unless that is rho's loop,
+    /// these are the session's, and so they are where the daemon doesn't
+    /// say.
     fn started_modes(&self, started: &StartedSessionDefaults) -> Vec<PermissionMode> {
         let own = (self.shown.as_ref())
             .and_then(SessionOptions::permission_mode)

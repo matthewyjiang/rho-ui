@@ -22,8 +22,8 @@ use crate::machines::MachineId;
 /// until someone chooses one.
 const PERMISSION_CLASSIFIER: &str = "internal_agents.permission-classifier";
 
-/// Whether the machine's rho has a conversation model, which rho leaves
-/// unchosen until someone picks one.
+/// Whether the machine's rho has a model it leaves unchosen until someone
+/// picks one: the conversation's, or the permission classifier's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Model {
     /// Its daemon's settings haven't been read.
@@ -222,14 +222,22 @@ impl RhoSettings {
         }
     }
 
-    /// Whether `machine`'s rho is known to have no permission classifier
-    /// model, without which it runs nothing in Auto. Not while its settings
-    /// aren't read, don't load, or don't list the model.
-    pub(crate) fn lacks_classifier(&self, machine: &MachineId) -> bool {
-        matches!(
-            self.loaded(machine),
-            Some(Loaded::Ready(settings)) if is_unchosen(settings, PERMISSION_CLASSIFIER)
-        )
+    /// Whether `machine`'s rho has a permission classifier model, without
+    /// which it runs nothing in Auto: unread too while its settings don't
+    /// load or don't list the model.
+    pub(crate) fn classifier_model(&self, machine: &MachineId) -> Model {
+        let key = SettingKey::new(PERMISSION_CLASSIFIER);
+        match self.loaded(machine) {
+            Some(Loaded::Ready(settings))
+                if settings.spec(&key).is_some() && settings.errors().is_empty() =>
+            {
+                match settings.value(&key) {
+                    Some(_) => Model::Chosen,
+                    None => Model::Unchosen,
+                }
+            }
+            _ => Model::Unread,
+        }
     }
 
     /// Answers once `machine`'s settings are read, or won't be; `None` when

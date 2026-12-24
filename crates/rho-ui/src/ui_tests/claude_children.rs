@@ -160,16 +160,29 @@ fn a_claude_code_session_chooses_what_its_child_sessions_run_on() {
 /// Child sessions on rho's loop are offered Auto only while rho has a
 /// permission classifier model, which rho refuses it without, whichever of
 /// the two runs the session that starts them. Auto chosen before the model
-/// went stays, and says what it needs.
+/// went stays, and says what it needs. So it is on a rho before 3.32 too,
+/// which lists Auto either way.
 #[test]
 fn child_sessions_on_rho_are_offered_auto_only_with_a_classifier() {
-    offers_auto_with_a_classifier("claude-child-auto", Runtime::ClaudeCode);
-    offers_auto_with_a_classifier("rho-child-auto", Runtime::Rho);
+    offers_auto_with_a_classifier(
+        "claude-child-auto",
+        Runtime::ClaudeCode,
+        PermissionClassifier::Listed,
+    );
+    offers_auto_with_a_classifier(
+        "rho-child-auto",
+        Runtime::Rho,
+        PermissionClassifier::ListedWithAuto,
+    );
 }
 
-fn offers_auto_with_a_classifier(name: &'static str, starter: Runtime) {
+fn offers_auto_with_a_classifier(
+    name: &'static str,
+    starter: Runtime,
+    permission_classifier: PermissionClassifier,
+) {
     let script = Script {
-        permission_classifier: PermissionClassifier::Listed,
+        permission_classifier,
         ..delegating()
     };
     let mut ui = Harness::start(name, script);
@@ -219,6 +232,25 @@ fn offers_auto_with_a_classifier(name: &'static str, starter: Runtime) {
     ui.wait_until("what Auto needs", |window, _, _| is_visible(window, needs));
     settled_shots(&mut ui, "chosen");
     assert_eq!(mode_choices(&mut ui), with, "the choice stays listed");
+    for _ in 0..2 {
+        ui.act(|window, cx| window.press("escape", cx));
+        ui.settle();
+    }
+    ui.wait_until("the panel closed", |window, _, _| {
+        !is_visible(window, needs)
+    });
+    let lists = ui.fake().runtime_lists();
+    ui.click("config-panel");
+    ui.wait_for_daemon("the modes listed again", |fake| {
+        fake.runtime_lists() > lists
+    });
+    ui.click("config-scope-started");
+    ui.wait_until("what Auto needs again", |window, _, _| {
+        is_visible(window, needs)
+    });
+    ui.settle();
+    assert_eq!(mode_choices(&mut ui), with, "and once listed again");
+    settled_shots(&mut ui, "reopened");
     click_menu_item(&mut ui, "Plan");
     ui.wait_until("no more to say", |window, _, _| !is_visible(window, needs));
     assert_eq!(mode_choices(&mut ui), without);
