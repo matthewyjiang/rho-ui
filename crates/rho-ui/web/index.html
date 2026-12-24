@@ -180,32 +180,58 @@
         if (inputType === "deleteContentBackward" && !isComposing && at === end
           && value?.slice(0, at).endsWith("\r\n")) target.setSelectionRange(at - 2, at);
       }, true);
-      // GPUI's `register_input` compares its hidden text box before and after
-      // an on-screen keyboard's edit. Text typed over a selection that begins
-      // with the same letters loses them: GPUI takes them for unchanged, yet
-      // removes the whole selection. So this first tells it that the selection
-      // was removed, and the browser's own event then brings the text. For the
-      // first, properties laid over the text box's own make it read that way,
-      // as really changing it would restart the keyboard. Delete this once
-      // `register_input` keeps the letters.
-      let replaced;
-      addEventListener("beforeinput", ({ target, isComposing }) => {
-        const { value, selectionStart: start, selectionEnd: end } = target;
-        replaced = !isComposing && start < end ? { value, start, end } : undefined;
+      // GPUI gets two edits wrong that replace a range. Typed text loses the
+      // letters that it and the range both begin with (`register_input`), and
+      // composed text goes over GPUI's own selection, not over the word that the
+      // keyboard picked. Only for those, as it costs a second undo step, GPUI
+      // first hears that the range was removed. Properties laid over the text
+      // box's own make it read that way, as really changing it would restart the
+      // keyboard. Delete this once `gpui_platform_web`'s `events.rs` replaces the
+      // range that the browser does.
+      let known = []; // The selection GPUI last heard of.
+      let composes, held; // Whether a composition has edited; its text until then.
+      addEventListener("selectionchange", () => {
+        const { selectionStart, selectionEnd } = document.activeElement;
+        known = [selectionStart, selectionEnd];
       }, true);
-      addEventListener("input", ({ target, isComposing }) => {
-        if (!replaced || isComposing) return;
-        const { value: before, start, end } = replaced;
-        replaced = undefined;
-        const { value: after, selectionStart: caret } = target;
-        const removed = before.slice(0, start) + before.slice(end);
-        // Any other edit GPUI gets right, or isn't of the selection alone.
-        if (caret <= start || after[start] !== before[start]
-          || after.slice(0, start) + after.slice(caret) !== removed) return;
-        const shadow = { value: removed, selectionStart: start, selectionEnd: start };
-        for (const name in shadow) Object.defineProperty(target, name, { value: shadow[name], configurable: true });
-        target.dispatchEvent(new InputEvent("input"));
-        for (const name in shadow) delete target[name];
+      const reset = () => { composes = false; held = undefined; };
+      const tell = (target) => {
+        composes = true;
+        if (held !== undefined) target.dispatchEvent(new CompositionEvent("compositionupdate", { data: held }));
+      };
+      // In case a browser edits with no `beforeinput`, or one that hides that it composes.
+      addEventListener("input", ({ target, inputType }) => {
+        if (!composes && inputType === "insertCompositionText") tell(target);
+      }, true);
+      // WebKit deletes a range before `compositionstart`, so this can't wait for it.
+      addEventListener("compositionend", reset, true);
+      addEventListener("compositionstart", (event) => {
+        if (event.target === document) return;
+        reset();
+        // GPUI hears of no removal once it composes, which the first update
+        // tells it too. `src/web/start_word.rs` listens on the document.
+        event.stopPropagation();
+        document.dispatchEvent(new CompositionEvent("compositionstart"));
+      }, true);
+      addEventListener("compositionupdate", (event) => {
+        // Android's keyboards name the word that the caret is put in, in case
+        // they change it, and GPUI would type it. So this waits for an edit.
+        if (composes) return;
+        held = event.data;
+        event.stopPropagation();
+      }, true);
+      addEventListener("beforeinput", ({ target, data, isComposing }) => {
+        const { value, selectionStart: start, selectionEnd: end } = target;
+        const starts = isComposing && !composes;
+        const unheard = known[0] !== start || known[1] !== end;
+        const beginsAlike = !isComposing && data && data[0] === value[start];
+        if (start < end && (starts ? unheard : beginsAlike)) {
+          const removed = { value: value.slice(0, start) + value.slice(end), selectionStart: start, selectionEnd: start };
+          for (const name in removed) Object.defineProperty(target, name, { value: removed[name], configurable: true });
+          target.dispatchEvent(new InputEvent("input"));
+          for (const name in removed) delete target[name];
+        }
+        if (starts && data !== null) tell(target);
       }, true);
       const loading = document.getElementById("loading");
       try {
