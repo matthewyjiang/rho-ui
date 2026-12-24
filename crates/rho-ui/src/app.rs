@@ -71,7 +71,6 @@ pub(crate) use links::LINKS_POLL;
 mod opening;
 mod over;
 mod page;
-#[cfg(any(target_family = "wasm", test))]
 pub(crate) use page::Kept;
 pub(crate) use page::Tab;
 mod relist;
@@ -821,14 +820,19 @@ impl RhoApp {
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
         };
-        app.answer_notifications(window, cx);
+        app.start(window, cx);
+        app
+    }
+
+    /// Begins its work, once it is all there.
+    fn start(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.answer_notifications(window, cx);
         Self::keep_save_key(cx);
         // A page can open behind another, and nothing says so later.
         #[cfg(target_family = "wasm")]
-        app.focus_changed(Focus::of(window), cx);
-        app.sync_machines(window, cx);
-        app.resume(window, cx);
-        app
+        self.focus_changed(Focus::of(window), cx);
+        self.sync_machines(window, cx);
+        self.resume(window, cx);
     }
 
     /// Takes up what earlier runs left: the unsent messages, and the

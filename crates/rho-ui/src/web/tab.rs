@@ -1,6 +1,6 @@
-//! What this tab takes up again when it reloads: the messages not sent and
-//! what was on screen, in a state database of its own, kept in the tab's
-//! `sessionStorage`. Other tabs and the desktop app have theirs.
+//! What this tab takes up again when it reloads: the messages not sent, the
+//! text typed in files and what was on screen, in a state database of its
+//! own, kept in the tab's `sessionStorage`. Other tabs and the desktop app have theirs.
 
 use std::{
     cell::{Cell, RefCell},
@@ -106,8 +106,8 @@ fn open(window: &web_sys::Window) -> StateDb {
 }
 
 /// Marks that the app opens now, and has the tab keep all of its database as
-/// the page is hidden, or goes as it reloads, for as long as it is open. A phone may drop a hidden page
-/// without another word.
+/// the page is hidden, or goes as it reloads, for as long as it is open. A
+/// phone may drop a hidden page without another word.
 pub(super) fn listen(cx: &App) {
     let Some((window, document)) = web_sys::window().zip(document()) else {
         return;

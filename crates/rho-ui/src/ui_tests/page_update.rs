@@ -504,7 +504,7 @@ fn unsaved_file_text_holds_the_servers_restart() {
     page.ui.cx.update(|cx| {
         let files = app.read(cx).unsaved_files().clone();
         files.update(cx, |files, cx| {
-            files.forget_machine(&MachineId::local(), cx)
+            files.forget_machine(&MachineId::local(), cx);
         });
     });
     page.ui.cx.advance_clock(Duration::from_secs(1));

@@ -385,9 +385,8 @@ impl RhoApp {
     /// A server of another version answers: loads the page of that version,
     /// unless that was tried and gave this one again. It asks first where
     /// that costs text the user typed, or the new page couldn't say what was
-    /// lost, and
-    /// leaves it to the user in a browser that keeps nothing for the page,
-    /// its key included.
+    /// lost, and leaves it to the user in a browser that keeps nothing for the
+    /// page, its key included.
     fn load_updated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(page) = &mut self.page else {
             return;
