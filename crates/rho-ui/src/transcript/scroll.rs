@@ -786,6 +786,19 @@ impl Transcript {
         }
     }
 
+    /// Whether the view can lose `height` at its bottom, or gain any there,
+    /// and nothing in it moves: all that is loaded fits in the rest. `None`
+    /// if that takes laying out what is new first, which the next frame does.
+    pub(crate) fn has_room(&self, height: Pixels, cx: &App) -> Option<bool> {
+        let heights = self.scroll.heights.borrow();
+        if self.scroll.is_scrolled_up(cx)
+            || heights.total() + height > self.scroll.view().size.height
+        {
+            return Some(false);
+        }
+        heights.all_known().then_some(true)
+    }
+
     /// Goes to the end, as the button that jumps there does.
     pub(crate) fn jump_to_end(&self, cx: &mut App) {
         self.let_scroll();
