@@ -63,7 +63,7 @@ pub(crate) enum Hold {
     Messages,
     /// A page's files, which its tab can't keep.
     Files,
-    /// Text in a field of its own, which nothing keeps ([`crate::typed`]).
+    /// Typed text that would be lost, or is being saved ([`crate::typed`]).
     Text,
     /// A message's files are uploading.
     Upload,

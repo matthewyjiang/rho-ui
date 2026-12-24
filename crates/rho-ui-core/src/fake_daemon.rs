@@ -512,7 +512,9 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL};
+pub use host::{
+    HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL, RHO_WITHOUT_WRITE,
+};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
@@ -4649,6 +4651,7 @@ impl State {
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
+                HostMethods::NoWrite => RHO_WITHOUT_WRITE,
                 HostMethods::NoForges => RHO_WITHOUT_FORGES,
                 HostMethods::NoShell => RHO_WITHOUT_SHELL,
                 HostMethods::Missing => OLDER_RHO,

@@ -30,8 +30,8 @@ const LOOK_EVERY: Duration = Duration::from_secs(1);
 pub(crate) struct Tab {
     /// The page's own state database, which it finds again as it reloads.
     pub(crate) db: StateDb,
-    /// Has the tab keep all of that database, or what isn't attached where
-    /// that takes too much room.
+    /// Has the tab keep all of that database, or as much as it has room for
+    /// ([`Kept`]).
     pub(crate) keep: Rc<dyn Fn(&StateDb) -> Kept>,
     /// Loads the page anew, asking nothing.
     pub(crate) reload: Rc<dyn Fn()>,
@@ -47,13 +47,26 @@ pub(crate) enum Kept {
         expect(dead_code, reason = "only a browser has a tab")
     )]
     WithoutFiles,
+    /// All but that and the text typed in files.
+    #[cfg_attr(
+        not(any(target_family = "wasm", test)),
+        expect(dead_code, reason = "only a browser has a tab")
+    )]
+    WithoutEdits,
     /// Nothing new: the browser stores nothing for the page, or there is no
     /// room even for the text.
     Nothing,
 }
 
+impl Kept {
+    /// Whether it kept the text typed in files, if there was some.
+    pub(crate) fn has_edits(self) -> bool {
+        matches!(self, Self::All | Self::WithoutFiles)
+    }
+}
+
 /// How much there is for a tab to keep: how many attachments, of how many
-/// bytes, and how many times [`TEXT_STEP`] of text.
+/// bytes, and how many times [`TEXT_STEP`] of text, in messages and files.
 type Load = (usize, i64, i64);
 
 /// How much longer the text gets before the page tries the tab's room
@@ -160,6 +173,11 @@ impl RhoApp {
 
     /// Tells the server what its restart would cost this page.
     fn look(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.unsaved_files.read(cx).is_empty() {
+            // Tells them whether the tab has room, for `work_held`.
+            let held = self.unsent_held(cx);
+            self.keeps(&held, cx);
+        }
         let holds = [self.work_held(cx), self.page_held(cx)];
         let loses = Loses {
             hold: holds.into_iter().flatten().min(),
@@ -180,7 +198,7 @@ impl RhoApp {
     }
 
     /// What a page alone would lose in its server's restart.
-    fn page_held(&mut self, cx: &App) -> Option<Hold> {
+    fn page_held(&mut self, cx: &mut App) -> Option<Hold> {
         if self.reload_loses_messages(cx) {
             Some(Hold::Messages)
         } else if !self.keeps_files(cx) {
@@ -198,7 +216,7 @@ impl RhoApp {
 
     /// Whether something is typed that the tab can't keep, or that the
     /// version to load drops as it starts the tab's database over.
-    fn reload_loses_messages(&mut self, cx: &App) -> bool {
+    fn reload_loses_messages(&mut self, cx: &mut App) -> bool {
         let held = self.unsent_held(cx);
         held.messages > 0 && (self.empties_tab(cx) || self.keeps(&held, cx) == Kept::Nothing)
     }
@@ -208,7 +226,7 @@ impl RhoApp {
     }
 
     /// All that is typed and not sent, now that the database has it.
-    fn unsent_held(&mut self, cx: &App) -> Held {
+    fn unsent_held(&mut self, cx: &mut App) -> Held {
         self.save_unsent(cx);
         self.unsent.kept.held()
     }
@@ -235,16 +253,30 @@ impl RhoApp {
         (self.sessions.iter()).any(|open| open.view.read(cx).opens_with_files())
     }
 
-    /// Whether files are attached to a message that hasn't gone. A page
-    /// keeps small ones over a reload, but none once it closes, and a
-    /// browser doesn't say which it is about to do.
+    /// Whether files are attached to a message that hasn't gone, or a file
+    /// has edits not saved. A page keeps small ones over a reload, but none
+    /// once it closes, and a browser doesn't say which it is about to do.
     #[cfg(any(target_family = "wasm", test))]
     pub(crate) fn closing_loses_files(&self, cx: &App) -> bool {
-        !self.unsent_files(cx).is_empty() || self.opens_with_files(cx)
+        !self.unsent_files(cx).is_empty()
+            || self.opens_with_files(cx)
+            || !self.unsaved_files.read(cx).is_empty()
+    }
+
+    /// Takes what the page's tab just kept.
+    pub(crate) fn tab_kept(&self, kept: Kept, cx: &mut App) {
+        self.unsaved_files
+            .update(cx, |files, cx| files.tab_kept(kept, cx));
+    }
+
+    /// The files with unsaved text, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn unsaved_files(&self) -> &Entity<crate::unsaved_files::UnsavedFiles> {
+        &self.unsaved_files
     }
 
     /// Whether the page finds all that is attached again as it reloads.
-    fn keeps_files(&mut self, cx: &App) -> bool {
+    fn keeps_files(&mut self, cx: &mut App) -> bool {
         if self.opens_with_files(cx) || !self.unsent_files(cx).iter().all(Attached::is_kept) {
             return false;
         }
@@ -253,9 +285,11 @@ impl RhoApp {
     }
 
     /// What the tab keeps of what is unsent, `held`, tried once for as much.
-    fn keeps(&mut self, held: &Held, cx: &App) -> Kept {
+    fn keeps(&mut self, held: &Held, cx: &mut App) -> Kept {
         let bytes = held.attached.iter().map(|(_, bytes)| bytes).sum();
-        let load: Load = (held.attached.len(), bytes, held.text / TEXT_STEP);
+        let edits = i64::try_from(self.unsaved_files.read(cx).text_len()).unwrap_or(i64::MAX);
+        let text = held.text.saturating_add(edits);
+        let load: Load = (held.attached.len(), bytes, text / TEXT_STEP);
         let known = self.page.as_ref().and_then(|page| page.keeps);
         if let Some((_, kept)) = known.filter(|(of, _)| *of == load) {
             return kept;
@@ -268,9 +302,14 @@ impl RhoApp {
     }
 
     /// Writes what is typed now and has the tab keep it.
-    fn keep_in_tab(&mut self, cx: &App) -> Kept {
-        self.save_unsent(cx);
-        (self.page.as_ref()).map_or(Kept::All, |page| (page.tab.keep)(&self.own))
+    fn keep_in_tab(&mut self, cx: &mut App) -> Kept {
+        self.write_typed(cx);
+        let Some(page) = &self.page else {
+            return Kept::All;
+        };
+        let kept = (page.tab.keep)(&self.own);
+        self.tab_kept(kept, cx);
+        kept
     }
 
     /// The server restarts now: keeps what the page can, and tells the
@@ -316,7 +355,7 @@ impl RhoApp {
 
     /// Has the tab keep what it can, and says what the page won't find again
     /// as it reloads.
-    fn keep_and_list_lost(&mut self, cx: &App) -> Vec<SharedString> {
+    fn keep_and_list_lost(&mut self, cx: &mut App) -> Vec<SharedString> {
         let has_room = self.keep_in_tab(cx) == Kept::All;
         let kept = self.unsent.kept.held().attached;
         let left_out = kept.into_iter().map(|(name, _)| name);
@@ -363,6 +402,8 @@ impl RhoApp {
         page.leaves = true;
         page.looks = None;
         page.keeps = None;
+        // First, as it says whether the tab has room for the text in files.
+        let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
         let has_text = restart_loses_text(cx);
         let costs = if self.reload_loses_messages(cx) {
             let mut costs = vec!["messages you haven't sent".into()];
@@ -374,7 +415,6 @@ impl RhoApp {
             self.keep_and_list_lost(cx)
         };
         let costs = listed(&costs);
-        let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
         if is_kept && !has_text && (costs.is_empty() || !self.empties_tab(cx)) {
             self.load_anew(cx);
             return;
@@ -400,7 +440,7 @@ impl RhoApp {
     }
 
     /// Loads the page anew, which then says what it lost.
-    fn load_anew(&mut self, cx: &App) {
+    fn load_anew(&mut self, cx: &mut App) {
         self.own.set(Key::Reloaded, env!("CARGO_PKG_VERSION"));
         // Again, as saying so may itself take the last of the tab's room.
         for _ in 0..2 {

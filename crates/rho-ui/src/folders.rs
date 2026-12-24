@@ -335,6 +335,9 @@ pub(crate) const SHELL_RHO: &str = "3.12";
 /// The rho that first chooses the forge a pull request is on by its host.
 pub(crate) const FORGES_RHO: &str = "3.29";
 
+/// The rho that first saves a text file for rho-ui.
+pub(crate) const WRITE_RHO: &str = "3.32";
+
 /// Why a machine's files and folders, or its terminals, can't be reached
 /// through its daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -342,7 +345,7 @@ pub(crate) enum NoHost {
     /// Its daemon isn't connected.
     Unconnected,
     /// Its rho is from before the rho the feature `needs`, [`HOST_RHO`],
-    /// [`SHELL_RHO`] or [`FORGES_RHO`]: the machine, by its label, and the version it runs.
+    /// [`SHELL_RHO`], [`FORGES_RHO`] or [`WRITE_RHO`]: the machine, by its label, and the version it runs.
     Older {
         machine: SharedString,
         version: SharedString,
@@ -370,6 +373,16 @@ pub(crate) enum ReadError {
     NoHost(NoHost),
     /// Its daemon's host call failed.
     Host(HostError),
+}
+
+impl ReadError {
+    /// Whether the connection is what failed, not the file.
+    pub(crate) fn is_away(&self) -> bool {
+        match self {
+            Self::NoHost(why) => *why == NoHost::Unconnected,
+            Self::Host(why) => why.loses_answer(),
+        }
+    }
 }
 
 impl From<NoHost> for ReadError {

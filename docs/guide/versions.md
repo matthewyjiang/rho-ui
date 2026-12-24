@@ -4,11 +4,10 @@ title: Rho versions
 
 Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
-For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
+For Rho 3.1 to 3.13, see [Older Rho versions](./versions-older).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
-| 3.13 | An orchestrator counts as done once it reports done with all its pull requests merged. A message from another session, or one Rho wrote, shows apart from yours. |
 | 3.14 | Done status. Background work that ended while Rho UI was closed. |
 | 3.15 | **Settings → Agents**. |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
@@ -26,7 +25,7 @@ For Rho 3.1 to 3.12, see [Older Rho versions](./versions-older).
 | 3.29 | Commenting on, merging, and marking pull requests ready or draft. **Settings → Source control**. [GitHub Enterprise and other forges](./source-control). **Settings → Prompts**, for your [global instructions and prompt templates](./prompts), which [copying settings](./machines#copying-settings) copies too. [No cap](./child-session-settings#the-agent-budget) on concurrent agents. |
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
-| 3.32 | [Kiro](./kiro). It and Devin need [switching on](./settings#experimental). Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. |
+| 3.32 | [Kiro](./kiro). It and Devin need [switching on](./settings#experimental). [Editing files](./files-and-changes). Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. An edit's changed lines when you reopen a session, if Rho 3.32 or later ran the edit. |
 | 3.33 | [Sync settings](./sync-settings), which keeps settings the same on several machines. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.

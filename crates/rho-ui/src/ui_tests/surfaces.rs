@@ -60,11 +60,11 @@ fn scroll(
 /// until the form's check passes, and while a number field holds text
 /// that is not a number, which stays out of the data model. What the user
 /// types and picks reaches the session with the button's event. The form
-/// stays in the transcript, usable, after its turn folds; a later call
-/// that changes it changes its controls, and it says so once the session
+/// stays in the transcript and reopens when its turn ends;
+/// a later call changes it and lets it send again. It says so once the session
 /// refuses an action from it.
 #[test]
-fn a_form_sends_what_the_user_entered_and_stays_usable() {
+fn a_form_sends_once_until_the_turn_ends_or_the_form_changes() {
     let mut ui = Harness::start("surface-form", Script::default());
     let (name, deploy) = (control("deploy", "name"), control("deploy", "deploy"));
     new_session_with(&mut ui, "ui");
@@ -149,20 +149,34 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
         !is_visible(window, "step-1") && is_visible(window, name.clone())
     });
 
+    ui.act(|window, _| assert!(is_enabled(window, &deploy)));
     widen(&mut ui, &session);
+    ui.wait_until("the answer receipt", |window, _, _| {
+        window.find(deploy.clone()).label() == Some("Deploy, sent")
+    });
+    let cancel = control("deploy", "cancel");
+    ui.act(|window, _| {
+        assert!(!is_enabled(window, &deploy));
+        assert!(!is_enabled(window, &cancel));
+    });
+    shots(&mut ui, "sent");
+    refuse_answer(&mut ui, &session);
+}
 
-    // The form takes no action while one is on its way.
+/// A fresh call reopens the buttons, but the session can close the form.
+fn refuse_answer(ui: &mut Harness, session: &SessionId) {
+    ui.send("widen");
     let refuse = control("deploy", "stale");
-    ui.wait_until("the second action answered", |window, _, _| {
+    ui.wait_until("a fresh set of choices", |window, _, _| {
         is_enabled(window, &refuse)
     });
     ui.act(|window, cx| window.click(refuse.clone(), cx));
     ui.wait_for_daemon("the refused action", |fake| {
-        fake.surface_actions(&session).len() == 3
+        fake.surface_actions(session).len() == 3
     });
     let names: Vec<_> = ui
         .fake()
-        .surface_actions(&session)
+        .surface_actions(session)
         .iter()
         .map(|sent| sent.action["action"]["name"].clone())
         .collect();
@@ -172,6 +186,7 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
     ui.wait_until("the form to say it is out of date", |window, _, _| {
         is_drawn(window, &stale)
     });
+    let deploy = control("deploy", "deploy");
     ui.act(|window, _| {
         assert!(
             !is_enabled(window, &deploy),

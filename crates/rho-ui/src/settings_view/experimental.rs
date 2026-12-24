@@ -1,6 +1,6 @@
 //! Settings → Experimental: a switch for each of [`FEATURES`], which says
-//! whether rho-ui shows it. A setting of rho-ui's own, so the page has no
-//! machine.
+//! whether rho-ui offers it for something new. A setting of rho-ui's own, so
+//! the page has no machine.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
