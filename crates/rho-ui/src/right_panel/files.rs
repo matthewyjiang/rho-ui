@@ -65,9 +65,7 @@ use crate::{
     machines::Place,
     path_links::{self, Located},
     row_keys::RowCursor,
-    unsaved_files::{
-        same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles, FILE_LIMIT,
-    },
+    unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles},
     web_gaps::Gap,
     words::size,
     workspaces::{tilde, Workspaces},
@@ -761,8 +759,7 @@ impl FilesSurface {
                     limit(&open.path) >> 20
                 ),
                 None,
-                // One over an image's limit is over a download's too.
-                offer.filter(|_| limit(&open.path) == FILE_LIMIT),
+                offer,
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
                 // Kit has no uncropped, fit-to-pane image tile.
