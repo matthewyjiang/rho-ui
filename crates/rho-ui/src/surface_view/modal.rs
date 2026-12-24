@@ -22,7 +22,7 @@ impl SurfacePanel {
         let id = self.id(Part::Modal(&modal.target));
         Button::new(self.id(Part::Control(&modal.target)))
             .outline()
-            .small()
+            .with_size(crate::design::FIELD)
             .label(title.clone())
             .accessibility_label(modal.accessible_name.clone())
             .when_some(modal.trigger.icon.as_deref(), |button, icon| {

@@ -13,7 +13,7 @@ use std::{
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    avatar::Avatar, h_flex, link::Link, tag::Tag, ActiveTheme as _, Icon, Sizable as _,
+    avatar::Avatar, button::Button, h_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, img, rems, AnyElement, App, InteractiveElement as _, IntoElement, ObjectFit,
@@ -28,7 +28,7 @@ use rho_ui_core::{
 use super::{emit, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::attachments::Preview;
 use crate::decoded;
-use crate::design::{pill, Pill as _};
+use crate::design::space;
 use crate::web_link;
 
 /// The pictures a panel's images show from `data:` URLs, decoded once
@@ -79,7 +79,9 @@ impl SurfacePanel {
             MediaKind::Video => (Lucide::Film, "Video"),
             MediaKind::Audio => (Lucide::Music, "Audio"),
         };
-        let name = if media.description.is_empty() {
+        let name = if media.description.is_empty() && media.url.starts_with("data:") {
+            what.to_owned()
+        } else if media.description.is_empty() {
             media.url.rsplit('/').next().unwrap_or(what).to_owned()
         } else {
             media.description.clone()
@@ -92,7 +94,11 @@ impl SurfacePanel {
             return chip(id, icon, name, &media.url, panel, cx);
         };
         let radius = cx.theme().radius;
-        let frame = div().flex_shrink_0().overflow_hidden();
+        let frame = div()
+            .flex_shrink_0()
+            .max_w_full()
+            .overflow_hidden()
+            .bg(cx.theme().secondary);
         let frame = match media.size {
             ImageSize::Avatar => {
                 return div()
@@ -119,6 +125,7 @@ impl SurfacePanel {
             .child(
                 img(decoded::source(&picture))
                     .size_full()
+                    .rounded(radius)
                     .object_fit(match media.fit {
                         ImageFit::Contain => ObjectFit::Contain,
                         ImageFit::Cover => ObjectFit::Cover,
@@ -141,22 +148,48 @@ fn chip(
     panel: &Handle,
     cx: &App,
 ) -> AnyElement {
-    let tag = Tag::secondary()
-        .pill(cx.theme())
-        .child(Icon::new(icon).with_size(pill::ICON).flex_shrink_0())
-        .child(name);
     let chip = if let Some(url) = web_link::web_url(url) {
         let (panel, url) = (panel.clone(), url.to_owned());
-        Link::new(id)
+        Button::new(id)
+            .outline()
+            .accessibility_label(name.clone())
+            .icon(Icon::new(icon))
+            .label(name)
+            .child(
+                Icon::new(Lucide::ArrowUpRight)
+                    .xsmall()
+                    .text_color(cx.theme().muted_foreground),
+            )
             .on_click(move |_, _, cx| emit(&panel, SurfaceEvent::Link(url.clone()), cx))
-            .child(tag)
             .into_any_element()
     } else {
-        div()
+        h_flex()
+            .min_w_0()
+            .items_center()
+            .gap(space::SIBLING)
+            .px_3()
+            .py_2()
+            .rounded(cx.theme().radius)
+            .border_1()
+            .border_color(cx.theme().border)
+            .text_sm()
+            .text_color(cx.theme().foreground)
+            .child(
+                Icon::new(icon)
+                    .small()
+                    .flex_shrink_0()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(div().min_w_0().child(name.clone()))
             .id(id)
             .test_support()
-            .text_color(cx.theme().muted_foreground)
-            .child(tag)
+            .aria_label(name)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Unavailable"),
+            )
             .into_any_element()
     };
     h_flex().child(chip).into_any_element()

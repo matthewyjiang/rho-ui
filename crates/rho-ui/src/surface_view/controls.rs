@@ -7,7 +7,7 @@ use gpui_kit::component::{
     slider::{SliderEvent, SliderState},
     time_field::{TimeFieldEvent, TimeFieldState, TimePrecision},
 };
-use gpui_kit::{AppContext as _, Context, Entity, Subscription, Window};
+use gpui_kit::{AppContext as _, Context, Entity, Focusable as _, Subscription, Window};
 use rho_ui_core::surface::{
     Field, FieldKind, Moment, Pointer, Problem, Slider, SliderRange, Target,
 };
@@ -24,6 +24,8 @@ const LONG_TEXT_ROWS: (usize, usize) = (3, 10);
 /// that cannot be edited.
 pub(super) struct FieldWidget {
     pub(super) control: FieldControl,
+    touched: bool,
+    _blur: Subscription,
     binding: Option<Pointer>,
     _subscription: Subscription,
 }
@@ -42,7 +44,7 @@ pub(super) struct TextControl {
     model: String,
     /// What the control shows, which is not the model's value while the
     /// user has typed something its kind does not take.
-    shown: String,
+    pub(super) shown: String,
     /// Why what the control shows is kept out of the data model.
     pub(super) problem: Option<Problem>,
 }
@@ -78,6 +80,16 @@ pub(super) struct SliderWidget {
 }
 
 impl FieldWidget {
+    /// An empty, untouched field has hints, not errors. A bad value from
+    /// the model, on the other hand, needs attention straight away.
+    pub(super) fn show_errors(&self) -> bool {
+        self.touched
+            || match &self.control {
+                FieldControl::Text(text) => !text.shown.is_empty(),
+                FieldControl::Moment(moment) => !moment.model.is_empty(),
+            }
+    }
+
     /// Whether it can be edited.
     pub(super) fn is_bound(&self) -> bool {
         self.binding.is_some()
@@ -106,6 +118,21 @@ impl MomentPicker {
 }
 
 impl FieldControl {
+    fn focus_handle(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
+        match self {
+            Self::Text(text) => match &text.input {
+                TextInput::Line(state) | TextInput::Obscured(state) | TextInput::Number(state) => {
+                    state.focus_handle(cx)
+                }
+                TextInput::Long(state) => state.focus_handle(cx),
+            },
+            Self::Moment(moment) => match &moment.picker {
+                MomentPicker::Date(state) | MomentPicker::DateTime(state) => state.focus_handle(cx),
+                MomentPicker::Time(state) => state.focus_handle(cx),
+            },
+        }
+    }
+
     /// Whether it draws a field of `kind`.
     fn draws(&self, kind: FieldKind) -> bool {
         match self {
@@ -193,6 +220,7 @@ impl SurfacePanel {
         if control.shown == text {
             return;
         }
+        widget.touched = true;
         text.clone_into(&mut control.shown);
         control.problem = control.input.kind().problem(text);
         if control.problem.is_none() && control.model != text {
@@ -211,6 +239,7 @@ impl SurfacePanel {
             return;
         };
         if control.model != iso {
+            widget.touched = true;
             control.model.clone_from(&iso);
             write(widget.binding.as_ref(), Value::String(iso), cx);
         }
@@ -391,7 +420,19 @@ fn field_widget(
             (moment_control(picker), subscription)
         }
     };
+    let focus = control.focus_handle(cx);
+    let target = target.clone();
+    let blur = cx.on_blur(&focus, window, move |this, _, cx| {
+        if let Some(field) = this.fields.get_mut(&target) {
+            if !field.touched {
+                field.touched = true;
+                cx.notify();
+            }
+        }
+    });
     FieldWidget {
+        touched: false,
+        _blur: blur,
         control,
         binding: None,
         _subscription: subscription,

@@ -1,50 +1,70 @@
 //! What a panel draws for each node of its tree.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _, Toggle, ToggleGroup, ToggleVariants as _},
-    checkbox::Checkbox,
-    date_picker::DatePicker,
+    button::{Button, ButtonVariants as _},
     group_box::{GroupBox, GroupBoxVariants as _},
     h_flex,
-    input::{Input, NumberInput, Textarea},
-    radio::{Radio, RadioGroup},
     separator::Separator,
-    slider::Slider as KitSlider,
+    spinner::Spinner,
     tab::{Tab, TabBar},
-    time_field::TimeField,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    text::TextViewStyle,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, Styled as _,
+    div, rems, AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _,
 };
 use rho_ui_core::surface::{
-    Align, Axis, Button as SurfaceButton, ButtonVariant, Card, CheckBox, Child, ChoiceStyle,
-    Choices, Failure, Field, Justify, Node, Placeholder, Problem, Slider, Stack, Tabs, Target,
-    Text, TextStyle,
+    Align, Axis, Button as SurfaceButton, ButtonVariant, Card, Child, Justify, Node, Placeholder,
+    Stack, Tabs, Text, TextStyle,
 };
-use serde_json::Value;
 
-use super::{
-    controls::{number_value, FieldControl, MomentPicker, TextInput},
-    emit,
-    icons::lucide,
-    Carries, Handle, Part, SurfaceEvent, SurfacePanel,
+use super::{emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel};
+use crate::{
+    design::{self, space},
+    web_link,
 };
-use crate::{design::space, web_link};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CardPlace {
+    Standalone,
+    InRow,
+    Stretched,
+}
+
+fn is_action(node: &Node) -> bool {
+    match node {
+        Node::Button(_) | Node::Modal(_) => true,
+        Node::Stack(stack) if stack.axis == Axis::Horizontal => stack
+            .children
+            .iter()
+            .all(|child| matches!(child.node, Node::Button(_) | Node::Modal(_))),
+        _ => false,
+    }
+}
 
 impl SurfacePanel {
     pub(super) fn render_node(&self, node: &Node, panel: &Handle, cx: &App) -> AnyElement {
         match node {
             Node::Text(text) => self.render_text(text, panel, cx),
-            Node::Icon(icon) => {
-                Icon::new(icon.name.as_deref().map_or(Lucide::SquareDashed, lucide))
-                    .small()
-                    .into_any_element()
-            }
+            // Center the glyph on the first line, not on a wrapped paragraph.
+            Node::Icon(icon) => div()
+                .flex_shrink_0()
+                .h_6()
+                .flex()
+                .items_center()
+                .child(
+                    Icon::new(icon.name.as_deref().map_or(Lucide::SquareDashed, lucide))
+                        .small()
+                        .text_color(match icon.name.as_deref() {
+                            Some("error") => cx.theme().danger,
+                            Some("warning") => cx.theme().warning,
+                            Some("check") => cx.theme().success,
+                            _ => cx.theme().muted_foreground,
+                        }),
+                )
+                .into_any_element(),
             Node::Media(media) => self.render_media(media, panel, cx),
             Node::Divider(Axis::Vertical) => div()
                 .h_full()
@@ -52,24 +72,28 @@ impl SurfacePanel {
                 .child(Separator::vertical())
                 .into_any_element(),
             Node::Divider(Axis::Horizontal) => Separator::horizontal().into_any_element(),
-            Node::Stack(stack) => self.render_stack(stack, panel, cx),
-            Node::Card(card) => self.render_card(card, panel, cx),
+            Node::Stack(stack) => self.render_stack(stack, CardPlace::Standalone, panel, cx),
+            Node::Card(card) => self.render_card(card, CardPlace::Standalone, panel, cx),
             Node::Tabs(tabs) => self.render_tabs(tabs, panel, cx),
             Node::Modal(modal) => self.render_modal(modal, panel),
-            Node::Button(button) => self.render_button(button, panel),
+            Node::Button(button) => self.render_button(button, panel, cx),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
             Node::Choices(choices) => self.render_choices(choices, panel, cx),
             Node::Slider(slider) => self.render_slider(slider, cx),
             Node::Placeholder(placeholder) => {
                 let says = match placeholder {
-                    Placeholder::Unknown(name) | Placeholder::Missing(name) => format!("[{name}]"),
-                    Placeholder::Truncated => "[The rest is too large to show]".to_owned(),
+                    Placeholder::Unknown(name) => format!("Unsupported component: {name}"),
+                    Placeholder::Missing(name) => format!("Missing component: {name}"),
+                    Placeholder::Truncated => "The rest is too large to show".to_owned(),
                 };
-                div()
-                    .text_xs()
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(says)
+                    .child(Icon::new(Lucide::SquareDashed).small().mt_1())
+                    .child(div().min_w_0().child(says))
                     .into_any_element()
             }
         }
@@ -78,6 +102,21 @@ impl SurfacePanel {
     fn render_text(&self, text: &Text, panel: &Handle, cx: &App) -> AnyElement {
         let view =
             crate::decoded::markdown(self.id(Part::Control(&text.target)), text.text.clone())
+                .when(text.style == TextStyle::Body, |view| {
+                    view.style(
+                        TextViewStyle {
+                            heading_base_font_size: cx.theme().font_size,
+                            ..TextViewStyle::default()
+                        }
+                        .heading_font_size(|level, em| {
+                            if level <= 3 {
+                                em * 1.125
+                            } else {
+                                em
+                            }
+                        }),
+                    )
+                })
                 .on_link_click({
                     let panel = panel.clone();
                     move |url, event, _, cx| {
@@ -88,8 +127,10 @@ impl SurfacePanel {
                 })
                 .selectable(true);
         match text.style {
-            TextStyle::Body => view.into_any_element(),
+            TextStyle::Body => div().min_w_0().text_sm().child(view).into_any_element(),
+            // A style of its own would override the inherited caption color.
             TextStyle::Caption => div()
+                .min_w_0()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(view)
@@ -97,19 +138,53 @@ impl SurfacePanel {
         }
     }
 
-    fn render_card(&self, card: &Card, panel: &Handle, cx: &App) -> AnyElement {
-        GroupBox::new()
-            .id(self.id(Part::Control(&card.target)))
-            .outline()
-            .child(self.render_node(&card.child, panel, cx))
+    fn render_card(&self, card: &Card, place: CardPlace, panel: &Handle, cx: &App) -> AnyElement {
+        let root = self.framed() == Some(&card.target);
+        let group = GroupBox::new().id(self.id(Part::Control(&card.target)));
+        let group = if !root && self.framed().is_some() {
+            group.fill()
+        } else {
+            group.outline()
+        };
+        // A grid stretches Kit's content slot to the height of the tallest
+        // card on this line. Its contents can then grow to fill the slot.
+        let body = match card.child.as_ref() {
+            Node::Stack(stack) => self.render_stack(stack, place, panel, cx),
+            child => self.render_node(child, panel, cx),
+        };
+        group
+            .when(place == CardPlace::Stretched, |group| {
+                group
+                    .grid()
+                    .flex_grow(1.)
+                    .min_w_0()
+                    .content_style(gpui_kit::StyleRefinement::default().flex_grow(1.).min_w_0())
+            })
+            .child(body)
+            .when(root, |group| group.children(self.status(cx)))
             .into_any_element()
     }
 
-    /// A row or a column of children.
-    fn render_stack(&self, stack: &Stack, panel: &Handle, cx: &App) -> AnyElement {
-        let layout = match stack.axis {
-            Axis::Horizontal => h_flex().w_full().flex_wrap().gap_2(),
-            Axis::Vertical => v_flex().w_full().gap_3(),
+    fn render_stack(
+        &self,
+        stack: &Stack,
+        place: CardPlace,
+        panel: &Handle,
+        cx: &App,
+    ) -> AnyElement {
+        let row = stack.axis == Axis::Horizontal;
+        let cards = row
+            && stack
+                .children
+                .iter()
+                .all(|child| matches!(child.node, Node::Card(_)));
+        let layout = if row {
+            h_flex().w_full().flex_wrap().gap(space::SIBLING)
+        } else {
+            v_flex()
+                .w_full()
+                .gap(space::PART)
+                .when(place == CardPlace::Stretched, |col| col.flex_grow(1.))
         };
         let layout = match stack.justify {
             Justify::Start | Justify::Stretch => layout,
@@ -118,47 +193,88 @@ impl SurfacePanel {
             Justify::SpaceBetween => layout.justify_between(),
             Justify::SpaceAround | Justify::SpaceEvenly => layout.justify_around(),
         };
-        let layout = match (stack.align, stack.axis) {
-            (Align::Start, _) => layout.items_start(),
-            (Align::Center, _) => layout.items_center(),
-            // A2UI stretches a row's children to its height by default,
-            // which makes a button beside a labelled field as tall as the
-            // label and the field together. They sit on the row's bottom
-            // edge instead, the button level with the field's box.
-            (Align::End, _) | (Align::Stretch, Axis::Horizontal) => layout.items_end(),
-            (Align::Stretch, Axis::Vertical) => layout.items_stretch(),
-        };
-        layout
-            .children(
-                stack
+        let layout = match stack.align {
+            Align::Start => layout.items_start(),
+            Align::Center => layout.items_center(),
+            Align::Stretch if !row || cards => layout.items_stretch(),
+            // Line up field boxes with their buttons, but an icon with
+            // the first line of the text beside it, even when it wraps.
+            Align::Stretch
+                if stack
                     .children
                     .iter()
-                    .map(|child| self.render_child(child, stack.axis, panel, cx)),
-            )
+                    .any(|child| matches!(child.node, Node::Icon(_))) =>
+            {
+                layout.items_start()
+            }
+            Align::End | Align::Stretch => layout.items_end(),
+        };
+        layout
+            .children(stack.children.iter().enumerate().map(|(i, child)| {
+                if row {
+                    let position = if cards && stack.align == Align::Stretch {
+                        CardPlace::Stretched
+                    } else {
+                        CardPlace::InRow
+                    };
+                    return self.row_child(child, position, panel, cx);
+                }
+                let item = self.render_node(&child.node, panel, cx);
+                let previous = i.checked_sub(1).map(|prev| &stack.children[prev].node);
+                let gap = match (previous, &child.node) {
+                    (None, _) | (Some(Node::Text(_)), Node::Text(_)) => None,
+                    (Some(Node::Divider(_)), _) | (_, Node::Divider(_)) => Some(space::SIBLING),
+                    _ => Some(space::GROUP),
+                };
+                let compact = place == CardPlace::Standalone
+                    && stack.align == Align::Stretch
+                    && matches!(child.node, Node::Button(_) | Node::Modal(_));
+                let footer = place == CardPlace::Stretched
+                    && i + 1 == stack.children.len()
+                    && matches!(stack.justify, Justify::Start | Justify::Stretch)
+                    && is_action(&child.node);
+                div()
+                    .min_w_0()
+                    .when_some(gap, gpui_kit::Styled::pt)
+                    .when(child.weight.is_some(), |slot| slot.flex_1().min_h_0())
+                    .when(compact, gpui_kit::Styled::self_start)
+                    .when(footer, gpui_kit::Styled::mt_auto)
+                    .child(item)
+                    .into_any_element()
+            }))
             .into_any_element()
     }
 
-    /// `child` in a layout along `axis`. In a row, a child with a weight,
-    /// and an input without one, takes its share of the row; anything
-    /// else keeps its own width.
-    fn render_child(&self, child: &Child, axis: Axis, panel: &Handle, cx: &App) -> AnyElement {
-        let element = self.render_node(&child.node, panel, cx);
-        let in_row = axis == Axis::Horizontal;
-        let fills = child.weight.is_some()
-            || (in_row
-                && matches!(
-                    child.node,
-                    Node::Field(_) | Node::Slider(_) | Node::Choices(_)
-                ));
-        if fills {
-            div()
-                .flex_1()
-                .min_w(rems(if in_row { 10. } else { 0. }))
-                .child(element)
-                .into_any_element()
-        } else {
-            element
-        }
+    fn row_child(&self, child: &Child, place: CardPlace, panel: &Handle, cx: &App) -> AnyElement {
+        let (element, least) = match &child.node {
+            // Three 10.5 rem cards plus two half-rem gaps fit even inside
+            // a 36 rem card's padding and border. Two don't fit at 310 px.
+            Node::Card(card) => (self.render_card(card, place, panel, cx), 10.5),
+            node => {
+                let item = self.render_node(node, panel, cx);
+                let least = match node {
+                    Node::Stack(stack)
+                        if child.weight.is_none()
+                            && stack
+                                .children
+                                .iter()
+                                .all(|part| matches!(part.node, Node::Text(_) | Node::Icon(_))) =>
+                    {
+                        0.
+                    }
+                    Node::Field(_) | Node::Choices(_) | Node::Slider(_) | Node::Stack(_) => 10.,
+                    _ if child.weight.is_some() => 10.,
+                    _ => return item,
+                };
+                (item, least)
+            }
+        };
+        v_flex()
+            .flex_1()
+            .min_w(rems(least))
+            .max_w_full()
+            .child(element)
+            .into_any_element()
     }
 
     fn render_tabs(&self, tabs: &Tabs, panel: &Handle, cx: &App) -> AnyElement {
@@ -171,7 +287,7 @@ impl SurfacePanel {
         let (picks, picked) = (panel.clone(), tabs.target.clone());
         let bar = TabBar::new(self.id(Part::Control(&tabs.target)))
             .underline()
-            .small()
+            .with_size(design::FIELD)
             .selected_index(active)
             .children(
                 tabs.tabs
@@ -197,12 +313,32 @@ impl SurfacePanel {
             .into_any_element()
     }
 
-    fn render_button(&self, button: &SurfaceButton, panel: &Handle) -> AnyElement {
+    fn render_button(&self, button: &SurfaceButton, panel: &Handle, cx: &App) -> AnyElement {
+        let busy = self.sending.as_ref() == Some(&button.target);
+        let has_icon = button.label.icon.is_some();
         let kit = Button::new(self.id(Part::Control(&button.target)))
-            .small()
+            .with_size(design::FIELD)
             .accessibility_label(button.accessible_name.clone())
             .when(!button.label.text.is_empty(), |kit| {
-                kit.label(button.label.text.clone())
+                // Kit adds a slot for the spinner if no icon preceded the label.
+                // Instead let the label keep the same space while we send.
+                if busy && !has_icon {
+                    kit.child(
+                        h_flex()
+                            .relative()
+                            .justify_center()
+                            .child(div().opacity(0.).child(button.label.text.clone()))
+                            .child(
+                                h_flex()
+                                    .absolute()
+                                    .inset_0()
+                                    .justify_center()
+                                    .child(Spinner::new().small()),
+                            ),
+                    )
+                } else {
+                    kit.label(button.label.text.clone())
+                }
             })
             .when_some(button.label.icon.as_deref(), |kit, icon| {
                 kit.icon(Icon::new(lucide(icon)))
@@ -210,7 +346,7 @@ impl SurfacePanel {
         let kit = match button.variant {
             ButtonVariant::Primary => kit.primary(),
             ButtonVariant::Default => kit.outline(),
-            ButtonVariant::Borderless => kit.link(),
+            ButtonVariant::Borderless => kit.ghost(),
         };
         // A button whose check fails says why where the pointer is.
         let kit = match button.failures.first() {
@@ -232,7 +368,12 @@ impl SurfacePanel {
             Carries::Nothing
         };
         let panel = panel.clone();
-        kit.disabled(pressed.is_none() || self.stale.is_some() || self.sending)
+        let disabled = pressed.is_none() || self.stale.is_some() || self.sending.is_some();
+        kit.loading(busy && has_icon)
+            .disabled(disabled)
+            .when(disabled, |button| {
+                button.text_color(cx.theme().muted_foreground)
+            })
             .when_some(pressed, |kit, (target, action)| {
                 kit.on_click(move |_, _, cx| {
                     let event = SurfaceEvent::Act {
@@ -243,306 +384,6 @@ impl SurfacePanel {
                     emit(&panel, event, cx);
                 })
             })
-            .into_any_element()
-    }
-
-    fn render_checkbox(&self, checkbox: &CheckBox, panel: &Handle, cx: &App) -> AnyElement {
-        let input = &checkbox.input;
-        let (panel, writes) = (panel.clone(), input.binding.clone());
-        let kit = Checkbox::new(self.id(Part::Control(&input.target)))
-            .small()
-            .label(SharedString::from(input.label.clone()))
-            .accessibility_label(input.accessible_name.clone())
-            .checked(checkbox.checked)
-            .disabled(input.binding.is_none() || self.stale.is_some())
-            .on_click(move |checked, _, cx| {
-                if let Some(binding) = writes.clone() {
-                    let value = Value::Bool(*checked);
-                    emit(&panel, SurfaceEvent::Write { binding, value }, cx);
-                }
-            });
-        self.with_messages(
-            &input.target,
-            kit.into_any_element(),
-            &input.failures,
-            None,
-            cx,
-        )
-    }
-
-    fn render_field(&self, field: &Field, cx: &App) -> AnyElement {
-        let input = &field.input;
-        let Some(widget) = self.fields.get(&input.target) else {
-            return div().into_any_element();
-        };
-        let disabled = !widget.is_bound() || self.stale.is_some();
-        let name = SharedString::from(input.accessible_name.clone());
-        let id = self.id(Part::Control(&input.target));
-        let (control, problem) = match &widget.control {
-            FieldControl::Text(text) => {
-                let control = match &text.input {
-                    TextInput::Line(state) => Input::new(state)
-                        .id(id)
-                        .aria_label(name)
-                        .small()
-                        .disabled(disabled)
-                        .into_any_element(),
-                    TextInput::Obscured(state) => Input::new(state)
-                        .id(id)
-                        .aria_label(name)
-                        .small()
-                        .disabled(disabled)
-                        .mask_toggle()
-                        .into_any_element(),
-                    // Kit's number input takes no ID: what holds it does.
-                    TextInput::Number(state) => div()
-                        .id(id)
-                        .test_support()
-                        .child(
-                            NumberInput::new(state)
-                                .accessibility_label(name)
-                                .small()
-                                .disabled(disabled),
-                        )
-                        .into_any_element(),
-                    TextInput::Long(state) => div()
-                        .id(id)
-                        .test_support()
-                        .child(
-                            Textarea::new(state)
-                                .small()
-                                .aria_label(name)
-                                .disabled(disabled),
-                        )
-                        .into_any_element(),
-                };
-                (control, text.problem)
-            }
-            // Kit's time field takes no accessibility label; its date
-            // picker does, but isn't given one yet. A date or time takes a
-            // few characters: its control keeps its own width instead of
-            // the field's.
-            FieldControl::Moment(moment) => {
-                let picker = match &moment.picker {
-                    MomentPicker::Date(state) | MomentPicker::DateTime(state) => {
-                        DatePicker::new(state)
-                            .small()
-                            .disabled(disabled)
-                            .into_any_element()
-                    }
-                    MomentPicker::Time(state) => TimeField::new(state)
-                        .small()
-                        .disabled(disabled)
-                        .into_any_element(),
-                };
-                (
-                    h_flex()
-                        .id(id)
-                        .test_support()
-                        .child(picker)
-                        .into_any_element(),
-                    None,
-                )
-            }
-        };
-        labelled(
-            &input.label,
-            self.with_messages(&input.target, control, &input.failures, problem, cx),
-            cx,
-        )
-    }
-
-    fn render_choices(&self, choices: &Choices, panel: &Handle, cx: &App) -> AnyElement {
-        let input = &choices.input;
-        let target = &input.target;
-        let options = &choices.options;
-        let disabled = input.binding.is_none() || self.stale.is_some();
-        let values: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
-        let chosen: Vec<bool> = options.iter().map(|option| option.selected).collect();
-        // The picker's value is the chosen options' values, in the
-        // options' order.
-        let write = {
-            let (panel, binding) = (panel.clone(), input.binding.clone());
-            move |chosen: &[bool], cx: &mut App| {
-                let Some(binding) = binding.clone() else {
-                    return;
-                };
-                let value = values
-                    .iter()
-                    .zip(chosen)
-                    .filter(|(_, chosen)| **chosen)
-                    .map(|(value, _)| Value::String(value.clone()))
-                    .collect();
-                emit(&panel, SurfaceEvent::Write { binding, value }, cx);
-            }
-        };
-        // Each option is named by what it says. Kit's radio group takes no
-        // accessibility label; its toggle group does, but isn't given one
-        // yet.
-        let picker = match choices.style {
-            ChoiceStyle::Chips | ChoiceStyle::OneChip => {
-                let group = ToggleGroup::new(self.id(Part::Control(target)))
-                    .outline()
-                    .small()
-                    .disabled(disabled)
-                    .children(options.iter().enumerate().map(|(ix, option)| {
-                        Toggle::new(self.id(Part::Option(target, ix)))
-                            .label(option.label.clone())
-                            .checked(option.selected)
-                    }))
-                    .on_click(move |chosen, _, cx| write(chosen, cx));
-                let group = match choices.style {
-                    ChoiceStyle::OneChip => group.single(),
-                    ChoiceStyle::Chips | ChoiceStyle::Radios | ChoiceStyle::Checkboxes => group,
-                };
-                h_flex().flex_wrap().child(group).into_any_element()
-            }
-            ChoiceStyle::Checkboxes => v_flex()
-                .gap_2()
-                .children(options.iter().enumerate().map(|(ix, option)| {
-                    let (write, chosen) = (write.clone(), chosen.clone());
-                    Checkbox::new(self.id(Part::Option(target, ix)))
-                        .small()
-                        .label(SharedString::from(option.label.clone()))
-                        .checked(option.selected)
-                        .disabled(disabled)
-                        .on_click(move |checked, _, cx| {
-                            let mut chosen = chosen.clone();
-                            if let Some(chosen) = chosen.get_mut(ix) {
-                                *chosen = *checked;
-                            }
-                            write(&chosen, cx);
-                        })
-                }))
-                .into_any_element(),
-            ChoiceStyle::Radios => {
-                let count = options.len();
-                RadioGroup::vertical(self.id(Part::Control(target)))
-                    .disabled(disabled)
-                    .selected_index(options.iter().position(|option| option.selected))
-                    .children(options.iter().enumerate().map(|(ix, option)| {
-                        Radio::new(self.id(Part::Option(target, ix)))
-                            .small()
-                            .label(SharedString::from(option.label.clone()))
-                    }))
-                    .on_click(move |picked, _, cx| {
-                        let chosen: Vec<bool> = (0..count).map(|ix| ix == *picked).collect();
-                        write(&chosen, cx);
-                    })
-                    .into_any_element()
-            }
-        };
-        labelled(
-            &input.label,
-            self.with_messages(target, picker, &input.failures, None, cx),
-            cx,
-        )
-    }
-
-    fn render_slider(&self, slider: &Slider, cx: &App) -> AnyElement {
-        let input = &slider.input;
-        let Some(control) = self.sliders.get(&input.target) else {
-            return div().into_any_element();
-        };
-        let kit = h_flex()
-            .w_full()
-            .gap_3()
-            .child(
-                div()
-                    .id(self.id(Part::Control(&input.target)))
-                    .test_support()
-                    .flex_1()
-                    .child(
-                        KitSlider::new(&control.state)
-                            .accessibility_label(input.accessible_name.clone())
-                            .disabled(input.binding.is_none() || self.stale.is_some()),
-                    ),
-            )
-            .child(
-                div()
-                    .id(self.id(Part::SliderValue(&input.target)))
-                    .test_support()
-                    .min_w_8()
-                    .text_right()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(number_value(slider.value).to_string()),
-            );
-        labelled(
-            &input.label,
-            self.with_messages(
-                &input.target,
-                kit.into_any_element(),
-                &input.failures,
-                None,
-                cx,
-            ),
-            cx,
-        )
-    }
-}
-
-/// `control` under its `label`, if it has one. Kit's form `Field` would
-/// draw the same, but takes its ID and layout from a `Form` around it.
-fn labelled(label: &str, control: AnyElement, cx: &App) -> AnyElement {
-    if label.is_empty() {
-        return control;
-    }
-    v_flex()
-        .w_full()
-        .gap(space::PART)
-        .child(
-            div()
-                .text_sm()
-                .font_medium()
-                .text_color(cx.theme().foreground)
-                .child(label.to_owned()),
-        )
-        .child(control)
-        .into_any_element()
-}
-
-impl SurfacePanel {
-    /// `control` over why what it shows is kept out of the data model, if
-    /// it is, and the messages of its checks that fail, each colored by
-    /// how much it matters: Kit's form `Field` has one muted description
-    /// instead.
-    fn with_messages(
-        &self,
-        target: &Target,
-        control: AnyElement,
-        failures: &[Failure],
-        problem: Option<Problem>,
-        cx: &App,
-    ) -> AnyElement {
-        if failures.is_empty() && problem.is_none() {
-            return control;
-        }
-        let (danger, warning) = (cx.theme().danger, cx.theme().warning);
-        let message = |text: String, blocks: bool| {
-            div()
-                .text_xs()
-                .text_color(if blocks { danger } else { warning })
-                .child(text)
-        };
-        let problem = problem.map(|problem| {
-            let says = match problem {
-                Problem::NotANumber => "Enter a number",
-            };
-            message(says.to_owned(), true)
-                .id(self.id(Part::Problem(target)))
-                .test_support()
-        });
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(control)
-            .children(problem)
-            .children(failures.iter().enumerate().map(|(ix, failure)| {
-                message(failure.message.clone(), failure.blocks())
-                    .id(self.id(Part::Failure(target, ix)))
-                    .test_support()
-            }))
             .into_any_element()
     }
 }
