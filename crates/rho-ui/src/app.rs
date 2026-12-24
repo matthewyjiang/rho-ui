@@ -123,7 +123,9 @@ use crate::{
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
-    sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    sidebar::{
+        ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
+    },
     title_bar::TOP_ROW_REMS,
     transcript::Beside,
     unsaved_files::UnsavedFiles,
@@ -1720,7 +1722,7 @@ impl RhoApp {
                 self.rename_session(id.clone(), title.clone(), window, cx);
             }
             SidebarEvent::Mark { marks } => self.mark_sessions(marks.clone(), window, cx),
-            SidebarEvent::Seen(id) => self.see_session(id, cx),
+            SidebarEvent::Seen(id, sight) => self.see_session(id, *sight, cx),
             SidebarEvent::OpenLimits => self.open_limits(window, cx),
             SidebarEvent::OpenSettings => self.open_settings(window, cx),
             SidebarEvent::SearchSessions { query } => self.search_sessions(query, window, cx),
@@ -3388,21 +3390,31 @@ impl RhoApp {
     }
 
     /// Tells session `id`'s daemon that the user saw it. A failure, or a
-    /// machine not connected, says nothing to the user: the row shows Done
-    /// again, as its daemon still says.
-    fn see_session(&self, id: &SessionKey, cx: &mut Context<'_, Self>) {
-        let unheard = |sidebar: &Entity<SidebarView>, id: &SessionKey, cx: &mut App| {
-            sidebar.update(cx, |sidebar, cx| sidebar.unheard_seen(id, cx));
-        };
+    /// machine not connected, says nothing to the user: a row whose Done
+    /// that cleared shows it again, as its daemon still says, and a
+    /// connection that was gone has the daemon told once it is back.
+    fn see_session(&self, id: &SessionKey, sight: Sight, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.daemon(&id.machine).cloned() else {
-            unheard(&self.sidebar, id, cx);
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.unheard_seen(id, sight, Retry::Reconnected, cx);
+            });
             return;
         };
         let id = id.clone();
         cx.spawn(async move |this, cx| {
-            if daemon.see_session(&id.id).await.is_err() {
-                let _ = this.update(cx, |this, cx| unheard(&this.sidebar, &id, cx));
-            }
+            let Err(error) = daemon.see_session(&id.id).await else {
+                return;
+            };
+            let retry = if error.lost_answer() {
+                Retry::Reconnected
+            } else {
+                Retry::No
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.unheard_seen(&id, sight, retry, cx);
+                });
+            });
         })
         .detach();
     }

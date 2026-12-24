@@ -1883,6 +1883,15 @@ impl FakeDaemon {
             .map_or_default(|session| session.seen)
     }
 
+    /// How many times clients said a person saw session `id`, Done or not.
+    pub fn sights(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .map_or(0, |session| session.sights)
+    }
+
     /// The mark session `id` has saved, if it has one.
     pub fn mark(&self, id: &str) -> Option<SessionMark> {
         let mark = self.service.lock().sessions.get(id)?.mark.clone()?;
@@ -2903,6 +2912,8 @@ struct FakeSession {
     /// its job says: stamped as rho's are ([`Self::publish_as`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
+    /// How many `rho/session/seen` it got.
+    sights: usize,
     /// Who is behind its turn, as its job says; `None` until
     /// [`FakeDaemon::set_prompted_by`] says, as a daemon before rho 3.28.
     prompted_by: Option<rho_protocol::PromptedBy>,
@@ -3044,6 +3055,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
+            sights: 0,
             prompted_by: None,
             queue: None,
             worktree: None,
