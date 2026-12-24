@@ -97,6 +97,8 @@ impl RhoSettings {
                     answer: None,
                 };
                 this.refuse(&machine, vec![write], &error.to_string().into(), cx);
+                // Another client may have set it so meanwhile.
+                this.drop_moot(&machine);
             });
         })
         .detach();

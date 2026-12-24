@@ -121,6 +121,43 @@ fn settings_changed_by_another_app_show() {
     );
 }
 
+/// Another client stops trusting projects' hooks while the app reads the
+/// machine's settings for the first time: a draft opened meanwhile sends its
+/// message in a session that doesn't trust them.
+#[test]
+fn a_draft_opened_before_the_settings_are_read_trusts_as_they_say() {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.trust_hooks(HookTrust::Trusted);
+    daemon.hold(Answers::ConfigReads);
+    let mut ui = Harness::open(
+        "trust-first-read",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    ui.click("new-session");
+    ui.wait_for_daemon("the first read", |fake| {
+        fake.waiting(Answers::ConfigReads) == 1
+    });
+    ui.settle();
+    ui.fake().trust_hooks(HookTrust::Untrusted);
+    ui.fake().release(Answers::ConfigReads);
+    ui.wait_until("the draft's session", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session_key().is_some())
+    });
+    close_project_window(&mut ui);
+    ui.send("list files");
+    ui.wait_for_session("the message sent", |session| {
+        session.state() == &RunState::NeedsAction
+    });
+    let sent = active_key(&mut ui);
+    assert_eq!(
+        ui.fake().session_hook_trust(sent.id.as_str()),
+        Some(HookTrust::Untrusted)
+    );
+}
+
 /// A message sent after the trust in projects' hooks changed goes to a new
 /// session, unless the daemon refuses that one the mode the draft showed:
 /// it stays in the composer.

@@ -204,7 +204,7 @@ enum SessionState {
         daemon: Box<Daemon>,
         session: Box<Session>,
         /// Whether the session trusts its project's hooks, fixed as it
-        /// opened; `None` until the machine's settings are read.
+        /// opened; `None` if the machine's settings couldn't be read then.
         hook_trust: Option<HookTrust>,
         settings: Entity<SessionSettings>,
         /// The sign-in its model's auth profile needs, while it is signed
@@ -350,15 +350,7 @@ impl DraftView {
         rho_settings: Entity<RhoSettings>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        cx.observe(&rho_settings, |this, _, cx| {
-            // The settings of a session opened before they were read.
-            let now = this.hook_trust(cx);
-            if let SessionState::Open { hook_trust, .. } = &mut this.state {
-                *hook_trust = hook_trust.or(now);
-            }
-            cx.notify();
-        })
-        .detach();
+        cx.observe(&rho_settings, |_, _, cx| cx.notify()).detach();
         self.rho_settings = Some(rho_settings);
         self
     }
@@ -1154,8 +1146,7 @@ impl DraftView {
         self.state = SessionState::Open {
             daemon: Box::new(daemon),
             session: Box::new(session),
-            // Settings read while it opened.
-            hook_trust: hook_trust.or_else(|| self.hook_trust(cx)),
+            hook_trust,
             settings,
             sign_in,
             _subscription: subscription,
@@ -1515,12 +1506,12 @@ impl DraftView {
         let destination = self.destination(cx);
         let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
-        // The user changed the trust in projects' hooks since the draft's
-        // session opened.
+        // The trust in projects' hooks changed since the draft's session
+        // opened, or wasn't known then.
         let outdated = matches!(
             &self.state,
-            SessionState::Open { hook_trust: Some(opened), .. }
-                if self.hook_trust(cx).is_some_and(|now| now != *opened)
+            SessionState::Open { hook_trust, .. }
+                if self.hook_trust(cx).is_some_and(|now| *hook_trust != Some(now))
         );
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including

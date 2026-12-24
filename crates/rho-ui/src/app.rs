@@ -3085,9 +3085,9 @@ impl RhoApp {
     /// session before the attach is sent, so the events that follow the
     /// attach always have somewhere to go. While its machine connects, the
     /// draft waits, and [`Self::connected`] opens it. While rho's settings
-    /// are read there, it waits too where an agent is remembered: they say
-    /// whether the session starts on it. A draft asleep needs none until it
-    /// is shown ([`DraftView::wake`]).
+    /// are read there, it waits too: they say whether the session trusts its
+    /// project's hooks, and whether it starts on an agent remembered there. A
+    /// draft asleep needs none until it is shown ([`DraftView::wake`]).
     fn open_draft_session(
         &mut self,
         draft: &Entity<DraftView>,
@@ -3110,10 +3110,9 @@ impl RhoApp {
             });
             return;
         };
-        let reading = SetupAgents::of(&machine, cx).and_then(|_| {
-            self.rho_settings
-                .update(cx, |settings, _| settings.reading(&machine))
-        });
+        let reading = self
+            .rho_settings
+            .update(cx, |settings, _| settings.reading(&machine));
         if let Some(read) = reading {
             let draft = draft.downgrade();
             cx.spawn_in(window, async move |this, cx| {
