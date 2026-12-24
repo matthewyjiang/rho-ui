@@ -781,7 +781,7 @@ impl Settings {
     /// machine `machine.<id>.label`, how it is reached (`.ssh` and `.rho`,
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
     /// `local.icon` and `machine.<id>.icon` once one is chosen, and
-    /// `experimental.<id>`, `local.trust_project_hooks` and
+    /// `experimental.<key>`, `local.trust_project_hooks` and
     /// `machine.<id>.trust_project_hooks` while on.
     fn to_text(&self) -> String {
         let mut text = String::new();

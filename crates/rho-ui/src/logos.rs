@@ -1,7 +1,7 @@
-//! The brand marks rho-ui bundles, from lobe-icons (MIT, in
-//! `assets/logos`): providers', in the onboarding, over their models and on
+//! The brand marks rho-ui bundles in `assets/logos`, all but Kiro's from
+//! lobe-icons (MIT): providers', in the onboarding, over their models and on
 //! the model button, and the runtimes' a session runs on besides rho's own
-//! loop. Kiro's is a neutral one of rho-ui's own. Which mark names what is rho-ui-core's ([`Mark`],
+//! loop. Which mark names what is rho-ui-core's ([`Mark`],
 //! [`rho_ui_core::provider_mark`]); each is an asset at
 //! `logos/<name>.svg`, drawn in the text colour.
 
