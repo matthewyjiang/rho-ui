@@ -18,8 +18,8 @@ enum Away {
     Asleep,
     Stopped,
     Unreachable,
-    /// It may be there, but Rho UI doesn't have its settings, and why, if
-    /// that is known.
+    /// It may be there, but Rho UI doesn't have its settings, or no Rho
+    /// runs there, and why, if that is known.
     Unread(Option<SharedString>),
 }
 
@@ -106,7 +106,7 @@ impl Away {
             Presence::UnreachableSince(_) | Presence::Down(Connection::Unreachable) => {
                 Self::Unreachable
             }
-            Presence::Online | Presence::Down(_) => {
+            Presence::Online | Presence::NoRho | Presence::Down(_) => {
                 let mut read = overview.machines().iter();
                 let held = read.find(|held| held.id == id && held.reach != Reach::Loading);
                 let why = held.and_then(|held| note(overview, held, away(machines, &id, cx)));

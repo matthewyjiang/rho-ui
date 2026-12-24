@@ -249,6 +249,33 @@ fn machines_are_compared_then_sync_then_stop() {
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("bypass")));
 }
 
+/// A machine whose network went is dialed again for as long as that lasts:
+/// the list says that it is away, not that it is being read.
+#[cfg(unix)]
+#[test]
+fn a_machine_whose_network_went_is_listed_as_away() {
+    let (local, there) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    let (_dir, _there, sshd, mut ui) =
+        super::reconnect::open_box_beside("shared-setup-network", local, there);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("sync-settings-open");
+    ui.wait_until("box read", |window, _, _| {
+        tick(window, "sync-machine-box").1
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("box lost", |_, cx, app| super::reconnect::is_down(app, cx));
+    ui.cx.advance_clock(super::reconnect::PAST_A_MOMENT);
+    ui.wait_until("box away", |window, _, _| {
+        label_of(window, "sync-machine-box").as_deref() == Some("box, Unreachable")
+    });
+}
+
 /// A machine that syncs but sleeps isn't in the list of changes, so the
 /// question names it, with the settings it takes or asks about once it wakes.
 #[test]

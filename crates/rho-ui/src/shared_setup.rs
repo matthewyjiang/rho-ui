@@ -336,7 +336,12 @@ impl SharedSetup {
             }
             return reach;
         }
+        // Dialed again for as long as its network is gone, it is away.
+        let is_gone = machines.said_outage(machine).is_some();
         match machines.status(machine) {
+            Some(MachineStatus::Connecting) if is_gone => {
+                Reach::Asleep(self.last.get(machine).cloned())
+            }
             None | Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) => Reach::Loading,
             Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Reach::NeedsUpdate,
             Some(_) => Reach::Asleep(self.last.get(machine).cloned()),
@@ -348,13 +353,10 @@ impl SharedSetup {
         self.busy
     }
 
-    /// What isn't done, as `overview` has it: what the last run left, as long
-    /// as that holds, and what waits on a machine that syncs.
+    /// What isn't done, as `overview` has it: what the last run left, and
+    /// what waits on a machine that syncs.
     pub(crate) fn leftovers(&self, overview: &Overview) -> Vec<Leftover> {
-        let holds = |left: &&Leftover| {
-            !matches!(left, Leftover::NothingRestored { .. }) || may_sync(overview)
-        };
-        let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
+        let mut leftovers = self.leftovers.clone();
         if !overview.syncing().is_empty() && !self.busy {
             leftovers.extend(not_synced(self.waiting(&overview.without_stopped())));
         }
