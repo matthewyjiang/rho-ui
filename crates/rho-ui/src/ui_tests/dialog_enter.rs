@@ -47,7 +47,20 @@ fn enter_in_a_confirmation_presses_the_focused_button() {
 /// closes Settings.
 #[test]
 fn enter_in_settings_submits_the_field_and_settings_stays() {
-    let mut ui = Harness::start("settings-enter", Script::default());
+    let local = FakeDaemon::start(Script::default());
+    let remote = FakeDaemon::start(Script::default());
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        panic!("fake socket")
+    };
+    let mut ui = Harness::open_with(
+        "settings-enter",
+        local.target(),
+        Some(local),
+        Machines {
+            remote_sockets: vec![("box".to_owned(), socket)],
+            ..Machines::default()
+        },
+    );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     machines::open_add_machine(&mut ui);

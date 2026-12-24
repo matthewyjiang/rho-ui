@@ -131,7 +131,7 @@ fn pairing_with_one_machine_adds_the_others() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
     let at = workstation.bridge.address().to_string();
     let pairing = workstation.bridge.pairing_code(&at, "workstation");
     paste_into(&mut ui, "new-machine-paste", &pairing);
@@ -139,7 +139,6 @@ fn pairing_with_one_machine_adds_the_others() {
         let also = window.find("new-machine-also-add");
         assert_eq!(also.checked(), Some(true));
     });
-    scroll_to_foot_of(&mut ui, &["new-machine-also-add"]);
     shots(&mut ui, "pair");
 
     ui.click("add-machine");
@@ -257,6 +256,7 @@ fn a_linked_machine_not_in_rho_ui_needs_consent() {
     assert!(kept(&mut ui, "nas").is_some());
     assert!(late.bridge.paired().is_empty(), "lab wasn't confirmed");
     super::configured::wait_gone(&mut ui, "confirm-ok");
+    ui.click("machine-inspector-close");
     ui.click("machines-view-list");
     let add = SharedString::from(format!("list-add-{}", late.fake.daemon_id()));
     ui.wait_until("lab in list", |window, _, _| is_usable(window, add.clone()));

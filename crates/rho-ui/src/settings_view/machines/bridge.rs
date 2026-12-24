@@ -26,7 +26,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, KeychainError, LocalNetwork,
-    PairingCode, PasteProblem,
+    PairingCode,
 };
 
 use super::rows::Row;
@@ -61,19 +61,28 @@ pub(super) struct BridgeFields {
 /// it was locked. The bridge spent the code, so trying again keeps this
 /// token rather than redeeming the code again ([`pair_and_keep`]).
 #[derive(Clone, Default)]
-pub(super) struct Unkept(Option<(PairingCode, BridgeToken)>);
+pub(super) struct Unkept(Option<Box<(BridgeAddress, PairingCode, BridgeToken)>>);
 
 impl Unkept {
+    pub(super) fn redeemed(paste: &BridgePaste, token: BridgeToken) -> Self {
+        match paste {
+            BridgePaste::Code { address, code, .. } => {
+                Self(Some(Box::new((address.clone(), code.clone(), token))))
+            }
+            _ => Self::default(),
+        }
+    }
+
     /// The token `code` got, if the keychain didn't keep it.
     #[cfg_attr(
         target_family = "wasm",
         expect(dead_code, reason = "a browser redeems no code")
     )]
-    fn token(&self, code: &PairingCode) -> Option<BridgeToken> {
+    fn token(&self, address: &BridgeAddress, code: &PairingCode) -> Option<BridgeToken> {
         self.0
-            .as_ref()
-            .filter(|(unkept, _)| unkept == code)
-            .map(|(_, token)| token.clone())
+            .as_deref()
+            .filter(|(at, unkept, _)| at == address && unkept == code)
+            .map(|(_, _, token)| token.clone())
     }
 }
 
@@ -83,6 +92,7 @@ impl Unkept {
 pub(super) struct Note {
     pub(super) text: SharedString,
     pub(super) untrusted: Option<LocalNetwork>,
+    pub(super) new_code: bool,
 }
 
 impl Note {
@@ -91,6 +101,7 @@ impl Note {
         Self {
             text: text.into(),
             untrusted: None,
+            new_code: false,
         }
     }
 }
@@ -114,10 +125,7 @@ pub(super) fn pair_and_keep(
 ) -> Task<Paired> {
     let token = token_of(paste, trusted, unkept, cx);
     let (id, before) = (id.clone(), unkept.clone());
-    let code = match paste {
-        BridgePaste::Code { code, .. } => Some(code.clone()),
-        BridgePaste::Pairing { .. } | BridgePaste::Token(_) => None,
-    };
+    let paste = paste.clone();
     cx.spawn(async move |cx| {
         let token = match token.await {
             Ok(token) => token,
@@ -138,7 +146,7 @@ pub(super) fn pair_and_keep(
             },
             Err(why) => Paired {
                 note: Some(Note::says(keychain_note(&why))),
-                unkept: Unkept(code.map(|code| (code, token))),
+                unkept: Unkept::redeemed(&paste, token),
             },
         }
     })
@@ -333,16 +341,16 @@ impl SettingsView {
 pub(super) fn read_paste(
     input: &Entity<InputState>,
     cx: &App,
-) -> Option<Result<BridgePaste, PasteProblem>> {
+) -> Option<Result<BridgePaste, String>> {
     let text = input.read(cx).value();
-    (!text.trim().is_empty()).then(|| BridgePaste::read(&text))
+    (!text.trim().is_empty()).then(|| BridgePaste::read_device(&text))
 }
 
 /// The token `paste` carries, or for a one-time code, the one the bridge at
 /// its address gives this device for it, by this machine's hostname, with
 /// `ws://` crossing `trusted` networks; or the one `unkept` holds for it.
 #[cfg(not(target_family = "wasm"))]
-fn token_of(
+pub(super) fn token_of(
     paste: &BridgePaste,
     trusted: Vec<LocalNetwork>,
     unkept: &Unkept,
@@ -354,7 +362,7 @@ fn token_of(
         }
         BridgePaste::Code { address, code, .. } => (address, code),
     };
-    if let Some(token) = unkept.token(code) {
+    if let Some(token) = unkept.token(address, code) {
         return Task::ready(Ok(token));
     }
     let client = machines::ClientId::get(cx);
@@ -365,7 +373,7 @@ fn token_of(
 
 /// A browser pairs no bridge: it doesn't reach one.
 #[cfg(target_family = "wasm")]
-fn token_of(
+pub(super) fn token_of(
     paste: &BridgePaste,
     _: Vec<LocalNetwork>,
     _: &Unkept,
@@ -379,15 +387,13 @@ fn token_of(
 
 /// What the page says of `error`, a code's redeem's.
 #[cfg(not(target_family = "wasm"))]
-fn unpaired(error: &rho_ui_core::PairError) -> Note {
+pub(super) fn unpaired(error: &rho_ui_core::PairError) -> Note {
     use rho_ui_core::PairError;
 
     let text = match error {
-        PairError::Expired => "This pairing string expired.".into(),
-        PairError::Unknown => {
-            "This pairing string was already used, or isn't this machine's.".into()
-        }
-        PairError::TooOld => "The machine's bridge needs Rho 3.12.".into(),
+        PairError::Expired => "Pairing code expired".into(),
+        PairError::Unknown => "Pairing code already used".into(),
+        PairError::TooOld => "Rho 3.12 required.".into(),
         PairError::Refused(refusal) => {
             refusal_note(refusal).unwrap_or_else(|| refusal.to_string().into())
         }
@@ -397,7 +403,11 @@ fn unpaired(error: &rho_ui_core::PairError) -> Note {
         PairError::Refused(BridgeRefusal::Untrusted { network, .. }) => network.clone(),
         _ => None,
     };
-    Note { text, untrusted }
+    Note {
+        text,
+        untrusted,
+        new_code: matches!(error, PairError::Expired | PairError::Unknown),
+    }
 }
 
 /// What the page says of `refusal` under an address, where the address, its
@@ -729,7 +739,7 @@ fn token_shown(
         _ => None,
     };
     let note = match &pasted {
-        Some(Err(problem)) => Some(Note::says(problem.to_string())),
+        Some(Err(problem)) => Some(Note::says(problem.clone())),
         // A token pasted answers the refusal; the keychain may still fail.
         Some(Ok(_)) => fields.token_problem.clone(),
         None => fields.token_problem.clone().or(refused.map(Note::says)),

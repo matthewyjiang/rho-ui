@@ -50,6 +50,37 @@ pub const HOST_HEADER: &str = "rho-ui-host";
 /// which the server reaches as the desktop app on its machine would.
 pub const MACHINE: &str = "machine";
 
+/// Without `machine`, lists literal SSH aliases. With it, signs in before
+/// setup. The page sends an optional approved key as JSON; the server
+/// answers with the aliases (empty on sign-in), or why it couldn't sign in.
+pub const SSH: &str = "/ssh";
+
+/// A new SSH key, bound to the name under which SSH would remember it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKeyOffer {
+    /// Resolved lookup name, including the port where applicable.
+    pub name: String,
+    /// The offered public key's SHA256 fingerprint in SSH notation.
+    pub fingerprint: String,
+}
+
+/// What stopped the SSH login in Add machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SshProblem {
+    /// First contact. No login or file change until this key is approved.
+    Trust(HostKeyOffer),
+    /// The key differs from the one recorded or explicitly approved.
+    Changed,
+    /// The host rejected the user's keys.
+    Rejected,
+    /// The Windows SSH server cannot run the Unix setup script.
+    Windows,
+    /// The machine didn't answer.
+    Offline,
+    /// A configuration or connection problem, in words for the user.
+    Failed(String),
+}
+
 /// Runs a POSIX `sh` script, as `sh -s` in the server's home. The client
 /// sends the script's input as one binary message; the server answers
 /// with what it prints to stdout as binary messages, then one text

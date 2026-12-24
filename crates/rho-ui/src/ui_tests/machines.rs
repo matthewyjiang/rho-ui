@@ -19,12 +19,76 @@ pub(super) fn inspect_machine(ui: &mut Harness, id: &str) {
     });
 }
 
-/// Shows the form to add a machine in the Machines page's inspector.
+/// Shows the form to add a machine.
 pub(super) fn open_add_machine(ui: &mut Harness) {
     ui.click("machines-add");
     ui.wait_until("the form to add a machine", |window, _, _| {
         is_visible(window, "add-machine")
     });
+}
+
+/// Trust is an explicit decision. Even then, a rejected login must not
+/// save the machine, and switching to a pairing code keeps the SSH draft.
+#[test]
+fn trust_only_accepts_the_host_key_not_the_machine() {
+    use rho_ui_core::fake_sshd::{ClientKey, FakeSshd, HostKey};
+
+    let home = tempfile::tempdir().expect("fake home");
+    let sshd = FakeSshd::start(home.path());
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        "add-connect",
+        local.target(),
+        Some(local),
+        Machines {
+            remote_ssh: vec![
+                (
+                    "node0".into(),
+                    sshd.target_with(HostKey::Unknown, &[ClientKey::Refused]),
+                ),
+                (
+                    "node1".into(),
+                    sshd.target_with(HostKey::Changed, &[ClientKey::Accepted]),
+                ),
+            ],
+            ..Machines::default()
+        },
+    );
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    open_add_machine(&mut ui);
+    shots(&mut ui, "ssh");
+    super::bridge::paste_into(&mut ui, "new-machine-host", "node0");
+    ui.click("add-machine");
+    ui.wait_until("fingerprint", |window, _, _| {
+        window
+            .try_find("new-machine-note")
+            .and_then(|note| note.label().map(|s| s.contains("SHA256:")))
+            == Some(true)
+    });
+    shots(&mut ui, "trust");
+    scale_window(&mut ui, 100, (390., 844.));
+    ui.shot("trust-phone");
+    ui.click("add-machine");
+    ui.wait_until("login refused", |window, _, _| {
+        is_visible(window, "use-pairing-code")
+    });
+    shots(&mut ui, "rejected");
+    ui.click("use-pairing-code");
+    shots(&mut ui, "code");
+    ui.click("install-command");
+    shots(&mut ui, "install");
+    scale_window(&mut ui, 100, (1200., 800.));
+    super::bridge::choose_reach(&mut ui, "SSH");
+    ui.act(|window, _| assert_eq!(window.find("new-machine-host").value(), Some("node0")));
+    super::bridge::paste_into(&mut ui, "new-machine-host", "node1");
+    ui.click("add-machine");
+    ui.wait_until("a changed key has no trust button", |window, _, _| {
+        is_visible(window, "new-machine-note") && !is_visible(window, "add-machine")
+    });
+    shots(&mut ui, "changed");
+    ui.cx
+        .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 0));
 }
 
 /// Shows settings sync in the Machines page's inspector.
@@ -219,10 +283,7 @@ fn the_list_picks_the_machine_the_inspector_shows() {
     });
     ui.shot("sync");
     open_add_machine(&mut ui);
-    ui.act(|window, _| {
-        assert_eq!(window.find("machines-add").checked(), Some(true));
-        assert_eq!(window.find("machines-sync").checked(), Some(false));
-    });
+    ui.click("machine-inspector-close");
 
     inspect_machine(&mut ui, "box");
     ui.click("remove-machine-box");

@@ -60,6 +60,7 @@ mod attention;
 mod back;
 mod commands;
 mod daemon_control;
+pub(crate) use daemon_control::restart_consequence;
 mod discarded;
 pub(crate) mod export;
 mod jobs;
@@ -183,6 +184,11 @@ pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 
 /// How the app reaches a remote machine; `None` for one it can't.
 pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
+
+/// Add machine probes the same target that the saved entry would use.
+pub(crate) struct ProbeRemote(pub(crate) RemoteTargets);
+
+impl gpui_kit::Global for ProbeRemote {}
 
 /// Where new sessions start on this machine when nothing on screen says.
 /// Resumed sessions keep their own directory.
@@ -723,8 +729,7 @@ impl RhoApp {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        #[cfg(not(target_family = "wasm"))]
-        cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
+        Self::share_launch(&launch, cx);
         let workspaces = cx.new(Workspaces::new);
         let projects = cx.new(|_| projects);
         // Empty until `sync_machines` connects to each.
@@ -823,6 +828,13 @@ impl RhoApp {
         app.sync_machines(window, cx);
         app.resume(window, cx);
         app
+    }
+
+    /// Makes what other views use of `launch` global.
+    fn share_launch(launch: &LaunchConfig, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
+        cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
     }
 
     /// Takes up what earlier runs left: the unsent messages, and the
