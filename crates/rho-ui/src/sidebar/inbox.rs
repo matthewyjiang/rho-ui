@@ -14,14 +14,14 @@ use gpui_kit::{
 };
 
 use super::{
-    rail, status, surface, title_line, Clock, SidebarEvent, SidebarView, GUTTER_REMS, LINE_REMS,
-    MACHINE_LABEL_REMS, TITLE_REMS,
+    children::Under, rail, status, surface, title_line, Clock, SidebarEvent, SidebarView,
+    GUTTER_REMS, LINE_REMS, MACHINE_LABEL_REMS, TITLE_REMS,
 };
 use crate::design::{space, TOOL};
 use crate::machines::{MachineId, MachineTag};
 use crate::pr_mark::{mark_label, pr_mark};
 use crate::project_stack::{self, Naming, ProjectStack};
-use crate::session_list::{Counts, DraftRow, Row, Status};
+use crate::session_list::{DraftRow, Row};
 use crate::workspaces::Workspace;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -243,7 +243,7 @@ impl SidebarView {
 
     fn agent_button(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let counts = self.list.counts_shown(row)?;
-        let under = Under::of(counts, row.status(), cx.theme());
+        let under = Under::of(counts, row.status(), cx.theme())?;
         let id = row.id.clone();
         let button = Button::new(SharedString::from(format!("{}-agents", row.element_id)))
             .ghost()
@@ -264,64 +264,5 @@ impl SidebarView {
                 cx.emit(SidebarEvent::Agents(id.clone()));
             }));
         Some(button.into_any_element())
-    }
-}
-
-/// What a row says of the sessions under its own, in the sidebar and in an
-/// Agents tab.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Under {
-    /// All of it: "5 agents · 1 needs you · 2 working".
-    pub(crate) label: SharedString,
-    pub(crate) icon: Lucide,
-    pub(crate) color: Hsla,
-    /// What presses most, "1 needs you"; `None` beside the session's own
-    /// status, where the icon alone says it.
-    pub(crate) words: Option<SharedString>,
-}
-
-impl Under {
-    /// What `counts` ([`crate::session_list::SessionList::counts_shown`])
-    /// says beside `own`, the session's own status.
-    pub(crate) fn of(counts: Counts, own: Option<Status>, theme: &Theme) -> Self {
-        let parts = [
-            (counts.waiting, theme.warning, "needs you", "need you"),
-            (counts.failed, theme.danger, "failed", "failed"),
-            (counts.done, theme.success, "done", "done"),
-            (counts.working, theme.muted_foreground, "working", "working"),
-        ];
-        let (label, _) = super::tally_words(counts.agents, &parts);
-        let (count, color, word, icon) = if counts.waiting > 0 {
-            let word = if counts.waiting == 1 {
-                "needs you"
-            } else {
-                "need you"
-            };
-            (counts.waiting, theme.warning, word, Lucide::CircleAlert)
-        } else if counts.failed > 0 {
-            (counts.failed, theme.danger, "failed", Lucide::CircleX)
-        } else if counts.done > 0 {
-            (counts.done, theme.success, "done", Lucide::CircleCheck)
-        } else {
-            let color = theme.muted_foreground;
-            (counts.working, color, "working", Lucide::CircleDashed)
-        };
-        Self {
-            label: label.into(),
-            icon,
-            color,
-            words: own.is_none().then(|| format!("{count} {word}").into()),
-        }
-    }
-
-    /// Its icon and words.
-    pub(crate) fn mark(&self) -> Div {
-        h_flex()
-            .flex_shrink_0()
-            .gap(space::PART)
-            .text_xs()
-            .text_color(self.color)
-            .child(Icon::new(self.icon).xsmall())
-            .children(self.words.clone())
     }
 }

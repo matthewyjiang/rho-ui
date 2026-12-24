@@ -241,14 +241,11 @@ fn every_status_shows_as_in_the_sidebar() {
             let list = family(&Vec::from_iter(
                 [(under, waits)].into_iter().chain(own_status),
             ));
-            let row = list.row(&SessionKey::local(subject)).expect("listed");
-            let counts = list.counts_shown(row);
             let rollup = rolled_up(&list, subject, Some(failing));
             let case = format!("{subject}, {own:?}");
-            assert_eq!(rollup.under, counts, "{case}");
             assert_eq!(rollup.says, own.map(Says::Status), "{case}");
             assert_eq!(rollup.check, Some(Check::Failing), "{case}");
-            let shown = Under::of(counts.expect("a count"), own, &theme);
+            let shown = Under::of(rollup.under.expect("a count"), own, &theme).expect("one waits");
             assert_eq!(shown.words.as_deref(), words, "{case}");
             let look = sidebar::status_icon(waits, &theme);
             assert_eq!((shown.icon, shown.color), look, "{case}");

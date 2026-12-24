@@ -155,8 +155,8 @@ pub enum Says {
 }
 
 /// What a session's row in an Agents tab comes to: "2 of 4 merged ·
-/// Working", "#320 · CI running". Only its progress counts a workstream's
-/// workers, which have rows of their own.
+/// Working", "#320 · CI running". `says` is its own session's
+/// alone; `progress` and `under` count the sessions under it too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rollup {
     /// How far it got, if there is progress to report.
@@ -167,8 +167,8 @@ pub struct Rollup {
     /// How the checks of the pull requests `progress` counts stand, unless
     /// `says` is that.
     pub check: Option<Check>,
-    /// What it does; `None` for one at rest with no pull request, and for
-    /// an orchestrator at rest.
+    /// What it does; at rest, how its pull request stands, unless it is an
+    /// orchestrator or has `under` to say.
     pub says: Option<Says>,
     /// What it says of the sessions under its own, as its row in the
     /// sidebar does ([`SessionList::counts_shown`]).
@@ -179,37 +179,6 @@ impl Row {
     /// Whether it runs as an orchestrator.
     fn runs_orchestrator(&self) -> bool {
         (self.parent.as_ref()).is_some_and(|parent| parent.child.runs(ORCHESTRATOR))
-    }
-
-    /// Its rollup, which says its status and `under`, and only without
-    /// either `phase`. `progress` counts `prs`.
-    fn rolled_up(
-        &self,
-        under: Option<Counts>,
-        progress: Option<Progress>,
-        prs: &[PrState],
-        phase: Option<Phase>,
-    ) -> Rollup {
-        let phase = phase.filter(|_| under.is_none());
-        let says = (self.status().map(Says::Status)).or(phase.map(Says::Pr));
-        let said = match says {
-            Some(Says::Pr(phase)) => phase.check(),
-            Some(Says::Status(_)) | None => None,
-        };
-        let state = match (progress, says, prs) {
-            (Some(Progress::Pr(_)), Some(Says::Pr(_)), _) => None,
-            (Some(Progress::Pr(_)), _, [pr]) => Some(pr.state),
-            _ => None,
-        };
-        // One not read yet has none to show.
-        let state = state.filter(|&state| state != PullRequestState::Unknown);
-        Rollup {
-            progress,
-            state,
-            check: check(prs).filter(|&check| Some(check) != said),
-            says,
-            under,
-        }
     }
 
     /// Whether rho or the user marked it Done, and it has done nothing
@@ -420,7 +389,41 @@ impl SessionList {
     pub fn session_rollup(&self, row: &Row, pr: Option<PrState>) -> Rollup {
         let progress = pr.map(|pr| Progress::Pr(pr.number));
         let prs = pr.as_slice();
-        row.rolled_up(self.counts_shown(row), progress, prs, phase(prs))
+        self.rolled_up(row, progress, prs, phase(prs))
+    }
+
+    /// `row`'s rollup, which says its status and what is under it, and only
+    /// without either `phase`. `progress` counts `prs`.
+    fn rolled_up(
+        &self,
+        row: &Row,
+        progress: Option<Progress>,
+        prs: &[PrState],
+        phase: Option<Phase>,
+    ) -> Rollup {
+        let under = self.counts_shown(row);
+        let phase = phase.filter(|_| under.is_none());
+        let says = (row.status().map(Says::Status)).or(phase.map(Says::Pr));
+        let said = match says {
+            Some(Says::Pr(phase)) => phase.check(),
+            Some(Says::Status(_)) | None => None,
+        };
+        let state = match (progress, says, prs) {
+            // One not read yet has none to show.
+            (Some(Progress::Pr(_)), None | Some(Says::Status(_)), [pr])
+                if pr.state != PullRequestState::Unknown =>
+            {
+                Some(pr.state)
+            }
+            _ => None,
+        };
+        Rollup {
+            progress,
+            state,
+            check: check(prs).filter(|&check| Some(check) != said),
+            says,
+            under,
+        }
     }
 
     /// [`Self::linked_rollup`] by one independent PR per session, where
@@ -475,7 +478,7 @@ impl SessionList {
             StreamKind::Orchestrator => None,
             StreamKind::Worker => phase(prs),
         };
-        head.rolled_up(self.counts_shown(head), progress, prs, phase)
+        self.rolled_up(head, progress, prs, phase)
     }
 }
 
@@ -776,6 +779,13 @@ mod tests {
                 Check::Failing,
                 says(Status::Background),
                 under_it(1, 0),
+            ),
+            (
+                vec![("orch", Background), ("w2", Working)],
+                &failing,
+                Check::Failing,
+                says(Status::Background),
+                None,
             ),
         ];
         for (jobs, prs, check, says, under) in cases {

@@ -14,9 +14,8 @@ use gpui_kit::{
 use rho_ui_core::{InputRequest, PullRequestState};
 
 use super::{
-    inbox::{row_height, Under},
-    project_line, status, status_icon, surface, title_line, Clock, SidebarEvent, SidebarView,
-    LINE_REMS, MACHINE_LABEL_REMS,
+    children::Under, inbox::row_height, project_line, status, status_icon, surface, title_line,
+    Clock, SidebarEvent, SidebarView, LINE_REMS, MACHINE_LABEL_REMS,
 };
 use crate::design::{pill, space};
 use crate::machines::{MachineTag, SessionKey};
@@ -271,7 +270,8 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 /// muted, with its pull request's state's icon and a dot for its checks as
 /// a pull request's mark has them, then what it does, in its color with its
 /// icon. A pull request's number is a button, `id`'s `-pr`, which does
-/// `open_pr`. Last comes what it says of the sessions under it ([`Under`]).
+/// `open_pr`. Last comes what it says of the sessions under it ([`Under`]),
+/// beside which "2 of 4 merged" is left to [`progress_mark`].
 /// `None` when it says nothing.
 pub(crate) fn rollup_line(
     id: &str,
@@ -286,7 +286,7 @@ pub(crate) fn rollup_line(
         Says::Status(status) => Some(status),
         Says::Pr(_) => None,
     });
-    let under = rollup.under.map(|counts| Under::of(counts, own, theme));
+    let under = (rollup.under).and_then(|counts| Under::of(counts, own, theme));
     let label = [
         Some(rollup.label()),
         under.as_ref().map(|under| under.label.to_string()),
@@ -312,8 +312,7 @@ pub(crate) fn rollup_line(
             _ => div().flex_shrink_0().child(label).into_any_element(),
         }
     });
-    let separated = progress.is_some();
-    let check = rollup.check.filter(|_| !apart);
+    let separated = progress.is_some() || rollup.check.is_some();
     let says = rollup.says.map(|says| {
         let (icon, color) = says_icon(says, theme);
         h_flex()
@@ -345,7 +344,7 @@ pub(crate) fn rollup_line(
                 .flex_shrink_0()
         }))
         .children(progress)
-        .children(check.map(|check| dot(check, theme)))
+        .children(rollup.check.map(|check| dot(check, theme)))
         .when(separated && (says.is_some() || under.is_some()), |line| {
             line.child("·")
         })
@@ -354,14 +353,15 @@ pub(crate) fn rollup_line(
     Some(line.into_any_element())
 }
 
-/// Whether `rollup`'s progress leaves its line for a mark after the row's
-/// title ([`progress_mark`]): "2 of 4 merged" beside what is under it.
+/// Whether `rollup`'s progress is a mark after the row's title
+/// ([`progress_mark`]): "2 of 4 merged" beside what is under it.
 fn gives_way(rollup: Rollup) -> bool {
     rollup.under.is_some() && matches!(rollup.progress, Some(Progress::Merged { .. }))
 }
 
 /// `rollup`'s progress, where a narrow row drops it before the count of
-/// what is under it: [`rollup_line`] leaves it out then.
+/// what is under it: [`rollup_line`] leaves it out then, but keeps the dot
+/// for its checks.
 pub(crate) fn progress_mark(rollup: Rollup, theme: &Theme) -> Option<AnyElement> {
     let progress = rollup.progress.filter(|_| gives_way(rollup))?;
     let mark = h_flex()
@@ -369,8 +369,7 @@ pub(crate) fn progress_mark(rollup: Rollup, theme: &Theme) -> Option<AnyElement>
         .text_xs()
         .text_color(theme.muted_foreground)
         .child(progress.label())
-        .children(rollup.check.map(|check| dot(check, theme)))
-        .child("·");
+        .when(rollup.check.is_none(), |mark| mark.child("·"));
     Some(mark.into_any_element())
 }
 

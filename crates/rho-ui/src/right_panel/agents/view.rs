@@ -307,8 +307,12 @@ impl AgentsSurface {
                     }
                 } else {
                     let items = self.stream_rows(list, stream, prs, cx);
-                    // Folded, a worker that needs the user would be out of sight.
-                    let needed = (list.counts_shown(head)).is_some_and(|under| under.waiting > 0);
+                    // Folded, a session under it that needs the user would be out
+                    // of sight.
+                    let needed = std::iter::once(&stream.row)
+                        .chain(&stream.workers)
+                        .filter_map(|&ix| list.agent_counts(&list.row_at(ix).id))
+                        .any(|under| under.waiting > 0);
                     if head.finished() && !needed && !items.is_empty() && !self.filters.active() {
                         rows.finished_count += 1;
                         rows.finished.extend(items);
