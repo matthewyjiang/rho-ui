@@ -43,7 +43,8 @@ fn start_session(ui: &mut Harness) {
 
 /// Opens the session's Files, and `src/notes.txt` in it.
 fn show_notes(ui: &mut Harness) {
-    ui.toggle_panel_key();
+    ui.cx.update(crate::right_panel::PanelLayout::show);
+    ui.settle();
     ui.click("open-surface-files");
     ui.wait_until("the tree", |window, _, _| {
         is_visible(window, "files-entry-src")
@@ -708,9 +709,7 @@ fn deleting_a_session_leaves_its_unsaved_text() {
     };
     assert_eq!(ask(&mut ui, "session-local-s1"), "This can't be undone.");
     ui.click("confirm-cancel");
-    ui.wait_until("no question", |window, _, _| {
-        !is_visible(window, "confirm-cancel")
-    });
+    super::configured::wait_gone(&mut ui, "confirm-cancel");
     assert_eq!(
         ask(&mut ui, "session-local-mine"),
         "This can't be undone. Unsaved edits in 1 file stay, and show in any session in this folder."
