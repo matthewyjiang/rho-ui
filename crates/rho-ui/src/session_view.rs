@@ -2088,6 +2088,37 @@ impl SessionView {
         } else {
             TurnState::Idle
         };
+        self.follow_turn(state, now, cx);
+        self.keep_pace(cx);
+        self.sync_mcp(cx);
+        if !self.session.waits_on_person() {
+            self.waits = Waits::Nothing;
+        } else if self.waits == Waits::Nothing {
+            self.waits = Waits::Since(now);
+        }
+        self.drop_stopped();
+        self.report_live(cx);
+        self.follow_model(cx);
+        self.check_failure(window, cx);
+        self.drop_explained_error();
+        cx.notify();
+        if matches!(self.loading, Loading::Ready) {
+            if let Some(prompt) = self.opening.take() {
+                self.submit(prompt, window, cx);
+            }
+        }
+        self.send_held(window, cx);
+        self.discard_when_idle(cx);
+        self.read_rail_tree(cx);
+        if self.holds() {
+            self.read_history(window, cx);
+            self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// The session is caught up at `now`, in `state`: does what follows from a
+    /// turn that began, runs on or ended.
+    fn follow_turn(&mut self, state: TurnState, now: TurnInstant, cx: &mut Context<'_, Self>) {
         let unopened = self.transcript.began_in_older_history();
         let change = self
             .transcript
@@ -2124,31 +2155,6 @@ impl SessionView {
                 cx.emit(SessionEvent::Saved);
             }
             None => {}
-        }
-        self.keep_pace(cx);
-        self.sync_mcp(cx);
-        if !self.session.waits_on_person() {
-            self.waits = Waits::Nothing;
-        } else if self.waits == Waits::Nothing {
-            self.waits = Waits::Since(now);
-        }
-        self.drop_stopped();
-        self.report_live(cx);
-        self.follow_model(cx);
-        self.check_failure(window, cx);
-        self.drop_explained_error();
-        cx.notify();
-        if matches!(self.loading, Loading::Ready) {
-            if let Some(prompt) = self.opening.take() {
-                self.submit(prompt, window, cx);
-            }
-        }
-        self.send_held(window, cx);
-        self.discard_when_idle(cx);
-        self.read_rail_tree(cx);
-        if self.holds() {
-            self.read_history(window, cx);
-            self.resume_joined_send(window, cx);
         }
     }
 
