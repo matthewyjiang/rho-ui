@@ -1349,6 +1349,9 @@ impl Service for Fake {
         if state.worktree_dir.methods == WorktreeMethods::Served {
             features.insert(DaemonFeature::WorktreeDelete);
         }
+        if state.triggers.served() {
+            features.insert(DaemonFeature::Triggers);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }

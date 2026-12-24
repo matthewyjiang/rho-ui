@@ -1,7 +1,8 @@
 //! How much of the title bar shows. Its text gives way first, each part
 //! cut with an ellipsis, the project names harder than the title, which
 //! keeps about 20 characters; short of that, the bar's parts give way in
-//! [`Step`]s, one a frame, the PR pill first. Each frame the bar measures
+//! [`Step`]s, one a frame, the PR pill and
+//! the triggers' button first. Each frame the bar measures
 //! the width its step needs: the path's least at that step beside the
 //! parts that never shrink, which keep their width even past the bar's
 //! edge. Narrower than that, it steps on; as wide as the looser step
@@ -17,7 +18,8 @@ pub(crate) enum Step {
     /// Every part, its text cut to fit, the title keeping its least.
     Whole,
     /// The PR pill goes compact: it marks a watched PR with an eye, as the
-    /// Agents list does, for "| watched".
+    /// Agents list does, for "| watched". The triggers' button keeps its
+    /// icon alone.
     Compact,
     /// The title gives up its least, down to a few characters.
     Tight,
@@ -30,8 +32,8 @@ pub(crate) enum Step {
 const LADDER: [Step; 4] = [Step::Whole, Step::Compact, Step::Tight, Step::Bare];
 
 impl Step {
-    /// Whether the PR pill is compact: it marks a watched PR with an eye.
-    pub(crate) fn compacts_pill(self) -> bool {
+    /// Whether the PR pill and the triggers' button are compact.
+    pub(crate) fn is_compact(self) -> bool {
         self != Self::Whole
     }
 
