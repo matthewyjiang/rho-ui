@@ -10,6 +10,7 @@ use rho_ui_core::{
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
+use super::add_setup::leave_setup;
 use super::machines::{inspect_machine, open_add_machine};
 use super::*;
 use crate::machines::Reach;
@@ -213,6 +214,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.shot("form");
 
     ui.click("add-machine");
+    leave_setup(&mut ui);
     wait_connected(&mut ui, DEVBOX);
     assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
     assert_eq!(kept_address(&mut ui, DEVBOX), address);
@@ -339,6 +341,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
     note_says(&mut ui, "the locked keychain", "The keychain is locked.");
     keychain.fail_with(None);
     ui.click("add-machine");
+    leave_setup(&mut ui);
     wait_connected(&mut ui, DEVBOX);
     let hostname = gethostname::gethostname().to_string_lossy().into_owned();
     let hostname = hostname.split('.').next().unwrap_or_default().to_owned();
@@ -420,6 +423,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     ui.act(|window, cx| window.input(&address, cx));
     ui.shot("token");
     ui.act(|window, cx| window.press("enter", cx));
+    leave_setup(&mut ui);
     wait_connected(&mut ui, ADDED);
     assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
     assert_eq!(kept_address(&mut ui, ADDED), address);

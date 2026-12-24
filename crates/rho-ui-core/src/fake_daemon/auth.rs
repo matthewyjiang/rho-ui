@@ -2,7 +2,7 @@
 //! every session runs on, [`LOGIN_AUTH`] and [`OTHER_KEY_AUTH`], the
 //! credential store, and the providers a setup offers.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rho_protocol::{
     login_relay, AuthKeyParams, AuthKeyResponse, AuthKind, AuthLoginCancelParams,
@@ -67,6 +67,8 @@ fn other_key(id: &str, name: &str) -> ProviderEntry {
 pub(super) struct FakeAuth {
     /// The profiles signed in, by ID, each with what signs it in.
     credentials: BTreeMap<String, Credential>,
+    /// The profiles it doesn't list, as their provider isn't set up.
+    lacks: BTreeSet<String>,
     store: CredentialStoreStatus,
     login: Option<Login>,
     logins: u64,
@@ -109,6 +111,7 @@ impl FakeAuth {
                 .then(|| (KEY_AUTH.to_owned(), Credential::Key(SAVED_KEY.to_owned())))
                 .into_iter()
                 .collect(),
+            lacks: BTreeSet::new(),
             store,
             login: None,
             logins: 0,
@@ -225,6 +228,7 @@ impl FakeAuth {
     pub(super) fn list(&self) -> Vec<AuthSummary> {
         PROFILES
             .iter()
+            .filter(|(auth, ..)| !self.lacks.contains(*auth))
             .map(|&(auth, label, kind)| AuthSummary {
                 auth: auth.to_owned(),
                 provider: "fake".to_owned(),
@@ -339,6 +343,17 @@ impl FakeAuth {
 }
 
 impl super::FakeDaemon {
+    /// Leaves profile `auth` out of the list, as with its provider not set
+    /// up.
+    pub fn hide_auth(&self, auth: &str) {
+        self.service.lock().auth.lacks.insert(auth.to_owned());
+    }
+
+    /// Lists profile `auth` again, as once its provider is set up.
+    pub fn show_auth(&self, auth: &str) {
+        self.service.lock().auth.lacks.remove(auth);
+    }
+
     /// Make the OS store effective without an explicit choice in the config.
     pub fn use_default_store(&self) {
         self.service.lock().auth.store = CredentialStoreStatus {

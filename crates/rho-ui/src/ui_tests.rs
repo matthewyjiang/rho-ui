@@ -71,6 +71,7 @@ use crate::{
     window_chrome::Chrome,
 };
 
+mod add_setup;
 mod agent_sign_in;
 mod agents;
 mod agents_settings;
@@ -11330,6 +11331,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.click("new-machine-host");
     ui.act(|window, cx| window.input("box", cx));
     ui.click("add-machine");
+    add_setup::leave_setup(&mut ui);
     ui.wait_until("the box's sessions", |window, _, _| {
         is_visible(window, "session-box-s1") && is_visible(window, "remove-machine-box")
     });

@@ -339,6 +339,7 @@ fn each_machines_fields_are_named_after_it() {
     ui.click("new-machine-host");
     ui.act(|window, cx| window.input("box", cx));
     ui.click("add-machine");
+    super::add_setup::leave_setup(&mut ui);
     ui.wait_until("the box's fields, in the inspector", |window, _, _| {
         is_visible(window, "remove-machine-box")
     });
