@@ -1,9 +1,11 @@
 //! The Pull request panel over a session's whole tree: a lead's
 //! workstreams and their workers, on this machine and another.
 
+use gpui_kit::{Modifiers, MouseButton, Pixels, Point};
 use rho_ui_core::{DaemonId, DaemonIdentity, PullRequestMergeable, PullRequestReview};
 
-use super::*;
+use super::{select_past_view::clicks_at, *};
+use crate::desktop::Handed;
 
 /// The workspace's PR `number`'s row.
 fn row(number: u32) -> SharedString {
@@ -248,22 +250,16 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
     shots(&mut ui, "list-narrow");
 }
 
-/// A worker's PR on another machine is read and unlinked through that
-/// machine's Rho, and once it is gone the panel says so.
-#[test]
-fn a_workers_pr_on_another_machine_goes_through_its_rho() {
-    use PullRequestRollup::Passing;
-    use PullRequestState::Open;
+/// `local`, on this machine, and the mac's daemon, where [`a_lead`]'s
+/// "orch" started "far".
+fn with_a_mac(home: &tempfile::TempDir, local: FakeDaemon) -> (FakeDaemon, FakeDaemon, Machines) {
     let id = |text: &str| DaemonId::new(text).expect("a UUID");
     let here = id("00000000-0000-4000-8000-000000000001");
     let there = id("00000000-0000-4000-8000-000000000002");
-    let home = tempfile::tempdir().expect("a rho home");
-    let local = a_lead(&home);
     local.set_identity(DaemonIdentity::new(here.clone(), "workstation"));
     let remote = FakeDaemon::start(Script::default());
     remote.set_identity(DaemonIdentity::new(there, "mac"));
     remote.start_from((&here, "orch"), "far", "Lex on macOS", Started::Idle);
-    links(&remote, "far", vec![link(8, "Lex paths", Open, Passing)]);
     let DaemonTarget::Socket(socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
@@ -275,6 +271,18 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
         remote_sockets: vec![("mac".to_owned(), socket)],
         ..Machines::default()
     };
+    (local, remote, machines)
+}
+
+/// A worker's PR on another machine is read and unlinked through that
+/// machine's Rho, and once it is gone the panel says so.
+#[test]
+fn a_workers_pr_on_another_machine_goes_through_its_rho() {
+    use PullRequestRollup::Passing;
+    use PullRequestState::Open;
+    let home = tempfile::tempdir().expect("a rho home");
+    let (local, remote, machines) = with_a_mac(&home, a_lead(&home));
+    links(&remote, "far", vec![link(8, "Lex paths", Open, Passing)]);
     let mut ui = Harness::open_with("pr-tree-machines", local.target(), Some(local), machines);
     open_panel(&mut ui, "session-local-lead");
     ui.wait_until("the mac's PR", |window, _, _| is_visible(window, row(8)));
@@ -299,6 +307,189 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
     );
     assert!(ui.bounds_of("pr-empty").bottom() <= ui.bounds_of("pr-missing").top());
     shots(&mut ui, "empty");
+}
+
+/// Where the PR link of the reply on screen is, as `LINKS` in rho-ui-core's
+/// `fake_daemon/service.rs` words it, with the pointer moved there.
+fn point_at_reply_link(ui: &mut Harness) -> Point<Pixels> {
+    let at = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            window.find_by_label("Merged PR #12").bounds().center()
+        })
+        .expect("window is open");
+    ui.act(|window, cx| window.pointer_move(at, None, cx));
+    at
+}
+
+/// Clicks a message's link to `path` on github.com; returns its address.
+fn open_link(ui: &mut Harness, path: &str) -> String {
+    let url = format!("https://github.com/{path}");
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        let view = app.read(cx).active_session().expect("a session's view");
+        view.update(cx, |view, cx| view.open_url(url.clone(), cx));
+    });
+    url
+}
+
+/// A link in a lead's reply to a worker's PR opens it in the lead's panel,
+/// from a click and from its menu, and in the browser with a modifier held.
+/// Back then goes to the lead's list. A link in the text of another child's
+/// PR opens it there too.
+#[test]
+fn a_replys_link_to_a_workers_pr_opens_in_the_panel() {
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = a_lead(&home);
+    let url = "https://github.com/o/rho/pull/12";
+    let id = PullRequestId::new("github.com", "o", "rho", 12);
+    let mut theirs = linked_pr("github.com", 12, "Fold", PullRequestLinkOrigin::Agent);
+    theirs.id = id.clone();
+    url.clone_into(&mut theirs.url);
+    theirs.summary.as_mut().expect("read").id = id;
+    links(&daemon, "w1", vec![theirs]);
+    // An image that can't load is a link to its address.
+    let body = format!("![Theirs]({url})");
+    daemon.open_pull_request_with_body(&"orch".into(), &serve_pictures(), &body);
+    let machines = Machines {
+        rho_home: Some(home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with("pr-tree-reply", daemon.target(), Some(daemon), machines);
+    ui.click("session-local-lead");
+    ui.send("links: what did the worker open?");
+    ui.wait_for_session("the reply", |session| {
+        session.state() == &RunState::Idle
+            && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    ui.wait_until(
+        "the worker's PR, and the reply's link",
+        |window, cx, app| {
+            let prs = app.pull_requests().read(cx);
+            let known = prs.of(&SessionKey::local("w1"));
+            known.is_some_and(|set| !set.linked.is_empty())
+                && window.try_find_by_label("Merged PR #12").is_some()
+        },
+    );
+
+    let at = point_at_reply_link(&mut ui);
+    clicks_at(&mut ui, at, Modifiers::none(), 1);
+    assert_eq!(*ui.handed.borrow(), [], "nothing went to the browser");
+    ui.wait_for_label("pull-request-owner", "Lex numbers");
+    ui.shot("panel");
+    ui.click("pr-back");
+    ui.wait_until("the lead's list", |window, _, _| {
+        is_visible(window, "pr-overview")
+    });
+
+    let at = point_at_reply_link(&mut ui);
+    ui.act(|window, cx| {
+        window.pointer_down(at, MouseButton::Right, cx);
+        window.pointer_up(at, MouseButton::Right, cx);
+    });
+    click_menu_item(&mut ui, "Open in Pull request panel");
+    ui.wait_for_label("pull-request-owner", "Lex numbers");
+
+    open_link(&mut ui, "acme/widgets/pull/12");
+    ui.wait_for_label("pull-request-owner", "Write the lexer");
+    ui.click("picture-link");
+    ui.wait_for_label("pull-request-owner", "Lex numbers");
+    assert_eq!(*ui.handed.borrow(), []);
+
+    let at = point_at_reply_link(&mut ui);
+    clicks_at(&mut ui, at, Modifiers::control(), 1);
+    assert_eq!(*ui.handed.borrow(), [Handed::Page(url.to_owned())]);
+    assert_eq!(ui.session().id().as_str(), "lead");
+}
+
+/// Which PRs a link opens in the panel, and whose they show as there: any of
+/// the lead's tree, however deep, settled, without its folder or on another
+/// machine, under the session the list names. Any other goes to the browser.
+#[test]
+fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
+    use PullRequestRollup::Passing;
+    use PullRequestState::Open;
+    let home = tempfile::tempdir().expect("a rho home");
+    let daemon = a_lead_with_prs(&home);
+    daemon.start_session("orch", "settled", "Lex commas", Started::Idle);
+    daemon.set_mark("settled", &NewSessionMark::Done);
+    links(&daemon, "settled", vec![link(21, "Commas", Open, Passing)]);
+    let (daemon, remote, machines) = with_a_mac(&home, daemon);
+    links(&remote, "far", vec![link(20, "Lex paths", Open, Passing)]);
+    let mut ui = Harness::open_with("pr-tree-links", daemon.target(), Some(daemon), machines);
+    ui.click("session-local-lead");
+    ui.wait_until("the tree's PRs", |_, cx, app| {
+        let prs = app.pull_requests().read(cx);
+        let mac = SessionKey::new(MachineId::remote("mac"), "far".into());
+        ["lead", "orch", "w1", "gone", "settled"]
+            .map(SessionKey::local)
+            .into_iter()
+            .chain([mac])
+            .all(|key| prs.of(&key).is_some_and(|set| !set.linked.is_empty()))
+    });
+
+    let panel = [
+        ("the lead's own", "widgets/pull/1", "Release", None),
+        (
+            "a child's",
+            "widgets/pull/9",
+            "Lex keywords",
+            Some("Write the lexer"),
+        ),
+        (
+            "a child's child's",
+            "widgets/pull/3",
+            "Lex signs",
+            Some("Lex numbers"),
+        ),
+        (
+            "a settled one's",
+            "widgets/pull/21",
+            "Commas",
+            Some("Lex commas"),
+        ),
+        (
+            "one without a row's",
+            "widgets/pull/5",
+            "Lex escapes",
+            Some("Lex strings"),
+        ),
+        (
+            "another machine's",
+            "widgets/pull/20",
+            "Lex paths",
+            Some("Lex on macOS"),
+        ),
+        (
+            "the lead's too",
+            "widgets/pull/12",
+            "Lex floats",
+            Some("Lex numbers"),
+        ),
+        (
+            "a comment on it",
+            "widgets/pull/3#issuecomment-1",
+            "Lex signs",
+            Some("Lex numbers"),
+        ),
+    ];
+    for (what, path, title, owner) in panel {
+        open_link(&mut ui, &format!("acme/{path}"));
+        assert_eq!(*ui.handed.borrow(), [], "{what}: not in the browser");
+        ui.wait_until(what, |window, _, _| {
+            let named = window.try_find("pull-request-owner");
+            shows_pr(window, title) && named.as_ref().and_then(|named| named.label()) == owner
+        });
+    }
+    for (what, path) in [
+        ("another page of a worker's", "widgets/pull/3/files"),
+        ("another repository's", "tools/pull/3"),
+        ("one nobody has", "widgets/pull/99"),
+    ] {
+        let url = open_link(&mut ui, &format!("acme/{path}"));
+        assert_eq!(ui.handed.take(), [Handed::Page(url)], "{what}");
+    }
+    assert_eq!(ui.session().id().as_str(), "lead");
 }
 
 /// A worker deleted while its PR is open, here or elsewhere, returns the

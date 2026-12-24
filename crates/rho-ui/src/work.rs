@@ -845,7 +845,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     let line = if has_details {
         let line = line
             .aria_expanded(details.is_open())
-            .on_click(unless_selecting(move |window, cx| {
+            .on_click(unless_selecting(move |_, window, cx| {
                 toggle(Fold::Details(ix.now), window, cx);
             }));
         state.lines.mark(line, Fold::Details(ix.now), cx)
@@ -900,7 +900,7 @@ const CLICK_SLOP: f64 = 2.;
 /// though Kit, which has no threshold, may have selected a letter it
 /// crossed.
 pub(crate) fn unless_selecting(
-    f: impl Fn(&mut Window, &mut App) + 'static,
+    f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
     move |event, window, cx| {
         let dragged = match event {
@@ -910,7 +910,7 @@ pub(crate) fn unless_selecting(
             ClickEvent::Keyboard(_) | ClickEvent::Touch(_) => false,
         };
         if !dragged || TextSelection::selected_text(window, cx).is_empty() {
-            f(window, cx);
+            f(event, window, cx);
         }
     }
 }

@@ -1144,10 +1144,10 @@ impl RightPanel {
         Some(key)
     }
 
-    /// Shows PR `id` of the session on screen, as its title bar asks: its
-    /// Pull request tab opens if it wasn't, showing `id`. It picks `id`
-    /// before it shows, so the daemon is asked for `id` alone, not first
-    /// for the PR the tab showed.
+    /// Shows PR `id` of the session on screen or one under it, as its title
+    /// bar or a link asks: its Pull request tab opens if it wasn't, showing
+    /// `id`. It picks `id` before it shows, so the daemon is asked for `id`
+    /// alone, not first for the PR the tab showed.
     pub(crate) fn show_pull_request(
         &mut self,
         id: &PullRequestId,

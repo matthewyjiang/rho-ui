@@ -86,7 +86,7 @@ impl PullRequestSurface {
             .filter(|member| member.listed != Listing::Row && prs.is_gone(&member.id))
             .map(|member| &member.id)
             .collect();
-        let mut found = tree.pull_requests(|id| prs.of(id));
+        let mut found = prs.of_tree(tree);
         let agent = AgentLinks::of(found.iter().filter_map(|pr| pr.link));
         let drawn = Drawn {
             tree,

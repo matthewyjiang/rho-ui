@@ -61,6 +61,7 @@ use rho_ui_core::{
 
 use crate::{
     design::{space, Pill as _, HOVER_OPACITY},
+    desktop::{self, Handed},
     on_reach::{OnReach, Reach},
     time,
     transcript::{find::Marks, Action, Ix, Keys},
@@ -274,7 +275,7 @@ pub(crate) struct Ends {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Link {
     /// A pull request, in the session's Pull request surface, or at `url`
-    /// once the session no longer links it.
+    /// once neither the session nor one under it links it.
     PullRequest { id: PullRequestId, url: String },
     /// Another session, such as one this one started.
     Session(SessionId),
@@ -793,7 +794,7 @@ fn line_row(
         .when_some(toggle.on_toggle(), |row, on_toggle| {
             row.cursor_pointer()
                 .hover(|style| style.bg(hovered(cx)))
-                .on_click(unless_selecting(move |window, cx| on_toggle(window, cx)))
+                .on_click(unless_selecting(move |_, window, cx| on_toggle(window, cx)))
         })
 }
 
@@ -844,7 +845,13 @@ fn chip(
     match target {
         Some(target) => {
             let on_open = Rc::clone(on_open);
-            let open = unless_selecting(move |window, cx| on_open(&target, window, cx));
+            let open = unless_selecting(move |event, window, cx| match &target {
+                // As a link in a message does.
+                Link::PullRequest { url, .. } if event.modifiers().modified() => {
+                    desktop::hand(Handed::Page(url.clone()), cx);
+                }
+                target => on_open(target, window, cx),
+            });
             chip.cursor_pointer()
                 .hover(|style| style.opacity(HOVER_OPACITY))
                 .on_click(move |event, window, cx| {
