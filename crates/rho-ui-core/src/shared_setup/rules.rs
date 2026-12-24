@@ -25,6 +25,11 @@ pub(super) fn current<'a>(
     current
 }
 
+/// The model that screens requests in Auto. Rho names it in what a value
+/// allows, as another conversation model may change it, but lists no such
+/// setting.
+const SCREEN_MODEL: &str = "internal_agents.permission-classifier-screen";
+
 /// What one machine's Rho says its settings are.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Specs(pub(super) Vec<SettingSpec>);
@@ -42,10 +47,13 @@ impl Specs {
             .unwrap_or(self.0.len())
     }
 
-    /// The setting's label, or its key when this Rho doesn't know it.
+    /// The setting's label, or its key when this Rho doesn't list it.
     pub(super) fn label(&self, key: &SettingKey) -> String {
-        self.spec(key)
-            .map_or_else(|| plain(key.as_str()), |spec| plain(&spec.label))
+        match self.spec(key) {
+            Some(spec) => plain(&spec.label),
+            None if key.as_str() == SCREEN_MODEL => "Permission screen model".to_owned(),
+            None => plain(key.as_str()),
+        }
     }
 
     /// The value `change` leaves the setting at: a reset leaves the
