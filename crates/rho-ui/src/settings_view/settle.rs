@@ -3,8 +3,8 @@
 //! machine is back, or the user saves again, it reads what is there now and
 //! compares ([`Became`]). Until then it says that it doesn't know.
 //!
-//! The file dialog and the forms of a hook and a forge settle theirs here
-//! ([`Settles`]).
+//! The file dialog and the forms of a hook, a forge and an MCP server settle
+//! theirs here ([`Settles`]).
 
 use std::fmt::Display;
 
@@ -26,7 +26,7 @@ pub(super) const DISCONNECTED: &str = "The machine isn't connected.";
 /// A read on its way of what is there now, or why it can't be read.
 pub(super) type Reading<N> = Task<Result<N, SharedString>>;
 
-/// Why the last save isn't known to have landed.
+/// Why the last save isn't known to be all there.
 pub(super) enum Trouble<C> {
     /// It didn't: the daemon's reason, or why it wasn't asked.
     Refused(SharedString),
@@ -35,6 +35,8 @@ pub(super) enum Trouble<C> {
     Unanswered(Option<SharedString>),
     /// What is there isn't what it was to replace.
     Conflict(C),
+    /// It landed without all of its keys: what became of them, and why.
+    Keys(&'static str, SharedString),
 }
 
 /// What a dialog says of a save that may have landed, in a box `id`.
@@ -46,8 +48,8 @@ pub(super) fn unanswered(id: impl Into<SharedString>, why: Option<&SharedString>
 
 /// Where a dialog stands with its saves.
 enum Phase<C> {
-    /// The user edits; why the last save isn't known to have landed, if it
-    /// isn't.
+    /// The user edits; why the last save isn't known to be all there, if
+    /// it isn't.
     Editing(Option<Trouble<C>>),
     /// Reading what is there, to act on that. Nothing is sent before it's
     /// in, so a way out drops the read, back to why the last save failed.
@@ -93,7 +95,7 @@ impl<S, C> Saves<S, C> {
         !matches!(self.phase, Phase::Editing(_))
     }
 
-    /// Why the last one isn't known to have landed, while the user edits.
+    /// Why the last one isn't known to be all there, while the user edits.
     pub(super) fn trouble(&self) -> Option<&Trouble<C>> {
         match &self.phase {
             Phase::Editing(trouble) => trouble.as_ref(),
@@ -152,12 +154,13 @@ impl<S, C> Saves<S, C> {
 impl<S, C: Display> Saves<S, C> {
     /// The alert `id` of a form, which offers no way on from a conflict.
     pub(super) fn alert(&self, id: &'static str) -> Option<AnyElement> {
-        let why = match self.trouble()? {
+        let (title, why) = match self.trouble()? {
             Trouble::Unanswered(why) => return Some(unanswered(id, why.as_ref())),
-            Trouble::Refused(why) => why.clone(),
-            Trouble::Conflict(why) => why.to_string().into(),
+            Trouble::Refused(why) => ("Not saved", why.clone()),
+            Trouble::Conflict(why) => ("Not saved", why.to_string().into()),
+            Trouble::Keys(title, why) => (*title, why.clone()),
         };
-        Some(super::configured::form::refused(id, &why).into_any_element())
+        Some(alerted(id, AlertVariant::Error, Some(title), why).into_any_element())
     }
 }
 
@@ -176,7 +179,7 @@ pub(super) trait Settles: Leaves {
     type Sent: 'static;
     /// What a read finds.
     type Now: 'static;
-    /// What the next save goes over once one landed.
+    /// What the next save goes over, or has left to do, once one landed.
     type Base;
     /// What is there instead.
     type Conflict: 'static;
@@ -196,7 +199,8 @@ pub(super) trait Settles: Leaves {
     fn became(&self, sent: &Self::Sent, now: Self::Now) -> Became<Self::Base, Self::Conflict>;
 
     /// `sent` landed, which the page reads, and the next save goes over
-    /// `base`. Returns whether the user changed anything since.
+    /// `base`. Returns whether that has something to save: a change since,
+    /// or keys, which it says.
     fn go_on_from(
         &mut self,
         base: Self::Base,
@@ -252,7 +256,7 @@ pub(super) fn save<T: Settles>(this: &mut T, window: &mut Window, cx: &mut Conte
     });
 }
 
-/// Back to editing, with why the last save isn't known to have landed.
+/// Back to editing, with why the last save isn't known to be all there.
 pub(super) fn say<T: Settles>(
     this: &mut T,
     trouble: Trouble<T::Conflict>,
@@ -295,14 +299,15 @@ pub(super) async fn answered<N: 'static>(read: Option<Reading<N>>) -> Result<N, 
     }
 }
 
-/// Follows a save of `sent` to its `answer`, which closes the dialog or says
-/// why it isn't known to be saved.
-pub(super) fn sent<T: Settles, E: Into<Unsaved> + 'static>(
+/// Follows a save of `sent` to its `answer`: does `landed`, or says why it
+/// isn't known to be saved.
+pub(super) fn sent<T: Settles, A: 'static, E: Into<Unsaved> + 'static>(
     this: &mut T,
-    answer: Task<Result<(), E>>,
+    answer: Task<Result<A, E>>,
     sent: T::Sent,
     window: &mut Window,
     cx: &mut Context<'_, T>,
+    landed: impl FnOnce(&mut T, A, T::Sent, &mut Window, &mut Context<'_, T>) + 'static,
 ) {
     this.saves().phase = Phase::Saving;
     cx.notify();
@@ -311,8 +316,10 @@ pub(super) fn sent<T: Settles, E: Into<Unsaved> + 'static>(
     let view = cx.entity();
     cx.spawn_in(window, async move |_, cx| {
         match answer.await.map_err(Into::into) {
-            Ok(()) => {
-                let _ = view.update_in(cx, exit::close);
+            Ok(answer) => {
+                let _ = view.update_in(cx, |this, window, cx| {
+                    landed(this, answer, sent, window, cx);
+                });
             }
             Err(Unsaved::Unanswered) => {
                 let _ = view.update_in(cx, |this, window, cx| lose(this, sent, window, cx));
@@ -469,8 +476,8 @@ fn settled<T: Settles>(
     }
 }
 
-/// `sent` landed, and `base` is what is there. Without a change since, all
-/// is saved; else the user goes on from there.
+/// `sent` landed, and `base` is what is there. With nothing left to save,
+/// all is saved; else the user goes on from there.
 fn landed<T: Settles>(
     this: &mut T,
     base: T::Base,
@@ -479,9 +486,9 @@ fn landed<T: Settles>(
     window: &mut Window,
     cx: &mut Context<'_, T>,
 ) {
-    let edited = this.go_on_from(base, sent, window, cx);
     this.saves().clear();
-    if !edited {
+    let unsaved = this.go_on_from(base, sent, window, cx);
+    if !unsaved {
         exit::close(this, window, cx);
     } else if then == Then::Save && !this.asks_first(cx) {
         this.send(window, cx);

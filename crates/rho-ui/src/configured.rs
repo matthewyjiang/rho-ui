@@ -47,7 +47,7 @@ pub(crate) use agents::{AgentChange, AgentKey};
 pub(crate) use changes::{ChangeState, Outcome};
 use changes::{Changes, Stage};
 pub(crate) use hooks::{HookChange, HookKey};
-pub(crate) use mcp::{Lack, Lacking, McpChange, McpSaved, Notice as McpNotice};
+pub(crate) use mcp::{Lack, Lacking, McpChange, Notice as McpNotice};
 pub(crate) use prompts::{named_model, GlobalFile, ModelPromptDraft};
 pub(crate) use skills::{Deletable, OwnSkill, Place, SkillKey};
 

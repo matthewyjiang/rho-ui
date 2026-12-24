@@ -189,7 +189,11 @@ impl Settles for ForgeForm {
             .forges
             .update(cx, |forges, cx| forges.save(&target.machine, draft, cx));
         match answer {
-            Some(answer) => settle::sent(self, answer, sent, window, cx),
+            Some(answer) => {
+                settle::sent(self, answer, sent, window, cx, |this, (), _, window, cx| {
+                    exit::close(this, window, cx);
+                });
+            }
             None => settle::say(self, Trouble::Refused(DISCONNECTED.into()), window, cx),
         }
     }

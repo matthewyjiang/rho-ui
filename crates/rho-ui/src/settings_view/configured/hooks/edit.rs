@@ -286,7 +286,9 @@ impl Settles for HookForm {
             // A hook can't be renamed or moved, so another name is another.
             self.saves
                 .keep_lost_if(|lost| lost.file == sent.file && lost.draft.id == sent.draft.id);
-            settle::sent(self, answer, sent, window, cx);
+            settle::sent(self, answer, sent, window, cx, |this, (), _, window, cx| {
+                exit::close(this, window, cx);
+            });
             return;
         }
         let why = if self.target.configured.read(cx).hooks_busy(machine) {

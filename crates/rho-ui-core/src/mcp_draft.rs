@@ -88,11 +88,9 @@ pub struct McpServerDraft {
     /// The entry it edits, as it was read: a save refuses to write over
     /// another one.
     origin: Option<McpServerEntry>,
-    /// The entries saves before sent, whose answers were lost.
-    sent: Vec<McpServerEntry>,
     /// Stored secrets that a save before stopped reading, and may not have
     /// deleted.
-    dropped: Vec<String>,
+    pub(crate) dropped: Vec<String>,
     /// Its literals of a kind this rho-ui doesn't know, which a newer rho
     /// may send: kept as they are, as the form can't show them.
     unknown: Vec<McpSecretSlot>,
@@ -216,21 +214,6 @@ impl McpServerDraft {
     /// The entry it edits, as it was read.
     pub(crate) fn origin(&self) -> Option<&McpServerEntry> {
         self.origin.as_ref()
-    }
-
-    /// The answer to a save that wrote `sent` was lost: if its entry is
-    /// there, it is this one's to go over.
-    pub fn may_have_landed(&mut self, sent: &Self) {
-        if let Ok(write) = sent.write() {
-            self.sent.push(write.entry(sent.identity.trim()));
-        }
-    }
-
-    /// Whether `entry` is the one it edits, as it was read, or one that a
-    /// save of its own left.
-    pub(crate) fn owns(&self, entry: &McpServerEntry) -> bool {
-        let mut own = self.origin.iter().chain(&self.sent);
-        own.any(|it| same(it, entry))
     }
 
     /// The same once the entry it writes is in `config.toml`, for the next

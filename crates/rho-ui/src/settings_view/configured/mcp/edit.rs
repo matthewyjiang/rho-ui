@@ -17,18 +17,18 @@ mod view;
 use std::cell::Cell;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, SharedString, Subscription, Task, Window,
+use gpui_kit::{App, AppContext as _, Context, Entity, Focusable as _, Subscription, Task, Window};
+use rho_ui_core::{
+    Became, DraftProblem, McpEditError, McpRuns, McpSave, McpServerDraft, McpServerEntry,
 };
-use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::tested::Tested;
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
-use crate::settings_view::settle::DISCONNECTED;
+use crate::settings_view::settle::{self, Reading, Saves, Settles, Trouble, DISCONNECTED};
 use crate::{
     auths::Auths,
-    configured::{Configured, Lacking, McpSaved},
+    configured::{Configured, Lacking},
     machines::MachineId,
     mcp_sign_in,
     mcp_status::McpStatus,
@@ -88,26 +88,11 @@ pub(super) enum Opened {
     },
 }
 
-/// Where the dialog stands.
-enum Phase {
-    /// Being filled in; why the last save didn't land, or not all of it.
-    Editing(Option<Refusal>),
-    /// Sent; the daemon answers once `config.toml` and the store are
-    /// written.
-    Saving,
-}
-
-/// Why a save didn't land, or not all of it, under what that means.
-struct Refusal {
-    title: &'static str,
-    why: SharedString,
-}
-
-impl Refusal {
-    fn new(title: &'static str, why: impl Into<SharedString>) -> Self {
-        let why = why.into();
-        Self { title, why }
-    }
+/// A server as a save sends it.
+pub(super) struct Sent {
+    draft: McpServerDraft,
+    /// Whether saving it signs in to it after.
+    signs_in: bool,
 }
 
 /// Where Test connection stands.
@@ -134,7 +119,7 @@ pub(super) struct ServerForm {
     url: Entity<InputState>,
     env: Rows,
     headers: Rows,
-    phase: Phase,
+    saves: Saves<Sent, McpEditError>,
     /// Whether Save or Test connection was tried, after which every
     /// problem shows.
     tried: Tried,
@@ -168,7 +153,124 @@ impl Leaves for ServerForm {
     }
 
     fn is_saving(&self) -> bool {
-        matches!(self.phase, Phase::Saving)
+        self.saves.is_saving()
+    }
+
+    fn stop(&mut self) {
+        self.saves.stop();
+    }
+}
+
+impl Settles for ServerForm {
+    type Sent = Sent;
+    type Now = Vec<McpServerEntry>;
+    /// The keys to store, then those to delete.
+    type Base = (Vec<String>, Vec<String>);
+    type Conflict = McpEditError;
+
+    const NOUN: &'static str = "server";
+
+    fn saves(&mut self) -> &mut Saves<Sent, McpEditError> {
+        &mut self.saves
+    }
+
+    fn look(&self, _: &Sent, cx: &mut App) -> Option<Reading<Vec<McpServerEntry>>> {
+        let target = &self.target;
+        target.configured.update(cx, |configured, cx| {
+            configured.read_mcp_servers(&target.machine, cx)
+        })
+    }
+
+    fn became(&self, sent: &Sent, now: Vec<McpServerEntry>) -> Became<Self::Base, McpEditError> {
+        sent.draft.became(&now)
+    }
+
+    fn go_on_from(
+        &mut self,
+        (store, delete): Self::Base,
+        sent: Sent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> bool {
+        let edited = self.draft(cx) != sent.draft;
+        let title = if store.is_empty() {
+            "Old key not deleted"
+        } else {
+            "Key not stored"
+        };
+        let left: Vec<_> = [("stored", store), ("deleted", delete)]
+            .into_iter()
+            .filter(|(_, keys)| !keys.is_empty())
+            .map(|(did, keys)| format!("{did} {}", keys.join(", ")))
+            .collect();
+        let unsaved = edited || !left.is_empty();
+        if !unsaved {
+            self.after_save(&sent, window, cx);
+        }
+        self.landed(sent.draft, window, cx);
+        let target = &self.target;
+        target
+            .configured
+            .update(cx, |configured, cx| configured.reread(&target.machine, cx));
+        if !left.is_empty() {
+            let left = left.join(" and ");
+            let why = format!("The connection dropped before Rho {left}. Save again.");
+            settle::say(self, Trouble::Keys(title, why.into()), window, cx);
+        }
+        unsaved
+    }
+
+    /// The save that landed may have taken a value this one counts on.
+    fn asks_first(&self, cx: &App) -> bool {
+        self.rows().has_blank(cx)
+    }
+
+    fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let draft = self.draft(cx);
+        if !self.problems(&draft).is_empty() {
+            self.tried = Tried::Yes;
+            cx.notify();
+            return;
+        }
+        let (machine, save) = (&self.target.machine, self.save);
+        let sent = Sent {
+            draft: draft.clone(),
+            signs_in: self.signs_in(),
+        };
+        let task = self.target.configured.update(cx, |configured, cx| {
+            configured.save_mcp_server(machine, draft, save, cx)
+        });
+        let Some(task) = task else {
+            let said = if self.target.configured.read(cx).mcp_busy(machine) {
+                let place = &self.target.place;
+                format!("Another change on {place} is on its way; save once it lands.").into()
+            } else {
+                DISCONNECTED.into()
+            };
+            settle::say(self, Trouble::Refused(said), window, cx);
+            return;
+        };
+        self.saves
+            .keep_lost_if(|lost| lost.draft.identity == sent.draft.identity);
+        settle::sent(
+            self,
+            task,
+            sent,
+            window,
+            cx,
+            |this, keys, sent, window, cx| {
+                if this.exit.is_closed() {
+                    return;
+                }
+                if let Some((title, why)) = keys {
+                    this.landed(sent.draft, window, cx);
+                    settle::say(this, Trouble::Keys(title, why), window, cx);
+                } else {
+                    this.after_save(&sent, window, cx);
+                    exit::close(this, window, cx);
+                }
+            },
+        );
     }
 }
 
@@ -191,6 +293,15 @@ impl ServerForm {
         let command = input(&base.command, "npx -y @acme/docs-mcp", window, cx);
         let folder = input(&base.folder, "The session's folder", window, cx);
         let url = input(&base.url, "https://mcp.example.com/mcp", window, cx);
+        let follows = settle::follow(&target.configured, window, cx);
+        // A save says which keys it left the server without before it answers.
+        let lacks = cx.observe_in(
+            &target.configured,
+            window,
+            |this: &mut Self, _, window, cx| {
+                this.lack(window, cx);
+            },
+        );
         let edits = [&name, &command, &folder, &url]
             .into_iter()
             .map(|input| {
@@ -198,6 +309,7 @@ impl ServerForm {
                     this.typed(event, window, cx);
                 })
             })
+            .chain([follows, lacks])
             .collect();
         // Both lists are kept, so switching how it runs and back loses
         // nothing; the draft's values are those of how it runs.
@@ -218,7 +330,7 @@ impl ServerForm {
             url,
             env,
             headers,
-            phase: Phase::Editing(None),
+            saves: Saves::default(),
             tried: Tried::Not,
             exit: Exit::default(),
             test: Test::Idle,
@@ -245,7 +357,7 @@ impl ServerForm {
     fn typed(&mut self, event: &InputEvent, window: &mut Window, cx: &mut Context<'_, Self>) {
         match event {
             InputEvent::Change => self.edited(cx),
-            InputEvent::PressEnter { .. } => self.submit(window, cx),
+            InputEvent::PressEnter { .. } => settle::save(self, window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
         }
     }
@@ -255,9 +367,7 @@ impl ServerForm {
     fn edited(&mut self, cx: &mut Context<'_, Self>) {
         // A test's result is of what the fields held then.
         self.test = Test::Idle;
-        if let Phase::Editing(Some(_)) = self.phase {
-            self.phase = Phase::Editing(None);
-        }
+        self.saves.edited();
         cx.notify();
     }
 
@@ -316,100 +426,29 @@ impl ServerForm {
         draft.problems(|name| adding && self.target.taken.iter().any(|it| it == name))
     }
 
-    /// Sends the draft, unless it lacks something, which then shows.
-    fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if matches!(self.phase, Phase::Saving) {
-            return;
-        }
-        let draft = self.draft(cx);
-        if !self.problems(&draft).is_empty() {
-            self.tried = Tried::Yes;
-            cx.notify();
-            return;
-        }
-        let save = self.save;
-        let sign_in = self.signs_in().then(|| draft.identity.clone());
-        let machine = self.target.machine.clone();
-        let sent = draft.clone();
-        let task = self.target.configured.update(cx, |configured, cx| {
-            configured.save_mcp_server(&machine, draft, save, cx)
-        });
-        let Some(task) = task else {
-            let said = if self.target.configured.read(cx).mcp_busy(&machine) {
-                let place = &self.target.place;
-                format!("Another change on {place} is on its way; save once it lands.").into()
-            } else {
-                SharedString::from(DISCONNECTED)
-            };
-            self.phase = Phase::Editing(Some(Refusal::new("Not saved", said)));
-            cx.notify();
-            return;
-        };
-        self.phase = Phase::Saving;
-        cx.notify();
-        // Kit drops the dialog's content once it closes; the save still
-        // answers to it.
-        let view = cx.entity();
-        cx.spawn_in(window, async move |_, cx| {
-            let outcome = task.await;
-            let _ = view.update_in(cx, |this, window, cx| {
-                let saved = match outcome {
-                    McpSaved::Done | McpSaved::KeysLeft(_) if this.exit.is_closed() => return,
-                    // The next save goes over the entry, with the keys typed.
-                    McpSaved::KeysLeft(why) => {
-                        this.landed(sent, window, cx);
-                        let refusal = match why {
-                            Some(why) => Refusal::new("Key not stored", why),
-                            None => Refusal::new(
-                                "The key may not be stored",
-                                "The connection dropped first.",
-                            ),
-                        };
-                        exit::take_back(this, window, cx);
-                        this.phase = Phase::Editing(Some(refusal));
-                        cx.notify();
-                        return;
-                    }
-                    // The notice heads the group with what it did.
-                    McpSaved::Done => {
-                        crate::view_focus::secret_over(cx);
-                        if let Some(identity) = sign_in {
-                            let target = this.target.clone();
-                            window.defer(cx, move |window, cx| {
-                                target.sign_in(&identity, window, cx);
-                            });
-                        }
-                        Ok(())
-                    }
-                    McpSaved::Unanswered(why) => {
-                        this.base.may_have_landed(&sent);
-                        Err(why)
-                    }
-                    McpSaved::Failed(why) => Err(why),
-                };
-                let title = "Couldn't save the server";
-                if let Some(why) = exit::answered(this, saved, title, window, cx) {
-                    this.phase = Phase::Editing(Some(Refusal::new("Not saved", why)));
-                    this.lack(window, cx);
-                }
-                cx.notify();
+    /// All of `sent` is saved: signs in, if that was to follow.
+    fn after_save(&self, sent: &Sent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        crate::view_focus::secret_over(cx);
+        if sent.signs_in {
+            let (target, identity) = (self.target.clone(), sent.draft.identity.clone());
+            window.defer(cx, move |window, cx| {
+                target.sign_in(&identity, window, cx);
             });
-        })
-        .detach();
+        }
     }
 
-    /// `sent` is in `config.toml`, though not every key is stored: the next
-    /// save goes over it.
+    /// `sent` is in `config.toml`, though maybe not every key is stored: the
+    /// next save goes over it.
     fn landed(&mut self, sent: McpServerDraft, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.base = sent.landed();
+        self.saves.forget();
         self.save = McpSave::Edit;
-        let (now, other) = match self.runs {
+        let (now, other) = match sent.runs {
             McpRuns::Command => (&mut self.env, &mut self.headers),
             McpRuns::Url => (&mut self.headers, &mut self.env),
         };
-        now.landed(window, cx);
+        now.landed(&sent.values, window, cx);
         other.leave(window, cx);
-        self.lack(window, cx);
+        self.base = sent.landed();
     }
 
     /// Has no row say that a value is stored which saves left the server

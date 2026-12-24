@@ -29,8 +29,8 @@ fn says(ui: &mut Harness, start: &str) {
     });
 }
 
-/// Opens Edit… of the server, and types another address and key.
-fn edit(ui: &mut Harness, host: &str, key: &str) {
+/// Opens Edit… of the server.
+fn pick(ui: &mut Harness) {
     ui.wait_until("the row", |window, _, _| {
         window.try_find("mcp-menu-linear").is_some()
     });
@@ -38,6 +38,11 @@ fn edit(ui: &mut Harness, host: &str, key: &str) {
     ui.click("mcp-menu-linear");
     click_menu_item(ui, "Edit…");
     ui.wait_until("the form", |window, _, _| is_visible(window, "mcp-url"));
+}
+
+/// Opens Edit…, and types another address and key.
+fn edit(ui: &mut Harness, host: &str, key: &str) {
+    pick(ui);
     retype(ui, "mcp-url", &format!("https://{host}/mcp"));
     retype(ui, "mcp-value-value-0", key);
 }
@@ -81,15 +86,8 @@ fn a_move_cut_short_says_which_key_is_gone() {
     edit(&mut ui, "two.test", "key two");
     ui.fake().fail_mcp_write(1, McpFault::Lost);
     ui.click("mcp-save");
-    says(&mut ui, "Not saved");
-    ui.act(|window, _| {
-        let said = label_of(window, REFUSED).expect("it says why");
-        let gone = "No value is stored for Authorization now";
-        assert!(said.contains(gone), "{said}");
-    });
+    says(&mut ui, "This may not have saved");
     shots(&mut ui, "gone");
-    ui.click("mcp-save");
-    says(&mut ui, "Not saved: The machine isn't connected.");
     ui.click("mcp-cancel");
     wait_gone(&mut ui, "mcp-form");
     assert_eq!(there(&ui), at("two.test", None));
@@ -117,6 +115,38 @@ fn a_move_cut_short_says_which_key_is_gone() {
     ui.click("mcp-cancel");
     wait_gone(&mut ui, "mcp-form");
     ui.wait_for_label(ROW, "linear: May need a key");
+
+    // Lost as one in its place was stored: the old one is still there too.
+    pick(&mut ui);
+    ui.click("mcp-value-remove-0");
+    ui.click("mcp-value-add");
+    retype(&mut ui, "mcp-value-name-1", "X-New");
+    retype(&mut ui, "mcp-value-value-1", "key new");
+    ui.fake().fail_mcp_write(2, McpFault::Lost);
+    ui.click("mcp-save");
+    says(
+        &mut ui,
+        "The key may not be stored: The connection dropped first.\nThe old key may not be deleted.",
+    );
+    shots(&mut ui, "both");
+    back(&mut ui);
+    ui.wait_for_label(ROW, "linear: May need a key");
+    ui.click("mcp-save");
+    wait_gone(&mut ui, "mcp-form");
+    ui.wait_for_label(ROW, "linear: Enabled");
+
+    // Lost as a key it no longer names was deleted: the form stays, and the
+    // next save goes on.
+    pick(&mut ui);
+    ui.click("mcp-value-remove-0");
+    ui.fake().fail_mcp_write(1, McpFault::Lost);
+    ui.click("mcp-save");
+    says(&mut ui, "The old key may not be deleted");
+    back(&mut ui);
+    ui.wait_for_label(ROW, "linear: Enabled");
+    ui.click("mcp-save");
+    wait_gone(&mut ui, "mcp-form");
+
     // Another without it says nothing of a key any more.
     ui.fake().edit_mcp_server("linear", None);
     ui.click("configured-refresh");

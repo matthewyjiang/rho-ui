@@ -15,10 +15,10 @@ use std::{collections::BTreeMap, future::Future, rc::Rc};
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     stored_names, ConfiguredMcpServer, Daemon, DraftSource, Enablement, LeftSecret, McpEditError,
-    McpProbeError, McpProbeOutcome, McpSave, McpServerDraft, SecretStep,
+    McpProbeError, McpProbeOutcome, McpSave, McpServerDraft, McpServerEntry, SecretStep,
 };
 
-use super::{Answer, ChangeState, Changes, Configured, MachineConfig, Outcome};
+use super::{Answer, ChangeState, Changes, Configured, MachineConfig, Outcome, Unsaved};
 use crate::machines::MachineId;
 
 /// A change to one server of `config.toml`.
@@ -63,17 +63,10 @@ impl From<Answered> for Outcome {
     }
 }
 
-/// What a save of a server came to, for its dialog.
-pub(crate) enum McpSaved {
-    /// All of it landed, or all but a deletion, which the page's notice says.
-    Done,
-    /// The server is in `config.toml`, but not every key is known to be
-    /// stored: the daemon's reason, or `None` when its answer was lost.
-    KeysLeft(Option<SharedString>),
-    /// The answer to writing `config.toml` was lost.
-    Unanswered(SharedString),
-    Failed(SharedString),
-}
+/// A save of a server for its dialog. `Some` once the server is in
+/// `config.toml` but not every key is known to be stored, or an old one to be
+/// deleted: what that means, and why.
+pub(crate) type McpSaved = Result<Option<(&'static str, SharedString)>, Unsaved>;
 
 /// The latest change on a machine that settled, for the page's notice.
 pub(crate) struct Settled<'a> {
@@ -301,7 +294,22 @@ impl Configured {
                 learn(this.lacking.entry(server).or_default(), &answered, &typed);
                 cx.notify();
             });
-            McpSaved::of(&answered)
+            saved(&answered)
+        }))
+    }
+
+    /// Reads the servers of `machine`'s `config.toml`, to find out what became
+    /// of a save. `None` once the machine is gone.
+    pub(crate) fn read_mcp_servers(
+        &self,
+        machine: &MachineId,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Task<Result<Vec<McpServerEntry>, SharedString>>> {
+        let daemon = self.entry(machine)?.daemon.clone();
+        Some(cx.spawn(async move |_, _| match daemon.mcp_config().await {
+            Ok(Some(read)) => Ok(read.servers),
+            Ok(None) => Err(McpEditError::TooOld.to_string().into()),
+            Err(why) => Err(why.to_string().into()),
         }))
     }
 
@@ -335,28 +343,31 @@ impl Configured {
     }
 }
 
-impl McpSaved {
-    fn of(answered: &Answered) -> Self {
-        let left = match &**answered {
-            Ok(left) => left,
-            Err(why) => {
-                let said = why.to_string().into();
-                return match why {
-                    McpEditError::Cleared {
-                        unsure: None,
-                        error,
-                        ..
-                    } if error.lost_answer() => Self::Unanswered(said),
-                    _ => Self::Failed(said),
-                };
-            }
-        };
-        match left.iter().find(|it| it.step != SecretStep::Delete) {
-            None => Self::Done,
-            Some(it) if it.error.lost_answer() => Self::KeysLeft(None),
-            Some(it) => Self::KeysLeft(Some(format!("{}: {}", it.name, it.error).into())),
-        }
+fn saved(answered: &Answered) -> McpSaved {
+    let left = match &**answered {
+        Ok(left) => left,
+        Err(McpEditError::Unanswered { .. }) => return Err(Unsaved::Unanswered),
+        Err(why) => return Err(Unsaved::Refused(why.to_string().into())),
+    };
+    // One rho couldn't delete is in the page's notice, which an answer that
+    // was lost leaves none of.
+    let old = left
+        .iter()
+        .any(|it| it.step == SecretStep::Delete && it.error.lost_answer())
+        .then(|| ("The old key may not be deleted", Unsaved::Unanswered.why()));
+    let Some(new) = left.iter().find(|it| it.step != SecretStep::Delete) else {
+        return Ok(old);
+    };
+    let (title, mut why) = if new.error.lost_answer() {
+        let why = Unsaved::Unanswered.why();
+        ("The key may not be stored", why.to_string())
+    } else {
+        ("Key not stored", format!("{}: {}", new.name, new.error))
+    };
+    if let Some((old, _)) = old {
+        why = format!("{why}\n{old}.");
     }
+    Ok(Some((title, why.into())))
 }
 
 /// Takes in which keys a server lacks after the daemon `answered` a save
@@ -369,6 +380,10 @@ fn learn(lacking: &mut Lacking, answered: &Answered, typed: &[String]) {
             if let Some(name) = unsure {
                 lacking.entry(name.clone()).or_insert(Lack::Unsure);
             }
+            return;
+        }
+        Err(McpEditError::Unanswered { gone, .. }) => {
+            lacking.extend(gone.iter().map(|name| (name.clone(), Lack::Gone)));
             return;
         }
         Err(_) => return,

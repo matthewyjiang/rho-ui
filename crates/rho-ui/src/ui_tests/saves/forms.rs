@@ -1,5 +1,7 @@
-//! A hook's and a forge's form after a save whose answer was lost.
+//! A hook's, a forge's and an MCP server's form after a save whose answer was
+//! lost.
 
+use rho_ui_core::fake_daemon::MCP_SIGN_IN_URL;
 use serde_json::{json, Value};
 
 use super::*;
@@ -28,6 +30,13 @@ const FORGE: Form = Form {
     save: "forge-save",
     cancel: "forge-cancel",
     said: "forge-refused",
+};
+
+const SERVER: Form = Form {
+    ids: "mcp-form",
+    save: "mcp-save",
+    cancel: "mcp-cancel",
+    said: "mcp-refused",
 };
 
 const HOST: &str = "git.example.com";
@@ -171,11 +180,13 @@ fn a_lost_save_of_a_forge_is_settled() {
     ui.fake()
         .set_forges(vec![gh_forge(HOST, ForgeSource::Config)]);
     open_settings_page(&mut ui, "Source control");
+    // Waits for the list too: a forge that comes or goes above a row closes
+    // the row's open menu.
     let refresh = |ui: &mut Harness| {
-        ui.wait_until("Refresh", |window, _, _| {
+        ui.click("source-control-refresh");
+        ui.wait_until("the forges listed again", |window, _, _| {
             is_usable(window, "source-control-refresh")
         });
-        ui.click("source-control-refresh");
     };
     refresh(&mut ui);
     let menu = "source-control-git.example.com-menu";
@@ -266,6 +277,147 @@ fn a_lost_save_of_a_forge_is_settled() {
     FORGE.says(&mut ui, "This may not have saved: line 1: no value");
 }
 
+/// Opens Add server… filled in with `server`, as pasted.
+fn paste_server(ui: &mut Harness, name: &str, server: &Value) {
+    let paste = "mcp-paste-open";
+    ui.wait_until(paste, |window, _, _| is_usable(window, paste));
+    ui.click(paste);
+    shows(ui, "mcp-paste-text");
+    let pasted = json!({"mcpServers": {name: server}}).to_string();
+    ui.act(|window, cx| window.input(&pasted, cx));
+    ui.wait_until("Continue", |window, _, _| {
+        is_usable(window, "mcp-paste-continue")
+    });
+    ui.click("mcp-paste-continue");
+    wait_gone(ui, "mcp-paste");
+    shows(ui, "mcp-url");
+}
+
+fn url(ui: &Harness, server: &str) -> Value {
+    let (value, _) = ui.fake().mcp_server(server).expect("it is there");
+    value["url"].clone()
+}
+
+/// A server that landed closes its form, unless it has keys: rho has only
+/// its entry then, and the next save stores them. One that is someone else's
+/// or never landed says so.
+#[test]
+fn a_lost_save_of_a_server_is_settled() {
+    const KEY: &str = "Authorization";
+    let mut ui = open_with_s1("saves-lost-server", Script::default());
+    let put = |name: &'static str, url: &'static str, keys: &'static [&'static str]| {
+        move |fake: &FakeDaemon| {
+            let mut entry = json!({"transport": "streamable_http", "url": url});
+            if !keys.is_empty() {
+                entry["headers_from_secret"] = json!(keys);
+            }
+            fake.edit_mcp_server(name, Some((entry, &[])));
+        }
+    };
+    let bare = json!({"url": "https://a.test/mcp"});
+    let keyed = json!({"url": "https://a.test/mcp", "headers": {KEY: "key one"}});
+
+    paste_server(&mut ui, "bare", &bare);
+    SERVER.lose(&mut ui, put("bare", "https://a.test/mcp", &[]));
+    back(&mut ui);
+    wait_gone(&mut ui, SERVER.ids);
+
+    // With a key, the name stays, and what was typed is what the next save
+    // stores.
+    paste_server(&mut ui, "keyed", &keyed);
+    SERVER.lose(&mut ui, put("keyed", "https://a.test/mcp", &[KEY]));
+    keeps_name(&mut ui, "mcp-name", "keyed");
+    retype(&mut ui, "mcp-url", "https://a2.test/mcp");
+    back(&mut ui);
+    SERVER.says(
+        &mut ui,
+        "Key not stored: The connection dropped before Rho stored Authorization. Save again.",
+    );
+    shots(&mut ui, "key");
+    assert_eq!(ui.fake().asked_secret("keyed", KEY), None);
+    SERVER.saves(&mut ui);
+    let stored = ui.fake().asked_secret("keyed", KEY);
+    assert_eq!(stored.as_deref(), Some("key one"));
+    assert_eq!(url(&ui, "keyed"), "https://a2.test/mcp");
+
+    // An edit that moves it without a key, and is edited since.
+    pick(&mut ui, "mcp-menu-keyed", "Edit…", "mcp-url");
+    retype(&mut ui, "mcp-url", "https://b.test/mcp");
+    SERVER.lose(&mut ui, put("keyed", "https://b.test/mcp", &[KEY]));
+    retype(&mut ui, "mcp-url", "https://c.test/mcp");
+    back(&mut ui);
+    SERVER.says_nothing(&mut ui);
+    SERVER.saves(&mut ui);
+    assert_eq!(url(&ui, "keyed"), "https://c.test/mcp");
+
+    // One that has another key in place of its own: both are left to do.
+    pick(&mut ui, "mcp-menu-keyed", "Edit…", "mcp-url");
+    ui.click("mcp-value-remove-0");
+    ui.click("mcp-value-add");
+    retype(&mut ui, "mcp-value-name-1", "X-New");
+    retype(&mut ui, "mcp-value-value-1", "key new");
+    SERVER.lose(&mut ui, put("keyed", "https://c.test/mcp", &["X-New"]));
+    back(&mut ui);
+    SERVER.says(
+        &mut ui,
+        "Key not stored: The connection dropped before Rho stored X-New and deleted Authorization.",
+    );
+    shots(&mut ui, "both");
+    SERVER.saves(&mut ui);
+    assert_eq!(ui.fake().asked_secret("keyed", KEY), None);
+    let stored = ui.fake().asked_secret("keyed", "X-New");
+    assert_eq!(stored.as_deref(), Some("key new"));
+
+    // One that drops its key, whose deletion rho wasn't asked for.
+    pick(&mut ui, "mcp-menu-keyed", "Edit…", "mcp-url");
+    ui.click("mcp-value-remove-0");
+    SERVER.lose(&mut ui, put("keyed", "https://c.test/mcp", &[]));
+    back(&mut ui);
+    SERVER.says(&mut ui, "Old key not deleted");
+    SERVER.saves(&mut ui);
+    assert_eq!(ui.fake().asked_secret("keyed", "X-New"), None);
+
+    // It never landed.
+    pick(&mut ui, "mcp-menu-keyed", "Edit…", "mcp-url");
+    retype(&mut ui, "mcp-url", "https://d.test/mcp");
+    SERVER.lose(&mut ui, |_| {});
+    back(&mut ui);
+    SERVER.says(&mut ui, "Not saved: The connection dropped");
+    SERVER.saves(&mut ui);
+    assert_eq!(url(&ui, "keyed"), "https://d.test/mcp");
+
+    // It lands after all, once the page looked: the next save doesn't go on
+    // without the key that one had.
+    paste_server(&mut ui, "late", &keyed);
+    SERVER.lose(&mut ui, |_| {});
+    back(&mut ui);
+    SERVER.says(&mut ui, "Not saved: The connection dropped");
+    put("late", "https://a.test/mcp", &[KEY])(ui.fake());
+    retype(&mut ui, "mcp-value-value-0", "x");
+    ui.act(|window, cx| window.press("backspace", cx));
+    ui.click(SERVER.save);
+    SERVER.says(&mut ui, "Key not stored");
+    ui.click(SERVER.cancel);
+    wait_gone(&mut ui, SERVER.ids);
+
+    // Someone else's has its name.
+    paste_server(&mut ui, "docs-2", &keyed);
+    SERVER.lose(&mut ui, put("docs-2", "https://theirs.test/mcp", &[KEY]));
+    back(&mut ui);
+    SERVER.says(&mut ui, "Not saved: docs-2 is in config.toml already");
+    ui.click(SERVER.cancel);
+    wait_gone(&mut ui, SERVER.ids);
+
+    // The sign-in that was to follow does, once it is known to be there.
+    paste_server(&mut ui, "upsy", &json!({"url": MCP_SIGN_IN_URL}));
+    ui.click("mcp-test");
+    shows(&mut ui, "mcp-tested");
+    SERVER.lose(&mut ui, put("upsy", MCP_SIGN_IN_URL, &[]));
+    back(&mut ui);
+    wait_gone(&mut ui, SERVER.ids);
+    shows(&mut ui, "mcp-login-prompt");
+}
+
 /// After a form closed, its save's notice says what is known: a refusal as
 /// rho said it, or that nobody knows.
 #[test]
@@ -294,5 +446,12 @@ fn a_closed_forms_notice_says_only_what_is_known() {
     ui.fake().crash();
     told(&mut ui, "The hook may not have been saved");
     shots(&mut ui, "unsure");
+    ui.fake().release(WRITES);
+
+    back(&mut ui);
+    paste_server(&mut ui, "late", &json!({"url": "https://a.test/mcp"}));
+    leave(&mut ui, SERVER);
+    ui.fake().crash();
+    told(&mut ui, "The server may not have been saved");
     ui.fake().release(WRITES);
 }
