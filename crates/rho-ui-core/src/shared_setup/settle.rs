@@ -336,7 +336,8 @@ fn waits(item: &SharedItem) -> Option<Left> {
 
 /// Whether "from `before` to `after`", as the screen put it, says all of
 /// `effect`. One that comes from another setting, or from how a model is
-/// signed in to, isn't on the screen.
+/// signed in to, isn't on the screen, and neither is that a new address gets
+/// the machine's saved API key.
 fn says(specs: &Specs, before: &SharedValue, after: &SharedValue, effect: &Effect) -> bool {
     let of = |value: &SharedValue, key: &SettingKey| {
         let change = value.iter().find(|change| change.key() == key)?;
@@ -372,7 +373,6 @@ fn says(specs: &Specs, before: &SharedValue, after: &SharedValue, effect: &Effec
             unsaid.reasoning.clone_from(&to.reasoning);
             named(before, &from.model) && named(after, &to.model) && reasons && unsaid == *to
         }
-        Effect::Endpoint { key, from, to } => text(before, key) == *from && text(after, key) == *to,
         _ => false,
     }
 }

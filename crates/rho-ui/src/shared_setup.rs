@@ -489,15 +489,19 @@ fn not_synced(unfinished: Vec<Unfinished>) -> Vec<Leftover> {
 
 /// What keeps a value out of use on a machine.
 fn left_words(left: &Left) -> SharedString {
-    let pending = |why: &Pending| match why {
+    match left {
+        Left::ApprovalRequired => "Approval required".into(),
+        Left::Pending(why) | Left::Refused(Refusal::Unusable(why)) => pending_words(why),
+        Left::Refused(refusal) => plain(&refusal.to_string()).into(),
+    }
+}
+
+/// Why a machine doesn't use a shared value yet.
+pub(crate) fn pending_words(why: &Pending) -> SharedString {
+    match why {
         Pending::NotThere => "Pending".into(),
         Pending::UpdateRequired => "Rho update required".into(),
         Pending::SignInRequired { provider } => format!("Not signed in to {provider}").into(),
         Pending::Refused(why) => why.into(),
-    };
-    match left {
-        Left::ApprovalRequired => "Approval required".into(),
-        Left::Pending(why) | Left::Refused(Refusal::Unusable(why)) => pending(why),
-        Left::Refused(refusal) => plain(&refusal.to_string()).into(),
     }
 }
