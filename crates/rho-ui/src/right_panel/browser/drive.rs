@@ -266,17 +266,18 @@ impl BrowserSurface {
         });
     }
 
-    /// The frame's box as the tabs' viewport: whole CSS pixels, rounded
-    /// down so the page fits. A window pixel is a CSS pixel.
+    /// The frame's box as the tabs' viewport: whole CSS pixels, rounded up
+    /// so the page covers it, as at a display scale of 125 or 150% the box
+    /// ends within one. A window pixel is a CSS pixel.
     fn view_size(&self) -> Option<BrowserViewport> {
         let sides = self.frame_box.get()?.size;
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::as_conversions,
-            reason = "a side of the panel, floored, far inside u32; a negative one saturates to 0"
+            reason = "a side of the panel, rounded up, far inside u32; a negative one saturates to 0"
         )]
-        let whole = |side: Pixels| side.as_f32().floor() as u32;
+        let whole = |side: Pixels| side.as_f32().ceil() as u32;
         let viewport = BrowserViewport::new(whole(sides.width), whole(sides.height));
         (viewport.width > 0 && viewport.height > 0).then_some(viewport)
     }
@@ -335,10 +336,7 @@ impl BrowserSurface {
                     Ok(BrowserSizing::NotDriver) => {}
                     // The frames show scaled to fit.
                     Ok(BrowserSizing::Unsupported) => this.driving.sizing = Sizing::Unsupported,
-                    Err(error) => {
-                        this.driving.refused = Some(error.to_string().into());
-                        cx.notify();
-                    }
+                    Err(error) => this.refuse(&error, cx),
                 }
             });
         });
@@ -829,6 +827,10 @@ impl BrowserSurface {
     /// `position` on the window as a point of the tab's viewport, in CSS
     /// pixels, if the frame shows there.
     fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<(f64, f64)> {
+        // The box may cut off the page's last pixel.
+        if !self.frame_box.get()?.contains(&position) {
+            return None;
+        }
         let (viewport, (x, y)) = self.to_page(position, cx)?;
         let inside = (0. ..f64::from(viewport.width)).contains(&x)
             && (0. ..f64::from(viewport.height)).contains(&y);
