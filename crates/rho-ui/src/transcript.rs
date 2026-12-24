@@ -1298,7 +1298,6 @@ impl Transcript {
 
     /// Changes the scroller's items as [`Items`] changed.
     fn splice(&self, edit: Edit, cx: &mut App) {
-        self.scroll.keep_held(cx);
         self.scroll.spliced(&edit);
         self.rail.spliced(&edit);
         let Edit { old, count } = edit;

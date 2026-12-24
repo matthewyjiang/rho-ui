@@ -237,3 +237,90 @@ fn a_section_stays_in_view_as_older_history_lands() {
     ui.settle();
     ui.act(|window, _| assert!(is_visible(window, title("short"))));
 }
+
+/// Whether it answers a question or a form, the reader is on to what comes
+/// of it: at its end, the transcript follows again.
+#[test]
+fn an_answer_lets_go_of_the_section_opened_before_it() {
+    let mut ui = Harness::start("open-answered", Script::default());
+    new_session_with(&mut ui, "sections");
+    ui.wait_until("the title", |window, _, _| {
+        is_visible(window, title("short"))
+    });
+    ui.wait_for_session("the sections turn", |session| {
+        session.state() == &RunState::Idle
+    });
+    ui.send("list the files");
+    ui.wait_until("the question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    ui.settle();
+    toggle(&mut ui, "short");
+    assert!(follows(&mut ui), "the end is in view");
+    ui.click("approval-allow-once");
+    ui.wait_for_session("the answered turn", |session| {
+        session.state() == &RunState::Idle
+    });
+    scale_window(&mut ui, 100, (1200., 360.));
+    assert!(follows(&mut ui), "after a question");
+
+    scale_window(&mut ui, 100, (1200., 1000.));
+    ui.send("stream");
+    ui.wait_for_session("streaming", |session| session.state().is_busy());
+    let id = SessionId::from("new-1");
+    let surface = json!({"version":"1.0", "createSurface":{
+    "surfaceId":"form", "catalogId":BASIC_CATALOG, "components":[
+        {"id":"root","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Merge it?","actions":["yes"],"content":"why"},
+        {"id":"yes","component":"Button","child":"label","action":{"event":{"name":"yes"}}},
+        {"id":"label","component":"Text","text":"Merge"},
+        {"id":"why","component":"Text","text":"Every check passes."}
+    ]}});
+    ui.fake().stream(&id, Surface("ask", "form", &[surface]));
+    let [root, yes] = ["root", "yes"].map(|id| element_id("form", Part::Control(&Target::new(id))));
+    ui.wait_until("the form", |window, _, _| is_visible(window, yes.clone()));
+    ui.act(|window, cx| window.click(root, cx));
+    ui.settle();
+    assert!(follows(&mut ui), "the end is in view");
+    ui.act(|window, cx| window.click(yes, cx));
+    ui.wait_for_daemon("the answer", |fake| fake.surface_actions(&id).len() == 1);
+    let lines = "A line of the reply.\n\n".repeat(100);
+    ui.fake().stream(&id, Reply(&lines));
+    ui.wait_for_session("the reply", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().len() >= lines.trim_end().len())
+    });
+    ui.settle();
+    assert!(follows(&mut ui), "after a form");
+}
+
+/// In a surface taller than the view, at the end of the transcript, a title
+/// isn't scrolled out as what is below it wraps to more lines.
+#[test]
+fn a_title_stays_in_view_as_a_tall_surface_gets_narrower() {
+    let mut ui = Harness::start("open-narrower", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("streaming", |session| session.state().is_busy());
+    let above = "A result.\n\n".repeat(12);
+    let below = format!("{}\n\n", "Every file is read twice. ".repeat(30)).repeat(2);
+    let surface = json!({"version":"1.0", "createSurface":{
+    "surfaceId":"details", "catalogId":BASIC_CATALOG, "components":[
+        {"id":"root","component":"Column","children":["above","why","below"]},
+        {"id":"above","component":"Text","text":above},
+        {"id":"why","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Why?","content":"body"},
+        {"id":"body","component":"Text","text":"It was read once."},
+        {"id":"below","component":"Text","text":below}
+    ]}});
+    ui.fake().stream(
+        &SessionId::from("new-1"),
+        Surface("ask", "details", &[surface]),
+    );
+    ui.wait_until("the title", |window, _, _| is_visible(window, title("why")));
+    ui.settle();
+    toggle(&mut ui, "why");
+    toggle(&mut ui, "why");
+    assert!(follows(&mut ui), "the end is in view");
+    let view = ui.bounds_of("transcript");
+    let panel = ui.bounds_of(element_id("details", Part::Panel));
+    assert!(panel.top() < view.top(), "{panel:?} {view:?}");
+    scale_window(&mut ui, 100, (320., 800.));
+    assert!(ui.bounds_of(title("why")).top() >= view.top());
+}

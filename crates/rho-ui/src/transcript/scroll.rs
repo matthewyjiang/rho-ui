@@ -145,6 +145,9 @@ pub(super) struct Scroll {
     /// Whether the view stays where it is, as the reader opened or shut a
     /// section, until they scroll.
     held: Rc<Cell<bool>>,
+    /// Whether items came, went or may be another height since the list was
+    /// last laid out.
+    changed: Rc<Cell<bool>>,
     /// How tall the list was last laid out.
     height: Rc<Cell<Pixels>>,
     /// The texts being parsed in the background, empty until then.
@@ -177,6 +180,7 @@ impl Scroll {
             reading: Rc::default(),
             scrolled: Rc::default(),
             held: Rc::default(),
+            changed: Rc::default(),
             height: Rc::default(),
             empty: Rc::default(),
             wheel: Rc::default(),
@@ -220,9 +224,6 @@ impl Scroll {
     /// item that starts in view keeps its place, or in one taller than the
     /// view, about the same text stays.
     fn lays_out(&self, size: Size<Pixels>, window: &Window, cx: &mut App) {
-        if self.height.replace(size.height) != size.height {
-            self.keep_held(cx);
-        }
         let theme = cx.theme();
         let wrap = Wrap {
             width: size.width,
@@ -230,7 +231,12 @@ impl Scroll {
             fonts: [&theme.font_family, &theme.mono_font_family].map(SharedString::clone),
             room: Room::of(window),
         };
-        if self.wrap.borrow().as_ref() == Some(&wrap) {
+        let rewraps = self.wrap.borrow().as_ref() != Some(&wrap);
+        let resized = self.height.replace(size.height) != size.height;
+        if self.changed.take() || resized || rewraps {
+            self.keep_held(cx);
+        }
+        if !rewraps {
             return;
         }
         if self.wrap.replace(Some(wrap)).is_none() {
@@ -325,7 +331,7 @@ impl Scroll {
         self.settle_wheel(cx);
         let top_grows = items.contains(&self.top(cx).item_ix);
         self.remeasure(items, cx);
-        if top_grows && self.is_scrolled_up(cx) {
+        if top_grows && self.is_read(cx) {
             self.keep_first(cx);
         }
     }
@@ -505,6 +511,7 @@ impl Scroll {
 
     /// The list's items changed as `edit` says.
     pub(super) fn spliced(&self, edit: &Edit) {
+        self.changed.set(true);
         self.heights.borrow_mut().splice(edit);
         self.reading.set(self.reading.get().and_then(|reading| {
             match reading {
@@ -541,11 +548,12 @@ impl Scroll {
             .collect();
     }
 
-    /// Items are about to grow, shrink, come or go, or the view is another
-    /// height. A list held where it is follows its end again by itself once
-    /// that is in view, as it is while a long text just opened is still
-    /// empty. It would then move the section's title.
-    pub(super) fn keep_held(&self, cx: &mut App) {
+    /// Items grew, shrank, came or went, or the view is another size, right
+    /// before the list is laid out. One held where it is follows its end again
+    /// by itself once that is in view, as it is while a long text just opened
+    /// is still empty. It would then move the section's title. Any earlier,
+    /// the list is drawn as scrolled up for a frame.
+    fn keep_held(&self, cx: &mut App) {
         if self.held.get() && self.follows(cx) {
             // An item on its way to its place still goes there.
             let at = self.listed(cx);
@@ -556,7 +564,7 @@ impl Scroll {
 
     /// Measures `items` again.
     pub(super) fn remeasure(&self, items: Range<usize>, cx: &mut App) {
-        self.keep_held(cx);
+        self.changed.set(true);
         self.heights.borrow_mut().remeasure(items.clone());
         self.scroller
             .update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
