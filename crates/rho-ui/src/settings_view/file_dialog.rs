@@ -815,6 +815,11 @@ impl<R: Clone + PartialEq + 'static> FileEditor<R> {
             Ok(now) if gone && now.text.is_some() => {
                 this.edit_again(Trouble::Changed, window, cx);
             }
+            // It would add one beside it instead, which the dialog says first.
+            Ok(now) if this.another(&now, cx).is_some() => {
+                this.phase = Phase::Editing(now, None);
+                cx.notify();
+            }
             Ok(now) => this.write(now, window, cx),
             Err(why) => this.edit_again(Trouble::Said(why), window, cx),
         });
