@@ -13,7 +13,7 @@ use rho_protocol::{
 };
 use tokio::sync::watch;
 
-use super::{ConversationModel, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
+use super::{ConversationModel, Script, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
 
 /// The setting that caps how many agents run at once.
 const AGENT_CAP: &str = "behavior.agent_concurrency";
@@ -279,22 +279,17 @@ pub(super) struct FakeConfig {
 
 impl FakeConfig {
     /// Every setting at its default, at revision `r0`, and `model` set
-    /// as `model` says.
-    pub(super) fn new(
-        model: ConversationModel,
-        cap: AgentCap,
-        classifier: PermissionClassifier,
-        shared: SharedSettings,
-    ) -> Self {
-        let unlimited = match cap {
+    /// as `script` says.
+    pub(super) fn new(script: &Script) -> Self {
+        let unlimited = match script.agent_cap {
             AgentCap::Unlimited => vec![SettingKey::new(AGENT_CAP)],
             AgentCap::Numbers => Vec::new(),
         };
-        let mut schema = agent_schema(cap);
-        if classifier == PermissionClassifier::Listed {
+        let mut schema = agent_schema(script.agent_cap);
+        if script.permission_classifier == PermissionClassifier::Listed {
             schema.settings.push(permission_classifier());
         }
-        if shared == SharedSettings::Served {
+        if script.shared_settings == SharedSettings::Served {
             schema.settings.extend(shared_specs());
         }
         let schema = ConfigSchemaAnswer::new(schema, unlimited);
@@ -310,7 +305,7 @@ impl FakeConfig {
                 (spec.key.clone(), entry)
             })
             .collect();
-        if model == ConversationModel::Chosen {
+        if script.conversation_model == ConversationModel::Chosen {
             let chosen = SettingEntry {
                 value: Some(SettingValue::Model(ModelSelection::Rho {
                     provider: "fake".to_owned(),

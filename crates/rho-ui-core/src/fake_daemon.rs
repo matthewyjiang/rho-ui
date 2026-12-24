@@ -4611,12 +4611,7 @@ impl State {
             steers: steers::FakeSteers::default(),
             uploads: None,
             extra_jobs: Vec::new(),
-            config: FakeConfig::new(
-                script.conversation_model,
-                script.agent_cap,
-                script.permission_classifier,
-                script.shared_settings,
-            ),
+            config: FakeConfig::new(&script),
             failed_provider_lists: script.failed_provider_lists,
             failed_session_lists: script.failed_session_lists,
             failed_job_reads: script.failed_job_reads,
