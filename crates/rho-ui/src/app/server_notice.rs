@@ -41,7 +41,7 @@ impl Notice {
             text,
             retry: true,
         };
-        if let Some(outage) = machines.outage(&machine) {
+        if let Some(outage) = machines.said_outage(&machine) {
             return Some(match outage.down() {
                 Down::Stalled | Down::Dropped => away(format!("Reconnecting to {name}…"), None),
                 Down::Silent => away(format!("Waiting on {name}…"), None),
@@ -107,7 +107,7 @@ pub(super) fn render(machines: &Entity<Machines>, cx: &App) -> Option<AnyElement
 mod tests {
     use std::time::Duration;
 
-    use gpui_kit::SharedString;
+    use gpui_kit::{SharedString, WindowVisibility};
     use rho_ui_core::{DaemonTarget, ServerTarget};
     use web_time::Instant;
 
@@ -147,6 +147,8 @@ mod tests {
 
         machines.set_status(&id, MachineStatus::Connecting);
         machines.link_down(&id, Down::Dropped, Instant::now(), Duration::ZERO);
+        assert_eq!(Notice::of(&machines), None, "it dropped a moment ago");
+        while !machines.count_outages(WindowVisibility::Visible) {}
         let notice = Notice::of(&machines).expect("an outage");
         assert_eq!(notice.title, "Reconnecting to devbox…");
         assert!(notice.retry, "at once, rather than at the next try");

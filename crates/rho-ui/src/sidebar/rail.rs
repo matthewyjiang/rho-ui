@@ -286,7 +286,7 @@ impl SidebarView {
         let installs = self.installs.read(cx);
         let mut lost = Vec::new();
         for (id, status, _) in machines.troubles() {
-            let outage = machines.outage(id);
+            let outage = machines.said_outage(id);
             let trouble = match (Connection::of(Some(status)), status) {
                 _ if outage.is_some() => Trouble::Quiet,
                 (Connection::Connected | Connection::Connecting, _) => continue,

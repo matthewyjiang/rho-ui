@@ -15,7 +15,7 @@ use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Theme};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, Div, Entity, EventEmitter, Global, Hsla, InteractiveElement as _, ParentElement as _,
-    Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Rems, SharedString, StatefulInteractiveElement as _, Styled as _, WindowVisibility,
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
@@ -674,11 +674,25 @@ pub(crate) struct Notice {
     pub(crate) text: String,
 }
 
+/// How many seconds rho-ui has to bring a link back before the views say it
+/// is down. Whoever reads a session can do nothing about a shorter outage,
+/// and on a busy host one takes that long: a redial of `rho-ui serve` has
+/// the machine run `rho daemon status` and a login shell.
+const UNSAID_FOR: u32 = 10;
+
+/// How far apart two counts of [`Machines::count_outages`] may be. Further,
+/// the page was frozen or the computer slept between them.
+const COUNTED_WITHIN: Duration = Duration::from_secs(15);
+
 /// A machine's link that stalled or dropped by itself, while
 /// rho-ui dials the machine again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Outage {
     down: Down,
+    /// How many seconds rho-ui had to bring the link back, and when the last
+    /// was counted ([`Machines::count_outages`]).
+    seconds: u32,
+    counted: SystemTime,
     /// When the link went quiet: nothing came over it since. On the app's
     /// clock, which UI tests drive…
     since: Instant,
@@ -690,6 +704,13 @@ pub(crate) struct Outage {
 impl Outage {
     pub(crate) fn down(self) -> Down {
         self.down
+    }
+
+    /// Whether the views say the link is down: not while it may well be
+    /// back in a moment ([`UNSAID_FOR`]), but at once when only the user can
+    /// bring it back.
+    fn is_said(self) -> bool {
+        self.down == Down::Silent || self.seconds > UNSAID_FOR
     }
 
     /// How long nothing has come over the link, at `now`.
@@ -753,6 +774,17 @@ struct Entry {
 }
 
 impl Entry {
+    fn said_outage(&self) -> Option<Outage> {
+        self.outage.filter(|outage| outage.is_said())
+    }
+
+    /// Whether the link dropped so lately that no view says so yet: the
+    /// machine still shows as it did, though its status is connecting.
+    fn dropped_unsaid(&self) -> bool {
+        self.status == MachineStatus::Connecting
+            && self.outage.is_some_and(|outage| !outage.is_said())
+    }
+
     fn error_mut(&mut self, listing: Listing) -> &mut Option<SharedString> {
         match listing {
             Listing::Sessions => &mut self.sessions_error,
@@ -1146,9 +1178,15 @@ impl Machines {
         }
     }
 
-    /// Whether `id`'s link is down, and since when.
+    /// Whether `id`'s link is down, and since when. A view says so only of
+    /// [`Self::said_outage`].
     pub(crate) fn outage(&self, id: &MachineId) -> Option<Outage> {
         self.entry(id)?.outage
+    }
+
+    /// `id`'s outage, once it has lasted long enough to say so.
+    pub(crate) fn said_outage(&self, id: &MachineId) -> Option<Outage> {
+        self.entry(id)?.said_outage()
     }
 
     /// Records that `id`'s link is `down` at `now`, after nothing came
@@ -1171,6 +1209,8 @@ impl Machines {
             Some(was) => Outage { down, ..was },
             None => Outage {
                 down,
+                seconds: 0,
+                counted: wall,
                 since: now.checked_sub(quiet).unwrap_or(now),
                 since_wall: wall.checked_sub(quiet).unwrap_or(wall),
             },
@@ -1187,6 +1227,28 @@ impl Machines {
     /// Whether any machine's link is down.
     pub(crate) fn any_outage(&self) -> bool {
         self.list.iter().any(|entry| entry.outage.is_some())
+    }
+
+    /// Counts one more second of each link that is down: to call every
+    /// second. The count starts over while the window can't be seen, and
+    /// after the page was frozen or the computer slept, when nothing could
+    /// bring the link back: whoever returns isn't met by an outage that is
+    /// about to end. Whether that changed what the views say.
+    pub(crate) fn count_outages(&mut self, visibility: WindowVisibility) -> bool {
+        let now = SystemTime::now();
+        let mut changed = false;
+        for entry in &mut self.list {
+            let Some(outage) = &mut entry.outage else {
+                continue;
+            };
+            let was_said = outage.is_said();
+            let since = now.duration_since(outage.counted).unwrap_or_default();
+            let ran = visibility.is_visible() && since < COUNTED_WITHIN;
+            outage.seconds = if ran { outage.seconds + 1 } else { 0 };
+            outage.counted = now;
+            changed |= outage.is_said() != was_said;
+        }
+        changed
     }
 
     /// Records why `id`'s daemon refused `listing`, or with `None` that it
@@ -1230,8 +1292,10 @@ impl Machines {
     /// Each machine with something wrong: its ID, how its connection is
     /// doing, and each listing its daemon refused, with why. A Rho that
     /// doesn't fit rho-ui ([`Fit`]) is something wrong, and so is a link
-    /// that is down. In a browser, what keeps the page from its server keeps
-    /// it from every machine, so only the server's own then has it.
+    /// that is down, once it has been for a while
+    /// ([`Self::said_outage`]). In a browser, what keeps the page from its
+    /// server keeps it from every machine, so only the server's own then
+    /// has it.
     pub(crate) fn troubles(
         &self,
     ) -> impl Iterator<Item = (&MachineId, &MachineStatus, Vec<(Listing, &SharedString)>)> {
@@ -1244,7 +1308,8 @@ impl Machines {
             .filter_map(|(listing, error)| Some((listing, error?)))
             .collect();
             let ready = matches!(entry.status, MachineStatus::Ready { fit: Fit::Fits, .. });
-            let fine = ready && entry.outage.is_none() && refused.is_empty();
+            let fine = ready && entry.said_outage().is_none() && refused.is_empty();
+            let fine = fine || entry.dropped_unsaid();
             (!fine && !self.is_cut_off_with_server(entry)).then_some((
                 &entry.machine.id,
                 &entry.status,
@@ -1267,7 +1332,7 @@ impl Machines {
             .filter(through_server)
             .zip(server)
             .is_some_and(|(remote, server)| {
-                let both_down = remote.outage.is_some() && server.outage.is_some();
+                let both_down = remote.said_outage().is_some() && server.said_outage().is_some();
                 let failed_alike = matches!(
                     remote.status,
                     MachineStatus::Offline(_) | MachineStatus::Failed(_)
@@ -1307,10 +1372,18 @@ mod tests {
         let now = Instant::now();
         machines.link_down(&devbox, Down::Dropped, now, Duration::ZERO);
         machines.link_down(&local, Down::Dropped, now, Duration::ZERO);
+        while !machines.count_outages(WindowVisibility::Visible) {}
         assert_eq!(
             wrong(&machines),
             std::slice::from_ref(&local),
             "both links are down"
+        );
+        machines.end_outage(&local);
+        machines.link_down(&local, Down::Dropped, now, Duration::ZERO);
+        assert_eq!(
+            wrong(&machines),
+            std::slice::from_ref(&devbox),
+            "the server's went only now, devbox's a while ago"
         );
 
         let offline = MachineStatus::Offline("no answer".into());
@@ -1332,6 +1405,61 @@ mod tests {
         );
         machines.set_status(&devbox, failed("no route to devbox"));
         assert_eq!(wrong(&machines), [local, devbox], "each for its own reason");
+    }
+
+    /// A link that is down is said to be once rho-ui had its time to bring it
+    /// back, which a page that was asleep, frozen or out of sight didn't:
+    /// whoever comes back to its tab gets the whole of it. One that only the
+    /// user can bring back is said at once. The notice then says how long
+    /// it has really been.
+    #[test]
+    fn an_outage_is_said_once_it_has_lasted_in_sight() {
+        use WindowVisibility::{Hidden, Visible};
+
+        let devbox = RemoteMachine::new("devbox");
+        let (id, targets) = (devbox.id(), devbox.targets(&Keychain::Os));
+        let mut machines = Machines::default();
+        machines.set(vec![Machine {
+            id: id.clone(),
+            label: "devbox".into(),
+            icon: MachineIcon::Server,
+            target: targets.daemon,
+            rho: targets.rho,
+            clone_folder: SharedString::default(),
+        }]);
+        let now = Instant::now();
+        let count = |machines: &mut Machines, seconds: u32, visibility| {
+            (0..seconds).any(|_| machines.count_outages(visibility))
+        };
+
+        // It went quiet a minute ago, all of which the computer slept.
+        machines.link_down(&id, Down::Stalled, now, Duration::from_secs(60));
+        assert_eq!(machines.said_outage(&id), None);
+        assert!(!count(&mut machines, UNSAID_FOR, Visible));
+        assert!(count(&mut machines, 1, Visible));
+        let said = machines.said_outage(&id).expect("it is said");
+        assert!(said.quiet_for(now) >= Duration::from_secs(60));
+
+        // Another tab is in front for a while, then this one is.
+        assert!(count(&mut machines, 1, Hidden));
+        assert!(!count(&mut machines, 300, Hidden), "nobody sees it");
+        assert!(!count(&mut machines, UNSAID_FOR, Visible), "just back");
+        assert!(count(&mut machines, 1, Visible));
+
+        // The computer sleeps for an hour between two counts.
+        let outage = machines
+            .entry_mut(&id)
+            .and_then(|entry| entry.outage.as_mut());
+        outage.expect("it is down").counted -= Duration::from_secs(3600);
+        assert!(count(&mut machines, 1, Visible), "just awake");
+        assert!(!count(&mut machines, UNSAID_FOR, Visible));
+        assert!(count(&mut machines, 1, Visible));
+
+        machines.end_outage(&id);
+        machines.link_down(&id, Down::Dropped, now, Duration::ZERO);
+        assert_eq!(machines.said_outage(&id), None, "another starts over");
+        machines.link_down(&id, Down::Silent, now, Duration::ZERO);
+        assert!(machines.said_outage(&id).is_some(), "nothing redials it");
     }
 
     /// Trust in a bridge machine's projects goes with its address, even to
