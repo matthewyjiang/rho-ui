@@ -5,10 +5,13 @@
 use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
 
 use super::*;
+use crate::keys::AsPage;
 
 const PHONE: (f32, f32) = (390., 844.);
 const ROW: &str = "session-local-s1";
 const BESIDE: &str = "beside-side";
+/// How long a finger's tap is.
+const TAP: Duration = Duration::from_millis(50);
 
 /// A phone's window, with a session listed.
 fn start(name: &'static str) -> Harness {
@@ -80,6 +83,64 @@ fn composer_has_keyboard(ui: &mut Harness) -> bool {
     focused
 }
 
+/// On a phone, whose keyboard may have no key that sends, a tap on Send
+/// sends, and steers a running turn, which Stop can still end. The return
+/// key does as Send with says. A computer keeps Stop alone.
+#[test]
+fn a_phone_sends_by_tap_whichever_key_sends() {
+    let send_with = |ui: &mut Harness, send_key| {
+        ui.cx.update(|cx| {
+            let mut settings = cx.global::<Settings>().clone();
+            settings.send_key = send_key;
+            settings.apply(cx);
+        });
+    };
+    let mut ui = start("narrow-send");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    send_with(&mut ui, SendKey::ModEnter);
+    ui.toggle_pane("toggle-sidebar");
+    ui.click(ROW);
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+
+    // The turn "flaky" starts runs on until it is stopped.
+    ui.type_in("");
+    ui.act(|window, cx| {
+        window.press("enter", cx);
+        window.input("flaky", cx);
+    });
+    assert_eq!(ui.composer_text(), "\nflaky");
+    finger(&mut ui, "composer-send", TAP);
+    ui.wait_until("the turn", |window, _, _| {
+        is_visible(window, "composer-stop")
+    });
+    assert_eq!(ui.fake().prompts("s1"), 1);
+    assert!(!shows(&mut ui, "composer-send"), "nothing to send");
+
+    // The fake's model never reads the steer "wait", so the turn goes on.
+    ui.cx.update(App::remove_global::<AsPage>);
+    ui.type_in("wa");
+    assert!(!shows(&mut ui, "composer-send"), "on a computer");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    ui.type_in("it");
+    let stop = ui.bounds_of("composer-stop");
+    shots(&mut ui, "steer");
+    finger(&mut ui, "composer-send", TAP);
+    ui.wait_for_daemon("the steer", |fake| fake.steers("s1") == ["wait".into()]);
+    assert_eq!(ui.composer_text(), "");
+    assert_eq!(ui.bounds_of("composer-stop"), stop);
+
+    send_with(&mut ui, SendKey::Enter);
+    ui.type_in("wait");
+    assert!(shows(&mut ui, "composer-send"));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the steer by key", |fake| fake.steers("s1").len() == 2);
+
+    ui.type_in("later");
+    finger(&mut ui, "composer-stop", TAP);
+    ui.wait_for_session("the turn stopped", |session| !session.state().is_busy());
+    assert_eq!(ui.fake().steers("s1").len(), 2, "Stop sends nothing");
+}
+
 /// The open sidebar lies over the page, which keeps its place, and picking
 /// a session shows that on the page.
 #[test]
@@ -143,7 +204,6 @@ fn the_narrow_pages_button_tells_what_the_sessions_do() {
 /// details a pointer gets beside the sidebar would lie on them.
 #[test]
 fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
-    const TAP: Duration = Duration::from_millis(50);
     const HOLD: Duration = Duration::from_millis(700);
     let mut ui = start("narrow-row-menu");
     ui.toggle_pane("toggle-sidebar");
