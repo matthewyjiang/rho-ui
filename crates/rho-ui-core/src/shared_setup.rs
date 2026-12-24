@@ -295,7 +295,8 @@ impl Overview {
 
     /// What keeps `machine` from passing settings on to the machines listed
     /// before it that have no obstacle, and getting theirs. Rho takes a
-    /// change only from a machine it is linked with, not by way of a third.
+    /// change only if it has an unrestricted link with every machine the
+    /// change came through.
     pub fn obstacle(&self, machine: &MachineId) -> Option<Obstacle> {
         let mut open: Vec<&Reading> = Vec::new();
         for listed in &self.machines {

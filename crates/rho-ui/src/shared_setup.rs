@@ -315,11 +315,12 @@ impl SharedSetup {
             for (machine, held) in overview.machines().iter().zip(&row.machines) {
                 let left = match &held.standing {
                     Standing::ApprovalRequired => Some(Left::ApprovalRequired),
-                    // Done, on its way, or someone chose otherwise since.
-                    Standing::Synced
-                    | Standing::Pending(Pending::NotThere)
-                    | Standing::Override => None,
-                    Standing::Pending(why) => Some(Left::Pending(why.clone())),
+                    // Done, or someone chose otherwise since.
+                    Standing::Synced | Standing::Override => None,
+                    Standing::Pending(why) if *why != Pending::NotThere => {
+                        Some(Left::Pending(why.clone()))
+                    }
+                    // On its way, unless the last run couldn't pass it on.
                     _ => {
                         let mut last = self.unfinished.iter();
                         last.find(|last| last.machine == held.machine && last.item == row.item)
