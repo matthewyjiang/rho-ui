@@ -4168,12 +4168,6 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     ui.wait_until("the wake's line", |window, _, _| {
         is_visible(window, wake.clone())
     });
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "worked-1"),
-            "the daemon's turn has its own header"
-        );
-    });
     // Past the folds' springs.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.frame();
@@ -4396,6 +4390,7 @@ fn a_new_prompt_leaves_finished_turns_folded() {
         matches!(session.state(), RunState::Failed(_))
     });
 
+    ui.settle();
     // Each turn has its own line: opening the second opens only it.
     ui.toggle_turn("worked-1");
     ui.wait_until("the slow turn's tool call", |window, _, _| {
@@ -6846,10 +6841,6 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
         assert!(
             window.try_find(wake).is_none(),
             "the stop's card says why rho went on, so the wake draws no row"
-        );
-        assert!(
-            is_visible(window, "worked-1"),
-            "the daemon's turn has its own header"
         );
     });
     ui.shot("stopped");

@@ -93,7 +93,7 @@ fn the_highlight_goes_to_the_header_its_step_folds_behind() {
     ui.wait_for_session("the turn's end", |session| {
         session.state() == &RunState::Idle
     });
-    ui.frame();
+    ui.settle();
     assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-1"));
 }
 
