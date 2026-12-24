@@ -203,6 +203,26 @@ class Page:
             "replacementStart": end - len(over), "replacementEnd": end,
         })
 
+    def composes_on(self, *steps):
+        """Composes as an iPhone does, by its events: "start", each text the
+        word grows to, and "end". Chromium ends a composition once its field
+        loses the focus, and WebKit goes on with it."""
+        self.tab.evaluate("""steps => {
+            const box = document.activeElement;
+            const compose = (type, data) => box.dispatchEvent(new CompositionEvent("composition" + type, { data }));
+            const edit = (type, data) =>
+                box.dispatchEvent(new InputEvent(type, { data, inputType: "insertCompositionText", isComposing: true }));
+            for (const step of steps) {
+                if (step === "start") { compose("start", ""); globalThis.word = ""; continue; }
+                if (step === "end") { compose("end", word); continue; }
+                compose("update", step);
+                edit("beforeinput", step);
+                box.setRangeText(step, box.selectionEnd - word.length, box.selectionEnd, "end");
+                globalThis.word = step;
+                edit("input", step);
+            }
+        }""", steps)
+
     def selected(self):
         """The text selected in the hidden text box that GPUI gives the
         browser's keyboard, which follows the field in use."""

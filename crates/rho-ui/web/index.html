@@ -200,7 +200,12 @@
         const { selectionStart, selectionEnd } = document.activeElement;
         known = [selectionStart, selectionEnd];
       }, true);
-      const reset = () => { composes = false; held = undefined; };
+      // Whether one is under way, and whether its field lost the keyboard since:
+      // WebKit goes on with it all the same, and would type the whole word, maybe
+      // a password, into the next field. GPUI has what came before.
+      let live, over;
+      const reset = () => { composes = live = over = false; held = undefined; };
+      addEventListener("blur", () => { over = live; }, true);
       const tell = (target) => {
         composes = true;
         if (held !== undefined) target.dispatchEvent(new CompositionEvent("compositionupdate", { data: held }));
@@ -214,12 +219,14 @@
       addEventListener("compositionstart", (event) => {
         if (event.target === document) return;
         reset();
+        live = true;
         // GPUI hears of no removal once it composes, which the first update
         // tells it too. `src/web/start_word.rs` listens on the document.
         event.stopPropagation();
         document.dispatchEvent(new CompositionEvent("compositionstart"));
       }, true);
       addEventListener("compositionupdate", (event) => {
+        if (over) { event.stopPropagation(); return; }
         // Android's keyboards name the word that the caret is put in, in case
         // they change it, and GPUI would type it. So this waits for an edit.
         if (composes) return;

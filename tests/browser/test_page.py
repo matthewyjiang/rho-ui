@@ -408,6 +408,49 @@ def test_a_phones_keyboard_types_and_corrects_in_the_agents_browser(page, daemon
     holds("mthemattxyz!")
 
 
+@on_a_phone
+def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
+    open_session_on_a_phone(page)
+    page.tap("input-state")
+    page.wait("the keyboard", page.keyboard_is_up)
+    # Another app in front and back again leaves a word of ours whole.
+    page.compose("mat")
+    page.leave()
+    page.tab.bring_to_front()
+    page.insert("t")
+    page.wait("the word", lambda: page.value("composer") == "matt")
+
+    page.tap("toggle-right-panel")
+    page.tap("open-surface-browser")
+    tab = {"tab": "tab-1", "title": "Sign in", "url": "https://acme.test/login", "loading": False}
+    daemon.set_browser(json.dumps({"state": "running", "tabs": [tab], "current": "tab-1", "driver": "user"}))
+    page.wait("the button", lambda: page.find("browser-keyboard"))
+    page.tap("browser-frame")
+    page.tap("browser-keyboard")
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(336)
+    typed = lambda *what: page.wait(f"{what}", lambda: daemon.typed_in_browser() == list(what))
+
+    # A user name and then a password, each with a tap on the next field.
+    page.composes_on("start", "mat")
+    page.tap("browser-frame")
+    typed("mat")
+    page.composes_on("matt", "end", "start", "s3")
+    typed("mat")
+    page.tap("browser-frame")
+    typed("mat", "s3")
+    page.composes_on("s3cret", "end", "start", "next", "end")
+    typed("mat", "s3", "next")
+
+    page.composes_on("start", "la")
+    page.tap("browser-url-field")
+    typed("mat", "s3", "next", "la")
+    page.composes_on("last", "end")
+    page.type("a")
+    page.wait("the address", lambda: (page.value("browser-url-field") or "").endswith("a"))
+    assert page.value("browser-url-field") == "a"
+
+
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     page.open(network.url)
     open_session(page)
