@@ -605,14 +605,8 @@ impl Body {
 
     fn machine_line(&self, cx: &App) -> Option<AnyElement> {
         let machine = self.machine.as_ref()?;
-        let id = "project-card-machine".to_owned();
-        Some(line(
-            id,
-            machine.icon.lucide(),
-            &machine.label,
-            Some("On"),
-            cx,
-        ))
+        let (id, icon) = ("project-card-machine".to_owned(), machine.icon.lucide());
+        Some(line(id, icon, &machine.label, Some("On"), cx))
     }
 
     /// The button that opens `page`, the web page of the repository of

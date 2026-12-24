@@ -23,6 +23,11 @@ fn home(path: &str) -> PathBuf {
     platform::home_dir().expect("a home").join(path)
 }
 
+/// What the card says of [`home`]'s `path`, in this system's separators.
+fn folder(path: &str) -> String {
+    format!("Folder {}", Path::new("~").join(path).display())
+}
+
 fn origin(name: &str) -> String {
     format!("https://github.com/matthewyjiang/{name}.git")
 }
@@ -155,7 +160,7 @@ fn wait_for_new_session(ui: &mut Harness) {
     ui.settle();
 }
 
-/// A slow pointer gets from the names into the card and to its buttons: the
+/// A slow pointer gets from the names into the card and to a button in it: the
 /// card stays while it is in the gap between them, stops there, or crosses
 /// the bar past the names on its way to a button at the card's right.
 #[test]
@@ -334,9 +339,9 @@ fn the_card_says_only_what_is_known() {
     let branch = format!("Branch {long}");
     let expected: [(&[&str], bool); 4] = [
         (&[&branch, "Worktree"], true),
-        (&["Commit 3f9c2d1", "Folder ~/code/docs"], true),
-        (&["Folder ~/code/notes"], false),
-        (&["Branch try-layouts", "Folder ~/code/sketches"], false),
+        (&["Commit 3f9c2d1", &folder("code/docs")], true),
+        (&[&folder("code/notes")], false),
+        (&["Branch try-layouts", &folder("code/sketches")], false),
     ];
     for (ix, (lines, button)) in expected.into_iter().enumerate() {
         let lines: Vec<String> = lines.iter().map(|&line| line.to_owned()).collect();
@@ -376,7 +381,7 @@ fn a_drafts_card_names_no_branch_of_a_worktree_to_come() {
     wait_for_new_session(&mut ui);
     close_project_window(&mut ui);
     for (choice, expected) in [
-        ("Local", &["Branch main", "Folder ~/code/rho-ui"][..]),
+        ("Local", &["Branch main", &folder("code/rho-ui")][..]),
         ("New worktree", &["New worktree"]),
     ] {
         ui.click("project-checkout");
