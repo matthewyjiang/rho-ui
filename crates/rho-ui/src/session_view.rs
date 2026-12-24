@@ -56,6 +56,7 @@ mod header_menu;
 pub(crate) mod held_rows;
 mod history;
 mod leaving;
+mod live;
 mod older;
 mod outputs;
 mod paging;
@@ -63,6 +64,7 @@ mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
+pub(crate) use live::under_live;
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -139,6 +141,7 @@ use crate::{
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
+    live::Live,
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -175,7 +178,7 @@ use crate::{
     CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
-/// How often a running turn's header redraws: it counts whole seconds.
+/// How often what counts whole seconds redraws.
 const TICK: Duration = Duration::from_secs(1);
 
 /// What the app needs to hear from a session.
@@ -568,7 +571,12 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
-    /// Redraws "Working for" while a turn runs.
+    /// The live line and the pill, drawn over this view.
+    live: Entity<Live>,
+    /// A turn ended well as the person read above its end, and they have not
+    /// gone there since.
+    ended_above: bool,
+    /// Redraws what counts up while a prompt or the link waits.
     _tick: Task<()>,
     /// The session's model as the view last saw it, which
     /// [`SessionEvent::ModelChanged`] follows.
@@ -711,6 +719,11 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
+            live: {
+                let view = cx.weak_entity();
+                cx.new(|_| Live::new(view))
+            },
+            ended_above: false,
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
@@ -752,13 +765,14 @@ impl SessionView {
         )
     }
 
-    /// Redraws every [`TICK`] while a turn runs, for "Working for", or the
-    /// session waits on its link, for how long it has.
+    /// Redraws every [`TICK`] while the daemon has yet to answer a prompt,
+    /// for the message held behind it, or the session waits on its link, for
+    /// how long it has. A running turn's time is [`Live`]'s.
     fn tick(cx: &Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
             let tick = this.update(cx, |this, cx| {
-                if this.busy_since.is_some() || matches!(this.link, Link::Waiting(_)) {
+                if this.outgoing.is_some() || matches!(this.link, Link::Waiting(_)) {
                     cx.notify();
                 }
             });
@@ -2051,7 +2065,6 @@ impl SessionView {
             self.page_on(window, cx);
             self.fetch_outputs(window, cx);
             self.surfaces.sync(&mut self.session, window, cx);
-            self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -2086,10 +2099,13 @@ impl SessionView {
             // A turn began, from here or from another client.
             Some(TurnChange::Began) => {
                 self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
                 self.history_turn_began();
             }
             Some(TurnChange::Ended(_)) => {
                 self.busy_since = None;
+                self.ended_above = matches!(self.session.state(), RunState::Idle)
+                    && self.transcript.scroller().read(cx).is_scrolled_up();
                 self.history_stale(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
@@ -4141,6 +4157,10 @@ impl SessionView {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_reparsed(drawn, cx);
         self.older_scrolled(cx);
+        self.transcript.say_finished(cx);
+        if !self.transcript.scroller().read(cx).is_scrolled_up() {
+            self.ended_above = false;
+        }
         cx.notify();
     }
 

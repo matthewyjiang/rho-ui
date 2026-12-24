@@ -40,8 +40,9 @@ enum Reveal {
 pub(crate) struct Keys {
     cursor: RowCursor<Action>,
     reveal: Rc<Cell<Reveal>>,
-    /// The lines on screen as last drawn.
-    seen: Rc<RefCell<Vec<Action>>>,
+    /// The lines on screen as last drawn, and whether each is all in view, so
+    /// that showing it scrolls nothing.
+    seen: Rc<RefCell<Vec<(Action, bool)>>>,
     scroll: Scroll,
 }
 
@@ -67,7 +68,8 @@ impl Keys {
         let scroll = self.scroll.clone();
         line.on_prepaint(move |bounds, window, cx| {
             if bounds.intersects(&window.content_mask().bounds) {
-                seen.borrow_mut().push(action);
+                let whole = scroll.out_of_view(bounds, window, cx).is_none();
+                seen.borrow_mut().push((action, whole));
             }
             if !is_at {
                 return;
@@ -95,7 +97,12 @@ impl Keys {
     /// Whether `line` is on screen, or about to be.
     fn is_seen(&self, line: Action) -> bool {
         let coming = self.reveal.get() != Reveal::No && self.cursor.at() == Some(&line);
-        coming || self.seen.borrow().contains(&line)
+        coming || self.seen.borrow().iter().any(|&(seen, _)| seen == line)
+    }
+
+    /// Whether `line` is on screen, all in view.
+    fn is_whole(&self, line: Action) -> bool {
+        self.seen.borrow().contains(&(line, true))
     }
 }
 
@@ -105,7 +112,7 @@ impl Transcript {
         (0..self.timeline.rows().len()).flat_map(|row| self.lines_at(row, entries))
     }
 
-    /// Those lines of row `row`, and of the turn's header under it.
+    /// Those lines of row `row`, and of the turn's line under it.
     fn lines_at(&self, row: usize, entries: &[Entry]) -> Vec<Action> {
         let mut lines = if self.is_folded_away(row, entries) {
             Vec::new()
@@ -115,9 +122,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row);
         lines.extend(
             turn.filter(|&turn| {
-                self.timeline.turns().get(turn) == Some(&row)
-                    && self.clock.is_finished(turn)
-                    && self.timeline.working(turn).is_some()
+                self.timeline.turns().get(turn) == Some(&row) && self.has_line(turn)
             })
             .map(|turn| Action::Worked { turn }),
         );
@@ -141,6 +146,9 @@ impl Transcript {
         });
         let details = details.map(|ix| line(Fold::Details(ix)));
         if run.len() == 1 {
+            return details.collect();
+        }
+        if self.is_said_above(row) {
             return details.collect();
         }
         let listed = self.steps.get(row).is_some_and(|steps| steps.is_open());
@@ -254,7 +262,8 @@ impl Transcript {
     }
 
     /// Goes to the last line on screen, nearest the prompt, unless the
-    /// highlighted one is. Says whether it went.
+    /// highlighted one is; to one all in view, if there is one, so that
+    /// nothing scrolls. Says whether it went.
     fn stay_on_screen(&mut self, entries: &[Entry], cx: &mut App) -> bool {
         if self
             .keys
@@ -268,7 +277,8 @@ impl Transcript {
         let last = self.scroll.last();
         let ix = lines
             .iter()
-            .rposition(|&line| self.keys.is_seen(line))
+            .rposition(|&line| self.keys.is_whole(line))
+            .or_else(|| lines.iter().rposition(|&line| self.keys.is_seen(line)))
             .or_else(|| {
                 lines
                     .iter()

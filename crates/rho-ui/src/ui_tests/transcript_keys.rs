@@ -17,8 +17,7 @@ fn assert_in_view(ui: &mut Harness, what: &str) {
     );
 }
 
-/// A finished turn opens from its header, its work from its summary, and a
-/// step from its line, each still in view once what it opened has grown.
+/// A finished turn opens from its line, and a step from its own, each still in view once what it opened has grown.
 /// Escape goes to the prompt, and a click on a line takes the keyboard from
 /// there.
 #[test]
@@ -46,9 +45,6 @@ fn a_turns_work_opens_from_the_keyboard() {
     assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-2"));
     assert_in_view(&mut ui, "the open turn's header");
     press(&mut ui, "down");
-    assert_eq!(highlighted(&mut ui).as_deref(), Some("work-summary"));
-    press(&mut ui, "space");
-    press(&mut ui, "down");
     assert_eq!(highlighted(&mut ui).as_deref(), Some("step-line"));
     press(&mut ui, "enter");
     ui.settle();
@@ -67,7 +63,7 @@ fn a_turns_work_opens_from_the_keyboard() {
     assert_eq!(highlighted(&mut ui), None);
     ui.act(|window, cx| window.input("hello", cx));
     assert_eq!(ui.composer_text(), "hello");
-    ui.click("work-summary");
+    ui.click("worked-2");
     let app = ui.app.clone();
     ui.act(|window, cx| {
         let view = app.read(cx).active_session().expect("a session is open");
@@ -206,7 +202,7 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     ui.settle();
     assert_eq!(highlighted(&mut ui), nearest);
     assert_in_view(&mut ui, "the nearest header");
-    ui.act(|window, _| assert!(!is_visible(window, "work-summary"), "nothing opens"));
+    ui.act(|window, _| assert!(!is_visible(window, "step-line"), "nothing opens"));
 }
 
 /// With reduced motion a turn opens in one frame, which pushes its header
@@ -222,16 +218,14 @@ fn a_header_stays_in_view_as_its_turn_opens_at_once() {
     ui.open_old_session();
     // Every step's details open, more than the list draws out of view.
     tab_to(&mut ui, "transcript");
-    for key in ["enter", "down", "enter"] {
-        press(&mut ui, key);
-        ui.settle();
-    }
+    press(&mut ui, "enter");
+    ui.settle();
     for _ in 0..5 {
         press(&mut ui, "down");
         press(&mut ui, "enter");
         ui.settle();
     }
-    for _ in 0..6 {
+    for _ in 0..5 {
         press(&mut ui, "up");
     }
     assert_eq!(highlighted(&mut ui).as_deref(), Some("worked-2"));

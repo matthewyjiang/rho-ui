@@ -317,12 +317,12 @@ fn a_queued_session_says_where_it_waits() {
     ui.wait_for_session("the queued session", |session| {
         session.id().as_str() == AGENTS_SESSION
     });
-    let header = |window: &Window| {
-        let found = window.try_find("worked-0");
+    let line = |window: &Window| {
+        let found = window.try_find("live-line");
         found.and_then(|found| found.label().map(str::to_owned))
     };
     ui.wait_until("its turn waiting", |window, _, _| {
-        header(window).is_some_and(|label| label.ends_with("· waiting for a slot"))
+        line(window).is_some_and(|label| label == "Waiting for a slot")
     });
     assert_eq!(ui.session().delay(), Some(Delay::Queued));
     // In search its row still says its place in line.
@@ -335,8 +335,7 @@ fn a_queued_session_says_where_it_waits() {
     // Its slot comes: it works, and its row says so.
     ui.fake().admit_session(AGENTS_SESSION);
     ui.wait_until("its turn running", |window, _, _| {
-        header(window)
-            .is_some_and(|label| label.starts_with("Working for ") && !label.contains('·'))
+        line(window).is_some_and(|label| label != "Waiting for a slot")
     });
     assert_eq!(ui.session().delay(), None);
     let working = format!("{row}-busy");

@@ -481,6 +481,14 @@ impl ToolCall {
         }
     }
 
+    /// The run of the subagent an `agent` call started, once it finished.
+    pub(crate) fn subagent(&self) -> Option<&str> {
+        match self.link.as_ref()? {
+            CallLink::Subagent { run, .. } => Some(run),
+            CallLink::Started(_) | CallLink::Named(_) => None,
+        }
+    }
+
     /// The file a read names, as its one location from the daemon, which
     /// joins the path the model wrote onto the session's folder, with `.`
     /// and `..` taken by name ([`platform::lexical_path`]); `None` for

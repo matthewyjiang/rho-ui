@@ -1,4 +1,4 @@
-//! How long each finished turn worked, as its header says.
+//! How long each finished turn worked.
 
 use std::time::Duration;
 
@@ -6,26 +6,19 @@ use rho_ui_core::{fake_daemon::Script, Entry, RunState, Session, SessionId};
 
 use super::{is_visible, turn_took, Harness};
 
-/// Turns `0..turns`' times, asserting each header says it.
-fn worked(ui: &mut Harness, turns: usize, when: &str) -> Vec<Duration> {
+/// Turns `0..turns`' times.
+fn worked(ui: &mut Harness, turns: usize) -> Vec<Duration> {
     (0..turns)
-        .map(|turn| {
-            let header = ui.label(format!("worked-{turn}")).unwrap_or_default();
-            assert!(
-                header.starts_with("Worked for "),
-                "{when}: turn {turn} reads {header:?}"
-            );
-            turn_took(ui, turn).expect("a finished turn")
-        })
+        .map(|turn| turn_took(ui, turn).expect("a finished turn"))
         .collect()
 }
 
-/// Every finished turn says how long it worked, whoever began it and
+/// Every finished turn knows how long it worked, whoever began it and
 /// whichever client watched it run: a saved session's turn, and a prompt's
 /// turn and one rho began itself to deliver a result, live and once the
 /// app opens again and the conversation replays, to the second.
 #[test]
-fn every_finished_turn_says_how_long_it_worked() {
+fn every_finished_turn_knows_how_long_it_worked() {
     let script = Script {
         replay_turns: 1,
         ..Script::default()
@@ -38,7 +31,7 @@ fn every_finished_turn_says_how_long_it_worked() {
     ui.wait_until("the saved turn", |window, _, _| {
         is_visible(window, "worked-0")
     });
-    worked(&mut ui, 1, "a saved turn");
+    worked(&mut ui, 1);
     ui.shot("saved");
 
     ui.click("new-session");
@@ -55,7 +48,7 @@ fn every_finished_turn_says_how_long_it_worked() {
     };
     ui.wait_for_session("the delivery's turn", delivered);
     ui.frame();
-    let live = worked(&mut ui, 2, "live");
+    let live = worked(&mut ui, 2);
     ui.shot("live");
 
     let mut ui = ui.reopen("worked-for-reopened");
@@ -65,7 +58,7 @@ fn every_finished_turn_says_how_long_it_worked() {
     ui.click("session-local-new-1");
     ui.wait_for_session("the conversation replayed", delivered);
     ui.frame();
-    let replayed = worked(&mut ui, 2, "replayed");
+    let replayed = worked(&mut ui, 2);
     ui.shot("replayed");
     for (turn, (was, is)) in live.iter().zip(&replayed).enumerate() {
         assert!(

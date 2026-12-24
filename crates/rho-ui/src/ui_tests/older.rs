@@ -671,7 +671,7 @@ fn scrolling_away_calls_off_a_jump_to_older_history() {
 
 /// A turn so long that the session opens in the middle of its work, its
 /// prompt in older history, runs on once the prompt pages in: its working
-/// stays open under "Working for", not folded as a finished turn's.
+/// stays open, not folded as a finished turn's.
 #[test]
 fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     let fake = FakeDaemon::start(Script::default());
@@ -695,11 +695,9 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     ui.fake().release(Answers::HistoryPages);
     ui.load_whole_history();
     ui.frame();
-    let header = ui.header_id(0);
-    let header = ui.label(header).unwrap_or_default();
-    assert!(
-        header.starts_with("Working for"),
-        "the turn's header: {header}"
-    );
+    ui.act(|window, _| {
+        assert!(is_visible(window, "work-summary"), "its working");
+        assert!(is_visible(window, "live-line"));
+    });
     ui.shot("running");
 }

@@ -1,6 +1,6 @@
-//! Which of a transcript's turns runs, and since when, for its header:
-//! "Working for 38s". Once a turn ends, its "Worked for" comes from the
-//! daemon's times ([`crate::Timeline::worked`]). [`TurnInstant`] is the
+//! Which of a transcript's turns runs, and since when, for the
+//! time beside what it does. Once a turn ends, how long it worked comes from
+//! the daemon's times ([`crate::Timeline::worked`]). [`TurnInstant`] is the
 //! clock both run on, and a turn's waits too, such as a retry's
 //! ([`crate::Delay::Retrying`]).
 

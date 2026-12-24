@@ -120,6 +120,7 @@ mod limits;
 mod link_menu;
 mod list_keys;
 mod live;
+mod live_line;
 mod long_questions;
 mod machine_grants;
 mod machine_graph;
@@ -1067,6 +1068,17 @@ impl Harness {
         self.settle();
     }
 
+    /// Lists the steps of work row `row`, unless its turn's line, which sums
+    /// up the one row it folds, did already.
+    fn list_steps(&mut self, row: impl Into<SharedString>) {
+        let row = row.into();
+        self.act(|window, cx| {
+            if (window.within(row.clone()).try_find("work-summary")).is_some() {
+                window.within(row).click("work-summary", cx);
+            }
+        });
+    }
+
     /// Sends `text` to session `id` as another client would, such as rho's
     /// terminal UI: over a connection of its own, which it then closes. A
     /// session with a turn under way takes it as a steer.
@@ -1478,13 +1490,9 @@ fn new_session_runs_a_turn_through_an_approval() {
             window.find("session-local-new-1").label(),
             Some("list files")
         );
-        // The turn's header counts up while it runs.
-        let header = window.find("worked-0").label().map(str::to_owned);
         assert!(
-            header
-                .as_deref()
-                .is_some_and(|header| header.starts_with("Working for ")),
-            "the running turn's header: {header:?}"
+            !is_visible(window, "live-line"),
+            "the approval says what the turn waits for"
         );
     });
     ui.shot("approval");
@@ -1680,7 +1688,7 @@ fn a_session_that_fails_to_open_closes_its_composer() {
     assert_eq!(ui.composer_text(), "hello", "what was typed comes along");
 }
 
-/// While the provider makes the turn wait, the turn's header says why and
+/// While the provider makes the turn wait, the live line says why and
 /// for how long, and the agent's plan shows above the composer, folded
 /// until its heading is clicked. A response the provider discarded leaves
 /// the transcript; the retry's answer shows in its place, and the finished
@@ -1717,13 +1725,13 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
         )
     });
     // The session's state can land after the frame drawn before it.
-    ui.wait_until("the header and the todo", |window, _, _| {
+    ui.wait_until("the live line and the todo", |window, _, _| {
         let label = |id| {
             window
                 .try_find(id)
                 .and_then(|found| found.label().map(str::to_owned))
         };
-        label("worked-0").is_some_and(|header| header.contains(" · rate limited, retrying in "))
+        label("live-line").is_some_and(|line| line.starts_with("Rate limited, retrying in "))
             && label("plan").as_deref() == Some("Todo 1 of 3")
     });
     ui.act(|window, _| {
@@ -3858,7 +3866,7 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
-/// How long the active session's turn `turn` took, as "Worked for" shows;
+/// How long the active session's turn `turn` took, as its line shows;
 /// `None` while it runs.
 fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
     let app = ui.app.clone();
@@ -3869,9 +3877,8 @@ fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
     })
 }
 
-/// A finished turn folds its working behind "Worked". Inside, a run of
-/// tool calls and thoughts is one summary line, which opens into a line per
-/// step, each of which opens into what rho's card for it shows: a search's
+/// A finished turn folds its working behind a line that sums it up, which
+/// opens into a line per step, each of which opens into what rho's card for it shows: a search's
 /// matches, a command's output, an edit's diff. What the model read and no
 /// person needs, such as a read file or an edit's receipt, stays hidden.
 #[test]
@@ -3891,16 +3898,10 @@ fn finished_work_folds_and_opens_in_levels() {
     ui.wait_until("the turn folded behind one line", |window, _, _| {
         is_visible(window, "worked-0") && !is_visible(window, "work-2")
     });
-    assert!(turn_took(&mut ui, 0).is_some(), "Worked for its time");
+    assert!(turn_took(&mut ui, 0).is_some(), "it has its time");
     ui.shot("worked");
 
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2") && !is_visible(window, "step-3")
-    });
-    ui.shot("folded");
-
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         ["step-2", "step-3", "step-4", "step-5", "step-6"]
             .into_iter()
@@ -4223,10 +4224,6 @@ fn a_tool_call_can_be_selected_and_copied() {
         is_visible(window, "worked-0")
     });
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2")
-    });
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         is_visible(window, "step-5")
     });
@@ -4298,10 +4295,6 @@ fn a_step_shows_its_card_not_what_the_model_read() {
         is_visible(window, "worked-0")
     });
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2")
-    });
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         is_visible(window, "step-6")
     });
@@ -4402,7 +4395,7 @@ fn a_new_prompt_leaves_finished_turns_folded() {
         matches!(session.state(), RunState::Failed(_))
     });
 
-    // Each turn has its own "Worked" line: opening the second opens only it.
+    // Each turn has its own line: opening the second opens only it.
     ui.toggle_turn("worked-1");
     ui.wait_until("the slow turn's tool call", |window, _, _| {
         is_visible(window, "step-10")
@@ -5968,20 +5961,10 @@ fn a_steer_the_provider_took_offers_no_withdraw() {
     ui.shot("taken");
 }
 
-/// Whether turn header `id` shows, counting up.
-fn working(window: &Window, id: &'static str) -> bool {
-    window
-        .try_find(id)
-        .filter(gpui_kit::test::ElementSnapshot::visible)
-        .and_then(|found| found.label().map(|label| label.starts_with("Working for ")))
-        .unwrap_or(false)
-}
-
 /// A steer opens a turn of its own, as the session's replay shows it: the
-/// turn it joined stops there, timed, and the running header moves under
-/// the steer, so one header counts up, not two.
+/// turn it joined stops there, timed, and the steer's runs on.
 #[test]
-fn a_steer_moves_the_running_header_under_it() {
+fn a_steer_ends_the_turn_it_joined() {
     let script = Script {
         tui_job: TuiJob::Running,
         ..Script::default()
@@ -5994,11 +5977,8 @@ fn a_steer_moves_the_running_header_under_it() {
     ui.wait_for_session("the turn under way", |session| {
         session.state() == &RunState::Running
     });
-    // Resumed, the header springs open on the test's clock.
-    ui.frame();
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.wait_until("the running header", |window, _, _| {
-        working(window, "worked-0")
+    ui.wait_until("the live line", |window, _, _| {
+        is_visible(window, "live-line")
     });
     ui.act(|window, cx| {
         window.input("keep going", cx);
@@ -6007,8 +5987,8 @@ fn a_steer_moves_the_running_header_under_it() {
     ui.wait_for_session("the steer in the conversation", |session| {
         matches!(session.entries().last(), Some(Entry::User(m)) if m.text() == "keep going")
     });
-    ui.wait_until("one running header, under the steer", |window, _, _| {
-        working(window, "worked-1") && !working(window, "worked-0")
+    ui.wait_until("the live line, under the steer", |window, _, _| {
+        is_visible(window, "live-line")
     });
     let joined = turn_took(&mut ui, 0).expect("the steered turn is timed");
     assert_eq!(turn_took(&mut ui, 1), None, "the steer's turn still runs");
@@ -7192,7 +7172,7 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     assert_eq!(ui.composer_text(), "", "the question left the composer");
     // The question went once the forked conversation was all there, so
     // its turn is the one running, not the turn it forked: the forked
-    // turn's header, once drawn, says how long it worked.
+    // turn's line, once drawn, sums it up.
     let forked = |ui: &mut Harness| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
@@ -7203,10 +7183,10 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     };
     ui.poll(
         WAIT,
-        "the forked turn's header",
+        "the forked turn's line",
         |ui| {
             ui.frame();
-            forked(ui).is_some_and(|label| label.starts_with("Worked for "))
+            forked(ui).is_some_and(|label| label.contains(", took "))
         },
         |ui| format!("it says {:?}", forked(ui)),
     );
@@ -9642,15 +9622,14 @@ fn a_subagents_session_opens_nested_under_its_parent() {
             "the sidebar lists only the parent"
         );
     });
-    // The running turn's header springs open.
-    ui.frame();
-    ui.cx.advance_clock(Duration::from_secs(1));
     assert_eq!(
         ui.session().state(),
         &RunState::Running,
         "the subagent's run shows as running"
     );
-    ui.act(|window, _| assert!(is_visible(window, "worked-0"), "with its turn's header"));
+    ui.wait_until("its live line", |window, _, _| {
+        is_visible(window, "live-line")
+    });
     ui.shot("running");
 
     ui.fake().finish_subagent(&parent);

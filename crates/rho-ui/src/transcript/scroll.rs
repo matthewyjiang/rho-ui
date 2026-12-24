@@ -643,6 +643,18 @@ impl Scroll {
     /// Scrolls to what is drawn at `at`, if it isn't in view, with
     /// [`CLEAR`] around it.
     pub(super) fn show(&self, at: Bounds<Pixels>, window: &Window, cx: &mut App) {
+        if let Some(distance) = self.out_of_view(at, window, cx) {
+            self.by(distance, cx);
+        }
+    }
+
+    /// How far [`Self::show`] scrolls to what is drawn at `at`, if it does.
+    pub(super) fn out_of_view(
+        &self,
+        at: Bounds<Pixels>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Pixels> {
         let clear = CLEAR.to_pixels(window.rem_size());
         let view = self.view.get();
         // Kit fades the bottom out, but at the end.
@@ -652,9 +664,11 @@ impl Scroll {
             Pixels::ZERO
         };
         if at.top() < view.top() {
-            self.by(at.top() - view.top() - clear, cx);
+            Some(at.top() - view.top() - clear)
         } else if at.bottom() > view.bottom() - faded {
-            self.by(at.bottom() - view.bottom() + clear, cx);
+            Some(at.bottom() - view.bottom() + clear)
+        } else {
+            None
         }
     }
 }
@@ -701,14 +715,13 @@ impl Transcript {
             div()
                 .w_full()
                 .when(item == 0, Styled::pt_2)
-                .when(last, Styled::pb_2)
+                .when(last, |this| this.pb(crate::live::FOOT))
                 .child(build(item, window, cx))
                 .into_any_element()
         });
         let under = self.under(Rc::clone(&build), on_wheel);
         let ahead = self.ahead(Rc::clone(&build), near_top.clone());
-        let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
-        let forget_jump = self.jump_forgetter();
+        let scroll = self.scroll.clone();
         let items = Rc::clone(&self.items);
         let (noting, held) = (holder.clone(), Rc::clone(&build));
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
@@ -725,14 +738,8 @@ impl Transcript {
         // spaces its own rows, so a folded row can take no space.
         .with_row_style(StyleRefinement::default().pb_0())
         .with_bottom_fade(cx.theme().background)
-        .with_jump_button_style(design::floating_button(cx))
-        // Kit's own click leaves an item put somewhere to go there.
-        .with_jump_button_renderer(move |button| {
-            button.on_click(move |_, _, cx| {
-                forget_jump();
-                end.to_end(cx);
-            })
-        })
+        // [`crate::live::Live`] draws it, over the view.
+        .jump_button(false)
         .size_full();
         div()
             .relative()

@@ -51,6 +51,7 @@ mod keys;
 mod kinetic;
 mod lightbox;
 mod link_menu;
+mod live;
 mod live_diff;
 #[cfg(test)]
 mod local;
@@ -548,7 +549,10 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = brand::asset(path).or_else(|| logos::asset(path)) {
+        if let Some(bundled) = brand::asset(path)
+            .or_else(|| logos::asset(path))
+            .or_else(|| live::asset(path))
+        {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {

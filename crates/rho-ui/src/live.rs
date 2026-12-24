@@ -1,0 +1,606 @@
+//! How a turn at work looks: a mark and a word, in one of two places. At the
+//! end of the turn they are the live line, over the composer; scrolled up from
+//! there, the round button that jumps to the latest message grows into a pill
+//! that says so.
+//!
+//! [`Live`] draws both over the session's view, in one beside it
+//! (`session_view/live.rs`). GPUI draws all of a view anew when something in
+//! it changes, so within it each second would draw the transcript. The mark
+//! turns in the scene ([`gpui_kit::Svg::with_timed_transformation`]), which
+//! draws no view; Kit's `Spinner` draws its own each frame.
+
+use std::{cell::Cell, rc::Rc, time::Duration};
+
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::motion::{transition, Transition};
+use gpui_kit::base::{StyledExt as _, TestSupportExt as _};
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
+    AvailableSpace, Bounds, ContentMask, Context, ElementId, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
+    Transformation, WeakEntity, Window,
+};
+use rho_ui_core::{
+    presentation, Delay, Entry, Lead, RetryReason, Step, ToolKind, ToolStatus, TurnInstant,
+};
+use web_time::Instant;
+
+use crate::design::{self, space, tabular, CONTENT_WIDTH};
+use crate::session_view::SessionView;
+use crate::transcript::Foot;
+
+const RING: &str = "rho/live-ring.svg";
+
+pub(crate) fn asset(path: &str) -> Option<&'static [u8]> {
+    (path == RING).then_some(include_bytes!("../../../assets/live-ring.svg"))
+}
+
+/// The room the live line has at the end of the transcript, kept when no
+/// turn runs, so nothing moves as one starts or ends.
+pub(crate) const FOOT: Rems = Rems(2.25);
+/// The line in it.
+const LINE: Rems = Rems(1.25);
+/// From the transcript's last row to the line.
+const ABOVE_LINE: Rems = Rems(0.25);
+/// The mark's column: a step's icon column, so its word stands under theirs.
+const MARK: Rems = Rems(1.25);
+/// How long a word stays at least: quick steps would flicker.
+const DWELL: Duration = Duration::from_millis(700);
+/// How long nothing else goes on before the line says "Thinking" again: a
+/// call ends a moment before the next starts.
+const LULL: Duration = Duration::from_millis(500);
+
+/// What the running turn does, as its newest entries say. The daemon doesn't
+/// say when the model is asked or a reply is whole, so a turn that waits for
+/// the model after a call reads "Thinking", and after a reply still
+/// "Writing".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Doing {
+    Thinking,
+    Writing,
+    /// So many calls run, all of one kind if it is named.
+    Calls {
+        lead: Option<Lead>,
+        count: usize,
+    },
+}
+
+impl Doing {
+    pub(crate) fn of(entries: &[Entry]) -> Self {
+        let mut leads = entries
+            .iter()
+            .rev()
+            .map_while(Entry::as_step)
+            .filter_map(|step| match step {
+                Step::Tool(tool) => Some(tool),
+                Step::Thought(_) => None,
+            })
+            .filter(|tool| matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running))
+            .map(Lead::of);
+        if let Some(first) = leads.next() {
+            let (count, same) = leads.fold((1, true), |(count, same), lead| {
+                (count + 1, same && lead == first)
+            });
+            return Self::Calls {
+                lead: same.then_some(first),
+                count,
+            };
+        }
+        match entries.last() {
+            Some(Entry::Agent(message)) if !message.text().trim().is_empty() => Self::Writing,
+            _ => Self::Thinking,
+        }
+    }
+
+    fn text(self) -> SharedString {
+        let (lead, count) = match self {
+            Self::Thinking => return "Thinking".into(),
+            Self::Writing => return "Writing".into(),
+            Self::Calls { lead, count } => (lead, count),
+        };
+        let Some(lead) = lead else {
+            return format!("Running {count} tools").into();
+        };
+        let (one, verb, many) = match lead {
+            Lead::Sessions => return "Working with sessions".into(),
+            Lead::Tool(ToolKind::Edit) => return "Editing files".into(),
+            Lead::Tool(ToolKind::Search) => return "Searching code".into(),
+            Lead::Tool(ToolKind::Think) => return "Thinking".into(),
+            Lead::Tool(ToolKind::Read) => ("Reading a file", "Reading", "files"),
+            Lead::Tool(ToolKind::Execute) => ("Running a command", "Running", "commands"),
+            Lead::Tool(ToolKind::Fetch) => ("Fetching a page", "Fetching", "pages"),
+            Lead::Tool(ToolKind::Other) => ("Using a tool", "Using", "tools"),
+        };
+        match count {
+            1 => one.into(),
+            _ => format!("{verb} {count} {many}").into(),
+        }
+    }
+}
+
+/// What the live line says of a running turn. One whose question stands over
+/// the composer has none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Now {
+    Working(Doing),
+    /// Something holds the turn up.
+    Held(Delay),
+    /// It waits for an answer someone gives elsewhere.
+    Asking,
+}
+
+/// What [`Live`] draws, as the session's view says.
+pub(crate) struct State {
+    pub(crate) now: Option<Now>,
+    pub(crate) since: Option<TurnInstant>,
+    /// The turn ended well as the person read above its end.
+    pub(crate) ended_above: bool,
+    pub(crate) scrolled_up: bool,
+    pub(crate) foot: Foot,
+}
+
+/// What the pill says, in the sidebar's words. Never a time: it would tick
+/// over what is read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Says {
+    Working,
+    Done,
+}
+
+impl Says {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Working => "Working",
+            Self::Done => "Done",
+        }
+    }
+}
+
+/// The word the live line shows.
+struct Word {
+    doing: Doing,
+    since: Instant,
+    /// What the turn does now, if not that, and since when.
+    next: Option<(Doing, Instant)>,
+}
+
+/// The live line and the pill, over the transcript.
+pub(crate) struct Live {
+    view: WeakEntity<SessionView>,
+    word: Option<Word>,
+    /// Whether the line was on screen as last drawn: the pill then would say
+    /// it twice.
+    in_sight: Rc<Cell<bool>>,
+    /// What the pill last said, which it says as it shrinks.
+    said: Option<Says>,
+    /// Draws it again once the line says something else by itself.
+    wake: Option<Task<()>>,
+}
+
+impl Live {
+    pub(crate) fn new(view: WeakEntity<SessionView>) -> Self {
+        Self {
+            view,
+            word: None,
+            in_sight: Rc::default(),
+            said: None,
+            wake: None,
+        }
+    }
+
+    /// What to say of `doing`, and how long until it may say something else:
+    /// a word stays for [`DWELL`], and "Thinking" follows another only after
+    /// [`LULL`].
+    fn steadied(&mut self, doing: Doing, now: Instant) -> (Doing, Option<Duration>) {
+        let word = self.word.get_or_insert(Word {
+            doing,
+            since: now,
+            next: None,
+        });
+        if word.doing == doing {
+            word.next = None;
+            return (doing, None);
+        }
+        let came = match word.next {
+            Some((next, came)) if next == doing => came,
+            _ => now,
+        };
+        let lull = if doing == Doing::Thinking {
+            LULL
+        } else {
+            Duration::ZERO
+        };
+        let at = (word.since + DWELL).max(came + lull);
+        if now < at {
+            word.next = Some((doing, came));
+            return (word.doing, Some(at - now));
+        }
+        *word = Word {
+            doing,
+            since: now,
+            next: None,
+        };
+        (doing, None)
+    }
+
+    /// The line, where the transcript's last row left it room.
+    fn line(&self, now: Now, state: &State, cx: &Context<'_, Self>) -> AnyElement {
+        let mut line = live_line(now, state.since, cx);
+        let foot = state.foot.clone();
+        let in_sight = Rc::clone(&self.in_sight);
+        let this = cx.weak_entity();
+        canvas(
+            move |_, window, cx| {
+                let rem = window.rem_size();
+                let at = foot.at(window);
+                let view = foot.view();
+                let sees = at.is_some_and(|at| {
+                    at.top() + (ABOVE_LINE + LINE).to_pixels(rem) <= view.bottom()
+                });
+                if in_sight.replace(sees) != sees {
+                    // A notify while the window is drawn schedules no frame.
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+                let at = at?;
+                let origin = at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem));
+                let room = size(
+                    AvailableSpace::Definite(at.size.width),
+                    AvailableSpace::MinContent,
+                );
+                line.layout_as_root(room, window, cx);
+                window.with_content_mask(Some(ContentMask { bounds: view }), |window| {
+                    line.prepaint_at(origin, window, cx);
+                });
+                Some((line, view))
+            },
+            |_, drawn, window, cx| {
+                if let Some((mut line, bounds)) = drawn {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        line.paint(window, cx);
+                    });
+                }
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
+    }
+
+    /// The button that jumps to the latest message, as wide as what it says.
+    /// Kit's own ([`gpui_kit::component::message_scroller::MessageScroller`])
+    /// can take a word, but not grow to it, nor have its arrow after it.
+    fn button(
+        &mut self,
+        says: Option<Says>,
+        state: &State,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let motion = cx.theme().motion_tokens().clone();
+        let shows = transition(
+            "jump-shows",
+            if state.scrolled_up { 1. } else { 0. },
+            Transition::new(motion.duration_normal),
+            window,
+            cx,
+        );
+        let round = HEIGHT.to_pixels(window.rem_size());
+        let wide = transition(
+            "jump-width",
+            says.map_or(round, |says| width(says, window, cx)),
+            Transition::new(motion.duration_slow).easing(motion.easing_move),
+            window,
+            cx,
+        );
+        if says.is_some() {
+            self.said = says;
+        } else if wide <= round {
+            self.said = None;
+        }
+        if shows <= 0. {
+            return None;
+        }
+        let theme = cx.theme();
+        let foreground = theme.foreground;
+        let word = self.said.map(|said| {
+            let grown = (wide - round) / (width(said, window, cx) - round);
+            h_flex()
+                .absolute()
+                .left(PAD)
+                .h_full()
+                .gap(GAP)
+                .text_size(TEXT)
+                .opacity(grown.clamp(0., 1.).powi(2))
+                .child(match said {
+                    Says::Working => ring(foreground),
+                    Says::Done => still(Lucide::CircleCheck, theme.success),
+                })
+                .child(said.word())
+        });
+        // As far from the end as from the edges of the round button, so the
+        // pill starts and ends as that.
+        let arrow = h_flex()
+            .absolute()
+            .right(rems((HEIGHT.0 - ICON.0) / 2. - 1. / 16.))
+            .h_full()
+            .child(Icon::new(IconName::ArrowDown).with_size(ICON.to_pixels(window.rem_size())));
+        let view = self.view.clone();
+        let button = Button::new("jump-to-latest")
+            .secondary()
+            .rounded(theme.radius_full())
+            .border_1()
+            .border_color(theme.border)
+            .text_color(foreground)
+            .refine_style(&design::floating_button(cx))
+            .p_0()
+            .h(HEIGHT)
+            .w(wide)
+            .overflow_hidden()
+            .accessibility_label(match says {
+                Some(says) => format!("Jump to latest, {}", says.word()),
+                None => "Jump to latest".to_owned(),
+            })
+            .when(says.is_none(), |button| button.tooltip("Jump to latest"))
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, |view, cx| view.jump_to_latest(cx));
+            })
+            .child(div().relative().size_full().children(word).child(arrow));
+        let place = h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(rems(0.5 + shows * 0.5))
+            .justify_center()
+            .opacity(shows)
+            .child(button);
+        Some(over(place.into_any_element(), state.foot.clone()))
+    }
+}
+
+/// As tall as Kit's own button there.
+const HEIGHT: Rems = Rems(2.);
+const PAD: Rems = Rems(0.625);
+const GAP: Rems = Rems(0.375);
+const TEXT: Rems = Rems(0.8125);
+const ICON: Rems = Rems(1.);
+
+/// How wide the pill is around what it says.
+fn width(says: Says, window: &Window, cx: &App) -> Pixels {
+    let rem = window.rem_size();
+    let word = SharedString::from(says.word());
+    let run = TextRun {
+        len: word.len(),
+        font: font(cx.theme().font_family.clone()),
+        color: cx.theme().foreground,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = window
+        .text_system()
+        .shape_line(word, TEXT.to_pixels(rem), &[run], None)
+        .width;
+    // The arrow and what is around it take the round button's end.
+    let around = Rems(PAD.0 + ICON.0 + GAP.0 * 2. + (HEIGHT.0 + ICON.0) / 2.);
+    (text + around.to_pixels(rem)).ceil()
+}
+
+/// `element` in the transcript's view, which lies where it was just drawn.
+fn over(element: AnyElement, foot: Foot) -> AnyElement {
+    canvas(
+        move |_, window, cx| {
+            let bounds = foot.view();
+            let mut element = div()
+                .relative()
+                .size_full()
+                .child(element)
+                .into_any_element();
+            element.layout_as_root(bounds.size.map(AvailableSpace::Definite), window, cx);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                element.prepaint_at(bounds.origin, window, cx);
+            });
+            (element, bounds)
+        },
+        |_, (mut element, bounds), window, cx| {
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                element.paint(window, cx);
+            });
+        },
+    )
+    .absolute()
+    .size_full()
+    .into_any_element()
+}
+
+/// The mark of a turn at work, which turns; still under reduced motion.
+fn ring(color: Hsla) -> AnyElement {
+    let turn =
+        TimedTransformation::rotation(Duration::from_millis(1400), Transformation::default())
+            // Enough for something this small.
+            .with_max_fps(30.);
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .size(ICON)
+        .child(
+            svg()
+                .path(RING)
+                .size(rems(0.875))
+                .text_color(color)
+                .with_timed_transformation(turn),
+        )
+        .into_any_element()
+}
+
+/// An icon in the mark's place that stands still: only work moves.
+fn still(icon: Lucide, color: Hsla) -> AnyElement {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_center()
+        .w(ICON)
+        .child(Icon::new(icon).small().text_color(color))
+        .into_any_element()
+}
+
+/// What holds a turn up, in words: "Waiting for a slot", "Compacting the
+/// context", "Rate limited, retrying in 12s", without the time
+/// once the wait is over.
+fn delay_text(delay: Delay) -> String {
+    let (reason, until) = match delay {
+        Delay::Queued => return "Waiting for a slot".to_owned(),
+        Delay::Compacting => return "Compacting the context".to_owned(),
+        Delay::Retrying { reason, until } => (reason, until),
+    };
+    let why = match reason {
+        RetryReason::RateLimit => Some("Rate limited"),
+        RetryReason::ProviderError => Some("Provider error"),
+        RetryReason::InvalidResponse => Some("Bad response"),
+        RetryReason::ContextOverflow => Some("Context full"),
+        RetryReason::RequestFailed => Some("Request failed"),
+        RetryReason::Other => None,
+    };
+    // Rounded up, so the count reaches 1s, not 0s, before the retry.
+    let left = until
+        .map(TurnInstant::remaining)
+        .filter(|left| !left.is_zero())
+        .map(|left| Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0)));
+    let after = left.map_or_else(String::new, |left| {
+        format!(" in {}", presentation::running(left))
+    });
+    match why {
+        Some(why) => format!("{why}, retrying{after}"),
+        None => format!("Retrying{after}"),
+    }
+}
+
+fn live_line(now: Now, since: Option<TurnInstant>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (icon, text, key) = match now {
+        Now::Working(doing) => {
+            let text = doing.text();
+            (ring(theme.foreground), text.clone(), text)
+        }
+        // Its countdown is no new word.
+        Now::Held(delay) => (
+            still(Lucide::Hourglass, theme.muted_foreground),
+            delay_text(delay).into(),
+            format!("{:?}", std::mem::discriminant(&delay)).into(),
+        ),
+        Now::Asking => {
+            let text = SharedString::from("Waiting for an answer");
+            (
+                still(Lucide::Hourglass, theme.muted_foreground),
+                text.clone(),
+                text,
+            )
+        }
+    };
+    // A countdown is time enough.
+    let counts = matches!(now, Now::Held(Delay::Retrying { until: Some(_), .. }));
+    let time = since
+        .filter(|_| !counts)
+        .map(|since| presentation::running(since.elapsed()));
+    h_flex()
+        .id("live-line")
+        .test_support()
+        // Without the time, which would be read out as it ticks.
+        .aria_label(text.clone())
+        .h(LINE)
+        .w_full()
+        .gap(space::PART)
+        .text_sm()
+        .text_color(theme.foreground)
+        .child(
+            div()
+                .flex()
+                .w(MARK)
+                .flex_shrink_0()
+                .justify_center()
+                .child(icon),
+        )
+        // A new word fades in.
+        .child(div().min_w_0().truncate().child(text).with_animation(
+            ElementId::Name(key),
+            Animation::new(theme.motion_tokens().duration_normal),
+            |word, shown| word.opacity(0.35 + 0.65 * shown),
+        ))
+        .children(time.map(|time| {
+            div()
+                .flex_shrink_0()
+                .pl(space::PART)
+                .text_xs()
+                .font_features(tabular())
+                .text_color(theme.muted_foreground)
+                .child(time)
+        }))
+        .into_any_element()
+}
+
+impl Render for Live {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let overlay = div().absolute().top_0().left_0().size_full();
+        self.wake = None;
+        let Some(view) = self.view.upgrade() else {
+            return overlay;
+        };
+        let state = view.read(cx).live_state(cx);
+        let (now, word) = match state.now {
+            Some(Now::Working(doing)) => {
+                let (doing, wait) = self.steadied(doing, cx.background_executor().now());
+                (Some(Now::Working(doing)), wait)
+            }
+            now => {
+                self.word = None;
+                (now, None)
+            }
+        };
+        if now.is_none() {
+            self.in_sight.set(false);
+        }
+        // The next whole second of the turn, while someone sees it.
+        let second = state.since.filter(|_| self.in_sight.get()).map(|since| {
+            Duration::from_secs(1)
+                .saturating_sub(Duration::from_nanos(since.elapsed().subsec_nanos().into()))
+        });
+        if let Some(wait) = word.into_iter().chain(second).min() {
+            self.wake = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            }));
+        }
+        let line = now.map(|now| self.line(now, &state, cx));
+        let says = match now {
+            _ if !state.scrolled_up || self.in_sight.get() => None,
+            Some(Now::Asking) => None,
+            Some(_) => Some(Says::Working),
+            None => state.ended_above.then_some(Says::Done),
+        };
+        let button = self.button(says, &state, window, cx);
+        overlay.children(line).children(button)
+    }
+}
+
+/// Where the live line goes, in a last row at `row`.
+pub(crate) fn foot_of(row: Bounds<Pixels>, window: &Window) -> Bounds<Pixels> {
+    let rem = window.rem_size();
+    let wide = row.size.width.min(CONTENT_WIDTH.to_pixels(rem));
+    let high = FOOT.to_pixels(rem);
+    Bounds::new(
+        point(
+            row.left() + (row.size.width - wide) / 2.,
+            row.bottom() - high,
+        ),
+        size(wide, high),
+    )
+}

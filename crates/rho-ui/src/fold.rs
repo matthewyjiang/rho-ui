@@ -1,5 +1,5 @@
 //! A block that folds away and back with a spring: a finished turn's
-//! working collapses under its "Worked for" header instead of vanishing.
+//! working collapses under the line that sums it up instead of vanishing.
 //!
 //! Kit's `Collapsible::motion_id` does this too, but its reveal learns the
 //! content's height a frame late. That puts a one-frame flash at the start

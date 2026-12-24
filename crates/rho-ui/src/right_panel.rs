@@ -112,7 +112,7 @@ use crate::{
     path_links::Located,
     pull_requests::PullRequests,
     row_keys::RowKey,
-    session_view::{SessionEvent, SessionView},
+    session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
@@ -1989,7 +1989,9 @@ impl RightPanel {
             Tab::History(history) => history.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
-            Tab::SideChat { view, .. } => view.clone().into_any_element(),
+            Tab::SideChat { view, .. } => under_live(view.clone(), view, cx)
+                .size_full()
+                .into_any_element(),
         }
     }
 }
