@@ -162,6 +162,17 @@ def test_a_reload_keeps_the_session_and_what_is_typed(page, daemon):
     assert daemon.prompts("tally") == 0
 
 
+def test_the_fonts_are_asked_for_at_once(page):
+    """Each would cost a round trip of its own, before anything shows."""
+    asked = []
+    page.context.route("**/fonts/*", asked.append)
+    page.tab.reload()
+    page.wait("all eight, with none answered", lambda: len(asked) == 8)
+    for font in asked:
+        font.continue_()
+    page.wait("the page to open", lambda: page.find("toggle-sidebar"))
+
+
 @on_each_computer
 def test_a_file_is_edited_and_saved(page, machine):
     file = machine.folder / "notes.txt"

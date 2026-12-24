@@ -31,7 +31,7 @@ use std::{borrow::Cow, rc::Rc, time::Duration};
 
 use futures::{
     channel::mpsc,
-    future::{select, Either},
+    future::{join_all, select, Either},
     FutureExt as _, StreamExt as _,
 };
 use gpui_kit::component::WindowExt as _;
@@ -342,12 +342,13 @@ fn reload_on_new_token(window: &web_sys::Window) {
     changed.forget(); // It listens for as long as the page is open.
 }
 
-/// [`FONTS`], each as the server sent it; one that didn't come is left out,
-/// and said in the browser's console.
+/// [`FONTS`], asked for at once, each as the server sent it; one that didn't
+/// come is left out, and said in the browser's console.
 async fn load_fonts() -> Vec<Cow<'static, [u8]>> {
+    let loads = FONTS.map(async |font| (font, fetch(&format!("/fonts/{font}")).await));
     let mut fonts = Vec::new();
-    for font in FONTS {
-        match fetch(&format!("/fonts/{font}")).await {
+    for (font, loaded) in join_all(loads).await {
+        match loaded {
             Ok(bytes) => {
                 if SVG_FONTS.iter().any(|(_, file)| *file == font) {
                     LOADED.with_borrow_mut(|loaded| loaded.insert(font, Cow::Owned(bytes.clone())));
