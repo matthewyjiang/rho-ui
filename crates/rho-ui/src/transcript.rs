@@ -445,6 +445,10 @@ pub(crate) struct Transcript {
     /// The running turn, and since when. A finished turn's time is the
     /// daemon's ([`Timeline::worked`]).
     clock: TurnClock,
+    /// While the session is followed again and has yet to catch up: how long
+    /// the attach says its turn had run, and when it said so. Until then the
+    /// clock runs the turn from before.
+    followed_again: Option<(Option<Duration>, TurnInstant)>,
     /// What the session's running browser calls do.
     browsing: Browsing,
     /// Diff viewers, made when a step with patches first opens.
@@ -543,6 +547,7 @@ impl Transcript {
             leads: RefCell::default(),
             worked: Vec::new(),
             clock: TurnClock::default(),
+            followed_again: None,
             browsing: Browsing::default(),
             diffs: Vec::new(),
             bodies: Vec::new(),
@@ -1339,7 +1344,22 @@ impl Transcript {
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
-        self.clock.attached(elapsed, now);
+        match &mut self.followed_again {
+            Some(attach) => *attach = (elapsed, now),
+            None => self.clock.attached(elapsed, now),
+        }
+    }
+
+    /// The session is followed again at `now`. The turn that ran shows as
+    /// running until it has caught up ([`Self::caught_up`]): the attach says
+    /// whether a turn runs, and since when.
+    pub(crate) fn follow_again(&mut self, now: TurnInstant) {
+        self.followed_again = Some((None, now));
+    }
+
+    /// Whether the session is followed again and has yet to catch up.
+    pub(crate) fn is_followed_again(&self) -> bool {
+        self.followed_again.is_some()
     }
 
     /// The session caught up with its daemon at `now`, in `state`
@@ -1354,11 +1374,23 @@ impl Transcript {
         entries: &[Entry],
         cx: &mut App,
     ) -> Option<TurnChange> {
-        let change = self.clock.caught_up(state, now)?;
+        let ran = self.followed_again.take().and_then(|(elapsed, at)| {
+            let ran = self.clock.forget();
+            self.clock.attached(elapsed, at);
+            ran
+        });
+        let change = self.clock.caught_up(state, now);
+        // It ended meanwhile, and so did those between it and the one that
+        // runs now.
+        let running = self.clock.running_turn();
+        if let Some(ran) = ran.filter(|ran| running != Some(*ran)) {
+            self.turns_ended(ran..running.unwrap_or(self.worked.len()), entries, cx);
+        }
+        let change = change?;
         match change {
             TurnChange::Began => {}
             TurnChange::Resumed(newest) => self.remeasure(self.timeline.turn_rows(newest), cx),
-            TurnChange::Ended(timed) => self.turn_ended(timed, entries, cx),
+            TurnChange::Ended(timed) => self.turns_ended(timed, entries, cx),
         }
         Some(change)
     }
@@ -1389,12 +1421,12 @@ impl Transcript {
         self.clock.running_since()
     }
 
-    /// Forgets the running turn without ending it, as when the session is
-    /// followed again: the attach says whether a turn runs, and since
-    /// when. The newest entry's paths are found now, as no end of the turn
-    /// may come to find them; if it is still written, they show as written
-    /// until it ends ([`PathLinks::shown`]).
+    /// Forgets the running turn without ending it, as when the session can't
+    /// be followed again. The newest entry's paths are found now, as no end
+    /// of the turn may come to find them; if it is still written, they show
+    /// as written until it ends ([`PathLinks::shown`]).
     pub(crate) fn forget_turn(&mut self, entries: &[Entry], cx: &mut App) {
+        self.followed_again = None;
         if let Some(turn) = self.clock.forget() {
             // It may have ended meanwhile, which nothing says then.
             self.finish(turn, entries, cx);
@@ -1404,13 +1436,18 @@ impl Transcript {
         }
     }
 
-    /// The running turn finished: `turn`, unless its opening row never
-    /// came.
-    fn turn_ended(&mut self, turn: Option<usize>, entries: &[Entry], cx: &mut App) {
+    /// The running turn finished: `turns` has it, unless its opening row never
+    /// came, and those that began and finished unseen since.
+    fn turns_ended(
+        &mut self,
+        turns: impl IntoIterator<Item = usize>,
+        entries: &[Entry],
+        cx: &mut App,
+    ) {
         // The turn may have written files its messages showed before
         // they were there.
         self.pictures.update(cx, Pictures::retry);
-        if let Some(turn) = turn {
+        for turn in turns {
             self.finish(turn, entries, cx);
         }
         // It may have written files its messages and calls named before:
@@ -1426,13 +1463,16 @@ impl Transcript {
     /// A steer or a wake opened `turn` while another ran: the turn it
     /// joined finishes, and the new one runs ([`TurnClock::split`]).
     ///
-    /// A steer that came while the session was being attached arrives
+    /// A steer that came while the session was first attached arrives
     /// before it caught up ([`Self::caught_up`]), so it ends no turn here:
     /// once caught up, the steer's runs, counted from the turn's start. So
     /// does an earlier steer's once the session is attached again.
     fn split(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         if let Some(joined) = self.clock.split(turn, TurnInstant::now()) {
-            self.finish(joined, entries, cx);
+            // With those that came and went since, as a replay may bring.
+            for ended in joined..turn {
+                self.finish(ended, entries, cx);
+            }
         }
     }
 

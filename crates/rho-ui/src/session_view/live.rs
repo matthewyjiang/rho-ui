@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 use rho_ui_core::session_list::Activity;
 
-use super::{Link, SessionView};
+use super::SessionView;
 use crate::live::{Doing, Now, State};
 use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
@@ -114,7 +114,7 @@ impl SessionView {
     pub(crate) fn live_state(&self, cx: &App) -> State {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let now = match self.activity() {
-            _ if entries.is_empty() || self.link != Link::Following => None,
+            _ if entries.is_empty() || !self.follows_turn() => None,
             Activity::Working(_) | Activity::Queued(_) => Some((self.session.delay()).map_or_else(
                 || Now::Working(Doing::of(self.transcript.running(entries))),
                 Now::Held,
