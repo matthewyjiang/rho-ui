@@ -6,17 +6,19 @@
 //! writes `[mcp.servers]` against the revision it read, which covers every
 //! server, so a second sent before the first lands would be refused. What the user did
 //! with the notice of the latest change lives here too, so it outlasts
-//! Settings closing.
+//! Settings closing. And so does which of a server's keys a save cut short
+//! left without a value ([`Lack`]), which outlasts the connection too: rho
+//! says so only once a session tried the server.
 
-use std::future::Future;
+use std::{collections::BTreeMap, future::Future, rc::Rc};
 
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
-    Daemon, Enablement, LeftSecret, McpEditError, McpProbeError, McpProbeOutcome, McpSave,
-    McpServerDraft, SecretStep,
+    stored_names, ConfiguredMcpServer, Daemon, DraftSource, Enablement, LeftSecret, McpEditError,
+    McpProbeError, McpProbeOutcome, McpSave, McpServerDraft, SecretStep,
 };
 
-use super::{ChangeState, Changes, Configured, MachineConfig, Outcome};
+use super::{Answer, ChangeState, Changes, Configured, MachineConfig, Outcome};
 use crate::machines::MachineId;
 
 /// A change to one server of `config.toml`.
@@ -35,6 +37,42 @@ pub(crate) enum Notice {
     /// Reload, which the notice reports on.
     Reloaded,
     Closed,
+}
+
+/// What is known of a key's value, once a save deleted the one before.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lack {
+    /// None is stored.
+    Gone,
+    /// The connection went before rho said whether one is.
+    Unsure,
+}
+
+/// The keys a server lacks, by name.
+pub(crate) type Lacking = BTreeMap<String, Lack>;
+
+/// What the daemon answered to a change.
+type Answered = Rc<Result<Vec<LeftSecret>, McpEditError>>;
+
+impl From<Answered> for Outcome {
+    fn from(answered: Answered) -> Self {
+        match &*answered {
+            Ok(left) => Self::Done(left_over(left)),
+            Err(error) => Self::Failed(error.to_string().into()),
+        }
+    }
+}
+
+/// What a save of a server came to, for its dialog.
+pub(crate) enum McpSaved {
+    /// All of it landed, or all but a deletion, which the page's notice says.
+    Done,
+    /// The server is in `config.toml`, but not every key is known to be
+    /// stored: the daemon's reason, or `None` when its answer was lost.
+    KeysLeft(Option<SharedString>),
+    /// The answer to writing `config.toml` was lost.
+    Unanswered(SharedString),
+    Failed(SharedString),
 }
 
 /// The latest change on a machine that settled, for the page's notice.
@@ -109,6 +147,43 @@ impl Configured {
     pub(crate) fn mcp_busy(&self, machine: &MachineId) -> bool {
         self.entry(machine)
             .is_some_and(|entry| entry.mcp_changes.busy(entry.latest()))
+    }
+
+    /// The keys that a save cut short left server `identity` of `machine`
+    /// without, as far as is known.
+    pub(crate) fn mcp_lacking(&self, machine: &MachineId, identity: &str) -> Lacking {
+        let server = (machine.clone(), identity.to_owned());
+        self.lacking.get(&server).cloned().unwrap_or_default()
+    }
+
+    /// `machine` is gone from the settings, or at another address, whose
+    /// servers are others.
+    pub(crate) fn forget_lacking(&mut self, machine: &MachineId) {
+        self.lacking.retain(|(on, _), _| on != machine);
+    }
+
+    /// Drops what `machine`'s latest read outdates of [`Self::mcp_lacking`]:
+    /// a server that is gone, or that a session tried since, and a key its
+    /// entry doesn't name any more.
+    pub(super) fn outdate_lacking(&mut self, machine: &MachineId) {
+        let read = self.machines.iter().find(|entry| entry.id == *machine);
+        let Some((Answer::Listed(list), Answer::Listed(config))) = read
+            .and_then(|entry| entry.read.as_ref())
+            .map(|read| (&read.mcp, &read.mcp_entries))
+        else {
+            return;
+        };
+        self.lacking.retain(|(on, identity), lacking| {
+            if on != machine {
+                return true;
+            }
+            // rho forgets how a server started once a stored value changes.
+            let tried = |it: &ConfiguredMcpServer| it.identity == *identity && it.seen.is_some();
+            let entry = config.servers.iter().find(|it| it.identity == *identity);
+            let names = entry.map_or_default(|it| stored_names(&it.value));
+            lacking.retain(|name, _| names.contains(name));
+            !lacking.is_empty() && !list.servers.iter().any(tried)
+        });
     }
 
     /// The latest of `machine`'s changes to have settled, if any, but for
@@ -205,15 +280,29 @@ impl Configured {
         draft: McpServerDraft,
         save: McpSave,
         cx: &mut Context<'_, Self>,
-    ) -> Option<Task<Outcome>> {
+    ) -> Option<Task<McpSaved>> {
         let identity = draft.identity.trim().to_owned();
-        self.track_server(
+        let server = (machine.clone(), identity.clone());
+        let typed = draft.values.iter().filter_map(|value| match value.source {
+            DraftSource::Secret(Some(_)) => Some(value.name.trim().to_owned()),
+            _ => None,
+        });
+        let typed: Vec<String> = typed.collect();
+        let task = self.track_server(
             machine,
             identity,
             McpChange::Save(save),
             cx,
             async move |daemon: Daemon| daemon.save_mcp_server(&draft, save).await,
-        )
+        )?;
+        Some(cx.spawn(async move |this, cx| {
+            let answered = task.await;
+            let _ = this.update(cx, |this, cx| {
+                learn(this.lacking.entry(server).or_default(), &answered, &typed);
+                cx.notify();
+            });
+            McpSaved::of(&answered)
+        }))
     }
 
     /// Runs `run` on `machine`'s daemon for `change` to server `identity`
@@ -226,7 +315,7 @@ impl Configured {
         change: McpChange,
         cx: &mut Context<'_, Self>,
         run: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Option<Task<Outcome>>
+    ) -> Option<Task<Answered>>
     where
         F: Future<Output = Result<Vec<LeftSecret>, McpEditError>> + 'static,
     {
@@ -241,32 +330,92 @@ impl Configured {
             changes,
             (identity, change, None),
             cx,
-            async move |daemon| match run(daemon).await {
-                Ok(left) => Outcome::Done(left_over(&left)),
-                Err(error) => Outcome::Failed(error.to_string().into()),
-            },
+            async move |daemon| Rc::new(run(daemon).await),
         )
+    }
+}
+
+impl McpSaved {
+    fn of(answered: &Answered) -> Self {
+        let left = match &**answered {
+            Ok(left) => left,
+            Err(why) => {
+                let said = why.to_string().into();
+                return match why {
+                    McpEditError::Cleared {
+                        unsure: None,
+                        error,
+                        ..
+                    } if error.lost_answer() => Self::Unanswered(said),
+                    _ => Self::Failed(said),
+                };
+            }
+        };
+        match left.iter().find(|it| it.step != SecretStep::Delete) {
+            None => Self::Done,
+            Some(it) if it.error.lost_answer() => Self::KeysLeft(None),
+            Some(it) => Self::KeysLeft(Some(format!("{}: {}", it.name, it.error).into())),
+        }
+    }
+}
+
+/// Takes in which keys a server lacks after the daemon `answered` a save
+/// with the values of `typed`.
+fn learn(lacking: &mut Lacking, answered: &Answered, typed: &[String]) {
+    let left = match &**answered {
+        Ok(left) => left,
+        Err(McpEditError::Cleared { gone, unsure, .. }) => {
+            lacking.extend(gone.iter().map(|name| (name.clone(), Lack::Gone)));
+            if let Some(name) = unsure {
+                lacking.entry(name.clone()).or_insert(Lack::Unsure);
+            }
+            return;
+        }
+        Err(_) => return,
+    };
+    lacking.retain(|name, _| !typed.contains(name) || left.iter().any(|it| it.name == *name));
+    for it in left {
+        let SecretStep::Store { cleared } = it.step else {
+            continue;
+        };
+        let lost = it.error.lost_answer();
+        if cleared {
+            let lack = if lost { Lack::Unsure } else { Lack::Gone };
+            lacking.insert(it.name.clone(), lack);
+        } else if lost {
+            // One that had a value has one still, whichever.
+            lacking
+                .entry(it.name.clone())
+                .and_modify(|lack| *lack = Lack::Unsure);
+        }
     }
 }
 
 /// What a change left undone with stored secrets, in a sentence or two,
 /// if anything.
 fn left_over(left: &[LeftSecret]) -> Option<SharedString> {
-    let said: Vec<String> = [SecretStep::Store, SecretStep::Delete]
+    let steps = [
+        SecretStep::Store { cleared: true },
+        SecretStep::Store { cleared: false },
+        SecretStep::Delete,
+    ];
+    let said: Vec<String> = steps
         .into_iter()
         .filter_map(|step| {
             let of: Vec<&LeftSecret> = left.iter().filter(|it| it.step == step).collect();
             let first = of.first()?;
             let names: Vec<&str> = of.iter().map(|it| it.name.as_str()).collect();
             let names = names.join(", ");
+            let why = &first.error;
             Some(match step {
-                SecretStep::Store => format!(
-                    "Couldn't store {names}: {}. The server waits for it; type it again in Edit.",
-                    first.error
+                SecretStep::Store { cleared: true } => format!(
+                    "Couldn't store {names}: {why}. The server waits for it; type it again in Edit."
                 ),
-                SecretStep::Delete => {
-                    format!("Couldn't delete its stored {names}: {}", first.error)
+                // The one before is still stored, if there was one.
+                SecretStep::Store { cleared: false } => {
+                    format!("Couldn't store {names}: {why}. Type it again in Edit.")
                 }
+                SecretStep::Delete => format!("Couldn't delete its stored {names}: {why}"),
             })
         })
         .collect();

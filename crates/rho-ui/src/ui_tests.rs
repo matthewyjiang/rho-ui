@@ -132,6 +132,7 @@ mod machines;
 mod machines_page;
 mod main_sessions;
 mod mcp;
+mod mcp_moves;
 mod mcp_sessions;
 mod mcp_sign_in;
 mod message_enter;

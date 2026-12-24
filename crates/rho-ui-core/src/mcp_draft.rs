@@ -88,6 +88,11 @@ pub struct McpServerDraft {
     /// The entry it edits, as it was read: a save refuses to write over
     /// another one.
     origin: Option<McpServerEntry>,
+    /// The entries saves before sent, whose answers were lost.
+    sent: Vec<McpServerEntry>,
+    /// Stored secrets that a save before stopped reading, and may not have
+    /// deleted.
+    dropped: Vec<String>,
     /// Its literals of a kind this rho-ui doesn't know, which a newer rho
     /// may send: kept as they are, as the form can't show them.
     unknown: Vec<McpSecretSlot>,
@@ -130,6 +135,23 @@ pub(crate) struct Write {
     pub(crate) store: Vec<(String, String)>,
     /// Stored secrets the entry named before and no longer reads.
     pub(crate) delete: Vec<String>,
+}
+
+impl Write {
+    /// The entry of server `identity` that it makes.
+    pub(crate) fn entry(&self, identity: &str) -> McpServerEntry {
+        let slots = self.secrets.iter().map(|it| it.slot.clone()).collect();
+        McpServerEntry::new(identity.to_owned(), self.value.clone(), slots, None)
+    }
+}
+
+/// Whether two entries are the same server's and the same, whatever order
+/// their literals are named in.
+pub(crate) fn same(a: &McpServerEntry, b: &McpServerEntry) -> bool {
+    a.identity == b.identity
+        && a.value == b.value
+        && a.secrets.len() == b.secrets.len()
+        && a.secrets.iter().all(|slot| b.secrets.contains(slot))
 }
 
 /// The fields the form owns; every other one is kept as it was.
@@ -194,6 +216,32 @@ impl McpServerDraft {
     /// The entry it edits, as it was read.
     pub(crate) fn origin(&self) -> Option<&McpServerEntry> {
         self.origin.as_ref()
+    }
+
+    /// The answer to a save that wrote `sent` was lost: if its entry is
+    /// there, it is this one's to go over.
+    pub fn may_have_landed(&mut self, sent: &Self) {
+        if let Ok(write) = sent.write() {
+            self.sent.push(write.entry(sent.identity.trim()));
+        }
+    }
+
+    /// Whether `entry` is the one it edits, as it was read, or one that a
+    /// save of its own left.
+    pub(crate) fn owns(&self, entry: &McpServerEntry) -> bool {
+        let mut own = self.origin.iter().chain(&self.sent);
+        own.any(|it| same(it, entry))
+    }
+
+    /// The same once the entry it writes is in `config.toml`, for the next
+    /// save to go over.
+    #[must_use]
+    pub fn landed(mut self) -> Self {
+        if let Ok(write) = self.write() {
+            self.origin = Some(write.entry(self.identity.trim()));
+            self.dropped = write.delete;
+        }
+        self
     }
 
     /// What it lacks, `taken` saying whether another server has a name.
@@ -380,6 +428,7 @@ impl McpServerDraft {
             .as_ref()
             .map_or_default(|entry| stored_names(&entry.value))
             .into_iter()
+            .chain(self.dropped.iter().cloned())
             .filter(|name| !named.iter().any(|it| it.as_str() == Some(name)))
             .collect();
         Ok(Write {
@@ -412,7 +461,7 @@ fn starts_with_ignoring_case(text: &str, prefix: &str) -> bool {
 }
 
 /// The names of the stored secrets an entry reads.
-pub(crate) fn stored_names(value: &Value) -> Vec<String> {
+pub fn stored_names(value: &Value) -> Vec<String> {
     ["env_from_secret", "headers_from_secret"]
         .iter()
         .flat_map(|key| strings(value.get(key)))

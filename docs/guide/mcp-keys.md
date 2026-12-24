@@ -10,6 +10,8 @@ Keys live on the session's machine, in Rho's credential store there: the OS keyr
 
 Each environment variable or header value you type for a server in Settings goes to that machine's credential store, and the server's entry names it in `env_from_secret` or `headers_from_secret`. Values never land in `config.toml`. A value written into `config.toml` by hand stays as it is until you type over it, which moves it to the store. **From env** reads a variable of the environment Rho runs in there instead. Removing a server deletes the values stored for it.
 
+When one save changes both a server and its key, the old key is deleted first, so it never goes to the new address. If the save is cut off, the server has no key until you type it again.
+
 ## When the agent asks for a key
 
 The agent asks you for the key as a [secret for the session's commands](./secrets), then stores it with `rho mcp secret set`. The request names the variable, not the server, and the server gets the key wherever its config points. The agent may have written that config, so check the server's command or URL in Settings before its servers reload. In Auto mode nobody approves the store in between.

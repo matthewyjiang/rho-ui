@@ -25,9 +25,10 @@ use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 use super::tested::Tested;
 use crate::settings_view::configured::form::Tried;
 use crate::settings_view::exit::{self, Exit, Leaves};
+use crate::settings_view::settle::DISCONNECTED;
 use crate::{
     auths::Auths,
-    configured::{Configured, Outcome},
+    configured::{Configured, Lacking, McpSaved},
     machines::MachineId,
     mcp_sign_in,
     mcp_status::McpStatus,
@@ -79,21 +80,34 @@ impl Where {
 pub(super) enum Opened {
     /// A new server: empty, or as pasted.
     Add(McpServerDraft),
-    /// A server of `config.toml`, `missing` naming the stored values a
-    /// session found it lacks.
+    /// A server of `config.toml`, `missing` naming the stored values it
+    /// lacks.
     Edit {
         draft: McpServerDraft,
-        missing: Vec<String>,
+        missing: Lacking,
     },
 }
 
 /// Where the dialog stands.
 enum Phase {
-    /// Being filled in; why the daemon refused the last save, if it did.
-    Editing(Option<SharedString>),
+    /// Being filled in; why the last save didn't land, or not all of it.
+    Editing(Option<Refusal>),
     /// Sent; the daemon answers once `config.toml` and the store are
     /// written.
     Saving,
+}
+
+/// Why a save didn't land, or not all of it, under what that means.
+struct Refusal {
+    title: &'static str,
+    why: SharedString,
+}
+
+impl Refusal {
+    fn new(title: &'static str, why: impl Into<SharedString>) -> Self {
+        let why = why.into();
+        Self { title, why }
+    }
 }
 
 /// Where Test connection stands.
@@ -110,8 +124,8 @@ enum Test {
 pub(super) struct ServerForm {
     target: Where,
     save: McpSave,
-    /// The draft it opened on, which keeps the fields the form doesn't
-    /// show.
+    /// The draft it opened on, or that a save of it left in `config.toml`,
+    /// which keeps the fields the form doesn't show.
     base: McpServerDraft,
     name: Entity<InputState>,
     runs: McpRuns,
@@ -161,7 +175,7 @@ impl Leaves for ServerForm {
 impl ServerForm {
     fn new(target: Where, opened: Opened, window: &mut Window, cx: &mut Context<'_, Self>) -> Self {
         let (save, base, missing) = match opened {
-            Opened::Add(draft) => (McpSave::Add, draft, Vec::new()),
+            Opened::Add(draft) => (McpSave::Add, draft, Lacking::new()),
             Opened::Edit { draft, missing } => (McpSave::Edit, draft, missing),
         };
         let input =
@@ -316,15 +330,18 @@ impl ServerForm {
         let save = self.save;
         let sign_in = self.signs_in().then(|| draft.identity.clone());
         let machine = self.target.machine.clone();
+        let sent = draft.clone();
         let task = self.target.configured.update(cx, |configured, cx| {
             configured.save_mcp_server(&machine, draft, save, cx)
         });
         let Some(task) = task else {
-            let said = format!(
-                "Another change on {} is on its way; save once it lands.",
-                self.target.place
-            );
-            self.phase = Phase::Editing(Some(said.into()));
+            let said = if self.target.configured.read(cx).mcp_busy(&machine) {
+                let place = &self.target.place;
+                format!("Another change on {place} is on its way; save once it lands.").into()
+            } else {
+                SharedString::from(DISCONNECTED)
+            };
+            self.phase = Phase::Editing(Some(Refusal::new("Not saved", said)));
             cx.notify();
             return;
         };
@@ -337,9 +354,24 @@ impl ServerForm {
             let outcome = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
                 let saved = match outcome {
-                    Outcome::Done(_) if this.exit.is_closed() => return,
+                    McpSaved::Done | McpSaved::KeysLeft(_) if this.exit.is_closed() => return,
+                    // The next save goes over the entry, with the keys typed.
+                    McpSaved::KeysLeft(why) => {
+                        this.landed(sent, window, cx);
+                        let refusal = match why {
+                            Some(why) => Refusal::new("Key not stored", why),
+                            None => Refusal::new(
+                                "The key may not be stored",
+                                "The connection dropped first.",
+                            ),
+                        };
+                        exit::take_back(this, window, cx);
+                        this.phase = Phase::Editing(Some(refusal));
+                        cx.notify();
+                        return;
+                    }
                     // The notice heads the group with what it did.
-                    Outcome::Done(_) => {
+                    McpSaved::Done => {
                         crate::view_focus::secret_over(cx);
                         if let Some(identity) = sign_in {
                             let target = this.target.clone();
@@ -349,16 +381,44 @@ impl ServerForm {
                         }
                         Ok(())
                     }
-                    Outcome::Failed(why) => Err(why),
+                    McpSaved::Unanswered(why) => {
+                        this.base.may_have_landed(&sent);
+                        Err(why)
+                    }
+                    McpSaved::Failed(why) => Err(why),
                 };
                 let title = "Couldn't save the server";
                 if let Some(why) = exit::answered(this, saved, title, window, cx) {
-                    this.phase = Phase::Editing(Some(why));
+                    this.phase = Phase::Editing(Some(Refusal::new("Not saved", why)));
+                    this.lack(window, cx);
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    /// `sent` is in `config.toml`, though not every key is stored: the next
+    /// save goes over it.
+    fn landed(&mut self, sent: McpServerDraft, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.base = sent.landed();
+        self.save = McpSave::Edit;
+        let (now, other) = match self.runs {
+            McpRuns::Command => (&mut self.env, &mut self.headers),
+            McpRuns::Url => (&mut self.headers, &mut self.env),
+        };
+        now.landed(window, cx);
+        other.leave(window, cx);
+        self.lack(window, cx);
+    }
+
+    /// Has no row say that a value is stored which saves left the server
+    /// without.
+    fn lack(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let configured = self.target.configured.read(cx);
+        let identity = self.name.read(cx).value();
+        let lacking = configured.mcp_lacking(&self.target.machine, identity.trim());
+        self.rows_mut().lack(&lacking, window, cx);
     }
 
     /// Whether saving signs the server in after, as Test connection found

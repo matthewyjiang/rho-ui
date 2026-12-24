@@ -4,6 +4,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    alert::AlertVariant,
     button::{Button, ButtonVariants as _},
     dialog::DialogFooter,
     form::{field, h_form, Field},
@@ -18,7 +19,7 @@ use gpui_kit::{
 use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::{Phase, ServerForm, Test, LABEL_REMS};
-use crate::settings_view::configured::form::{lined, refused, Lines};
+use crate::settings_view::configured::form::{alerted, lined, Lines};
 use crate::settings_view::exit;
 
 /// Which field a problem shows by.
@@ -217,7 +218,12 @@ impl Render for ServerForm {
             Test::Idle | Test::Running { .. } => None,
         };
         let refusal = match &self.phase {
-            Phase::Editing(Some(why)) => Some(refused("mcp-refused", why)),
+            Phase::Editing(Some(it)) => Some(alerted(
+                "mcp-refused",
+                AlertVariant::Error,
+                Some(it.title),
+                it.why.clone(),
+            )),
             _ => None,
         };
         v_flex()
