@@ -14,7 +14,8 @@ use rho_protocol::{
     CardTone, PullRequestId, SessionEvent,
 };
 
-use super::FakeSession;
+use super::{FakeDaemon, FakeSession};
+use crate::SessionId as UiSessionId;
 
 /// What a [`FakeCard`] is about.
 #[derive(Clone, Copy, Debug)]
@@ -322,6 +323,18 @@ pub(super) enum Sender {
     Typed,
     /// One from before that: the card alone, untimed.
     Older,
+}
+
+impl FakeDaemon {
+    /// Sends `card` to `session`, as work of its own that ended does.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session: the test has a bug.
+    pub fn send_card(&self, session: &UiSessionId, card: &FakeCard) {
+        let mut state = self.service.lock();
+        state.session_mut(session).notify(card, Sender::Typed);
+    }
 }
 
 impl FakeSession {

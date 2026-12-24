@@ -5,8 +5,9 @@
 //! checkpoint; under it, the switcher, when its prompt has other versions;
 //! the last reply of
 //! a turn the conversation went on past shows Continue from this reply,
-//! under its time. The transcript draws them; the session view reads the
-//! tree and carries out the [`Move`] a click asks for.
+//! under its time, or beside Copy on a phone's page. The transcript draws
+//! them; the session view reads the tree and carries out the [`Move`] a
+//! click asks for.
 //!
 //! A session whose runtime keeps its own conversation has no tree: its user
 //! messages show Edit and Rewind greyed out, with the daemon's reason.

@@ -3462,13 +3462,14 @@ impl SessionView {
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
-            Rc::new(move |place, _, cx| match view.upgrade() {
+            Rc::new(move |place, window, cx| match view.upgrade() {
                 Some(view) => {
                     let this = view.read(cx);
                     this.transcript.render_content(
                         place,
                         this.loading.drawn(&this.session).unwrap_or_default(),
                         &handlers,
+                        window,
                         cx,
                     )
                 }
