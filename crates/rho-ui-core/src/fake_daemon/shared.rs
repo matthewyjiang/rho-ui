@@ -724,6 +724,15 @@ impl FakeDaemon {
         state.config.tell_shared();
     }
 
+    /// Has the machine share its settings, as another client would.
+    ///
+    /// # Panics
+    ///
+    /// If its script serves no shared settings, or no mesh.
+    pub fn share_settings(&self) {
+        (self.service.lock().shared_start()).expect("it serves shared settings");
+    }
+
     /// Keeps `rho/shared/*` from reading `config.toml`, or lets it again.
     pub fn set_file_trouble(&self, trouble: Option<FileTrouble>) {
         let mut state = self.service.lock();

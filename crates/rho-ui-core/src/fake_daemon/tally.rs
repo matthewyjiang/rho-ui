@@ -5,7 +5,9 @@ use std::path::Path;
 
 use rho_protocol::WorktreeVerdict;
 
-use super::{export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script};
+use super::{
+    export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script, SharedSettings,
+};
 
 impl FakeDaemon {
     /// Starts one with a session "tally" in `folder`, which it makes: a git
@@ -30,6 +32,8 @@ impl FakeDaemon {
         let fake = Self::start(Script {
             // So it has an identity, which a reloaded page knows it again by.
             mesh: MeshMethods::Served,
+            // `share_settings` starts it.
+            shared_settings: SharedSettings::Served,
             // "old" is long enough to scroll.
             replay_turns: 20,
             exports: Exports::Held,

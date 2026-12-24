@@ -17,11 +17,11 @@ OUT = ROOT / "target/views-page"
 ENDS = VIEWS.keys() - {view.get("from") for view in VIEWS.values()}
 
 
-def walk(page, name):
+def walk(page, daemon, name):
     """Opens each view on the way to `name`, and writes down its controls."""
     view = VIEWS[name]
     if "from" in view:
-        walk(page, view["from"])
+        walk(page, daemon, view["from"])
     else:
         width, height = view.get("window", [1200, 1600])  # As the desktop's, TALL.
         page.tab.set_viewport_size({"width": width, "height": height})
@@ -33,6 +33,8 @@ def walk(page, name):
         """The last thing to load, if it's there."""
         return page.find(view["shows"], lambda e: not e["disabled"] and within <= set(e["path"]))
 
+    if view.get("syncs"):
+        daemon.share_settings()
     if view["open"] or "menu" in view:
         assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
     for id in view["open"]:
@@ -53,5 +55,5 @@ def walk(page, name):
 
 
 @pytest.mark.parametrize("end", sorted(ENDS))
-def test_views_open(page, end):
-    walk(page, end)
+def test_views_open(page, daemon, end):
+    walk(page, daemon, end)
