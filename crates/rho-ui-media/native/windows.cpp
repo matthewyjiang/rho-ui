@@ -117,6 +117,7 @@ struct Decoder {
     uint16_t width, height;
     OutputError *error;
     Nv12 layout{};
+    bool as_stored = false; // The sound comes at the file's rate and channels.
     // Names the step for an error and for a call that doesn't return.
     void enter(const char *stage) const {
         error->stage = stage;
@@ -216,9 +217,12 @@ struct Decoder {
             if (video()) {
                 if (subtype != MFVideoFormat_NV12) continue;
             } else {
-                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16 ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != track.channels ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != track.rate) continue;
+                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16) continue;
+                // At 24 kHz and below it first offers stereo at twice the
+                // rate, in case the packets turn out to be HE-AAC. Before the
+                // first samples it then changes to what they are.
+                as_stored = MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) == track.channels &&
+                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) == track.rate;
             }
             if (track.stopped()) return E_ABORT;
             track.enter("SetOutputType");
@@ -277,6 +281,7 @@ struct Decoder {
             layout.copy(output, data, width, height);
             used += size_t(width) * height * 3 / 2;
         } else {
+            if (!as_stored) return reject("sound format");
             if (!n || n > remaining) return mismatch(remaining, n);
             memcpy(dest + used, data, n);
             used += n;
