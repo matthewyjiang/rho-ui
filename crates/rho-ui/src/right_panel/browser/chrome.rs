@@ -209,7 +209,7 @@ impl BrowserSurface {
             self.url_field(url.as_deref(), ground, line, window, cx)
         } else {
             let url = tab.map_or_default(|tab| tab.url.as_str());
-            address(url, line, cx)
+            address(url, line, cx.theme().foreground, cx)
                 .border_color(gpui_kit::transparent_black())
                 .into_any_element()
         };
@@ -298,8 +298,14 @@ impl BrowserSurface {
         }
         self.url_typing = typing;
         let theme = cx.theme();
+        // Its host stands out no more while it can't be typed in.
+        let host = if connected {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
         let at_rest = (!typing && !url.is_empty()).then(|| {
-            address(url, line, cx)
+            address(url, line, host, cx)
                 .absolute()
                 .inset_0()
                 .border_color(theme.input)
@@ -460,12 +466,13 @@ fn read_as(url: &str) -> (&str, Range<usize>) {
     (text, host..end)
 }
 
-/// The address `url`, its host standing out, in a box the size and inset of
-/// the field's, so the two read the same: an ellipsis ends one too long,
-/// and its tooltip has the whole.
+/// The address `url`, its host standing out in `bright`, in a box the size
+/// and inset of the field's, so the two read the same: an ellipsis ends one
+/// too long, and its tooltip has the whole.
 fn address(
     url: &str,
     line: IconLine,
+    bright: Hsla,
     cx: &App,
 ) -> impl gpui_kit::StatefulInteractiveElement + gpui_kit::Styled + IntoElement + use<> {
     let theme = cx.theme();
@@ -478,7 +485,7 @@ fn address(
     };
     let url = SharedString::from(url.to_owned());
     let bright = HighlightStyle {
-        color: Some(theme.foreground),
+        color: Some(bright),
         ..HighlightStyle::default()
     };
     h_flex()
