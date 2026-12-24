@@ -44,7 +44,7 @@ use crate::{
     rho_settings::RhoSettings,
     session_settings::BYPASS_ALLOWS,
     settings::update,
-    shared_setup::{Leftover, SharedSetup},
+    shared_setup::{Leftover, RestoreQuestion, SharedSetup},
     updates::UpdateRho,
     words::{counted, listed},
 };
@@ -352,10 +352,10 @@ impl SettingsView {
         let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
         let text = format!("Synced: {}", names.join(", "));
         let restorable = !overview.restorable().is_empty();
-        let view = cx.weak_entity();
+        let setup = self.shared_setup.setup.clone();
         SettingItem::render(move |options, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let restore = view.clone();
+            let restore = setup.clone();
             h_flex()
                 .w_full()
                 .flex_wrap()
@@ -385,7 +385,9 @@ impl SettingsView {
                             .label("Restore previous settings…")
                             .disabled(busy)
                             .on_click(move |_, window, cx| {
-                                ask_to_restore(&restore, window, cx);
+                                if let Some(question) = restore.read(cx).restore_question(cx) {
+                                    ask_to_restore(restore.clone(), question, window, cx);
+                                }
                             }),
                     )
                 })
@@ -806,16 +808,6 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
     })
 }
 
-/// Has every machine stop; only those of `restore` get their previous
-/// settings back.
-fn stop_all(view: &WeakEntity<SettingsView>, restore: &[MachineId], cx: &mut App) {
-    let _ = view.update(cx, |this, cx| {
-        this.shared_setup
-            .setup
-            .update(cx, |setup, cx| setup.stop(restore, cx));
-    });
-}
-
 /// Asks before the switch goes off while machines sync.
 fn ask_to_stop(view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut App) {
     Confirmation {
@@ -826,43 +818,33 @@ fn ask_to_stop(view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut App
         confirm: "Stop syncing".into(),
     }
     .ask(window, cx, move |_, cx| {
-        stop_all(&view, &[], cx);
+        let _ = view.update(cx, |this, cx| {
+            this.shared_setup.setup.update(cx, SharedSetup::stop);
+        });
         update(cx, |settings| settings.switch_off(&SYNC_SETTINGS));
     });
 }
 
 /// Asks before machines stop syncing and get back what they had, and names
-/// those that can't.
-fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut App) {
-    let Some(entity) = view.upgrade() else {
-        return;
-    };
-    let overview = entity.read(cx).overview(cx);
-    // As the question says it: one that connects meanwhile only stops.
-    let restorable = overview.restorable();
-    let restores = |id: &MachineId| restorable.contains(id);
-    let machines = overview.machines().iter();
-    let names: Vec<SharedString> = machines
-        .filter(|machine| restores(&machine.id))
-        .map(|machine| machine.name.clone().into())
-        .collect();
-    let keep: Vec<SharedString> = overview
-        .syncing()
-        .iter()
-        .filter(|syncing| !syncing.machine.as_ref().is_some_and(&restores))
-        .map(|syncing| syncing.name.clone().into())
-        .collect();
-    let kept = match keep.as_slice() {
+/// those that can't. The question comes again if it isn't true any more once
+/// it is confirmed.
+fn ask_to_restore(
+    setup: Entity<SharedSetup>,
+    question: RestoreQuestion,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let names = question.restores.iter().map(|(_, name)| name.clone());
+    let names: Vec<SharedString> = names.collect();
+    let kept = match question.keeps.as_slice() {
         [] => String::new(),
         [one] => format!(" {one} keeps its current settings."),
         several => format!(" {} keep their current settings.", listed(several)),
     };
-    let setup = entity.read(cx).shared_setup.setup.clone();
-    let warned = setup.read(cx).may_restore_bypass(cx);
-    let bypass = warned
+    let bypass = question
+        .warns
         .then(|| format!("A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}").into());
     let consequence = format!("Machines stop syncing and get back their previous settings.{kept}");
-    let view = view.clone();
     Confirmation {
         icon: Lucide::Undo2,
         stakes: Stakes::Change,
@@ -871,13 +853,9 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         confirm: "Restore".into(),
     }
     .ask_warning(bypass, window, cx, move |window, cx| {
-        // Something changed while the question was open, so restoring may
-        // turn Bypass on, which the question didn't say.
-        if !warned && setup.read(cx).may_restore_bypass(cx) {
-            ask_to_restore(&view, window, cx);
-            return;
+        if let Some(now) = setup.update(cx, |setup, cx| setup.restore(&question, cx)) {
+            ask_to_restore(setup, now, window, cx);
         }
-        stop_all(&view, &restorable, cx);
     });
 }
 

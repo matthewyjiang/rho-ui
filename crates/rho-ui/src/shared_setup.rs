@@ -76,6 +76,25 @@ pub(crate) enum Leftover {
     Changed,
 }
 
+/// What the question before a restore says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RestoreQuestion {
+    /// The machines that get their previous settings back, by name too.
+    pub(crate) restores: Vec<(MachineId, SharedString)>,
+    /// The names of those that only stop.
+    pub(crate) keeps: Vec<SharedString>,
+    /// Restoring may turn Bypass on.
+    pub(crate) warns: bool,
+}
+
+impl RestoreQuestion {
+    /// Whether a yes to this one is a yes to `now` too: it names the same
+    /// machines, and warned if `now` does.
+    fn covers(&self, now: &Self) -> bool {
+        self.restores == now.restores && self.keeps == now.keeps && (self.warns || !now.warns)
+    }
+}
+
 /// Every machine's shared settings, and what is being done to them.
 pub(crate) struct SharedSetup {
     machines: Entity<Machines>,
@@ -121,7 +140,12 @@ impl SharedSetup {
                 _subscriptions: [
                     cx.observe(rho_settings, |this: &mut Self, _, cx| this.follow(cx)),
                     // Their names and states show beside their settings.
-                    cx.observe(machines, |_, _, cx| cx.notify()),
+                    cx.observe(machines, |this: &mut Self, machines, cx| {
+                        let list = machines.read(cx);
+                        let listed = |id: &MachineId| list.iter().any(|machine| machine.id == *id);
+                        forget_lost(&mut this.leftovers, |id| !listed(id));
+                        cx.notify();
+                    }),
                 ],
             };
             this.follow(cx);
@@ -251,15 +275,9 @@ impl SharedSetup {
         held.reach = match read {
             Ok(reading) => {
                 self.last.insert(machine.clone(), reading.clone());
-                // It answers again, so the next question says whether it can
-                // restore.
-                self.leftovers.retain_mut(|left| match left {
-                    Leftover::NothingRestored { machines } => {
-                        machines.retain(|lost| lost != machine);
-                        !machines.is_empty()
-                    }
-                    _ => true,
-                });
+                if reading.can_restore() {
+                    forget_lost(&mut self.leftovers, |lost| lost == machine);
+                }
                 Reach::Read(reading)
             }
             Err(error) => Reach::Unreadable(plain(&error.to_string())),
@@ -375,15 +393,65 @@ impl SharedSetup {
         waiting
     }
 
-    /// Has every machine that syncs stop, as the person confirmed: those
-    /// connected now, and through them those asleep. Those of `restore` get
-    /// their previous settings back; one that connected since they confirmed
-    /// isn't among them. If one of `restore` can't have that now, nothing is
-    /// asked of any: the others would stop it for good without a restore.
-    pub(crate) fn stop(&mut self, restore: &[MachineId], cx: &mut Context<'_, Self>) {
+    /// The question before a restore, as things are now; `None` when no
+    /// machine can restore.
+    pub(crate) fn restore_question(&self, cx: &App) -> Option<RestoreQuestion> {
+        let overview = self.overview(cx);
+        let restorable = overview.restorable();
+        let restores = |id: &MachineId| restorable.contains(id);
+        let machines = overview.machines().iter();
+        let restores_by_name: Vec<_> = machines
+            .filter(|machine| restores(&machine.id))
+            .map(|machine| (machine.id.clone(), machine.name.clone().into()))
+            .collect();
+        let keeps = overview
+            .syncing()
+            .into_iter()
+            .filter(|syncing| !syncing.machine.as_ref().is_some_and(restores))
+            .map(|syncing| syncing.name.into())
+            .collect();
+        (!restores_by_name.is_empty()).then(|| RestoreQuestion {
+            restores: restores_by_name,
+            keeps,
+            warns: self.may_restore_bypass(cx),
+        })
+    }
+
+    /// Restores as the person confirmed in `asked`, if that still says what
+    /// happens. Else nothing is sent to any machine, as a stop can't be taken
+    /// back, and this returns the question to ask instead, if there is one.
+    pub(crate) fn restore(
+        &mut self,
+        asked: &RestoreQuestion,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<RestoreQuestion> {
         if self.busy {
-            return;
+            return None;
         }
+        let machines = asked.restores.iter().map(|(id, _)| id.clone());
+        let machines: Vec<MachineId> = machines.collect();
+        match self.restore_question(cx) {
+            Some(now) if asked.covers(&now) => self.stop_all(&machines, cx),
+            Some(now) => return Some(now),
+            None => {
+                self.leftovers = vec![Leftover::NothingRestored { machines }];
+                cx.notify();
+            }
+        }
+        None
+    }
+
+    /// Has every machine that syncs stop, as the person confirmed, with the
+    /// settings it has.
+    pub(crate) fn stop(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.busy {
+            self.stop_all(&[], cx);
+        }
+    }
+
+    /// Has every machine that syncs stop: those connected now, and through
+    /// them those asleep. Those of `restore` get their previous settings back.
+    fn stop_all(&mut self, restore: &[MachineId], cx: &mut Context<'_, Self>) {
         let overview = self.overview(cx);
         let asked: Vec<_> = overview
             .stops(restore)
@@ -393,16 +461,6 @@ impl SharedSetup {
                 Some((machine, daemon, params))
             })
             .collect();
-        let restores = |id: &&MachineId| {
-            let mut asked = asked.iter();
-            asked.any(|(machine, _, params)| machine == *id && params.undo)
-        };
-        let lost: Vec<MachineId> = restore.iter().filter(|id| !restores(id)).cloned().collect();
-        if !lost.is_empty() {
-            self.leftovers = vec![Leftover::NothingRestored { machines: lost }];
-            cx.notify();
-            return;
-        }
         let asleep: Vec<MachineId> = overview
             .syncing()
             .into_iter()
@@ -503,6 +561,18 @@ impl SharedSetup {
     pub(crate) fn shows_on(overview: &Overview, cx: &App) -> bool {
         Self::is_on(cx) || !overview.syncing().is_empty()
     }
+}
+
+/// Drops the machines that are `done` from what says that nothing was
+/// restored on them.
+fn forget_lost(leftovers: &mut Vec<Leftover>, done: impl Fn(&MachineId) -> bool) {
+    leftovers.retain_mut(|left| match left {
+        Leftover::NothingRestored { machines } => {
+            machines.retain(|lost| !done(lost));
+            !machines.is_empty()
+        }
+        _ => true,
+    });
 }
 
 /// Which machines have their previous settings back, if some of those aren't.

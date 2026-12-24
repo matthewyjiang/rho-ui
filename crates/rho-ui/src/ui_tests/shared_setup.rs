@@ -447,61 +447,30 @@ fn machines_another_app_set_up_show_the_switch_on() {
     );
 }
 
-/// A machine that goes away while the restore question is open would stop
-/// without its previous settings, so nothing is asked of any machine.
-#[test]
-fn a_restore_that_lost_a_machine_changes_nothing() {
-    let (local, node0) = (
-        machine(SharedSettings::Served),
-        machine(SharedSettings::Served),
-    );
-    local.link_with(&node0);
-    futures::executor::block_on(sync_both(&local, &node0));
-    let mut ui = open("shared-setup-lost", local, &[("node0", Some(&node0))]);
+/// Whether restoring may turn Bypass on, once Settings has opened: also while
+/// a machine is being read.
+fn may_restore_bypass(cx: &App) -> Option<bool> {
+    SharedSetup::opened(cx).map(|setup| setup.may_restore_bypass(cx))
+}
+
+/// The page of workstation and `node0`, of [`two_in_bypass`], with the
+/// question before a restore open. It doesn't warn of Bypass.
+fn open_restore_question(name: &'static str, local: FakeDaemon, node0: &FakeDaemon) -> Harness {
+    let mut ui = open(name, local, &[("node0", Some(node0))]);
     open_experimental(&mut ui);
-    ui.wait_until("both syncing", |window, _, _| {
-        is_usable(window, "sync-settings-restore")
-            && label_of(window, "sync-settings-status").as_deref()
-                == Some("Synced: workstation, node0")
+    ui.wait_until("both read", |window, cx, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+            && is_usable(window, "sync-settings-restore")
+            && may_restore_bypass(cx) == Some(false)
     });
     ui.click("sync-settings-restore");
     ui.settle();
-    node0.stop();
-    ui.wait_until("node0 stopped", |_, cx, app| {
-        app.machine_status(&MachineId::remote("node0"), cx) == Some(MachineStatus::Stopped)
-    });
-    ui.click("confirm-ok");
-    ui.wait_until("that nothing was restored", |window, _, _| {
-        label_of(window, "sync-settings-left").as_deref()
-            == Some("Nothing restored. Previous settings can't be restored on node0")
-    });
-    ui.settle();
-    shots(&mut ui, "restore");
-    assert!(ui.fake().shares_settings());
-
-    let app = ui.app.clone();
-    let machines = ui.cx.update(|cx| app.read(cx).machine_list().clone());
-    ui.cx.update(|cx| {
-        let connect = DaemonAction::Connect(MachineId::remote("node0"));
-        crate::machines::ask(&machines, connect, cx);
-    });
-    ui.wait_until("nothing left to say", |window, _, _| {
-        !is_visible(window, "sync-settings-left")
-    });
-    // Nobody asked for another restore since.
-    node0.stop();
-    ui.wait_until("node0 stopped again", |_, cx, app| {
-        app.machine_status(&MachineId::remote("node0"), cx) == Some(MachineStatus::Stopped)
-    });
-    ui.settle();
-    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left")));
+    ui.act(|window, _| assert!(!is_visible(window, "confirm-warning")));
+    ui
 }
 
-/// A machine changed while the restore question was open, and hasn't said yet
-/// whether it left Bypass, which restoring would turn on again: the question
-/// is asked again, with what Bypass allows.
-#[test]
-fn a_restore_asks_again_once_it_may_turn_bypass_on() {
+/// Two machines that sync, and were in Bypass before too.
+fn two_in_bypass() -> (FakeDaemon, FakeDaemon) {
     let (local, node0) = (
         machine(SharedSettings::Served),
         machine(SharedSettings::Served),
@@ -511,18 +480,109 @@ fn a_restore_asks_again_once_it_may_turn_bypass_on() {
     }
     local.link_with(&node0);
     futures::executor::block_on(sync_both(&local, &node0));
-    let mut ui = open("shared-setup-anew", local, &[("node0", Some(&node0))]);
-    open_experimental(&mut ui);
-    let may_restore_bypass =
-        |cx: &App| SharedSetup::opened(cx).map(|setup| setup.may_restore_bypass(cx));
-    ui.wait_until("both read", |window, cx, _| {
-        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
-            && is_usable(window, "sync-settings-restore")
-            && may_restore_bypass(cx) == Some(false)
+    (local, node0)
+}
+
+fn stop_node0(ui: &mut Harness, node0: &FakeDaemon) {
+    node0.stop();
+    ui.wait_until("node0 stopped", |_, cx, app| {
+        app.machine_status(&MachineId::remote("node0"), cx) == Some(MachineStatus::Stopped)
     });
-    ui.click("sync-settings-restore");
+}
+
+/// A machine that goes away while the restore question is open would stop
+/// without its previous settings, which the question didn't say: it comes
+/// again, as it is now.
+#[test]
+fn a_restore_asks_again_once_a_machine_is_lost() {
+    let (local, node0) = two_in_bypass();
+    let mut ui = open_restore_question("shared-setup-fewer", local, &node0);
+    stop_node0(&mut ui, &node0);
+    ui.click("confirm-ok");
+    let title = "Restore previous settings on workstation?";
+    ui.wait_until("the question without node0", |window, _, _| {
+        labels(window).iter().any(|label| label == title)
+    });
     ui.settle();
-    ui.act(|window, _| assert!(!is_visible(window, "confirm-warning")));
+    shots(&mut ui, "restore");
+    assert!(node0.shares_settings() && ui.fake().shares_settings());
+    ui.click("confirm-ok");
+    ui.wait_until("both stopped", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    assert!(!ui.fake().shares_settings());
+}
+
+/// Only node0 can restore, and as the question about it is confirmed it is
+/// back but not read yet: nothing is sent, and the page says so.
+fn lose_the_only_restore(name: &'static str) -> (Harness, FakeDaemon) {
+    let (local, node0) = two_in_bypass();
+    local.end_restore_window();
+    let mut ui = open_restore_question(name, local, &node0);
+    stop_node0(&mut ui, &node0);
+    node0.hold(Answers::SharedReads);
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let machines = app.read(cx).machine_list().clone();
+        let connect = DaemonAction::Connect(MachineId::remote("node0"));
+        crate::machines::ask(&machines, connect, cx);
+    });
+    ui.wait_until("node0 being read", |_, cx, _| {
+        may_restore_bypass(cx) == Some(true)
+    });
+    ui.click("confirm-ok");
+    ui.wait_until("that nothing was restored", |window, _, _| {
+        label_of(window, "sync-settings-left").as_deref()
+            == Some("Nothing restored. Previous settings can't be restored on node0")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "confirm-ok")));
+    assert!(node0.shares_settings() && ui.fake().shares_settings());
+    (ui, node0)
+}
+
+/// Once the machine can restore, there is nothing left to say, also when it
+/// goes away again: nobody asked for another restore since.
+#[test]
+fn a_lost_restore_is_forgotten_once_it_is_possible() {
+    let (mut ui, node0) = lose_the_only_restore("shared-setup-lost");
+    shots(&mut ui, "restore");
+    node0.release(Answers::SharedReads);
+    ui.wait_until("nothing left to say", |window, _, _| {
+        !is_visible(window, "sync-settings-left")
+    });
+    stop_node0(&mut ui, &node0);
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left")));
+}
+
+/// A machine that answers but can't restore any more is still named, until it
+/// is removed.
+#[test]
+fn a_lost_restore_is_told_while_it_is_impossible() {
+    let (mut ui, node0) = lose_the_only_restore("shared-setup-gone");
+    node0.end_restore_window();
+    node0.release(Answers::SharedReads);
+    ui.wait_until("node0 read", |_, cx, _| {
+        may_restore_bypass(cx) == Some(false)
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "sync-settings-left")));
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.machines.clear());
+    });
+    ui.wait_until("nothing left to say", |window, _, _| {
+        !is_visible(window, "sync-settings-left")
+    });
+}
+
+/// A machine changed while the restore question was open, and hasn't said yet
+/// whether it left Bypass, which restoring would turn on again: the question
+/// is asked again, with what Bypass allows.
+#[test]
+fn a_restore_asks_again_once_it_may_turn_bypass_on() {
+    let (local, node0) = two_in_bypass();
+    let mut ui = open_restore_question("shared-setup-anew", local, &node0);
 
     node0.hold(Answers::SharedReads);
     node0.edit_agent_setting(PERMISSION_MODE, mode("plan"));
