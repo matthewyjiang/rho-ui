@@ -44,4 +44,4 @@ Play reads the file on the session’s machine, following symlinks beyond the fo
 
 Rho UI plays one clip at a time using system codecs, and stops it out of view. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and, for sound, libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
 
-Use self-contained MP4 with constant-rate H.264 (no reordered frames). Optional sound must be mono 48 kHz AAC-LC. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded, less than three seconds at 1080p24.
+Use self-contained MP4 with progressive 8-bit H.264. Optional sound must be mono 48 kHz AAC-LC. Limits: 48 MiB, 30 seconds, 1920×1080 either way and 160 MiB decoded, less than three seconds at 1080p24.

@@ -24,7 +24,7 @@ use gpui_kit::{
     Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::HostFile;
-use rho_ui_media::{reserve, Component, Error, INPUT_LIMIT};
+use rho_ui_media::{reserve, Component, Error, Payload, Refusal, INPUT_LIMIT};
 use std::collections::HashMap;
 
 use super::video_block;
@@ -446,15 +446,67 @@ fn message(error: Error) -> Failure {
     };
     Failure::Other(match error {
         Error::Unavailable(component) => return Failure::Unavailable(component),
-        Error::Unsupported => "This video format isn’t supported.".into(),
+        Error::Unsupported(why) => refusal(why),
+        Error::Budget {
+            payload,
+            requested,
+            limit,
+        } => over(payload, requested, limit).into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
         Error::Worker => decode_failure(&error.to_string()),
-        Error::Allocation | Error::Budget { .. } | Error::Busy | Error::Cancelled => {
-            error.to_string().into()
-        }
+        Error::Allocation | Error::Busy | Error::Cancelled => error.to_string().into(),
     })
+}
+
+/// Only the reason.
+fn refusal(why: Refusal) -> SharedString {
+    match why {
+        Refusal::Container => "Only MP4 video can be played here.",
+        Refusal::Fragmented => "Fragmented MP4 video can’t be played here.",
+        Refusal::Codec(Some(name)) => {
+            return format!("{name} video can’t be played here.").into();
+        }
+        Refusal::Codec(None) => "This video’s codec can’t be played here.",
+        Refusal::Size(width, height) => {
+            return format!("This video is {width}×{height}. The limit is 1920×1080.").into();
+        }
+        Refusal::Color => "Only video with 8-bit 4:2:0 color can be played here.",
+        Refusal::Interlaced => "Interlaced video can’t be played here.",
+        Refusal::Changes => "Video that changes its format midway can’t be played here.",
+        Refusal::NoStart => "This video has no keyframe to start from.",
+        Refusal::Cuts => "This video’s edits can’t be played here.",
+        Refusal::NoPicture => "This file has no picture.",
+        Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
+        Refusal::Sound => "Only video with mono 48 kHz AAC-LC sound can be played here.",
+        Refusal::SoundTiming => "This video’s sound timing can’t be played here.",
+        Refusal::Layout => "This MP4’s layout can’t be played here.",
+    }
+    .into()
+}
+
+fn over(payload: Payload, requested: usize, limit: usize) -> String {
+    const MIB: usize = 1 << 20;
+    // Both in blocks of so many samples.
+    let lasts = |samples: usize| {
+        let seconds = (requested * samples).div_ceil(48_000);
+        let limit = limit * samples / 48_000;
+        format!("This video lasts {seconds} seconds. The limit is {limit}.")
+    };
+    match payload {
+        Payload::Input => format!("Video exceeds the {} MiB file limit.", limit / MIB),
+        Payload::Pictures => {
+            format!("This video has {requested} pictures. The limit is {limit}.")
+        }
+        Payload::SoundPackets => lasts(1024),
+        Payload::Length => lasts(1),
+        Payload::Decoded => format!(
+            "This video needs {} MiB of memory. The limit is {}.",
+            requested.div_ceil(MIB),
+            limit / MIB
+        ),
+    }
 }
 
 fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
