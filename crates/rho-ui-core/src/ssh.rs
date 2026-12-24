@@ -25,7 +25,7 @@
 //!
 //! The connection follows the user's ssh config as `ssh -G` resolves it
 //! ([`config`]), checks the host's key against `known_hosts` and
-//! `RevokedHostKeys` without ever adding to them ([`host_key`]), and
+//! `RevokedHostKeys` (only Add can trust a new key; see [`host_key`]), and
 //! signs in with the key agent's keys and certificates, or key files
 //! that need no passphrase and their certificates ([`auth`]). The files
 //! are read on Tokio's blocking threads, not the I/O runtime's one worker.
@@ -57,7 +57,7 @@ use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
     exec::on_io,
     link::{Link, ScriptError},
-    server::wire,
+    server::wire::{self, HostKeyOffer, SshProblem},
     setup::{self, Setup},
 };
 
@@ -74,6 +74,32 @@ pub struct SshTarget {
 }
 
 impl SshTarget {
+    /// Literal aliases in the user's SSH config. Reads disk synchronously.
+    pub fn suggestions() -> Vec<String> {
+        config::suggestions()
+    }
+
+    /// Sign in for Add machine. Pass back the exact offer only after the
+    /// user approves it. The next daemon connection shares this link.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SshProblem::Trust`] for a new key, or why sign-in failed.
+    pub async fn sign_in(&self, trust: Option<HostKeyOffer>) -> Result<SshLink, SshProblem> {
+        if !config::destination(&self.host) {
+            return Err(SshProblem::Failed("Enter an SSH host or user@host".into()));
+        }
+        let target = self.clone();
+        on_io(async move {
+            let lease = connection::sign_in(&target, trust).await?;
+            Ok(SshLink {
+                lease: Arc::new(lease),
+            })
+        })
+        .await
+        .map_err(|error| SshProblem::Failed(error.to_string()))?
+    }
+
     /// The daemon on `host`, any destination ssh accepts (`user@host`, or a
     /// `Host` alias from `~/.ssh/config`). It runs the program `rho` there;
     /// change it with [`Self::with_rho`].

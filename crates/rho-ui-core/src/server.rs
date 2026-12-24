@@ -99,6 +99,47 @@ impl ServerTarget {
         self
     }
 
+    /// Lists SSH aliases on the server, or signs in to the host selected
+    /// by [`Self::with_machine`], with the key the person just approved, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns the login problem or a failure to reach the server.
+    pub async fn ssh(
+        &self,
+        trust: Option<wire::HostKeyOffer>,
+    ) -> Result<Vec<String>, wire::SshProblem> {
+        use wire::SshProblem;
+
+        let link = self.link();
+        let url = link.url(wire::SSH, &[]);
+        let target = link.target;
+        let failed = |error: serde_json::Error| SshProblem::Failed(error.to_string());
+        let ask = async move {
+            let (mut send, mut receive) =
+                Box::pin(ws::open(&url, &target)).await.map_err(|why| {
+                    match target.refused(why) {
+                        DaemonError::Offline(_) => SshProblem::Offline,
+                        error => SshProblem::Failed(error.to_string()),
+                    }
+                })?;
+            send.send_text(&serde_json::to_string(&trust).map_err(failed)?)
+                .await
+                .map_err(|_| SshProblem::Offline)?;
+            let Some(Frame::Text(json)) = receive.recv().await else {
+                return Err(SshProblem::Offline);
+            };
+            serde_json::from_str(&json).map_err(failed)?
+        };
+        on_io(async move {
+            within(crate::connection::CONNECT_TIMEOUT, ask)
+                .await
+                .unwrap_or(Err(SshProblem::Offline))
+        })
+        .await
+        .map_err(|_| SshProblem::Offline)?
+    }
+
     /// Runs `rho` on the machine to start its daemon: a name looked up on
     /// the server's PATH, or a path.
     #[must_use]

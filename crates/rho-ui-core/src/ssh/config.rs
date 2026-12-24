@@ -15,6 +15,51 @@ use std::{
 
 use crate::{daemon::DaemonError, platform};
 
+pub(super) fn suggestions() -> Vec<String> {
+    platform::home_dir()
+        .and_then(|home| std::fs::read_to_string(home.join(".ssh/config")).ok())
+        .map_or_default(|text| aliases(&text))
+}
+
+fn aliases(text: &str) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    for line in text.lines() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        let Some((keyword, rest)) = line.split_once([' ', '\t', '=']) else {
+            continue;
+        };
+        if keyword.eq_ignore_ascii_case("host") {
+            for token in rest.trim_start().trim_start_matches('=').split_whitespace() {
+                let name = token
+                    .strip_prefix('"')
+                    .and_then(|s| s.strip_suffix('"'))
+                    .unwrap_or(token);
+                if literal(name) && seen.insert(name.to_ascii_lowercase()) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+    }
+    names
+}
+
+pub(super) fn destination(host: &str) -> bool {
+    match host.split_once('@') {
+        Some((user, host)) => literal(user) && literal(host),
+        None => literal(host),
+    }
+}
+
+/// One literal field, never options, markers, patterns, or a list.
+pub(super) fn literal(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+}
+
 /// What rho-ui needs of the ssh config to reach one host.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Resolved {
@@ -39,6 +84,9 @@ pub(crate) struct Resolved {
     /// The `known_hosts` files that vouch for the host's key: the user's
     /// (`UserKnownHostsFile`), then the system's (`GlobalKnownHostsFile`).
     pub(crate) known_hosts: Vec<PathBuf>,
+    /// Only the standard user file, and only if SSH uses it first.
+    pub(crate) trust_file: Option<PathBuf>,
+    pub(crate) hash_known_hosts: bool,
     /// The name the host's key is filed under there (`HostKeyAlias`), in
     /// place of its hostname and port.
     pub(crate) host_key_alias: Option<String>,
@@ -202,6 +250,7 @@ fn parse(
     let mut agent_keys = AgentKeys::All;
     let mut identity_agent = IdentityAgent::Default;
     let mut user_known = Vec::new();
+    let mut hash_known_hosts = false;
     let mut global_known = Vec::new();
     let mut host_key_alias = None;
     let mut revoked_host_keys = Vec::new();
@@ -223,6 +272,7 @@ fn parse(
             "identitiesonly" if value == "yes" => agent_keys = AgentKeys::Configured,
             "identityagent" => identity_agent = agent_setting(value, home),
             "userknownhostsfile" => user_known = paths(value, home),
+            "hashknownhosts" => hash_known_hosts = value == "yes" || value == "true",
             "globalknownhostsfile" => global_known = paths(value, home),
             "hostkeyalias" => host_key_alias = Some(value.to_owned()),
             "revokedhostkeys" => revoked_host_keys = paths(value, home),
@@ -266,7 +316,13 @@ fn parse(
     };
     let identity_files = expand(identity_files);
     let certificate_files = expand(certificate_files);
+    let trust_file = home
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".ssh/known_hosts"))
+        .filter(|path| user_known.first() == Some(path));
     Ok(Resolved {
+        trust_file,
+        hash_known_hosts,
         identity_files,
         certificate_files,
         skipped,
@@ -447,6 +503,9 @@ fn defaults(host: &str, local: &Local) -> Resolved {
         agent_keys: AgentKeys::All,
         identity_agent: IdentityAgent::Default,
         known_hosts: in_ssh_dir(&["known_hosts", "known_hosts2"]),
+        // Without ssh -G we can't check global and configured revocations.
+        trust_file: None,
+        hash_known_hosts: false,
         host_key_alias: None,
         revoked_host_keys: Vec::new(),
     }
@@ -501,6 +560,8 @@ mod tests {
                 }],
                 agent_keys: AgentKeys::Configured,
                 identity_agent: IdentityAgent::Path(PathBuf::from("/run/agent.sock")),
+                trust_file: home.is_absolute().then(|| home.join(".ssh/known_hosts")),
+                hash_known_hosts: false,
                 known_hosts: vec![
                     PathBuf::from("/home/me/.ssh/known_hosts"),
                     PathBuf::from("/home/me/.ssh/known_hosts2"),
@@ -510,6 +571,23 @@ mod tests {
                 revoked_host_keys: vec![PathBuf::from("/home/me/.ssh/revoked")],
             }
         );
+    }
+
+    #[test]
+    fn ssh_config_cannot_redirect_consent_writes() {
+        let temp = tempfile::tempdir().expect("a temporary home");
+        let mut local = local();
+        local.home = Some(temp.path().to_owned());
+        for file in ["~/other", "none", "~/other ~/.ssh/known_hosts"] {
+            let text = format!("host box\nuser me\nhostname box\nuserknownhostsfile {file}\nglobalknownhostsfile ~/.ssh/known_hosts");
+            let route = parse("box", &text, &local, &vars).expect("a route");
+            assert_eq!(route.trust_file, None);
+        }
+    }
+
+    #[test]
+    fn suggestions_are_literal_aliases_not_patterns_or_directives() {
+        assert_eq!(aliases("  Host node !lab *.test a? b,c # comment\nhOST=NODE other\n HostName hidden\nMatch host third"), ["node", "other"]);
     }
 
     /// Each token a key file's name may hold expands as OpenSSH's does,
@@ -621,6 +699,7 @@ mod tests {
     fn without_ssh_the_destination_names_the_user() {
         let local = local();
         let named = defaults("admin@box", &local);
+        assert!(named.trust_file.is_none());
         assert_eq!(
             (named.user.as_str(), named.hostname.as_str()),
             ("admin", "box")

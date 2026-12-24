@@ -315,6 +315,10 @@ enum Target {
     Older(RhoInstall),
 }
 
+pub(crate) fn restart_consequence(cost: Option<RestartCost>) -> String {
+    description(Control::Restart, CutShort::of(cost))
+}
+
 /// What the dialog that asks to confirm `control` says, given that it
 /// would cut `cut` short.
 fn description(control: Control, cut: CutShort) -> String {

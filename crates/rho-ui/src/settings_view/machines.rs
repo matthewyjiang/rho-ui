@@ -413,6 +413,9 @@ impl SettingsView {
                     .view_scroll
                     .set_offset(point(Pixels::ZERO, Pixels::ZERO));
             }
+            if inspected == Some(Inspected::AddMachine) {
+                self.suggest_hosts(cx);
+            }
             self.machines.inspected = inspected;
             // A folder typed for one link's Add folder isn't for the next's.
             self.machines.pickers.clear();
@@ -600,6 +603,9 @@ impl SettingsView {
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
         let inspected = self.machines.inspected.clone();
+        if inspected == Some(Inspected::AddMachine) {
+            return self.add_section(window, cx).into_any_element();
+        }
         if let Some(Inspected::Link(ends)) = &inspected {
             self.sync_grant_pickers(ends, window, cx);
         }
@@ -647,13 +653,7 @@ impl SettingsView {
                     .into_any_element()
             }
             View::Graph => {
-                let height = if inspected == Some(Inspected::AddMachine)
-                    && !self.mesh(cx).peers.is_empty()
-                {
-                    // Leave room for two linked rows and the form together,
-                    // checked at 1366×1000 and 390×844 in the headless app.
-                    fill * 0.4
-                } else if inspector.is_some() {
+                let height = if inspector.is_some() {
                     inspected_height(fill)
                 } else {
                     fill
@@ -723,11 +723,7 @@ impl SettingsView {
             Inspected::Machine(id) => self.machine_inspector(&id, cx),
             Inspected::Peer(id) => self.linked_sections(Some(&id), cx),
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
-            Inspected::AddMachine => {
-                let mut sections = self.linked_sections(None, cx);
-                sections.push(self.add_section(cx).into_any_element());
-                sections
-            }
+            Inspected::AddMachine => return None,
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
             Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),

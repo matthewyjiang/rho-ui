@@ -328,6 +328,8 @@ impl FakeSshd {
             agent_keys: AgentKeys::Configured,
             identity_agent: IdentityAgent::Off,
             known_hosts: vec![self.known_hosts(host_key)],
+            trust_file: Some(self.known_hosts(host_key)),
+            hash_known_hosts: false,
             host_key_alias: None,
             revoked_host_keys: Vec::new(),
         };
