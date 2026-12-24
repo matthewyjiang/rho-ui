@@ -148,6 +148,18 @@ impl Confirmation {
         cx: &mut App,
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> DialogId {
+        self.ask_warning(None, window, cx, confirmed)
+    }
+
+    /// Asks as [`Self::ask`] does, with `warning` in the warning color below
+    /// the consequence.
+    pub(crate) fn ask_warning(
+        self,
+        warning: Option<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+        confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> DialogId {
         let Self {
             icon,
             stakes,
@@ -161,7 +173,7 @@ impl Confirmation {
                 title,
                 consequence,
                 confirm,
-                about: About::Icon(icon),
+                about: About::Icon { icon, warning },
             },
             window,
             cx,
@@ -234,7 +246,10 @@ struct Question {
 }
 
 enum About {
-    Icon(Lucide),
+    Icon {
+        icon: Lucide,
+        warning: Option<SharedString>,
+    },
     List {
         items: Vec<ListedLoss>,
         note: Option<SharedString>,
@@ -316,7 +331,19 @@ fn ask(
                     window.close_dialog(cx);
                 });
         let alert = match &question.about {
-            About::Icon(icon) => alert.icon(Icon::new(*icon).text_color(color)),
+            About::Icon { icon, warning } => alert
+                .icon(Icon::new(*icon).text_color(color))
+                .children(warning.clone().map(|warning| {
+                    div()
+                        .id("confirm-warning")
+                        .test_support()
+                        .aria_label(warning.clone())
+                        // Under the consequence: past Kit's icon and gap.
+                        .pl_6()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(warning)
+                })),
             About::List { items, note } => alert
                 .width(window.rem_size() * LIST_WIDTH_REMS)
                 .child(losses(items, note.as_ref(), window, cx)),

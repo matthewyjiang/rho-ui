@@ -50,11 +50,11 @@ pub(crate) enum Leftover {
         machine: MachineId,
         why: SharedString,
     },
-    /// These settings, by label, weren't put back, for a reason of
-    /// [`Stopped::Now`]'s.
-    NotRestored {
-        machine: MachineId,
-        settings: Vec<SharedString>,
+    /// The previous settings are back on `machines`, but for these, by label,
+    /// for a reason of [`Stopped::Now`]'s.
+    PartlyRestored {
+        machines: Vec<MachineId>,
+        except: Vec<(MachineId, Vec<SharedString>)>,
     },
     /// It had stopped already, so nothing was put back.
     StoppedBefore { machine: MachineId },
@@ -287,10 +287,9 @@ impl SharedSetup {
 
     /// What isn't done, as `overview` has it: what the last run left, as long
     /// as that holds, and what waits on a machine that syncs. Nothing once
-    /// the feature is off and no machine syncs.
+    /// the switch is off.
     pub(crate) fn leftovers(&self, overview: &Overview, cx: &App) -> Vec<Leftover> {
-        let syncs = !overview.syncing().is_empty();
-        if !Self::is_on(cx) && !syncs {
+        if !Self::shows_on(overview, cx) {
             return Vec::new();
         }
         let still_syncs = |id: &MachineId| {
@@ -302,7 +301,7 @@ impl SharedSetup {
             _ => true,
         };
         let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
-        if Self::is_on(cx) && syncs && !self.busy {
+        if !overview.syncing().is_empty() && !self.busy {
             leftovers.extend(not_synced(self.waiting(overview)));
         }
         leftovers
@@ -386,12 +385,12 @@ impl SharedSetup {
                     // part of a later setup.
                     this.last.retain(|machine, _| !asleep.contains(machine));
                 }
+                this.leftovers.extend(partly_restored(&stopped, &overview));
                 for (machine, undo, stopped) in stopped {
                     // One that had stopped already is done, unless it was to
                     // restore too.
                     if undo || stopped != Ok(Stopped::Before) {
-                        this.leftovers
-                            .extend(leftover(&machine, stopped, &overview));
+                        this.leftovers.extend(leftover(machine, stopped));
                     }
                 }
                 this.finish(cx);
@@ -456,28 +455,43 @@ impl SharedSetup {
     pub(crate) fn is_on(cx: &App) -> bool {
         cx.global::<Settings>().is_on(&SYNC_SETTINGS)
     }
+
+    /// Whether the switch shows on: also while machines of `overview` sync
+    /// that another app set up.
+    pub(crate) fn shows_on(overview: &Overview, cx: &App) -> bool {
+        Self::is_on(cx) || !overview.syncing().is_empty()
+    }
 }
 
-/// What `machine`'s answer to a stop that restores left undone, if anything.
+/// Which machines have their previous settings back, if some of those aren't.
 /// `overview`, from before the stop, has the settings' labels.
-fn leftover(
-    machine: &MachineId,
-    stopped: Result<Stopped, DaemonError>,
+fn partly_restored(
+    stopped: &[(MachineId, bool, Result<Stopped, DaemonError>)],
     overview: &Overview,
 ) -> Option<Leftover> {
-    let machine = machine.clone();
+    let mut machines = Vec::new();
+    let mut except = Vec::new();
+    for (machine, undo, stopped) in stopped {
+        let (true, Ok(Stopped::Now { kept })) = (*undo, stopped) else {
+            continue;
+        };
+        machines.push(machine.clone());
+        let held = overview.machines().iter().find(|held| held.id == *machine);
+        let reading = held.and_then(|held| held.reach.reading());
+        let label = |key| reading.map(|reading| reading.label(key).into());
+        let settings: Vec<SharedString> = kept.iter().filter_map(label).collect();
+        if !settings.is_empty() {
+            except.push((machine.clone(), settings));
+        }
+    }
+    (!except.is_empty()).then_some(Leftover::PartlyRestored { machines, except })
+}
+
+/// Why `machine` isn't done after its answer to a stop, if it isn't.
+fn leftover(machine: MachineId, stopped: Result<Stopped, DaemonError>) -> Option<Leftover> {
     match stopped {
         Ok(Stopped::Before) => Some(Leftover::StoppedBefore { machine }),
-        Ok(Stopped::Now { kept }) if kept.is_empty() => None,
-        Ok(Stopped::Now { kept }) => {
-            let held = overview.machines().iter().find(|held| held.id == machine);
-            let reading = held.and_then(|held| held.reach.reading());
-            let label = |key| reading.map(|reading| reading.label(key).into());
-            Some(Leftover::NotRestored {
-                machine,
-                settings: kept.iter().filter_map(label).collect(),
-            })
-        }
+        Ok(Stopped::Now { .. }) => None,
         Err(error) => Some(Leftover::StillSyncing {
             machine,
             why: plain(&error.to_string()).into(),

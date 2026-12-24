@@ -136,6 +136,13 @@ impl Reading {
             if PermissionMode::from_slug(mode) == Some(PermissionMode::Bypass))
     }
 
+    /// Whether this machine is in Bypass now.
+    fn is_in_bypass(&self) -> bool {
+        let mode = self.item(&SettingKey::new(PERMISSION_MODE));
+        let local = mode.and_then(|item| item.local.as_ref());
+        local.is_some_and(|local| self.is_bypass(&local.value))
+    }
+
     /// Takes in a setting as a call that changed it answered, until the
     /// machine is read again.
     pub fn take(&mut self, item: SharedItem) {
@@ -240,6 +247,11 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// Whether this machine answers and is in Bypass now.
+    pub fn is_in_bypass(&self) -> bool {
+        matches!(&self.reach, Reach::Read(reading) if reading.is_in_bypass())
+    }
+
     fn daemon(&self) -> Option<&DaemonId> {
         let read = self.reach.reading().and_then(|read| read.daemon.as_ref());
         read.or(self.daemon.as_ref())
@@ -428,14 +440,24 @@ impl Overview {
     /// Whether restoring may turn Bypass on: it does on a machine that had it
     /// before, and Rho doesn't say which did. One in Bypass now doesn't count.
     pub fn may_restore_bypass(&self) -> bool {
-        let key = SettingKey::new(PERMISSION_MODE);
         self.machines.iter().any(|machine| {
-            let Reach::Read(reading) = &machine.reach else {
-                return false;
-            };
-            let local = reading.item(&key).and_then(|item| item.local.as_ref());
-            reading.can_restore() && !local.is_some_and(|local| reading.is_bypass(&local.value))
+            matches!(&machine.reach, Reach::Read(reading)
+                if reading.can_restore() && !reading.is_in_bypass())
         })
+    }
+
+    /// Every machine that syncs once those of `ticked` do, too: with those
+    /// that sync already, also asleep. `None` is one only another machine
+    /// knows.
+    pub fn syncing_with(&self, ticked: &[MachineId]) -> Vec<Option<&Machine>> {
+        let listed = |id: &MachineId| self.machines.iter().find(|machine| machine.id == *id);
+        let already = self.syncing().into_iter().map(|syncing| syncing.machine);
+        let already = already.filter(|id| !id.as_ref().is_some_and(|id| ticked.contains(id)));
+        let ticked = ticked.iter().cloned().map(Some);
+        ticked
+            .chain(already)
+            .map(|id| id.as_ref().and_then(listed))
+            .collect()
     }
 
     /// What a machine is called whose Rho is `daemon`: by the person, else by

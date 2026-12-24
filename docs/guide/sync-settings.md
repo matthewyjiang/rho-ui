@@ -28,6 +28,6 @@ Machines pass changes on to each other directly, so they must be [linked](./link
 
 ## Stopping
 
-Switching it off stops every machine, and each keeps the settings it has. One that is asleep stops when it wakes. The links stay.
+The switch is on while machines sync, even if you set them up in another Rho UI. Switching it off stops every machine, and each keeps the settings it has. One that is asleep stops when it wakes. The links stay.
 
 For seven days after a machine started, **Restore previous settings…** also puts back what it had before. A setting that changed since, or that Rho can't safely put back, stays as it is, and Rho UI names it. A machine that is asleep can't be restored later: it keeps its current settings.

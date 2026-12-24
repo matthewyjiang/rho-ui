@@ -256,8 +256,9 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     let others = [("node0", Some(&node0)), ("mac", None)];
     let mut ui = open_knowing("shared-setup-later", local, &others, db);
     open_experimental(&mut ui);
-    ui.click("experimental-sync");
-    ui.settle();
+    ui.wait_until("the switch on", |window, _, _| {
+        is_usable(window, "sync-settings-open")
+    });
     ui.click("sync-settings-open");
     ui.wait_until("node0 read", |window, _, _| {
         tick(window, "sync-machine-node0") == (Some(false), true)
@@ -279,6 +280,7 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     ui.act(|window, _| {
         let labels = labels(window);
         for says in [
+            "Sync 3 machines?",
             "When mac wakes, it also gets: Compact threshold.",
             "When mac wakes, it asks for approval: Permission mode.",
         ] {
@@ -308,7 +310,6 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
     open_experimental(&mut ui);
-    ui.click("experimental-sync");
     ui.wait_until("all three", |window, _, _| {
         label_of(window, "sync-settings-status").as_deref()
             == Some("Synced: workstation, node0, lab-gpu")
@@ -335,7 +336,7 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     ui.click("sync-settings-sync");
     ui.settle();
     shots(&mut ui, "confirm-bypass");
-    let says = format!("Permission mode for all machines: Bypass. {BYPASS_ALLOWS}");
+    let says = format!("All machines are in Bypass. {BYPASS_ALLOWS}");
     assert_eq!(ui.label("sync-bypass"), Some(says));
     ui.click("sync-settings-confirm");
     ui.wait_until("the machines synced again", |window, _, _| {
@@ -350,11 +351,11 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     });
 }
 
-/// With the switch off, as another app may have started it, the page still
-/// says that machines sync and stops them; restoring puts back what each had
-/// and names what changed since.
+/// The switch shows on while machines sync that another app set up, and asks
+/// before it stops them; restoring puts back what each had and names what
+/// changed since.
 #[test]
-fn machines_that_sync_say_so_with_the_switch_off() {
+fn machines_another_app_set_up_show_the_switch_on() {
     let (local, node0) = (
         machine(SharedSettings::Served),
         machine(SharedSettings::Served),
@@ -401,22 +402,30 @@ fn machines_that_sync_say_so_with_the_switch_off() {
     });
     ui.settle();
     ui.act(|window, _| {
-        let says = label_of(window, "sync-settings-status");
-        assert_eq!(says.as_deref(), Some("Syncing 2 machines"));
-        assert!(is_usable(window, "sync-settings-stop"));
+        let switch = window.try_find("experimental-sync");
+        assert_eq!(switch.and_then(|switch| switch.checked()), Some(true));
     });
-    shots(&mut ui, "off");
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-cancel");
+    ui.settle();
 
     // Changed on node0 alone since.
     node0.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(60));
-    ui.click("experimental-sync");
     ui.click("sync-settings-restore");
     ui.settle();
     shots(&mut ui, "restore");
+    let says = format!("A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}");
+    assert_eq!(ui.label("confirm-warning"), Some(says));
+    let title = "Restore previous settings on workstation and node0?";
+    ui.act(|window, _| assert!(labels(window).iter().any(|label| label == title)));
     ui.click("confirm-ok");
     ui.wait_until("what wasn't restored", |window, _, _| {
-        label_of(window, "sync-settings-left-node0").as_deref()
-            == Some("Not restored on node0: Compact threshold")
+        label_of(window, "sync-settings-left").as_deref()
+            == Some(
+                "Previous settings restored on workstation and node0, \
+                 except Compact threshold on node0",
+            )
     });
     ui.settle();
     shots(&mut ui, "restored");

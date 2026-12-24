@@ -26,7 +26,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Axis, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled as _, Subscription, WeakEntity, Window,
+    StyleRefinement, Styled, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::shared_setup::{
     Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges, Obstacle,
@@ -38,7 +38,7 @@ use super::{
 };
 use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Stakes},
-    design::space,
+    design::{space, ROW_LINE},
     experimental::SYNC_SETTINGS,
     machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
     rho_settings::RhoSettings,
@@ -272,7 +272,7 @@ impl SettingsView {
         let overview = self.overview(cx);
         let setup = self.shared_setup.setup.read(cx);
         let busy = setup.is_busy();
-        let on = SharedSetup::is_on(cx);
+        let on = SharedSetup::shows_on(&overview, cx);
         let syncing = overview.syncing();
         let several = overview.machines().len() > 1;
         let view = cx.weak_entity();
@@ -284,6 +284,8 @@ impl SettingsView {
                 (true, false) => Some("Edit…"),
             };
             let stops = !syncing.is_empty();
+            // Only a machine that answers can stop, and tell the others.
+            let stuck = stops && !syncing.iter().any(|machine| machine.awake);
             let name = SYNC_SETTINGS.name;
             SettingField::<SharedString>::render(move |options, _, _| {
                 let (open, toggle) = (view.clone(), view.clone());
@@ -305,7 +307,7 @@ impl SettingsView {
                         Switch::new("experimental-sync")
                             .accessibility_label(name)
                             .checked(on)
-                            .disabled(busy)
+                            .disabled(busy || stuck)
                             .with_size(options.size())
                             .on_click(move |on: &bool, window, cx| {
                                 if !*on && stops {
@@ -339,24 +341,17 @@ impl SettingsView {
         items
     }
 
-    /// Which machines sync, and what puts an end to it.
+    /// Which machines sync, and what gives them back what they had.
     fn syncing_item(&self, overview: &Overview, cx: &Context<'_, Self>) -> SettingItem {
-        let on = SharedSetup::is_on(cx);
         let busy = self.shared_setup.setup.read(cx).is_busy();
         let syncing = overview.syncing();
-        let text = if on {
-            let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
-            format!("Synced: {}", names.join(", "))
-        } else {
-            let count = u64::try_from(syncing.len()).unwrap_or(u64::MAX);
-            format!("Syncing {}", counted(count, "machine"))
-        };
+        let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
+        let text = format!("Synced: {}", names.join(", "));
         let restorable = !overview.restorable().is_empty();
-        let reachable = syncing.iter().any(|machine| machine.awake);
         let view = cx.weak_entity();
         SettingItem::render(move |options, _, cx| {
             let muted = cx.theme().muted_foreground;
-            let (restore, stop) = (view.clone(), view.clone());
+            let restore = view.clone();
             h_flex()
                 .w_full()
                 .flex_wrap()
@@ -370,13 +365,15 @@ impl SettingsView {
                         .gap(space::PART)
                         .text_sm()
                         .text_color(muted)
-                        .when(on, |this| {
-                            let done = Icon::new(Lucide::CircleCheck).small();
-                            this.child(done.flex_shrink_0().text_color(cx.theme().success))
-                        })
+                        .child(
+                            Icon::new(Lucide::CircleCheck)
+                                .small()
+                                .flex_shrink_0()
+                                .text_color(cx.theme().success),
+                        )
                         .child(div().min_w_0().child(text.clone())),
                 )
-                .when(on && restorable, |this| {
+                .when(restorable, |this| {
                     this.child(
                         Button::new("sync-settings-restore")
                             .outline()
@@ -386,17 +383,6 @@ impl SettingsView {
                             .on_click(move |_, window, cx| {
                                 ask_to_restore(&restore, window, cx);
                             }),
-                    )
-                })
-                .when(!on, |this| {
-                    this.child(
-                        Button::new("sync-settings-stop")
-                            .outline()
-                            .with_size(options.size())
-                            .label("Stop syncing")
-                            .loading(busy)
-                            .disabled(busy || !reachable)
-                            .on_click(move |_, _, cx| stop_all(&stop, &[], cx)),
                     )
                 })
         })
@@ -410,7 +396,7 @@ impl SettingsView {
             let view = cx.weak_entity();
             move |_, _, _| compare_title(view.clone())
         });
-        let machines = self.compared_machines(compare, &overview, cx);
+        let machines = self.compared_machines(compare, &overview, front, cx);
         let mut groups = vec![
             front
                 .group(page, [heading])
@@ -461,6 +447,7 @@ impl SettingsView {
         &self,
         compare: &Compare,
         overview: &Overview,
+        front: Front,
         cx: &Context<'_, Self>,
     ) -> Vec<SettingItem> {
         let list = self.machine_list.read(cx);
@@ -469,6 +456,7 @@ impl SettingsView {
             let syncs = syncs(overview, &machine.id);
             let row = MachineRow {
                 id: machine.id.clone(),
+                front,
                 name: machine.name.clone().into(),
                 // One that syncs and can't be compared now still takes part.
                 ticked: syncs || compare.is_ticked(overview, &machine.id),
@@ -487,6 +475,7 @@ impl SettingsView {
 /// One of the machines to compare.
 struct MachineRow {
     id: MachineId,
+    front: Front,
     name: SharedString,
     ticked: bool,
     /// Its tick can't change.
@@ -512,38 +501,55 @@ impl MachineRow {
         let (id, view) = (self.id.clone(), self.view.clone());
         h_flex()
             .w_full()
-            // What updates its Rho goes below where both don't fit.
-            .flex_wrap()
+            .when(self.front == Front::Page, Styled::items_start)
             .gap(space::GROUP)
             .text_sm()
             .child(
-                Checkbox::new(SharedString::from(format!("sync-machine-{}", self.id)))
-                    .accessibility_label(spoken)
-                    .checked(self.ticked)
-                    .disabled(self.fixed)
-                    .on_click(move |_, _, cx| {
-                        let _ = view.update(cx, |this, cx| this.toggle_compared(id.clone(), cx));
-                    }),
+                h_flex()
+                    // On the name's line, whatever stands below that.
+                    .h(ROW_LINE)
+                    .flex_shrink_0()
+                    .gap(space::GROUP)
+                    .child(
+                        Checkbox::new(SharedString::from(format!("sync-machine-{}", self.id)))
+                            .accessibility_label(spoken)
+                            .checked(self.ticked)
+                            .disabled(self.fixed)
+                            .on_click(move |_, _, cx| {
+                                let _ = view
+                                    .update(cx, |this, cx| this.toggle_compared(id.clone(), cx));
+                            }),
+                    )
+                    .child(icon),
             )
-            .child(icon)
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w(rems(NAME_REMS))
+                    .min_w_0()
+                    // What updates its Rho goes below its name where both
+                    // don't fit.
                     .flex_wrap()
                     .gap_x(space::GROUP)
-                    .child(div().min_w_0().truncate().child(self.name.clone()))
-                    .children(self.note.clone().map(|note| {
-                        let muted = cx.theme().muted_foreground;
-                        div().min_w_0().text_color(muted).child(note)
-                    })),
+                    .gap_y(space::PART)
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w(rems(NAME_REMS))
+                            .flex_wrap()
+                            .gap_x(space::GROUP)
+                            .child(div().min_w_0().truncate().child(self.name.clone()))
+                            .children(self.note.clone().map(|note| {
+                                let muted = cx.theme().muted_foreground;
+                                div().min_w_0().text_color(muted).child(note)
+                            })),
+                    )
+                    .when(self.update, |row| {
+                        row.child(UpdateRho::new(
+                            &format!("sync-machine-{}", self.id),
+                            &self.id,
+                        ))
+                    }),
             )
-            .when(self.update, |row| {
-                row.child(UpdateRho::new(
-                    &format!("sync-machine-{}", self.id),
-                    &self.id,
-                ))
-            })
             .into_any_element()
     }
 }
@@ -756,10 +762,16 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
             Some(machine),
             format!("{} keeps its current settings", name(machine)),
         ),
-        Leftover::NotRestored { machine, settings } => (
-            Some(machine),
-            format!("Not restored on {}: {}", name(machine), listed(settings)),
-        ),
+        Leftover::PartlyRestored { machines, except } => {
+            let names: Vec<SharedString> = machines.iter().map(|id| name(id).into()).collect();
+            let except: Vec<SharedString> = except
+                .iter()
+                .map(|(id, settings)| format!("{} on {}", listed(settings), name(id)).into())
+                .collect();
+            let (names, except) = (listed(&names), listed(&except));
+            let text = format!("Previous settings restored on {names}, except {except}");
+            (None, text)
+        }
     };
     let id = SharedString::from(match id {
         // One for each reason there.
@@ -819,6 +831,11 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
     // As the question says it: one that connects meanwhile only stops.
     let restorable = overview.restorable();
     let restores = |id: &MachineId| restorable.contains(id);
+    let machines = overview.machines().iter();
+    let names: Vec<SharedString> = machines
+        .filter(|machine| restores(&machine.id))
+        .map(|machine| machine.name.clone().into())
+        .collect();
     let keep: Vec<SharedString> = overview
         .syncing()
         .iter()
@@ -830,23 +847,22 @@ fn ask_to_restore(view: &WeakEntity<SettingsView>, window: &mut Window, cx: &mut
         [one] => format!(" {one} keeps its current settings."),
         several => format!(" {} keep their current settings.", listed(several)),
     };
-    let bypass = if overview.may_restore_bypass() {
-        format!(" A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}")
-    } else {
-        String::new()
-    };
-    let consequence =
-        format!("Machines stop syncing and get back their previous settings.{kept}{bypass}");
+    let bypass = overview
+        .may_restore_bypass()
+        .then(|| format!("A machine that was in Bypass goes back to it. {BYPASS_ALLOWS}").into());
+    let consequence = format!("Machines stop syncing and get back their previous settings.{kept}");
     let view = view.clone();
     Confirmation {
         icon: Lucide::Undo2,
         stakes: Stakes::Change,
-        title: "Restore previous settings?".into(),
+        title: format!("Restore previous settings on {}?", listed(&names)).into(),
         consequence: consequence.into(),
         confirm: "Restore".into(),
     }
-    .ask(window, cx, move |_, cx| {
+    .ask_warning(bypass, window, cx, move |_, cx| {
         stop_all(&view, &restorable, cx);
+        // It showed on, so it stays on, with what isn't restored below it.
+        update(cx, |settings| settings.switch_on(&SYNC_SETTINGS));
     });
 }
 
@@ -867,10 +883,22 @@ fn ask_to_sync(
     // meanwhile.
     let comparison = compare.comparison.clone();
     let changes = comparison.changes();
-    let later = comparison.changes_later(&entity.read(cx).overview(cx));
+    let overview = entity.read(cx).overview(cx);
+    let later = comparison.changes_later(&overview);
     let later: Vec<SharedString> = later.iter().map(later_words).collect();
-    let shares_bypass = comparison.shares_bypass();
-    let count = ticked.len();
+    let all = overview.syncing_with(ticked);
+    let count = all.len();
+    let bypass = comparison.shares_bypass().then(|| {
+        let already = all
+            .iter()
+            .all(|machine| machine.is_some_and(Machine::is_in_bypass));
+        let mode = if already {
+            "All machines are in Bypass."
+        } else {
+            "Permission mode for all machines: Bypass."
+        };
+        SharedString::from(format!("{mode} {BYPASS_ALLOWS}"))
+    });
     let (view, ticked) = (view.clone(), ticked.to_vec());
     let cancel = cx.focus_handle();
     let opens_on = cancel.clone();
@@ -922,19 +950,14 @@ fn ask_to_sync(
                         )
                     })
                     // Below the list, so that it shows however long that is.
-                    .when(shares_bypass, |this| {
-                        let text = SharedString::from(format!(
-                            "Permission mode for all machines: Bypass. {BYPASS_ALLOWS}"
-                        ));
-                        this.child(
-                            div()
-                                .id("sync-bypass")
-                                .test_support()
-                                .aria_label(text.clone())
-                                .text_color(cx.theme().warning)
-                                .child(text),
-                        )
-                    })
+                    .children(bypass.clone().map(|text| {
+                        div()
+                            .id("sync-bypass")
+                            .test_support()
+                            .aria_label(text.clone())
+                            .text_color(cx.theme().warning)
+                            .child(text)
+                    }))
                     .child(
                         div()
                             .text_color(muted)

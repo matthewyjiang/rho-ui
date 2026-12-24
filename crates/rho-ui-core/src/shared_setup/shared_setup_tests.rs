@@ -438,6 +438,14 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
     let found = (lab.name.as_str(), lab.machine, lab.awake);
     assert_eq!(found, ("lab", Some(MachineId::remote("lab")), false));
 
+    // Each counts once, ticked or not.
+    let with_mac = all.syncing_with(&[MachineId::remote("Mac")]);
+    let names: Vec<_> = with_mac
+        .iter()
+        .map(|m| m.map(|m| m.name.as_str()))
+        .collect();
+    assert_eq!(names, [Some("Mac"), Some("workstation"), None]);
+
     let stops = all.stops(&all.restorable());
     let [(id, params)] = stops.as_slice() else {
         panic!("only the machine that answers is asked: {stops:?}");
