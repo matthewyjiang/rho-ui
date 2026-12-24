@@ -10,7 +10,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, Context, Div, FocusHandle, IntoElement,
+    div, relative, rems, AnyElement, App, Context, Div, FocusHandle, IntoElement, Length,
     ParentElement as _, Pixels, Rems, Styled as _, Window,
 };
 use rho_ui_core::surface::{Child, Collapsible as Details, Node, SurfaceTree, Target};
@@ -26,6 +26,11 @@ use crate::design::{self, space};
 /// The widest the buttons' block gets beside the questions: half of a
 /// full-size surface.
 const LIMIT: Rems = Rems(SURFACE_WIDTH.0 / 2.);
+/// The least a question gets beside the block, which goes under it where
+/// there is less: what the widest block leaves it in a full-size surface,
+/// 17.75 rem. A phone has less beside a usual pair of buttons, so there
+/// questions keep the whole line.
+const TITLE: Rems = Rems(SURFACE_WIDTH.0 - LIMIT.0 - space::PART.0);
 
 /// Where the buttons of a column's sections go: one block, with the same
 /// left and right edge on every row, whatever stands between them.
@@ -176,8 +181,13 @@ impl SurfacePanel {
         let section = &self.sections[&details.target];
         let needed = needed(&details.actions, canvas.window);
         let beside = needed <= block.width;
+        let room: Length = if beside {
+            TITLE.into()
+        } else {
+            relative(1.).into()
+        };
         // Every row asks for the same room, so all wrap at once where the
-        // block would take more than half. On a line of its own it fills it.
+        // titles would get too little. On a line of its own the block fills it.
         let line = h_flex()
             .w_full()
             .flex_wrap()
@@ -187,7 +197,7 @@ impl SurfacePanel {
                 h_flex()
                     // All that is left beside the block, which grows too.
                     .flex_grow(1e6)
-                    .flex_basis(relative(if beside { 0.5 } else { 1. }))
+                    .flex_basis(room)
                     .min_w_0()
                     .ml(rems(-block.indent.0))
                     .child(self.render_title(details, canvas, cx)),

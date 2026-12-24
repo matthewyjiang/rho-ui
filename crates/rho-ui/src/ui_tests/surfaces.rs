@@ -97,9 +97,10 @@ fn a_section_opens_from_the_keyboard_without_answering() {
     assert!(sent.is_empty(), "opening sends nothing: {sent:?}");
 }
 
-/// The buttons of a board's rows share both edges, also past a heading. A
-/// row whose labels don't fit side by side is as tall on its first frame as
-/// it stays, or what the reader sees jumps as a surface appears.
+/// The buttons of a board's rows share both edges, also past a heading, and
+/// go under the titles on a phone, where they would leave those too little.
+/// A row whose labels don't fit side by side is as tall on its first frame
+/// as it stays, or what the reader sees jumps as a surface appears.
 #[test]
 fn a_board_lays_out_its_buttons_as_it_appears() {
     use rho_ui_core::fake_daemon::StreamPart;
@@ -107,7 +108,7 @@ fn a_board_lays_out_its_buttons_as_it_appears() {
     new_session_with(&mut ui, "stream");
     ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
     let session = ui.session().id().clone();
-    let (narrow, wide) = ((340., 700.), (1320., 700.));
+    let (narrow, phone, wide) = ((340., 700.), (430., 700.), (1320., 700.));
     scale_window(&mut ui, 100, narrow);
     ui.fake().stream(&session, StreamPart::Surface("ask", "access", &[json!({
         "version":"1.0", "createSurface":{"surfaceId":"access",
@@ -139,13 +140,16 @@ fn a_board_lays_out_its_buttons_as_it_appears() {
     ui.wait_until("the buttons", |window, _, _| is_drawn(window, &second));
     let stacked = below(&mut ui);
     assert!(stacked > px(0.), "each has a line as it appears");
-    for ((width, height), expected) in [(wide, px(0.)), (narrow, stacked)] {
+    for ((width, height), expected) in [(wide, px(0.)), (phone, px(0.)), (narrow, stacked)] {
         ui.act(|window, cx| {
             window.resize(size(px(width), px(height)));
             window.bounds_changed(cx);
         });
         assert_eq!(below(&mut ui), expected, "at once at {width} px");
+        let title = ui.bounds_of(control("access", "merge"));
         let [yes, hold, ok] = ["yes", "hold", "ok"].map(|id| ui.bounds_of(control("access", id)));
+        let is_under = yes.top() >= title.bottom();
+        assert_eq!(is_under, width < wide.0, "at {width} px");
         assert!((ok.left() - yes.left()).abs() < px(0.5), "{ok:?} {yes:?}");
         assert!(
             (ok.right() - hold.right()).abs() < px(0.5),
