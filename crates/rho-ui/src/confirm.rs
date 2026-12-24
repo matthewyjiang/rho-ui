@@ -141,13 +141,13 @@ pub(crate) struct Confirmation {
 
 impl Confirmation {
     /// Asks over the window; `confirmed` runs once the user confirms and
-    /// the dialog has closed.
+    /// the dialog has closed. Returns the dialog, to take the question back.
     pub(crate) fn ask(
         self,
         window: &mut Window,
         cx: &mut App,
         confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
-    ) {
+    ) -> DialogId {
         let Self {
             icon,
             stakes,
@@ -166,7 +166,7 @@ impl Confirmation {
             window,
             cx,
             confirmed,
-        );
+        )
     }
 }
 
@@ -279,14 +279,14 @@ fn ask(
     window: &mut Window,
     cx: &mut App,
     confirmed: impl FnOnce(&mut Window, &mut App) + 'static,
-) {
+) -> DialogId {
     let cancel = cx.focus_handle();
     let opens_on = cancel.clone();
     let confirmed = Rc::new(Cell::new(Some(confirmed)));
     let over = window.has_active_dialog(cx);
     let open = count_open(cx);
     leave_field(window, cx);
-    window.open_alert_dialog(cx, move |alert, window, cx| {
+    let id = window.open_alert_dialog(cx, move |alert, window, cx| {
         let confirmed = Rc::clone(&confirmed);
         let (answered, cancelled) = (Rc::clone(&open), Rc::clone(&open));
         let (color, ok) = (cx.theme(), Button::new("confirm-ok"));
@@ -334,6 +334,7 @@ fn ask(
             .when(over, |alert| dims_below(alert, window, cx))
     });
     cancel.focus(window, cx);
+    id
 }
 
 /// `items` in a box that scrolls past [`LIST_SHARE`] of the window, and

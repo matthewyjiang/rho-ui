@@ -8,6 +8,7 @@ use gpui_kit::{App, Context, Entity, Task, Window};
 use rho_ui_core::SessionListing;
 
 use super::{OpenDraft, OpenSession, RhoApp, Standing};
+use crate::typed::restart_loses_text;
 use crate::{
     draft::SavedDraft,
     machines::{MachineId, SessionKey},
@@ -262,6 +263,7 @@ impl RhoApp {
                     .any(|open| open.view.read(cx).sending())
                     .then_some(Hold::Message),
             )
+            .chain(restart_loses_text(cx).then_some(Hold::Text))
             .min()
     }
 }

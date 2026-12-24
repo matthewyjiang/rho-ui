@@ -10,7 +10,8 @@ runs:
     # libghostty-vt's build script builds the Ghostty GHOSTTY_SOURCE_DIR
     # names, fetching nothing; without, each build clones Ghostty and
     # fetches its packages, 70 to 100 s of the network a run. A tag's run
-    # restores what main's CI saved, as caches go.
+    # restores what main's CI saved, as caches go. Only main saves: PRs' own
+    # copies pushed the repository past GitHub's 10 GB, which evicted main's.
     #
     # The key names libghostty-rs's rev in Cargo.lock, which pins the
     # Ghostty commit, so a new rev fetches anew: with GHOSTTY_SOURCE_DIR
@@ -54,26 +55,21 @@ runs:
         git clone --config core.longpaths=true --filter=blob:none --no-checkout "$repo" "$DIR"
         git -C "$DIR" checkout --quiet "$commit"
         rm -rf "$DIR/.git"
-        # The packages libghostty-vt's builds need, into the checkout's
-        # zig-pkg/: `--help` configures a build, fetching the lazy packages
-        # it uses, and builds nothing. The options, and the clone's above,
-        # are the build script's (build_vendored and fetch_ghostty in
-        # crates/libghostty-vt-sys/build.rs): check them when the rev moves.
-        # This OS's build, then the web build's. A plain --fetch leaves out lazy ones
-        # the native build needs; --fetch=all takes all of Ghostty's, 542 MB,
-        # and can't unpack its themes on Windows. A package missed here is
-        # fetched by the build, so it costs time, not the build.
-        for target in native wasm32-freestanding; do
-          options=(-Demit-lib-vt=true -Doptimize=ReleaseFast -Dcpu=baseline -Demit-xcframework=false -Dapp-runtime=none)
-          if [ "$target" != native ]; then
-            options+=("-Dtarget=$target")
-          fi
-          (cd "$DIR" && zig build "${options[@]}" --cache-dir "$RUNNER_TEMP/ghostty-zig-cache" --help > /dev/null)
-        done
+        # The Zig packages libghostty-vt needs on every target, into the
+        # checkout's zig-pkg/, by Ghostty's own script and list, all from
+        # Ghostty's mirror. Letting `zig build` find them fetches aro from
+        # Codeberg by git, which answers 429 past 40 fetches in 2 min from one
+        # address, and runners share theirs. Zig 0.17.1 then crashes (exit
+        # code 134): it loses the error of a package that one manifest lists
+        # as lazy and another needs.
+        packages="$RUNNER_TEMP/ghostty-zig-packages"
+        ZIG_GLOBAL_CACHE_DIR="$packages" sh "$DIR/nix/build-support/fetch-zig-cache.sh" "$DIR/deps/libghostty-vt.txt"
+        rm -f "$packages"/p/*.tar.gz # Zig's archives of the same packages.
+        mv "$packages/p" "$DIR/zig-pkg"
         ls "$DIR/zig-pkg"
     # Saved here, not at the job's end, so it holds no build output.
     - name: Save Ghostty
-      if: steps.restore-ghostty.outputs.cache-hit != 'true'
+      if: steps.restore-ghostty.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@v6
       with:
         path: ${{ steps.ghostty.outputs.dir }}

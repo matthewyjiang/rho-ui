@@ -1,90 +1,81 @@
-//! The inspector's form to add a machine: over ssh by its host, or over
-//! its daemon's WebSocket bridge by its pairing string, or a token and the
-//! address it needs. Once added, the machine shows in the inspector. A
-//! one-time code's machine can add the machines it is linked with too
-//! ([`super::join`]), as the form offers, checked.
+//! Connect in Add machine. The typed fields stay here through any failure;
+//! only a successful handshake and (for a bridge) keychain write leave it.
 
-use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    h_flex,
-    input::{Input, InputEvent, InputState},
-    radio::{Radio, RadioGroup},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
-};
-use gpui_kit::{
-    div, rems, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window,
-};
-use rho_ui_core::{BridgeAddress, BridgePaste, LocalNetwork};
+mod connect;
+mod view;
 
-use super::bridge::{note_trust, pair_and_keep, read_paste, Note, Paired, Unkept};
-use super::rows::section;
-use super::{ssh_host_problem, update, Inspected, SettingsView};
-use crate::machines::RemoteMachine;
-use crate::settings::Settings;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
+use rho_ui_core::{BridgePaste, LocalNetwork};
+
+use self::connect::{Action, Problem};
+use super::bridge::{keychain_note, read_paste, Note, Unkept};
+use super::{ssh_host_problem, Inspected, SettingsView};
+use crate::machines::{AddError, MachineId, Machines, Setups};
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
 
-/// The machine being added.
 pub(super) struct AddFields {
-    /// How it is reached.
     adding: Adding,
     host: Entity<InputState>,
-    /// A bridge's pairing string, or its token alone for a bridge run by
-    /// hand, which [`Self::address`] then joins.
     paste: Entity<InputState>,
-    /// Whether [`Self::paste`] held a token alone when last changed, so the
-    /// keyboard moves to [`Self::address`] once as one arrives.
-    token_alone: bool,
     address: Entity<InputState>,
-    /// Why the machine typed can't be added, once Add was pressed, with
-    /// the network to trust where a pasted code's `ws://` would cross it.
-    problem: Option<Note>,
-    /// The networks the user trusted for the pasted code, which the machine
-    /// keeps once added.
+    token_alone: bool,
+    problem: Option<Problem>,
     trusted: Vec<LocalNetwork>,
-    /// A pasted code's token the keychain didn't keep.
     unkept: Unkept,
-    /// Redeems a new bridge machine's code, then keeps its token in the
-    /// keychain, before the machine joins the settings.
-    keeping: Option<Task<()>>,
-    /// A one-time code's machine adds the machines it is linked with too,
-    /// as the form's option says.
+    connecting: Option<Task<()>>,
     also_add: bool,
+    extra: Option<Extra>,
+    suggestions: Vec<String>,
     _subscriptions: [Subscription; 3],
 }
 
-/// How the machine being added is reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Adding {
     Ssh,
-    Bridge,
+    Pair,
+    Address,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extra {
+    Install,
+    Advanced,
 }
 
 impl AddFields {
+    fn toggle(&mut self, extra: Extra) {
+        self.extra = (self.extra != Some(extra)).then_some(extra);
+    }
+
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, SettingsView>) -> Self {
-        let host =
-            cx.new(|cx| InputState::new(window, cx).placeholder("SSH host, such as workstation"));
+        let host = cx.new(|cx| InputState::new(window, cx));
         let address = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Address, such as ws://100.101.102.103:8766")
         });
-        let paste = key_box("Pairing string, rho_pair_…", window, cx);
+        let paste = key_box("", window, cx);
         let subscriptions = [&host, &address, &paste].map(|input| {
             cx.subscribe_in(
                 input,
                 window,
                 |this, input, event: &InputEvent, window, cx| match event {
-                    InputEvent::PressEnter { .. } => this.add_machine(window, cx),
+                    InputEvent::PressEnter { .. } => {
+                        this.connect_machine(Action::Connect, window, cx);
+                    }
                     InputEvent::Change => {
                         let add = &mut this.machines.add;
                         add.problem = None;
                         if *input == add.paste {
                             add.trusted.clear();
-                            this.pasted(window, cx);
+                            let token = matches!(
+                                read_paste(&add.paste, cx),
+                                Some(Ok(BridgePaste::Token(_)))
+                            );
+                            if token && !add.token_alone {
+                                add.address.update(cx, |input, cx| input.focus(window, cx));
+                            }
+                            add.token_alone = token;
                         }
                         cx.notify();
                     }
@@ -96,132 +87,86 @@ impl AddFields {
             adding: Adding::Ssh,
             host,
             paste,
-            token_alone: false,
             address,
+            token_alone: false,
             problem: None,
             trusted: Vec::new(),
             unkept: Unkept::default(),
-            keeping: None,
+            connecting: None,
             also_add: true,
+            extra: None,
+            suggestions: Vec::new(),
             _subscriptions: subscriptions,
         }
     }
 }
 
 impl SettingsView {
-    /// Adds the machine typed, or says why it can't be one.
-    fn add_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        match self.machines.add.adding {
-            Adding::Ssh => self.add_ssh_machine(window, cx),
-            Adding::Bridge => self.add_bridge_machine(window, cx),
-        }
-    }
-
-    /// Adds the typed host as a machine reached over ssh.
-    fn add_ssh_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        // A bridge machine being added holds the next free ID.
-        if self.machines.add.keeping.is_some() {
-            return;
-        }
-        let host = self.machines.add.host.read(cx).value().trim().to_owned();
-        let settings = cx.global::<Settings>();
-        if let Some(problem) = ssh_host_problem(&host, None, settings) {
-            return self.say(problem, cx);
-        }
-        let id = settings.new_machine_id(&host);
-        let machine = RemoteMachine {
-            id: id.clone(),
-            ..RemoteMachine::new(&host)
+    pub(super) fn suggest_hosts(&mut self, cx: &mut Context<'_, Self>) {
+        self.machines.add.suggestions.clear();
+        #[cfg(test)]
+        let suggestions = Task::ready(Vec::<String>::new());
+        #[cfg(all(not(test), not(target_family = "wasm")))]
+        let suggestions = cx.background_spawn(async { rho_ui_core::SshTarget::suggestions() });
+        #[cfg(target_family = "wasm")]
+        let suggestions = {
+            let Some(rho_ui_core::DaemonTarget::Server(server)) =
+                self.machine_list.read(cx).iter().next().map(|m| &m.target)
+            else {
+                return;
+            };
+            let server = server.clone();
+            cx.background_spawn(async move { server.ssh(None).await.unwrap_or_default() })
         };
-        update(cx, |settings| settings.machines.push(machine));
-        self.machines.add.problem = None;
-        self.machines
-            .add
-            .host
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        self.inspect(Some(Inspected::Machine(id)), cx);
+        cx.spawn(async move |this, cx| {
+            let hosts = suggestions.await;
+            let _ = this.update(cx, |this, cx| {
+                this.machines.add.suggestions = hosts;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    /// A token alone pasted for a bridge brings the address field, with
-    /// the keyboard.
-    fn pasted(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn connect_machine(&mut self, action: Action, window: &mut Window, cx: &mut Context<'_, Self>) {
         let add = &mut self.machines.add;
-        let token_alone = matches!(read_paste(&add.paste, cx), Some(Ok(BridgePaste::Token(_))));
-        if token_alone && !add.token_alone {
-            add.address.update(cx, |input, cx| input.focus(window, cx));
-        }
-        add.token_alone = token_alone;
-    }
-
-    /// Keeps the pasted token in the keychain, then adds the machine
-    /// reached over its bridge: at the pairing string's address and by its
-    /// name, or at the address typed beside a token alone. A one-time code
-    /// is redeemed for the token first.
-    fn add_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.machines.add.keeping.is_some() {
+        if add.connecting.is_some() || self.machines.inspected != Some(Inspected::AddMachine) {
             return;
         }
-        let paste = match read_paste(&self.machines.add.paste, cx) {
-            None => return self.say("Paste the pairing string.", cx),
-            // Already said under the field.
-            Some(Err(_)) => return,
-            Some(Ok(paste)) => paste,
-        };
-        let (address, name) = match &paste {
-            BridgePaste::Pairing { address, name, .. }
-            | BridgePaste::Code { address, name, .. } => (address.clone(), name.clone()),
-            BridgePaste::Token(_) => {
-                match BridgeAddress::parse(&self.machines.add.address.read(cx).value()) {
-                    Ok(address) => (address, String::new()),
-                    Err(problem) => return self.say(problem, cx),
-                }
+        let probe = match add.probe(action, cx) {
+            Ok(probe) => probe,
+            Err(problem) => {
+                add.problem = Some(problem);
+                cx.notify();
+                return;
             }
         };
-        if cx
-            .global::<Settings>()
-            .bridge_machine_at(&address)
-            .is_some()
-        {
-            return self.say("That machine is on the list.", cx);
-        }
-        let base = if name.is_empty() {
-            address.host()
-        } else {
-            name.clone()
-        };
-        let id = cx.global::<Settings>().new_machine_id(&base);
-        let add = &mut self.machines.add;
-        let join = add.also_add && matches!(paste, BridgePaste::Code { .. });
-        let trusted = add.trusted.clone();
-        let paired = pair_and_keep(&id, &paste, trusted.clone(), &add.unkept, cx);
         add.problem = None;
-        add.keeping = Some(cx.spawn_in(window, async move |this, cx| {
-            let Paired { note, unkept } = paired.await;
+        let machines = self.machine_list.clone();
+        add.connecting = Some(cx.spawn_in(window, async move |this, cx| {
+            let (answer, unkept) = probe.await;
+            let result = match answer {
+                Err(problem) => Err(problem),
+                Ok(candidate) => {
+                    let join = candidate.join.then_some(machines);
+                    let Ok(save) = cx.update(|_, cx| candidate.verified.save(join, cx)) else {
+                        return;
+                    };
+                    save.await.map_err(|why| match why {
+                        AddError::Duplicate => Note::says("That machine is on the list.").into(),
+                        AddError::Keychain(why) => Note::says(keychain_note(&why)).into(),
+                    })
+                }
+            };
             let _ = this.update_in(cx, |this, window, cx| {
                 let add = &mut this.machines.add;
-                add.keeping = None;
-                add.unkept = unkept;
-                add.problem = note;
-                if add.problem.is_none() {
-                    let machine = RemoteMachine {
-                        label: name,
-                        ..RemoteMachine::bridge(id.clone(), address, trusted)
-                    };
-                    update(cx, |settings| settings.machines.push(machine));
-                    if join {
-                        this.machine_list
-                            .update(cx, |machines, cx| machines.start_join(&id, cx));
+                add.connecting = None;
+                match result {
+                    Err(problem) => {
+                        add.unkept = unkept;
+                        add.problem = Some(problem);
                     }
-                    let add = &mut this.machines.add;
-                    add.token_alone = false;
-                    add.trusted.clear();
-                    for input in [&add.paste, &add.address] {
-                        input.update(cx, |input, cx| input.set_value("", window, cx));
-                    }
-                    // Unless the user went on to something else meanwhile.
-                    if this.machines.inspected == Some(Inspected::AddMachine) {
-                        this.inspect(Some(Inspected::Machine(id)), cx);
-                    }
+                    Ok(id) => this.connected(id, window, cx),
                 }
                 cx.notify();
             });
@@ -229,8 +174,20 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// The user trusts `network`, which the pasted code's `ws://` would
-    /// cross: Add again, crossing it, and the machine keeps the trust.
+    fn connected(&mut self, id: MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let begun = Setups::shared(cx)
+            .is_some_and(|setups| setups.update(cx, |setups, cx| setups.begin(&id, cx)));
+        self.machines.add = AddFields::new(window, cx);
+        if self.machines.inspected == Some(Inspected::AddMachine) {
+            let next = if begun {
+                Inspected::SetUp(id)
+            } else {
+                Inspected::Machine(id)
+            };
+            self.inspect(Some(next), cx);
+        }
+    }
+
     fn trust_for_add(
         &mut self,
         network: &LocalNetwork,
@@ -238,239 +195,50 @@ impl SettingsView {
         cx: &mut Context<'_, Self>,
     ) {
         self.machines.add.trusted.push(network.clone());
-        self.add_bridge_machine(window, cx);
+        self.connect_machine(Action::Connect, window, cx);
     }
 
-    /// The person checks or clears the option to add the machines a
-    /// one-time code's machine is linked with.
     fn toggle_also_add(&mut self, cx: &mut Context<'_, Self>) {
+        if self.machines.add.connecting.is_some() {
+            return;
+        }
         self.machines.add.also_add = !self.machines.add.also_add;
         cx.notify();
     }
 
-    /// Opens the form to add a machine by its bridge's pairing string, as
-    /// for a machine that pairs only directly.
+    /// The page's Add machine: the form as it was left, but for one by
+    /// address, which has its own way in.
+    pub(super) fn add_machine(&mut self, cx: &mut Context<'_, Self>) {
+        let add = &mut self.machines.add;
+        if add.adding == Adding::Address && add.connecting.is_none() {
+            add.adding = Adding::Ssh;
+            add.problem = None;
+        }
+        self.machine_list.update(cx, Machines::refresh_join_choices);
+        self.inspect(Some(Inspected::AddMachine), cx);
+    }
+
+    /// The Advanced menu's Add by address….
+    pub(super) fn add_by_address(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.machine_list.update(cx, Machines::refresh_join_choices);
+        self.add_over(Adding::Address, window, cx);
+    }
+
     pub(super) fn pair_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.add_over(Adding::Bridge, window, cx) {
-            self.inspect(Some(Inspected::AddMachine), cx);
-        }
+        self.add_over(Adding::Pair, window, cx);
     }
 
-    /// Has the form add a machine reached over `adding`, if it can: the page
-    /// stays with ssh and says why, as it can't send a bridge its token.
-    fn add_over(
-        &mut self,
-        adding: Adding,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> bool {
-        if adding == Adding::Bridge && Gap::Bridge.stops(window, cx) {
-            return false;
+    fn add_over(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.machines.add.connecting.is_some()
+            || (adding != Adding::Ssh && Gap::Bridge.stops(window, cx))
+        {
+            return;
         }
-        self.machines.add.adding = adding;
-        self.machines.add.problem = None;
-        cx.notify();
-        true
-    }
-
-    /// Says `problem` under the form.
-    fn say(&mut self, problem: impl Into<SharedString>, cx: &mut Context<'_, Self>) {
-        self.machines.add.problem = Some(Note::says(problem));
+        let add = &mut self.machines.add;
+        add.adding = adding;
+        add.problem = None;
+        add.extra = None;
+        self.inspect(Some(Inspected::AddMachine), cx);
         cx.notify();
     }
-
-    /// The form, with why the machine typed can't be added.
-    pub(super) fn add_section(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let fields = &self.machines.add;
-        let adding = fields.adding;
-        let pasted = match adding {
-            Adding::Ssh => None,
-            Adding::Bridge => read_paste(&fields.paste, cx),
-        };
-        let problem = match &pasted {
-            Some(Err(problem)) => Some(Note::says(problem.to_string())),
-            _ => fields.problem.clone(),
-        };
-        let keeping = fields.keeping.is_some();
-        let view = cx.entity().downgrade();
-        let theme = cx.theme();
-        let (danger, muted, foreground) = (theme.danger, theme.muted_foreground, theme.foreground);
-        let add = {
-            let view = view.clone();
-            Button::new("add-machine")
-                .primary()
-                .label("Add")
-                .disabled(keeping)
-                .loading(keeping)
-                .on_click(move |_, window, cx| {
-                    let _ = view.update(cx, |this, cx| this.add_machine(window, cx));
-                })
-        };
-        let field = |input: &Entity<InputState>, id: &'static str| Input::new(input).id(id);
-        let form = match adding {
-            Adding::Ssh => h_flex()
-                .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .child(field(&fields.host, "new-machine-host")),
-                )
-                .child(add)
-                .into_any_element(),
-            Adding::Bridge => {
-                let paired = match &pasted {
-                    Some(Ok(
-                        BridgePaste::Pairing { address, name, .. }
-                        | BridgePaste::Code { address, name, .. },
-                    )) => Some(paired_line(name, address, foreground, muted)),
-                    _ => None,
-                };
-                let token_alone = matches!(pasted, Some(Ok(BridgePaste::Token(_))));
-                let also = match &pasted {
-                    Some(Ok(BridgePaste::Code { name, .. })) => {
-                        Some(also_add(fields, name, &view, cx))
-                    }
-                    _ => None,
-                };
-                v_flex()
-                    .gap_2()
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .child(field(&fields.paste, "new-machine-paste").mask_toggle()),
-                            )
-                            .child(add),
-                    )
-                    .children(token_alone.then(|| field(&fields.address, "new-machine-address")))
-                    .children(paired)
-                    .children(also.map(|also| {
-                        v_flex()
-                            .pt_3()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .child(also)
-                    }))
-                    .into_any_element()
-            }
-        };
-        let body = v_flex()
-            .w_full()
-            .gap_2()
-            .child(reach_choice(adding, &view))
-            .child(form)
-            .children(problem.clone().map(|Note { text: note, .. }| {
-                div()
-                    .id("new-machine-note")
-                    .test_support()
-                    .aria_label(note.clone())
-                    .text_xs()
-                    .text_color(danger)
-                    .child(note)
-            }))
-            .children(note_trust(
-                "new-machine-trust".into(),
-                problem.as_ref(),
-                &view,
-                SettingsView::trust_for_add,
-            ));
-        section(
-            "add-machine-form",
-            Some("Add machine".into()),
-            [body.into_any_element()],
-        )
-    }
-}
-
-/// The machine a pairing string names, once read: its name, then its
-/// bridge's address.
-fn paired_line(
-    name: &str,
-    address: &BridgeAddress,
-    foreground: gpui_kit::Hsla,
-    muted: gpui_kit::Hsla,
-) -> impl IntoElement {
-    let spoken = if name.is_empty() {
-        address.to_string()
-    } else {
-        format!("{name}, {address}")
-    };
-    h_flex()
-        .id("new-machine-paired")
-        .test_support()
-        .aria_label(SharedString::from(spoken))
-        .gap_1()
-        .min_w_0()
-        .text_sm()
-        .child(Icon::new(Lucide::Globe).small().text_color(muted))
-        .children((!name.is_empty()).then(|| {
-            div()
-                .flex_shrink_0()
-                .max_w(rems(14.))
-                .truncate()
-                .text_color(foreground)
-                .child(name.to_owned())
-        }))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_color(muted)
-                .child(address.to_string()),
-        )
-}
-
-/// The option to add the machines the machine `fields` pair with, `name`,
-/// is linked with, checked by default. How many there are isn't known
-/// until the pairing gives this client a token there.
-fn also_add(
-    fields: &AddFields,
-    name: &str,
-    view: &WeakEntity<SettingsView>,
-    cx: &App,
-) -> AnyElement {
-    let label = if name.is_empty() {
-        "Also add the machines it is linked with".to_owned()
-    } else {
-        format!("Also add the machines {name} is linked with")
-    };
-    let view = view.clone();
-    Checkbox::new("new-machine-also-add")
-        .checked(fields.also_add)
-        .label(label)
-        .child(
-            div()
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .child(
-                    "Each of them makes its own key for Rho UI. You can remove any of them later.",
-                ),
-        )
-        .on_click(move |_, _, cx| {
-            let _ = view.update(cx, SettingsView::toggle_also_add);
-        })
-        .into_any_element()
-}
-
-/// Whether the machine being added is reached over ssh or its bridge.
-fn reach_choice(adding: Adding, view: &WeakEntity<SettingsView>) -> RadioGroup {
-    let view = view.clone();
-    let selected = match adding {
-        Adding::Ssh => 0,
-        Adding::Bridge => 1,
-    };
-    RadioGroup::horizontal("add-machine-reach")
-        .selected_index(Some(selected))
-        .child(Radio::new("add-machine-ssh").label("ssh"))
-        .child(Radio::new("add-machine-bridge").label("Pairing string"))
-        .on_click(move |ix: &usize, window, cx| {
-            let adding = if *ix == 1 {
-                Adding::Bridge
-            } else {
-                Adding::Ssh
-            };
-            let _ = view.update(cx, |this, cx| this.add_over(adding, window, cx));
-        })
 }

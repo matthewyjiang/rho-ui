@@ -8,6 +8,8 @@
   "share-error": { "from": "context", "open": ["session-menu", "Share session…"], "shows": "share-refresh" },
   "modes": { "from": "share-error", "open": ["close", "config-mode"], "shows": "popup-menu" },
 
+  "project": { "from": "session", "open": ["show-commands", "Show project"], "shows": "project-card" },
+
   "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "changes": { "from": "panel", "open": ["open-surface-diff"], "shows": "diff-summary" },
   "panel-menu": { "from": "changes", "open": ["panel-surfaces"], "shows": "popup-menu" },
@@ -28,6 +30,7 @@
   "settings": { "from": "start", "open": ["open-settings"], "shows": "setting-ui-font" },
   "settings-notifications": { "from": "settings", "open": ["Notifications"], "shows": "needs_you" },
   "settings-machines": { "from": "settings-notifications", "open": ["Machines"], "shows": "machine-graph" },
+  "settings-machines-advanced": { "from": "settings-machines", "open": ["machines-advanced"], "shows": "popup-menu" },
   "settings-add-machine": { "from": "settings-machines", "open": ["machines-add"], "shows": "new-machine-host" },
   "settings-about": { "from": "settings-add-machine", "open": ["About"], "shows": "about-stop-local" },
   "settings-experimental": { "from": "settings-about", "open": ["Experimental"], "shows": "experimental-devin" },

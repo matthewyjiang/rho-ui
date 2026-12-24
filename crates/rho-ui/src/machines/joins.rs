@@ -128,7 +128,8 @@ impl JoinStore {
 
 /// A toast saying what a round of joining did: the machines a pairing's
 /// join added through a machine, or a machine's link-all linked it with
-/// ([`super::link_all`]), then a line for each still to come or refused.
+/// ([`super::link_all`]), then a line for each still to come or refused;
+/// or that a machine listens for others now.
 /// [`Machines`] emits it for [`crate::app::RhoApp`], which shows it.
 #[derive(Clone, Debug)]
 pub(crate) struct JoinToast {
@@ -219,6 +220,17 @@ impl JoinToast {
         }
     }
 
+    /// Linking had Rho on `machines` listen for others, or say something of
+    /// how it does ([`super::listen_notes`]): it stays until closed.
+    pub(crate) fn listening(machines: &str, notes: Vec<String>) -> Self {
+        Self {
+            id: format!("listening-{machines}").into(),
+            title: "Machine connections".to_owned(),
+            lines: notes,
+            tone: NotificationType::Info,
+        }
+    }
+
     /// Shows it in `window`'s toasts.
     pub(crate) fn tell(&self, window: &mut Window, cx: &mut App) {
         // Kit's toast says nothing to assistive tech itself: its lines
@@ -240,7 +252,8 @@ impl JoinToast {
             Some(lines.into_any_element())
         })
         // One that says what went wrong stays, as other failures do
-        // ([`crate::failure`]).
+        // ([`crate::failure`]), and so does one that says a machine
+        // accepts connections now.
         .autohide(matches!(self.tone, NotificationType::Success));
         window.push_notification(notification, cx);
     }
@@ -681,7 +694,7 @@ fn keep(
     use rho_ui_core::NotAdded;
 
     use super::RemoteMachine;
-    use crate::settings::{update, Settings};
+    use crate::settings::Settings;
 
     let rho_ui_core::Added {
         machine,
@@ -697,27 +710,31 @@ fn keep(
     // Two joins can be writing keys before either appears in settings.
     // Names can coincide, but the daemon ids confirmed by the user cannot.
     let id = settings.new_machine_id(machine.id.as_str());
-    let kept = super::keep_token(&id, token.secret().to_owned(), cx);
-    cx.spawn(async move |cx| {
-        if let Err(why) = kept.await {
-            use rho_ui_core::KeychainError;
-            let why = match why {
-                KeychainError::Missing => "No keychain. Install gnome-keyring or KWallet.",
-                KeychainError::Locked => "Unlock the keychain and retry.",
-                KeychainError::Failed(_) => "The keychain couldn't save the key.",
+    let verified = super::Verified {
+        machine: RemoteMachine {
+            label: machine.name,
+            ..RemoteMachine::bridge(id, address, trusted)
+        },
+        token: Some(token),
+        daemon: Some(machine.id),
+    };
+    let saved = verified.save(None, cx);
+    cx.spawn(async move |_| {
+        use super::AddError;
+        use rho_ui_core::KeychainError;
+        saved.await.map(|_| ()).map_err(|error| {
+            let why = match error {
+                AddError::Duplicate => "That machine is on the list.",
+                AddError::Keychain(KeychainError::Missing) => {
+                    "No keychain. Install gnome-keyring or KWallet."
+                }
+                AddError::Keychain(KeychainError::Locked) => "Unlock the keychain and retry.",
+                AddError::Keychain(KeychainError::Failed(_)) => {
+                    "The keychain couldn't save the key."
+                }
             };
-            return Err(NotAdded::Failed(why.to_owned()));
-        }
-
-        cx.update(|cx| {
-            KnownDaemons::set(&id, Some(&machine.id), cx);
-            let added = RemoteMachine {
-                label: machine.name,
-                ..RemoteMachine::bridge(id, address, trusted)
-            };
-            update(cx, |settings| settings.machines.push(added));
-        });
-        Ok(())
+            NotAdded::Failed(why.to_owned())
+        })
     })
 }
 

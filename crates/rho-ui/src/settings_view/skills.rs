@@ -215,7 +215,7 @@ impl Rows<'_> {
                     add::open(&configured, &spot, home.as_deref(), window, cx);
                 })
         });
-        let title = counted(u64::try_from(count).unwrap_or(u64::MAX), "skill");
+        let title = counted(count, "skill");
         SettingItem::new(title, field).keywords([
             "Add a skill",
             "SKILL.md",

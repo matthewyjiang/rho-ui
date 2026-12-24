@@ -104,6 +104,7 @@ use crate::{
     settings::Settings,
     surface_view::Surfaces,
     usage,
+    words::counted,
     work::{
         self,
         deferred::{Fetches, OutputRetry, Outputs},
@@ -2120,9 +2121,9 @@ fn compaction_divider(ix: Ix, compaction: Compaction, cx: &App) -> AnyElement {
         "Context unchanged by compaction".to_owned()
     } else {
         format!(
-            "Context compacted · {} → {} messages · {} → {} tokens",
+            "Context compacted · {} → {} · {} → {} tokens",
             before.messages,
-            after.messages,
+            counted(after.messages, "message"),
             usage::tokens(before.tokens),
             usage::tokens(after.tokens),
         )

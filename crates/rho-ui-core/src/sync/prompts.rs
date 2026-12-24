@@ -26,7 +26,7 @@ use crate::{Daemon, DaemonError};
 
 /// The instructions row's id in the group; a template's is
 /// [`template_id`].
-const INSTRUCTIONS: &str = "instructions";
+pub(super) const INSTRUCTIONS: &str = "instructions";
 
 /// The instructions row's label.
 const INSTRUCTIONS_LABEL: &str = "Global instructions";

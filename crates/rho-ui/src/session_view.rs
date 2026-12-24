@@ -3987,6 +3987,17 @@ impl SessionView {
         self.processes.update(cx, Processes::unfollow);
     }
 
+    /// The folders the session works in, by their index into the
+    /// workspaces: its own and those added, or for a subagent, those of the
+    /// session it runs under.
+    pub(crate) fn folders(&self, cx: &App) -> Vec<usize> {
+        if let Some(parent) = self.parent() {
+            return parent.read(cx).folders(cx);
+        }
+        let added = self.added_dirs.read(cx).indices().iter().copied();
+        added.chain([self.workspace.index()]).collect()
+    }
+
     /// How much of the title bar shows.
     #[cfg(test)]
     pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
@@ -4023,7 +4034,8 @@ impl SessionView {
             next = view.read(cx).parent();
             above.push(view);
         }
-        let mut bar = TitleBar::new(&self.projects(cx), self.title())
+        let machine = self.machines.read(cx).tag(&self.cwd.machine);
+        let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {

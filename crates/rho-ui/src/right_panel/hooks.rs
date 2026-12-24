@@ -36,6 +36,7 @@ use crate::{
     configured::{event_name, warning_line},
     design::{Pill as _, TOOL},
     machines::MachineId,
+    words::counted,
     workspaces::tilde,
 };
 
@@ -190,7 +191,7 @@ impl HooksSurface {
             .count();
         let figure = match (report.enabled && runs > 0, report.files.len()) {
             (false, _) => "No hooks run".to_owned(),
-            (true, files) => format!("{} · {}", count(runs, "hook"), count(files, "file")),
+            (true, files) => format!("{} · {}", counted(runs, "hook"), counted(files, "file")),
         };
         let asking = matches!(self.reloading, Reloading::Asking);
         let button = Button::new("hooks-reload")
@@ -485,14 +486,6 @@ fn empty(body: AnyElement) -> AnyElement {
         .into_any_element()
 }
 
-/// "1 hook", "2 files".
-fn count(n: usize, noun: &str) -> String {
-    match n {
-        1 => format!("1 {noun}"),
-        n => format!("{n} {noun}s"),
-    }
-}
-
 /// What a reload would add and drop, when a file changed since the
 /// session loaded its hooks, and what one can't add.
 fn changed(report: &SessionHooksReport, cx: &App) -> Option<AnyElement> {
@@ -509,7 +502,7 @@ fn changed(report: &SessionHooksReport, cx: &App) -> Option<AnyElement> {
         format!(
             "{changed}, adding {} it started without. They load when the session is opened \
              again.",
-            count(reopen, "hook")
+            counted(reopen, "hook")
         )
     } else {
         let parts = [
@@ -519,7 +512,7 @@ fn changed(report: &SessionHooksReport, cx: &App) -> Option<AnyElement> {
         let parts: Vec<String> = parts
             .into_iter()
             .filter(|&(n, _)| n > 0)
-            .map(|(n, verb)| format!("{verb} {}", count(n, "hook")))
+            .map(|(n, verb)| format!("{verb} {}", counted(n, "hook")))
             .collect();
         if parts.is_empty() {
             return None;

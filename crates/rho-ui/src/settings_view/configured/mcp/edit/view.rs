@@ -19,6 +19,7 @@ use rho_ui_core::{DraftProblem, McpRuns, McpSave, McpServerDraft};
 
 use super::{Phase, ServerForm, Test, LABEL_REMS};
 use crate::settings_view::configured::form::{lined, refused, Lines};
+use crate::settings_view::exit;
 
 /// Which field a problem shows by.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,9 +184,8 @@ impl ServerForm {
                 Button::new("mcp-cancel")
                     .outline()
                     .label("Cancel")
-                    .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = cancel.update(cx, |this, cx| this.cancel(window, cx));
+                        let _ = cancel.update(cx, |this, cx| exit::cancel(this, window, cx));
                     }),
             )
             .child(

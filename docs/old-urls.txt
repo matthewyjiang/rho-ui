@@ -176,6 +176,8 @@
 /rho-ui/guide/terminal-keys.html
 /rho-ui/guide/browser-limits
 /rho-ui/guide/browser-limits.html
+/rho-ui/guide/new-machine
+/rho-ui/guide/new-machine.html
 /rho-ui/guide/skills
 /rho-ui/guide/skills.html
 /rho-ui/guide/devin

@@ -118,7 +118,7 @@ pub(crate) const CHROME: Size = Size::Medium;
 pub(crate) const FIELD: Size = Size::Medium;
 
 /// Controls inside the content: a surface's own header, a row's actions, a
-/// control riding a line of text (the title's repo link).
+/// control riding a line of text (a project's in the title bar's card).
 pub(crate) const TOOL: Size = Size::Small;
 
 /// A borderless button on a `secondary` surface (the composer, cards above

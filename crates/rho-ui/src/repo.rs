@@ -157,8 +157,8 @@ pub(crate) fn url_name(url: &str) -> Option<String> {
     })
 }
 
-/// The web page of the repository at remote `url`, as the title bar links
-/// it: `git@host:owner/name.git`, `ssh://git@host:22/owner/name` and
+/// The web page of the repository at remote `url`, as the title bar's card
+/// links it: `git@host:owner/name.git`, `ssh://git@host:22/owner/name` and
 /// `https://user:token@host/owner/name.git` all give
 /// `https://host/owner/name`. Any credentials in the URL are dropped, as is
 /// an ssh port, which the web server doesn't share. `None` for a remote

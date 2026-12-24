@@ -91,6 +91,8 @@ pub(crate) enum OnboardingEvent {
     SetUp(MachineId),
     /// The machine's new sessions run on an agent from now on: open one.
     AgentChosen(MachineId),
+    /// This machine is set up, and the user goes on to add another.
+    AddMachine,
 }
 
 /// The agents of one machine, read as its connection starts and as the
@@ -740,6 +742,17 @@ impl Onboarding {
         if let Some(effect) = effect {
             self.carry_out(machine, effect, window, cx);
         }
+    }
+
+    /// Ends `machine`'s setup, then goes on to add another machine.
+    pub(crate) fn finish_and_add_machine(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.send(machine, Event::Continue, window, cx);
+        cx.emit(OnboardingEvent::AddMachine);
     }
 
     /// Makes the agent's sign-in as journey `ix` comes to its step, and

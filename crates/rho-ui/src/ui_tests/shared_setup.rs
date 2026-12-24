@@ -303,7 +303,7 @@ fn one_machine_alone_is_told_to_add_another() {
     shots(&mut ui, "page");
     ui.act(|window, _| assert!(!is_visible(window, "sync-settings-open")));
     ui.click("sync-settings-add-machine");
-    ui.wait_until("the Machines page", |window, _, _| {
-        is_visible(window, "machines-add")
+    ui.wait_until("the form to add a machine", |window, _, _| {
+        is_visible(window, "add-machine")
     });
 }

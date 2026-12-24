@@ -38,7 +38,7 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::{open, open_on, tasks};
+pub(crate) use dialog::{open, open_on, when_tasks_end};
 use update_rho::Remedy;
 pub(crate) use update_rho::{control_name, AppUpdates, UpdateRho};
 
@@ -63,6 +63,8 @@ pub(crate) enum Hold {
     Messages,
     /// A page's files, which its tab can't keep.
     Files,
+    /// Text in a field of its own, which nothing keeps ([`crate::typed`]).
+    Text,
     /// A message's files are uploading.
     Upload,
     /// A message waits to go, and would come back unsent.
@@ -220,6 +222,7 @@ impl Entry {
             Self::Restarting { seconds } => format!("Restarting Rho UI in {seconds} s"),
             Self::Held(Hold::Messages) => "Restarts after you send".to_owned(),
             Self::Held(Hold::Files) => "Restarts after your files go".to_owned(),
+            Self::Held(Hold::Text) => "Restarts after you send or save".to_owned(),
             Self::Held(Hold::Download) => "Restarts after a download".to_owned(),
             Self::Held(Hold::SignIn) => "Restarts after a sign-in".to_owned(),
             Self::Held(Hold::OtherTab) => "Restarts after another tab".to_owned(),

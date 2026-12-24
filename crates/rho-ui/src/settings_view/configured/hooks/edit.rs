@@ -14,12 +14,11 @@ use std::cell::Cell;
 
 use gpui_kit::component::{
     button::Button,
-    dialog::DialogEntrance,
     h_flex,
     input::{InputEvent, InputState},
     select::{SearchableVec, SelectEvent, SelectItem, SelectState},
     setting::{SettingField, SettingItem},
-    Disableable as _, IndexPath, Sizable as _, WindowExt as _,
+    Disableable as _, IndexPath, Sizable as _,
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, ParentElement as _, SharedString,
@@ -31,8 +30,8 @@ use rho_ui_core::{
 };
 
 use super::{HooksPage, EVENTS};
-use crate::failure;
 use crate::settings_view::configured::form::Tried;
+use crate::settings_view::exit::{self, Exit, Leaves};
 use crate::{
     configured::{Configured, Outcome},
     machines::MachineId,
@@ -192,8 +191,7 @@ pub(super) struct HookForm {
     phase: Phase,
     /// Whether Save was tried, after which every problem shows.
     tried: Tried,
-    /// Whether the dialog closed, so a late answer doesn't close another.
-    closed: bool,
+    exit: Exit,
     _edits: Vec<Subscription>,
 }
 
@@ -207,26 +205,24 @@ pub(super) fn open(target: Where, opened: Opened, window: &mut Window, cx: &mut 
     let view = cx.new(|cx| HookForm::new(target, opened, window, cx));
     let focus = view.read(cx).command.clone();
     let initial_focus = Cell::new(true);
-    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
+    exit::open(view, window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus_handle(cx).focus(window, cx);
         }
-        let (content, closing) = (view.clone(), view.downgrade());
-        // A save under way can't be cancelled: it closes the dialog
-        // itself, or says why it failed there.
-        let saving = matches!(view.read(cx).phase, Phase::Saving);
         dialog
-            .keyboard(!saving)
-            .overlay_closable(!saving)
-            .close_button(!saving)
-            .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
-            .on_close(move |_, _, cx| {
-                let _ = closing.update(cx, |this, _| this.closed = true);
-            })
-            .content(move |body, _, _| body.child(content.clone()))
     });
+}
+
+impl Leaves for HookForm {
+    fn exit(&mut self) -> &mut Exit {
+        &mut self.exit
+    }
+
+    fn is_saving(&self) -> bool {
+        matches!(self.phase, Phase::Saving)
+    }
 }
 
 impl HookForm {
@@ -301,7 +297,7 @@ impl HookForm {
             env,
             phase: Phase::Editing(None),
             tried: Tried::Not,
-            closed: false,
+            exit: Exit::default(),
             _edits: edits,
         }
     }
@@ -402,26 +398,17 @@ impl HookForm {
         cx.spawn_in(window, async move |_, cx| {
             let result = task.await;
             let _ = view.update_in(cx, |this, window, cx| {
-                match result {
-                    Outcome::Done(_) if this.closed => {}
-                    Outcome::Done(_) => {
-                        this.closed = true;
-                        window.close_dialog(cx);
-                    }
-                    Outcome::Failed(why) if this.closed => {
-                        // The dialog is gone; say it somewhere.
-                        failure::tell("Couldn't save the hook", why, window, cx);
-                    }
-                    Outcome::Failed(why) => this.phase = Phase::Editing(Some(why)),
+                let saved = match result {
+                    Outcome::Done(_) => Ok(()),
+                    Outcome::Failed(why) => Err(why),
+                };
+                let title = "Couldn't save the hook";
+                if let Some(why) = exit::answered(this, saved, title, window, cx) {
+                    this.phase = Phase::Editing(Some(why));
                 }
                 cx.notify();
             });
         })
         .detach();
-    }
-
-    fn cancel(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.closed = true;
-        window.close_dialog(cx);
     }
 }

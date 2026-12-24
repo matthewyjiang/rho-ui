@@ -476,8 +476,8 @@ fn one_machine_added_twice_links_once() {
     });
 }
 
-/// Two machines already linked, picked in Link…, show their link rather
-/// than link again, which would reset what each allows.
+/// Two machines already linked, picked in Link machines…, show their link
+/// rather than link again, which would reset what each allows.
 #[test]
 fn picking_two_linked_machines_shows_their_link() {
     let remote = FakeDaemon::start(linking());
@@ -497,7 +497,7 @@ fn picking_two_linked_machines_shows_their_link() {
     ui.wait_until("box selected", |window, _, _| {
         window.try_find("machine-head-state-box").is_some()
     });
-    ui.click("machines-link");
+    super::machines_page::pick_advanced(&mut ui, "Link machines…");
     ui.wait_until("the Link dialog", |window, _, _| {
         is_visible(window, "link-from")
     });
@@ -534,7 +534,7 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
         StateDb::in_memory(),
     );
     ui.wait_until("box's node", |window, _, _| is_visible(window, node("box")));
-    ui.click("machines-link");
+    super::machines_page::pick_advanced(&mut ui, "Link machines…");
     ui.wait_until("the Link dialog", |window, _, _| {
         is_visible(window, "link-from")
     });

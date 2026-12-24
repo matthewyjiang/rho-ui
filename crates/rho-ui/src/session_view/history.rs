@@ -51,12 +51,12 @@ use rho_ui_core::{
     RewoundFileResult, SessionRewindResponse, SessionTree, TreeError, TreeNodeId, TreeRow,
 };
 
-use super::rewind_dialog::{self, files, snippet, Asked};
+use super::rewind_dialog::{self, snippet, Asked};
 use super::{Loading, SessionView};
 use crate::composer::Given;
 use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
-use crate::words::listed;
+use crate::words::{counted, listed};
 
 /// What the view knows of the session's tree, and the read or move under
 /// way.
@@ -910,7 +910,7 @@ impl SessionView {
             .iter()
             .filter(|file| matches!(file.result, RewoundFileResult::Written))
             .count();
-        let put_back = format!("Put back {}.", files(written));
+        let put_back = format!("Put back {}.", counted(written, "file"));
         let (tone, text) = match &answer.conversation {
             RewoundConversation::Moved { to } if to == before => {
                 let text = format!("{put_back} {}", back.notice());
@@ -928,7 +928,7 @@ impl SessionView {
                 format!(
                     "Put back {written} of {}. Not every file could go back, so the conversation \
                      stays where it was.",
-                    files(answer.files.len())
+                    counted(answer.files.len(), "file")
                 ),
             ),
             RewoundConversation::MoveFailed { error } => {

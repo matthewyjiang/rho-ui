@@ -17,7 +17,7 @@ use gpui_kit::component::{
     h_flex,
     menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
-    setting::{SelectIndex, SettingField, SettingItem, SettingPage},
+    setting::{SettingField, SettingItem, SettingPage},
     switch::Switch,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _, Size,
     WindowExt as _,
@@ -32,9 +32,7 @@ use rho_ui_core::shared_setup::{
     AfterStop, Answer, Comparison, Difference, Machine, MachineChanges, Overview, Reach, Trouble,
 };
 
-use super::{
-    experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, MACHINES_PAGE,
-};
+use super::{experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS};
 use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Stakes},
     design::space,
@@ -701,13 +699,7 @@ fn alone_item(view: WeakEntity<SettingsView>) -> SettingItem {
                     .label("Add machine")
                     .on_click(move |_, _, cx| {
                         let _ = view.update(cx, |this, cx| {
-                            this.panel.update(cx, |panel, cx| {
-                                let machines = SelectIndex {
-                                    page_ix: MACHINES_PAGE,
-                                    group_ix: None,
-                                };
-                                panel.set_selected_index(machines, cx);
-                            });
+                            this.start_add_machine(cx);
                         });
                     }),
             )

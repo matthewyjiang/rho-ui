@@ -10,7 +10,7 @@ use crate::agent_settings::{
     no_cap, selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange,
     SettingKey, SettingKind, SettingSpec, SettingValue,
 };
-use crate::{Daemon, DaemonError};
+use crate::{Daemon, DaemonError, PermissionMode};
 
 /// A setting's value on one machine, and whether its file sets it, so a
 /// write can put it back as it was: set to the value, or left to its
@@ -22,6 +22,19 @@ pub(super) struct Held {
 }
 
 impl Held {
+    /// Whether the machine's file sets it.
+    pub(super) fn is_set(&self) -> bool {
+        self.set
+    }
+
+    /// Its value, for a setting that takes text.
+    fn text(&self) -> Option<&str> {
+        match &self.value {
+            Some(SettingValue::Text(text)) => Some(text),
+            _ => None,
+        }
+    }
+
     /// The write that makes `key` hold this.
     pub(super) fn write(&self, key: &SettingKey) -> SettingChange {
         match (&self.value, self.set) {
@@ -32,6 +45,51 @@ impl Held {
             _ => SettingChange::Reset { key: key.clone() },
         }
     }
+}
+
+/// Which tool calls run without asking.
+const PERMISSION_MODE: &str = "behavior.permission_mode";
+
+/// The model that decides that in Auto, and with `.reasoning` after it, how
+/// hard it thinks.
+const CLASSIFIER: &str = "internal_agents.permission-classifier";
+
+/// How much `held`'s permission mode lets run without asking, as rho orders
+/// them; `None` for one this rho-ui doesn't know.
+fn permissiveness(held: &Held) -> Option<u8> {
+    Some(match PermissionMode::from_slug(held.text()?)? {
+        PermissionMode::Plan => 0,
+        PermissionMode::Supervised => 1,
+        PermissionMode::AllowEdits => 2,
+        PermissionMode::Auto => 3,
+        PermissionMode::Bypass => 4,
+    })
+}
+
+/// Whether writing `after` over `before` lets agents do more without
+/// asking: a more permissive mode, or one this rho-ui can't place, or any
+/// change to who decides in Auto.
+pub(super) fn loosens(key: &SettingKey, before: &Held, after: &Held) -> bool {
+    let key = key.to_string();
+    if is_classifier(&key) {
+        return true;
+    }
+    key == PERMISSION_MODE
+        && match (permissiveness(before), permissiveness(after)) {
+            (Some(before), Some(after)) => after > before,
+            _ => true,
+        }
+}
+
+/// Whether `key` says who decides in Auto.
+pub(super) fn is_classifier(key: &str) -> bool {
+    key.strip_prefix(CLASSIFIER)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Whether writing `after` to `key` turns Auto on.
+pub(super) fn is_auto(key: &SettingKey, after: &Held) -> bool {
+    key.to_string() == PERMISSION_MODE && after.text() == Some("auto")
 }
 
 /// The settings whose value differs, in the source's order of pages and

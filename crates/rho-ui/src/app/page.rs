@@ -9,6 +9,7 @@ use gpui_kit::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
 use rho_ui_core::OfferState;
 
 use super::{RhoApp, Standing};
+use crate::typed::restart_loses_text;
 use crate::{
     app_update::{AppUpdate, Loses, Restart, Server},
     failure,
@@ -58,6 +59,9 @@ type Load = (usize, i64, i64);
 /// How much longer the text gets before the page tries the tab's room
 /// again, which copies all there is: 1% of the 5 MB a browser gives.
 const TEXT_STEP: i64 = 50_000;
+
+/// Names what [`restart_loses_text`] finds.
+const UNSAVED_TEXT: &str = "text you haven't saved";
 
 /// Where the page is with its server's update.
 pub(super) struct Page {
@@ -334,6 +338,9 @@ impl RhoApp {
                 lost.push(ends);
             }
         }
+        if restart_loses_text(cx) {
+            lost.push(UNSAVED_TEXT.into());
+        }
         if Settings::changes_unsaved(cx) {
             lost.push("your last changes to settings".into());
         }
@@ -342,9 +349,9 @@ impl RhoApp {
 
     /// A server of another version answers: loads the page of that version,
     /// unless that was tried and gave this one again. It asks first where
-    /// that costs messages, or the new page couldn't say what was lost, and
-    /// leaves it to the user in a browser that keeps nothing for the page,
-    /// its key included.
+    /// that costs messages or other text, or the new page couldn't say what
+    /// was lost, and leaves it to the user in a browser that keeps nothing
+    /// for the page, its key included.
     fn load_updated(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(page) = &mut self.page else {
             return;
@@ -356,13 +363,19 @@ impl RhoApp {
         page.leaves = true;
         page.looks = None;
         page.keeps = None;
+        let has_text = restart_loses_text(cx);
         let costs = if self.reload_loses_messages(cx) {
-            "messages you haven't sent".to_owned()
+            let mut costs = vec!["messages you haven't sent".into()];
+            if has_text {
+                costs.push(UNSAVED_TEXT.into());
+            }
+            costs
         } else {
-            listed(&self.keep_and_list_lost(cx))
+            self.keep_and_list_lost(cx)
         };
+        let costs = listed(&costs);
         let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
-        if is_kept && (costs.is_empty() || !self.empties_tab(cx)) {
+        if is_kept && !has_text && (costs.is_empty() || !self.empties_tab(cx)) {
             self.load_anew(cx);
             return;
         }

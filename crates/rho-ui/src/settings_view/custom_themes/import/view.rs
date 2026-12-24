@@ -6,10 +6,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    h_flex,
-    input::Textarea,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _, ThemeConfig,
-    WindowExt as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    ThemeConfig, WindowExt as _,
 };
 use gpui_kit::{
     div, rems, AnyElement, Context, ExternalPaths, InteractiveElement as _, IntoElement,
@@ -22,6 +20,7 @@ use super::thumbnail::{thumbnail, THUMB_ASPECT};
 use super::{Check, Import};
 use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::themes::{CustomText, Look};
+use crate::typed::{textarea, OnRestart};
 
 /// The preview width alongside the imported file name.
 const PREVIEW_REMS: f32 = 6.;
@@ -200,7 +199,7 @@ impl Import {
                     .w_full()
                     .gap_2()
                     .child(
-                        Textarea::new(&self.paste)
+                        textarea(&self.paste, OnRestart::Waits(&self.waits))
                             .font_family(theme.mono_font_family.clone())
                             .disabled(self.adding.is_some()),
                     )

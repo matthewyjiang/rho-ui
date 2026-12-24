@@ -1,5 +1,6 @@
 //! A machine in the inspector: who it is and how it is doing, how adding
-//! the machines it is linked with is coming along ([`super::join`]), its
+//! the machines it is linked with is coming along ([`super::join`]), what
+//! isn't finished of setting it up ([`super::setup`]), its
 //! paired devices ([`super::devices`]), then its settings. One rho-ui can't
 //! reach says why under its head, with Reconnect. Every machine has
 //! a name, an icon and a clone folder; an ssh machine has its host and the
@@ -58,6 +59,7 @@ impl SettingsView {
     pub(super) fn machine_inspector(
         &self,
         id: &MachineId,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
         let view = cx.entity().downgrade();
@@ -129,6 +131,7 @@ impl SettingsView {
         });
         std::iter::once(head)
             .chain(self.recovery(id, cx))
+            .chain(self.unfinished_setup(id, window, cx))
             .chain(self.join_section(id, cx))
             .chain(self.removal_section(id, cx))
             .chain(self.device_sections(id, cx))
@@ -336,7 +339,12 @@ fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
 
 /// Machine `id`'s icon and name, with how it is doing and how it is
 /// reached under them, as its row in the list says it, then its `menu`.
-fn head(id: &MachineId, machines: &Machines, menu: Option<AnyElement>, cx: &App) -> AnyElement {
+pub(super) fn head(
+    id: &MachineId,
+    machines: &Machines,
+    menu: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
     let who = h_flex()
         .w_full()
         .pr(HIDE_ROOM)
@@ -409,7 +417,11 @@ fn fix(id: &MachineId, title: String, action: impl IntoElement, cx: &App) -> Any
 
 /// Why rho-ui can't reach machine `id`, with Reconnect; `None` while it does,
 /// or tries to. One asleep, as its head says, needs no reason.
-fn unreached(id: &MachineId, machines: &Entity<Machines>, cx: &App) -> Option<AnyElement> {
+pub(super) fn unreached(
+    id: &MachineId,
+    machines: &Entity<Machines>,
+    cx: &App,
+) -> Option<AnyElement> {
     let known = machines.read(cx);
     let Unreached { title, why } = known.unreached(id)?;
     let asleep = known

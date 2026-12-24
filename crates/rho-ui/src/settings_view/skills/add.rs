@@ -150,7 +150,7 @@ impl NewSkill {
             return;
         }
         self.close(window, cx);
-        file::open_new(&self.machine, name, &self.configured, window, cx);
+        file::open_new(&self.machine, &name, &self.configured, window, cx);
     }
 
     fn close(&self, window: &mut Window, cx: &mut Context<'_, Self>) {

@@ -60,6 +60,7 @@ use self::{
 use super::{links::TabLinks, message_with_action, Visibility};
 use crate::design::space;
 use crate::failure;
+use crate::typed::{waits_while, Waits};
 use crate::{
     design::IconLine,
     machines::{MachineId, SessionKey},
@@ -101,6 +102,8 @@ pub(super) struct PullRequestSurface {
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
     page: PageScroll,
+    /// For the comments not posted.
+    waits: Waits,
     _subscriptions: [Subscription; 5],
 }
 
@@ -150,6 +153,10 @@ impl PullRequestSurface {
                 cx.notify();
             }),
             cx.subscribe(&prs, |this, _, SessionDeleted(session), cx| {
+                // Its comments can't be reached, so they hold no restart.
+                if this.session == *session {
+                    this.under_way.clear();
+                }
                 if this
                     .selected
                     .as_ref()
@@ -185,6 +192,7 @@ impl PullRequestSurface {
             under_way: HashMap::new(),
             link_form: None,
             page: PageScroll::new(cx.entity_id(), cx),
+            waits: waits_while(cx, Self::has_comment),
             _subscriptions: subscriptions,
         }
     }
