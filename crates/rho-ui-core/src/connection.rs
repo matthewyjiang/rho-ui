@@ -15,6 +15,7 @@
 //! - [`DaemonTarget::redial`] says the same of one machine: a page's own
 //!   server is tried on until its daemon answers.
 //! - [`CONNECT_TIMEOUT`] bounds how long reaching a remote machine may take.
+//! - [`RESTART_DEADLINE`] bounds how long a restarting daemon is waited for.
 
 use std::time::Duration;
 
@@ -52,6 +53,20 @@ pub const RETRY_WAIT_MOST: Duration = Duration::from_secs(180);
 /// first connection to localhost, signing in included, took 2.6 s, so this
 /// is far past any host that answers.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// How long rho's own clients wait for a daemon that restarts, or that
+/// another replaces: a copy of `rho_protocol::DAEMON_RESTART_TIMEOUT_SECS`,
+/// which replaces it once rho-ui is on `rho-protocol` 1.33. It covers the up
+/// to 10 s a restart gives its sessions to close
+/// (`RESTART_DRAIN_TIMEOUT`), and a few seconds before that for the requests
+/// the daemon had already read, which have no limit of their own.
+pub const DAEMON_RESTART_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long an app waits for a daemon it expects back from a restart before
+/// it says the daemon didn't come back: a tripwire just past
+/// [`DAEMON_RESTART_TIMEOUT`], so that it never gives up before rho does.
+pub const RESTART_DEADLINE: Duration =
+    DAEMON_RESTART_TIMEOUT.saturating_add(Duration::from_secs(5));
 
 /// What a redial does after a try fails ([`DaemonTarget::redial`]): an app
 /// dials a machine again while its connection stalls or drops by itself.

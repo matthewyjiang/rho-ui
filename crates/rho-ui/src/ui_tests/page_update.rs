@@ -14,7 +14,7 @@ use rho_ui_core::{
         wire::{Check, Holds, RestartState, UpdateAsk, UpdateStatus},
         NoUpdate,
     },
-    AppOffer, OfferState,
+    AppOffer, OfferState, RESTART_DEADLINE,
 };
 
 use super::{
@@ -24,7 +24,7 @@ use super::{
     *,
 };
 use crate::{
-    app::{Kept, Tab, RESTART_DEADLINE, RESTART_RETRY},
+    app::{Kept, Tab, RESTART_RETRY},
     link_menu::copy,
     store::{Key, SCHEMA_VERSION, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
     updates::{Hold, RESTART_COUNTDOWN},

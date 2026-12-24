@@ -82,8 +82,8 @@ pub use completion::{
     mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
 };
 pub use connection::{
-    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, REDIAL_WAIT,
-    RETRY_WAIT_MOST,
+    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, DAEMON_RESTART_TIMEOUT,
+    REDIAL_WAIT, RESTART_DEADLINE, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 pub use daemon::uploads::{
