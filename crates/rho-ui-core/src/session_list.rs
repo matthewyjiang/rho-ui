@@ -769,6 +769,10 @@ pub struct SessionList {
     names: HashMap<DaemonId, Arc<str>>,
     /// Logical groups for moves, never part of the session rows.
     holders: HashMap<SessionKey, Row>,
+    /// Of the sessions only their jobs named when their rows came, how
+    /// many of their machine's saved lists landed since, up to
+    /// [`LISTS_TO_FIND_STARTER`] ([`Self::list_landed`]).
+    lists_since_job: HashMap<SessionKey, u8>,
 }
 
 /// What an open session's view last said of it, and its added directories'
@@ -808,6 +812,14 @@ struct Sifted<'r> {
 
 /// How many rows an opened shelf shows, and how many each Show more adds,
 pub const SHELF_PAGE: usize = 25;
+
+/// How many of its machine's saved lists land before a session only its
+/// jobs name, whose starter no row holds, shows on its own. The jobs name
+/// a session's starter but say nothing of a starter at rest, such as a
+/// lead between turns: only the list has it, and a busy daemon's list
+/// comes late. The list being read as the job came may have been asked
+/// before that starter was saved; the next is asked after.
+const LISTS_TO_FIND_STARTER: u8 = 2;
 
 /// A shelf's index into per-shelf arrays.
 fn slot(shelf: Shelf) -> usize {
@@ -890,6 +902,42 @@ impl SessionList {
                 .cmp(&a.updated)
                 .then_with(|| a.id.machine.cmp(&b.id.machine))
         });
+        let rows = &self.rows;
+        self.lists_since_job
+            .retain(|id, _| !rows.iter().any(|row| row.saved && row.id == *id));
+        self.list_landed(machine);
+    }
+
+    /// A list of `machine`'s saved sessions landed, as [`Self::set_saved`]
+    /// takes it, or the same as the last, which needs no
+    /// [`Self::set_saved`]: the sessions only its jobs name are one list
+    /// nearer to showing on their own, should it still lack their starters
+    /// ([`LISTS_TO_FIND_STARTER`]). Returns whether any came nearer; the
+    /// list needs a rebuild after.
+    pub fn list_landed(&mut self, machine: &MachineId) -> bool {
+        let mut nearer = false;
+        for (id, lists) in &mut self.lists_since_job {
+            if id.machine == *machine && *lists < LISTS_TO_FIND_STARTER {
+                *lists += 1;
+                nearer = true;
+            }
+        }
+        nearer
+    }
+
+    /// `machine`'s daemon refused to list its saved sessions: the sessions
+    /// only its jobs name show as they say, without waiting for their
+    /// starters. Returns whether any waited; the list needs a rebuild
+    /// after.
+    pub fn list_refused(&mut self, machine: &MachineId) -> bool {
+        let mut waited = false;
+        for (id, lists) in &mut self.lists_since_job {
+            if id.machine == *machine && *lists < LISTS_TO_FIND_STARTER {
+                *lists = LISTS_TO_FIND_STARTER;
+                waited = true;
+            }
+        }
+        waited
     }
 
     /// Records an open session's title and activity; `workspace` is its
@@ -1133,6 +1181,7 @@ impl SessionList {
                 continue;
             }
             let parent = self.parent(&job.id, None, None, None);
+            self.lists_since_job.entry(job.id.clone()).or_insert(0);
             self.rows.insert(0, Row::of_job(job, parent));
         }
         for ix in 0..self.rows.len() {
@@ -1294,6 +1343,7 @@ impl SessionList {
         self.daemons.retain(|_, known| known != machine);
         self.seen.remove_machine(machine);
         self.rows.retain(|row| row.id.machine != *machine);
+        self.lists_since_job.retain(|id, _| id.machine != *machine);
     }
 
     /// Which machines and projects it keeps to.
@@ -1398,6 +1448,8 @@ impl SessionList {
         self.index_unlisted_workers();
         let families = Families::of(&self.rows);
         self.shelve(&families, now, watching);
+        let waiting = self.waiting_for_starters();
+        let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
         items.extend(
             self.drafts
@@ -1422,7 +1474,7 @@ impl SessionList {
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|(_, row)| row.shelf == shelf)
+                .filter(|&(ix, row)| row.shelf == shelf && !waits(ix))
                 .filter_map(|(ix, row)| {
                     let rank = self.rank(row)?;
                     let sifted = Sifted {
@@ -1479,6 +1531,30 @@ impl SessionList {
         self.counts = counts;
         self.items = items;
         self.summarize(&families);
+    }
+
+    /// The rows that wait for their starters, which the sidebar leaves out
+    /// with the families they head: sessions only their jobs name, not open
+    /// here, started by a session no row holds, before their machine's
+    /// list could have listed it ([`LISTS_TO_FIND_STARTER`]). Shown, a
+    /// lead's worker would stand on its own among the plain sessions until
+    /// the lead's row came.
+    fn waiting_for_starters(&self) -> HashSet<usize> {
+        let ids: HashSet<_> = self.rows.iter().map(|row| &row.id).collect();
+        let waits = |row: &Row| {
+            let Some(starter) = row.folds_under() else {
+                return false;
+            };
+            let lists = self.lists_since_job.get(&row.id);
+            !row.saved
+                && !ids.contains(starter)
+                && !self.is_live(&row.id)
+                && lists.is_some_and(|&lists| lists < LISTS_TO_FIND_STARTER)
+        };
+        let rows = self.rows.iter().enumerate();
+        rows.filter(|(_, row)| waits(row))
+            .map(|(ix, _)| ix)
+            .collect()
     }
 
     /// Pushes the active rows in rank order, the leads and then the others,
@@ -2112,6 +2188,35 @@ mod tests {
         let title = |text: &str| list.row(&id(text)).map(Row::title);
         assert_eq!(title("a").as_deref(), Some("job a"));
         assert_eq!(title("b").as_deref(), Some("job b"));
+    }
+
+    /// A session only its job names, whose starter no row holds, stands
+    /// on its own once a list asked after it came still lacks that
+    /// starter, as when it was deleted, and at once when the daemon
+    /// refuses to list.
+    #[test]
+    fn a_session_whose_starter_never_lists_stands_on_its_own() {
+        let now = TurnInstant::now();
+        let mut list = SessionList::default();
+        let started = |text: &str| JobSession {
+            parent: Some(id("gone")),
+            ..job(text, JobActivity::Working, None)
+        };
+        list.set_saved(&here(), Vec::new());
+        list.set_jobs(&here(), vec![started("lost")], now, 0);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), Vec::<String>::new(), "waits for its starter");
+        assert!(list.list_landed(&here()), "a list asked before it came");
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), Vec::<String>::new());
+        assert!(list.list_landed(&here()), "one asked after");
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["job lost"]);
+
+        list.set_jobs(&here(), vec![started("late")], now, 0);
+        assert!(list.list_refused(&here()));
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["job late"]);
     }
 
     /// A turn another client runs makes its long quiet session active, and
