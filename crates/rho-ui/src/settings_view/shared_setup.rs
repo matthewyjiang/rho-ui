@@ -868,6 +868,16 @@ fn ask_to_sync(
     // meanwhile.
     let comparison = compare.comparison.clone();
     let changes = comparison.changes();
+    let asleep = comparison.changes_later(&entity.read(cx).overview(cx));
+    let asleep: Vec<SharedString> = asleep.into_iter().map(Into::into).collect();
+    let later = match asleep.as_slice() {
+        [] => None,
+        [one] => Some(format!("{one} gets these changes when it wakes.")),
+        several => Some(format!(
+            "{} get these changes when they wake.",
+            listed(several)
+        )),
+    };
     let count = ticked.len();
     let (view, ticked) = (view.clone(), ticked.to_vec());
     let cancel = cx.focus_handle();
@@ -912,6 +922,13 @@ fn ask_to_sync(
                                 .children(changes.iter().map(|changes| changed(changes, cx))),
                         )
                     })
+                    .children(later.clone().map(|later| {
+                        div()
+                            .id("sync-changes-later")
+                            .test_support()
+                            .aria_label(later.clone())
+                            .child(later)
+                    }))
                     .child(
                         div()
                             .text_color(muted)

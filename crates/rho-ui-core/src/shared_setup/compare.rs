@@ -3,7 +3,7 @@
 
 use rho_protocol::{methods::SharedValue, SettingKey};
 
-use super::{Overview, Reading, Shared, Standing};
+use super::{Machine, Overview, Reading, Row, Shared, Standing};
 use crate::MachineId;
 
 /// Several machines' settings, compared.
@@ -103,7 +103,7 @@ impl Comparison {
     pub fn new(overview: &Overview) -> Self {
         let mut comparison = Self::default();
         for row in overview.rows() {
-            let held: Vec<(&super::Machine, &Reading, &SharedValue)> = overview
+            let held: Vec<(&Machine, &Reading, &SharedValue)> = overview
                 .machines()
                 .iter()
                 .zip(&row.machines)
@@ -225,5 +225,48 @@ impl Comparison {
             }
         }
         changed
+    }
+
+    /// The names of the machines that sync but don't answer, and that take a
+    /// value chosen here once they do, as `overview` has them. One not read
+    /// in this run counts, as it may.
+    pub fn changes_later(&self, overview: &Overview) -> Vec<String> {
+        let chosen: Vec<(Row, &SharedValue)> = self
+            .differences
+            .iter()
+            .filter_map(|difference| {
+                let Answer::Use(chosen) = difference.answer else {
+                    return None;
+                };
+                let value = &difference.choices.get(chosen)?.value;
+                Some((overview.row(&difference.item), value))
+            })
+            .filter(|(row, value)| match &row.shared {
+                // Each machine is asked first, or keeps its own.
+                Shared::Separate => false,
+                Shared::Value(side) => side.value != **value,
+                Shared::Conflict(_) => true,
+            })
+            .collect();
+        let takes = |machine: &Machine| {
+            let Some(reading) = machine.reach.reading() else {
+                return !chosen.is_empty();
+            };
+            chosen.iter().any(|(row, value)| {
+                let held = row.machines.iter().find(|held| held.machine == machine.id);
+                held.is_some_and(|held| held.follows_shared(&reading.specs, value))
+            })
+        };
+        let syncing = overview.syncing().into_iter();
+        syncing
+            .filter(|syncing| !syncing.awake)
+            .filter(|syncing| {
+                let mut machines = overview.machines().iter();
+                machines
+                    .find(|machine| Some(&machine.id) == syncing.machine.as_ref())
+                    .map_or(!chosen.is_empty(), takes)
+            })
+            .map(|syncing| syncing.name)
+            .collect()
     }
 }

@@ -5,7 +5,8 @@
 use rho_ui_core::{
     agent_settings::SettingValue,
     fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
-    AwayReason, Folders, Grant, LinkState,
+    shared_setup::{sync, Comparison, Daemons, Machine, Overview, Reach},
+    AwayReason, Daemon, Folders, Grant, LinkState, MachineId,
 };
 
 use super::configured::{scroll_page, End};
@@ -34,6 +35,35 @@ pub(super) fn open(
     local: FakeDaemon,
     others: &[(&str, Option<&FakeDaemon>)],
 ) -> Harness {
+    let db = if others.iter().any(|(at, _)| *at == "mac") {
+        asleep(&local, &machine(SharedSettings::Served))
+    } else {
+        StateDb::in_memory()
+    };
+    open_knowing(name, local, others, db)
+}
+
+/// What rho-ui remembers of `mac`, whose daemon told `local` that it was
+/// going to sleep.
+fn asleep(local: &FakeDaemon, mac: &FakeDaemon) -> StateDb {
+    local.link_with(mac);
+    let asleep = LinkState::Asleep {
+        since: 1_750_000_000,
+        reason: AwayReason::Sleep,
+    };
+    local.set_link(mac, &asleep, None);
+    let db = StateDb::in_memory();
+    db.set(Key::MachineDaemons, &format!("mac\t{}", mac.daemon_id()));
+    db
+}
+
+/// As [`open`], with what rho-ui remembers in `db`.
+fn open_knowing(
+    name: &'static str,
+    local: FakeDaemon,
+    others: &[(&str, Option<&FakeDaemon>)],
+    db: StateDb,
+) -> Harness {
     let mut settings = Settings::default();
     settings.local_label = "workstation".into();
     settings.smooth_scroll = SmoothScroll::Off;
@@ -49,19 +79,28 @@ pub(super) fn open(
         remote_sockets: sockets.collect(),
         ..Machines::default()
     };
-    let db = StateDb::in_memory();
-    if others.iter().any(|(at, _)| *at == "mac") {
-        // Its daemon said it was going to sleep, and rho-ui knew it before.
-        let mac = machine(SharedSettings::Served);
-        local.link_with(&mac);
-        let asleep = LinkState::Asleep {
-            since: 1_750_000_000,
-            reason: AwayReason::Sleep,
-        };
-        local.set_link(&mac, &asleep, None);
-        db.set(Key::MachineDaemons, &format!("mac\t{}", mac.daemon_id()));
-    }
     Harness::open_on(name, local.target(), Some(local), machines, db)
+}
+
+/// Has `first` and `second`, whose settings are the same, sync.
+async fn sync_both(first: &FakeDaemon, second: &FakeDaemon) {
+    let (mut machines, mut daemons, mut read) = (Vec::new(), Daemons::new(), Vec::new());
+    for (name, fake) in [("first", first), ("second", second)] {
+        let id = MachineId::remote(name);
+        let (daemon, _) = Daemon::connect(fake.target()).await.expect("it connects");
+        let reading = daemon.shared_setup().await.expect("the fake reads");
+        read.push(Machine {
+            id: id.clone(),
+            name: name.to_owned(),
+            daemon: None,
+            reach: Reach::Read(reading),
+        });
+        machines.push((id.clone(), name.to_owned()));
+        daemons.insert(id, daemon);
+    }
+    let agreed = Comparison::new(&Overview::new(read));
+    let synced = sync(&machines, &daemons, &agreed).await;
+    assert_eq!(synced, Ok(Vec::new()));
 }
 
 fn open_experimental(ui: &mut Harness) {
@@ -194,6 +233,44 @@ fn machines_are_compared_then_sync_then_stop() {
     });
     assert!(!node0.shares_settings() && !ui.fake().shares_settings());
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("bypass")));
+}
+
+/// A machine that syncs but sleeps isn't in the list of changes, so the
+/// question names it: it takes them when it wakes.
+#[test]
+fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
+    let (local, mac, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    futures::executor::block_on(sync_both(&local, &mac));
+    local.link_with(&node0);
+    node0.edit_agent_setting(PERMISSION_MODE, mode("plan"));
+    let db = asleep(&local, &mac);
+    mac.pass_settings_to(&local);
+    let others = [("node0", Some(&node0)), ("mac", None)];
+    let mut ui = open_knowing("shared-setup-later", local, &others, db);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("sync-settings-open");
+    ui.wait_until("node0 read", |window, _, _| {
+        tick(window, "sync-machine-node0") == (Some(false), true)
+    });
+    ui.click("sync-machine-node0");
+    ui.settle();
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Plan");
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    shots(&mut ui, "confirm");
+    ui.act(|window, _| {
+        assert_eq!(
+            label_of(window, "sync-changes-later").as_deref(),
+            Some("mac gets these changes when it wakes.")
+        );
+    });
 }
 
 /// With the switch off, as another app may have started it, the page still

@@ -516,3 +516,42 @@ fn what_the_screen_did_not_say_waits_for_a_person() {
         assert_eq!(second.agent_setting(PERMISSION_MODE), Some(mode("plan")));
     });
 }
+
+/// The machines asleep that a choice changes later are named: not one with
+/// an override, nor any when the choice is what they share already.
+#[test]
+fn a_choice_names_the_sleeping_machines_it_changes() {
+    block_on(async {
+        let (first, second, third, joins) = (fake(), fake(), fake(), fake());
+        joins.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+        let synced = [("workstation", &first), ("Mac", &second), ("lab", &third)];
+        let synced = Fleet::new(synced).await;
+        synced.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
+        let row = synced.read().await.row(&SettingKey::new(COMPACT_THRESHOLD));
+        let own = row.machines[2].only_here(&threshold(60)).expect("it syncs");
+        let lab = &synced.daemons[&MachineId::remote("lab")];
+        lab.override_setting(&own).await.expect("it is taken");
+
+        let mut machines = synced.read().await.machines().to_vec();
+        for machine in &mut machines[1..] {
+            let reading = machine.reach.reading().cloned();
+            machine.reach = Reach::Asleep(reading);
+        }
+        machines.push(read("node0", &connect(&joins).await).await);
+        let all = Overview::new(machines);
+        let awake = all.only(|machine| matches!(machine.reach, Reach::Read(_)));
+        let mut comparison = Comparison::new(&awake);
+        assert_eq!(comparison.changes_later(&all), Vec::<String>::new());
+        let mut later = |choice: &str| {
+            let [difference] = comparison.differences.as_mut_slice() else {
+                panic!("only the threshold differs");
+            };
+            let mut choices = difference.choices.iter();
+            let at = choices.position(|c| c.text == choice);
+            difference.answer = Answer::Use(at.expect("a choice"));
+            comparison.changes_later(&all)
+        };
+        assert_eq!(later("70%"), ["Mac"]);
+        assert_eq!(later("85%"), Vec::<String>::new());
+    });
+}

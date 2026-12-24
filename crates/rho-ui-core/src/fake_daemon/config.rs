@@ -69,13 +69,14 @@ fn spec(
     }
 }
 
-/// [`AGENT_CAP`], which takes what `cap` says.
+/// [`AGENT_CAP`], which takes what `cap` says. As in rho, it belongs to one
+/// machine.
 fn agent_cap(cap: AgentCap) -> SettingSpec {
     let max = match cap {
         AgentCap::Unlimited => 512,
         AgentCap::Numbers => 64,
     };
-    spec(
+    let cap = spec(
         AGENT_CAP,
         SettingKind::Integer {
             min: 1,
@@ -86,7 +87,11 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
         ("agent", None),
         ("Concurrent agents", "How many agents may run at once."),
         Applies::Immediately,
-    )
+    );
+    SettingSpec {
+        per_machine: true,
+        ..cap
+    }
 }
 
 /// [`PERMISSION_CLASSIFIER`], a model of rho's own, unset at first.

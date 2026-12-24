@@ -615,6 +615,15 @@ impl Held {
         Some(&self.item.as_ref()?.local.as_ref()?.value)
     }
 
+    /// Whether the machine takes `value` by itself once it is shared, and has
+    /// something else now. One that never used a shared value is asked first.
+    fn follows_shared(&self, specs: &Specs, value: &SharedValue) -> bool {
+        let local = self.item.as_ref().and_then(|item| item.local.as_ref());
+        !matches!(self.standing, Standing::Override | Standing::Unanswered)
+            && local
+                .is_some_and(|local| local.revision.is_some() && !specs.same(&local.value, value))
+    }
+
     /// The call that makes `change` on this machine only, for
     /// [`crate::Daemon::override_setting`], as long as it still has what was
     /// read. `None` for a machine that doesn't sync, or a setting it hasn't.
