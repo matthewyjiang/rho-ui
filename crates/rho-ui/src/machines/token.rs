@@ -2,7 +2,94 @@
 //! thread. Each is kept for the machine at one address, and a change goes in
 //! the order [`rho_ui_core::TokenAccount`] says.
 
-pub(crate) use on::{copy, discard, forget, keep, switch};
+use std::collections::HashMap;
+
+use gpui_kit::{App, Global, Task};
+use rho_ui_core::{BridgeAddress, KeychainError};
+
+use super::{MachineId, RemoteMachine};
+
+use on::copy;
+pub(crate) use on::{discard, keep, switch};
+
+/// The machines on their way to an address the user typed, and those the
+/// keychain didn't let go there. A move belongs to the app, not to the page it
+/// was typed on, which may close: until it ends, nothing else changes the
+/// machine's address or token but its removal, which ends it.
+#[derive(Default)]
+pub(crate) struct Moves(HashMap<MachineId, Move>);
+impl Global for Moves {}
+
+enum Move {
+    UnderWay {
+        to: BridgeAddress,
+        /// Moves it. Dropped, it doesn't.
+        _task: Task<()>,
+    },
+    Refused {
+        to: BridgeAddress,
+        why: KeychainError,
+    },
+}
+
+/// Has machine `id`, on the list and not on its way already, reached at
+/// `address` with the token it has, once the keychain has it for there.
+pub(crate) fn move_to(id: &MachineId, address: BridgeAddress, cx: &mut App) {
+    let copied = copy(id, &address, cx);
+    let (machine, to) = (id.clone(), address.clone());
+    let task = cx.spawn(async move |cx| {
+        let copied = copied.await;
+        cx.update(|cx| {
+            // Refused, it deletes nothing: what is kept for there isn't its own.
+            if copied.is_ok() {
+                switch(&machine, &address, cx);
+            }
+            let moves = &mut cx.default_global::<Moves>().0;
+            match copied {
+                Ok(()) => moves.remove(&machine),
+                Err(why) => moves.insert(machine, Move::Refused { to: address, why }),
+            };
+        });
+    });
+    let moves = &mut cx.default_global::<Moves>().0;
+    moves.insert(id.clone(), Move::UnderWay { to, _task: task });
+}
+
+/// Whether machine `id` is on its way to another address.
+pub(crate) fn is_moving(id: &MachineId, cx: &App) -> bool {
+    let moves = cx.try_global::<Moves>();
+    moves.is_some_and(|moves| matches!(moves.0.get(id), Some(Move::UnderWay { .. })))
+}
+
+/// The address the user typed for machine `id`, until it is there.
+pub(crate) fn typed<'a>(id: &MachineId, cx: &'a App) -> Option<&'a BridgeAddress> {
+    match cx.try_global::<Moves>()?.0.get(id)? {
+        Move::UnderWay { to, .. } | Move::Refused { to, .. } => Some(to),
+    }
+}
+
+/// Why the keychain didn't let machine `id` go where the user typed.
+pub(crate) fn move_refused<'a>(id: &MachineId, cx: &'a App) -> Option<&'a KeychainError> {
+    match cx.try_global::<Moves>()?.0.get(id)? {
+        Move::Refused { why, .. } => Some(why),
+        Move::UnderWay { .. } => None,
+    }
+}
+
+/// The user leaves machine `id`, which isn't on its way, where it is.
+pub(crate) fn stay(id: &MachineId, cx: &mut App) {
+    cx.default_global::<Moves>().0.remove(id);
+}
+
+/// Forgets the tokens of `machine`, which has left the settings, and ends its
+/// move: a machine added with its ID from now on has none of either.
+pub(crate) fn forget(machine: &RemoteMachine, cx: &mut App) {
+    on::forget(machine, cx);
+    let ended = cx.default_global::<Moves>().0.remove(&machine.id);
+    if let Some(Move::UnderWay { to, .. }) = ended {
+        discard(&machine.id, &to, cx);
+    }
+}
 
 #[cfg(not(target_family = "wasm"))]
 mod on {

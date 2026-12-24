@@ -14,7 +14,7 @@ use super::add_setup::leave_setup;
 use super::machines::{inspect_machine, open_add_machine};
 use super::updates::offer_app_update;
 use super::*;
-use crate::machines::Reach;
+use crate::{machines::Reach, web_gaps::Gap};
 
 const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// The ID a machine added at the fake bridge's address by a token alone
@@ -382,6 +382,33 @@ fn a_page_says_why_it_adds_no_bridge_machine() {
         assert_eq!(window.notifications(cx).len(), 1, "it says why");
         assert!(is_visible(window, "new-machine-host"));
         assert!(!is_visible(window, "new-machine-paste"));
+    });
+}
+
+/// A page shows where a bridge machine is, and says where to change that.
+#[test]
+fn a_page_says_where_to_change_a_bridges_address() {
+    let Rig {
+        mut ui,
+        bridge,
+        remote: _remote,
+        ..
+    } = open(
+        "bridge-page-address",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        Opens::Devbox("machine-address-devbox"),
+        remote(HostMethods::Served),
+    );
+    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
+    ui.settle();
+    ui.shot("shown");
+    paste_into(&mut ui, "machine-address-devbox", "ws://127.0.0.1:1");
+    ui.act(|window, _| {
+        let field = window.find("machine-address-devbox");
+        assert_eq!(field.value(), Some(bridge.address().as_str()));
+        let why = window.find("machine-address-gap-devbox");
+        assert_eq!(why.label(), Some(Gap::BridgeAddress.why()));
     });
 }
 

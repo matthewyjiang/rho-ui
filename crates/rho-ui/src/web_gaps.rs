@@ -36,6 +36,7 @@ macro_rules! gaps {
 gaps! {
     Pdf => "PDF previews work only in the desktop app.",
     Bridge => "Machines reached over a WebSocket bridge work only in the desktop app, which keeps their tokens in your keychain.",
+    BridgeAddress => "Change a WebSocket bridge's address in the desktop app on the server's machine.",
 }
 
 impl Gap {

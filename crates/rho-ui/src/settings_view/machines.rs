@@ -106,7 +106,7 @@ pub(super) struct MachineFields {
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
     reveal: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// How the Machines page shows the machines.
@@ -394,6 +394,7 @@ impl MachineFields {
             this.sync_local_name(window, cx);
         });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
+        let moves = cx.observe_global::<machines::token::Moves>(|_, cx| cx.notify());
         Self {
             inspected: None,
             filter,
@@ -417,6 +418,7 @@ impl MachineFields {
                 machines,
                 server,
                 view,
+                moves,
             ],
         }
     }
@@ -523,7 +525,7 @@ impl SettingsView {
                 if let (Reached::Bridge(bridge), Reach::Bridge { address, .. }) =
                     (&fields.reached, &machine.reach)
                 {
-                    bridge.show_address(address, window, cx);
+                    bridge.show_address(&machine.id, address, window, cx);
                 }
                 continue;
             }

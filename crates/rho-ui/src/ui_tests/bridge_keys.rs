@@ -4,12 +4,14 @@
 
 use std::{path::Path, sync::Arc};
 
+use futures::FutureExt as _;
 use rho_ui_core::{fake_bridge::FakeBridge, BridgeAddress};
 
 use super::bridge::{kept_address, paste_into, wait_connected};
 use super::machines::inspect_machine;
+use super::settings_stick::close_settings;
 use super::*;
-use crate::key_watch::KeyWatch;
+use crate::{key_watch::KeyWatch, machines::AppKeychain};
 
 /// The token every bridge here takes, as one that moved with its machine.
 const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -154,6 +156,9 @@ fn a_refused_change_leaves_the_machine_where_it_is() {
         } else {
             ui.shot("stays");
             assert_eq!(kept_address(&mut ui, DEVBOX), first.address().as_str());
+            // With the address the note is about, whatever else changes.
+            ui.cx.update(|cx| crate::settings::update(cx, |_| {}));
+            assert_shown(&mut ui, &typed.address());
         }
         watch.assert_each_address_had_its_token();
         if watch.changes() <= refused {
@@ -163,25 +168,150 @@ fn a_refused_change_leaves_the_machine_where_it_is() {
     }
 }
 
-/// A token alone is for where the machine is, so it can't be saved while the
-/// machine is on its way to an address the user typed.
+/// Whether the user can't save a token for devbox.
+fn save_waits(window: &Window) -> bool {
+    window.find("machine-token-save-devbox").disabled() == Some(true)
+}
+
+/// Asserts that the address field shows `address`.
+fn assert_shown(ui: &mut Harness, address: &BridgeAddress) {
+    ui.settle();
+    ui.act(|window, _| {
+        let field = window.find("machine-address-devbox");
+        assert_eq!(field.value(), Some(address.as_str()));
+    });
+}
+
+/// Until the keychain has the token for an address the user typed, that move
+/// can be neither taken back nor crossed by a new code for the same address,
+/// so nothing deletes the token there. The code is good once the machine has
+/// moved, and the address waits for it in turn.
 #[test]
-fn a_token_waits_for_the_address_typed_before_it() {
-    let (shared, [_first, typed]) = Shared::before();
+fn an_address_and_a_token_change_one_after_the_other() {
+    let (shared, [first, typed]) = Shared::before();
     let mut ui = open("bridge-keys-wait", &shared.settings(), &shared.keychain);
     ui.click("machine-token-replace-devbox");
-    let held = ui.cx.update(|cx| crate::machines::AppKeychain::hold(cx));
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
     type_address(&mut ui, &typed.address());
-    paste_into(&mut ui, "machine-token-devbox", TOKEN);
-    ui.wait_until("the token can't be saved", |window, _, _| {
-        window.find("machine-token-save-devbox").disabled() == Some(true)
-    });
-
+    type_address(&mut ui, &first.address());
+    let code = typed.pairing_code(typed.address().as_str(), DEVBOX);
+    paste_into(&mut ui, "machine-token-devbox", &code);
+    ui.act(|window, cx| window.press("enter", cx));
+    assert_shown(&mut ui, &typed.address());
+    ui.shot("moving");
+    ui.act(|window, _| assert!(save_waits(window)));
+    assert!(typed.paired().is_empty(), "the code isn't spent");
     drop(held);
-    ui.wait_until("it moves, and the token can be saved", |window, _, _| {
-        shared.text().contains(typed.address().as_str())
-            && window.find("machine-token-save-devbox").disabled() != Some(true)
+    ui.wait_until("it moves", |window, _, _| {
+        shared.text().contains(typed.address().as_str()) && !save_waits(window)
     });
+    assert_eq!(shared.token(&typed).as_deref(), Some(TOKEN));
+
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+    ui.click("machine-token-save-devbox");
+    ui.wait_until("the code is redeemed", |window, _, _| {
+        !typed.paired().is_empty() && save_waits(window)
+    });
+    type_address(&mut ui, &first.address());
+    assert_shown(&mut ui, &typed.address());
+    drop(held);
+    wait_connected(&mut ui, DEVBOX);
+    assert!(shared.token(&typed).is_some_and(|token| token != TOKEN));
+}
+
+/// A machine goes where the user typed though another setting changes, or
+/// Settings closes, before the keychain has its token for there.
+#[test]
+fn a_move_goes_on_whatever_else_changes() {
+    let (shared, [_first, typed]) = Shared::before();
+    let mut ui = open("bridge-keys-goes-on", &shared.settings(), &shared.keychain);
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+    type_address(&mut ui, &typed.address());
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| {
+            let machine = settings.machine_mut(DEVBOX).expect("it is listed");
+            machine.clone_folder = "/code".to_owned();
+        });
+    });
+    assert_shown(&mut ui, &typed.address());
+    close_settings(&mut ui);
+    drop(held);
+    ui.wait_until("it moves", |_, _, _| {
+        shared.text().contains(typed.address().as_str())
+    });
+    assert_eq!(shared.token(&typed).as_deref(), Some(TOKEN));
+}
+
+/// A machine removed on its way to an address the user typed leaves no token,
+/// and doesn't come back.
+#[test]
+fn a_machine_removed_as_it_moves_leaves_no_token() {
+    let (shared, [first, typed]) = Shared::before();
+    let mut ui = open("bridge-keys-removed", &shared.settings(), &shared.keychain);
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+    type_address(&mut ui, &typed.address());
+    ui.click("remove-machine-devbox");
+    shot_dialog(&mut ui, "Remove", "remove");
+    ui.click("confirm-ok");
+    ui.wait_until("it is gone", |_, _, _| !shared.text().contains(DEVBOX));
+    drop(held);
+    ui.settle();
+    ui.wait_until("no token is left", |_, _, _| {
+        shared.keychain.get(BEFORE) == Ok(None)
+            && [&first, &typed].iter().all(|it| shared.token(it).is_none())
+    });
+    assert!(!shared.text().contains(DEVBOX));
+}
+
+/// A token alone, saved after the keychain refused the move to the address
+/// the user typed, is for that address, which the field still shows. A code
+/// for where the machine is keeps it there, and the field says so.
+#[test]
+fn a_token_saved_after_a_refused_move_is_for_the_address_shown() {
+    for alone in [true, false] {
+        let (shared, [first, typed]) = Shared::before();
+        let settings = shared.settings();
+        let mut ui = open("bridge-keys-alone", &settings, &shared.keychain);
+        let bridges = [&first, &typed];
+        let _watch = KeyWatch::start(&settings, &shared.keychain, &bridges, Some(0));
+        type_address(&mut ui, &typed.address());
+        ui.wait_until("the move is refused", |window, _, _| {
+            window.try_find("machine-address-note-devbox").is_some()
+        });
+        if alone {
+            ui.click("machine-token-replace-devbox");
+            paste_into(&mut ui, "machine-token-devbox", TOKEN);
+            ui.click("machine-token-save-devbox");
+            wait_connected(&mut ui, DEVBOX);
+        } else {
+            renew(&mut ui, &first);
+        }
+        let (at, other) = if alone {
+            (&typed, &first)
+        } else {
+            (&first, &typed)
+        };
+        assert_shown(&mut ui, &at.address());
+        assert_eq!(kept_address(&mut ui, DEVBOX), at.address().as_str());
+        assert!(shared.token(at).is_some_and(|token| at.takes(&token)));
+        assert_eq!(shared.token(other), None);
+    }
+}
+
+/// A keychain call given up as it waits, as when Settings closes, doesn't let
+/// a later one overtake the one still running, such as a delete.
+#[test]
+fn a_dropped_keychain_call_lets_none_overtake() {
+    let mut ui = Harness::start("bridge-keys-order", Script::default());
+    let running = ui.cx.update(|cx| AppKeychain::hold(cx));
+    let given_up = ui.cx.update(|cx| AppKeychain::run(cx, |_| ()));
+    drop(given_up);
+    let mut later = ui.cx.update(|cx| AppKeychain::run(cx, |_| ()));
+    ui.settle();
+    assert_eq!((&mut later).now_or_never(), None);
+    drop(running);
+    ui.settle();
+    assert_eq!(later.now_or_never(), Some(()));
 }
 
 /// An app has the list as it was when it started. Another moves the machine

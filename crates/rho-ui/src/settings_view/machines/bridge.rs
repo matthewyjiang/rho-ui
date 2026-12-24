@@ -42,10 +42,6 @@ pub(super) struct BridgeFields {
     address: Entity<InputState>,
     /// Why the address typed can't be one, once applied.
     address_problem: Option<SharedString>,
-    /// The address typed last, while the keychain gets the token for it: the
-    /// machine moves there then. Save waits, as a token alone is for where
-    /// the machine is.
-    moving: Option<Box<BridgeAddress>>,
     /// A new pairing string, or token alone, while the box is open.
     token: Entity<InputState>,
     /// The box is open for a new token, though the bridge took the one
@@ -166,6 +162,7 @@ impl BridgeFields {
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
+        let address = token::typed(id, cx).unwrap_or(address).clone();
         let address =
             cx.new(|cx| InputState::new(window, cx).default_value(address.as_str().to_owned()));
         let token = key_box("Pairing string", window, cx);
@@ -197,7 +194,6 @@ impl BridgeFields {
         Self {
             address,
             address_problem: None,
-            moving: None,
             token,
             replacing: false,
             token_problem: None,
@@ -206,15 +202,24 @@ impl BridgeFields {
         }
     }
 
-    /// Shows `address` in the address field, unless it already does.
+    /// Whether the address or the token of bridge machine `id`, whose fields
+    /// these are, is being changed: one change at a time.
+    fn changing(&self, id: &MachineId, cx: &App) -> bool {
+        self.keeping.is_some() || token::is_moving(id, cx)
+    }
+
+    /// Shows the address the user typed for bridge machine `id`, or once it is
+    /// there or none was, `there`, where the settings say it is.
     pub(super) fn show_address(
         &self,
-        address: &BridgeAddress,
+        id: &MachineId,
+        there: &BridgeAddress,
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) {
+        let address = token::typed(id, cx).unwrap_or(there).clone();
         self.address.update(cx, |input, cx| {
-            if BridgeAddress::parse(&input.value()).as_ref() != Ok(address) {
+            if BridgeAddress::parse(&input.value()).as_ref() != Ok(&address) {
                 input.set_value(address.as_str().to_owned(), window, cx);
             }
         });
@@ -269,45 +274,17 @@ impl SettingsView {
         let Some((fields, (there, _))) = self.bridge_fields(id).zip(there) else {
             return;
         };
-        fields.address_problem = parsed.as_ref().err().map(|why| (*why).into());
-        let moves_to = parsed.ok().filter(|address| *address != there);
-        fields.moving = moves_to.clone().map(Box::new);
-        cx.notify();
-        let Some(address) = moves_to else {
+        // The field is read-only then, but still applies as it loses the
+        // keyboard.
+        if fields.changing(id, cx) {
             return;
-        };
-        let copied = token::copy(id, &address, cx);
-        let id = id.clone();
-        // Though the page closes, as it does to a field the user leaves so.
-        cx.spawn(async move |this, cx| {
-            let copied = copied.await;
-            let retyped = this.update(cx, |this, cx| {
-                let fields = this.bridge_fields(&id)?;
-                // The user may have typed another meanwhile, or the old one.
-                let typed = BridgeAddress::parse(&fields.address.read(cx).value());
-                let retyped = typed.as_ref() != Ok(&address);
-                if fields.moving.as_deref() == Some(&address) {
-                    fields.moving = None;
-                    cx.notify();
-                }
-                if !retyped {
-                    let why = copied.as_ref().err();
-                    fields.address_problem = why.map(keychain_note);
-                    cx.notify();
-                }
-                Some(retyped)
-            });
-            // A page that is closed leaves the address as it was typed.
-            let retyped = retyped.ok().flatten().unwrap_or(false);
-            cx.update(|cx| {
-                if copied.is_ok() && !retyped {
-                    token::switch(&id, &address, cx);
-                } else {
-                    token::discard(&id, &address, cx);
-                }
-            });
-        })
-        .detach();
+        }
+        fields.address_problem = parsed.as_ref().err().map(|why| (*why).into());
+        match parsed {
+            Ok(address) if address != there => token::move_to(id, address, cx),
+            _ => token::stay(id, cx),
+        }
+        cx.notify();
     }
 
     /// Keeps the token pasted for `machine` in the keychain, in place of the
@@ -325,7 +302,7 @@ impl SettingsView {
         let Some(Ok(paste)) = read_paste(&fields.token, cx) else {
             return;
         };
-        if fields.keeping.is_some() || fields.moving.is_some() {
+        if fields.changing(machine, cx) {
             return;
         }
         let moves_to = match paste.address() {
@@ -338,7 +315,8 @@ impl SettingsView {
                 }
                 None => Some(address.clone()),
             },
-            None => None,
+            // The one the field shows, if the keychain refused the move there.
+            None => token::typed(machine, cx).cloned(),
         };
         fields.token_problem = None;
         let address = moves_to.as_ref().unwrap_or(&there);
@@ -356,12 +334,14 @@ impl SettingsView {
                 }
                 if ok {
                     input.update(cx, |input, cx| input.set_value("", window, cx));
+                    token::stay(&machine, cx);
                     if let Some(address) = moves_to {
                         // Its new address reconnects it.
                         token::switch(&machine, &address, cx);
                     } else {
-                        // Nothing uses this token if the user moved it meanwhile.
-                        token::discard(&machine, &there, cx);
+                        if let Some(fields) = this.bridge_fields(&machine) {
+                            fields.show_address(&machine, &there, window, cx);
+                        }
                         machines::ask(&this.machine_list, DaemonAction::Connect(machine), cx);
                     }
                 }
@@ -547,6 +527,7 @@ pub(super) fn address_row(
     };
     let note = address_problem
         .clone()
+        .or_else(|| token::move_refused(id, cx).map(keychain_note))
         .or_else(|| refused.as_ref().and_then(refusal_note));
     let untrusted = match refused {
         Some(BridgeRefusal::Untrusted { network, .. }) => network,
@@ -565,12 +546,22 @@ pub(super) fn address_row(
         .w(rems(CONTROL_REMS))
         .max_w_full()
         .child(
-            // A browser has no keychain to take the token along.
             Input::new(address)
                 .disabled(in_page(cx))
+                .readonly(fields.changing(id, cx))
                 .id(SharedString::from(format!("{}-{id}", Field::Address.id())))
                 .aria_label(list::control_name(Field::Address.title(), id, cx)),
         )
+        .children(in_page(cx).then(|| {
+            let why = Gap::BridgeAddress.why();
+            div()
+                .id(SharedString::from(format!("machine-address-gap-{id}")))
+                .test_support()
+                .aria_label(why)
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(why)
+        }))
         .children(note.map(|note| {
             div()
                 .id(SharedString::from(format!("machine-address-note-{id}")))
@@ -661,7 +652,7 @@ pub(super) fn token_row(
             let keeping = fields.keeping.is_some();
             let cancel = closes.then(|| cancel_button(id, view).disabled(keeping));
             let save = save_button(id, view)
-                .disabled(keeping || fields.moving.is_some())
+                .disabled(fields.changing(id, cx))
                 .loading(keeping);
             let trust_id = id.clone();
             let trust = note_trust(

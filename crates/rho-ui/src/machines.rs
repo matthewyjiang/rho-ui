@@ -309,13 +309,16 @@ impl AppKeychain {
         let keychain = this.keychain.clone();
         // Dropped as `call` ends, or with the task if it never runs.
         let (ending, ended) = futures::channel::oneshot::channel::<()>();
+        let earlier = before.clone();
         let task = cx.background_spawn(async move {
             before.await;
             let result = call(&keychain);
             drop(ending);
             result
         });
-        *this.last.borrow_mut() = ended.map(|_| ()).boxed().shared();
+        // For those before it too: a call dropped as it waits ends before them.
+        let ended = earlier.then(|()| ended.map(|_| ()));
+        *this.last.borrow_mut() = ended.boxed().shared();
         task
     }
 

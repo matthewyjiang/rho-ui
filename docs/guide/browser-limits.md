@@ -8,6 +8,7 @@ Rho UI [in a browser](./browser) has the desktop app's views and controls, excep
 
 - PDF previews work only in the desktop app.
 - Machines reached over a [WebSocket bridge](./machines#over-its-websocket-bridge) work only in the desktop app, which keeps their tokens in your keychain.
+- Change a WebSocket bridge's address in the desktop app on the server's machine.
 - A browser can't open files in your computer's apps or folders. [Download](./file-links#opening-in-another-app) the file instead.
 - A browser can add a [custom theme](./custom-themes), but to change or remove one, use the themes folder on the server's machine.
 - Scrolling follows your browser and system, so Settings has no Smooth scrolling.
