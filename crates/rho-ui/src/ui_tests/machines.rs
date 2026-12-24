@@ -91,17 +91,17 @@ fn trust_only_accepts_the_host_key_not_the_machine() {
         .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 0));
 }
 
-/// Shows settings sync in the Machines page's inspector.
+/// Shows Copy settings in the Machines page's inspector.
 pub(super) fn open_sync(ui: &mut Harness) {
-    ui.click("machines-sync");
-    ui.wait_until("settings sync", |window, _, _| {
+    super::machines_page::pick_advanced(ui, "Copy settings…");
+    ui.wait_until("the machines to copy between", |window, _, _| {
         is_visible(window, "machine-picker-from")
     });
 }
 
 /// In the smallest window the page stays in the dialog in either view.
-/// Short toolbar labels retain the full action names. Selecting a link
-/// keeps both ends and its status visible; Unlink scrolls into reach.
+/// Selecting a link keeps both ends and its status visible; Unlink
+/// scrolls into reach.
 #[test]
 fn the_page_fits_the_smallest_window() {
     use super::machine_graph::assert_revealed;
@@ -132,9 +132,8 @@ fn the_page_fits_the_smallest_window() {
     let tools = [
         "machines-view-graph",
         "machines-view-list",
-        "machines-link",
-        "machines-sync",
         "machines-pair",
+        "machines-advanced",
         "machines-add",
     ];
     ui.act(|window, _| {
@@ -146,14 +145,6 @@ fn the_page_fits_the_smallest_window() {
                 "{id}, at {tool:?}, on another row"
             );
             assert!(in_dialog(window, id.into(), true), "{id} leaves the dialog");
-        }
-        for (id, name) in [
-            ("machines-add", "Add machine"),
-            ("machines-link", "Link…"),
-            ("machines-pair", "Pair device…"),
-            ("machines-sync", "Sync settings"),
-        ] {
-            assert_eq!(window.find(id).label(), Some(name));
         }
     });
     ui.act(|window, cx| window.click(chip("local", "box"), cx));
@@ -197,7 +188,7 @@ fn the_page_fits_the_smallest_window() {
 
 /// The page lists this machine first, then the others as the settings
 /// do, each saying how it is doing in the page's words. The inspector
-/// opens on the row picked; Sync settings and Add machine take it over
+/// opens on the row picked; Copy settings and Add machine take it over
 /// from the toolbar, and removing the machine shown closes it.
 #[test]
 fn the_list_picks_the_machine_the_inspector_shows() {
@@ -277,7 +268,6 @@ fn the_list_picks_the_machine_the_inspector_shows() {
 
     open_sync(&mut ui);
     ui.act(|window, _| {
-        assert_eq!(window.find("machines-sync").checked(), Some(true));
         assert_eq!(window.find("machine-row-box").checked(), Some(false));
         assert!(!is_visible(window, "machine-name-box"));
     });

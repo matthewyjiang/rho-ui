@@ -17,7 +17,6 @@ use super::{is_bridge, join, rows::section, Inspected, SettingsView};
 use crate::confirm::{Confirmation, Stakes};
 use crate::keys::in_page;
 use crate::machines::{MachineId, ViaJoin};
-use crate::web_gaps::Gap;
 
 pub(super) struct Peer {
     pub(super) via: MachineId,
@@ -164,7 +163,7 @@ impl SettingsView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(Gap::Bridge.why())
+                    .child("Add linked machines in the desktop app, or over SSH here.")
                     .into_any_element(),
             );
         }

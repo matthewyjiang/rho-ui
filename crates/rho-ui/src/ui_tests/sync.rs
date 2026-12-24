@@ -1,4 +1,4 @@
-//! Settings → Machines → Sync settings: copying rho's settings, tables, sign-ins,
+//! Settings → Machines → Copy settings: copying rho's settings, tables, sign-ins,
 //! MCP servers, hooks file, prompts and plugins from this machine to another, and
 //! reverting it (`settings_sync.rs`).
 

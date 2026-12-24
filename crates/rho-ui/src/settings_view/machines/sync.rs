@@ -1,6 +1,6 @@
-//! Settings sync in the Machines page's inspector: a From and a To machine,
-//! what differs between them by kind, checked for the next sync, and what
-//! the last sync or revert came to. [`crate::settings_sync`] holds it all;
+//! Copy settings in the Machines page's inspector: a From and a To machine,
+//! what differs between them by kind, checked for the next copy, and what
+//! the last copy or revert came to. The code calls a copy a sync. [`crate::settings_sync`] holds it all;
 //! this draws it. A section and its rows draw from their fields alone, so a
 //! kind `rho_ui_core::sync` adds shows up with no change here.
 
@@ -99,7 +99,7 @@ impl SettingsView {
         let sync = entity.read(cx);
         let machines = self.machine_list.read(cx);
         let head = |rows: Vec<AnyElement>| {
-            section("sync", Some("Sync settings".into()), rows).into_any_element()
+            section("sync", Some("Copy settings".into()), rows).into_any_element()
         };
         let Some(to) = sync.to().cloned() else {
             let none = Tone::Muted.text("No other machines", cx);
@@ -235,7 +235,7 @@ fn banners(
     let mut rows = Vec::new();
     let title = outcome
         .and_then(|outcome| outcome_title(outcome, target))
-        .or_else(|| revertible.map(|at| (format!("Last sync to {target} · {}", clock(at)), None)));
+        .or_else(|| revertible.map(|at| (format!("Last copy to {target} · {}", clock(at)), None)));
     if let Some((title, stopped)) = title {
         let revert = revertible.map(|_| {
             let entity = entity.clone();
@@ -277,7 +277,7 @@ fn banners(
         }
     };
     let verb = match outcome.kind {
-        RunKind::Sync => "sync",
+        RunKind::Sync => "copy",
         RunKind::Revert => "revert",
     };
     for failure in failed {
@@ -314,7 +314,7 @@ fn left_row(
     ends: &[(&MachineId, SharedString)],
     cx: &App,
 ) -> AnyElement {
-    let title = format!("{} synced without {}", left.server, secret_names(left));
+    let title = format!("{} copied without {}", left.server, secret_names(left));
     let id = SharedString::from(format!("sync-left-{}", left.server));
     let mark = status_mark(id, title.clone(), Mark::Warn, "Missing", cx);
     let too_old: &[String] = match &left.because {
@@ -401,7 +401,7 @@ fn restart_row(
 /// Why a run wrote nothing.
 fn unwritten_row(kind: RunKind, why: String, target: &str) -> AnyElement {
     let title = match kind {
-        RunKind::Sync => format!("Nothing was synced to {target}"),
+        RunKind::Sync => format!("Nothing was copied to {target}"),
         RunKind::Revert => format!("Nothing was reverted on {target}"),
     };
     Row::new(title, nothing())
@@ -421,7 +421,7 @@ fn outcome_title(outcome: &Outcome, target: &str) -> Option<(String, Option<Stri
         (Some(Stop::PartWay), RunKind::Sync) => {
             let note = format!("{landed} of {total} landed.");
             (
-                format!("Stopped: {target} changed while syncing"),
+                format!("Stopped: {target} changed while copying"),
                 Some(note),
             )
         }
@@ -432,8 +432,8 @@ fn outcome_title(outcome: &Outcome, target: &str) -> Option<(String, Option<Stri
                 Some(note),
             )
         }
-        (None, RunKind::Sync) if whole => (format!("Synced {total} to {target}"), None),
-        (None, RunKind::Sync) => (format!("Synced {landed} of {total} to {target}"), None),
+        (None, RunKind::Sync) if whole => (format!("Copied {total} to {target}"), None),
+        (None, RunKind::Sync) => (format!("Copied {landed} of {total} to {target}"), None),
         (None, RunKind::Revert) if whole => (format!("Reverted {total} on {target}"), None),
         (None, RunKind::Revert) => (format!("Reverted {landed} of {total} on {target}"), None),
     })
@@ -473,7 +473,7 @@ pub(super) fn diff_section(
     } else {
         let entity = entity.clone();
         Checkbox::new(SharedString::from(format!("sync-group-{}", kind.id())))
-            .accessibility_label(format!("Sync all {}", kind.title()))
+            .accessibility_label(format!("Copy all {}", kind.title()))
             .checked(all)
             .indeterminate(mixed)
             .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle_group(kind, cx)))
@@ -540,7 +540,7 @@ fn sync_row(
         RowState::Checked | RowState::Unchecked => {
             let (entity, key) = (entity.clone(), row.key.clone());
             Checkbox::new(id)
-                .accessibility_label(format!("Sync {label}"))
+                .accessibility_label(format!("Copy {label}"))
                 .checked(checked)
                 .on_click(move |_, _, cx| entity.update(cx, |sync, cx| sync.toggle(&key, cx)))
                 .into_any_element()
@@ -610,7 +610,7 @@ fn row_lines(row: &SyncRow, target: &str) -> Vec<String> {
         .collect()
 }
 
-/// The Sync button, under what it writes.
+/// The Copy button, under what it writes.
 fn submit_section(
     selected: usize,
     busy: Option<&Busy>,
@@ -620,14 +620,14 @@ fn submit_section(
     let entity = entity.clone();
     let button = Button::new("sync-submit")
         .primary()
-        .label(format!("Sync {selected} to {target}"))
+        .label(format!("Copy {selected} to {target}"))
         .loading(busy == Some(&Busy::Syncing))
         .disabled(selected == 0 || busy.is_some())
         .on_click(move |_, _, cx| entity.update(cx, SettingsSync::sync));
     section(
         "sync-submit-section",
         None,
-        [Row::new("Sync", button).into_any_element()],
+        [Row::new("Copy", button).into_any_element()],
     )
     .into_any_element()
 }
@@ -645,7 +645,7 @@ fn revert_section(
     let at = clock(revert.at);
     let header = Row::new(
         format!(
-            "{target} changed {} of these since the sync at {at}",
+            "{target} changed {} of these since the copy at {at}",
             changed.len()
         ),
         Tone::Muted.text("Kept as they are now", cx),
@@ -672,7 +672,7 @@ fn revert_section(
             }
         };
         let values = format!(
-            "Synced {} · now {} · before the sync {}",
+            "Copied {} · now {} · before the copy {}",
             row.synced, row.now, row.before
         );
         let lines: Vec<String> = std::iter::once(values).chain(reason).collect();

@@ -1,4 +1,4 @@
-//! Settings → Machines → Sync settings: copying rho's settings, provider profiles,
+//! Settings → Machines → Copy settings: copying rho's settings, provider profiles,
 //! model aliases and favorites, the user's hooks file, global instructions,
 //! prompt templates and plugins from one machine to another, once, with
 //! Revert. The diff, the plan and what Revert puts back are
