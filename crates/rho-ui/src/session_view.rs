@@ -154,7 +154,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
-    session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
+    session_list::{Activity, LiveSession, Origin, PrTree, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
         Turn,
@@ -761,7 +761,6 @@ impl SessionView {
         self.sync_link_dirs(cx);
         self.transcript
             .sync(self.session.entries(), Feed::Replay, cx);
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -1323,7 +1322,6 @@ impl SessionView {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn leave_videos(&self, cx: &mut App) {
         self.transcript.leave_videos(cx);
     }
@@ -1333,7 +1331,6 @@ impl SessionView {
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
@@ -1717,7 +1714,6 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
@@ -1819,7 +1815,6 @@ impl SessionView {
             self.drop_said = DropSaid::No;
             self.refused = None;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         if self.awaiting_join() {
             self.reported = None;
@@ -2071,7 +2066,6 @@ impl SessionView {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn sync_video_link(&self, cx: &mut App) {
         // A replacement replay keeps the previous rows on screen. Never
         // authorize those old paths against the replacement connection.
@@ -2121,7 +2115,6 @@ impl SessionView {
             self.surfaces.sync(&mut self.session, window, cx);
             self.sync_browsing();
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -3276,10 +3269,19 @@ impl SessionView {
         }
     }
 
-    /// The pull request at `url`, if the session links it.
-    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+    /// The pull requests, and the session with those under it, whose own its
+    /// panel shows. It walks the list: for a click or a menu, not a draw.
+    fn panel_pull_requests<'a>(&self, cx: &'a App) -> Option<(&'a PullRequests, PrTree)> {
         let (prs, _) = self.prs.as_ref()?;
-        prs.read(cx).at_url(&self.key(), url)
+        let (sidebar, _) = self.session_list.as_ref()?;
+        let tree = sidebar.read(cx).list().pr_tree(&self.key());
+        Some((prs.read(cx), tree))
+    }
+
+    /// The pull request at `url`, if the session or one under it has it.
+    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+        let (prs, tree) = self.panel_pull_requests(cx)?;
+        prs.at_url(&tree, url)
     }
 
     /// Shows `link`'s menu at `at`, the pointer.
@@ -3462,13 +3464,14 @@ impl SessionView {
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
-            Rc::new(move |place, _, cx| match view.upgrade() {
+            Rc::new(move |place, window, cx| match view.upgrade() {
                 Some(view) => {
                     let this = view.read(cx);
                     this.transcript.render_content(
                         place,
                         this.loading.drawn(&this.session).unwrap_or_default(),
                         &handlers,
+                        window,
                         cx,
                     )
                 }
@@ -4004,16 +4007,14 @@ impl SessionView {
 
     /// Opens what a card on the rail or a transcript step links: a session,
     /// a tab of the session's browser in the right panel, or a pull request
-    /// in the right panel while the session links it, else in the system's
-    /// browser, since the panel shows only the session's.
+    /// in the right panel while the session or one under it has it, else in
+    /// the system's browser, since the panel shows only theirs.
     fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
-                let key = self.key();
                 let linked = self
-                    .prs
-                    .as_ref()
-                    .is_some_and(|(prs, _)| prs.read(cx).target(&key, &id).is_some());
+                    .panel_pull_requests(cx)
+                    .is_some_and(|(prs, tree)| prs.owner(&tree, &id).is_some());
                 if !linked {
                     cx.open_url(&url);
                     return;

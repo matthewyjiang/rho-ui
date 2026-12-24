@@ -61,6 +61,9 @@ pub enum FileTrouble {
 pub(super) struct FakeShared {
     pub(super) methods: SharedSettings,
     active: Option<Active>,
+    /// The linked machines that said last that they share, whether or not
+    /// this one does.
+    peers: BTreeMap<DaemonId, SharedWriter>,
     /// The machines to pass a stop on to.
     stops: Vec<SharedWriter>,
     /// The machines that said last that they don't share.
@@ -79,7 +82,6 @@ pub(super) struct FakeShared {
 #[derive(Debug)]
 struct Active {
     writer: SharedWriter,
-    peers: BTreeMap<DaemonId, SharedWriter>,
     items: BTreeMap<SettingKey, Item>,
 }
 
@@ -307,6 +309,7 @@ impl FakeShared {
         Self {
             methods,
             active: None,
+            peers: BTreeMap::new(),
             stops: Vec::new(),
             not_syncing: BTreeSet::new(),
             starts: 0,
@@ -340,12 +343,11 @@ impl FakeShared {
         let writer = self.active.as_ref().map(|active| active.writer.clone());
         let mut view = SharedSetup::new(writer, items.into_values().collect());
         view.not_syncing.extend(self.not_syncing.iter().cloned());
-        if let Some(active) = &self.active {
-            let peers = active.peers.values().cloned();
-            view.machines
-                .extend(peers.map(|writer| SharedMachine::new(writer, /*received*/ true)));
-            view.can_undo = self.restorable;
-        }
+        let received = self.active.is_some();
+        let peers = self.peers.values().cloned();
+        view.machines
+            .extend(peers.map(|writer| SharedMachine::new(writer, received)));
+        view.can_undo = self.active.is_some() && self.restorable;
         if let Some(trouble) = self.trouble {
             let reason = match trouble {
                 FileTrouble::BeingSaved => SharedUnavailable::Saving,
@@ -509,7 +511,6 @@ impl State {
             self.shared.starts += 1;
             self.shared.active = Some(Active {
                 writer: SharedWriter::new(machine, format!("start-{}", self.shared.starts)),
-                peers: BTreeMap::new(),
                 items: BTreeMap::new(),
             });
             if self.shared.breaks_on_start {
@@ -705,16 +706,12 @@ impl FakeDaemon {
         }
         let mut state = other.service.lock();
         let state = &mut *state;
-        if passed.writer.is_some() {
+        if let Some(writer) = passed.writer {
             state.shared.not_syncing.remove(&from);
+            state.shared.peers.insert(from, writer);
         } else {
-            state.shared.not_syncing.insert(from.clone());
-        }
-        if let Some(active) = &mut state.shared.active {
-            match passed.writer {
-                Some(writer) => active.peers.insert(from, writer),
-                None => active.peers.remove(&from),
-            };
+            state.shared.peers.remove(&from);
+            state.shared.not_syncing.insert(from);
         }
         let stopped = |active: &mut Active| passed.stops.contains(&active.writer);
         state.shared.active.take_if(stopped);
@@ -731,6 +728,15 @@ impl FakeDaemon {
     /// If its script serves no shared settings, or no mesh.
     pub fn share_settings(&self) {
         (self.service.lock().shared_start()).expect("it serves shared settings");
+    }
+
+    /// Forgets whether `other`, which was unlinked, shares.
+    pub(super) fn forget_shared_of(&self, other: &Self) {
+        let id = other.daemon_id();
+        let mut state = self.service.lock();
+        state.shared.peers.remove(&id);
+        state.shared.not_syncing.remove(&id);
+        state.config.tell_shared();
     }
 
     /// Keeps `rho/shared/*` from reading `config.toml`, or lets it again.

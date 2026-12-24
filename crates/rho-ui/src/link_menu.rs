@@ -1,7 +1,7 @@
 //! The right-click menu on a link in a session's messages and tool calls: a
-//! web page, a pull request the session links, or a file a path names. Its
-//! first item does what a click does, and says where to; the others open it
-//! elsewhere, or copy it.
+//! web page, a pull request the session or one under it has, or a file a path
+//! names. Its first item does what a click does, and says where to; the
+//! others open it elsewhere, or copy it.
 //!
 //! What a menu offers is [`entries`], from the link and what the session
 //! can do with it ([`Here`]); a click's own choice is [`left_click`]. A
@@ -29,7 +29,7 @@ use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
-    download,
+    download, keys,
     path_links::{LinksEvent, Located, PathLinks},
     right_panel::PanelRequest,
     web_link,
@@ -39,7 +39,7 @@ use crate::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum MenuLink {
     /// A link in a message, of any scheme, and the pull request it is if
-    /// the session links it.
+    /// the session or one under it has it.
     Url {
         url: String,
         pull_request: Option<PullRequestId>,
@@ -153,6 +153,7 @@ impl From<Act> for Pick {
 
 const OPEN_FILE: &str = "Open in default app";
 const OPEN_COPY: &str = "Open a copy in default app";
+const DOWNLOAD: &str = "Download";
 
 /// What showing a file in the file manager is called where rho-ui runs.
 pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
@@ -251,7 +252,7 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
         ]),
         Runs::Remote => entries.push(item(OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path()))),
         Runs::BehindPage => {
-            entries.push(item("Download", Lucide::Download, Act::Download(path())));
+            entries.push(item(DOWNLOAD, Lucide::Download, Act::Download(path())));
         }
     }
     entries.extend([
@@ -270,16 +271,14 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
 
 /// What a video that can't be played here offers instead, in the words of
 /// its file's menu, for `path` among the files `links` finds.
-#[cfg_attr(
-    target_family = "wasm",
-    expect(dead_code, reason = "a page plays no video")
-)]
-pub(crate) fn open_video(links: &PathLinks, path: &str) -> (&'static str, Act) {
+pub(crate) fn open_video(links: &PathLinks, path: &str, cx: &App) -> (&'static str, Lucide, Act) {
     let path = links.absolute(path);
-    if links.machine().is_local() {
-        (OPEN_FILE, Act::OpenVideo(path))
+    if keys::in_page(cx) {
+        (DOWNLOAD, Lucide::Download, Act::Download(path))
+    } else if links.machine().is_local() {
+        (OPEN_FILE, Lucide::ExternalLink, Act::OpenVideo(path))
     } else {
-        (OPEN_COPY, Act::OpenCopy(path))
+        (OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path))
     }
 }
 
@@ -341,12 +340,18 @@ pub(crate) fn act(act: Act, links: &Entity<PathLinks>, window: &mut Window, cx: 
 
 /// A `TextView`'s link handler for a session's messages and tool output:
 /// a click on a link, or a right click for its menu, goes to the session
-/// through `links` ([`LinksEvent::Url`], [`LinksEvent::UrlMenu`]).
+/// through `links` ([`LinksEvent::Url`], [`LinksEvent::UrlMenu`]). With a
+/// modifier held, a click takes a web page, a pull request's too, to the
+/// system's browser.
 pub(crate) fn on_url_click(
     links: &Entity<PathLinks>,
 ) -> impl Fn(&SharedString, &ClickEvent, &mut Window, &mut App) + Send + Sync + 'static {
     let links = links.clone();
-    move |url, event, _, cx| {
+    move |url, event, window, cx| {
+        let browse = event.modifiers().modified() && web_link::opens(event);
+        if browse && web_link::web_url(url).is_some() && !is_loopback(url) {
+            return web_link::open(url, event, window, cx);
+        }
         let url = url.to_string();
         let event = match Press::of(event) {
             Some(Press::Open) => LinksEvent::Url(url),

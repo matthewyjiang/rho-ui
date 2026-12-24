@@ -4,12 +4,7 @@ use gpui_kit::{Context, Window};
 use rho_ui_core::transcript_file::{Download, Output, SaveError};
 
 use super::{Export, Phase};
-use crate::download::{safe_name, NoRoom, Parts};
-
-/// The largest export a page collects, in bytes. Chromium 149 held 490 MiB of
-/// blobs and not 500, for the whole browser, and one just saved stays for 40 s
-/// (`web/save.rs`): this leaves room for the next.
-const LIMIT: u64 = 240 << 20;
+use crate::download::{safe_name, NoRoom, Parts, LIMIT};
 
 impl Output for Parts {
     fn write(&mut self, bytes: &[u8]) -> Result<(), SaveError> {

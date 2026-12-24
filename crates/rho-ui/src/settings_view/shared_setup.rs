@@ -30,8 +30,12 @@ use gpui_kit::{
 };
 use rho_ui_core::shared_setup::{
     Answer, Comparison, Difference, Later, LaterChanges, Machine, MachineChanges, Obstacle,
-    Overview, Reach, Trouble,
+    Overview, Reach, Syncing, Trouble,
 };
+
+mod none_answers;
+
+use none_answers::NoneAnswers;
 
 use super::{
     experimental, narrow::Front, SettingsView, CLOSE_ROOM_REMS, CONTROL_REMS, EXPERIMENTAL_PAGE,
@@ -275,6 +279,7 @@ impl SettingsView {
         let busy = setup.is_busy();
         let on = SharedSetup::shows_on(&overview, cx);
         let syncing = overview.syncing();
+        let none_answers = NoneAnswers::of(&syncing, &overview, self.machine_list.read(cx), cx);
         let several = overview.machines().len() > 1;
         let view = cx.weak_entity();
         let entry = {
@@ -285,10 +290,10 @@ impl SettingsView {
                 (true, false) => Some("Edit…"),
             };
             let stops = !syncing.is_empty();
-            // Only a machine that answers can stop, and tell the others.
-            let stuck = stops && !syncing.iter().any(|machine| machine.awake);
+            let why_none_stops = none_answers.as_ref().map(NoneAnswers::why);
             let name = SYNC_SETTINGS.name;
             SettingField::<SharedString>::render(move |options, _, _| {
+                let why_none_stops = why_none_stops.clone();
                 let (open, toggle) = (view.clone(), view.clone());
                 h_flex()
                     .gap(space::SIBLING)
@@ -308,9 +313,13 @@ impl SettingsView {
                         Switch::new("experimental-sync")
                             .accessibility_label(name)
                             .checked(on)
-                            .disabled(busy || stuck)
+                            .disabled(busy)
                             .with_size(options.size())
                             .on_click(move |on: &bool, window, cx| {
+                                if let Some(why) = why_none_stops.as_ref().filter(|_| !*on) {
+                                    none_answers::tell(why, window, cx);
+                                    return;
+                                }
                                 if !*on && stops {
                                     ask_to_stop(toggle.clone(), window, cx);
                                     return;
@@ -333,25 +342,37 @@ impl SettingsView {
             .layout(axis(front));
         let mut items = vec![entry];
         if !syncing.is_empty() {
-            items.push(self.syncing_item(&overview, cx));
+            items.push(self.syncing_item(&overview, &syncing, none_answers.as_ref(), cx));
         } else if on && !several {
             items.push(alone_item(view));
         }
-        items.extend(
-            setup
-                .leftovers(&overview)
-                .iter()
-                .map(|left| leftover_item(left, &overview)),
-        );
+        let leftovers = setup.leftovers(&overview);
+        let unsaid = leftovers.iter().filter(|left| match left {
+            // The line above says so, and why.
+            Leftover::StillSyncing { machine, .. } => {
+                none_answers.is_none() || !syncs(&overview, machine)
+            }
+            _ => true,
+        });
+        items.extend(unsaid.map(|left| leftover_item(left, &overview)));
         items
     }
 
     /// Which machines sync, and what gives them back what they had.
-    fn syncing_item(&self, overview: &Overview, cx: &Context<'_, Self>) -> SettingItem {
+    fn syncing_item(
+        &self,
+        overview: &Overview,
+        syncing: &[Syncing],
+        none_answers: Option<&NoneAnswers>,
+        cx: &Context<'_, Self>,
+    ) -> SettingItem {
         let busy = self.shared_setup.setup.read(cx).is_busy();
-        let syncing = overview.syncing();
         let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
-        let text = format!("Synced: {}", names.join(", "));
+        let is_synced = none_answers.is_none();
+        let text = none_answers.map_or_else(
+            || format!("Synced: {}", names.join(", ")),
+            NoneAnswers::status,
+        );
         let restorable = !overview.restorable().is_empty();
         let setup = self.shared_setup.setup.clone();
         SettingItem::render(move |options, _, cx| {
@@ -370,12 +391,14 @@ impl SettingsView {
                         .gap(space::PART)
                         .text_sm()
                         .text_color(muted)
-                        .child(
-                            Icon::new(Lucide::CircleCheck)
-                                .small()
-                                .flex_shrink_0()
-                                .text_color(cx.theme().success),
-                        )
+                        .when(is_synced, |line| {
+                            line.child(
+                                Icon::new(Lucide::CircleCheck)
+                                    .small()
+                                    .flex_shrink_0()
+                                    .text_color(cx.theme().success),
+                            )
+                        })
                         .child(div().min_w_0().child(text.clone())),
                 )
                 .when(restorable, |this| {

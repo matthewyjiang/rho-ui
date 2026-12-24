@@ -2291,6 +2291,18 @@ impl FakeDaemon {
             .map_or_default(|session| session.surface_actions.clone())
     }
 
+    /// Has `session`'s events so far say no time, as an earlier rho's do.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session: the test has a bug.
+    pub fn forget_times(&self, session: &UiSessionId) {
+        let mut state = self.service.lock();
+        for sent in &mut state.session_mut(session).history {
+            sent.at = None;
+        }
+    }
+
     /// Unloads `session`, as rho's daemon does a while after nothing follows
     /// it: it loads again in a stream of its own, so attaching with a
     /// cursor from before replays all of it.

@@ -117,6 +117,7 @@ struct Decoder {
     uint16_t width, height;
     OutputError *error;
     Nv12 layout{};
+    bool as_stored = false; // The sound comes at the file's rate and channels.
     // Names the step for an error and for a call that doesn't return.
     void enter(const char *stage) const {
         error->stage = stage;
@@ -145,9 +146,9 @@ struct Decoder {
             TRY(type->SetUINT32(MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive));
         } else {
             TRY(type->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_AAC));
-            TRY(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, 1));
+            TRY(type->SetUINT32(MF_MT_AUDIO_NUM_CHANNELS, track.channels));
             TRY(type->SetUINT32(MF_MT_AUDIO_BITS_PER_SAMPLE, 16));
-            TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, 48000));
+            TRY(type->SetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, track.rate));
             // HEAACWAVEINFO extension: raw AAC, unspecified profile, then ASC.
             BYTE user[17] = {0,0,0xfe};
             if (config.len > sizeof(user)-12) return reject("AAC configuration");
@@ -216,9 +217,12 @@ struct Decoder {
             if (video()) {
                 if (subtype != MFVideoFormat_NV12) continue;
             } else {
-                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16 ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) != 1 ||
-                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) != 48000) continue;
+                if (subtype != MFAudioFormat_PCM || MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_BITS_PER_SAMPLE, 0) != 16) continue;
+                // At 24 kHz and below it first offers stereo at twice the
+                // rate, in case the packets turn out to be HE-AAC. Before the
+                // first samples it then changes to what they are.
+                as_stored = MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_NUM_CHANNELS, 0) == track.channels &&
+                    MFGetAttributeUINT32(type.Get(), MF_MT_AUDIO_SAMPLES_PER_SECOND, 0) == track.rate;
             }
             if (track.stopped()) return E_ABORT;
             track.enter("SetOutputType");
@@ -277,6 +281,7 @@ struct Decoder {
             layout.copy(output, data, width, height);
             used += size_t(width) * height * 3 / 2;
         } else {
+            if (!as_stored) return reject("sound format");
             if (!n || n > remaining) return mismatch(remaining, n);
             memcpy(dest + used, data, n);
             used += n;
@@ -344,7 +349,7 @@ struct Decoder {
         enter("start of stream");
         if (track.stopped()) return E_ABORT;
         TRY(transform->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0));
-        auto block = [](size_t i) { return LONGLONG(i * 1024) * 10000000 / 48000; };
+        auto block = [this](size_t i) { return LONGLONG(i * packet_samples) * 10000000 / track.rate; };
         for (size_t i = 0; i <= track.count; ++i) {
             if (track.stopped()) return E_ABORT;
             if (i < track.count) {
@@ -386,7 +391,7 @@ struct Decoder {
 
 int decode(const Platform &api, uint16_t w, uint16_t h, Track track,
            void *output, OutputError *error) {
-    size_t bytes = w ? size_t(w)*h*3/2 : 1024*sizeof(int16_t);
+    size_t bytes = w ? size_t(w)*h*3/2 : packet_samples * track.channels * sizeof(int16_t);
     Decoder decoder{api, track, {}, Frames(track, output, bytes), static_cast<uint8_t *>(output),
                     bytes * (w ? track.shown : track.count), 0, w, h, error};
     const CLSID &cls = w ? __uuidof(CMSH264DecoderMFT) : __uuidof(CMSAACDecMFT);

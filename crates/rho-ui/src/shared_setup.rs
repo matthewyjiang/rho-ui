@@ -141,10 +141,8 @@ impl SharedSetup {
                 _subscriptions: [
                     cx.observe(rho_settings, |this: &mut Self, _, cx| this.follow(cx)),
                     // Their names and states show beside their settings.
-                    cx.observe(machines, |this: &mut Self, machines, cx| {
-                        let list = machines.read(cx);
-                        let listed = |id: &MachineId| list.iter().any(|machine| machine.id == *id);
-                        forget_lost(&mut this.leftovers, |id| !listed(id));
+                    cx.observe(machines, |this: &mut Self, _, cx| {
+                        this.forget_done(cx);
                         cx.notify();
                     }),
                 ],
@@ -219,6 +217,7 @@ impl SharedSetup {
             self.read(&machine, cx);
         }
         if moved {
+            self.forget_done(cx);
             cx.notify();
         }
     }
@@ -287,12 +286,29 @@ impl SharedSetup {
             Err(error) => Reach::Unreadable(plain(&error.to_string())),
         };
         let again = held.reading;
-        if !may_sync(&self.overview(cx)) {
-            // Over for good, whatever starts to sync later.
-            forget_lost(&mut self.leftovers, |_| true);
-        }
+        self.forget_done(cx);
         cx.notify();
         again
+    }
+
+    /// Drops what the last run left that is over: for good, whatever starts
+    /// to sync later.
+    fn forget_done(&mut self, cx: &App) {
+        if self.leftovers.is_empty() {
+            return;
+        }
+        let overview = self.overview(cx);
+        let lists = |among: &Overview, id: &MachineId| {
+            let mut machines = among.machines().iter();
+            machines.any(|machine| machine.id == *id)
+        };
+        let may_sync = may_sync(&overview);
+        forget_lost(&mut self.leftovers, |id| !may_sync || !lists(&overview, id));
+        let may_still = overview.without_stopped();
+        self.leftovers.retain(|left| match left {
+            Leftover::StillSyncing { machine, .. } => lists(&may_still, machine),
+            _ => true,
+        });
     }
 
     /// The connected machines whose Rho knows shared settings.
@@ -343,13 +359,12 @@ impl SharedSetup {
             }
             return reach;
         }
-        // Dialed again for as long as its network is gone, it is away.
-        let is_gone = machines.said_outage(machine).is_some();
         match machines.status(machine) {
-            Some(MachineStatus::Connecting) if is_gone => {
-                Reach::Asleep(self.last.get(machine).cloned())
+            None | Some(MachineStatus::Ready { .. }) => Reach::Loading,
+            // One dialed again after an outage that is said is away.
+            Some(MachineStatus::Connecting) if machines.said_outage(machine).is_none() => {
+                Reach::Loading
             }
-            None | Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) => Reach::Loading,
             Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Reach::NeedsUpdate,
             Some(_) => Reach::Asleep(self.last.get(machine).cloned()),
         }
@@ -360,19 +375,10 @@ impl SharedSetup {
         self.busy
     }
 
-    /// What isn't done, as `overview` has it: what the last run left, as long
-    /// as that holds, and what waits on a machine that syncs.
+    /// What isn't done, as `overview` has it: what the last run left, and
+    /// what waits on a machine that syncs.
     pub(crate) fn leftovers(&self, overview: &Overview) -> Vec<Leftover> {
-        let still_syncs = |id: &MachineId| {
-            let held = overview.machines().iter().find(|held| held.id == *id);
-            held.is_none_or(|held| held.reach.reading().is_none_or(Reading::is_syncing))
-        };
-        let holds = |left: &&Leftover| match left {
-            Leftover::StillSyncing { machine, .. } => still_syncs(machine),
-            Leftover::NothingRestored { .. } => may_sync(overview),
-            _ => true,
-        };
-        let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
+        let mut leftovers = self.leftovers.clone();
         if !overview.syncing().is_empty() && !self.busy {
             leftovers.extend(not_synced(self.waiting(&overview.without_stopped())));
         }
@@ -493,11 +499,11 @@ impl SharedSetup {
                 Some((machine, daemon, params))
             })
             .collect();
-        let asleep: Vec<MachineId> = overview
+        let passed_on: Vec<MachineId> = overview
             .syncing()
             .into_iter()
-            .filter(|syncing| !syncing.awake)
             .filter_map(|syncing| syncing.machine)
+            .filter(|machine| !restore.contains(machine))
             .collect();
         self.busy = true;
         self.leftovers.clear();
@@ -513,9 +519,9 @@ impl SharedSetup {
             let _ = this.update(cx, |this, cx| {
                 let told = |(_, _, stopped): &(_, _, _)| matches!(stopped, Ok(Stopped::Now { .. }));
                 if stopped.iter().any(told) {
-                    // They stop as they wake, so what they said before is no
-                    // part of a later setup.
-                    this.last.retain(|machine, _| !asleep.contains(machine));
+                    // Those that didn't answer stop as they wake, so what
+                    // they said before is no part of a later setup.
+                    this.last.retain(|machine, _| !passed_on.contains(machine));
                 }
                 this.leftovers.extend(partly_restored(&stopped, &overview));
                 for (machine, undo, stopped) in stopped {

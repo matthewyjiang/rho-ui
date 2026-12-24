@@ -177,6 +177,8 @@ pub enum Answers {
     /// `rho/shared/set`, carried out and answered once released, as by a
     /// daemon slow to get to it.
     SharedWrites,
+    /// `rho/shared/stop`, carried out once released, as over a slow link.
+    SharedStops,
     /// The answers to `rho/skills/delete`, whose skill is already gone.
     SkillDeletes,
     /// `rho/model/list`, read and answered once released, as when a

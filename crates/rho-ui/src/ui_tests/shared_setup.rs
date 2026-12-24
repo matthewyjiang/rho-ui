@@ -249,6 +249,33 @@ fn machines_are_compared_then_sync_then_stop() {
     assert_eq!(setting(&node0, PERMISSION_MODE), Some(mode("bypass")));
 }
 
+/// A machine whose network went is dialed again for as long as that lasts:
+/// the list says that it is away, not that it is being read.
+#[cfg(unix)]
+#[test]
+fn a_machine_whose_network_went_is_listed_as_away() {
+    let (local, there) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    let (_dir, _there, sshd, mut ui) =
+        super::reconnect::open_box_beside("shared-setup-network", local, there);
+    open_experimental(&mut ui);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("sync-settings-open");
+    ui.wait_until("box read", |window, _, _| {
+        tick(window, "sync-machine-box").1
+    });
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("box lost", |_, cx, app| super::reconnect::is_down(app, cx));
+    ui.cx.advance_clock(super::reconnect::PAST_A_MOMENT);
+    ui.wait_until("box away", |window, _, _| {
+        label_of(window, "sync-machine-box").as_deref() == Some("box, Unreachable")
+    });
+}
+
 /// A machine that syncs but sleeps isn't in the list of changes, so the
 /// question names it, with the settings it takes or asks about once it wakes.
 #[test]
@@ -300,8 +327,109 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
     });
 }
 
-/// A machine that was asleep when the others stopped is told so by them, so
-/// what it said before is no part of a later setup.
+/// While only a machine that sleeps still syncs, the switch stays on, and
+/// says why it can't stop that one now.
+#[test]
+fn a_machine_asleep_still_syncs_after_a_stop() {
+    let (local, mac) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    futures::executor::block_on(sync_both(&local, &mac));
+    let db = asleep(&local, &mac);
+    mac.pass_settings_to(&local);
+    let mut ui = open_knowing("shared-setup-still", local, &[("mac", None)], db);
+    open_experimental(&mut ui);
+    let says =
+        |window: &Window, says| label_of(window, "sync-settings-status").as_deref() == Some(says);
+    ui.wait_until("both syncing", |window, _, _| {
+        says(window, "Synced: workstation, mac")
+    });
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("mac alone syncing", |window, _, _| {
+        says(window, "mac is asleep and still syncs")
+    });
+    ui.settle();
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "confirm-ok"));
+        let why = label_of(window, "notice-words");
+        assert_eq!(
+            why.as_deref(),
+            Some("mac is asleep. Try again when it wakes.")
+        );
+        let switch = window.try_find("experimental-sync");
+        assert_eq!(switch.and_then(|switch| switch.checked()), Some(true));
+    });
+    shots(&mut ui, "asleep");
+}
+
+/// node0 is lost during the stop, so it still syncs, which the page says
+/// once.
+fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
+    let (local, node0) = two_in_bypass();
+    node0.pass_settings_to(&local);
+    let mut ui = open(name, local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.wait_until("both syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    });
+    node0.hold(Answers::SharedStops);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("node0 asked to stop", |_, _, _| {
+        node0.waiting(Answers::SharedStops) == 1
+    });
+    stop_node0(&mut ui, &node0);
+    ui.wait_until("node0 alone syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref()
+            == Some("node0 is stopped and still syncs")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+    (ui, node0)
+}
+
+/// Once it hears of the stop from another machine, nothing is left to say,
+/// though Rho UI hasn't reached it since.
+#[test]
+fn a_machine_lost_during_the_stop_stops_later() {
+    let (mut ui, node0) = lose_node0_during_the_stop("shared-setup-during");
+    ui.fake().pass_settings_to(&node0);
+    assert!(!node0.shares_settings());
+    node0.pass_settings_to(ui.fake());
+    ui.wait_until("no machine syncing", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+}
+
+/// One that is gone for good leaves nothing to say once it is unlinked and
+/// removed.
+#[test]
+fn a_machine_lost_during_the_stop_can_be_given_up() {
+    let (mut ui, node0) = lose_node0_during_the_stop("shared-setup-given-up");
+    ui.fake().unlink_from(&node0);
+    ui.wait_until("only why it wasn't stopped", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+            && is_visible(window, "sync-settings-left-node0")
+    });
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.machines.clear());
+    });
+    ui.wait_until("nothing left to say", |window, _, _| {
+        !is_visible(window, "sync-settings-left-node0")
+    });
+}
+
+/// A machine that was away when the others stopped still syncs until it
+/// hears of it from them, and the page says so. Then what it said before is
+/// no part of a later setup.
 #[test]
 fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     let (local, node0, lab) = (
@@ -318,6 +446,9 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
         futures::executor::block_on(sync_both(first, second));
     }
     node0.link_with(&lab);
+    for (from, to) in [(&lab, &local), (&lab, &node0), (&node0, &local)] {
+        from.pass_settings_to(to);
+    }
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
     open_experimental(&mut ui);
@@ -332,6 +463,15 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     ui.click("experimental-sync");
     ui.settle();
     ui.click("confirm-ok");
+    ui.wait_until("lab-gpu alone syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref()
+            == Some("lab-gpu is stopped and still syncs")
+    });
+    ui.fake().pass_settings_to(&lab);
+    assert!(!lab.shares_settings());
+    for (from, to) in [(&lab, ui.fake()), (&lab, &node0), (&node0, ui.fake())] {
+        from.pass_settings_to(to);
+    }
     ui.wait_until("no machine syncing", |window, _, _| {
         !is_visible(window, "sync-settings-status")
     });

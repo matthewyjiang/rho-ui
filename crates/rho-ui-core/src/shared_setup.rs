@@ -278,6 +278,8 @@ pub struct Syncing {
     pub name: String,
     /// Which of the person's machines it is, if it is one of them.
     pub machine: Option<MachineId>,
+    /// Its Rho.
+    pub daemon: DaemonId,
     /// Whether it answers now.
     pub awake: bool,
     writers: Vec<SharedWriter>,
@@ -371,6 +373,7 @@ impl Overview {
                 syncing.push(Syncing {
                     name: machine.name.clone(),
                     machine: Some(machine.id.clone()),
+                    daemon: writer.machine.clone(),
                     awake,
                     writers: vec![writer.clone()],
                 });
@@ -386,7 +389,7 @@ impl Overview {
         for writer in told {
             let known = syncing
                 .iter_mut()
-                .find(|known| known.writers.iter().any(|w| w.machine == writer.machine));
+                .find(|known| known.daemon == writer.machine);
             match known {
                 // One that slept may have started anew since it was read.
                 Some(known) if !known.awake && !known.writers.contains(writer) => {
@@ -401,6 +404,7 @@ impl Overview {
                         .iter()
                         .find(|machine| machine.daemon() == Some(&writer.machine))
                         .map(|machine| machine.id.clone()),
+                    daemon: writer.machine.clone(),
                     awake: false,
                     writers: vec![writer.clone()],
                 }),
@@ -437,16 +441,25 @@ impl Overview {
         })
     }
 
-    /// What to ask of each machine that syncs and answers, so that all stop:
-    /// they pass it on to those asleep. Links stay as they are, and so do the
-    /// settings, but on the machines of `restore`: they get back what they had
-    /// before they synced, except for what changed since.
+    /// What to ask of each machine that syncs and answers, so that all stop.
+    /// Each also passes it on to the others, as one may have fallen asleep
+    /// unnoticed. Links stay as they are, and so do the settings, but on the
+    /// machines of `restore`: they get back what they had before they synced,
+    /// except for what changed since. The stop isn't passed on to those, as
+    /// one that heard of it first would stop without its restore.
     pub fn stops(&self, restore: &[MachineId]) -> Vec<(MachineId, SharedStopParams)> {
         let syncing = self.syncing();
-        let asleep: Vec<SharedWriter> = syncing
+        let restores = |id: &MachineId| restore.contains(id);
+        // By its Rho, as one machine may be listed twice.
+        let left_out: BTreeSet<&DaemonId> = syncing
             .iter()
-            .filter(|machine| !machine.awake)
-            .flat_map(|machine| machine.writers.iter().cloned())
+            .filter(|syncing| syncing.machine.as_ref().is_some_and(restores))
+            .map(|syncing| &syncing.daemon)
+            .collect();
+        let passed_on: Vec<&SharedWriter> = syncing
+            .iter()
+            .filter(|syncing| !left_out.contains(&syncing.daemon))
+            .flat_map(|syncing| &syncing.writers)
             .collect();
         self.machines
             .iter()
@@ -454,9 +467,13 @@ impl Overview {
                 let Reach::Read(reading) = &machine.reach else {
                     return None;
                 };
-                let mut params = SharedStopParams::new(reading.setup.writer.clone()?);
-                params.undo = restore.contains(&machine.id) && reading.can_restore();
-                params.stop_others.clone_from(&asleep);
+                let own = reading.setup.writer.as_ref()?;
+                let mut params = SharedStopParams::new(own.clone());
+                params.undo = restores(&machine.id) && reading.can_restore();
+                let others = passed_on
+                    .iter()
+                    .filter(|other| other.machine != own.machine);
+                params.stop_others = others.map(|other| (*other).clone()).collect();
                 Some((machine.id.clone(), params))
             })
             .collect()

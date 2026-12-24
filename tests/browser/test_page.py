@@ -6,12 +6,15 @@ import io
 import json
 import random
 import re
+import shutil
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 from PIL import Image
 
 from page import Page, middle
+from rho import ROOT
 
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
 on_a_phone = pytest.mark.parametrize("computer", ["phone"], indirect=True)
@@ -101,6 +104,61 @@ def test_a_webp_draws_and_a_damaged_one_can_still_be_sent(page, machine, daemon)
     page.wait("the browser to refuse it", lambda: any("doesn't draw" in said for said in page.console))
     page.click("composer-send")
     page.wait("the message", lambda: daemon.prompts("tally") == 2)
+
+
+def test_a_video_in_a_reply_plays_seeks_and_pauses(page, machine, daemon):
+    clips, clip = ROOT / "crates/rho-ui-media/tests", machine.folder / "clip.mp4"
+    # A white bar goes from left to right in a second.
+    shutil.copy(clips / "bars.mp4", clip)
+    open_session(page)
+    daemon.reply(json.dumps("```video\nclip.mp4\n```"))
+    page.click("video-play")
+    page.wait("its end", lambda: page.find("video-replay"))
+    page.click("video-track")
+    page.wait("the picture halfway", lambda: page.find("video-resume") and bar(page) in (3, 4))
+    page.click("video-close")
+    page.wait("Play again", lambda: page.find("video-play"))
+    assert page.tab.locator("video").count() == 0, "the browser gets the clip back"
+
+    # Lasts 20 seconds.
+    shutil.copy(clips / "long.mp4", clip)
+    page.click("video-play")
+    page.click("video-pause")
+    page.wait("it to pause", lambda: page.find("video-resume"))
+
+    # Out of view it goes, though it would never end. Not while the last click
+    # was in its row, which is kept for that.
+    page.click("video-resume")
+    page.tab.locator("video").evaluate("video => video.loop = true")
+    page.click("composer")
+    daemon.reply(json.dumps("A line.\n\n" * 100))
+    page.wait("the browser to get it back", lambda: page.tab.locator("video").count() == 0)
+
+
+def test_a_playlist_named_as_a_video_loads_nothing_and_a_cut_off_video_says_so(page, machine, daemon):
+    segment, clip = urljoin(machine.url, "/segment.ts"), machine.folder / "clip.mp4"
+    clip.write_text(f"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\n{segment}\n#EXT-X-ENDLIST\n")
+    open_session(page)
+    daemon.reply(json.dumps("```video\nclip.mp4\n```"))
+    asked = []
+    page.tab.on("request", lambda request: asked.append(request.url))
+    page.click("video-play")
+    page.wait("Download", lambda: page.find("video-open"))
+    assert segment not in asked
+
+    # Its header, which is first, and none of its pictures.
+    whole = (ROOT / "crates/rho-ui-media/tests/long.mp4").read_bytes()
+    clip.write_bytes(whole[:whole.index(b"mdat") - 4])
+    page.click("video-close")
+    page.click("video-play")
+    page.wait("Download", lambda: page.find("video-open"))
+
+
+def bar(page):
+    """Which eighth of the video's picture is white."""
+    picture = page.picture("video-frame")
+    eighths = [picture.getpixel((picture.width * (2 * n + 1) // 16, picture.height // 2)) for n in range(8)]
+    return next((n for n, color in enumerate(eighths) if min(color) > 200), None)
 
 
 @on_each_computer

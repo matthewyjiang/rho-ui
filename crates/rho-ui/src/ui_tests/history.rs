@@ -103,7 +103,7 @@ pub(super) fn tap(ui: &mut Harness, id: &SharedString) {
 
 /// Moves the pointer onto element `id`, as before a click on what it
 /// shows on hover.
-fn hover(ui: &mut Harness, id: SharedString) {
+pub(super) fn hover(ui: &mut Harness, id: SharedString) {
     ui.act(|window, cx| {
         let center = window.find(id).bounds().center();
         window.pointer_move(center, None, cx);
