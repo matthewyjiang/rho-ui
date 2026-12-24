@@ -139,6 +139,57 @@ fn back_returns_to_the_same_linked_pr() {
     ui.shot("back");
 }
 
+/// The list folds merged and closed PRs under the open ones, folded at
+/// first; one opens from there, Back finds the fold as it was, and a
+/// search shows what it finds whole.
+#[test]
+fn done_prs_fold_under_the_open_ones() {
+    const MERGED: &str = "pr-github.com/acme/widgets#19";
+    let (mut ui, key) = open_pr_session("pr-done", None, |_, _| {});
+    ui.toggle_panel_key();
+    ui.click("open-surface-pull-request");
+    ui.wait_for_label("pr-empty", "No linked pull requests");
+    add_links(&ui, &key);
+    ui.wait_until("the open PRs over the fold", |window, _, _| {
+        is_visible(window, WIDGET) && is_visible(window, "pr-done")
+    });
+    ui.act(|window, _| {
+        assert_eq!(window.find("pr-done").expanded(), Some(false));
+        assert!(!is_visible(window, MERGED));
+        assert!(
+            window
+                .find("pr-github.com/acme/widgets#20")
+                .bounds()
+                .bottom()
+                < window.find("pr-done").bounds().top(),
+            "the fold is under the open PRs"
+        );
+    });
+    ui.shot("folded");
+    ui.click("pr-done");
+    ui.settle();
+    ui.wait_until("the merged PR", |window, _, _| {
+        is_visible(window, MERGED) && window.find("pr-done").expanded() == Some(true)
+    });
+    ui.shot("open");
+    ui.click(MERGED);
+    ui.wait_until("the merged PR's detail", |window, _, _| {
+        shows_pr(window, "Retire old flags")
+    });
+    ui.click("pr-back");
+    ui.wait_until("the fold still open", |window, _, _| {
+        is_visible(window, MERGED)
+    });
+    ui.click("pr-done");
+    ui.settle();
+    ui.wait_until("folded again", |window, _, _| !is_visible(window, MERGED));
+    ui.click("pr-search");
+    ui.act(|window, cx| window.input("flags", cx));
+    ui.wait_until("the search finds the merged PR", |window, _, _| {
+        is_visible(window, MERGED) && !is_visible(window, "pr-done")
+    });
+}
+
 fn add_links(ui: &Harness, key: &SessionKey) -> PullRequestId {
     let mut other = linked_pr(
         "github.com",

@@ -1,5 +1,6 @@
 //! The session's PRs, from the same snapshots as its sidebar mark. Only
-//! opening one asks for detail.
+//! opening one asks for detail. The list keeps merged and closed PRs in a
+//! fold under the open ones.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -14,10 +15,12 @@ use rho_ui_core::{PullRequestLinkOrigin, PullRequestRollup, PullRequestState, Pu
 use super::{header::full_name, *};
 use crate::{
     design::{CHROME, TOOL},
+    fold::Folding,
     machines::MachineId,
     pr_mark::state_shown,
     pull_requests::Choice,
     session_list::{Row, Status},
+    work::Disclosure,
 };
 
 pub(super) struct Overview {
@@ -25,6 +28,9 @@ pub(super) struct Overview {
     _events: Subscription,
     filters: Filters,
     board: bool,
+    /// Whether the list shows its merged and closed PRs. It lives as long
+    /// as its tab, as the Agents surface's finished part does.
+    done: Disclosure,
     page: PageScroll,
 }
 
@@ -156,6 +162,7 @@ impl Overview {
             _events: events,
             filters: Filters::default(),
             board: false,
+            done: Disclosure::Folded,
             page: PageScroll::new(cx.entity_id(), cx),
         }
     }
@@ -271,12 +278,28 @@ impl PullRequestSurface {
         let content = if rows.is_empty() {
             empty(&choices, &reading, &self.session.machine, cx)
         } else {
+            // A filter or a search shows its matches whole, as the board
+            // does: what it found doesn't hide in the fold.
+            let whole = overview.filters != Filters::default() || !query.is_empty();
             let list = if overview.board {
                 board(&rows, &self.under_way, cx)
-            } else {
+            } else if whole {
                 v_flex()
                     .px_2()
                     .children(rows.iter().map(|pr| card(pr, &self.under_way, cx)))
+                    .into_any_element()
+            } else {
+                let (open, done) = split_done(rows);
+                let done: Vec<_> = done
+                    .iter()
+                    .map(|pr| card(pr, &self.under_way, cx))
+                    .collect();
+                v_flex()
+                    .px_2()
+                    .children(open.iter().map(|pr| card(pr, &self.under_way, cx)))
+                    .when(!done.is_empty(), |list| {
+                        list.child(done_fold(done, overview.done, cx))
+                    })
                     .into_any_element()
             };
             overview
@@ -327,6 +350,73 @@ impl PullRequestSurface {
 fn agent_link(pr: &Choice<'_>) -> bool {
     pr.link
         .is_some_and(|link| link.watched || link.origin == PullRequestLinkOrigin::Agent)
+}
+
+/// Whether `pr` is done with: merged or closed.
+fn is_done(pr: &Choice<'_>) -> bool {
+    pr.summary.is_some_and(|summary| {
+        matches!(
+            summary.state,
+            PullRequestState::Merged | PullRequestState::Closed
+        )
+    })
+}
+
+/// `rows` parted into those still open, in their order, and those merged
+/// or closed, last updated first. One whose summary isn't read yet stays
+/// with the open ones.
+fn split_done<'a, 'b>(rows: Vec<&'b Choice<'a>>) -> (Vec<&'b Choice<'a>>, Vec<&'b Choice<'a>>) {
+    let (mut done, open): (Vec<_>, Vec<_>) = rows.into_iter().partition(|pr| is_done(pr));
+    // The forge's timestamps, which sort as text. Stable, so a tie keeps
+    // the list's order.
+    let updated = |pr: &Choice<'_>| pr.summary.map(|summary| summary.updated_at.clone());
+    done.sort_by_key(|pr| std::cmp::Reverse(updated(pr)));
+    (open, done)
+}
+
+/// "Done · 3": the list's merged and closed `rows`, folded under a button
+/// that opens and folds them, as `shows` says.
+fn done_fold(
+    rows: Vec<Div>,
+    shows: Disclosure,
+    cx: &Context<'_, PullRequestSurface>,
+) -> impl IntoElement {
+    let muted = cx.theme().muted_foreground;
+    let open = shows.is_open();
+    let label = format!("Done · {}", rows.len());
+    v_flex()
+        .pt_2()
+        .child(
+            h_flex().px_2().child(
+                Button::new("pr-done")
+                    .ghost()
+                    .small()
+                    // Its label over the rows' titles, past its padding.
+                    .ml_neg_2()
+                    .text_color(muted)
+                    .label(label)
+                    .child(
+                        Icon::new(if open {
+                            Lucide::ChevronDown
+                        } else {
+                            Lucide::ChevronRight
+                        })
+                        .xsmall()
+                        .opacity(0.7),
+                    )
+                    .aria_expanded(open)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(overview) = &mut this.overview {
+                            overview.done.toggle();
+                            cx.notify();
+                        }
+                    })),
+            ),
+        )
+        // Folded rows aren't drawn at all.
+        .child(Folding::new("pr-done-rows", shows, move |_, _| {
+            v_flex().children(rows).into_any_element()
+        }))
 }
 
 fn group(pr: &Choice<'_>) -> StatusGroup {
@@ -560,4 +650,95 @@ fn empty(
         .child(text)
         .children(update)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_ui_core::{PullRequestId, PullRequestRollup, PullRequestState, PullRequestSummary};
+
+    use super::{split_done, Choice};
+
+    /// Merged and closed PRs leave the open ones' order alone and fold
+    /// last updated first; one with no summary yet stays open.
+    #[test]
+    fn done_prs_part_from_the_open_ones() {
+        use PullRequestState::{Closed, Draft, Merged, Open};
+        // Each case: the rows in the list's order, as (number, state and
+        // when it was last updated, if its summary is read), then the
+        // open ones' numbers and the done ones'.
+        type Row = (u32, Option<(PullRequestState, &'static str)>);
+        type Case = (&'static str, Vec<Row>, &'static [u32], &'static [u32]);
+        let cases: [Case; 5] = [
+            ("none", vec![], &[], &[]),
+            (
+                "all open",
+                vec![(1, Some((Open, "a"))), (2, Some((Draft, "b"))), (3, None)],
+                &[1, 2, 3],
+                &[],
+            ),
+            (
+                "all done",
+                vec![(1, Some((Merged, "b"))), (2, Some((Closed, "c")))],
+                &[],
+                &[2, 1],
+            ),
+            (
+                "mixed",
+                vec![
+                    (1, Some((Merged, "2026-11-02T00:00:00Z"))),
+                    (2, Some((Open, "2026-11-01T00:00:00Z"))),
+                    (3, Some((Closed, "2026-11-03T00:00:00Z"))),
+                    (4, None),
+                    (5, Some((Merged, "2026-11-01T00:00:00Z"))),
+                ],
+                &[2, 4],
+                &[3, 1, 5],
+            ),
+            (
+                "a tie keeps the list's order",
+                vec![(1, Some((Closed, "a"))), (2, Some((Merged, "a")))],
+                &[],
+                &[1, 2],
+            ),
+        ];
+        for (case, rows, open, done) in cases {
+            let ids: Vec<_> = rows
+                .iter()
+                .map(|(number, _)| PullRequestId::new("github.com", "acme", "widgets", *number))
+                .collect();
+            let summaries: Vec<_> = rows
+                .iter()
+                .zip(&ids)
+                .map(|((_, read), id)| {
+                    read.map(|(state, updated)| {
+                        PullRequestSummary::new(
+                            id.clone(),
+                            "",
+                            "",
+                            state,
+                            PullRequestRollup::None,
+                            "",
+                            updated,
+                        )
+                    })
+                })
+                .collect();
+            let choices: Vec<_> = ids
+                .iter()
+                .zip(&summaries)
+                .map(|(id, summary)| Choice {
+                    id,
+                    summary: summary.as_ref(),
+                    link: None,
+                    trouble: None,
+                })
+                .collect();
+            let (got_open, got_done) = split_done(choices.iter().collect());
+            let numbers = |rows: Vec<&Choice<'_>>| -> Vec<u32> {
+                rows.iter().map(|pr| pr.id.number).collect()
+            };
+            assert_eq!(numbers(got_open), open, "{case}: open");
+            assert_eq!(numbers(got_done), done, "{case}: done");
+        }
+    }
 }
