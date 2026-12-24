@@ -287,8 +287,13 @@ impl ServerLink {
         &self,
         input: Vec<u8>,
         deadline: Option<Duration>,
+        on_restart: wire::OnRestart,
     ) -> Result<Vec<u8>, ScriptError> {
-        let url = self.url(wire::SCRIPT, &[]);
+        let query: &[_] = match on_restart {
+            wire::OnRestart::Waits => &[],
+            wire::OnRestart::Ends => &[("on_restart", "ends")],
+        };
+        let url = self.url(wire::SCRIPT, query);
         let target = Arc::clone(&self.target);
         let ran = async move {
             let (mut send, mut receive) = ws::open(&url, &target)

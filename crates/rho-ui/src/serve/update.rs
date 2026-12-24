@@ -73,7 +73,7 @@ enum Event {
     Restart { now: bool },
     /// The program installed was tried, to restart into it.
     Tried(Result<Tried, Failure>),
-    /// A script started or ended.
+    /// A script that a restart waits for started or ended.
     Scripts,
     /// The pages kept what they need, or took too long. `Err` says why the
     /// program tried can't take over after all.
@@ -101,7 +101,7 @@ struct Course {
     status: UpdateStatus,
     /// Whether the restart under way waits for no script.
     now: bool,
-    /// How many scripts run.
+    /// How many scripts run that a restart waits for.
     scripts: usize,
 }
 
@@ -255,7 +255,7 @@ impl Leaving {
 pub(super) struct Updates {
     status: Arc<watch::Sender<UpdateStatus>>,
     events: mpsc::UnboundedSender<Event>,
-    /// The scripts that run now.
+    /// The scripts that run now and that a restart waits for.
     pub(super) scripts: Count,
     /// The pages that a restart waits for.
     pages: Count,

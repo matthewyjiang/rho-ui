@@ -11,6 +11,7 @@ use crate::{
     daemon::{DaemonError, Start},
     link::{self, quote, Link, ScriptError},
     rho_install::find_rho_sh,
+    server::wire::OnRestart,
 };
 
 /// How long the setup script may take on the host. Over an ssh connection
@@ -57,8 +58,11 @@ pub(crate) struct Setup {
 pub(crate) async fn run(link: &Link, rho: &str, start: Start) -> Result<Setup, DaemonError> {
     let host = link.name();
     let script = setup_script(rho, start);
+    // Cut midway it leaves a daemon or none, and the next setup starts one.
+    // Where it hangs it runs again and again, so a restart that waited for
+    // it might never come.
     let stdout = link
-        .script(script.into_bytes(), Some(SETUP_DEADLINE))
+        .script(script.into_bytes(), Some(SETUP_DEADLINE), OnRestart::Ends)
         .await
         .map_err(|error| {
             let why = match error {

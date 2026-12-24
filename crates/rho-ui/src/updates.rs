@@ -76,6 +76,8 @@ pub(crate) enum Hold {
     Download,
     /// A sign-in under way in a page, which ends with its connection.
     SignIn,
+    /// A machine is being added, and isn't saved yet.
+    Machine,
     /// Something of these in another tab.
     OtherTab,
 }
@@ -227,6 +229,7 @@ impl Entry {
             Self::Held(Hold::Text) => "Restarts after you send or save".to_owned(),
             Self::Held(Hold::Download) => "Restarts after a download".to_owned(),
             Self::Held(Hold::SignIn) => "Restarts after a sign-in".to_owned(),
+            Self::Held(Hold::Machine) => "Restarts after a machine connects".to_owned(),
             Self::Held(Hold::OtherTab) => "Restarts after another tab".to_owned(),
             Self::RestartingNow => "Restarting Rho UI".to_owned(),
             Self::Held(Hold::Upload) => "Restarts after an upload".to_owned(),
