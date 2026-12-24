@@ -582,10 +582,10 @@ mod tests {
     /// A pull request several sessions have shows once: under the one whose
     /// branch it is, else the deepest, else the first to link it. It shows
     /// as the newest read of it says, whoever's that is, and of two as new
-    /// as the one that knows of a conflict.
+    /// as the one that knows of a conflict, unless the other's checks fail.
     #[test]
     fn a_shared_pull_request_belongs_to_one_session() {
-        use PullRequestRollup::{Passing, Pending};
+        use PullRequestRollup::{Failing, Passing, Pending};
         use PullRequestState::{Merged, Open};
         let tree = list().pr_tree(&id("lead"));
         let pr = summary("widgets", 1, Open, Passing, "2026-01-01T00:00:00Z");
@@ -652,7 +652,12 @@ mod tests {
             linking(vec![link_at(&pr, 1)])
         };
         let clean = Some(PullRequestMergeable::Clean);
-        for (rollup, mergeable) in [(Passing, None), (Passing, clean), (Pending, None)] {
+        for (rollup, mergeable, want) in [
+            (Passing, None, Urgency::Conflicting),
+            (Passing, clean, Urgency::Conflicting),
+            (Pending, None, Urgency::Conflicting),
+            (Failing, None, Urgency::Failing),
+        ] {
             for (one, other) in [("lead", "solo"), ("solo", "lead")] {
                 let sets = HashMap::from([
                     (id(one), read(rollup, mergeable)),
@@ -664,7 +669,7 @@ mod tests {
                 let prs = tree.pull_requests(|session| sets.get(session));
                 let urgency = prs[0].standing.urgency;
                 let case = (rollup, mergeable, one);
-                assert_eq!(urgency, Urgency::Conflicting, "{case:?}");
+                assert_eq!(urgency, want, "{case:?}");
             }
         }
     }
