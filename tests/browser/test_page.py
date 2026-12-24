@@ -450,6 +450,11 @@ def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
     page.wait("the address", lambda: (page.value("browser-url-field") or "").endswith("a"))
     assert page.value("browser-url-field") == "a"
 
+    page.composes_on("start", "b")
+    page.tap("browser-keyboard")
+    page.composes_on("bc", "end", "start", "go", "end")
+    typed("mat", "s3", "next", "la", "go")
+
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):
     page.open(network.url)

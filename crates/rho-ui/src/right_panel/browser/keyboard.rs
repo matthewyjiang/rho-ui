@@ -261,6 +261,10 @@ impl BrowserSurface {
         self.commit_composed(cx);
         if self.driving.keyboard.take().is_none() || !is_up() {
             self.driving.keyboard = Some(Typed::default());
+            // A word half composed in the address is no text for the page. Not
+            // only while `is_up`, which a word from a hardware or floating
+            // keyboard isn't.
+            end_composing();
             window.focus(&self.driving.focus, cx);
             // Within the tap: an iPhone shows it for nothing later.
             window.request_virtual_keyboard();
