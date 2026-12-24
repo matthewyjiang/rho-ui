@@ -48,6 +48,7 @@ use std::{
 use axum::{
     extract::Query,
     routing::{any, get},
+    serve::ListenerExt as _,
     Router,
 };
 use rho_ui_core::{
@@ -366,7 +367,14 @@ impl Server {
     async fn serve(&self, offer: Option<AppOffer>) -> std::io::Result<Option<Leaving>> {
         let listener = self.listener.try_clone()?;
         listener.set_nonblocking(true)?;
-        let listener = tokio::net::TcpListener::from_std(listener)?;
+        // Else the last piece of a message, such as a frame of the daemon's
+        // browser, can wait a round trip for the page's TCP to acknowledge
+        // the message before it.
+        let listener = tokio::net::TcpListener::from_std(listener)?.tap_io(|connection| {
+            if let Err(error) = connection.set_nodelay(true) {
+                say(format_args!("a connection may be slow: {error}"));
+            }
+        });
         let shared = state::Shared::open(Arc::clone(&self.pages));
         if let Err(why) = &shared {
             say(format_args!(
