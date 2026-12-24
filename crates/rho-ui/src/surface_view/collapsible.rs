@@ -180,6 +180,10 @@ impl SurfacePanel {
         let mut shown = std::mem::take(&mut self.sections);
         for details in sections(tree) {
             let target = &details.target;
+            // One section can be in several places, such as in two tabs.
+            if self.sections.contains_key(target) {
+                continue;
+            }
             let is_same =
                 !new_call || (before.get(target)).is_some_and(|was| details.is_same_row(was));
             let mut section = Section::new(details, cx);

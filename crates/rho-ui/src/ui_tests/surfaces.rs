@@ -161,7 +161,8 @@ fn a_board_lays_out_its_buttons_as_it_appears() {
 }
 
 /// An update to a nested question must not release the outer answer,
-/// even if the reader edited that answer's form in the meantime.
+/// even if the reader edited that answer's form in the meantime. Nor does an
+/// edit open what they shut, also not a section that is in two tabs.
 #[test]
 fn a_section_keeps_its_answer_until_its_own_update() {
     use rho_ui_core::fake_daemon::StreamPart;
@@ -180,10 +181,11 @@ fn a_section_keeps_its_answer_until_its_own_update() {
             {"id":"root","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"1. [Deploy?](https://example.org)","actions":["accept"],"content":"body","open":true},
             {"id":"accept","component":"Button","child":"yes","action":{"event":{"name":"deploy"}}},
             {"id":"yes","component":"Text","text":"Yes"},
-            {"id":"body","component":"Column","children":["notify","reject","more"]},
+            {"id":"body","component":"Column","children":["notify","reject","tabs"]},
             {"id":"notify","component":"CheckBox","label":"Notify","value":{"@path":"/notify"}},
             {"id":"reject","component":"Button","child":"no","action":{"event":{"name":"cancel"}}},
             {"id":"no","component":"Text","text":"No"},
+            {"id":"tabs","component":"Tabs","tabs":[{"title":"All","child":"more"},{"title":"New","child":"more"}]},
             {"id":"more","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Logs","content":"log","open":true},
             {"id":"log","component":"Text","text":"Initial"}
         ]}}
@@ -196,7 +198,10 @@ fn a_section_keeps_its_answer_until_its_own_update() {
     ui.wait_for_daemon("the answer arrived", |fake| {
         fake.surface_actions(&session).len() == 1
     });
+    let more = control("plan", "more");
+    ui.act(|w, cx| w.click(more.clone(), cx));
     ui.act(|w, cx| w.click(control("plan", "notify"), cx));
+    ui.act(|w, _| assert_eq!(w.find(more.clone()).expanded(), Some(false)));
     ui.fake().stream(
         &session,
         StreamPart::Surface("logs", "plan", &[update("log", "Updated")]),

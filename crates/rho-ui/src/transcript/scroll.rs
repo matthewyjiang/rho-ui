@@ -232,7 +232,7 @@ impl Scroll {
         }
         self.busy.set(true);
         let all = 0..self.heights.borrow().len();
-        if self.is_scrolled_up(cx) && self.keep_first(cx) {
+        if self.is_read(cx) && self.keep_first(cx) {
             self.remeasure(all, cx);
         } else {
             self.heights.borrow_mut().remeasure(all);
