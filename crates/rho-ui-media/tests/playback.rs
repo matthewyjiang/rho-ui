@@ -2,6 +2,7 @@
 //! is white, others black), 8 Hz. Each 6000-sample mono period starts with
 //! 3000 samples of half-scale sine at 400 + 320*frame Hz, then silence.
 //! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
+//! `long.mp4`, for `rho-ui`'s tests: 20 s of white in silence, encoded alike.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
 use rho_ui_media::{progress, reserve, Clip, Error, INPUT_LIMIT};
 use std::io::Write as _;

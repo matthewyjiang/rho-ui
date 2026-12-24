@@ -99,7 +99,7 @@ fn last_letter(ui: &mut Harness, last: usize) -> Option<Point<Pixels>> {
     (end.y < ui.bounds_of("composer-send").top() - px(60.)).then_some(end)
 }
 
-fn wheel(ui: &mut Harness, pixels: f32) {
+pub(super) fn wheel(ui: &mut Harness, pixels: f32) {
     ui.act(|window, cx| turn_wheel(pixels, window, cx));
 }
 
@@ -153,7 +153,12 @@ fn click_at(ui: &mut Harness, at: Point<Pixels>, modifiers: Modifiers) {
     clicks_at(ui, at, modifiers, 1);
 }
 
-fn clicks_at(ui: &mut Harness, at: Point<Pixels>, modifiers: Modifiers, click_count: usize) {
+pub(super) fn clicks_at(
+    ui: &mut Harness,
+    at: Point<Pixels>,
+    modifiers: Modifiers,
+    click_count: usize,
+) {
     ui.act(|window, cx| {
         let down = MouseDownEvent {
             button: MouseButton::Left,
@@ -674,12 +679,12 @@ fn a_selection_keeps_its_ends_past_either_edge() {
             && matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.id() == "r7")
     });
     ui.load_whole_history();
-    let replies: Vec<_> = {
-        let session = ui.session();
-        let entries = session.entries().iter().enumerate();
-        let replies = entries.filter(|(_, entry)| matches!(entry, Entry::Agent(_)));
-        replies.map(|(ix, _)| format!("reply-{ix}-text")).collect()
-    };
+    let session = ui.session();
+    let entries = session.entries().iter().enumerate();
+    let replies: Vec<_> = entries
+        .filter(|(_, entry)| matches!(entry, Entry::Agent(_)))
+        .map(|(ix, _)| format!("{}-text", ui.entry_id("reply", ix)))
+        .collect();
     let bounds = |ui: &mut Harness, reply: &str| {
         let id = SharedString::from(reply.to_owned());
         let mut bounds = None;

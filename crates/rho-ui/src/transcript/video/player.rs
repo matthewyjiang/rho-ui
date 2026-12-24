@@ -102,6 +102,18 @@ impl Player {
         .detach();
     }
 
+    /// Pauses it if it plays or is about to; whether it did.
+    pub(super) fn pause(&self) -> bool {
+        let plays = matches!(
+            self.output.snapshot().state,
+            State::Playing | State::Preparing
+        );
+        if plays {
+            self.output.pause();
+        }
+        plays
+    }
+
     fn same_frame(&self, a: usize, b: usize) -> bool {
         let pixels = |s| self.clip.at(s).expect("clamped to the clip").nv12.as_ptr();
         pixels(a) == pixels(b)

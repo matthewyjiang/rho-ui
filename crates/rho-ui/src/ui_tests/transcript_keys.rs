@@ -157,9 +157,9 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     };
     // The headers on screen, and where.
     let headers = |ui: &mut Harness| -> Vec<(usize, Pixels)> {
+        let ids: Vec<_> = (0..12).map(|turn| ui.header_id(turn)).collect();
         let shown = ui.cx.update_window(ui.window, |_, window, _| {
-            let shown = (0..12).filter_map(|turn| {
-                let id = SharedString::from(format!("worked-{turn}"));
+            let shown = ids.into_iter().enumerate().filter_map(|(turn, id)| {
                 is_visible(window, id.clone()).then(|| (turn, window.find(id).bounds().top()))
             });
             shown.collect()
@@ -191,7 +191,10 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     assert!(!scrolled(&mut ui), "the composer's own text scrolls");
 
     tab_to(&mut ui, "transcript");
-    let last = |ui: &mut Harness| headers(ui).last().map(|(turn, _)| format!("worked-{turn}"));
+    let last = |ui: &mut Harness| {
+        let (turn, _) = *headers(ui).last()?;
+        Some(ui.header_id(turn).to_string())
+    };
     let end = last(&mut ui);
     assert_eq!(highlighted(&mut ui), end);
     press(&mut ui, "pageup");

@@ -106,14 +106,19 @@ fn a_long_session_pages_in_its_older_history_as_it_scrolls_up() {
 /// older history doesn't change.
 pub(super) fn places(ui: &mut Harness) -> BTreeMap<usize, Pixels> {
     let entries = ui.session().entries().len();
+    let ixs = ui.on_transcript(|transcript| {
+        (0..entries)
+            .map(|entry| transcript.ix(entry))
+            .collect::<Vec<_>>()
+    });
     let mut places = BTreeMap::new();
     ui.act(|window, _| {
         let top = window.find("transcript").bounds().top();
-        for ix in 0..entries {
+        for ix in ixs {
             for id in ["user", "reply", "step"].map(|kind| format!("{kind}-{ix}")) {
                 let row = window.try_find(SharedString::from(id));
                 if let Some(row) = row.filter(gpui_kit::test::ElementSnapshot::visible) {
-                    places.insert(entries - ix, row.bounds().top() - top);
+                    places.insert(entries - ix.now, row.bounds().top() - top);
                 }
             }
         }
@@ -173,6 +178,12 @@ pub(super) fn open_paused(name: &'static str, script: Script) -> Harness {
             ..script
         },
     );
+    open_old_paused(&mut ui);
+    ui
+}
+
+/// Opens "old" at its start, with no page landing until one is asked for.
+pub(super) fn open_old_paused(ui: &mut Harness) {
     // A glide would go on by the clock.
     ui.cx.update(|cx| {
         let mut settings = cx.global::<Settings>().clone();
@@ -191,7 +202,17 @@ pub(super) fn open_paused(name: &'static str, script: Script) -> Harness {
         is_visible(window, "older-history-retry")
     });
     ui.fake().history_pages(HistoryPages::Served);
-    ui
+}
+
+/// Lands the next page of older history, with no other on its way.
+pub(super) fn land_page(ui: &mut Harness) {
+    let app = ui.app.clone();
+    let had = ui.session().entries().len();
+    ui.act(|window, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.update(cx, |view, cx| view.land_pages(1, window, cx));
+    });
+    assert!(ui.session().entries().len() > had, "a page landed");
 }
 
 /// Checks that what is on screen moves by as much as the user scrolls in
@@ -467,7 +488,7 @@ fn a_reply_that_wraps_anew_keeps_what_is_under_it() {
         Scrolls::Wheel(60.).go(window, cx);
     });
     ui.settle();
-    let prompt = SharedString::from(format!("user-{prompt}"));
+    let prompt = ui.entry_id("user", prompt);
     // Where the prompt starts, while it is in view.
     let top = |ui: &mut Harness| {
         let mut top = None;
@@ -674,7 +695,8 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     ui.fake().release(Answers::HistoryPages);
     ui.load_whole_history();
     ui.frame();
-    let header = ui.label("worked-0").unwrap_or_default();
+    let header = ui.header_id(0);
+    let header = ui.label(header).unwrap_or_default();
     assert!(
         header.starts_with("Working for"),
         "the turn's header: {header}"
