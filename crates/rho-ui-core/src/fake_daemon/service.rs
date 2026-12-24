@@ -62,7 +62,7 @@ use rho_protocol::{
     SyncExportParams, SyncExportResponse, SyncImportKeysParams, SyncImportKeysResponse,
     SyncRecipientParams, SyncRecipientResponse, SyncRevertParams, SyncRevertResponse,
     SyncStatusParams, SyncStatusResponse, ToolKind, ToolOutputGone, ToolStatus, TurnOutcome,
-    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, WorktreeVerdict, PROTOCOL_VERSION,
+    UnsteerOutcome, WorktreePruneParams, WorktreePruneResponse, PROTOCOL_VERSION,
 };
 
 use rho_protocol::{
@@ -89,10 +89,24 @@ use super::{
     runtimes::{self, Antigravity, RuntimeMethods},
     secrets::StoredSecretCopies,
     shell_card, shell_output,
-    started::{StartedChange, StartedInheritance},
-    steers, surface, Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists,
-    Settings, Started, State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
+    started::{StartedChange, StartedInheritance, StartedRuntimes},
+    steers, surface,
+    worktrees::WorktreeMethods,
+    Card, FakeSession, Holders, JobLists, Prompter, SavedReplay, SessionLists, Settings, Started,
+    State, Turn, AGENTS_SESSION, AGENTS_SESSION_TITLE, KEY_AUTH, TOOL_IMAGE,
 };
+
+/// The features every fake daemon names, whatever its script.
+const ALWAYS_NAMED: [DaemonFeature; 8] = [
+    DaemonFeature::EntryCursors,
+    DaemonFeature::SetupModels,
+    DaemonFeature::StartedSessionReasoning,
+    DaemonFeature::ReplayWindows,
+    DaemonFeature::DeferredToolOutput,
+    DaemonFeature::ToldStarter,
+    DaemonFeature::MessageOrigins,
+    DaemonFeature::SessionSeen,
+];
 
 #[derive(Debug)]
 pub(super) struct Fake {
@@ -102,6 +116,9 @@ pub(super) struct Fake {
     /// Changes at each restart and stop; every connection ends then, as
     /// a daemon restarting or stopping closes them.
     pub(super) closed: tokio::sync::watch::Sender<()>,
+    /// Changes at each crash, which drops every connection as it is, with
+    /// the calls it has yet to answer.
+    pub(super) crashed: tokio::sync::watch::Sender<()>,
     /// The job list, published again whenever a change to the state
     /// changes it, for the clients that follow it.
     pub(super) jobs: tokio::sync::watch::Sender<Arc<JobListResponse>>,
@@ -146,10 +163,13 @@ impl Fake {
         self.closed.send_replace(());
     }
 
-    /// Closes every connection without a word.
+    /// Drops every connection without a word, nor an answer to what it was
+    /// asked; no client follows a session any more.
     pub(super) fn crash(&self) {
-        self.lock().ending = None;
-        self.closed.send_replace(());
+        self.crashed.send_replace(());
+        for session in self.lock().sessions.values_mut() {
+            session.publishers.clear();
+        }
     }
 
     /// Stops, as `rho/daemon/stop` asks.
@@ -584,7 +604,7 @@ fn agents_turn(
     let parent = params.session.as_str();
     state
         .start_session(
-            parent,
+            Some(parent),
             AGENTS_SESSION,
             AGENTS_SESSION_TITLE,
             Started::Working,
@@ -1280,7 +1300,7 @@ impl Service for Fake {
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
         }
-        features.extend([DaemonFeature::EntryCursors, DaemonFeature::SetupModels]);
+        features.extend(ALWAYS_NAMED);
         if state.uploads.is_some() {
             features.extend([
                 DaemonFeature::SessionUploads,
@@ -1291,16 +1311,19 @@ impl Service for Fake {
         if state.steers.reads_attachments() {
             features.insert(DaemonFeature::SteerAttachments);
         }
-        state.add_started_features(&mut features);
+        if state.started_runtimes == StartedRuntimes::Any {
+            features.insert(DaemonFeature::StartedSessionRuntimes);
+        }
+        if state.started_inheritance == StartedInheritance::Live {
+            features.insert(DaemonFeature::StartedSessionsInherit);
+        }
         state.runtimes.add_features(&mut features);
-        features.insert(DaemonFeature::ReplayWindows);
-        features.insert(DaemonFeature::DeferredToolOutput);
-        features.insert(DaemonFeature::ToldStarter);
+        if state.worktree_dir.methods == WorktreeMethods::Served {
+            features.insert(DaemonFeature::WorktreeDelete);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
-        features.insert(DaemonFeature::MessageOrigins);
-        features.insert(DaemonFeature::SessionSeen);
         if state.secrets.copies == StoredSecretCopies::Served {
             features.insert(DaemonFeature::StoredMcpSecrets);
         }
@@ -1866,9 +1889,9 @@ impl Service for Fake {
         Ok((response, subscription))
     }
 
-    /// Follows a subagent's session while its run is under way; any other
-    /// session, and one whose run ended, counts as unloaded: it replays,
-    /// then the observe ends.
+    /// Follows a session while a turn of it runs, a subagent's run
+    /// included; any other counts as unloaded: it replays, then the observe
+    /// ends.
     async fn observe_session_query(
         &self,
         query: SessionObserveQuery,
@@ -1877,7 +1900,7 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
-        let loaded = session.subagent && session.turn.is_some();
+        let loaded = session.turn.is_some();
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
@@ -2535,7 +2558,13 @@ impl Service for Fake {
         &self,
         params: SessionTreeParams,
     ) -> Result<SessionTreeResponse, RpcError> {
-        self.lock().session_tree(&params)
+        let (answer, wait) = {
+            let mut state = self.lock();
+            let answer = state.session_tree(&params);
+            (answer, state.answer_holds.of(Answers::Trees).arrive())
+        };
+        hold::released(wait).await?;
+        answer
     }
 
     async fn preview_session_rewind(
@@ -2607,12 +2636,11 @@ impl Service for Fake {
         params: WorktreePruneParams,
     ) -> Result<WorktreePruneResponse, RpcError> {
         let mut state = self.lock();
-        let worktrees = state.session_worktrees.clone();
-        if !params.dry_run {
-            state
-                .session_worktrees
-                .retain(|report| !matches!(report.verdict, WorktreeVerdict::Merged { .. }));
-        }
+        let worktrees = if params.dry_run {
+            state.worktree_dir.reports()
+        } else {
+            state.worktree_dir.prune()
+        };
         Ok(WorktreePruneResponse { worktrees })
     }
 
@@ -2924,6 +2952,60 @@ impl SettingsService for Fake {
     ) -> Result<rho_protocol::PromptTemplatesFileDeleteResponse, RpcError> {
         self.global_file_write().await?;
         self.lock().global_files.delete_template(&params)
+    }
+
+    async fn list_model_prompts(
+        &self,
+        _: rho_protocol::ModelPromptsListParams,
+    ) -> Result<rho_protocol::ModelPromptsListResponse, RpcError> {
+        self.lock().global_files.list_model_prompts()
+    }
+
+    async fn write_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileSetParams,
+    ) -> Result<rho_protocol::ModelPromptsFileSetResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.set_model_prompt(params)
+    }
+
+    async fn delete_model_prompt_file(
+        &self,
+        params: rho_protocol::ModelPromptsFileDeleteParams,
+    ) -> Result<rho_protocol::ModelPromptsFileDeleteResponse, RpcError> {
+        self.global_file_write().await?;
+        self.lock().global_files.delete_model_prompt(&params)
+    }
+
+    async fn list_skills(
+        &self,
+        params: rho_protocol::SkillsListParams,
+    ) -> Result<rho_protocol::SkillsListResponse, RpcError> {
+        self.lock().skills.list(&params)
+    }
+
+    async fn read_skill_file(
+        &self,
+        params: rho_protocol::SkillsFileGetParams,
+    ) -> Result<rho_protocol::SkillsFileGetResponse, RpcError> {
+        self.lock().skills.get(&params)
+    }
+
+    async fn write_skill_file(
+        &self,
+        params: rho_protocol::SkillsFileSetParams,
+    ) -> Result<rho_protocol::SkillsFileSetResponse, RpcError> {
+        self.lock().skills.set(params)
+    }
+
+    async fn delete_skill(
+        &self,
+        params: rho_protocol::SkillsDeleteParams,
+    ) -> Result<rho_protocol::SkillsDeleteResponse, RpcError> {
+        let deleted = self.lock().skills.delete(&params);
+        let wait = self.lock().answer_holds.of(Answers::SkillDeletes).arrive();
+        hold::released(wait).await?;
+        deleted
     }
 
     async fn list_models(&self, _: ModelListParams) -> Result<ModelWatch, RpcError> {

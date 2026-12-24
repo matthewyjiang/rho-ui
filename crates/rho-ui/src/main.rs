@@ -223,6 +223,10 @@ fn bind_app_keys(cx: &mut App) {
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
         shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
         shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
+        // Only where a session has the keyboard: a terminal beside it takes
+        // these keys itself.
+        shortcut("alt-up", PreviousTurn, Some("SessionView"), cx),
+        shortcut("alt-down", NextTurn, Some("SessionView"), cx),
     ]);
 }
 
@@ -247,6 +251,10 @@ gpui_kit::actions!(
         CycleStreaming,
         /// Find text in the focused session's transcript.
         FindInTranscript,
+        /// Go to the turn before the one on screen.
+        PreviousTurn,
+        /// Go to the turn after the one on screen.
+        NextTurn,
         /// Find the saved sessions whose conversation holds some text.
         SearchSessions,
         /// Open settings.
@@ -379,6 +387,7 @@ gpui_kit::assets::icon_assets!(
         // The folder chooser's messages: no match, a machine away.
         SearchX,
         Unplug,
+        MousePointer2,
         // The A2UI basic catalog's icons, for surfaces (`surface_view.rs`).
         BellOff,
         CalendarDays,
@@ -741,6 +750,7 @@ fn init(cx: &mut App, db: &StateDb) {
     project_picker::init(cx);
     row_keys::init(cx);
     scroll_keys::init(cx);
+    transcript::turn_rail::init(cx);
     right_panel::bind_pull_request_keys(cx);
     right_panel::bind_files_keys(cx);
     themes::install(cx);

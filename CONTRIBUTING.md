@@ -20,7 +20,7 @@ Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rh
 ## Pull requests
 
 - Use [Conventional Commits](https://www.conventionalcommits.org/) for the PR title and commits: `type(scope): description`, on one line with no body. Types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`. Description is imperative and lowercase, with no trailing period.
-- Fill in the pull request template. It asks about screenshots, the state database and docs.
+- Fill in the pull request template. It asks about screenshots, the state database, docs and Rho's terminal UI.
 - If an AI made the change, end the PR body with one factual line naming the model and harness. If several models were used, name each one and what it did.
 - Before a code PR, run these. Title or body-only updates do not need a rebuild.
 

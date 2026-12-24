@@ -122,6 +122,7 @@ mod reports;
 mod runtime_sign_in;
 mod search;
 mod seen;
+mod skills;
 mod sync_secrets;
 mod tool_output;
 mod tree;
@@ -164,7 +165,7 @@ pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
 pub use tool_output::OutputError;
 pub use tree::{RewindPreview, TreeError};
-pub use worktrees::ReportedWorktree;
+pub use worktrees::{FolderSizes, ReportedWorktree};
 
 /// How to reach the daemon.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -255,6 +256,10 @@ pub enum Start {
 /// Why the daemon could not be reached, or refused a request.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DaemonError {
+    /// A failure specific to reaching a machine over SSH, directly or through `rho-ui serve`.
+    #[cfg(feature = "ssh")]
+    #[error(transparent)]
+    Ssh(crate::SshFailure),
     /// The requested session no longer exists on this daemon.
     #[error("{0}")]
     SessionMissing(String),

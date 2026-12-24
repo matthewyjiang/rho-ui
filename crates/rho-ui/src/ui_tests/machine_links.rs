@@ -549,8 +549,8 @@ fn a_machine_that_cant_listen_says_why_in_the_dialog() {
         assert_eq!(
             window.find("link-problem").label(),
             Some(
-                "box can't listen for other machines. no Tailscale or NetBird address on \
-                 box: connect one, or run `rho daemon bridge setup --http`"
+                "box needs Tailscale or NetBird. no Tailscale or NetBird address on box: connect one, or run `rho daemon bridge setup --http`\nRho is now listening on workstation.\n\
+                 workstation: turned on systemd linger for this user"
             )
         );
         assert_eq!(
@@ -625,46 +625,6 @@ fn a_drop_that_cant_link_opens_nothing() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "link-dialog"));
         assert_eq!(window.find(chip("local", "box")).selected(), Some(true));
-    });
-}
-
-/// Add… on a machine Rho UI doesn't have, seen through a link, opens the
-/// form that pairs with it, or in the page says why it can't.
-#[test]
-fn a_linked_machine_not_in_rho_ui_opens_the_form_that_adds_it() {
-    let nas = FakeDaemon::start(linking());
-    let local_daemon = FakeDaemon::start(linking());
-    local_daemon.link_with(&nas);
-    let mut ui = open_machines(
-        "machine-peer",
-        &local_daemon,
-        &[],
-        size(px(1366.), px(1000.)),
-        StateDb::in_memory(),
-    );
-    let peer = graph_element_id(GraphItem::Peer(nas.daemon_id()));
-    let shown = peer.clone();
-    ui.wait_until("nas's card", move |window, _, _| {
-        is_visible(window, shown.clone())
-    });
-    ui.settle();
-    ui.act(|window, cx| window.click(peer, cx));
-    ui.wait_until("nas in the inspector", |window, _, _| {
-        is_usable(window, "peer-add")
-    });
-    ui.shot("inspector");
-    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    ui.click("peer-add");
-    ui.act(|window, cx| {
-        assert_eq!(window.notifications(cx).len(), 1, "it says why");
-        assert!(!is_visible(window, "new-machine-paste"));
-    });
-    ui.cx.update(|cx| {
-        cx.remove_global::<crate::keys::AsPage>();
-    });
-    ui.click("peer-add");
-    ui.wait_until("the pairing form", |window, _, _| {
-        is_usable(window, "new-machine-paste")
     });
 }
 

@@ -3,7 +3,8 @@
 //! of the turns before them as the user nears the top of what is loaded.
 //! What needs a message that isn't loaded yet pages back until it is: find
 //! searches the whole session, a search across sessions jumps to its
-//! match, and a cancelled edit lands where the user was.
+//! match, a cancelled edit lands where the user was, and the turn rail and
+//! its commands go to a turn.
 
 use gpui_kit::{Context, ListOffset, SharedString, Window};
 use rho_ui_core::{Earlier, Entry, HistoryError, HistoryPage};
@@ -56,7 +57,18 @@ enum Seek {
     /// Where a cancelled edit lands ([`SessionView::land_history`]), until
     /// its row is loaded, waiting at the top as a hit does.
     Land(Viewport),
+    /// The turn the transcript goes to ([`Transcript::sought_turn`]), until
+    /// its prompt is loaded or the transcript calls it off. What the user
+    /// reads stays meanwhile. Each page that came was twice as large as the
+    /// one before.
+    ///
+    /// [`Transcript::sought_turn`]: crate::transcript::Transcript::sought_turn
+    Turn { pages: u32 },
 }
+
+/// How much more than a usual page the first one on the way to a turn holds,
+/// in doublings.
+const FIRST_DOUBLINGS: u32 = 2;
 
 impl Seek {
     /// Whether it holds the transcript at the top until it jumps.
@@ -112,9 +124,13 @@ impl SessionView {
             Fetch::Idle | Fetch::Moved(_) => {}
         }
         self.paging.fetch = Fetch::Fetching;
+        let asked = match self.paging.seek {
+            Some(Seek::Turn { pages }) => through.enlarged(FIRST_DOUBLINGS + pages),
+            _ => through.clone(),
+        };
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
         cx.spawn_in(window, async move |this, cx| {
-            let page = daemon.history(&id, &through).await;
+            let page = daemon.history(&id, &asked).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.older_arrived(through, page, window, cx);
             });
@@ -159,6 +175,9 @@ impl SessionView {
             Err(HistoryError::Moved) => Fetch::Moved(through),
             Err(HistoryError::Daemon(_)) => Fetch::Failed,
         };
+        if matches!(self.paging.fetch, Fetch::Failed) {
+            self.give_up_turn();
+        }
         self.sync_older(cx);
         self.seek_older(window, cx);
         cx.notify();
@@ -202,9 +221,45 @@ impl SessionView {
                     Some(Seek::Land(viewport))
                 }
             }
+            Some(Seek::Turn { pages }) => {
+                self.transcript.land_sought(self.session.entries());
+                if whole {
+                    self.give_up_turn();
+                }
+                if self.transcript.sought_turn().is_some() {
+                    Some(Seek::Turn { pages: pages + 1 })
+                } else {
+                    self.find_wants_history(cx).then_some(Seek::Find)
+                }
+            }
             None => None,
         };
         self.page_older(window, cx);
+    }
+
+    /// Pages back until the prompt of the turn the transcript goes to is
+    /// loaded, if it isn't.
+    pub(super) fn seek_turn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.transcript.sought_turn().is_none() {
+            return;
+        }
+        if self.session.earlier().is_none() {
+            self.give_up_turn();
+            return;
+        }
+        self.paging.seek = Some(Seek::Turn { pages: 0 });
+        if matches!(self.paging.fetch, Fetch::Failed) {
+            self.paging.fetch = Fetch::Idle;
+            self.sync_older(cx);
+        }
+        self.page_older(window, cx);
+    }
+
+    /// The turn sought can't be loaded.
+    fn give_up_turn(&self) {
+        if self.transcript.sought_turn().is_some() {
+            self.transcript.call_off_jump();
+        }
     }
 
     /// Whether find has a query, which wants every page, and pages are
@@ -275,9 +330,10 @@ impl SessionView {
 
     /// The find bar's query changed: with one, find pages in the whole
     /// session; without, it stops. It replaces a search's jump, as the
-    /// user's own query replaces the search's, but not an edit's landing.
+    /// user's own query replaces the search's, but not an edit's landing
+    /// or the way to a turn, after which it goes on.
     pub(super) fn seek_find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !matches!(self.paging.seek, Some(Seek::Land(_))) {
+        if !matches!(self.paging.seek, Some(Seek::Land(_) | Seek::Turn { .. })) {
             self.paging.seek = self.find_wants_history(cx).then_some(Seek::Find);
         }
         self.page_older(window, cx);
@@ -301,8 +357,13 @@ impl SessionView {
 
     /// What the find bar says while it pages in older history: how far
     /// back it reached, or that a page failed there.
-    pub(super) fn find_progress(&self) -> Option<Progress> {
-        let paging = matches!(self.paging.seek, Some(Seek::Find | Seek::Hit(_)));
+    pub(super) fn find_progress(&self, cx: &Context<'_, Self>) -> Option<Progress> {
+        let paging = match self.paging.seek {
+            Some(Seek::Find | Seek::Hit(_)) => true,
+            // Find goes on once the turn is there.
+            Some(Seek::Turn { .. }) => self.find_wants_history(cx),
+            Some(Seek::Land(_)) | None => false,
+        };
         if !paging || self.session.earlier().is_none() {
             return None;
         }

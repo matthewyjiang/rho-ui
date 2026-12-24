@@ -72,6 +72,71 @@ fn video_in_a_reply() {
     ui.shot("missing");
 }
 
+/// A video whose row a selection keeps drawn out of view pauses there, and
+/// plays on from there once it is back.
+#[test]
+fn a_video_pauses_out_of_view() {
+    /// 20 s of white in silence, encoded as `bars.mp4`: far from its end when
+    /// it leaves the view, however slow the machine.
+    const LONG: &[u8] = include_bytes!("../../../rho-ui-media/tests/long.mp4");
+    let _guard = MEDIA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    start_decoder();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    std::fs::write(folder.join("bars.mp4"), LONG).unwrap();
+    let daemon = FakeDaemon::start(Script::default());
+    keep(&daemon, &["s1"]);
+    let mut ui = Harness::open_with(
+        "video-held",
+        daemon.target(),
+        Some(daemon),
+        Machines {
+            dir: Some(LaunchDir::Given(folder)),
+            ..Machines::default()
+        },
+    );
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("stream", |s| s.state() != &RunState::Idle);
+    let reply = format!("{REPLY}\n\n{}", "Under the video.\n\n".repeat(400));
+    let reply = reply.trim_end();
+    ui.fake()
+        .stream(&SessionId::from("new-1"), StreamPart::Done(reply));
+    ui.wait_for_session("the reply", |s| s.state() == &RunState::Idle);
+    ui.settle();
+    let to_top = |ui: &mut Harness| {
+        let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
+        ui.cx
+            .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
+        ui.settle();
+    };
+    to_top(&mut ui);
+    ui.click("video-play");
+    wait_playback(&mut ui);
+    if unavailable(&mut ui) {
+        return;
+    }
+    let start = ui.bounds_of("reply-1").origin;
+    let letter = select_past_view::letter_below(&mut ui, start);
+    select_past_view::clicks_at(&mut ui, letter, gpui_kit::Modifiers::none(), 2);
+    let selected = select_past_view::copied(&mut ui);
+    ui.act(|w, _| assert!(is_visible(w, "video-pause"), "it plays"));
+    for _ in 0..5 {
+        select_past_view::wheel(&mut ui, -400.);
+    }
+    ui.wait_until("paused out of view", |w, _, _| {
+        w.try_find("video-resume")
+            .is_some_and(|resume| !resume.visible())
+    });
+    assert_eq!(select_past_view::copied(&mut ui), selected);
+    to_top(&mut ui);
+    ui.click("video-resume");
+    wait_control(&mut ui, "video-pause");
+    ui.click("video-close");
+    released(&mut ui);
+}
+
 static MEDIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Decodes a clip before a test times one. A process's first decode loads the
@@ -131,6 +196,11 @@ fn unavailable(ui: &mut Harness) -> bool {
                 "decoder: {decoder}; {seen}"
             );
         });
+        // As rho-ui-media's tests (its tests/decoder/mod.rs).
+        assert!(
+            std::env::var("RHO_UI_REQUIRE_MEDIA").as_deref() != Ok("1"),
+            "no decoder: {seen}"
+        );
         std::io::Write::write_all(
             &mut std::io::stderr(),
             b"video: no system decoder; fallback verified\n",

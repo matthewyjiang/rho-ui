@@ -11,9 +11,9 @@
 //! page per category its daemon describes, saved in that machine's
 //! `config.toml`: see [`rho`], the MCP servers and hooks its
 //! configuration sets up, in [`configured`], its agent plugins, which
-//! [`plugins`] manages, the user's global instructions and prompt
-//! templates, in [`prompts`], and the agents its sessions load, in
-//! [`agents`].
+//! [`plugins`] manages, the skills its sessions find, in [`skills`], the
+//! user's global instructions and prompt templates, in [`prompts`], and the
+//! agents its sessions load, in [`agents`].
 //! Last, [`about`]
 //! shows the versions of rho-ui and of Rho on each machine.
 
@@ -21,6 +21,7 @@ mod about;
 mod agents;
 mod appearance;
 mod configured;
+mod controls;
 mod custom_themes;
 mod detailed;
 mod file_dialog;
@@ -34,6 +35,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod rho;
+mod skills;
 mod source_control;
 mod theme_picker;
 mod worktrees;
@@ -96,6 +98,7 @@ use narrow::{Front, Narrow};
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
 use rho::RhoFields;
+use skills::SkillsFields;
 pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
 use worktrees::WorktreesFields;
@@ -305,6 +308,7 @@ struct SettingsView {
     worktrees: WorktreesFields,
     configured: ConfiguredFields,
     agents: AgentsFields,
+    skills: SkillsFields,
     sync: SyncFields,
     /// Each machine's rho, for About.
     installs: Entity<Installs>,
@@ -356,6 +360,7 @@ impl SettingsView {
             ui_font,
             code_font,
             agents,
+            skills: SkillsFields::default(),
             machines: MachineFields::new(
                 &rho_settings,
                 &machines,
@@ -376,7 +381,7 @@ impl SettingsView {
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             providers: ProvidersFields::new(&machines, auths, &panel, cx),
-            worktrees: WorktreesFields::new(&machines, worktrees, sidebar, cx),
+            worktrees: WorktreesFields::new(&machines, worktrees, sidebar, window, cx),
             rho: RhoFields::new(&machines, rho_settings, window, cx),
             machine_list: machines,
             picked,
@@ -405,6 +410,7 @@ impl SettingsView {
     /// Shows `machine` on every page about one, read afresh.
     fn pick_machine(&mut self, machine: MachineId, cx: &mut Context<'_, Self>) {
         self.read_machine(&machine, cx);
+        self.worktrees.clear_ticks();
         self.picked = PickedMachine(machine);
         cx.notify();
     }
@@ -727,12 +733,14 @@ fn outdated_item(id: impl Into<SharedString>, text: String, machine: &MachineId)
             .id(id.clone())
             .test_support()
             .w_full()
+            .flex_wrap()
             .justify_between()
             .gap_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            // Wraps, so what updates it keeps its room.
-            .child(div().flex_1().min_w_0().child(text.clone()))
+            // Wraps, so what updates it keeps its room: beside it, or below
+            // where that leaves the text too little.
+            .child(div().flex_1().min_w(rems(12.)).child(text.clone()))
             .child(UpdateRho::new(&id, &machine))
     })
     .keywords(["Status"])
@@ -896,7 +904,7 @@ impl SettingsView {
             .group({
                 let scrolling = SmoothScroll::applies(cx).then(scrolling_item);
                 let items = [streaming_item(cx)].into_iter().chain(scrolling);
-                front.group(page, items.chain([send_key_item()]))
+                front.group(page, items.chain([send_key_item(), turn_ticks_item()]))
             })
             .group(
                 // Unboxed: the item draws its own box, titled with buttons.
@@ -905,6 +913,18 @@ impl SettingsView {
                     .variant(GroupBoxVariant::Normal),
             )
     }
+}
+
+/// The switch for the transcript's rail of turns.
+fn turn_ticks_item() -> SettingItem {
+    SettingItem::new(
+        "Turn ticks",
+        SettingField::switch(
+            |cx: &App| cx.global::<Settings>().turn_ticks,
+            |shown: bool, cx: &mut App| update(cx, |settings| settings.turn_ticks = shown),
+        )
+        .default_value(true),
+    )
 }
 
 fn streaming_item(cx: &App) -> SettingItem {
@@ -1089,6 +1109,11 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
         .group(front.group(page, in_browser::items(choice, cx)))
 }
 
+// Where these pages are among those `render` lists: SettingsState indexes
+// pages in declaration order, including hidden pages.
+const PROVIDERS_PAGE: usize = 5;
+const WORKTREES_PAGE: usize = 7;
+
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let front = self.front(window);
@@ -1101,6 +1126,7 @@ impl Render for SettingsView {
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
         let plugins = self.plugins_page(cx);
+        let skills = self.skills_page(cx);
         let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
@@ -1115,6 +1141,7 @@ impl Render for SettingsView {
         let extensions = [
             finish(configured),
             finish(plugins),
+            finish(skills),
             finish(prompts),
             finish(agents),
         ];

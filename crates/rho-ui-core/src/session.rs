@@ -62,6 +62,7 @@ use crate::{
     streamed_reply::{MissingReply, StreamedReply},
     surface::{PlacedSurface, SurfaceRef},
     tool_card::ToolCard,
+    tool_diff,
     turn_clock::TurnInstant,
 };
 
@@ -424,6 +425,9 @@ pub struct ToolCall {
     card: Option<ToolCard>,
     link: Option<CallLink>,
     file: Option<PathBuf>,
+    /// Where a call that moved one file, and did nothing else, put it, from
+    /// the workspace.
+    moved_to: Option<String>,
     /// What a call of one of rho's browser tools did, boxed: most calls
     /// aren't.
     browser: Option<Box<BrowserStep>>,
@@ -1359,6 +1363,19 @@ enum Sync {
 /// The time `at`, in Unix milliseconds, as rho stamps events.
 fn unix_millis(at: u64) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp_millis(i64::try_from(at).ok()?)
+}
+
+/// Where `update`'s call moved a file, from the workspace, if it says it did
+/// that alone: a call that only moves files names each one's old path, then
+/// its new one. A replay can send the call's card later, without them.
+fn moved_to(update: &ToolCallUpdate, workspace: Option<&Path>) -> Option<String> {
+    match (update.kind, update.locations.as_deref()) {
+        (Some(rho_protocol::ToolKind::Move), Some([_, to])) => {
+            let to = tool_diff::shown_path(&to.path, workspace);
+            Some(to.to_string_lossy().into_owned())
+        }
+        _ => None,
+    }
 }
 
 impl Session {
@@ -2946,6 +2963,7 @@ impl Session {
                 card: None,
                 link: None,
                 file: None,
+                moved_to: None,
                 browser: None,
                 unfetched: None,
                 updated: None,
@@ -2961,8 +2979,12 @@ impl Session {
     fn update_tool(&mut self, update: ToolCallUpdate, arrived: Option<DateTime<Utc>>) -> usize {
         use rho_protocol::{ToolKind as Kind, ToolStatus as Status};
 
+        let moved_to = moved_to(&update, self.workspace.as_deref());
         let (at, tool) = self.tool_mut(update.id.as_str());
         tool.updated = tool.updated.max(arrived);
+        if moved_to.is_some() {
+            tool.moved_to = moved_to;
+        }
         tool.read_browser_update(&update);
         if let Some(title) = update.title {
             tool.title = title;
@@ -3040,7 +3062,7 @@ impl Session {
             }
         }
         if let Some(display) = update.display {
-            tool.card = Some(ToolCard::from_wire(display));
+            tool.card = Some(ToolCard::from_wire(display, tool.moved_to.clone()));
         }
         if let Some(content) = content_sent {
             self.set_content(at, content);

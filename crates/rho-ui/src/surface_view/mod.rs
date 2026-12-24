@@ -10,20 +10,24 @@
 //! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
 
 mod controls;
+mod fields;
 mod host;
 mod icons;
+mod inputs;
 mod media;
 mod modal;
 mod render;
 
 use std::collections::{HashMap, HashSet};
 
+use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{v_flex, ActiveTheme as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity,
-    Window,
+    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    WeakEntity, Window,
 };
 use rho_ui_core::surface::{Action, MediaKind, Node, Pointer, SurfaceStore, SurfaceTree, Target};
 use serde_json::Value;
@@ -114,10 +118,12 @@ pub(crate) struct SurfacePanel {
     stale: Option<String>,
     /// Why the app could not show some of the surface's messages.
     refused: Vec<String>,
-    /// An action is on its way to the daemon.
-    sending: bool,
+    /// The button whose action is on its way to the daemon.
+    sending: Option<Target>,
     /// The controls of its text and date fields.
     fields: HashMap<Target, FieldWidget>,
+    /// The groups of choices, to notice when focus leaves the whole group.
+    choices: HashMap<Target, inputs::ChoiceVisit>,
     /// The controls of its sliders.
     sliders: HashMap<Target, SliderWidget>,
     /// The tab each `Tabs` shows; the first until the user picks another.
@@ -135,8 +141,9 @@ impl SurfacePanel {
             tree: None,
             stale: None,
             refused: Vec::new(),
-            sending: false,
+            sending: None,
             fields: HashMap::new(),
+            choices: HashMap::new(),
             sliders: HashMap::new(),
             tabs: HashMap::new(),
             pictures: Pictures::default(),
@@ -150,14 +157,14 @@ impl SurfacePanel {
     }
 
     /// An action is on its way to the daemon: the buttons wait.
-    pub(crate) fn sending(&mut self, cx: &mut Context<'_, Self>) {
-        self.sending = true;
+    pub(crate) fn sending(&mut self, target: &Target, cx: &mut Context<'_, Self>) {
+        self.sending = Some(target.clone());
         cx.notify();
     }
 
     /// The daemon answered the action.
     pub(crate) fn sent(&mut self, cx: &mut Context<'_, Self>) {
-        self.sending = false;
+        self.sending = None;
         cx.notify();
     }
 
@@ -173,12 +180,20 @@ impl SurfacePanel {
         self.stale = store.stale(&self.surface).map(str::to_owned);
         self.refused = store.refused(&self.surface).to_vec();
         let (mut fields, mut sliders) = (HashSet::new(), HashSet::new());
+        let mut choices = HashSet::new();
         let mut images = HashSet::new();
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {
                     self.sync_field(field, window, cx);
                     fields.insert(field.input.target.clone());
+                }
+                Node::Choices(group) => {
+                    let target = &group.input.target;
+                    self.choices
+                        .entry(target.clone())
+                        .or_insert_with(|| inputs::ChoiceVisit::new(target.clone(), window, cx));
+                    choices.insert(target.clone());
                 }
                 Node::Slider(slider) => {
                     self.sync_slider(slider, window, cx);
@@ -197,10 +212,10 @@ impl SurfacePanel {
                 | Node::Modal(_)
                 | Node::Button(_)
                 | Node::CheckBox(_)
-                | Node::Choices(_)
                 | Node::Placeholder(_) => {}
             }
         }
+        self.choices.retain(|target, _| choices.contains(target));
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);
@@ -213,41 +228,77 @@ impl SurfacePanel {
     }
 }
 
+/// Keep forms readable on wide transcripts, with or without a card.
+const SURFACE_WIDTH: Rems = Rems(36.);
+
 impl Render for SurfacePanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        let panel = cx.entity().downgrade();
+        let canvas = render::Canvas {
+            panel: &cx.entity().downgrade(),
+            markdown: crate::figures::extensions(),
+        };
         let root = self
             .tree
             .as_ref()
-            .map(|tree| self.render_node(&tree.root, &panel, cx));
-        let muted = cx.theme().muted_foreground;
-        let refused = (!self.refused.is_empty()).then(|| {
-            div()
-                .id(self.id(Part::Refused))
-                .test_support()
-                .text_xs()
-                .text_color(muted)
-                .child(format!(
-                    "Unsupported form elements: {}",
-                    self.refused.join(" ")
-                ))
-        });
-        let stale = self.stale.as_ref().map(|said| {
-            div()
-                .id(self.id(Part::Stale))
-                .test_support()
-                .text_xs()
-                .text_color(muted)
-                .child(format!("Form closed: {said}"))
-        });
+            .map(|tree| self.render_node(&tree.root, &canvas, cx));
         v_flex()
             .id(self.id(Part::Panel))
             .test_support()
             .aria_label(self.surface.clone())
             .w_full()
-            .gap_2()
+            .max_w(SURFACE_WIDTH)
+            .mx_auto()
+            .text_sm()
+            .gap_3()
             .children(root)
-            .children(refused)
-            .children(stale)
+            .when(self.framed().is_none(), |panel| {
+                panel.children(self.status(cx))
+            })
+    }
+}
+
+impl SurfacePanel {
+    fn framed(&self) -> Option<&Target> {
+        match &self.tree.as_ref()?.root {
+            Node::Card(card) => Some(&card.target),
+            _ => None,
+        }
+    }
+
+    fn status(&self, cx: &App) -> Option<impl IntoElement> {
+        if self.stale.is_none() && self.refused.is_empty() {
+            return None;
+        }
+        let line = |part, icon: IconName, text: String| {
+            h_flex()
+                .id(self.id(part))
+                .test_support()
+                .aria_label(text.clone())
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(Icon::new(icon).small().mt_1().flex_shrink_0())
+                .child(div().min_w_0().child(text))
+        };
+        Some(
+            v_flex()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_3()
+                .gap_2()
+                .children(
+                    self.stale.as_ref().map(|said| {
+                        line(Part::Stale, IconName::Lock, format!("Form closed: {said}"))
+                    }),
+                )
+                .children((!self.refused.is_empty()).then(|| {
+                    line(
+                        Part::Refused,
+                        IconName::Info,
+                        format!("Some items couldn’t be shown: {}", self.refused.join(" ")),
+                    )
+                })),
+        )
     }
 }

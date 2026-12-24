@@ -4,10 +4,10 @@
 //!
 //! A test gives a session its tree with [`FakeDaemon::set_tree`], built
 //! with [`tree_start`] and [`tree_turn`]; a session has none until then, as
-//! one that saved nothing. As rho's daemon, it reads the tree and previews
-//! between turns only (`SessionBusy`), of a session some client follows
-//! (`SessionNotLoaded`). [`FakeDaemon::tree_changes`] says what clients
-//! asked for.
+//! one that saved nothing. As rho's daemon, it previews between turns only
+//! (`SessionBusy`), of a session some client follows (`SessionNotLoaded`),
+//! and reads the tree then too, or always as [`TreeReads`] says.
+//! [`FakeDaemon::tree_changes`] says what clients asked for.
 //!
 //! A preview plans every checkpoint at or after the one asked about on the
 //! current path, one file each: restored, or left as a conflict for a
@@ -36,6 +36,17 @@ use rho_protocol::{
 };
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
+
+/// When the fake answers `rho/session/tree`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TreeReads {
+    /// Between a loaded session's turns only, as rho up to 3.31:
+    /// `SessionBusy` during one, and `SessionNotLoaded` unloaded.
+    BetweenTurns,
+    /// During a turn and unloaded too, then without checkpoints, as rho
+    /// 3.32.
+    Always,
+}
 
 /// A session's start, row `id`: the root of a tree.
 pub fn tree_start(id: &str) -> SessionTreeRow {
@@ -286,13 +297,19 @@ impl State {
         &mut self,
         params: &SessionTreeParams,
     ) -> Result<SessionTreeResponse, RpcError> {
+        let reads = self.on_demand.tree;
         let session = self.session(&params.session)?;
         session.require(SessionCapability::Rewind)?;
-        session.between_turns()?;
-        Ok(SessionTreeResponse::new(
-            session.tree.rows.clone(),
-            session.tree.current.clone(),
-        ))
+        let mut rows = session.tree.rows.clone();
+        if let Err(error) = session.between_turns() {
+            if reads == TreeReads::BetweenTurns {
+                return Err(error);
+            }
+            for row in &mut rows {
+                row.checkpoints.clear();
+            }
+        }
+        Ok(SessionTreeResponse::new(rows, session.tree.current.clone()))
     }
 
     /// Answers `rho/session/rewind/preview`.
@@ -342,6 +359,11 @@ impl State {
 }
 
 impl FakeDaemon {
+    /// When `rho/session/tree` answers from now on.
+    pub fn tree_reads(&self, reads: TreeReads) {
+        self.service.lock().on_demand.tree = reads;
+    }
+
     /// Gives `session` the tree `rows`, depth first as rho lists them, with
     /// the conversation at row `current`.
     ///

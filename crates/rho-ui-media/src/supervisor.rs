@@ -166,6 +166,7 @@ mod tests {
             Ok(Clip {
                 video: vec![0; 6],
                 pcm: vec![0],
+                sound: crate::Sound::Silent,
                 width: 2,
                 height: 2,
                 samples_per_frame: 1,

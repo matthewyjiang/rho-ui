@@ -24,7 +24,7 @@ const SCREENS: f32 = 4.;
 const ROWS: usize = 64;
 
 /// Builds one of the scroller's items.
-pub(super) type BuildItem = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
+pub(crate) type BuildItem = Rc<dyn Fn(usize, &mut Window, &mut App) -> AnyElement>;
 
 impl Transcript {
     /// What lays out the items above the view, over the scroller and as wide

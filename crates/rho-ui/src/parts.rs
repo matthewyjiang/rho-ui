@@ -16,9 +16,7 @@
 //! diagrams are now drawn as the session opens too.
 //!
 //! Each part is a text of its own to Kit, so Select All in a reply selects
-//! the part the keyboard is in, and a selection goes when the part it
-//! started in scrolls out of the list's drawn range, as one always did
-//! when its row did.
+//! the part the keyboard is in.
 //!
 //! [`split`] says where a reply's Markdown parts, and [`Items`] which of
 //! the scroller's items each row takes.

@@ -155,7 +155,7 @@ pub(crate) enum SettingsEvent {
     /// what that takes ([`rho_ui_core::Session::switch_to`]) and hands
     /// the answer to [`SessionSettings::switch`].
     Switch(ModelRef),
-    /// Open the session this one inherits from or overrides.
+    /// Open the session this one inherits from.
     OpenSource(SessionId),
 }
 
@@ -1541,8 +1541,8 @@ impl SessionSettings {
                 match result {
                     Ok(options) => {
                         this.changes.answered(Answer::Took);
-                        if options.is_some() {
-                            this.changes.sync(options.as_ref());
+                        if let Some(options) = &options {
+                            this.changes.sync(Some(options));
                         }
                         this.reshow(window, cx);
                         cx.emit(SettingsEvent::Changed(options));

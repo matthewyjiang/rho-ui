@@ -1,52 +1,55 @@
-//! The browser's chrome above its frame: the tab chips, then back, forward
-//! and reload, the address, Take over or Hand back, which says who drives,
-//! and the overflow menu, which takes back and forward in a narrow panel.
-//! While the agent drives, only Take over and Close browser act: the rest
-//! is read-only until the person takes over.
+//! The toolbar above the browser's page: the address, Take over or Hand
+//! back, which says who drives, and the overflow menu. While the person
+//! drives, back, forward and reload come before the address, which is a
+//! field; in a narrow panel back and forward go into the menu. While the
+//! agent drives, nothing here acts on the page, so nothing else shows.
 
-use std::rc::Rc;
+use std::{ops::Range, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
     menu::{DropdownMenu as _, PopupMenuItem},
-    spinner::Spinner,
-    tab::{Tab, TabBar},
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, StyleSized as _,
+    tooltip::Tooltip,
+    ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, StyleSized as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, AnyElement, AppContext as _, Context, Entity, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    canvas, div, rems, AnyElement, AnyView, App, AppContext as _, Context, Entity, Focusable as _,
+    HighlightStyle, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
+    Pixels, Rems, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText,
+    Window,
 };
-use rho_ui_core::{
-    BrowserDestination, BrowserDriver, BrowserTab, BrowserTabAction, SessionBrowser,
-};
+use rho_ui_core::{BrowserDestination, BrowserDriver, BrowserState, BrowserTab};
 
 use super::{takes_address, BrowserSurface};
 use crate::design::{space, IconLine, OnIconLine as _, TOOL};
 
-/// The narrowest the address gets, the field or its read-only form, before
-/// Take over or Hand back gives up its label: a host such as
-/// `widgets.acme.test`.
-const ADDRESS_MIN: Rems = Rems(9.);
+/// The narrowest the address gets before the toolbar's other parts give
+/// way: 120 px, a host such as `widgets.acme.test`.
+const ADDRESS_MIN: Rems = Rems(7.5);
 
-/// The narrowest the address gets once back and forward give it their
-/// room: enough for a short host, and the panel at its narrowest (256 px)
-/// still fits it, at 96 px of a 200 px toolbar.
-const ADDRESS_NARROW: Rems = Rems(6.);
+/// The widest a tooltip of a cut text gets before it wraps, as a question's
+/// in the Agents surface.
+const WHOLE_WIDTH: Rems = Rems(24.);
+
+/// The most lines a tooltip of a cut text takes: about 600 characters, room
+/// for a long title and address, while a `data:` URL can run to megabytes.
+const WHOLE_LINES: usize = 12;
+
+/// How much of the theme's green fills Hand back, at rest, hovered and
+/// pressed. Its label is that green too, and falls under WCAG's 4.5 to 1 in
+/// Catppuccin Latte from 0.155.
+const HAND_BACK_TINTS: [f32; 3] = [0.08, 0.12, 0.15];
 
 /// What fits in the toolbar beside the address at its width. Take over or
 /// Hand back and the overflow menu always fit: the rest gives way first.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Room {
-    /// Everything, Take over and Hand back with their labels; also before
-    /// the toolbar was laid out.
-    #[default]
+    /// Everything, Take over and Hand back with their labels.
     Full,
     /// Take over and Hand back as their icons.
     Tight,
@@ -55,47 +58,52 @@ pub(super) enum Room {
 }
 
 impl Room {
-    /// The narrowest toolbar with room for all but the switch's label:
-    /// back, forward and reload 72 px, the switch's icon alone 20, the menu
-    /// 24, the address at [`ADDRESS_MIN`] 144, and the gaps, margins and
-    /// padding between 44, so 304 px at the 16 px rem, every part sized in
-    /// rems. A new control means measuring again: the toolbar's test fails
-    /// when this is short, or over a rem generous.
-    const TIGHT: Rems = Rems(19.);
-    /// What the switch's label adds to its box beside the label itself:
-    /// the button's padding and gap about its icon, past the square box
-    /// of its icon alone (Hand back labelled 81 px, alone 20, its label
-    /// 57, at the 16 px rem).
-    const LABEL_EXTRA: Rems = Rems(0.25);
+    /// The toolbar's parts but the switch and the steps, at the 16 px rem:
+    /// its padding 16 px, the address at [`ADDRESS_MIN`] 120, the menu 24,
+    /// the gaps between them and the switch 12.
+    const LEAST: Rems = Rems(3.25 + ADDRESS_MIN.0);
+    /// Back, forward and reload, 24 px each, with the gaps after them.
+    const STEPS: Rems = Rems(5.5);
+    /// The switch's icon alone, 24 px.
+    const ICON: Rems = Rems(1.5);
+    /// The switch's padding and border beside its label.
+    const LABEL_EXTRA: Rems = Rems(1.125);
 
-    /// The room a toolbar `width` wide has, its switch's label `label`
-    /// wide, at `rem` pixels a rem.
-    fn of(width: Pixels, label: Pixels, rem: Pixels) -> Self {
-        let tight = Self::TIGHT.to_pixels(rem);
-        if width < tight {
-            Self::Narrow
-        } else if width < tight + Self::LABEL_EXTRA.to_pixels(rem) + label {
+    /// The room a toolbar `width` wide has while `driver` drives, its
+    /// switch's label `label` wide, at `rem` pixels a rem.
+    fn of(width: Pixels, driver: Option<BrowserDriver>, label: Pixels, rem: Pixels) -> Self {
+        let steps = if driver == Some(BrowserDriver::User) {
+            Self::STEPS
+        } else {
+            Rems::ZERO
+        };
+        let least = (Self::LEAST + steps).to_pixels(rem);
+        if width >= least + Self::LABEL_EXTRA.to_pixels(rem) + label {
+            Self::Full
+        } else if width >= least + Self::ICON.to_pixels(rem) || steps == Rems::ZERO {
             Self::Tight
         } else {
-            Self::Full
+            Self::Narrow
         }
     }
 }
 
-/// How wide `label` draws on the switch: the UI font at an xsmall
-/// button's text size. Measured, not a constant: the font is the user's
-/// choice.
-fn label_width(label: &'static str, window: &Window) -> Pixels {
-    let run = window.text_style().to_run(label.len());
+/// How wide `text` draws on the switch or a tab: the UI font at
+/// `text_xs`, an xsmall button's. Measured, not a constant: the font is the
+/// user's choice.
+pub(super) fn text_width(text: &str, window: &Window) -> Pixels {
+    let text = SharedString::from(text.replace('\n', " "));
+    let run = window.text_style().to_run(text.len());
     let size = rems(0.75).to_pixels(window.rem_size());
     window
         .text_system()
-        .shape_line(SharedString::new_static(label), size, &[run], None)
+        .shape_line(text, size, &[run], None)
         .width
         .ceil()
 }
 
-/// The button that says who drives, handing the browser to the other.
+/// The button that says who drives, handing the browser to the other. Its
+/// icon is who it hands it to: the person's pointer, or the agent.
 #[derive(Clone, Copy)]
 struct Switch {
     driver: BrowserDriver,
@@ -108,9 +116,9 @@ impl Switch {
     /// While the person drives, Hand back; while the agent does, Take over.
     fn of(driver: BrowserDriver) -> Self {
         let (id, icon, label) = if driver == BrowserDriver::User {
-            ("browser-hand-back", Lucide::User, "Hand back")
+            ("browser-hand-back", Lucide::Bot, "Hand back")
         } else {
-            ("browser-take-over", Lucide::Bot, "Take over")
+            ("browser-take-over", Lucide::MousePointer2, "Take over")
         };
         Self {
             driver,
@@ -140,91 +148,37 @@ const STEPS: [(&str, Lucide, &str, BrowserDestination); 2] = [
 
 #[cfg(test)]
 impl BrowserSurface {
-    /// The narrowest the address gets while back and forward show.
+    /// The narrowest the address gets while everything shows.
     pub(crate) const ADDRESS_MIN: Rems = ADDRESS_MIN;
+
+    /// What of the theme's green Hand back's label is drawn on.
+    pub(crate) const HAND_BACK_TINTS: [f32; 3] = HAND_BACK_TINTS;
 }
 
 impl BrowserSurface {
-    /// The tab chips, `shown` selected; while the person drives, each
-    /// switches to its tab or closes it, and + opens a new one. A new tab
-    /// on its way shows last, selected.
-    pub(super) fn chips(
-        &self,
-        browser: &SessionBrowser,
-        shown: Option<&str>,
-        window: &Window,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let driving = browser.driver == BrowserDriver::User;
-        let new_tab = self.driving.new_tab.is_some();
-        let listed: Vec<&BrowserTab> = browser.tabs.iter().filter(|tab| !self.hides(tab)).collect();
-        let spinner = || Spinner::new().xsmall().into_any_element();
-        let tabs = listed.iter().enumerate().map(|(ix, tab)| {
-            let mark = if self.loads(tab) {
-                spinner()
-            } else {
-                Icon::new(Lucide::Globe).xsmall().into_any_element()
-            };
-            let close = driving.then(|| {
-                let id = tab.tab.clone();
-                Button::new(("browser-close-tab", ix))
-                    .ghost()
-                    .xsmall()
-                    .icon(Lucide::X)
-                    .accessibility_label("Close tab")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.tab(BrowserTabAction::Close { tab: id.clone() }, cx);
-                    }))
-            });
-            Tab::new()
-                .prefix(mark)
-                .label(SharedString::from(title(tab).to_owned()))
-                .when_some(close, Tab::suffix)
-                .disabled(!driving)
-        });
-        let opening = new_tab.then(|| Tab::new().prefix(spinner()).label("New tab"));
-        let tabs = tabs.chain(opening);
-        let selected = if new_tab {
-            Some(listed.len())
-        } else {
-            listed
-                .iter()
-                .position(|tab| Some(tab.tab.as_str()) == shown)
-        };
-        let ids: Vec<String> = listed.iter().map(|tab| tab.tab.clone()).collect();
-        TabBar::new("browser-tabs")
-            .folder()
-            .small()
-            .max_width(rems(13.).to_pixels(window.rem_size()))
-            .children(tabs)
-            .when_some(selected, TabBar::selected_index)
-            .when(driving, |bar| {
-                bar.on_click(cx.listener(move |this, ix: &usize, _, cx| {
-                    if let Some(tab) = ids.get(*ix) {
-                        this.tab(BrowserTabAction::Activate { tab: tab.clone() }, cx);
-                    }
-                }))
-                // One new tab at a time: its answer fills in the chip.
-                .suffix(new_tab_button(cx).disabled(new_tab))
-            })
-            .into_any_element()
-    }
-
-    /// Back, forward and reload, the tab's address, who drives the
-    /// browser if it runs (`driver`), and the overflow menu.
+    /// The tab's address, who drives the browser if it runs (`driver`), and
+    /// the overflow menu; while the person drives, back, forward and reload
+    /// before them. It is drawn on `ground`.
     pub(super) fn toolbar(
         &mut self,
         tab: Option<&BrowserTab>,
         driver: Option<BrowserDriver>,
+        ground: Hsla,
         line: IconLine,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let driving = driver == Some(BrowserDriver::User);
-        // Back, forward and reload act on a tab the person drives.
-        let steps_act = driving && tab.is_some();
-        let room = self.toolbar_room.get();
+        let connected = self.down(cx).is_none();
+        let switch = driver.map(Switch::of);
+        let rem = window.rem_size();
+        let label = switch.map_or(Pixels::ZERO, |switch| text_width(switch.label, window));
+        let room = self
+            .width
+            .get()
+            .map_or(Room::Full, |width| Room::of(width, driver, label, rem));
+        // They act on a tab.
+        let steps_act = tab.is_some() && connected;
         let nav = |id: &'static str, icon: Lucide, label: &'static str, to: BrowserDestination| {
             Button::new(id)
                 .ghost()
@@ -232,6 +186,8 @@ impl BrowserSurface {
                 .icon(icon)
                 .disabled(!steps_act)
                 .accessibility_label(label)
+                .tooltip(label)
+                .tooltip_placement(Placement::Bottom)
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(to.clone(), cx)))
         };
         let [back, forward] = STEPS.map(|(id, icon, label, to)| nav(id, icon, label, to));
@@ -243,34 +199,47 @@ impl BrowserSurface {
         );
         // A person types an address while they drive, to start a browser
         // that isn't running, which takes it over, and while that starts.
-        let typed =
-            driving || takes_address(self.browser(cx).as_ref()) || self.driving.opening.is_some();
-        let min = if room == Room::Narrow {
-            ADDRESS_NARROW
-        } else {
-            ADDRESS_MIN
-        };
+        let browser = self.browser(cx);
+        let typed = driving || takes_address(browser.as_ref()) || self.driving.opening.is_some();
         let address = if typed {
             let url = tab
                 .map(|tab| tab.url.clone())
                 .or_else(|| self.driving.opening.clone())
                 .or_else(|| self.driving.typed_for_new_tab());
-            self.url_field(url.as_deref(), min, window, cx)
+            self.url_field(url.as_deref(), ground, line, window, cx)
         } else {
-            Self::address(tab.map(|tab| tab.url.as_str()), min, line, cx)
+            let url = tab.map_or_default(|tab| tab.url.as_str());
+            address(url, line, cx.theme().foreground, cx)
+                .border_color(gpui_kit::transparent_black())
+                .into_any_element()
         };
-        // Only a running browser can be taken over.
-        let switch = driver.map(Switch::of);
-        let driver = switch.map(|switch| Self::driver_switch(switch, room, cx));
-        let steps = (room == Room::Narrow).then_some(Steps { act: steps_act });
-        let theme = cx.theme();
-        let (toolbar_room, entity) = (Rc::clone(&self.toolbar_room), cx.entity().downgrade());
-        let rem = window.rem_size();
-        let label = switch.map_or(Pixels::ZERO, |switch| label_width(switch.label, window));
+        let address = div()
+            .flex_1()
+            .min_w_0()
+            .when(driving, |address| address.ml(space::PART))
+            .when(switch.is_some(), |address| address.mr(space::PART))
+            .child(address);
+        let switch =
+            switch.map(|switch| Self::driver_switch(switch, room, cx).disabled(!connected));
+        // Nothing in it acts on a browser that isn't there.
+        let runs = browser.is_some_and(|browser| {
+            matches!(
+                browser.state,
+                BrowserState::Running | BrowserState::Starting
+            )
+        });
+        let menu = runs.then(|| {
+            let items = MenuItems {
+                connected,
+                steps: (driving && room == Room::Narrow).then_some(steps_act),
+                new_tab: driving.then_some(self.driving.new_tab.is_none()),
+            };
+            more_menu(items, cx)
+        });
+        let (width, entity) = (Rc::clone(&self.width), cx.entity().downgrade());
         let measure = canvas(
             move |bounds, _, cx| {
-                let room = Room::of(bounds.size.width, label, rem);
-                if toolbar_room.replace(room) != room {
+                if width.replace(Some(bounds.size.width)) != Some(bounds.size.width) {
                     cx.defer(move |cx| {
                         let _ = entity.update(cx, |_, cx| cx.notify());
                     });
@@ -289,86 +258,89 @@ impl BrowserSurface {
             .px(space::SIBLING)
             .py(space::PART)
             .border_b_1()
-            .border_color(theme.border)
+            .border_color(cx.theme().border)
+            .bg(ground)
             .child(measure)
-            .when(room != Room::Narrow, |bar| bar.child(back).child(forward))
-            .child(reload)
+            .when(driving, |bar| {
+                bar.when(room != Room::Narrow, |bar| bar.child(back).child(forward))
+                    .child(reload)
+            })
             .child(address)
-            .children(driver)
-            .child(more_menu(steps, cx))
-            .into_any_element()
-    }
-
-    /// The tab's address, read-only, as tall as the field that replaces it
-    /// while the person drives, so the page's box keeps its size.
-    fn address(url: Option<&str>, min: Rems, line: IconLine, cx: &Context<'_, Self>) -> AnyElement {
-        let theme = cx.theme();
-        let secure = url.is_some_and(|url| url.starts_with("https://"));
-        let address = url.map_or_else(
-            || SharedString::from("No page"),
-            |url| SharedString::from(url.trim_start_matches("https://").to_owned()),
-        );
-        h_flex()
-            .id("browser-url")
-            .test_support()
-            .aria_label(address.clone())
-            .flex_1()
-            .min_w(min)
-            .input_h(TOOL)
-            .mx(space::PART)
-            .px(space::SIBLING)
-            .gap(space::SIBLING)
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.input)
-            .text_color(if url.is_some() {
-                theme.foreground
-            } else {
-                theme.muted_foreground
-            })
-            .when(secure, |this| {
-                this.child(
-                    Icon::new(Lucide::Lock)
-                        .xsmall()
-                        .text_color(theme.muted_foreground),
-                )
-            })
-            .child(div().min_w_0().truncate().on_icon_line(line).child(address))
+            .children(switch)
+            .children(menu)
             .into_any_element()
     }
 
     /// The address as a field the person types a URL into, Enter loading
-    /// it; a refused one says why under it.
+    /// it. Until it is focused, it reads as the agent's does, over the
+    /// field: Kit's cuts a long text mid-letter, in one color. Focusing it
+    /// selects the whole URL.
     fn url_field(
         &mut self,
         url: Option<&str>,
-        min: Rems,
+        ground: Hsla,
+        line: IconLine,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let field = self.url_input(window, cx);
+        let connected = self.down(cx).is_none();
         let typing = field.focus_handle(cx).is_focused(window);
-        let url = url.unwrap_or_default();
+        // A new tab's address is empty, ready to type in.
+        let url = url.filter(|url| *url != BLANK).unwrap_or_default();
         if !typing && field.read(cx).value() != url {
             field.update(cx, |field, cx| field.set_value(url.to_owned(), window, cx));
         }
+        // Here, not on the field's Focus event, which comes again as the
+        // window gets the focus back, amid an edit.
+        if typing && !self.url_typing {
+            field.update(cx, |field, cx| field.select_all(window, cx));
+        }
+        self.url_typing = typing;
         let theme = cx.theme();
-        v_flex()
-            .flex_1()
-            .min_w(min)
-            .mx(space::PART)
-            .child(Input::new(&field).id("browser-url-field").with_size(TOOL))
-            .when_some(self.driving.url_refused.clone(), |this, why| {
-                this.child(
-                    div()
-                        .id("browser-url-refused")
-                        .test_support()
-                        .text_xs()
-                        .text_color(theme.danger)
-                        .child(why),
-                )
-            })
+        // Its host stands out no more while it can't be typed in.
+        let host = if connected {
+            theme.foreground
+        } else {
+            theme.muted_foreground
+        };
+        let at_rest = (!typing && !url.is_empty()).then(|| {
+            address(url, line, host, cx)
+                .absolute()
+                .inset_0()
+                .border_color(theme.input)
+                .bg(ground.blend(theme.input_background()))
+                .occlude()
+                .when(connected, |address| {
+                    address
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| this.type_url(window, cx)))
+                        // The field's own menu comes once it has the
+                        // keyboard.
+                        .on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, _, window, cx| this.type_url(window, cx)),
+                        )
+                })
+        });
+        div()
+            .relative()
+            .child(
+                Input::new(&field)
+                    .id("browser-url-field")
+                    .aria_label("Address")
+                    .disabled(!connected)
+                    .with_size(TOOL)
+                    .text_xs(),
+            )
+            .children(at_rest)
             .into_any_element()
+    }
+
+    /// Gives the address the keyboard, to type a URL.
+    fn type_url(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let field = self.url_input(window, cx);
+        window.focus(&field.focus_handle(cx), cx);
     }
 
     /// The field [`Self::url_field`] shows, made the first time.
@@ -380,113 +352,217 @@ impl BrowserSurface {
         if let Some(field) = &self.url {
             return field.clone();
         }
-        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Enter a URL"));
-        let typed = cx.subscribe_in(&field, window, |this, field, event: &InputEvent, _, cx| {
-            if let InputEvent::PressEnter { .. } = event {
-                let url = field.read(cx).value().to_string();
-                if !url.trim().is_empty() {
-                    this.enter_url(url, cx);
+        let field = cx.new(|cx| InputState::new(window, cx).placeholder("Enter address"));
+        let typed = cx.subscribe_in(
+            &field,
+            window,
+            |this, field, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    let url = field.read(cx).value().to_string();
+                    // Kit's field says Enter while disabled too.
+                    if !url.trim().is_empty() && this.down(cx).is_none() {
+                        this.enter_url(url, cx);
+                    }
                 }
-            }
-        });
+                // The refusal was of what it said before.
+                InputEvent::Change => this.forget_url_refusal(cx),
+                InputEvent::Focus => cx.notify(),
+                InputEvent::Blur => {
+                    // It shows the tab's own address again. One whose
+                    // window alone lost the keyboard keeps what was
+                    // typed.
+                    if !field.focus_handle(cx).is_focused(window) {
+                        this.forget_url_refusal(cx);
+                    }
+                    cx.notify();
+                }
+            },
+        );
         self.url = Some(field.clone());
         self.url_typed = Some(typed);
         field
     }
 
-    /// `switch`, its icon alone in a toolbar short of [`Room::Full`].
-    fn driver_switch(switch: Switch, room: Room, cx: &Context<'_, Self>) -> AnyElement {
+    /// `switch`, its icon alone in a toolbar short of [`Room::Full`]. Hand
+    /// back is the toolbar's one color, the ring's: the person has the page.
+    fn driver_switch(switch: Switch, room: Room, cx: &Context<'_, Self>) -> Button {
         let button = Button::new(switch.id)
             .xsmall()
+            .h_6()
+            .min_w_6()
             .flex_none()
-            .icon(switch.icon)
             .map(|button| {
                 if room == Room::Full {
-                    button.label(switch.label)
+                    button.label(switch.label).px(space::SIBLING)
                 } else {
-                    button.tooltip(switch.label)
+                    button
+                        .icon(switch.icon)
+                        .tooltip(switch.label)
+                        .tooltip_placement(Placement::Bottom)
                 }
             })
             .accessibility_label(switch.label);
         if switch.driver == BrowserDriver::User {
+            // Kit's outlined success button, but for its hovered and pressed
+            // fills, on which its label is too faint. Kit fills a button at
+            // rest with a fifth of its color.
+            let green = cx.theme().success;
+            let [rest, hovered, pressed] = HAND_BACK_TINTS;
             button
-                .success()
+                .custom(
+                    ButtonCustomVariant::new(cx)
+                        .color(green.opacity(rest * 5.))
+                        .foreground(green)
+                        .hover(green.opacity(hovered))
+                        .active(green.opacity(pressed)),
+                )
+                .border_1()
                 .on_click(cx.listener(|this, _, _, cx| this.hand_back(cx)))
         } else {
             button
-                .info()
+                .outline()
                 .on_click(cx.listener(|this, _, _, cx| this.take_over(cx)))
         }
-        .into_any_element()
     }
 }
 
-impl BrowserSurface {
-    /// New tab, for the person driving a browser with none open.
-    pub(super) fn open_tab_button(cx: &Context<'_, Self>) -> AnyElement {
-        Button::new("browser-open-tab")
-            .outline()
-            .small()
-            .icon(Lucide::Plus)
-            .label("New tab")
-            .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
-            .into_any_element()
-    }
+/// A tooltip of `text`, which its element cuts or leaves out.
+pub(super) fn whole(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    crate::tooltip::unless_menu(move || {
+        Tooltip::new(text.clone())
+            .max_w(WHOLE_WIDTH)
+            .line_clamp(WHOLE_LINES)
+            .text_ellipsis()
+    })
 }
 
-/// What a chip calls its tab: its title, else its address.
-pub(super) fn title(tab: &BrowserTab) -> &str {
-    if tab.title.is_empty() {
-        &tab.url
+/// The page a new tab opens on.
+const BLANK: &str = "about:blank";
+
+/// `url` as the toolbar reads it, and where its host is in that: without
+/// `https://`, which goes without saying, though `http://` doesn't, and
+/// without a bare host's trailing slash. A URL of no web page is all host.
+fn read_as(url: &str) -> (&str, Range<usize>) {
+    let (text, start) = match url.strip_prefix("https://") {
+        Some(rest) => (rest, 0),
+        None if url.starts_with("http://") => (url, "http://".len()),
+        None => return (url, 0..url.len()),
+    };
+    let end = text[start..]
+        .find(['/', '?', '#'])
+        .map_or(text.len(), |at| start + at);
+    // What comes before an @ is a name, which can pose as a host.
+    let host = text[start..end]
+        .rfind('@')
+        .map_or(start, |at| start + at + 1);
+    let text = if &text[end..] == "/" {
+        &text[..end]
     } else {
-        &tab.title
-    }
+        text
+    };
+    (text, host..end)
 }
 
-/// + after the chips, which opens a tab.
-fn new_tab_button(cx: &Context<'_, BrowserSurface>) -> Button {
-    Button::new("browser-new-tab")
-        .ghost()
-        .xsmall()
-        .icon(Lucide::Plus)
-        .accessibility_label("New tab")
-        .tooltip("New tab")
-        .on_click(cx.listener(|this, _, window, cx| this.open_tab(window, cx)))
+/// The address `url`, its host standing out in `bright`, in a box the size
+/// and inset of the field's, so the two read the same: an ellipsis ends one
+/// too long, and its tooltip has the whole.
+fn address(
+    url: &str,
+    line: IconLine,
+    bright: Hsla,
+    cx: &App,
+) -> impl gpui_kit::StatefulInteractiveElement + gpui_kit::Styled + IntoElement + use<> {
+    let theme = cx.theme();
+    let (text, host) = read_as(url);
+    let text = SharedString::from(text.to_owned());
+    let named = if text.is_empty() {
+        SharedString::from("Address")
+    } else {
+        SharedString::from(format!("Address: {text}"))
+    };
+    let url = SharedString::from(url.to_owned());
+    let bright = HighlightStyle {
+        color: Some(bright),
+        ..HighlightStyle::default()
+    };
+    h_flex()
+        .id("browser-url")
+        .test_support()
+        .role(Role::Label)
+        .aria_label(named)
+        .input_h(TOOL)
+        .input_px(TOOL)
+        .rounded(theme.radius)
+        .border_1()
+        .text_color(theme.muted_foreground)
+        .when(!url.is_empty(), |address| address.tooltip(whole(url)))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .on_icon_line(line)
+                .child(StyledText::new(text).with_highlights([(host, bright)])),
+        )
 }
 
-/// Back and forward in the overflow menu of a [`Room::Narrow`] toolbar.
+/// What the overflow menu has besides Close browser, each if the person
+/// drives, and whether it acts.
 #[derive(Clone, Copy)]
-struct Steps {
-    /// Whether they act, as on a tab the person drives.
-    act: bool,
+struct MenuItems {
+    /// Whether the menu opens: none of it acts while the connection is down.
+    connected: bool,
+    /// Back and forward, which the toolbar has no room for.
+    steps: Option<bool>,
+    new_tab: Option<bool>,
 }
 
-/// The overflow menu: back and forward when the toolbar has no room for
-/// them (`steps`), and Close browser, whoever drives.
-fn more_menu(steps: Option<Steps>, cx: &Context<'_, BrowserSurface>) -> impl IntoElement {
+/// The overflow menu: `items`, then Close browser, whoever drives.
+fn more_menu(items: MenuItems, cx: &Context<'_, BrowserSurface>) -> impl IntoElement {
     let surface = cx.entity().downgrade();
     Button::new("browser-more")
         .ghost()
         .with_size(TOOL)
         .icon(Lucide::EllipsisVertical)
+        .disabled(!items.connected)
         .accessibility_label("More")
+        .tooltip("More")
+        .tooltip_placement(Placement::Bottom)
         .dropdown_menu(move |menu, _, _| {
-            let menu = match steps {
-                Some(steps) => STEPS
-                    .into_iter()
-                    .fold(menu, |menu, (_, icon, label, to)| {
-                        let surface = surface.clone();
-                        menu.item(
-                            PopupMenuItem::new(label)
-                                .icon(Icon::new(icon))
-                                .disabled(!steps.act)
-                                .on_click(move |_, _, cx| {
-                                    let to = to.clone();
-                                    let _ = surface.update(cx, |this, cx| this.navigate(to, cx));
-                                }),
-                        )
-                    })
-                    .separator(),
+            let menu = match items.steps {
+                Some(act) => STEPS.into_iter().fold(menu, |menu, (_, icon, label, to)| {
+                    let surface = surface.clone();
+                    menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(Icon::new(icon))
+                            .disabled(!act)
+                            .on_click(move |_, _, cx| {
+                                let to = to.clone();
+                                let _ = surface.update(cx, |this, cx| {
+                                    this.while_connected(cx, |this, cx| this.navigate(to, cx));
+                                });
+                            }),
+                    )
+                }),
+                None => menu,
+            };
+            let menu = match items.new_tab {
+                Some(act) => {
+                    let surface = surface.clone();
+                    menu.item(
+                        PopupMenuItem::new("New tab")
+                            .icon(Icon::new(Lucide::Plus))
+                            .disabled(!act)
+                            .on_click(move |_, window, cx| {
+                                let _ = surface.update(cx, |this, cx| {
+                                    this.while_connected(cx, |this, cx| this.open_tab(window, cx));
+                                });
+                            }),
+                    )
+                    .separator()
+                }
                 None => menu,
             };
             let surface = surface.clone();
@@ -494,8 +570,43 @@ fn more_menu(steps: Option<Steps>, cx: &Context<'_, BrowserSurface>) -> impl Int
                 PopupMenuItem::new("Close browser")
                     .icon(Icon::new(Lucide::X))
                     .on_click(move |_, _, cx| {
-                        let _ = surface.update(cx, BrowserSurface::close_browser);
+                        let _ = surface.update(cx, |this, cx| {
+                            this.while_connected(cx, BrowserSurface::close_browser);
+                        });
                     }),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read_as;
+
+    /// The part that stands out is the host the page comes from, whatever
+    /// the rest of the URL poses as.
+    #[test]
+    fn an_address_shows_its_host() {
+        for (url, text, host) in [
+            ("https://a.test/", "a.test", "a.test"),
+            ("https://a.test/docs/", "a.test/docs/", "a.test"),
+            ("http://a.test/x", "http://a.test/x", "a.test"),
+            (
+                "http://localhost:3000/x",
+                "http://localhost:3000/x",
+                "localhost:3000",
+            ),
+            ("https://a.test?q=/b.test", "a.test?q=/b.test", "a.test"),
+            ("https://a.test#@b.test", "a.test#@b.test", "a.test"),
+            (
+                "https://good.test@evil.test/x",
+                "good.test@evil.test/x",
+                "evil.test",
+            ),
+            ("about:blank", "about:blank", "about:blank"),
+            ("data:text/html,a", "data:text/html,a", "data:text/html,a"),
+        ] {
+            let (read, at) = read_as(url);
+            assert_eq!((read, &read[at]), (text, host), "{url}");
+        }
+    }
 }

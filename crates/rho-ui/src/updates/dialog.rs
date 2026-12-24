@@ -26,7 +26,7 @@ use crate::{
     app::RESTART_DEADLINE,
     design,
     machines::{self, fit, DaemonAction, Fit, MachineId, MachineStatus, Machines},
-    rho_install::{last_lines, render_by_hand, Installs},
+    rho_install::{last_lines, render_by_hand, render_said, Installs, Progress},
 };
 
 /// What a row says of a connected Rho older than this rho-ui needs.
@@ -53,7 +53,7 @@ pub(crate) fn open(
 
 /// Opens the dialog on `machine`, for a message that asks to update Rho
 /// there: its row comes first, and the next run includes it.
-pub(super) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_on(machine: &MachineId, window: &mut Window, cx: &mut App) {
     let updates = cx.global::<AppUpdates>().0.clone();
     let machines = updates.read(cx).machines.clone();
     let asked = Item::Rho(machine.clone());
@@ -354,6 +354,18 @@ impl UpdatesDialog {
         )
     }
 
+    /// How many tasks a Rho that `item`'s update installed waits for, when
+    /// its daemon, which refused rho-ui for being older, restarts only then.
+    fn waits_to_restart(&self, item: &Item, cx: &App) -> Option<u64> {
+        let Item::Rho(machine) = item else {
+            return None;
+        };
+        match self.updates.read(cx).installs.read(cx).progress(machine)? {
+            Progress::Restarts { waiting_for, .. } => Some(*waiting_for),
+            Progress::Said(_) => None,
+        }
+    }
+
     /// What `row`'s state says at its right.
     fn said(&self, row: &Row, phase: Phase, chosen: Chosen, cx: &App) -> Said {
         let theme = cx.theme();
@@ -382,6 +394,11 @@ impl UpdatesDialog {
             RowState::Available => said(None, "", muted),
             RowState::Behind { .. } => said(None, BEHIND, muted),
             RowState::InTerminal { .. } => said(None, "In a terminal", muted),
+            RowState::Installing if let Some(n) = self.waits_to_restart(&row.item, cx) => said(
+                Some(Lucide::Clock),
+                &format!("Restarts when {} end", tasks(n)),
+                muted,
+            ),
             RowState::Installing => Said {
                 spinning: true,
                 ..said(Some(Lucide::LoaderCircle), "Installing…", muted)
@@ -407,6 +424,7 @@ impl UpdatesDialog {
             RowState::NotBack { .. } => said(Some(Lucide::TriangleAlert), "Didn't come back", warn),
             RowState::Older { .. } => said(Some(Lucide::TriangleAlert), "Older than Rho UI", warn),
             RowState::Newer => said(Some(Lucide::TriangleAlert), "Newer than Rho UI", warn),
+            RowState::CheckFailed => said(None, "Couldn't check", muted),
             RowState::Unreachable => {
                 let Item::Rho(machine) = &row.item else {
                     return said(None, "", muted);
@@ -469,6 +487,18 @@ impl UpdatesDialog {
                         .pl_7()
                         .into_any_element(),
                 );
+            }
+            (RowState::Installing, Some(machine)) => {
+                let installs = self.updates.read(cx).installs.read(cx);
+                let Some(Progress::Said(said)) = installs.progress(machine) else {
+                    return None;
+                };
+                let said = render_said("update", machine, said, cx);
+                return Some(div().pl_7().child(said).into_any_element());
+            }
+            (RowState::CheckFailed, Some(machine)) => {
+                let update = UpdateRho::new(&format!("unchecked-{machine}"), machine);
+                return Some(div().pl_7().child(update).into_any_element());
             }
             (RowState::Waits { tasks: n }, Some(machine)) => self.waits(machine, *n, cx),
             (RowState::Failed { why }, _) => self.failed(row, why, cx),
@@ -730,7 +760,11 @@ impl UpdatesDialog {
             OlderFix::ByHand => ("Update Rho there to connect.", vec![reconnect]),
         };
         let alert = Alert::new(SharedString::from(format!("update-older-{id}")), text);
-        Need::new(alert, buttons)
+        Need {
+            update: (fix == OlderFix::ByHand)
+                .then(|| UpdateRho::new(&format!("older-{id}"), machine)),
+            ..Need::new(alert, buttons)
+        }
     }
 
     /// `machine`'s Rho connects, but is older than this rho-ui needs: a

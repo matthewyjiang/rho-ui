@@ -12,6 +12,8 @@ rust-version.workspace = true
 anyhow = "1"
 # Gzips the web build that `dist` builds in.
 flate2 = "1"
+# Reads where cargo put a program out of its JSON messages.
+serde_json = "1"
 # Checks each downloaded font against its pinned hash.
 sha2 = "0.10"
 # Makes the wasm's JS glue. The same version as the `wasm-bindgen` the app

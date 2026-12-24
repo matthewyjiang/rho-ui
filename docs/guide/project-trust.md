@@ -19,7 +19,7 @@ These need a variable in the environment Rho UI gives that machine's sessions:
 
 | Variable | Loads a project's |
 | --- | --- |
-| `RHO_TRUST_PROJECT_PLUGINS=1` | Plugins, `.agents/plugins`, with their MCP servers |
+| `RHO_TRUST_PROJECT_PLUGINS=1` | Plugins, `.agents/plugins`, with their MCP servers and [skills](./skills) |
 | `RHO_TRUST_PROJECT_AGENTS=1` | Agent files, `.agents/agents` |
 
 - **Each variable trusts every project on that machine**, not just one.
@@ -28,4 +28,4 @@ These need a variable in the environment Rho UI gives that machine's sessions:
 
 ## Which project Settings shows
 
-A project's hooks, plugins and agents apply only to sessions in it, so **MCP & hooks**, **Plugins** and **Agents** in Settings read for one project. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.
+A project's hooks, plugins, skills and agents apply only to sessions in it, so **MCP & hooks**, **Plugins**, **Skills** and **Agents** in Settings read for one project. It's the folder of the session or draft on screen when Settings opened, on its machine, or none, which lists your own alone. For a session in a worktree that's the worktree, whose hooks file the session loads, not the main checkout's. For a lead, it's the first project it works in. Pick another of that machine's projects to see what its sessions get.

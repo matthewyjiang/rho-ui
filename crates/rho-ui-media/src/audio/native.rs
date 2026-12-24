@@ -128,6 +128,7 @@ fn native_pcm_format_matches_the_mono_timeline() {
         fn rho_audio_check_pcm() -> bool;
     }
     if !library() {
+        assert!(!crate::test_decoder::required(), "libpulse is missing");
         writeln!(
             std::io::stderr(),
             "Native PCM NOT CHECKED: libpulse unavailable"

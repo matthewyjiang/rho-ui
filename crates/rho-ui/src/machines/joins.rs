@@ -1,6 +1,5 @@
-//! Adding the machines a bridge machine is linked with, through it, once
-//! this client paired with it by a one-time code and the person left "also
-//! add" checked (rho 3.19): rho-ui-core's [`Join`] says which machines to
+//! Adding linked machines selected in Settings or requested while pairing.
+//! rho-ui-core's [`Join`] says which machines to
 //! try as the machine's links are read ([`Machines::read_links`], every
 //! `LINKS_POLL`), and `add_through` adds each, one after another, whose
 //! token is then kept as any bridge machine's, in the keychain and the
@@ -12,7 +11,7 @@
 //! Each round that adds a machine says so in a toast ([`JoinToast`]),
 //! naming only the machines it added, then those it still waits on.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{notification::NotificationType, v_flex, WindowExt as _};
@@ -20,7 +19,10 @@ use gpui_kit::{
     div, App, Context, EventEmitter, Global, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::{Daemon, DaemonId, DaemonIdentity, Join, JoinStep, MachineLink, NotAdded};
+use rho_ui_core::{
+    BridgeRefusal, Daemon, DaemonId, DaemonIdentity, Join, JoinStep, LocalNetwork, MachineLink,
+    NotAdded,
+};
 
 use super::{KnownDaemons, MachineId, Machines};
 use crate::failure;
@@ -65,6 +67,24 @@ impl JoinStore {
     /// Forgets the join through `via`, a machine removed.
     pub(crate) fn forget(via: &MachineId, cx: &mut App) {
         Self::save(via, Vec::new(), cx);
+    }
+
+    /// A source that hasn't connected since startup has no running join yet.
+    fn retire(machine: &DaemonId, cx: &mut App) {
+        let Some(store) = cx.try_global::<Self>() else {
+            return;
+        };
+        let sources: Vec<_> = store
+            .saved
+            .iter()
+            .filter(|(_, waiting)| waiting.iter().any(|peer| peer.id == *machine))
+            .map(|(via, _)| via.clone())
+            .collect();
+        for via in sources {
+            let mut waiting = Self::saved(&via, cx);
+            waiting.retain(|peer| peer.id != *machine);
+            Self::save(&via, waiting, cx);
+        }
     }
 
     /// The machines a join through `via` waited on as rho-ui last ran.
@@ -148,7 +168,7 @@ impl JoinToast {
                 .map(|row| format!("{} {line}", row.machine.name))
                 .collect()
         };
-        let mut lines = waiting(NotAdded::Asleep, "adds when it wakes.");
+        let mut lines = waiting(NotAdded::Asleep, "adds when it connects.");
         lines.extend(waiting(
             NotAdded::NeedsUpdate,
             "adds once it runs Rho 3.19.",
@@ -234,10 +254,86 @@ pub(crate) enum ViaJoin {
     /// Its Rho vouches for no device: update it there.
     NeedsUpdate,
     /// Under way.
-    Running(Join),
+    Running(Join, HashMap<DaemonId, JoinIssue>),
+}
+
+#[derive(Debug)]
+#[cfg_attr(
+    target_family = "wasm",
+    expect(dead_code, reason = "a browser starts no join")
+)]
+pub(crate) enum JoinIssue {
+    Network(BridgeRefusal),
+    HostOff,
+    PeerOff,
+}
+
+impl ViaJoin {
+    fn running(join: Join) -> Self {
+        Self::Running(join, HashMap::new())
+    }
+
+    pub(crate) fn issue(&self, id: &DaemonId) -> Option<&JoinIssue> {
+        match self {
+            Self::Running(_, refusals) => refusals.get(id),
+            _ => None,
+        }
+    }
 }
 
 impl Machines {
+    /// A successful addition ends any outstanding requests through other machines.
+    pub(crate) fn retire_joins(&mut self, machine: &DaemonId, cx: &mut App) {
+        #[cfg(not(target_family = "wasm"))]
+        self.unkept.remove(machine);
+        JoinStore::retire(machine, cx);
+        for entry in self.joins.values_mut() {
+            if let ViaJoin::Running(join, refusals) = entry {
+                join.retire(machine);
+                refusals.remove(machine);
+            }
+        }
+    }
+
+    /// A link doesn't report a restarted listener. Offer Add again when
+    /// the person reopens Add machine, not a background loop minting codes.
+    pub(crate) fn refresh_join_choices(&mut self, cx: &mut Context<'_, Self>) {
+        for entry in self.joins.values_mut() {
+            if let ViaJoin::Running(join, issues) = entry {
+                issues.retain(|machine, issue| {
+                    if matches!(issue, JoinIssue::PeerOff) {
+                        join.retire(machine);
+                        return false;
+                    }
+                    true
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    /// A socket host which didn't recognise the client may have just updated.
+    pub(super) fn resume_socket_join(&mut self, via: &MachineId) {
+        #[cfg(not(target_family = "wasm"))]
+        if matches!(
+            self.get(via).map(|machine| &machine.target),
+            Some(rho_ui_core::DaemonTarget::Bridge(_))
+        ) {
+            return;
+        }
+        if let Some(ViaJoin::Running(join, _)) = self.joins.get_mut(via) {
+            let retry: Vec<_> = join
+                .rows()
+                .iter()
+                .filter(|row| row.step == JoinStep::NotAdded(NotAdded::PairDirectly))
+                .map(|row| row.machine.id.clone())
+                .collect();
+            for machine in retry {
+                join.try_again(&machine);
+            }
+        }
+    }
+
     /// Adds the machines `via` is linked with, through it, once its links
     /// are read, as the person asked as they paired with it.
     pub(crate) fn start_join(&mut self, via: &MachineId, cx: &mut Context<'_, Self>) {
@@ -245,9 +341,55 @@ impl Machines {
         cx.notify();
     }
 
+    pub(crate) fn listener_result(
+        &mut self,
+        via: &MachineId,
+        daemon: &Daemon,
+        failure: Option<&str>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(ViaJoin::Running(join, issues)) = self.joins.get_mut(via) else {
+            return;
+        };
+        for (peer, issue) in issues.iter() {
+            if matches!(issue, JoinIssue::HostOff) {
+                if let Some(why) = failure {
+                    join.finish(peer, Err(NotAdded::Failed(why.to_owned())));
+                } else {
+                    join.try_again(peer);
+                }
+            }
+        }
+        if failure.is_some() {
+            issues.retain(|_, issue| !matches!(issue, JoinIssue::HostOff));
+        }
+        self.drive_join(via, daemon, cx);
+    }
+
     /// The join through `via`, if one is under way or was this run.
     pub(crate) fn join_through(&self, via: &MachineId) -> Option<&ViaJoin> {
         self.joins.get(via)
+    }
+
+    /// Only the machines named in the confirmation, even if more have linked since.
+    pub(crate) fn add_linked(
+        &mut self,
+        via: &MachineId,
+        selected: Vec<DaemonIdentity>,
+        daemon: &Daemon,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let entry = self
+            .joins
+            .entry(via.clone())
+            .or_insert_with(|| ViaJoin::running(Join::resume(JoinStore::saved(via, cx))));
+        if matches!(entry, ViaJoin::NeedsUpdate) {
+            *entry = ViaJoin::running(Join::default());
+        }
+        if let ViaJoin::Running(join, _) = entry {
+            join.include(selected);
+        }
+        self.drive_join(via, daemon, cx);
     }
 
     /// A person asks to try `machine` again in the join through `via`,
@@ -256,12 +398,18 @@ impl Machines {
         &mut self,
         via: &MachineId,
         machine: &DaemonId,
+        trust: Option<LocalNetwork>,
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(ViaJoin::Running(join)) = self.joins.get_mut(via) {
+        if let Some(ViaJoin::Running(join, _)) = self.joins.get_mut(via) {
             join.try_again(machine);
-            self.drive_join(via, daemon, cx);
+            self.drive_join_trusting(
+                via,
+                daemon,
+                trust.map(|network| (machine.clone(), network)),
+                cx,
+            );
         }
     }
 
@@ -274,6 +422,16 @@ impl Machines {
         daemon: &Daemon,
         cx: &mut Context<'_, Self>,
     ) {
+        self.drive_join_trusting(via, daemon, None, cx);
+    }
+
+    fn drive_join_trusting(
+        &mut self,
+        via: &MachineId,
+        daemon: &Daemon,
+        trust: Option<(DaemonId, LocalNetwork)>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(links) = self.mesh.get(via).map(|mesh| mesh.links.clone()) else {
             return;
         };
@@ -284,12 +442,26 @@ impl Machines {
                 return;
             }
             self.joins
-                .insert(via.clone(), ViaJoin::Running(Join::resume(saved)));
+                .insert(via.clone(), ViaJoin::running(Join::resume(saved)));
         }
         let known: Vec<DaemonId> = KnownDaemons::all(cx)
             .into_iter()
             .map(|(_, daemon)| daemon)
             .collect();
+        // Two linked machines can both list the same peer before its first hello.
+        let mut busy = Vec::new();
+        for (other, entry) in &self.joins {
+            if let ViaJoin::Running(join, _) = entry {
+                if other != via {
+                    busy.extend(
+                        join.rows()
+                            .iter()
+                            .filter(|row| row.step == JoinStep::Adding)
+                            .map(|row| row.machine.id.clone()),
+                    );
+                }
+            }
+        }
         let Some(entry) = self.joins.get_mut(via) else {
             return;
         };
@@ -300,29 +472,96 @@ impl Machines {
                 cx.notify();
                 return;
             }
-            *entry = ViaJoin::Running(join);
+            *entry = ViaJoin::running(join);
         }
-        let ViaJoin::Running(join) = entry else {
+        let ViaJoin::Running(join, _) = entry else {
             return;
         };
-        let due = join.due(&links, &known);
+        let due = join.due_except(&links, &known, &busy);
         let waiting = join.waiting();
         // A machine linked with none rho-ui lacks has nothing to add.
         if join.rows().is_empty() {
             self.joins.remove(via);
         }
         JoinStore::save(via, waiting, cx);
-        add(via, daemon, due, cx);
+        add(via, daemon, due, trust, cx);
         cx.notify();
     }
+}
+
+/// Before rho#2708 an unpaired socket client cannot get a code even
+/// by turning on the host's listener.
+#[cfg(not(target_family = "wasm"))]
+fn needs_socket_update(version: &str) -> bool {
+    const SOCKET_INTRODUCTIONS: semver::Version = semver::Version::new(3, 32, 0);
+    semver::Version::parse(version).is_ok_and(|v| v < SOCKET_INTRODUCTIONS)
+}
+
+#[cfg(not(target_family = "wasm"))]
+async fn join_failure(
+    error: rho_ui_core::AddFailure,
+    daemon: &Daemon,
+    socket_version: Option<&str>,
+    name: &str,
+) -> (NotAdded, Option<JoinIssue>) {
+    use rho_ui_core::AddFailure;
+    let why = match error {
+        AddFailure::TooOld(_) => NotAdded::Failed("Rho update required".to_owned()),
+        AddFailure::Registered(address) => {
+            NotAdded::Failed(format!("Another machine already uses {address}"))
+        }
+        AddFailure::NoBridge(_) if socket_version.is_some_and(needs_socket_update) => {
+            NotAdded::PairDirectly
+        }
+        AddFailure::NoBridge(_) => {
+            let issue = match daemon.devices().await {
+                Err(rho_ui_core::DeviceError::NoBridge(_)) => Some(JoinIssue::HostOff),
+                Ok(_) => Some(JoinIssue::PeerOff),
+                Err(_) => None,
+            };
+            return (NotAdded::Failed(format!("Can't reach {name}")), issue);
+        }
+        AddFailure::Refused(address, refusal) => {
+            let why = NotAdded::Unreachable {
+                address: *address,
+                why: refusal.to_string(),
+            };
+            return (why, Some(JoinIssue::Network(refusal)));
+        }
+        AddFailure::Other(NotAdded::Failed(_)) => {
+            NotAdded::Failed(format!("Couldn't add {name} through this link"))
+        }
+        AddFailure::Other(other) => other,
+    };
+    (why, None)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn registered_addresses(cx: &App) -> Vec<rho_ui_core::BridgeAddress> {
+    use super::Reach;
+
+    cx.global::<crate::settings::Settings>()
+        .machines
+        .iter()
+        .filter_map(|machine| match &machine.reach {
+            Reach::Bridge { address, .. } => Some(address.clone()),
+            Reach::Ssh { .. } => None,
+        })
+        .collect()
 }
 
 /// Adds each machine of `due` through `via`'s `daemon`, one after
 /// another, keeps its token, and says how it went in the join through
 /// `via`.
 #[cfg(not(target_family = "wasm"))]
-fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context<'_, Machines>) {
-    use rho_ui_core::add_through;
+fn add(
+    via: &MachineId,
+    daemon: &Daemon,
+    due: Vec<MachineLink>,
+    trust: Option<(DaemonId, LocalNetwork)>,
+    cx: &mut Context<'_, Machines>,
+) {
+    use rho_ui_core::add_through_checked;
 
     use super::{ClientId, Reach, RemoteMachine};
     use crate::settings::Settings;
@@ -331,25 +570,62 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
         return;
     }
     let client = ClientId::get(cx);
-    let trusted = match cx.global::<Settings>().machine(via.as_str()) {
+    let (trusted, socket_version) = match cx.global::<Settings>().machine(via.as_str()) {
         Some(RemoteMachine {
             reach: Reach::Bridge { trusted, .. },
             ..
-        }) => trusted.clone(),
-        _ => Vec::new(),
+        }) => (trusted.clone(), None),
+        _ => (Vec::new(), Some(daemon.info().version().to_owned())),
     };
     let (via, daemon) = (via.clone(), daemon.clone());
     cx.spawn(async move |this, cx| {
         let name = super::hostname();
         let mut added_now = Vec::new();
         for link in due {
-            let added = add_through(&daemon, &link, &client, &name, &trusted).await;
+            let mut networks = trusted.clone();
+            if let Some((_, network)) = trust.as_ref().filter(|(id, _)| *id == link.machine) {
+                networks.push(network.clone());
+            }
+            let Ok(unkept) = this.update(cx, |this, _| this.unkept.remove(&link.machine)) else {
+                return;
+            };
+            let added = if let Some((added, original)) = unkept {
+                networks = original;
+                Ok(added)
+            } else if daemon.info().joins_once() {
+                let registered = cx.update(|cx| registered_addresses(cx));
+                add_through_checked(&daemon, &link, &client, &name, &networks, &registered).await
+            } else {
+                Err(NotAdded::PairDirectly.into())
+            };
+            let mut issue = None;
             let outcome = match added {
-                Ok(added) => cx.update(|cx| keep(added, trusted.clone(), cx)).await,
-                Err(why) => Err(why),
+                Ok(added) => {
+                    let kept = cx
+                        .update(|cx| keep(added.clone(), networks.clone(), cx))
+                        .await;
+                    if kept.is_err() {
+                        let _ = this.update(cx, |this, _| {
+                            this.unkept.insert(link.machine.clone(), (added, networks))
+                        });
+                    }
+                    kept
+                }
+                Err(error) => {
+                    let (why, detail) =
+                        join_failure(error, &daemon, socket_version.as_deref(), &link.name).await;
+                    issue = detail;
+                    Err(why)
+                }
             };
             let went = this.update(cx, |this, cx| {
-                if let Some(ViaJoin::Running(join)) = this.joins.get_mut(&via) {
+                let success = outcome.is_ok();
+                if let Some(ViaJoin::Running(join, refusals)) = this.joins.get_mut(&via) {
+                    if let Some(refusal) = issue {
+                        refusals.insert(link.machine.clone(), refusal);
+                    } else {
+                        refusals.remove(&link.machine);
+                    }
                     join.finish(&link.machine, outcome);
                     let row = join
                         .rows()
@@ -362,13 +638,16 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
                     JoinStore::save(&via, waiting, cx);
                     cx.notify();
                 }
+                if success {
+                    this.retire_joins(&link.machine, cx);
+                }
             });
             if went.is_err() {
                 return;
             }
         }
         let _ = this.update(cx, |this, cx| {
-            let Some(ViaJoin::Running(join)) = this.joins.get(&via) else {
+            let Some(ViaJoin::Running(join, _)) = this.joins.get(&via) else {
                 return;
             };
             let label = this.label(&via);
@@ -382,11 +661,17 @@ fn add(via: &MachineId, daemon: &Daemon, due: Vec<MachineLink>, cx: &mut Context
 
 /// A browser pairs with no bridge, so starts no join.
 #[cfg(target_family = "wasm")]
-fn add(_: &MachineId, _: &Daemon, _: Vec<MachineLink>, _: &mut Context<'_, Machines>) {}
+fn add(
+    _: &MachineId,
+    _: &Daemon,
+    _: Vec<MachineLink>,
+    _: Option<(DaemonId, LocalNetwork)>,
+    _: &mut Context<'_, Machines>,
+) {
+}
 
 /// Keeps `added`'s token in the keychain, then the machine in the settings,
-/// reached at its bridge with `ws://` crossing the `trusted` networks: as
-/// the bridge machine at that address already, if one is.
+/// reached at its bridge with `ws://` crossing the `trusted` networks.
 #[cfg(not(target_family = "wasm"))]
 fn keep(
     added: rho_ui_core::Added,
@@ -404,25 +689,34 @@ fn keep(
         token,
     } = added;
     let settings = cx.global::<Settings>();
-    let at = settings.bridge_machine_at(&address);
-    let known = at.is_some();
-    let id = at.unwrap_or_else(|| settings.new_machine_id(&machine.name));
+    if settings.bridge_machine_at(&address).is_some() {
+        return gpui_kit::Task::ready(Err(NotAdded::Failed(format!(
+            "Another machine already uses {address}"
+        ))));
+    }
+    // Two joins can be writing keys before either appears in settings.
+    // Names can coincide, but the daemon ids confirmed by the user cannot.
+    let id = settings.new_machine_id(machine.id.as_str());
     let kept = super::keep_token(&id, token.secret().to_owned(), cx);
     cx.spawn(async move |cx| {
         if let Err(why) = kept.await {
-            return Err(NotAdded::Failed(format!(
-                "the keychain didn't keep its key: {why}"
-            )));
+            use rho_ui_core::KeychainError;
+            let why = match why {
+                KeychainError::Missing => "No keychain. Install gnome-keyring or KWallet.",
+                KeychainError::Locked => "Unlock the keychain and retry.",
+                KeychainError::Failed(_) => "The keychain couldn't save the key.",
+            };
+            return Err(NotAdded::Failed(why.to_owned()));
         }
-        if !known {
-            cx.update(|cx| {
-                let added = RemoteMachine {
-                    label: machine.name,
-                    ..RemoteMachine::bridge(id, address, trusted)
-                };
-                update(cx, |settings| settings.machines.push(added));
-            });
-        }
+
+        cx.update(|cx| {
+            KnownDaemons::set(&id, Some(&machine.id), cx);
+            let added = RemoteMachine {
+                label: machine.name,
+                ..RemoteMachine::bridge(id, address, trusted)
+            };
+            update(cx, |settings| settings.machines.push(added));
+        });
         Ok(())
     })
 }
@@ -430,6 +724,12 @@ fn keep(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_older_socket_host_needs_an_update_when_no_bridge_is_set_up() {
+        assert!(needs_socket_update("3.31.0"));
+        assert!(!needs_socket_update("3.32.0"));
+    }
 
     fn identity(n: u8, name: &str) -> DaemonIdentity {
         let id =
@@ -443,11 +743,11 @@ mod tests {
     fn the_machines_a_join_waits_on_are_kept_across_runs() {
         let cx = gpui_kit::TestAppContext::single();
         let db = StateDb::in_memory();
-        let (nas, vps) = (MachineId::remote("nas"), MachineId::remote("vps"));
+        let (nas, vps) = (MachineId::local(), MachineId::remote("vps"));
         cx.update(|cx| {
             cx.set_global(JoinStore::load(&db));
             JoinStore::save(&nas, vec![identity(1, "lab gpu"), identity(2, "mac")], cx);
-            JoinStore::save(&vps, vec![identity(3, "mini")], cx);
+            JoinStore::save(&vps, vec![identity(3, "mini"), identity(2, "mac")], cx);
         });
         cx.update(|cx| {
             cx.set_global(JoinStore::load(&db));
@@ -455,7 +755,8 @@ mod tests {
                 JoinStore::saved(&nas, cx),
                 [identity(1, "lab gpu"), identity(2, "mac")]
             );
-            assert_eq!(JoinStore::saved(&vps, cx), [identity(3, "mini")]);
+            Machines::default().retire_joins(&identity(2, "mac").id, cx);
+            assert_eq!(JoinStore::saved(&nas, cx), [identity(1, "lab gpu")]);
             JoinStore::forget(&nas, cx);
         });
         cx.update(|cx| {

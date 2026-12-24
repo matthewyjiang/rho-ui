@@ -1,0 +1,76 @@
+name: Media
+
+# rho-ui-media's tests with FFmpeg 7 and 9, as Debian 13 and Arch ship them.
+# It reads FFmpeg's structs at offsets that differ between major versions
+# (native/ffmpeg.h), and CI's Ubuntu decodes with FFmpeg 6 alone.
+on:
+  pull_request:
+    paths:
+      - "crates/rho-ui-media/**"
+      - ".github/workflows/media.yml"
+  push:
+    branches: [main]
+    paths-ignore: # As ci.yml's.
+      - "docs/**"
+      - "README.md"
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - ".agents/**"
+      - "package.json"
+      - "package-lock.json"
+  workflow_dispatch:
+
+concurrency:
+  group: media-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  ffmpeg:
+    name: videos on Debian 13 and Arch
+    runs-on: ubuntu-24.04
+    # Each system took 17 to 26 s and the job 86 s (run 51429994331); the
+    # limits, 8 min for a system, only end a download that hangs.
+    timeout-minutes: 20
+    # Arch moves to a new FFmpeg overnight, which mustn't turn main red: its
+    # packages are one day's, from Arch's archive. To move it, take a newer
+    # dated tag and digest from Docker Hub, and that date for ARCH_DATE.
+    # Debian 13 keeps to FFmpeg 7, so its packages are today's.
+    env:
+      DEBIAN: debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979
+      ARCH: archlinux:base-20261220.0.641360@sha256:ff915a70e9b20e35d4bd0b596df4d5955ad252c3df03b9fcc8f71890ea5ae334
+      ARCH_DATE: 2026/12/20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+        with:
+          install_args: rust
+      # Built once, here: both systems have a newer glibc and libstdc++.
+      - name: Build the tests
+        shell: bash # With pipefail.
+        run: |
+          mkdir -p target/media-tests
+          cargo test --locked --profile ci -p rho-ui-media --no-run --message-format=json |
+            jq -r 'select(.executable) | .executable' | xargs cp -t target/media-tests
+      - name: FFmpeg 7 on Debian 13
+        run: |
+          timeout 8m docker run --init --rm -v "$PWD/target/media-tests:/tests:ro" -e RHO_UI_REQUIRE_MEDIA=1 "$DEBIAN" sh -ec '
+            apt-get -o Acquire::Retries=3 update -qq
+            apt-get -o Acquire::Retries=3 install -qqy --no-install-recommends libavcodec61 libpulse0 > /dev/null
+            dpkg-query -W libavcodec61 libpulse0
+            failed=0
+            for test in /tests/*; do "$test" --nocapture || failed=1; done
+            exit $failed'
+      - name: FFmpeg 9 on Arch
+        if: ${{ !cancelled() }} # Debian's failure doesn't hide Arch's.
+        run: |
+          timeout 8m docker run --init --rm -v "$PWD/target/media-tests:/tests:ro" -e RHO_UI_REQUIRE_MEDIA=1 -e ARCH_DATE "$ARCH" sh -ec '
+            echo "Server = https://archive.archlinux.org/repos/$ARCH_DATE/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+            pacman -Syu --noconfirm --noprogressbar --needed ffmpeg libpulse > /dev/null
+            pacman -Q ffmpeg libpulse
+            failed=0
+            for test in /tests/*; do "$test" --nocapture || failed=1; done
+            exit $failed'

@@ -785,8 +785,8 @@ fn checked_worktrees_name_their_sessions() {
         assert_eq!(
             sessions,
             [
-                ("rho/one".to_owned(), Some(SessionId::from("s1"))),
                 ("rho/gone".to_owned(), None),
+                ("rho/one".to_owned(), Some(SessionId::from("s1"))),
             ]
         );
     });

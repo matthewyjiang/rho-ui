@@ -2159,12 +2159,16 @@ impl SidebarView {
         // measures it and redraws the sidebar when it changes.
         let measure = canvas(
             move |bounds, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    if this.viewport != bounds.size.height {
-                        this.viewport = bounds.size.height;
-                        cx.notify();
-                    }
+                let height = bounds.size.height;
+                let changed = view.update(cx, |this, _| {
+                    std::mem::replace(&mut this.viewport, height) != height
                 });
+                // A notify while the window is drawn schedules no frame.
+                if changed.unwrap_or_default() {
+                    cx.defer(move |cx| {
+                        let _ = view.update(cx, |_, cx| cx.notify());
+                    });
+                }
             },
             |_, (), _, _| {},
         )
@@ -2295,7 +2299,9 @@ impl SidebarView {
                 alert_with("newer", alert, Vec::new())
             }
             // Only a new link helps, not another try.
-            MachineStatus::Failed(why) if server::refused_token(why) => {
+            MachineStatus::Failed(crate::machines::Failure { why, .. })
+                if server::refused_token(why) =>
+            {
                 let id = SharedString::from(format!("machine-error-{machine}"));
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
             }

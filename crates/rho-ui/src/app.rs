@@ -119,22 +119,30 @@ use crate::{
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
     sidebar::{ResizeSidebar, SidebarEvent, SidebarModels, SidebarState, SidebarView},
+    transcript::Beside,
     unsent::DraftId,
     updates::{AppUpdates, Updates},
     window_chrome,
     window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, OpenSettings, SearchSessions, ToggleRightPanel, ToggleSidebar,
+    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SearchSessions,
+    ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
 /// stay the same. `rho/daemon/status` reads the daemon's settings and its
 /// credential store each time, a D-Bus call on Linux, so it isn't asked
 /// with every job listing. An upgrade appears when rho is replaced, which
-/// rho-ui asks after at once when it updates rho itself; one replaced from
-/// a terminal shows within this.
+/// rho-ui hears of or asks after at once when it updates rho itself; one
+/// replaced from a terminal shows within this.
 pub(crate) const UPGRADE_POLL: Duration = Duration::from_secs(30);
+
+/// How long after an update a daemon's status surely names the upgrade it
+/// waits to run: rho looks at its program once a second
+/// (`UPGRADE_CHECK_INTERVAL` in its `daemon_host/upgrade.rs`), and runs the
+/// new one for its version.
+const UPGRADE_NOTICED: Duration = Duration::from_secs(2);
 
 /// How long rho-ui keeps connecting again to a daemon it expected to
 /// restart before it says the daemon didn't come back. A tripwire just
@@ -827,7 +835,9 @@ impl RhoApp {
             window,
             |this, _, event: &InstallsEvent, window, cx| match event {
                 InstallsEvent::Installed(machine) => this.connect(machine, window, cx),
-                InstallsEvent::Updated(machine) => this.updated(machine, window, cx),
+                InstallsEvent::Updated(machine, waits) => {
+                    this.updated(machine, waits.clone(), window, cx);
+                }
             },
         )
     }
@@ -877,7 +887,7 @@ impl RhoApp {
             self.auths
                 .update(cx, |auths, cx| auths.forget(&gone.machine, cx));
             self.worktrees
-                .update(cx, |worktrees, cx| worktrees.forget(&gone.machine, cx));
+                .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
             self.configured
                 .update(cx, |configured, cx| configured.forget(&gone.machine, cx));
             self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
@@ -920,6 +930,9 @@ impl RhoApp {
             // Nor does it take what didn't save on this one.
             self.rho_settings
                 .update(cx, |settings, cx| settings.forget(&machine, cx));
+            // Nor have the worktrees listed on this one.
+            self.worktrees
+                .update(cx, |worktrees, cx| worktrees.moved(&machine, cx));
             self.connect(&machine, window, cx);
         }
         cx.notify();
@@ -936,6 +949,10 @@ impl RhoApp {
         daemon: Option<&DaemonIdentity>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(identity) = daemon {
+            self.machines
+                .update(cx, |machines, cx| machines.retire_joins(&identity.id, cx));
+        }
         KnownDaemons::set(machine, daemon.map(|daemon| &daemon.id), cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_daemon(machine, daemon, cx));
@@ -1292,12 +1309,18 @@ impl RhoApp {
             .update(cx, |workspaces, _| workspaces.disconnected(machine));
         self.installs
             .update(cx, |installs, cx| installs.set_upgrade(machine, None, cx));
-        let status = match ConnectionFailure::of(error, circumstances) {
-            ConnectionFailure::Failed(why) if error.redial() == Redial::Again => {
+        let status = match (ConnectionFailure::of(error, circumstances), error) {
+            (ConnectionFailure::Failed(why), _) if error.redial() == Redial::Again => {
                 self.keep_trying(machine, window, cx);
                 MachineStatus::Offline(why.into())
             }
-            failure => failure.into(),
+            (ConnectionFailure::Failed(why), DaemonError::Ssh(failure)) => {
+                MachineStatus::Failed(crate::machines::Failure {
+                    why: why.into(),
+                    ssh: Some(failure.clone()),
+                })
+            }
+            (failure, _) => failure.into(),
         };
         self.set_status(machine, status, cx);
         // A machine without rho can't connect: say so, and offer it. After
@@ -1383,14 +1406,17 @@ impl RhoApp {
         });
     }
 
-    /// Asks `machine`'s daemon now for the upgrade it waits to run, as
-    /// after rho was updated under it.
-    fn ask_upgrade(&self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+    /// Asks `machine`'s daemon, `after` that long, for the upgrade it waits
+    /// to run, as after rho was updated under it.
+    fn ask_upgrade(&self, machine: &MachineId, after: Duration, cx: &mut Context<'_, Self>) {
         let Some(daemon) = self.daemon(machine).cloned() else {
             return;
         };
         let machine = machine.clone();
         cx.spawn(async move |this, cx| {
+            if !after.is_zero() {
+                cx.background_executor().timer(after).await;
+            }
             if let Ok(status) = daemon.status().await {
                 let _ = this.update(cx, |this, cx| {
                     this.set_upgrade(&machine, status.upgrade, cx);
@@ -1870,17 +1896,31 @@ impl RhoApp {
 
     /// rho-ui updated `machine`'s rho. A daemon still connected may restart
     /// into it once nothing would be cut short, so it is asked what waits,
-    /// which has its restart expected if one does: one that already
-    /// restarted while rho updated waits for nothing. One that went away
+    /// unless it ran the update and said so (`waits`), which has its restart
+    /// expected if one does: one that already restarted while rho updated
+    /// waits for nothing. One that went away
     /// meanwhile, or refused rho-ui for its protocol, is connected to
     /// again, quietly while it may still be restarting into the new rho;
     /// one that stopped stays stopped. One the update replaced, as
     /// `rho update` does once it installed rho to another path (mise),
     /// leaves the next client to start the new program: rho-ui is that
     /// client, so it starts it now rather than wait for another.
-    fn updated(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+    fn updated(
+        &mut self,
+        machine: &MachineId,
+        waits: Option<PendingUpgrade>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
         if self.daemon(machine).is_some() {
-            self.ask_upgrade(machine, cx);
+            if waits.is_some() {
+                self.set_upgrade(machine, waits, cx);
+                // A status asked before the daemon noticed names no upgrade,
+                // and takes this one away: asked again, it brings it back.
+                self.ask_upgrade(machine, UPGRADE_NOTICED, cx);
+            } else {
+                self.ask_upgrade(machine, Duration::ZERO, cx);
+            }
             return;
         }
         let replaced = self
@@ -2860,6 +2900,16 @@ impl RhoApp {
             return;
         }
         self.filter_sessions(window, cx);
+    }
+
+    /// Goes to the turn `beside` the one on screen, as from the command
+    /// palette, where no session view has the keyboard.
+    fn step_turn(&mut self, beside: Beside, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
+            let view = view.clone();
+            self.uncover(window, cx);
+            view.update(cx, |view, cx| view.step_turn(beside, window, cx));
+        }
     }
 
     fn filter_sessions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -4444,6 +4494,10 @@ impl RhoApp {
     pub(crate) fn updates(&self) -> &Entity<Updates> {
         &self.updates
     }
+    /// Each machine's worktrees, for UI tests.
+    pub(crate) fn worktrees(&self) -> &Entity<Worktrees> {
+        &self.worktrees
+    }
     /// Every machine's rho install, for UI tests.
     pub(crate) fn installs(&self) -> &Entity<Installs> {
         &self.installs
@@ -4600,6 +4654,12 @@ impl RhoApp {
                 this.toggle_panel(window, cx);
             }))
             .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| this.find(window, cx)))
+            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
+                this.step_turn(Beside::Previous, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
+                this.step_turn(Beside::Next, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 this.search_sessions("", window, cx);
             }))

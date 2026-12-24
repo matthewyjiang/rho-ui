@@ -6,9 +6,8 @@
 //! and Settings › About ([`render_install`]), updates in the Updates dialog
 //! ([`crate::updates`]).
 //!
-//! This machine's daemon updates its rho, from rho 3.11, and says whether a
-//! newer one installs without a terminal ([`RhoInstall::update`],
-//! [`RhoInstall::check`]): `rho update` can't update a Scoop install.
+//! A machine's daemon updates its rho, from rho 3.11, saying how it goes
+//! ([`RhoInstall::update`]); else `rho update` does.
 //!
 //! A machine reached over its daemon's WebSocket bridge has no `rho` of
 //! rho-ui's to run: its daemon checks for a newer rho
@@ -34,7 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Task,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
 };
 use rho_ui_core::{
     platform, DaemonError, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall, Update,
@@ -125,8 +124,9 @@ pub(crate) enum InstallsEvent {
     Installed(MachineId),
     /// rho was updated under the machine's daemon, which may restart in
     /// place, or stop for the next client to start the new rho, if it
-    /// hasn't while rho updated ([`Installs::updating`]).
-    Updated(MachineId),
+    /// hasn't while rho updated ([`Installs::updating`]); with what the
+    /// daemon said it waits for first, if it ran the update.
+    Updated(MachineId, Option<PendingUpgrade>),
 }
 
 /// How a daemon's update of rho is coming along.
@@ -161,6 +161,8 @@ struct Changed {
     /// What is now known of rho there, when the change said; else a check
     /// finds out.
     check: Option<RhoCheck>,
+    /// What the daemon said it waits for before it moves.
+    waits: Option<PendingUpgrade>,
 }
 
 impl Changed {
@@ -168,13 +170,24 @@ impl Changed {
     const MOVED: Self = Self {
         moved: true,
         check: None,
+        waits: None,
     };
 
     /// What an update through a daemon did, which it says.
     fn by_daemon(update: &DaemonUpdate) -> Self {
+        let waits = match update {
+            DaemonUpdate::Installed { to, waiting_for } if *waiting_for > 0 => {
+                Some(PendingUpgrade {
+                    version: to.clone(),
+                    waiting_for: *waiting_for,
+                })
+            }
+            _ => None,
+        };
         Self {
             moved: matches!(update, DaemonUpdate::Installed { .. }),
             check: Some(update.check()),
+            waits,
         }
     }
 }
@@ -223,13 +236,13 @@ impl Installs {
 
     /// Whether to offer updating `machine`'s rho through its daemon: it
     /// can, and no check found the newest rho there, or one that needs a
-    /// terminal.
+    /// terminal, or failed: the update would fail as the check did.
     pub(crate) fn offers_daemon_update(&self, machine: &MachineId, cx: &App) -> bool {
         let found = matches!(
             self.found(machine),
             Some((_, Update::UpToDate | Update::InTerminal { .. }))
         );
-        !found && self.updates_through_daemon(machine, cx)
+        !found && self.check_failure(machine).is_none() && self.updates_through_daemon(machine, cx)
     }
 
     /// Checks the rho of each machine rho-ui updates through its daemon,
@@ -316,6 +329,24 @@ impl Installs {
         matches!(self.states.get(machine), Some(State::Checking { .. }))
     }
 
+    /// Why the last check of `machine`'s rho couldn't tell whether a newer
+    /// one is out, in rho's, the script's or ssh's words: also while
+    /// another check is under way.
+    pub(crate) fn check_failure(&self, machine: &MachineId) -> Option<&str> {
+        match self.last(machine)? {
+            State::CheckFailed(why) => Some(why),
+            State::Checked {
+                check:
+                    RhoCheck::Installed {
+                        update: Update::Unknown(why),
+                        ..
+                    },
+                ..
+            } => Some(why),
+            _ => None,
+        }
+    }
+
     /// Whether the first check of `machine`'s rho is under way, so nothing
     /// is known of it yet.
     pub(crate) fn checking_first(&self, machine: &MachineId) -> bool {
@@ -325,14 +356,18 @@ impl Installs {
         )
     }
 
+    /// What is known of `machine`'s rho but for a check under way.
+    fn last(&self, machine: &MachineId) -> Option<&State> {
+        match self.states.get(machine)? {
+            State::Checking { last } => last.as_deref(),
+            state => Some(state),
+        }
+    }
+
     /// The rho installed on `machine` and what its update is, as the last
     /// check that ended found.
     fn found(&self, machine: &MachineId) -> Option<(&str, &Update)> {
-        let state = match self.states.get(machine)? {
-            State::Checking { last } => last.as_deref()?,
-            state => state,
-        };
-        match state {
+        match self.last(machine)? {
             State::Checked {
                 check: RhoCheck::Installed { current, update },
                 ..
@@ -353,7 +388,7 @@ impl Installs {
         match update {
             Update::UpToDate => Some(current),
             Update::Available { latest } | Update::InTerminal { latest, .. } => Some(latest),
-            Update::Unknown(_) => None,
+            Update::Unknown(_) | Update::CantCheck => None,
         }
     }
 
@@ -375,6 +410,14 @@ impl Installs {
         cx: &mut Context<'_, Self>,
     ) {
         if !is_fresh(self.states.get(machine), running) {
+            self.run_check(machine, cx);
+        }
+    }
+
+    /// Checks `machine`'s rho again after a check failed, unless one is
+    /// under way: when the user asks.
+    pub(crate) fn retry_check(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.check_failure(machine).is_some() && !self.checking(machine) {
             self.run_check(machine, cx);
         }
     }
@@ -495,9 +538,8 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
-    /// Makes `change` on `machine` with its `rho`, which updates this
-    /// machine's through its daemon, or, for an update over its bridge,
-    /// through its daemon. An update's output shows as it comes.
+    /// Makes `change` on `machine` with its `rho`, or, for an update over
+    /// its bridge, through its daemon. An update's output shows as it comes.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
         let (sender, said) = mpsc::unbounded();
         let run: LocalBoxFuture<'static, Result<Changed, DaemonError>> =
@@ -584,7 +626,11 @@ impl Installs {
         self.tasks.remove(machine);
         self.progress.remove(machine);
         match changed {
-            Ok(Changed { moved, check }) => {
+            Ok(Changed {
+                moved,
+                check,
+                waits,
+            }) => {
                 let found = check.is_some();
                 if let Some(check) = check {
                     let at = Instant::now();
@@ -595,7 +641,7 @@ impl Installs {
                 if moved {
                     cx.emit(match change {
                         Change::Install => InstallsEvent::Installed(machine.clone()),
-                        Change::Update => InstallsEvent::Updated(machine.clone()),
+                        Change::Update => InstallsEvent::Updated(machine.clone(), waits),
                     });
                 }
                 if !found {
@@ -666,7 +712,8 @@ fn offer(
                 latest: latest.clone().into(),
                 command: command.clone().into(),
             }),
-            Update::UpToDate | Update::Unknown(_) => None,
+            // A check that failed says so: `Installs::check_failure`.
+            Update::UpToDate | Update::Unknown(_) | Update::CantCheck => None,
         },
     }
 }
@@ -774,6 +821,95 @@ fn control_name(
     }
 }
 
+/// What rho puts before the reason a check failed: `rho update --check`,
+/// and its daemon, which before rho 3.32 puts its own first.
+const CHECK_FAILED: [&str; 2] = [
+    "could not check for a rho update: ",
+    "could not check the latest rho release: ",
+];
+
+/// Why a check for a newer rho on the machine labelled `label` failed, from
+/// `why`, in a sentence that says what to do. Rho from 3.32 says it so
+/// itself. An older one names an HTTP error, whose 403 is most often
+/// GitHub's limit, but may be a proxy's.
+fn check_failed_text(why: &str, label: &str) -> SharedString {
+    let why = CHECK_FAILED
+        .iter()
+        .fold(why, |why, lead| why.strip_prefix(lead).unwrap_or(why));
+    if why.trim().is_empty() {
+        // As when it was killed.
+        "The check stopped without saying why.".into()
+    } else if why.starts_with("HTTP status client error (429") {
+        "GitHub allows no more requests from this network for now. Try again later.".into()
+    } else if why.starts_with("HTTP status client error (403") {
+        "GitHub refused the check. It allows 60 an hour from one network, so try again later."
+            .into()
+    } else if why.starts_with("error sending request") {
+        format!("Can't reach GitHub from {label}.").into()
+    } else if why.ends_with(char::is_alphanumeric) {
+        format!("{}.", last_lines(why)).into()
+    } else {
+        last_lines(why)
+    }
+}
+
+/// That the check for a newer rho on `machine`, labelled `label`, failed
+/// `why`, with Retry, named `retry` for assistive technology.
+pub(crate) fn render_check_failed(
+    installs: &Entity<Installs>,
+    machine: &MachineId,
+    label: &str,
+    why: &str,
+    retry: SharedString,
+    cx: &App,
+) -> Div {
+    let checking = installs.read(cx).checking(machine);
+    let (installs, machine) = (installs.clone(), machine.clone());
+    h_flex()
+        .gap(space::SIBLING)
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(check_failed_text(why, label)),
+        )
+        .child(
+            Button::new(SharedString::from(format!("retry-check-{machine}")))
+                .outline()
+                .small()
+                .flex_shrink_0()
+                .icon(IconName::RotateCw)
+                .label("Retry")
+                .accessibility_label(retry)
+                .loading(checking)
+                .on_click(move |_, _, cx| {
+                    installs.update(cx, |installs, cx| installs.retry_check(&machine, cx));
+                }),
+        )
+}
+
+/// The newest line an update of `machine`'s rho `said`, on one line, among
+/// what `place` names.
+pub(crate) fn render_said(
+    place: &str,
+    machine: &MachineId,
+    said: &SharedString,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div()
+        .id(SharedString::from(format!("{place}-progress-{machine}")))
+        .test_support()
+        .aria_label(said.clone())
+        .w_full()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .font_family(cx.theme().mono_font_family.clone())
+        .truncate()
+        .child(said.clone())
+}
+
 /// That `command` updates rho on `machine` in a terminal there, with Copy,
 /// named `copy` for assistive technology.
 pub(crate) fn render_by_hand(
@@ -828,6 +964,32 @@ pub(crate) fn last_lines(why: &str) -> SharedString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The limit is claimed only where rho's words show it. A sentence of
+    /// rho's own, from 3.32 on, shows as it is, whether its program or its
+    /// daemon said it.
+    #[test]
+    fn a_failed_check_says_only_what_rho_told() {
+        let [program, daemon] = ["", CHECK_FAILED[0]].map(|lead| {
+            move |why: &str| check_failed_text(&format!("{lead}{}{why}", CHECK_FAILED[1]), "box")
+        });
+        let http = |status: &str| {
+            format!("HTTP status client error ({status}) for url (https://api.github.com/)")
+        };
+        let [limit, refused] = ["429 Too Many Requests", "403 Forbidden"].map(http);
+        assert_ne!(program(&limit), program(&refused), "a 403 may be a proxy's");
+        assert_eq!(program(&refused), daemon(&refused));
+        assert!(!program(&refused).contains("HTTP"));
+        let own = "GitHub's hourly limit for this network address is used up. Try again after \
+                   13:13 (UTC-08:00)";
+        assert_eq!(check_failed_text(own, "box"), own);
+        assert_eq!(
+            check_failed_text(&format!("{}{own}", CHECK_FAILED[0]), "box"),
+            own
+        );
+        assert_eq!(program(own), own);
+        assert!(!check_failed_text("", "box").is_empty(), "it was killed");
+    }
 
     /// A recent check goes stale once the daemon runs another version than
     /// it found, as after an update in a terminal; else it holds.
@@ -909,11 +1071,6 @@ mod tests {
             ),
             (Some(checked(RhoCheck::Missing)), None, None),
             (Some(installed(Update::UpToDate)), None, None),
-            (
-                Some(installed(Update::Unknown("offline".to_owned()))),
-                None,
-                None,
-            ),
         ];
         let ready = MachineStatus::Ready {
             version: "3.1.0".into(),

@@ -239,20 +239,6 @@ impl FakeSession {
 }
 
 impl State {
-    pub(super) fn add_started_features(
-        &self,
-        features: &mut std::collections::BTreeSet<rho_protocol::DaemonFeature>,
-    ) {
-        use rho_protocol::DaemonFeature;
-        features.insert(DaemonFeature::StartedSessionReasoning);
-        if self.started_runtimes == StartedRuntimes::Any {
-            features.insert(DaemonFeature::StartedSessionRuntimes);
-        }
-        if self.started_inheritance == StartedInheritance::Live {
-            features.insert(DaemonFeature::StartedSessionsInherit);
-        }
-    }
-
     pub(super) fn inherit_started(&mut self, id: &SessionId) -> Result<(), RpcError> {
         let session = self.session(id)?;
         let parent = session

@@ -133,6 +133,7 @@ mod mcp_sign_in;
 mod message_enter;
 mod message_times;
 mod model_groups;
+mod model_prompts;
 mod models;
 mod motion;
 mod narrow_window;
@@ -161,6 +162,7 @@ mod reconnect;
 mod recorded;
 mod remote_machines;
 mod restore;
+mod row_state;
 mod runtime_install;
 mod runtime_options;
 mod runtime_switch;
@@ -168,6 +170,7 @@ mod runtimes;
 #[cfg(target_os = "linux")]
 mod same_controls;
 mod secret_ask;
+mod select_past_view;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
@@ -175,6 +178,7 @@ mod setup_install;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
+mod skills;
 mod source_control;
 mod source_control_edit;
 mod stale_lists;
@@ -190,6 +194,7 @@ mod title_bar;
 mod tool_steps;
 mod transcript_keys;
 mod turn_endings;
+mod turn_rail;
 mod unsent;
 mod updates;
 mod uploads;
@@ -198,6 +203,7 @@ mod views;
 mod waiting;
 mod worked_for;
 mod worktree_project;
+mod worktrees;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
@@ -874,8 +880,29 @@ impl Harness {
         });
     }
 
+    /// The ID of the `kind` element of entry `entry`, which older history
+    /// doesn't change ([`crate::transcript::Ix`]).
+    fn entry_id(&mut self, kind: &str, entry: usize) -> SharedString {
+        let ix = self.on_transcript(|transcript| transcript.ix(entry));
+        SharedString::from(format!("{kind}-{ix}"))
+    }
+
+    /// The ID of turn `turn`'s header, as [`Self::entry_id`].
+    fn header_id(&mut self, turn: usize) -> SharedString {
+        let ix = self.on_transcript(|transcript| transcript.turn_ix(turn));
+        SharedString::from(format!("worked-{ix}"))
+    }
+
+    fn on_transcript<T>(&mut self, read: impl FnOnce(&crate::transcript::Transcript) -> T) -> T {
+        let app = self.app.clone();
+        self.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            read(view.read(cx).transcript())
+        })
+    }
+
     /// Opens "old" with all its history, at its end: no page comes later to
-    /// number its rows anew.
+    /// number its entries anew.
     fn open_whole_old_session(&mut self) {
         self.open_old_session();
         self.load_whole_history();
@@ -4839,14 +4866,13 @@ fn a_long_reply_scrolled_back_keeps_its_height() {
     let view = ui
         .cx
         .update(|cx| app.read(cx).active_session().expect("a session is open"));
-    // The long reply is the last entry, whose index moves as older history
-    // pages in above it.
+    let last = ui.session().entries().len() - 1;
+    let last = ui.entry_id("reply", last);
     let height = |ui: &mut Harness| {
         ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                let last = view.read(cx).session().entries().len() - 1;
+            .update_window(ui.window, |_, window, _| {
                 window
-                    .try_find(gpui_kit::SharedString::from(format!("reply-{last}")))
+                    .try_find(last.clone())
                     .filter(gpui_kit::test::ElementSnapshot::visible)
                     .map(|element| f32::from(element.bounds().size.height))
             })
@@ -5320,14 +5346,18 @@ fn an_open_session_survives_lag_and_restarts() {
     ui.cx
         .update(|cx| scroller.update(cx, |scroller, cx| scroller.scroll_to_item(0, cx)));
     ui.frame();
-    assert!(ui.label("worked-0").is_some(), "scrolled to the first turn");
+    let first = ui.header_id(0);
+    assert!(
+        ui.label(first.clone()).is_some(),
+        "scrolled to the first turn"
+    );
 
     ui.fake().fall_behind(&SessionId::from("old"));
     ui.wait_for_daemon("old attached again", |fake| fake.attaches("old") == 2);
     ui.wait_for_session("old caught up", |session| !session.is_replaying());
     assert!(same_view(&mut ui), "the same view follows old");
     assert!(
-        ui.label("worked-0").is_some(),
+        ui.label(first.clone()).is_some(),
         "still scrolled to the first turn"
     );
 
@@ -5344,7 +5374,7 @@ fn an_open_session_survives_lag_and_restarts() {
     });
     assert!(same_view(&mut ui), "the same view follows old");
     assert!(
-        ui.label("worked-0").is_some(),
+        ui.label(first).is_some(),
         "the whole replay kept the scroll position"
     );
     assert_eq!(ui.composer_text(), "half a thought");
@@ -5437,12 +5467,16 @@ fn a_left_session_is_let_go_and_shown_again_at_once() {
             .update(|cx| app.read(cx).active_session() == Some(view.clone())),
         "the same view"
     );
-    assert!(ui.label("worked-0").is_some(), "shown as it was, at once");
+    let first = ui.header_id(0);
+    assert!(
+        ui.label(first.clone()).is_some(),
+        "shown as it was, at once"
+    );
     ui.wait_for_daemon("old followed again", |fake| {
         fake.attaches("old") == 2 && fake.followers("old") == 1
     });
     ui.wait_for_session("old caught up", |session| !session.is_replaying());
-    assert!(ui.label("worked-0").is_some(), "still scrolled there");
+    assert!(ui.label(first).is_some(), "still scrolled there");
     assert_eq!(ui.composer_text(), "half a thought");
     assert_eq!(ui.fake().followers("s1"), 1, "s1 waits on its process");
     ui.shot("shown-again");
@@ -11646,53 +11680,6 @@ fn providers_add_a_login_and_sign_out() {
         "the signed-out provider can be added again",
         |window, _, _| is_visible(window, "providers-fake-api-key-save"),
     );
-}
-
-/// Settings → Worktrees lists the daemon's session worktrees with what a
-/// prune would do with each; Remove prunes the merged one on the daemon,
-/// which leaves the list, and keeps the rest.
-#[test]
-fn worktrees_prune_the_merged_ones() {
-    let mut ui = Harness::start("worktrees", Script::default());
-    let main = || "main".to_owned();
-    let fake = ui.fake();
-    fake.add_session_worktree(
-        Some("s1"),
-        "rho/merged",
-        WorktreeVerdict::Merged { base: main() },
-    );
-    fake.add_session_worktree(None, "rho/dirty", WorktreeVerdict::Dirty);
-    fake.add_session_worktree(
-        None,
-        "rho/unmerged",
-        WorktreeVerdict::Unmerged { base: main() },
-    );
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
-    let row = |name: &str| format!("worktree-/rho/worktrees/rho-{name}");
-    ui.wait_until("the worktrees listed", |window, _, _| {
-        ["merged", "dirty", "unmerged"]
-            .into_iter()
-            .all(|name| is_visible(window, row(name)))
-    });
-    // s1's worktree goes by its session's title; the others by branch.
-    assert_eq!(
-        ui.label(row("merged")).as_deref(),
-        Some("first: Merged into main")
-    );
-    ui.shot("listed");
-
-    ui.click("worktrees-remove");
-    ui.wait_until("the prune done", |window, _, _| {
-        !is_visible(window, "worktrees-remove")
-            && window.find("worktrees-refresh").disabled() != Some(true)
-    });
-    assert_eq!(ui.fake().session_worktrees(), ["rho/dirty", "rho/unmerged"]);
-    ui.act(|window, _| {
-        assert!(!is_visible(window, row("merged")), "the removed one leaves");
-        assert!(is_visible(window, row("dirty")), "the kept ones stay");
-    });
-    ui.shot("pruned");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

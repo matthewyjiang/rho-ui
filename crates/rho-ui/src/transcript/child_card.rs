@@ -26,7 +26,7 @@ use rho_ui_core::{
     Runtime,
 };
 
-use super::Transcript;
+use super::{Ix, Transcript};
 use crate::design::{self, space};
 use crate::plain;
 use crate::pr_mark::{mark_label, pr_mark};
@@ -163,7 +163,7 @@ pub(crate) fn title(call: &ChildCall, linked: Option<&Linked>) -> SharedString {
 /// sidebar no longer says. `stretch` is its place in its box; `open`
 /// opens its session.
 pub(crate) fn render(
-    ix: usize,
+    ix: Ix,
     call: &ChildCall,
     linked: Option<&Linked>,
     excerpt: Option<SharedString>,

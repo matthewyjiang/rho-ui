@@ -10,7 +10,7 @@ use gpui_kit::{
     div, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity,
 };
-use rho_ui_core::{PairedDevice, VouchSetting};
+use rho_ui_core::{Grant, PairedDevice, VouchSetting};
 
 use super::{confirm_unpair, daemon_label, icon, Doing, Problem, Unpair};
 use crate::design::space;
@@ -46,6 +46,16 @@ impl SettingsView {
                     let _ = view.update(cx, |this, cx| this.set_vouch_setting(&id, setting, cx));
                 }
             });
+        let restricted = machines
+            .live_links(machine)
+            .into_iter()
+            .filter(|link| accepted && link.may_here != Grant::default())
+            .map(|link| {
+                div().text_sm().text_color(muted).child(format!(
+                    "Devices through {} aren’t accepted here. Restricted access",
+                    link.name
+                ))
+            });
         let setting = v_flex()
             .gap(space::PART)
             .child(
@@ -60,11 +70,7 @@ impl SettingsView {
                     )
                     .child(switch),
             )
-            .child(div().text_sm().text_color(muted).child(
-                "A device paired with a linked machine can already reach this one through that \
-                 machine's agents. This only skips pairing it again here. A machine you lowered \
-                 access for can't vouch.",
-            ))
+            .children(restricted)
             .into_any_element();
         let label = list::label(machine, cx);
         let vouched: Vec<AnyElement> = self

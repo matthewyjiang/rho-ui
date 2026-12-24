@@ -1,5 +1,8 @@
-//! A row's controls on the Prompts page: how it stands, the button that
-//! opens its dialog, and, for a file, its menu with Delete….
+//! The controls of a row that is a file, on the Prompts and Skills pages: how
+//! it stands, the button that opens its dialog, and, for one the user can
+//! delete, its menu with Delete….
+
+use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -12,21 +15,15 @@ use gpui_kit::component::{
     ActiveTheme as _, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, rems, Anchor, App, Div, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, prelude::FluentBuilder as _, rems, Anchor, App, Div, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
-use rho_ui_core::agent_settings::ConfigRevision;
 
-use super::dialogs::Open;
-use crate::{
-    configured::{Configured, GlobalFile},
-    confirm::{Confirmation, Stakes},
-    design::space,
-    machines::MachineId,
-    settings_view::{status_mark, Mark, CONTROL_REMS},
-    window_fit::Room,
-};
+use super::{status_mark, Mark, CONTROL_REMS};
+use crate::{design::space, window_fit::Room};
+
+/// Opens a dialog.
+pub(super) type Open = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// A row's button that opens a dialog.
 #[derive(Clone)]
@@ -43,7 +40,8 @@ pub(super) struct Controls {
     pub(super) name: String,
     pub(super) status: Option<(Mark, &'static str)>,
     pub(super) opens: Option<Opens>,
-    pub(super) deletion: Option<Deletion>,
+    /// Asks before deleting it, for one the user can delete.
+    pub(super) deletion: Option<Open>,
     /// Whether its deletion is on its way.
     pub(super) deleting: bool,
 }
@@ -107,50 +105,12 @@ impl Controls {
             .accessibility_label(format!("{} actions", self.name))
             .tooltip("More actions")
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let deletion = deletion.clone();
+                let deletion = Rc::clone(&deletion);
                 menu.item(
                     PopupMenuItem::new("Delete…")
-                        .on_click(move |_, window, cx| deletion.confirm(window, cx)),
+                        .on_click(move |_, window, cx| deletion(window, cx)),
                 )
             });
         Some(menu)
-    }
-}
-
-/// Deleting one of the user's global files, as the page showed it.
-#[derive(Clone)]
-pub(super) struct Deletion {
-    /// What the confirmation asks, and says it does.
-    pub(super) title: String,
-    pub(super) effect: String,
-    pub(super) machine: MachineId,
-    pub(super) file: GlobalFile,
-    pub(super) revision: ConfigRevision,
-    pub(super) configured: Entity<Configured>,
-}
-
-impl Deletion {
-    /// Asks first; the daemon deletes the file only once the user confirms.
-    fn confirm(&self, window: &mut Window, cx: &mut App) {
-        let Self {
-            title,
-            effect,
-            machine,
-            file,
-            revision,
-            configured,
-        } = self.clone();
-        Confirmation {
-            icon: Lucide::Trash,
-            stakes: Stakes::Loss,
-            title: title.into(),
-            consequence: effect.into(),
-            confirm: "Delete".into(),
-        }
-        .ask(window, cx, move |_, cx| {
-            configured.update(cx, |configured, cx| {
-                configured.delete_global_file(&machine, file, revision, cx);
-            });
-        });
     }
 }

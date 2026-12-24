@@ -121,10 +121,12 @@ jobs:
           if ($ended -or $left.Count -ne 3) { throw "expected three programs, all running" }
 
       # GPUI's system packages, Rust and Zig, and lavapipe, which the UI
-      # tests render on (.github/actions/setup).
+      # tests render on, and FFmpeg 6, which the video tests decode with
+      # (.github/actions/setup). media.yml tests with newer versions.
       - uses: ./.github/actions/setup
         with:
           lavapipe: true
+          ffmpeg: true
 
       # rust-cache restores its exact key, else the newest cache whose key
       # starts with the same prefix: `key` below, the OS, and a hash of the
@@ -223,6 +225,8 @@ jobs:
           SHARD: ${{ matrix.shard }}
           # One review gallery. Every OS still captures pixel checks and timeouts.
           RHO_UI_SHOTS: ${{ runner.os == 'Linux' && '1' || '0' }}
+          # Every OS has a decoder here, so a video test without one fails.
+          RHO_UI_REQUIRE_MEDIA: 1
         run: |
           test=(cargo test --locked --profile ci)
           # On main shard 1 builds the whole workspace to warm both shards' cache.

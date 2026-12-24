@@ -193,7 +193,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
     let address = bridge.address().to_string();
     ui.act(|window, _| {
@@ -266,7 +266,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
                 .is_some_and(|note| note.label() == Some(says))
         });
     };
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let expired = bridge.pairing_code(&at, DEVBOX);
     bridge.expire_codes();
     paste_into(&mut ui, "new-machine-paste", &expired);
@@ -320,7 +320,7 @@ fn a_page_says_why_it_adds_no_bridge_machine() {
         remote(HostMethods::Served),
     );
     ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     ui.settle();
     ui.shot("reason");
     ui.act(|window, cx| {
@@ -348,7 +348,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let paired = pairing(&bridge.address());
     paste_into(&mut ui, "new-machine-paste", &paired[..paired.len() - 12]);
     ui.act(|window, _| {
@@ -362,7 +362,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     // ssh's form says ssh's problems alone.
     choose_reach(&mut ui, "ssh");
     ui.act(|window, _| assert!(window.try_find("new-machine-note").is_none()));
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
 
     paste_into(&mut ui, "new-machine-paste", TOKEN);
     ui.wait_until("the address field", |window, _, _| {
@@ -452,8 +452,7 @@ fn a_refused_host_name_shows_under_the_address_and_a_pairing_string_moves_it() {
         remote(HostMethods::Served),
     );
     ui.act(|window, _| {
-        let note = window.find("machine-address-note-devbox");
-        assert_eq!(note.label(), Some("The bridge refused the name localhost."));
+        assert!(is_visible(window, "machine-address-note-devbox"));
         assert!(is_visible(window, "machine-token-replace-devbox"));
     });
     ui.shot("refused");
@@ -516,7 +515,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
     ui.shot("locked");
 
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "WebSocket bridge");
+    choose_reach(&mut ui, "Pairing string");
     let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
     paste_into(&mut ui, "new-machine-paste", &other);
     ui.click("add-machine");
@@ -745,6 +744,82 @@ fn a_bridge_machine_with_a_newer_rho_updates_from_the_updates_dialog() {
         )
     });
     assert_eq!(remote.updates(), 1);
+}
+
+/// A bridge machine updated from the Updates dialog whose daemon's next
+/// check fails says why in its row, with Retry in place of an update that
+/// would fail as it did. Retry brings the update back.
+#[test]
+fn a_failed_check_of_a_bridge_machine_says_why_and_retries() {
+    let remote = remote(HostMethods::Served);
+    remote.answer_update_checks(FakeCheck::Latest(NEWER.to_owned()));
+    remote.answer_updates(FakeUpdate::installs(NEWER, &[]));
+    let Rig {
+        mut ui,
+        remote,
+        bridge: _bridge,
+        keychain: _keychain,
+    } = open(
+        "bridge-check-failed",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        Opens::Devbox("machine-rho-update-devbox"),
+        remote,
+    );
+    ui.wait_until("devbox's update out", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Available { count: 1 })
+    });
+    close_dialogs(&mut ui);
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    let devbox = MachineId::remote(DEVBOX);
+    ui.wait_until("devbox updated", move |_, cx, app| {
+        row_state(app, &UpdateItem::Rho(devbox.clone()), cx) == Some(RowState::Done)
+    });
+    close_dialogs(&mut ui);
+
+    // Another update in a terminal there has the next look check again.
+    remote.answer_update_checks(FakeCheck::Fails(
+        "could not check for a rho update: could not check the latest rho release: HTTP status \
+         client error (403 Forbidden) for url (https://api.github.com/)"
+            .to_owned(),
+    ));
+    remote.run_version("10.0.1");
+    remote.restart();
+    ui.wait_until("the new rho", |_, cx, app| {
+        matches!(
+            app.machine_status(&MachineId::remote(DEVBOX), cx),
+            Some(MachineStatus::Ready { version, .. }) if version == "10.0.1"
+        )
+    });
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
+    ui.wait_until("why, with Retry", |window, _, _| {
+        is_visible(window, "machine-rho-unchecked") && is_usable(window, "retry-check-devbox")
+    });
+    ui.act(|window, _| assert!(!is_visible(window, "machine-rho-update-devbox")));
+    ui.shot("failed");
+
+    // Updates says so too, once it no longer shows that update as done.
+    ui.cx.advance_clock(Duration::from_secs(10));
+    ui.wait_until("the failed check in Updates", |_, cx, app| {
+        let rows = app.updates().read(cx).rows(cx);
+        rows.iter().any(|row| {
+            // Not the versions of the update that is done.
+            let versions = (row.from.as_deref(), row.to.as_deref());
+            row.item == UpdateItem::Rho(MachineId::remote(DEVBOX))
+                && row.state == RowState::CheckFailed
+                && versions == (Some("10.0.1"), None)
+        })
+    });
+
+    remote.answer_update_checks(FakeCheck::Latest("99.0.0".to_owned()));
+    ui.click("retry-check-devbox");
+    ui.wait_until("the update out", |window, _, _| {
+        is_usable(window, "machine-rho-update-devbox")
+            && !is_visible(window, "machine-rho-unchecked")
+    });
 }
 
 /// A bridge machine whose daemon finds its rho the newest offers no

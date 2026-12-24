@@ -48,6 +48,11 @@ pub const PULSE: &str = "/pulse";
 /// How a [`SCRIPT`] ended, and what it wrote to stderr.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScriptEnd {
+    /// The cause when SSH couldn't start the script, in addition to
+    /// the words a page without this field reads from `ending`.
+    #[cfg(feature = "ssh")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::SshFailure>,
     /// How it ended.
     pub ending: Ending,
     /// What it wrote to stderr.
@@ -63,6 +68,11 @@ impl From<&DaemonError> for ScriptEnd {
     /// How a script ended that `error` kept from running.
     fn from(error: &DaemonError) -> Self {
         Self {
+            #[cfg(feature = "ssh")]
+            ssh: match error {
+                DaemonError::Ssh(failure) => Some(failure.clone()),
+                _ => None,
+            },
             ending: Ending::NotStarted(error.to_string()),
             stderr: String::new(),
             offline: error.redial() == Redial::Again,

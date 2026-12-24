@@ -42,6 +42,16 @@ impl Link {
         }
     }
 
+    /// This link, with a heartbeat: an ssh link has one already, and
+    /// `rho-ui serve` is given one of this link's own.
+    pub(crate) fn watched(&self) -> Self {
+        match self {
+            #[cfg(ssh)]
+            Self::Ssh(ssh) => Self::Ssh(ssh.clone()),
+            Self::Server(server) => Self::Server(server.watched()),
+        }
+    }
+
     /// Closes the link at once, as one a fresh link replaced after it
     /// stalled: an ssh link and all on it, or a page's daemon connection.
     pub(crate) fn close(&self) {

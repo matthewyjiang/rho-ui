@@ -375,6 +375,9 @@
 //!   as `fake_daemon/mesh.rs` says, once [`Script::mesh`] is
 //!   [`MeshMethods::Served`]; with [`MeshMethods::JoinOnce`] it vouches
 //!   for devices too (`rho/device/vouch`).
+//! - `rho/worktree/*` serve the folders a test puts in the worktree
+//!   directory (`fake_daemon/worktrees.rs`): only `prune` does if
+//!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -408,7 +411,7 @@ use rho_protocol::{
     RefusedConnection, Resolution, RestartCost, RetryReason, RpcError, Selection, SessionActivity,
     SessionAttachAnswer, SessionAttachResponse, SessionEvent, StreamEvent, Subscription,
     ToolContent, ToolKind, ToolStatus, TurnOutcome, VersionFix, VersionMismatch, VersionRefusal,
-    WorktreeReport, WorktreeVerdict, PROTOCOL_VERSION,
+    PROTOCOL_VERSION,
 };
 use serde_json::{json, Value};
 use tokio::{
@@ -472,6 +475,8 @@ mod usage;
 pub use service::StreamPart;
 mod sessions;
 mod shell;
+mod skills;
+pub use skills::SkillMethods;
 mod started;
 mod steers;
 pub mod surface;
@@ -479,6 +484,7 @@ mod tally;
 mod tree;
 mod update;
 mod uploads;
+mod worktrees;
 
 pub use agents::AgentMethods;
 use auth::FakeAuth;
@@ -539,8 +545,9 @@ use service::Fake;
 pub use sessions::{WORKER, WORKER_TITLE};
 use started::{HeldChange, StartedChoice};
 pub use started::{StartedInheritance, StartedRuntimes};
-pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange};
+pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
 pub use update::{FakeCheck, FakeUpdate};
+pub use worktrees::WorktreeMethods;
 
 /// The session [`Script::tui_job`] runs.
 pub const TUI_SESSION: &str = "tui-1";
@@ -860,14 +867,20 @@ pub struct Script {
     /// Whether the daemon lists agents and edits their files, or is from
     /// before that.
     pub agents: AgentMethods,
-    /// Which global instructions and prompt templates the user has, or
-    /// whether the daemon is from before it served them.
+    /// Which global instructions, prompt templates and per-model prompts the
+    /// user has, or whether the daemon is from before it served them.
     pub global_files: GlobalFiles,
+    /// Whether the daemon lists skills and changes the user's, or is from
+    /// before that.
+    pub skills: SkillMethods,
     /// Whether the daemon links machines, or is from before that.
     pub mesh: MeshMethods,
     /// Whether the daemon reads a session's commands again, or is from
     /// before that, or fails each read.
     pub command_refresh: CommandRefresh,
+    /// Whether the daemon lists and deletes the folders of its worktree
+    /// directory, or only prunes them.
+    pub worktrees: WorktreeMethods,
 }
 
 /// [`Script::long_replies`].
@@ -1005,6 +1018,7 @@ impl FakeDaemon {
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
+            crashed: tokio::sync::watch::Sender::new(()),
         });
         let serving = Arc::clone(&service);
         runtime.spawn(async move {
@@ -1030,13 +1044,17 @@ impl FakeDaemon {
                         pid: std::process::id(),
                         build,
                     };
-                    // Runs until the client leaves, or the daemon restarts
-                    // or stops.
+                    // Runs until the client leaves, or the daemon restarts,
+                    // stops or crashes.
                     let mut closed = service.closed.subscribe();
                     let close = async move {
                         let _ = closed.changed().await;
                     };
-                    let _ = serve_connection(stream, &info, service, close).await;
+                    let mut crashed = service.crashed.subscribe();
+                    tokio::select! {
+                        _ = serve_connection(stream, &info, service, close) => {}
+                        _ = crashed.changed() => {}
+                    }
                 });
             }
         });
@@ -1609,7 +1627,7 @@ impl FakeDaemon {
     pub fn start_session(&self, parent: &str, id: &str, title: &str, started: Started) {
         self.service
             .lock()
-            .start_session(parent, id, title, started);
+            .start_session(Some(parent), id, title, started);
     }
 
     /// [`Self::start_session`], in a worktree the daemon adds of the
@@ -1628,7 +1646,7 @@ impl FakeDaemon {
         started: Started,
     ) -> PathBuf {
         let mut state = self.service.lock();
-        let session = state.start_session(parent, id, title, started);
+        let session = state.start_session(Some(parent), id, title, started);
         let worktree = service::worktree_of(&session.cwd, id);
         session.cwd.clone_from(&worktree.path);
         session.worktree = Some(worktree);
@@ -1806,47 +1824,6 @@ impl FakeDaemon {
     /// How many worktrees the daemon has added for new sessions.
     pub fn worktrees(&self) -> usize {
         self.service.lock().worktrees
-    }
-
-    /// Puts a session worktree of "/w/a" on `branch` on disk, added for
-    /// `session` (one the daemon lists) or for a job it no longer lists,
-    /// which `rho/worktree/prune` finds to be `verdict`. A prune that isn't
-    /// a dry run removes it if that is [`WorktreeVerdict::Merged`].
-    pub fn add_session_worktree(
-        &self,
-        session: Option<&str>,
-        branch: &str,
-        verdict: WorktreeVerdict,
-    ) {
-        let mut state = self.service.lock();
-        // `rho/job/list` names each session's job so.
-        let job = JobId::new(match session {
-            Some(session) => format!("job-{session}"),
-            None => format!("job-gone-{}", state.session_worktrees.len()),
-        });
-        state.session_worktrees.push(WorktreeReport {
-            job: Some(job),
-            worktree: SessionWorktree {
-                branch: branch.to_owned(),
-                // Spelled out, not joined, so it reads the same on Windows.
-                path: PathBuf::from(format!("/rho/worktrees/{}", branch.replace('/', "-"))),
-                origin: PathBuf::from("/w/a"),
-            },
-            detached: false,
-            verdict,
-            stale: false,
-            bytes: None,
-        });
-    }
-
-    /// The branches of the session worktrees still on disk.
-    pub fn session_worktrees(&self) -> Vec<String> {
-        self.service
-            .lock()
-            .session_worktrees
-            .iter()
-            .map(|report| report.worktree.branch.clone())
-            .collect()
     }
 
     /// The value of agent setting `key` now: `None` for one that is unset
@@ -4157,10 +4134,6 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         shell_card(&command, ToolStatus::Completed, Some(&found)),
     );
     let _ = session.save();
-    let (old, new) = (
-        "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = vec![];\n    out\n}\n",
-        "fn walk(tree: &Tree) -> Vec<Node> {\n    let mut out = Vec::with_capacity(tree.len());\n    out.extend(tree.roots());\n    out\n}\n",
-    );
     let edited = card(
         ToolStatus::Completed,
         ToolFamily::FileDiff,
@@ -4172,6 +4145,11 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
         path: None,
     }])
     .with_body(ToolBody::Diff(vec![
+        DiffRow::new(
+            DiffRowKind::Context,
+            Some(1),
+            "fn walk(tree: &Tree) -> Vec<Node> {",
+        ),
         DiffRow::new(DiffRowKind::Removed, Some(2), "    let mut out = vec![];"),
         DiffRow::new(
             DiffRowKind::Added,
@@ -4179,24 +4157,18 @@ fn tool_calls(session: &mut FakeSession, n: usize) {
             "    let mut out = Vec::with_capacity(tree.len());",
         ),
         DiffRow::new(DiffRowKind::Added, Some(3), "    out.extend(tree.roots());"),
+        DiffRow::new(DiffRowKind::Context, Some(4), "    out"),
+        DiffRow::new(DiffRowKind::Context, Some(5), "}"),
     ]));
     session.tool(
         &ToolCallId::new(format!("t{n}-edit")),
         (&format!("str_replace(src/{n}.rs)"), ToolKind::Edit),
         ToolStatus::Completed,
-        // The receipt the model reads: what changed, then the file.
-        vec![
-            text(&format!(
-                "edited src/{n}.rs; replaced 1 occurrence(s)\n\nsrc/{n}.rs\n1:{}",
-                new.lines().next().unwrap_or_default()
-            )),
-            ToolContent::Diff {
-                path: PathBuf::from(format!("/w/b/src/{n}.rs")),
-                old_text: Some(old.to_owned()),
-                new_text: new.to_owned(),
-                deleted: false,
-            },
-        ],
+        // The receipt the model read: what changed, then the file. As rho
+        // replays it, the changed lines are in the card alone.
+        vec![text(&format!(
+            "edited src/{n}.rs; replaced 1 occurrence(s)\n\nsrc/{n}.rs\n1:fn walk(tree: &Tree) -> Vec<Node> {{"
+        ))],
         edited,
     );
     let _ = session.save();
@@ -4240,6 +4212,8 @@ fn grep_lines(n: usize) -> Vec<String> {
 /// how the fake answers, and how often it was asked.
 #[derive(Debug)]
 struct OnDemand {
+    /// When `rho/session/tree` answers ([`FakeDaemon::tree_reads`]).
+    tree: TreeReads,
     /// Whether `rho/session/history` answers ([`FakeDaemon::history_pages`]).
     history: HistoryPages,
     /// How `rho/session/tool_output` answers ([`FakeDaemon::tool_outputs`]).
@@ -4251,6 +4225,7 @@ struct OnDemand {
 impl Default for OnDemand {
     fn default() -> Self {
         Self {
+            tree: TreeReads::BetweenTurns,
             history: HistoryPages::Served,
             outputs: ToolOutputs::Served,
             output_reads: 0,
@@ -4320,8 +4295,8 @@ struct State {
     told_to_refuse: runtime_options::Refusals,
     /// How many sessions asked for a new worktree.
     worktrees: usize,
-    /// Session worktrees on disk, for `rho/worktree/prune`.
-    session_worktrees: Vec<WorktreeReport>,
+    /// Its worktree directory.
+    worktree_dir: worktrees::Directory,
     /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
     repos: Vec<git::Checkout>,
     /// How many requests clients held.
@@ -4380,8 +4355,10 @@ struct State {
     config_files: FakeConfigFiles,
     /// The user's hooks file and each project's.
     hooks_files: FakeHooksFiles,
-    /// The global instructions and prompt templates.
+    /// The global instructions, prompt templates and per-model prompts.
     global_files: global_files::FakeGlobalFiles,
+    /// Rho's, the user's and the plugins' skills.
+    skills: skills::FakeSkills,
     /// The live sync recipients, `[mcp.servers]` and how each was last
     /// seen started, and the sync journal.
     secrets: FakeSecrets,
@@ -4572,7 +4549,7 @@ impl State {
             forks: 0,
             told_to_refuse: runtime_options::Refusals::default(),
             worktrees: 0,
-            session_worktrees: Vec::new(),
+            worktree_dir: worktrees::Directory::new(script.worktrees),
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),
@@ -4606,6 +4583,7 @@ impl State {
             config_files: FakeConfigFiles::default(),
             hooks_files: FakeHooksFiles::default(),
             global_files: global_files::FakeGlobalFiles::new(&script),
+            skills: skills::FakeSkills::new(&script),
             secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
             models: watch::Sender::new(Arc::new(match script.conversation_model {
                 ConversationModel::Chosen => model_list(&MODELS),
@@ -4690,25 +4668,28 @@ impl State {
         }
     }
 
-    /// [`FakeDaemon::start_session`]: the session it started.
+    /// A remote starter has no local parent. Its child opens in s1's
+    /// workspace without inheriting s1's choice.
     fn start_session(
         &mut self,
-        parent: &str,
+        parent: Option<&str>,
         id: &str,
         title: &str,
         started: Started,
     ) -> &mut FakeSession {
         let date = self.next_date();
-        let parent_session = self
+        let workspace = parent.unwrap_or("s1");
+        let owner = self
             .sessions
-            .get(parent)
-            .unwrap_or_else(|| panic!("the fake daemon has no session {parent}"));
-        let mut session =
-            FakeSession::new(&parent_session.cwd.to_string_lossy(), Some(title), date);
-        session.parent = Some(parent.to_owned());
-        session.started.clone_from(&parent_session.started);
-        if self.started_inheritance == StartedInheritance::Live {
-            session.started_source = Some(parent_session.source_for_child(parent));
+            .get(workspace)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {workspace}"));
+        let mut session = FakeSession::new(&owner.cwd.to_string_lossy(), Some(title), date);
+        if let Some(parent) = parent {
+            session.parent = Some(parent.to_owned());
+            session.started.clone_from(&owner.started);
+            if self.started_inheritance == StartedInheritance::Live {
+                session.started_source = Some(owner.source_for_child(parent));
+            }
         }
         if started == Started::Working {
             session.turn = Some(self.next_turn());

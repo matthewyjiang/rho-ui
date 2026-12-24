@@ -4,6 +4,8 @@
 use gpui_kit::component::Theme;
 use gpui_kit::Hsla;
 
+use crate::right_panel::BrowserSurface;
+
 use super::{match_colors::contrast, MatchColors, Themes, DEFAULT_DARK, DEFAULT_LIGHT};
 
 /// WCAG's least contrast for text of a normal size (success criterion 1.4.3).
@@ -170,6 +172,19 @@ fn outlined_delete_buttons(theme: &Theme) -> Vec<Ground> {
         .collect()
 }
 
+/// What Hand back is drawn on, at rest, hovered and pressed: the Browser
+/// panel's toolbar with one tab, and with more.
+fn hand_back(theme: &Theme) -> Vec<Ground> {
+    let page = theme.background;
+    [page, page.blend(theme.tab_active)]
+        .into_iter()
+        .flat_map(|under| {
+            BrowserSurface::HAND_BACK_TINTS
+                .map(|tint| ("its button", under.blend(theme.success.opacity(tint))))
+        })
+        .collect()
+}
+
 /// Every text `theme` draws too faint, one line each.
 fn faint(theme: &Theme) -> Vec<String> {
     let grounds = grounds(theme);
@@ -201,6 +216,7 @@ fn faint(theme: &Theme) -> Vec<String> {
             delete_buttons(theme),
         ),
         ("Remove", theme.danger, outlined_delete_buttons(theme)),
+        ("Hand back", theme.success, hand_back(theme)),
     ];
     let popover = theme.background.blend(theme.popover);
     for (name, color) in [

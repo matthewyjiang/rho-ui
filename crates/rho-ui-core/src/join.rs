@@ -1,7 +1,6 @@
-//! Adding every machine one is linked with, once paired with that one
-//! (rho 3.19 on): the client drives the join, one machine at a time.
+//! Adding linked machines through one machine the client reaches.
 //!
-//! Paired with machine A by a one-time code, the client asks A to vouch for
+//! On machine A's socket or paired with A by code, the client asks A to vouch for
 //! it to each machine A's links list ([`Daemon::vouch`]). A asks that
 //! machine, B, which mints an ordinary one-time pairing, and the client
 //! redeems it directly at B's bridge, under its own [`DeviceClientId`],
@@ -17,7 +16,8 @@ use rho_protocol::{DaemonId, DaemonIdentity, DeviceClientId, LinkState, VouchRef
 
 use crate::bridge::shown_name;
 use crate::{
-    BridgeAddress, BridgePaste, BridgeToken, Daemon, LocalNetwork, MachineLink, MeshError,
+    BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, Daemon, LocalNetwork, MachineLink,
+    MeshError,
 };
 
 /// A machine added through another: who it is, where its bridge is, and
@@ -81,27 +81,96 @@ pub async fn add_through(
     device_name: &str,
     trusted: &[LocalNetwork],
 ) -> Result<Added, NotAdded> {
+    add_through_checked(via, link, client, device_name, trusted, &[])
+        .await
+        .map_err(AddFailure::reason)
+}
+
+/// A join failure with the network decision intact for interactive clients.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddFailure {
+    /// Before socket introductions, the missing listener can be on the first machine.
+    NoBridge(String),
+    /// The destination's pairing service needs an update.
+    TooOld(String),
+    /// This address is already registered. No code was redeemed.
+    Registered(BridgeAddress),
+    /// The machine refused the connection, or it needs explicit network trust.
+    Refused(Box<BridgeAddress>, BridgeRefusal),
+    /// Other join outcomes.
+    Other(NotAdded),
+}
+
+impl AddFailure {
+    /// The outcome for [`Join::finish`].
+    pub fn reason(self) -> NotAdded {
+        match self {
+            Self::NoBridge(message) | Self::TooOld(message) => NotAdded::Failed(message),
+            Self::Registered(address) => {
+                NotAdded::Failed(format!("{address} is already registered"))
+            }
+            Self::Refused(address, refusal) => NotAdded::Unreachable {
+                address: *address,
+                why: refusal.to_string(),
+            },
+            Self::Other(why) => why,
+        }
+    }
+}
+
+impl From<NotAdded> for AddFailure {
+    fn from(why: NotAdded) -> Self {
+        Self::Other(why)
+    }
+}
+
+/// Like [`add_through`], retaining a refusal so the client can offer network trust.
+///
+/// # Errors
+/// Returns the refusal or the reason the join failed.
+pub async fn add_through_checked(
+    via: &Daemon,
+    link: &MachineLink,
+    client: &DeviceClientId,
+    device_name: &str,
+    trusted: &[LocalNetwork],
+    registered: &[BridgeAddress],
+) -> Result<Added, AddFailure> {
     match link.state {
         LinkState::Online { .. } => {}
-        LinkState::NeedsUpdate { .. } => return Err(NotAdded::NeedsUpdate),
-        _ => return Err(NotAdded::Asleep),
+        LinkState::NeedsUpdate { .. } => return Err(NotAdded::NeedsUpdate.into()),
+        _ => return Err(NotAdded::Asleep.into()),
     }
     if link.vouch_accepted == Some(false) {
-        return Err(NotAdded::VouchBlocked);
+        return Err(NotAdded::VouchBlocked.into());
     }
     let mut expired = false;
     loop {
-        let pairing = via
-            .vouch(&link.machine, client)
-            .await
-            .map_err(|error| not_vouched(&error, link))?;
+        let pairing =
+            via.request_vouch(&link.machine, client)
+                .await
+                .map_err(|error| match error {
+                    rho_protocol::ClientError::Rpc { error, .. }
+                        if error.error_code() == Some(rho_protocol::ErrorCode::BridgeNotSetUp) =>
+                    {
+                        AddFailure::NoBridge(error.message)
+                    }
+                    other => not_vouched(&other.into(), link).into(),
+                })?;
+        if pairing.machine.id != link.machine {
+            return Err(NotAdded::Failed("pairing for a different machine".to_owned()).into());
+        }
         let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(&pairing.pairing)
         else {
             return Err(NotAdded::Failed(format!(
                 "{} sent a pairing that isn't a one-time code",
                 link.name
-            )));
+            ))
+            .into());
         };
+        if registered.contains(&address) {
+            return Err(AddFailure::Registered(address));
+        }
         match redeem(&address, code, device_name, client, trusted).await {
             Ok(token) => {
                 // The name goes in the settings, so is cleaned as a pasted
@@ -114,11 +183,15 @@ pub async fn add_through(
                 });
             }
             Err(Redeemed::Expired) if !expired => expired = true,
-            Err(Redeemed::Expired) => return Err(NotAdded::Expired),
-            Err(Redeemed::Unreachable(why)) => {
-                return Err(NotAdded::Unreachable { address, why });
+            Err(Redeemed::Expired) => return Err(NotAdded::Expired.into()),
+            Err(Redeemed::Refused(refusal)) => {
+                return Err(AddFailure::Refused(Box::new(address), refusal))
             }
-            Err(Redeemed::Failed(why)) => return Err(NotAdded::Failed(why)),
+            Err(Redeemed::TooOld(why)) => return Err(AddFailure::TooOld(why)),
+            Err(Redeemed::Unreachable(why)) => {
+                return Err(NotAdded::Unreachable { address, why }.into());
+            }
+            Err(Redeemed::Failed(why)) => return Err(NotAdded::Failed(why).into()),
         }
     }
 }
@@ -156,6 +229,8 @@ fn not_vouched(error: &MeshError, link: &MachineLink) -> NotAdded {
 )]
 enum Redeemed {
     Expired,
+    TooOld(String),
+    Refused(BridgeRefusal),
     /// The bridge couldn't be reached, or refused the connection: why.
     Unreachable(String),
     Failed(String),
@@ -181,9 +256,10 @@ async fn redeem(
         .await
         .map_err(|error| match error {
             PairError::Expired => Redeemed::Expired,
-            PairError::Refused(refusal) => Redeemed::Unreachable(refusal.to_string()),
+            PairError::Refused(refusal) => Redeemed::Refused(refusal),
             PairError::Failed(why) => Redeemed::Unreachable(why.to_string()),
-            error @ (PairError::Unknown | PairError::TooOld) => Redeemed::Failed(error.to_string()),
+            error @ PairError::TooOld => Redeemed::TooOld(error.to_string()),
+            error @ PairError::Unknown => Redeemed::Failed(error.to_string()),
         })
 }
 
@@ -262,7 +338,26 @@ impl Join {
         Self { rows }
     }
 
-    /// Each machine, in the order the machine vouching lists them.
+    /// Add another selection without restarting work or losing waiting machines.
+    /// An explicit selection can add a machine removed since an earlier join.
+    pub fn include(&mut self, machines: Vec<DaemonIdentity>) {
+        for selected in Self::resume(machines).rows {
+            match self.row_mut(&selected.machine.id) {
+                Some(row) if row.step == JoinStep::Adding => {}
+                Some(row) => *row = selected,
+                None => self.rows.push(selected),
+            }
+        }
+    }
+
+    /// Retire a pending or failed attempt after the machine was added another way.
+    pub fn retire(&mut self, machine: &DaemonId) {
+        self.rows.retain(|row| {
+            row.machine.id != *machine || matches!(row.step, JoinStep::Added | JoinStep::Adding)
+        });
+    }
+
+    /// Each machine, in selection order.
     pub fn rows(&self) -> &[JoinRow] {
         &self.rows
     }
@@ -304,6 +399,16 @@ impl Join {
     /// or lists unlinked, or that `known` names, as one this client reaches
     /// already, leaves the join.
     pub fn due(&mut self, links: &[MachineLink], known: &[DaemonId]) -> Vec<MachineLink> {
+        self.due_except(links, known, &[])
+    }
+
+    /// Like [`Self::due`], but defer (don't forget) machines being added by another route.
+    pub fn due_except(
+        &mut self,
+        links: &[MachineLink],
+        known: &[DaemonId],
+        busy: &[DaemonId],
+    ) -> Vec<MachineLink> {
         let listed = |id: &DaemonId| {
             links.iter().find(|link| {
                 link.machine == *id && !matches!(link.state, LinkState::Unlinked { .. })
@@ -339,7 +444,7 @@ impl Join {
                 }
                 JoinStep::Adding | JoinStep::Added | JoinStep::NotAdded(_) => false,
             };
-            if now {
+            if now && !busy.contains(&row.machine.id) {
                 row.step = JoinStep::Adding;
                 due.push(link.clone());
             }
@@ -442,6 +547,11 @@ mod tests {
         assert_eq!(join.waiting().len(), 2);
 
         let woke = [link(1, online(), Some(true)), link(2, online(), None)];
+        assert!(
+            join.due_except(&woke, &[], &[id(1)]).is_empty(),
+            "another route is trying m1"
+        );
+        assert_eq!(join.waiting().len(), 2);
         assert_eq!(names(&join.due(&woke, &[])), ["m1"]);
         join.finish(&id(1), Ok(()));
         let updated = [link(1, online(), Some(true)), link(2, online(), Some(true))];
@@ -487,16 +597,28 @@ mod tests {
         assert_eq!(left, ["m4"]);
     }
 
-    /// Retry puts back only a machine that wasn't added.
+    /// A later selection leaves other waiting and in-flight machines alone.
     #[test]
     fn try_again_retries_a_failure_but_not_an_added_machine() {
-        let links = [link(1, online(), None), link(2, online(), None)];
-        let mut join = Join::new(&links, &[]);
+        let links = [
+            link(1, online(), None),
+            link(2, online(), None),
+            link(3, online(), None),
+            link(4, asleep(), None),
+            link(5, online(), None),
+        ];
+        let mut join = Join::new(&links[..4], &[]);
         join.due(&links, &[]);
         join.finish(&id(1), Err(NotAdded::Expired));
         join.finish(&id(2), Ok(()));
+        join.finish(&id(4), Err(NotAdded::Asleep));
+        join.include(vec![
+            DaemonIdentity::new(id(3), "m3"),
+            DaemonIdentity::new(id(5), "m5"),
+        ]);
         join.try_again(&id(1));
         join.try_again(&id(2));
-        assert_eq!(names(&join.due(&links, &[])), ["m1"]);
+        assert_eq!(names(&join.due(&links, &[])), ["m1", "m5"]);
+        assert_eq!(join.waiting().len(), 4);
     }
 }

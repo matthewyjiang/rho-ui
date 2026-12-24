@@ -155,11 +155,9 @@ fn the_gallery_reads_into_every_component() {
         ]
     );
     let has = |wanted: fn(&Node) -> bool| all.iter().any(|node| wanted(node));
-    assert!(has(|node| matches!(node, Node::Modal(Modal {
-        trigger: Label { text, icon: Some(icon) },
-        content: Some(_),
-        ..
-    }) if text == "Open a modal" && icon == "info")));
+    assert!(has(
+        |node| matches!(node, Node::Modal(modal) if modal.content.is_some())
+    ));
     assert!(has(
         |node| matches!(node, Node::Tabs(tabs) if tabs.tabs.len() == 2)
     ));
@@ -186,6 +184,36 @@ fn the_gallery_reads_into_every_component() {
             ..
         })
     )));
+}
+
+/// Wrapping the row or just its icon in a button preserves the modal's label.
+#[test]
+fn a_modal_triggered_by_a_button_takes_its_label() {
+    let title = "**Token store for the auth rollout?**";
+    for trigger in ["row", "button", "mixed"] {
+        let store = store_of(vec![
+            create(),
+            components(&json!([
+                {"id": "root", "component": "Modal", "trigger": trigger, "content": "body"},
+                {"id": "button", "component": "Button", "child": "row",
+                    "action": {"event": {"name": "open"}}},
+                {"id": "row", "component": "Row", "children": ["icon", "title"]},
+                {"id": "mixed", "component": "Row", "children": ["icon_button", "title"]},
+                {"id": "icon_button", "component": "Button", "child": "icon",
+                    "action": {"event": {"name": "open"}}},
+                {"id": "icon", "component": "Icon", "name": "help"},
+                {"id": "title", "component": "Text", "text": title},
+                {"id": "body", "component": "Text", "text": "Keyring or file?"},
+            ])),
+        ]);
+        let tree = store.tree("s").expect("the modal has a root");
+        let Node::Modal(modal) = &tree.root else {
+            panic!("expected a modal: {:?}", tree.root);
+        };
+        assert_eq!(modal.trigger.text, title, "{trigger}");
+        assert_eq!(modal.trigger.icon.as_deref(), Some("help"), "{trigger}");
+        assert_eq!(modal.accessible_name, title, "{trigger}");
+    }
 }
 
 /// An input a template repeats writes to its own item: its binding is

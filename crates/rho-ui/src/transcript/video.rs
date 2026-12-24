@@ -16,15 +16,16 @@ use gpui_kit::component::{
     text::{
         markdown_ast as mdast, MarkdownNode, MarkdownParseContext, MarkdownPlugin, TextViewState,
     },
-    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Entity, EntityId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    div, rems, App, AppContext as _, Bounds, Context, Entity, EntityId, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::HostFile;
 use rho_ui_media::{reserve, Component, Error, INPUT_LIMIT};
+use std::collections::HashMap;
 
 use super::video_block;
 use crate::{
@@ -42,11 +43,30 @@ struct Binding {
     visit: u64,
 }
 
+/// Which video block a viewer is for. Linking a path higher up (or using
+/// Find) changes byte offsets but not lines, and a new transcript or a
+/// replaced text part has another text entity.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Block {
+    text: EntityId,
+    visit: u64,
+    line: usize,
+    path: SharedString,
+}
+
+/// The viewers drawn. A row measured apart from the list draws its blocks a
+/// second time, which must be as tall as the first.
+struct Viewers(HashMap<Block, WeakEntity<Viewer>>);
+
+/// Keeps a block's viewer for as long as the block is drawn.
+struct Held(Entity<Viewer>);
+
 #[derive(Clone)]
 pub(super) struct Source {
     place: Place,
     workspaces: Entity<Workspaces>,
     binding: Entity<Binding>,
+    viewers: Entity<Viewers>,
 }
 
 impl Source {
@@ -58,21 +78,41 @@ impl Source {
                 epoch: workspaces.read(cx).epoch(&place.machine),
                 visit: 0,
             }),
+            viewers: cx.new(|_| Viewers(HashMap::new())),
         }
     }
 
-    pub(super) fn block(
+    pub(super) fn plugin(
         &self,
         entry: usize,
         text: &Entity<TextViewState>,
         pictures: &Entity<Pictures>,
-    ) -> Block {
-        Block {
+    ) -> Plugin {
+        Plugin {
             source: self.clone(),
             entry,
             text: text.entity_id(),
             pictures: pictures.clone(),
         }
+    }
+
+    /// The viewer of `block`, in message `entry`: the one drawn, if it is.
+    fn viewer(
+        &self,
+        block: Block,
+        entry: usize,
+        pictures: &Entity<Pictures>,
+        cx: &mut App,
+    ) -> Entity<Viewer> {
+        self.viewers.update(cx, |Viewers(viewers), cx| {
+            if let Some(viewer) = viewers.get(&block).and_then(WeakEntity::upgrade) {
+                return viewer;
+            }
+            viewers.retain(|_, viewer| viewer.upgrade().is_some());
+            let viewer = cx.new(|cx| Viewer::new(self, &block, entry, pictures, cx));
+            viewers.insert(block, viewer.downgrade());
+            viewer
+        })
     }
 
     fn bind(&self, epoch: Option<u64>, cx: &mut App) {
@@ -102,6 +142,16 @@ impl super::Transcript {
         self.videos.bind(None, cx);
     }
 
+    /// `added` entries of older history went before the first.
+    pub(super) fn prepend_videos(&self, added: usize, cx: &mut App) {
+        self.videos.viewers.update(cx, |Viewers(viewers), cx| {
+            for viewer in viewers.values() {
+                // One no longer drawn has no row to measure.
+                let _ = viewer.update(cx, |viewer, _| viewer.entry += added);
+            }
+        });
+    }
+
     pub(crate) fn video_link(&self, link: &crate::session_view::Link, cx: &mut App) {
         let source = &self.videos;
         let epoch = match link {
@@ -114,14 +164,14 @@ impl super::Transcript {
     }
 }
 
-pub(super) struct Block {
+pub(super) struct Plugin {
     source: Source,
     entry: usize,
     text: EntityId,
     pictures: Entity<Pictures>,
 }
 
-impl MarkdownPlugin for Block {
+impl MarkdownPlugin for Plugin {
     fn name(&self) -> &'static str {
         "video"
     }
@@ -144,34 +194,22 @@ impl MarkdownPlugin for Block {
         let Some((line, path)) = node.data::<(usize, SharedString)>() else {
             return div().into_any_element();
         };
-        // Linking a path higher up (or using Find) changes byte offsets but not lines.
-        // Kit retains this entity only while this exact block is drawn. A new
-        // transcript or a replaced text part has a different text entity.
-        let binding = *self.source.binding.read(cx);
-        let key = SharedString::from(format!(
-            "video-{}-{}-{}-{line}-{path}",
-            self.text, self.entry, binding.visit
-        ));
-        w.use_keyed_state(key, cx, |_, cx| {
-            let subscription = cx.observe(&self.source.binding, |view: &mut Viewer, _, cx| {
-                if matches!(view.state, State::Opening(_) | State::Showing(_)) {
-                    view.valid(view.generation, cx);
-                }
-            });
-            cx.on_release(|view: &mut Viewer, cx| view.retire(cx))
-                .detach();
-            Viewer {
-                source: self.source.clone(),
-                entry: self.entry,
-                pictures: self.pictures.clone(),
-                path: path.clone(),
-                binding,
-                state: State::Ready,
-                _binding: subscription,
-                generation: 0,
-            }
-        })
-        .into_any_element()
+        let block = Block {
+            text: self.text,
+            visit: self.source.binding.read(cx).visit,
+            line: *line,
+            path: path.clone(),
+        };
+        let key = SharedString::from(format!("video-{}-{}-{line}-{path}", self.text, block.visit));
+        let held = w.use_keyed_state(key, cx, |_, cx| {
+            let viewer = self.source.viewer(block, self.entry, &self.pictures, cx);
+            // Laid out but out of view, the viewer isn't in the tree that
+            // redraws the transcript, which is what lets go of it.
+            cx.observe(&viewer, |_, _, cx| cx.notify()).detach();
+            Held(viewer)
+        });
+        let Held(viewer) = held.read(cx);
+        viewer.clone().into_any_element()
     }
 }
 
@@ -210,6 +248,32 @@ struct Viewer {
 }
 
 impl Viewer {
+    fn new(
+        source: &Source,
+        block: &Block,
+        entry: usize,
+        pictures: &Entity<Pictures>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let subscription = cx.observe(&source.binding, |view: &mut Self, _, cx| {
+            if matches!(view.state, State::Opening(_) | State::Showing(_)) {
+                view.valid(view.generation, cx);
+            }
+        });
+        cx.on_release(|view: &mut Self, cx| view.retire(cx))
+            .detach();
+        Self {
+            source: source.clone(),
+            entry,
+            pictures: pictures.clone(),
+            path: block.path.clone(),
+            binding: *source.binding.read(cx),
+            state: State::Ready,
+            _binding: subscription,
+            generation: 0,
+        }
+    }
+
     fn resize(&self, cx: &mut Context<'_, Self>) {
         self.pictures
             .update(cx, |_, cx| cx.emit(PictureRead { entry: self.entry }));
@@ -224,6 +288,19 @@ impl Viewer {
                 let _ = cancel.send(());
             }
             State::Ready | State::Failed(_) => {}
+        }
+    }
+
+    /// Pauses it once `bounds`, where it is drawn, are out of view: a row that
+    /// a selection ends in is drawn there too
+    /// ([`crate::session_view::held_rows`]).
+    fn pause_unseen(&mut self, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut Context<'_, Self>) {
+        let State::Showing(player) = &self.state else {
+            return;
+        };
+        if !bounds.intersects(&w.content_mask().bounds) && player.pause() {
+            // A notification from here is dropped, as it is being drawn.
+            cx.on_next_frame(w, |_, _, cx| cx.notify());
         }
     }
 
@@ -370,6 +447,7 @@ fn message(error: Error) -> Failure {
     Failure::Other(match error {
         Error::Unavailable(component) => return Failure::Unavailable(component),
         Error::Unsupported => "This video format isn’t supported.".into(),
+        Error::LengthMismatch => "The video’s sound and picture have different lengths.".into(),
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
@@ -450,7 +528,11 @@ impl Render for Viewer {
                     .into_any_element()
             }
             State::Showing(player) => match player.draw(close, self.generation, w, cx) {
-                Ok(body) => body,
+                Ok(body) => div()
+                    .w_full()
+                    .child(body)
+                    .on_prepaint(cx.processor(Self::pause_unseen))
+                    .into_any_element(),
                 Err(why) => {
                     self.fail(Failure::Other(why), cx);
                     div().into_any_element()

@@ -1,9 +1,10 @@
-//! Local output for a supervised clip. Playback owns the device on a dedicated
-//! thread. Redraw from the confirmed sample, not from time since the click.
+//! Local output for a supervised clip. Redraw from the confirmed sample, not
+//! from time since the click. Only a clip with sound opens a device.
 
 mod native;
 #[cfg(any(test, feature = "test-support"))]
 mod offline;
+mod silent;
 
 use crate::Clip;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -125,13 +126,16 @@ impl Drop for Admission {
 }
 
 impl Playback {
-    /// Open local system output on the audio thread after explicit Play.
+    /// Start playback, opening local system output only for a sound track.
     ///
     /// # Errors
     /// Fails for concurrent playback or a thread start failure. Device errors
     /// arrive asynchronously as [`State::Failed`].
     pub fn play(clip: Arc<Clip>) -> Result<Self, AudioError> {
-        Self::start(clip, |_| native::Output::open())
+        match clip.sound {
+            crate::Sound::Recorded => Self::start(clip, |_| native::Output::open()),
+            crate::Sound::Silent => Self::start(clip, |_| Ok(silent::Silent::new())),
+        }
     }
 
     fn start<O: Output>(
@@ -238,6 +242,8 @@ const AHEAD: usize = 4 * 800;
 const TICK: Duration = Duration::from_micros(1_000_000 / (60 * 4));
 
 trait Output {
+    const CAN_STALL: bool = true;
+
     // None means drain, Some(empty) means wait for room. Return the accepted
     // prefix length and the stream-relative presentation clock.
     fn step(&mut self, samples: Option<&[i16]>) -> Result<(usize, usize), AudioError>;
@@ -287,7 +293,12 @@ impl Shared {
         }
     }
 
-    fn stream(&self, pcm: &[i16], start: usize, mut output: impl Output) -> Result<(), AudioError> {
+    fn stream<O: Output>(
+        &self,
+        pcm: &[i16],
+        start: usize,
+        mut output: O,
+    ) -> Result<(), AudioError> {
         // 30 s is an entire longest supported presentation without advancing
         // even one sample. A wedged native call is not interruptible.
         const STALL: Duration = Duration::from_secs(30);
@@ -311,7 +322,7 @@ impl Shared {
             written += accepted;
             if position > presented {
                 progress = Instant::now();
-            } else if progress.elapsed() >= STALL {
+            } else if O::CAN_STALL && progress.elapsed() >= STALL {
                 return Err(AudioError::Stalled {
                     elapsed: progress.elapsed(),
                     limit: STALL,

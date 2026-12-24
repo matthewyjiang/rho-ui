@@ -37,7 +37,7 @@ use regex::{Regex, RegexBuilder};
 use rho_ui_core::{Entry, Row};
 use web_time::Instant;
 
-use super::Transcript;
+use super::{Ix, Transcript};
 use crate::{
     rail::{self, Card},
     themes::MatchColors,
@@ -372,9 +372,10 @@ impl Find {
     }
 
     /// What to mark in `field` of entry `entry`.
-    pub(crate) fn marks(&self, entry: usize, field: Field, cx: &App) -> Marks {
+    pub(crate) fn marks(&self, ix: Ix, field: Field, cx: &App) -> Marks {
+        let entry = ix.now;
         let current = self.hits.current().filter(|at| at.entry == entry);
-        let mut marks = Marks::unmarked(SharedString::from(format!("find-{entry}-{field:?}")));
+        let mut marks = Marks::unmarked(SharedString::from(format!("find-{ix}-{field:?}")));
         for (ix, hit) in self.hits.of(entry).iter().enumerate() {
             if hit.field != field {
                 continue;
@@ -584,6 +585,7 @@ impl Transcript {
         if self.find.hits.current().is_some() {
             self.reveal(entries, None, cx);
         } else if let Some(row) = self.timeline.row_of(from) {
+            self.let_scroll();
             let item = self.items.borrow().of(row..row + 1).start;
             self.scroll.to_item(item, cx);
         }
@@ -820,7 +822,7 @@ impl Transcript {
             hits.extend(matcher.find(text).map(|range| Hit { field, range }));
         };
         if let Some(railed) = self.railed(shown) {
-            for (n, line) in Card::of(entry, &railed).lines.iter().enumerate() {
+            for (n, line) in Card::of(self.ix(entry), &railed).lines.iter().enumerate() {
                 if let Some(chip) = line.chip() {
                     found(Field::Card(n, CardPart::Chip), &chip);
                 }

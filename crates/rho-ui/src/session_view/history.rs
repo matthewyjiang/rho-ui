@@ -3,12 +3,12 @@
 //!
 //! The view reads the tree (`rho/session/tree`) once the session rests
 //! after it may have changed: once attached and caught up, after each
-//! turn, and after a move. The daemon reads it between turns only. Each
-//! prompt's message on the conversation's current path gets its [`Marks`]
-//! from it; a daemon that serves no tree, as one older than rho 3.9, leaves
-//! the messages with none. Until the tree is read again, the marks stay
-//! drawn but take no clicks: a move worked out from a tree that changed
-//! would go somewhere the user didn't mean.
+//! turn, and after a move. Each prompt's message on the conversation's
+//! current path gets its [`Marks`] from it; a daemon that serves no
+//! tree, as one older than rho 3.9, leaves the messages with none.
+//! Until the tree is read again, the marks stay drawn but take no
+//! clicks: a move worked out from a tree that changed would go
+//! somewhere the user didn't mean.
 //!
 //! Every move but a rewind selects a row (`select_node`): the daemon moves
 //! the conversation and detaches its clients, and the view, attached again,
@@ -427,6 +427,10 @@ impl SessionView {
     /// again, once the session rests.
     pub(super) fn history_stale(&mut self, cx: &mut Context<'_, Self>) {
         self.history.stale = true;
+        // One that holds it reads it below at rest, for the rail too.
+        if !self.holds() {
+            self.rail.ask_again();
+        }
         if matches!(self.history.phase, Phase::Reading { .. }) {
             self.history.phase = Phase::Idle;
         }
@@ -439,6 +443,7 @@ impl SessionView {
         if matches!(self.history.tree, Tree::Unserved | Tree::Refused(_)) {
             self.history.tree = Tree::Unread;
         }
+        self.rail.ask_again();
         self.history_stale(cx);
     }
 
@@ -455,7 +460,10 @@ impl SessionView {
         }
         let idle = matches!(self.history.phase, Phase::Idle);
         let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
-        if self.is_subagent() || unserved || !self.history.stale || !idle || !self.rests() {
+        if self.is_subagent() || unserved {
+            return;
+        }
+        if !self.history.stale || !idle || !self.rests() {
             return;
         }
         let (daemon, id) = (self.daemon.clone(), self.session.id().clone());
@@ -466,8 +474,10 @@ impl SessionView {
                 history.phase = Phase::Idle;
                 match tree {
                     Ok(tree) => {
+                        let tree = Rc::new(tree);
                         history.stale = false;
-                        history.tree = Tree::Read(Rc::new(tree));
+                        history.tree = Tree::Read(Rc::clone(&tree));
+                        this.rail.read(tree);
                     }
                     Err(TreeError::Unserved) => {
                         history.stale = false;
@@ -651,6 +661,7 @@ impl SessionView {
     fn begin_move(&mut self, cx: &mut Context<'_, Self>) {
         self.history.phase = Phase::Moving;
         self.history.notice = None;
+        self.transcript.call_off_jump();
         self.show_marks(cx);
         cx.notify();
     }

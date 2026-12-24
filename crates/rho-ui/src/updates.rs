@@ -38,7 +38,7 @@ use crate::{
     rho_install::{Change, Installs, Offer},
 };
 
-pub(crate) use dialog::{open, tasks};
+pub(crate) use dialog::{open, open_on, tasks};
 use update_rho::Remedy;
 pub(crate) use update_rho::{control_name, AppUpdates, UpdateRho};
 
@@ -121,6 +121,8 @@ pub(crate) enum RowState {
     /// with no update known to be out. `installed` is the Rho a restart
     /// would run instead, if that is new enough.
     Behind { installed: Option<SharedString> },
+    /// Rho: connected, but the check for a newer one failed.
+    CheckFailed,
     /// Rho: the machine can't be reached.
     Unreachable,
 }
@@ -471,13 +473,13 @@ impl Updates {
 
     /// rho-ui's own update, then each machine's Rho that has one, or had
     /// one in the last run, or doesn't connect for its version, or connects
-    /// but is older than rho-ui needs; machines that can't be reached come
-    /// last, when there is anything else.
+    /// but is older than rho-ui needs, or whose check for a newer one
+    /// failed; machines that can't be reached come last, when there is
+    /// anything else.
     pub(crate) fn rows(&self, cx: &App) -> Vec<Row> {
         let machines = self.machines.read(cx);
         let installs = self.installs.read(cx);
         let mut rows: Vec<Row> = self.app_row(cx).into_iter().collect();
-        let mut unreachable = Vec::new();
         // rho-ui installed its update in this run, so its restart connects
         // to a Rho updated with it.
         let app_installed = self.run.as_ref().is_some_and(|run| run.app)
@@ -554,15 +556,16 @@ impl Updates {
                     rows.extend(self.behind(id, version, cx));
                     continue;
                 }
+                // Also of a machine an earlier run updated.
+                (_, Some(MachineStatus::Ready { version, .. }))
+                    if installs.check_failure(id).is_some() && !self.settling(id, cx) =>
+                {
+                    (from, to) = (Some(version.clone()), None);
+                    RowState::CheckFailed
+                }
                 (_, Some(MachineStatus::Ready { .. })) if ran.is_some() => RowState::Done,
                 (_, Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))) => {
-                    unreachable.push(Row {
-                        item: Item::Rho(id.clone()),
-                        from,
-                        to,
-                        state: RowState::Unreachable,
-                    });
-                    continue;
+                    RowState::Unreachable
                 }
                 _ => continue,
             };
@@ -573,10 +576,18 @@ impl Updates {
                 state,
             });
         }
-        if !rows.is_empty() {
-            rows.extend(unreachable);
+        rows.sort_by_key(|row| row.state == RowState::Unreachable);
+        if (rows.first()).is_some_and(|row| row.state == RowState::Unreachable) {
+            rows.clear();
         }
         rows
+    }
+
+    /// Whether a check for a newer Rho failed on a connected machine, which
+    /// no other row says.
+    pub(crate) fn check_failed(&self, cx: &App) -> bool {
+        let rows = self.rows(cx);
+        rows.iter().any(|row| row.state == RowState::CheckFailed)
     }
 
     /// What `machine`'s row says while its daemon doesn't connect for being
@@ -629,8 +640,9 @@ impl Updates {
     }
 
     /// What updates Rho on `machine`: the dialog where its row offers an
-    /// update or follows one, its daemon where that updates Rho but can't
-    /// tell whether a newer one is out, else a command there.
+    /// update or follows one, another check where the last one failed, its
+    /// daemon where that updates Rho but can't tell whether a newer one is
+    /// out, else a command there.
     fn remedy(&self, machine: &MachineId, cx: &App) -> Remedy {
         let rows = self.rows(cx).into_iter();
         let mut of_machine = rows.filter(|row| row.item == Item::Rho(machine.clone()));
@@ -655,14 +667,21 @@ impl Updates {
                     fix: OlderFix::ByHand,
                 }
                 | RowState::Behind { installed: None }
+                | RowState::CheckFailed
                 | RowState::Unreachable,
             )
             | None => {
                 let installs = self.installs.read(cx);
                 let newest = installs.newest(machine);
+                let reached = !matches!(
+                    self.machines.read(cx).status(machine),
+                    Some(MachineStatus::Offline(_) | MachineStatus::Failed(_))
+                );
+                let failure = installs.check_failure(machine).filter(|_| reached);
                 let has_newest = newest.is_some() && newest == installs.installed(machine);
                 match installs.offer(machine, cx) {
                     Some(Offer::InTerminal { command, .. }) => Remedy::ByHand(command),
+                    _ if let Some(why) = failure => Remedy::Check(why.to_owned().into()),
                     _ if has_newest || installs.checking(machine) => Remedy::Nothing,
                     _ if installs.offers_daemon_update(machine, cx) => Remedy::Daemon,
                     _ => Remedy::ByHand("rho update".into()),

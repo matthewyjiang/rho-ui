@@ -43,7 +43,7 @@ mod presence;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
-pub(crate) use joins::{JoinStore, JoinToast, ViaJoin};
+pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 
 /// Why `id` can't name a remote machine in the settings file.
@@ -474,7 +474,7 @@ pub(crate) enum MachineStatus {
     Offline(SharedString),
     /// Couldn't connect, or the connection closed; why, in rho's or ssh's
     /// words. rho-ui waits for the user's Reconnect.
-    Failed(SharedString),
+    Failed(Failure),
     /// Its bridge refused rho-ui, or rho-ui didn't send it the token: what
     /// the user fixes in the machine's settings.
     Refused(BridgeRefusal),
@@ -485,6 +485,23 @@ pub(crate) enum MachineStatus {
     /// heard. rho-ui starts it again only when asked
     /// ([`DaemonAction::Connect`]).
     Stopped,
+}
+
+/// A connection that waits for the person to act. Keep the reason behind
+/// an SSH failure for the inspector, not just its one-line description.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Failure {
+    pub(crate) why: SharedString,
+    pub(crate) ssh: Option<rho_ui_core::SshFailure>,
+}
+
+impl<T: Into<SharedString>> From<T> for Failure {
+    fn from(why: T) -> Self {
+        Self {
+            why: why.into(),
+            ssh: None,
+        }
+    }
 }
 
 /// What rho-ui-core makes of a failed connection, for the views.
@@ -821,6 +838,9 @@ pub(crate) struct Machines {
     /// Each join through a machine, adding the machines it is linked with
     /// ([`Self::start_join`]).
     joins: HashMap<MachineId, ViaJoin>,
+    /// Retry storage without asking the destination to issue another key.
+    #[cfg(not(target_family = "wasm"))]
+    unkept: HashMap<rho_ui_core::DaemonId, (rho_ui_core::Added, Vec<rho_ui_core::LocalNetwork>)>,
     /// Each machine being linked with the machines another is linked
     /// with ([`Self::link_all`]).
     link_alls: HashMap<MachineId, link_all::LinkAll>,
@@ -853,7 +873,7 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
     let label = machines.label(machine);
     match machines.status(machine) {
         None | Some(MachineStatus::Connecting) => Some(format!("Connecting to {label}…")),
-        Some(MachineStatus::Offline(why) | MachineStatus::Failed(why)) => {
+        Some(MachineStatus::Offline(why) | MachineStatus::Failed(Failure { why, .. })) => {
             Some(format!("Can't reach {label}: {why}"))
         }
         Some(MachineStatus::Refused(why)) => Some(format!("Can't reach {label}: {why}")),
@@ -892,7 +912,7 @@ impl Machines {
         let cant_reach = format!("Can't reach {label}");
         let (title, why, waits) = match self.status(id)? {
             MachineStatus::Offline(why) => (cant_reach, why.to_string(), false),
-            MachineStatus::Failed(why) => (cant_reach, why.to_string(), true),
+            MachineStatus::Failed(Failure { why, .. }) => (cant_reach, why.to_string(), true),
             MachineStatus::Refused(refusal) => (cant_reach, refusal.to_string(), true),
             MachineStatus::NotBack(why) => (
                 format!("Rho on {label} didn't come back"),
@@ -1101,6 +1121,9 @@ impl Machines {
             entry.listed = false;
             entry.sessions_error = None;
             entry.jobs_error = None;
+            if matches!(entry.status, MachineStatus::Ready { .. }) {
+                self.resume_socket_join(id);
+            }
         }
         changed || outage_ended
     }

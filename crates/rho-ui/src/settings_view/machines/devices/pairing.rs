@@ -331,11 +331,13 @@ fn bridge_off(
         .outline()
         .small()
         .label("Turn on…")
-        .accessibility_label(format!("Turn on {name}'s bridge"))
+        .accessibility_label(format!("Let {name} accept connections"))
         .on_click(move |_, window, cx| {
             let (id, view, asked) = (id.clone(), view.clone(), would.clone());
             turn_on_question(&name, &would).ask(window, cx, move |_, cx| {
-                let _ = view.update(cx, |this, cx| this.turn_on_bridge(&id, asked, cx));
+                let _ = view.update(cx, |this, cx| {
+                    this.turn_on_bridge(&id, asked, AfterListen::Pair, cx);
+                });
             });
         });
     let words = off.problem.words(label, &Doing::Pair);
@@ -350,33 +352,49 @@ fn bridge_off(
 /// Asks before turning on the bridge of the machine called `label`, saying
 /// where it `would` listen, who reaches it there and what lets them in.
 fn turn_on_question(label: &str, would: &WouldListen) -> Confirmation {
-    let network = "Anything on that network can connect, but";
-    let (at, who) = match would {
-        WouldListen::New => (
-            "on its Tailscale or NetBird address, port 8766".to_owned(),
-            network.to_owned(),
-        ),
-        WouldListen::Overlay(url) => (
-            format!("at {url}, on its Tailscale or NetBird network"),
-            network.to_owned(),
-        ),
-        WouldListen::Loopback(url) => (
-            format!("at {url}"),
-            format!("Only programs on {label} can connect, and"),
-        ),
+    let at = match would {
+        WouldListen::New => "on its Tailscale or NetBird address, port 8766".to_owned(),
+        WouldListen::Overlay(url) | WouldListen::Loopback(url) => format!("at {url}"),
     };
     Confirmation {
         icon: Lucide::Globe,
         stakes: Stakes::Change,
-        title: format!("Turn on {label}'s bridge?").into(),
-        consequence: format!(
-            "{label} will listen {at}, now and after each restart. {who} only \
-             devices paired with {label} and machines linked with it get in. Pairing takes a \
-             one-time code, and gives the device full control of {label}."
-        )
-        .into(),
+        title: format!("Let {label} accept connections?").into(),
+        consequence: format!("{label} will listen {at}, now and after each restart. Only paired devices and linked machines get in.").into(),
         confirm: "Turn on".into(),
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AfterListen {
+    Pair,
+    AddLinked,
+}
+
+pub(in super::super) fn turn_on_for_join(
+    via: &MachineId,
+    peer: &rho_ui_core::DaemonId,
+    machines: &crate::machines::Machines,
+    view: &WeakEntity<SettingsView>,
+    cx: &App,
+) -> Option<Button> {
+    let would = WouldListen::of(machines.bridge_url(via).map(str::to_owned))?;
+    let label = list::spoken_label(via, cx);
+    let (via, view) = (via.clone(), view.clone());
+    Some(
+        Button::new(SharedString::from(format!("join-turn-on-{peer}")))
+            .outline()
+            .small()
+            .label("Turn on…")
+            .on_click(move |_, window, cx| {
+                let (via, view, asked) = (via.clone(), view.clone(), would.clone());
+                turn_on_question(&label, &would).ask(window, cx, move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.turn_on_bridge(&via, asked, AfterListen::AddLinked, cx);
+                    });
+                });
+            }),
+    )
 }
 
 /// Why `daemon` minted nothing: its bridge is off and it can turn it on
@@ -436,7 +454,7 @@ impl SettingsView {
         if is_bridge(&machine, cx) && Gap::Bridge.stops(window, cx) {
             return;
         }
-        self.inspect(Some(Inspected::Machine(machine.clone())), cx);
+        self.open_panel(Inspected::Machine(machine.clone()), cx);
         let now = (cx.background_executor().now(), SystemTime::now());
         let working = self
             .machines
@@ -523,17 +541,21 @@ impl SettingsView {
         &mut self,
         machine: &MachineId,
         asked: WouldListen,
+        after: AfterListen,
         cx: &mut Context<'_, Self>,
     ) {
-        let devices = &mut self.machines.devices;
-        let daemon = devices.daemon(machine, cx);
-        let (Some(known), Some(daemon)) = (devices.machines.get_mut(machine), daemon) else {
-            // Says it isn't connected.
-            self.pair(machine, cx);
+        let Some(daemon) = self.machines.links.daemon(machine, cx) else {
+            if after == AfterListen::Pair {
+                self.pair(machine, cx);
+            }
             return;
         };
-        known.failed = None;
-        self.minted(machine, Minted::Waiting, cx);
+        if let Some(known) = self.machines.devices.machines.get_mut(machine) {
+            known.failed = None;
+        }
+        if after == AfterListen::Pair {
+            self.minted(machine, Minted::Waiting, cx);
+        }
         let (id, machine_list) = (machine.clone(), self.machine_list.clone());
         cx.spawn(async move |this, cx| {
             let on = if would_listen(&daemon).await == Some(asked) {
@@ -544,6 +566,14 @@ impl SettingsView {
             // Its links say where it listens.
             machine_list.update(cx, |machines, cx| {
                 drop(machines.read_links(&id, &daemon, cx));
+                if after == AfterListen::AddLinked {
+                    let failure = match &on {
+                        Some(Ok(_)) => None,
+                        Some(Err(error)) => Some(error.to_string()),
+                        None => Some("Address changed".to_owned()),
+                    };
+                    machines.listener_result(&id, &daemon, failure.as_deref(), cx);
+                }
             });
             let _ = this.update(cx, |this, cx| {
                 let waits = this
@@ -555,7 +585,7 @@ impl SettingsView {
                         pairing.machine == id
                             && matches!(pairing.minted, Minted::Waiting | Minted::BridgeOff(_))
                     });
-                if waits {
+                if after == AfterListen::Pair && waits {
                     this.pair(&id, cx);
                 }
                 this.read_devices(&id, cx);
@@ -638,21 +668,13 @@ mod tests {
         }
     }
 
-    /// The question names where a stopped bridge would listen again, and
-    /// who reaches it there.
+    /// Consent must refer to the address which will actually be opened.
     #[test]
-    fn turning_on_a_stopped_bridge_says_where_and_for_whom() {
-        let url = "ws://100.64.0.7:8767/ws".to_owned();
-        for (would, who) in [
-            (
-                WouldListen::Overlay(url.clone()),
-                "Anything on that network",
-            ),
-            (WouldListen::Loopback(url.clone()), "Only programs on box"),
-        ] {
+    fn the_listener_question_names_the_address() {
+        for url in ["ws://100.64.0.7:8767/ws", "ws://127.0.0.1:8767/ws"] {
+            let would = WouldListen::of(Some(url.to_owned())).expect("an allowed address");
             let consequence = turn_on_question("box", &would).consequence;
-            assert!(consequence.contains(&url), "{consequence}");
-            assert!(consequence.contains(who), "{consequence}");
+            assert!(consequence.contains(url), "{consequence}");
         }
     }
 }
