@@ -114,8 +114,8 @@ pub(crate) struct BrowserSurface {
     visibility: Visibility,
     watch: Option<Watching>,
     /// The tab whose last watch the daemon refused, and why, until it takes
-    /// one or another tab shows: a frame drawn earlier is out of date
-    /// meanwhile.
+    /// one, another tab shows or the app connects again: a frame drawn
+    /// earlier is out of date meanwhile.
     stopped: Option<(String, SharedString)>,
     frames: Frames,
     /// The ack the frame on screen is owed once painted.
@@ -297,6 +297,12 @@ impl BrowserSurface {
         let followed = followed(&self.view, cx);
         if let Some((daemon, _)) = &followed {
             self.drop_held(daemon);
+            // What failed on another connection may have failed with it.
+            let reconnected =
+                (self.watch.as_ref()).is_some_and(|watch| !watch.daemon.is_same_connection(daemon));
+            if reconnected {
+                self.stopped = None;
+            }
         }
         let wanted = tab
             .filter(|_| self.visibility == Visibility::Shown)
@@ -943,7 +949,21 @@ impl Render for BrowserSurface {
                 None => self.view(tab, window, cx),
             },
             (Some(tab), Some(_)) if drawn => self.view(tab, window, cx),
-            (_, Some(down)) => state_of("browser-down", down.mark(), down.says(), None, cx),
+            // Over the page's view, which keeps the keyboard if it has it.
+            (Some(tab), Some(down)) => v_flex()
+                .relative()
+                .flex_1()
+                .min_h_0()
+                .child(self.view(tab, window, cx))
+                .child(div().absolute().inset_0().child(state_of(
+                    "browser-down",
+                    down.mark(),
+                    down.says(),
+                    None,
+                    cx,
+                )))
+                .into_any_element(),
+            (None, Some(down)) => state_of("browser-down", down.mark(), down.says(), None, cx),
             (None, None) if new_tab => self.blank_page(window, cx),
             (None, None) => no_tab(
                 browser.as_ref(),
@@ -956,17 +976,10 @@ impl Render for BrowserSurface {
             .relative()
             .flex_1()
             .min_h_0()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    // A press on the page lets go of the address, and of why
-                    // it was refused.
-                    .capture_any_mouse_down(
-                        cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)),
-                    )
-                    .child(body),
-            )
+            // A press on the page lets go of the address, and of why it was
+            // refused.
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.forget_url_refusal(cx)))
+            .child(body)
             .child(
                 div()
                     .id("browser-box")

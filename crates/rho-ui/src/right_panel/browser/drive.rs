@@ -617,7 +617,11 @@ impl BrowserSurface {
                 let browser = this.browser(cx);
                 this.settle_refusals(browser.as_ref());
                 match shows {
-                    Refusal::Action => this.driving.refused = why,
+                    Refusal::Action => {
+                        if let Some(why) = why {
+                            this.refuse(why, cx);
+                        }
+                    }
                     // The URL typed has its tab now, or never will.
                     Refusal::Address => {
                         this.driving.url_refused = why;
@@ -712,11 +716,7 @@ impl BrowserSurface {
                 while let Some(error) = refusals.next_refusal().await {
                     let why = SharedString::from(error.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        // A connection that is down says so itself.
-                        if this.down(cx).is_none() {
-                            this.driving.refused = Some(why);
-                            cx.notify();
-                        }
+                        this.refuse(why, cx);
                     });
                 }
             });
@@ -739,22 +739,33 @@ impl BrowserSurface {
         let sent_on_another = (self.driving.inputs.as_ref())
             .is_some_and(|sent| !sent.daemon.is_same_connection(daemon));
         if sent_on_another {
-            self.driving.inputs = None;
-            self.driving.held.clear();
-            self.driving.keys_down.clear();
-            self.driving.moved = None;
+            self.let_go();
+        }
+    }
+
+    /// Ends where the person's input goes, with what was held there.
+    fn let_go(&mut self) {
+        self.driving.inputs = None;
+        self.driving.held.clear();
+        self.driving.keys_down.clear();
+        self.driving.moved = None;
+    }
+
+    /// Says why an action or input failed, unless the connection is down,
+    /// which says so itself.
+    fn refuse(&mut self, why: SharedString, cx: &mut Context<'_, Self>) {
+        if self.down(cx).is_none() {
+            self.driving.refused = Some(why);
+            cx.notify();
         }
     }
 
     /// Ends the person's input, as they no longer drive or the tab went.
     pub(super) fn stop_driving(&mut self) {
-        self.driving.inputs = None;
+        self.let_go();
         if let Some(watch) = &mut self.watch {
             watch.cursor = None;
         }
-        self.driving.held.clear();
-        self.driving.keys_down.clear();
-        self.driving.moved = None;
         self.driving.move_sent = None;
         self.driving.marked = None;
         self.driving.new_tab = None;
