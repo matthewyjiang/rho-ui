@@ -8,8 +8,8 @@ use rho_ui_core::{
     },
     shared_setup::{
         sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges,
-        Left, Machine, Moved, NotSynced, Obstacle, Overview, Reach, Refusal, Standing, Stopped,
-        Trouble, Wanted,
+        Left, Machine, Moved, NotSynced, Obstacle, Overview, Pending, Reach, Refusal, Standing,
+        Stopped, Trouble, Wanted,
     },
     Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
@@ -515,6 +515,27 @@ fn what_the_screen_did_not_say_waits_for_a_person() {
         let stale = node0.follow_shared(&yes).await;
         assert_eq!(stale, Err(Refusal::Moved(Moved::Local)));
         assert_eq!(second.agent_setting(PERMISSION_MODE), Some(mode("plan")));
+    });
+}
+
+/// A value that is wrong on every machine is refused with Rho's own reason,
+/// and changes nothing.
+#[test]
+fn an_impossible_value_is_refused_with_the_reason() {
+    block_on(async {
+        let (first, second) = (fake(), fake());
+        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        fleet.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
+        let before = first.agent_setting(COMPACT_THRESHOLD);
+        let seen = fleet.read().await;
+        // Below the target.
+        let below = wanted(&seen, COMPACT_THRESHOLD, threshold(40), &[0, 1]);
+        let why = Pending::Refused("these settings are not valid on this machine".to_owned());
+        let refused = Some(Left::Refused(Refusal::Unusable(why)));
+        for settled in use_on(&seen, &fleet.daemons, &below).await {
+            assert_eq!(settled.left, refused);
+        }
+        assert_eq!(first.agent_setting(COMPACT_THRESHOLD), before);
     });
 }
 

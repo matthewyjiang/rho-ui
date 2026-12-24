@@ -561,10 +561,10 @@ impl State {
                 local,
             } => {
                 let current = values(&self.config).remove(&item);
-                if let Some(SharedStatus::Invalid { message }) =
+                if let Some(why @ SharedStatus::Invalid { .. }) =
                     self.shared.unusable(&self.config, &value)
                 {
-                    return Err(invalid(&message));
+                    return Err(unusable_here(&why));
                 }
                 let active = self.shared.active(&writer)?;
                 let held = &active.items.entry(item.clone()).or_default().records;

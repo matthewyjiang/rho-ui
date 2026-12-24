@@ -406,7 +406,7 @@ fn machines_that_sync_say_so_with_the_switch_off() {
     ui.click("confirm-ok");
     ui.wait_until("what wasn't restored", |window, _, _| {
         label_of(window, "sync-settings-left-node0").as_deref()
-            == Some("Changed since on node0, not restored: Compact threshold")
+            == Some("Not restored on node0: Compact threshold")
     });
     ui.settle();
     shots(&mut ui, "restored");

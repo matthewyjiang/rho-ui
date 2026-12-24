@@ -760,11 +760,7 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
         ),
         Leftover::NotRestored { machine, settings } => (
             Some(machine),
-            format!(
-                "Changed since on {}, not restored: {}",
-                name(machine),
-                listed(settings)
-            ),
+            format!("Not restored on {}: {}", name(machine), listed(settings)),
         ),
     };
     let id = SharedString::from(match id {
