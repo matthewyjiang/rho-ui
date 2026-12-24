@@ -8,9 +8,7 @@ const REPLY: &str = "The white bar moves to the right.\n\n```video\nbars.mp4\n``
 /// current file and Close gives up its decoder and playback slot.
 #[test]
 fn video_in_a_reply() {
-    let _guard = MEDIA
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = turn();
     start_decoder();
     let dir = tempfile::tempdir().unwrap();
     let folder = rho_ui_core::platform::canonicalize(dir.path())
@@ -79,9 +77,7 @@ fn a_video_pauses_out_of_view() {
     /// 20 s of white in silence, encoded as `bars.mp4`: far from its end when
     /// it leaves the view, however slow the machine.
     const LONG: &[u8] = include_bytes!("../../../rho-ui-media/tests/long.mp4");
-    let _guard = MEDIA
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = turn();
     start_decoder();
     let dir = tempfile::tempdir().unwrap();
     let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
@@ -137,7 +133,13 @@ fn a_video_pauses_out_of_view() {
     released(&mut ui);
 }
 
-static MEDIA: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// Held by each test that presses Play: there is one player for all of them.
+pub(super) fn turn() -> std::sync::MutexGuard<'static, ()> {
+    static PLAYER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    PLAYER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// Decodes a clip before a test times one. A process's first decode loads the
 /// system's codecs: on Windows CI that alone took up to 10.3 s, all of
@@ -279,9 +281,7 @@ fn stripe(ui: &mut Harness, n: u32) -> [u8; 4] {
 #[test]
 fn video_on_a_bridge() {
     use rho_ui_core::fake_bridge::FakeBridge;
-    let _guard = MEDIA
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _turn = turn();
     start_decoder();
     let dir = tempfile::tempdir().unwrap();
     let root = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
