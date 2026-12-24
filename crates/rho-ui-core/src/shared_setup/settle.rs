@@ -374,7 +374,7 @@ impl Overview {
     /// puts it, says all of `effects`, so that [`use_on`] has `machine` use
     /// `after` without asking. Never when these machines don't all read both
     /// values alike, as with another default: the screen has the words of
-    /// one of them.
+    /// one of them. Nor when both values read the same.
     ///
     /// A screen may use it only to decide what to show: nobody agreed to
     /// anything by it. `effects` are those of [`Allows::Effects`]; an answer
@@ -406,7 +406,9 @@ impl Overview {
             }
         }
         own.is_some_and(|own| {
-            read.iter().all(|theirs| *theirs == words(own))
+            let shown = words(own);
+            shown.0 != shown.1
+                && read.iter().all(|theirs| *theirs == shown)
                 && effects
                     .iter()
                     .all(|effect| says(own, before, after, effect))

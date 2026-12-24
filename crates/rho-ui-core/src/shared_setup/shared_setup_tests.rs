@@ -4,7 +4,7 @@
 use std::num::NonZeroU64;
 
 use rho_protocol::{
-    methods::{SharedCount, SharedLocal, SharedMachine},
+    methods::{SharedClassifier, SharedCount, SharedLocal, SharedMachine},
     Applies, IntegerUnit, LinkState, ModelSelection, SettingKind,
 };
 
@@ -322,6 +322,42 @@ fn a_comparison_lists_what_its_answers_change() {
     assert_eq!(moved.differences[0].answer, Answer::KeepSeparate);
 }
 
+/// Values chosen apart are a question, though every machine that answers has
+/// the same one: settling it changes the one asleep, which is named.
+#[test]
+fn a_conflict_with_a_sleeping_machine_is_asked_about() {
+    let (high, low) = (value(Some(85), None), value(Some(70), None));
+    let apart = vec![
+        change(1, &[(1, 1)], high.clone()),
+        change(2, &[(2, 1)], low.clone()),
+    ];
+    let conflict = |n, local| {
+        let mut reading = reading(n, local, apart.clone(), SharedStatus::Conflict);
+        if let SharedSettings::Available { items } = &mut reading.setup.settings {
+            let local = items[0].local.as_mut().expect("it has the setting");
+            local.revision = Some("w1".to_owned());
+        }
+        reading
+    };
+    let joins = reading(3, high.clone(), Vec::new(), SharedStatus::Separate);
+    let all = Overview::new(vec![
+        machine("workstation", Reach::Read(conflict(1, high))),
+        machine("Mac", Reach::Asleep(Some(conflict(2, low)))),
+        machine("node0", Reach::Read(joins)),
+    ]);
+    let awake = all.only(|machine| matches!(machine.reach, Reach::Read(_)));
+    let mut comparison = Comparison::new(&awake);
+    assert_eq!(comparison.matching, Vec::<String>::new());
+    let [difference] = comparison.differences.as_mut_slice() else {
+        panic!("the threshold is asked about");
+    };
+    let texts: Vec<_> = difference.choices.iter().map(|c| c.text.as_str()).collect();
+    assert_eq!(texts, ["85%", "70%"]);
+    assert_eq!(difference.answer, Answer::KeepSeparate);
+    difference.answer = Answer::Use(0);
+    assert_eq!(comparison.changes_later(&all), ["Mac"]);
+}
+
 /// Machines that sync are found through each other: one asleep by what
 /// another last heard, which also names it for the stop to pass on.
 #[test]
@@ -449,5 +485,40 @@ fn what_machines_read_apart_was_not_said() {
             said,
             "{first}"
         );
+    }
+}
+
+/// Two models that read the same, by where the provider ends, were not told
+/// apart on the screen.
+#[test]
+fn two_values_that_read_alike_were_not_said() {
+    let key = SettingKey::new("internal_agents.permission-classifier");
+    let set = |provider, name| {
+        vec![SettingChange::Set {
+            key: key.clone(),
+            value: SettingValue::Model(model(provider, name)),
+        }]
+    };
+    let named = |provider, name| {
+        let model = model(provider, name);
+        Some(Box::new(SharedClassifier::new(model, None, None)))
+    };
+    let mut only = reading(1, Vec::new(), Vec::new(), SharedStatus::Separate);
+    only.specs = Specs(vec![SettingSpec {
+        key: key.clone(),
+        default: None,
+        ..percent(THRESHOLD, "Permission classifier model", 0)
+    }]);
+    let all = overview(vec![only]);
+    let workstation = MachineId::remote("workstation");
+    for ((provider, name), said) in [(("a", "b/c"), false), (("a", "d"), true)] {
+        let effect = Effect::Classifier {
+            key: key.clone(),
+            from: named("a/b", "c"),
+            to: named(provider, name),
+        };
+        let (before, after) = (set("a/b", "c"), set(provider, name));
+        let found = all.says(&workstation, &key, &before, &after, &[effect]);
+        assert_eq!(found, said, "{provider}/{name}");
     }
 }

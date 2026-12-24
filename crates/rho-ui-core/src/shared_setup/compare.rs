@@ -136,17 +136,20 @@ impl Comparison {
                 })
                 .collect();
             let shared = match &row.shared {
-                Shared::Value(side) => Some(&side.value),
-                Shared::Separate | Shared::Conflict(_) => None,
+                Shared::Separate => &[][..],
+                Shared::Value(side) => std::slice::from_ref(side),
+                Shared::Conflict(sides) => sides,
             };
-            let is_shared =
-                |value: &&SharedValue| shared.is_none_or(|shared| first.specs.same(shared, value));
+            let is_shared = |value: &&SharedValue| {
+                let mut sides = shared.iter();
+                sides.all(|side| first.specs.same(&side.value, value))
+            };
             if let ([value], true) = (values.as_slice(), values.iter().all(is_shared)) {
                 let labels = row.members.iter().map(|member| first.label(member));
                 comparison.matching.extend(labels);
                 comparison.matched.push(Matched {
                     item: row.item,
-                    value: shared.unwrap_or(value).clone(),
+                    value: shared.first().map_or(*value, |side| &side.value).clone(),
                     machines: held
                         .iter()
                         .map(|(machine, _, value)| (machine.id.clone(), (*value).clone()))
@@ -154,11 +157,11 @@ impl Comparison {
                 });
                 continue;
             }
-            // One that only a machine not compared has.
-            if let Some(shared) =
-                shared.filter(|shared| !values.iter().any(|v| first.specs.same(v, shared)))
-            {
-                values.push(shared);
+            // Those that only a machine not compared has.
+            for side in shared {
+                if !values.iter().any(|v| first.specs.same(v, &side.value)) {
+                    values.push(&side.value);
+                }
             }
             let choices = values
                 .iter()
