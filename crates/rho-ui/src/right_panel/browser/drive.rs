@@ -604,9 +604,6 @@ impl BrowserSurface {
                 if answer.is_ok() && matches!(shows, Refusal::Action) {
                     return;
                 }
-                let why = answer
-                    .err()
-                    .map(|error| SharedString::from(error.to_string()));
                 // A refused take-over leaves the browser to whoever drives.
                 if !this.driving(cx) {
                     if let Sizing::TakingOver { .. } = this.driving.sizing {
@@ -618,13 +615,13 @@ impl BrowserSurface {
                 this.settle_refusals(browser.as_ref());
                 match shows {
                     Refusal::Action => {
-                        if let Some(why) = why {
-                            this.refuse(why, cx);
+                        if let Err(error) = &answer {
+                            this.refuse(error, cx);
                         }
                     }
                     // The URL typed has its tab now, or never will.
                     Refusal::Address => {
-                        this.driving.url_refused = why;
+                        this.driving.url_refused = answer.as_ref().err().and_then(why_refused);
                         this.driving.opening = None;
                     }
                 }
@@ -714,10 +711,7 @@ impl BrowserSurface {
             let (sent, mut refusals) = daemon.browser_inputs(&session, &tab);
             let shown = cx.spawn(async move |this, cx| {
                 while let Some(error) = refusals.next_refusal().await {
-                    let why = SharedString::from(error.to_string());
-                    let _ = this.update(cx, |this, cx| {
-                        this.refuse(why, cx);
-                    });
+                    let _ = this.update(cx, |this, cx| this.refuse(&error, cx));
                 }
             });
             self.driving.inputs = Some(Inputs {
@@ -751,10 +745,10 @@ impl BrowserSurface {
         self.driving.moved = None;
     }
 
-    /// Says why an action or input failed, unless the connection is down,
-    /// which says so itself.
-    fn refuse(&mut self, why: SharedString, cx: &mut Context<'_, Self>) {
-        if self.down(cx).is_none() {
+    /// Says at the page's foot why the daemon refused an action or input, if
+    /// `error` is a refusal ([`why_refused`]).
+    fn refuse(&mut self, error: &DaemonError, cx: &mut Context<'_, Self>) {
+        if let Some(why) = why_refused(error) {
             self.driving.refused = Some(why);
             cx.notify();
         }
@@ -971,6 +965,17 @@ impl BrowserSurface {
         if let Some(text) = text.filter(|text| !text.is_empty() && self.driving(cx)) {
             self.send(BrowserInput::Text { text }, cx);
         }
+    }
+}
+
+/// Why the daemon refused what failed with `error`: none if the connection
+/// ended under it, which the panel says itself. By the error, not by how the
+/// connection is: the error can come before the app learns it ended, or once
+/// another took its place.
+fn why_refused(error: &DaemonError) -> Option<SharedString> {
+    match error {
+        DaemonError::Closed | DaemonError::Stopping(_) => None,
+        error => Some(error.to_string().into()),
     }
 }
 
