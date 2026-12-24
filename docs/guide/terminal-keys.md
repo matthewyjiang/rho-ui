@@ -2,7 +2,7 @@
 title: Terminal shortcuts
 ---
 
-The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep <kbd>Alt</kbd>+<kbd>Left</kbd> and the app's palette and focus [shortcuts](./keys).
+The terminal uses Ghostty's keys. It takes <kbd>Tab</kbd>, and off macOS <kbd>Ctrl</kbd>+<kbd>B</kbd>, <kbd>Ctrl</kbd>+<kbd>I</kbd>, <kbd>Ctrl</kbd>+<kbd>N</kbd> and <kbd>Ctrl</kbd>+<kbd>C</kbd>, for the shell rather than the app. Off macOS, the terminal and embedded browser also keep <kbd>Alt</kbd>+<kbd>Left</kbd> and the app's palette and focus [shortcuts](./keys).
 
 | Linux and Windows | macOS | Action |
 | --- | --- | --- |

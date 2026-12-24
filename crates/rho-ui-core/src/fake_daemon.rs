@@ -1674,9 +1674,26 @@ impl FakeDaemon {
     /// daemon's machine, as on another machine: its git reads say it is
     /// its own project, on `main`, with `origin` at `origin_url`.
     pub fn add_repo(&self, dir: &Path, origin_url: &str) {
-        self.service.lock().repos.push(git::Checkout {
+        self.add_checkout(dir, dir, git::branch("main"), Some(origin_url));
+    }
+
+    /// [`Self::add_repo`], with `head` checked out, of the repository whose
+    /// main checkout is `project`, with or without an `origin`; put there
+    /// again, as it is now.
+    pub fn add_checkout(
+        &self,
+        dir: &Path,
+        project: &Path,
+        head: rho_protocol::GitHead,
+        origin: Option<&str>,
+    ) {
+        let mut state = self.service.lock();
+        state.repos.retain(|known| known.dir != dir);
+        state.repos.push(git::Checkout {
             dir: dir.to_path_buf(),
-            origin_url: origin_url.to_owned(),
+            project: project.to_path_buf(),
+            head,
+            origin_url: origin.map(str::to_owned),
         });
     }
 
