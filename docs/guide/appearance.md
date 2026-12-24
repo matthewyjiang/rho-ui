@@ -14,7 +14,7 @@ Changing modes reveals what has arrived so far, then applies to new text across 
 
 ## Sending
 
-With **Send with** set to <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Enter</kbd> starts a new line, except in an open completion menu. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, or steers a running turn, either way. On a Mac, and in a browser on one, it's <kbd>Cmd</kbd>+<kbd>Enter</kbd>.
+With **Send with** set to <kbd>Ctrl</kbd>+<kbd>Enter</kbd>, <kbd>Enter</kbd> starts a new line, except in an open completion menu. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> sends, or steers a running turn, either way. On a Mac, and in a browser on one, it's <kbd>Cmd</kbd>+<kbd>Enter</kbd>. A phone's own keyboard has neither, so tap Send there. It shows beside Stop during a turn once you type.
 
 ## Themes and scrolling
 
