@@ -376,7 +376,7 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
     assert_eq!(params.stop_others, [writer(2), anew, unknown]);
 
     // The Mac heard of the stop, and told workstation.
-    let mut told = all.clone();
+    let mut told = all;
     if let Reach::Read(awake) = &mut told.machines[0].reach {
         awake.setup.machines.clear();
         awake.setup.not_syncing.push(daemon(2));
