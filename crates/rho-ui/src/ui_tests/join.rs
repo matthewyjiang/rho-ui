@@ -157,7 +157,7 @@ fn pairing_with_one_machine_adds_the_others() {
     let (mac_machine, mac_address) = kept(&mut ui, "mac").expect("mac joined the settings");
     assert_eq!(mac_address, mac.bridge.address().to_string());
     let token = keychain
-        .get(&mac_machine.token_account())
+        .token(&mac_machine.token_account(&mac.bridge.address()))
         .expect("a memory keychain");
     assert!(token.is_some_and(|token| token != TOKEN), "mac's own token");
     assert_eq!(mac.bridge.paired().len(), 1, "one redeem at mac's bridge");

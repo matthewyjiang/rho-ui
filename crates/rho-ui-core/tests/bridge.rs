@@ -8,8 +8,6 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[cfg(feature = "keychain")]
-use rho_ui_core::Keychain;
 use rho_ui_core::{
     fake_bridge::{self, FakeBridge},
     fake_daemon::{FakeDaemon, HostMethods, Script},
@@ -18,6 +16,8 @@ use rho_ui_core::{
     DevicePushRegisterParams, DevicePushRegisterResponse, PairError, PairingCode, PushEnvironment,
     PushError,
 };
+#[cfg(feature = "keychain")]
+use rho_ui_core::{Keychain, MachineId};
 use smol::block_on;
 
 #[expect(dead_code, reason = "this file has no use for `poll_until`")]
@@ -26,7 +26,7 @@ use support::{within, WAIT};
 
 const TOKEN: &str = "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
 #[cfg(feature = "keychain")]
-const ACCOUNT: &str = "bridge-token/devbox";
+const DEVBOX: &str = "devbox";
 
 /// Even a bridge forwarding a machine socket's full reply must not expose
 /// local sources or account detail to a paired client.
@@ -184,7 +184,9 @@ fn target(address: BridgeAddress) -> DaemonTarget {
 #[cfg(feature = "keychain")]
 fn keychain_with(token: &str) -> Keychain {
     let keychain = Keychain::memory();
-    keychain.set(ACCOUNT, token).expect("a memory keychain");
+    keychain
+        .set(&format!("bridge-token/{DEVBOX}"), token)
+        .expect("a memory keychain");
     keychain
 }
 
@@ -253,7 +255,9 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
 
         #[cfg(feature = "keychain")]
         {
-            let kept = |keychain: Keychain| BridgeTarget::new(bridge.address(), ACCOUNT, keychain);
+            let kept = |keychain: Keychain| {
+                BridgeTarget::new(bridge.address(), &MachineId::remote(DEVBOX), keychain)
+            };
             within(
                 WAIT,
                 "the hello with the keychain's token",

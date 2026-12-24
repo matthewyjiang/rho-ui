@@ -31,9 +31,8 @@ use rho_ui_core::{
 
 use super::rows::Row;
 use super::{change_machine, list, Field, Reached, SettingsView, CONTROL_REMS};
-use crate::machines::{
-    self, DaemonAction, MachineId, MachineStatus, Machines, Reach, RemoteMachine,
-};
+use crate::keys::in_page;
+use crate::machines::{self, token, DaemonAction, MachineId, MachineStatus, Machines, Reach};
 use crate::settings::Settings;
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
@@ -43,6 +42,10 @@ pub(super) struct BridgeFields {
     address: Entity<InputState>,
     /// Why the address typed can't be one, once applied.
     address_problem: Option<SharedString>,
+    /// The address typed last, while the keychain gets the token for it: the
+    /// machine moves there then. Save waits, as a token alone is for where
+    /// the machine is.
+    moving: Option<Box<BridgeAddress>>,
     /// A new pairing string, or token alone, while the box is open.
     token: Entity<InputState>,
     /// The box is open for a new token, though the bridge took the one
@@ -114,17 +117,18 @@ pub(super) struct Paired {
 }
 
 /// Gets `paste`'s token, redeeming its code ([`token_of`]) unless `unkept`
-/// holds the code's token, then keeps it in the keychain as bridge machine
-/// `id`'s.
+/// holds the code's token, then keeps it in the keychain for bridge machine
+/// `id` at `address`.
 pub(super) fn pair_and_keep(
     id: &MachineId,
+    address: &BridgeAddress,
     paste: &BridgePaste,
     trusted: Vec<LocalNetwork>,
     unkept: &Unkept,
     cx: &App,
 ) -> Task<Paired> {
     let token = token_of(paste, trusted, unkept, cx);
-    let (id, before) = (id.clone(), unkept.clone());
+    let (id, address, before) = (id.clone(), address.clone(), unkept.clone());
     let paste = paste.clone();
     cx.spawn(async move |cx| {
         let token = match token.await {
@@ -137,7 +141,7 @@ pub(super) fn pair_and_keep(
             }
         };
         let kept = cx
-            .update(|cx| machines::keep_token(&id, token.secret().to_owned(), cx))
+            .update(|cx| token::keep(&id, &address, token.secret().to_owned(), cx))
             .await;
         match kept {
             Ok(()) => Paired {
@@ -172,11 +176,7 @@ impl BridgeFields {
             move |this, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                     let typed = input.read(cx).value();
-                    let problem = set_address(&address_id, &typed, cx).err();
-                    if let Some(fields) = this.bridge_fields(&address_id) {
-                        fields.address_problem = problem.map(SharedString::from);
-                    }
-                    cx.notify();
+                    this.set_address(&address_id, &typed, cx);
                 }
             },
         ));
@@ -197,6 +197,7 @@ impl BridgeFields {
         Self {
             address,
             address_problem: None,
+            moving: None,
             token,
             replacing: false,
             token_problem: None,
@@ -259,18 +260,64 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Keeps the token pasted for `machine` in the keychain, over the one
-    /// kept, then connects to it again with it: at the pairing string's
+    /// Reaches bridge machine `id` at the address `typed` from now on, with
+    /// the token it has. It stays where it is if `typed` isn't a bridge's
+    /// address, or the keychain doesn't keep the token for it, and the field
+    /// says why.
+    fn set_address(&mut self, id: &MachineId, typed: &str, cx: &mut Context<'_, Self>) {
+        let (parsed, there) = (BridgeAddress::parse(typed), reached_at(id, cx));
+        let Some((fields, (there, _))) = self.bridge_fields(id).zip(there) else {
+            return;
+        };
+        fields.address_problem = parsed.as_ref().err().map(|why| (*why).into());
+        let moves_to = parsed.ok().filter(|address| *address != there);
+        fields.moving = moves_to.clone().map(Box::new);
+        cx.notify();
+        let Some(address) = moves_to else {
+            return;
+        };
+        let copied = token::copy(id, &address, cx);
+        let id = id.clone();
+        // Though the page closes, as it does to a field the user leaves so.
+        cx.spawn(async move |this, cx| {
+            let copied = copied.await;
+            let retyped = this.update(cx, |this, cx| {
+                let fields = this.bridge_fields(&id)?;
+                // The user may have typed another meanwhile, or the old one.
+                let typed = BridgeAddress::parse(&fields.address.read(cx).value());
+                let retyped = typed.as_ref() != Ok(&address);
+                if fields.moving.as_deref() == Some(&address) {
+                    fields.moving = None;
+                    cx.notify();
+                }
+                if !retyped {
+                    let why = copied.as_ref().err();
+                    fields.address_problem = why.map(keychain_note);
+                    cx.notify();
+                }
+                Some(retyped)
+            });
+            // A page that is closed leaves the address as it was typed.
+            let retyped = retyped.ok().flatten().unwrap_or(false);
+            cx.update(|cx| {
+                if copied.is_ok() && !retyped {
+                    token::switch(&id, &address, cx);
+                } else {
+                    token::discard(&id, &address, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Keeps the token pasted for `machine` in the keychain, in place of the
+    /// one kept, then connects to it again with it: at the pairing string's
     /// address, where it has moved, unless another machine is there. A
     /// code is redeemed for the token first, at that address, crossing the
     /// networks the machine trusts.
     fn save_token(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let trusted = match cx.global::<Settings>().machine(machine.as_str()) {
-            Some(RemoteMachine {
-                reach: Reach::Bridge { trusted, .. },
-                ..
-            }) => trusted.clone(),
-            _ => Vec::new(),
+        let Some((there, trusted)) = reached_at(machine, cx) else {
+            return;
         };
         let Some(fields) = self.bridge_fields(machine) else {
             return;
@@ -278,7 +325,7 @@ impl SettingsView {
         let Some(Ok(paste)) = read_paste(&fields.token, cx) else {
             return;
         };
-        if fields.keeping.is_some() {
+        if fields.keeping.is_some() || fields.moving.is_some() {
             return;
         }
         let moves_to = match paste.address() {
@@ -294,7 +341,8 @@ impl SettingsView {
             None => None,
         };
         fields.token_problem = None;
-        let paired = pair_and_keep(machine, &paste, trusted, &fields.unkept, cx);
+        let address = moves_to.as_ref().unwrap_or(&there);
+        let paired = pair_and_keep(machine, address, &paste, trusted, &fields.unkept, cx);
         let (machine, input) = (machine.clone(), fields.token.clone());
         fields.keeping = Some(cx.spawn_in(window, async move |this, cx| {
             let Paired { note, unkept } = paired.await;
@@ -308,12 +356,13 @@ impl SettingsView {
                 }
                 if ok {
                     input.update(cx, |input, cx| input.set_value("", window, cx));
-                    match moves_to {
+                    if let Some(address) = moves_to {
                         // Its new address reconnects it.
-                        Some(address) => move_to(&machine, &address, cx),
-                        None => {
-                            machines::ask(&this.machine_list, DaemonAction::Connect(machine), cx);
-                        }
+                        token::switch(&machine, &address, cx);
+                    } else {
+                        // Nothing uses this token if the user moved it meanwhile.
+                        token::discard(&machine, &there, cx);
+                        machines::ask(&this.machine_list, DaemonAction::Connect(machine), cx);
                     }
                 }
                 cx.notify();
@@ -333,6 +382,15 @@ impl SettingsView {
     ) {
         trust_network(machine, network, cx);
         self.save_token(machine, window, cx);
+    }
+}
+
+/// Where bridge machine `id` is, by the settings, and the networks `ws://`
+/// may cross to it.
+fn reached_at(id: &MachineId, cx: &App) -> Option<(BridgeAddress, Vec<LocalNetwork>)> {
+    match &cx.global::<Settings>().machine(id.as_str())?.reach {
+        Reach::Bridge { address, trusted } => Some((address.clone(), trusted.clone())),
+        Reach::Ssh { .. } => None,
     }
 }
 
@@ -507,7 +565,9 @@ pub(super) fn address_row(
         .w(rems(CONTROL_REMS))
         .max_w_full()
         .child(
+            // A browser has no keychain to take the token along.
             Input::new(address)
+                .disabled(in_page(cx))
                 .id(SharedString::from(format!("{}-{id}", Field::Address.id())))
                 .aria_label(list::control_name(Field::Address.title(), id, cx)),
         )
@@ -600,7 +660,9 @@ pub(super) fn token_row(
         } => {
             let keeping = fields.keeping.is_some();
             let cancel = closes.then(|| cancel_button(id, view).disabled(keeping));
-            let save = save_button(id, view).disabled(keeping).loading(keeping);
+            let save = save_button(id, view)
+                .disabled(keeping || fields.moving.is_some())
+                .loading(keeping);
             let trust_id = id.clone();
             let trust = note_trust(
                 format!("machine-token-trust-{id}").into(),
@@ -751,27 +813,6 @@ fn token_shown(
     }
 }
 
-/// Reaches bridge machine `id` at `address`, a pairing string's, from now
-/// on.
-fn move_to(id: &MachineId, address: &BridgeAddress, cx: &mut App) {
-    change_machine(
-        id,
-        |machine| matches!(&machine.reach, Reach::Bridge { address: was, .. } if was == address),
-        |machine| machine.set_address(address.clone()),
-        cx,
-    );
-}
-
-/// Reaches bridge machine `id` at the address `typed` from now on.
-///
-/// # Errors
-///
-/// Why `typed` isn't a bridge's address.
-fn set_address(id: &MachineId, typed: &str, cx: &mut App) -> Result<(), &'static str> {
-    move_to(id, &BridgeAddress::parse(typed)?, cx);
-    Ok(())
-}
-
 /// The user trusts `network`, the private network bridge machine `id`'s
 /// `ws://` crosses now: rho-ui sends it the token there, and connects
 /// again. On another network, it asks again.
@@ -787,23 +828,3 @@ fn trust_network(id: &MachineId, network: &LocalNetwork, cx: &mut App) {
         cx,
     );
 }
-
-/// Forgets bridge machine `id`'s token, as it leaves the settings.
-#[cfg(not(target_family = "wasm"))]
-#[expect(
-    clippy::print_stderr,
-    reason = "rho-ui has no log; stderr reaches the terminal or the journal"
-)]
-pub(super) fn forget_token(id: &MachineId, cx: &App) {
-    let account = id.token_account();
-    machines::AppKeychain::run(cx, move |keychain| {
-        if let Err(error) = keychain.delete(&account) {
-            eprintln!("rho-ui: couldn't remove {account} from the keychain: {error}");
-        }
-    })
-    .detach();
-}
-
-/// A browser keeps no token.
-#[cfg(target_family = "wasm")]
-pub(super) fn forget_token(_: &MachineId, _: &App) {}

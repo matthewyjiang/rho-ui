@@ -7,7 +7,10 @@
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -25,6 +28,9 @@ const FALLBACK_NAME: &str = "device";
 
 /// The longest platform a device's token keeps, as rho keeps it.
 const PLATFORM_MAX: usize = 32;
+
+/// How many tokens every bridge of this process made, so none makes another's.
+static MADE: AtomicU64 = AtomicU64::new(1);
 
 /// A store shared by a bridge and the daemon it was set up for.
 pub(crate) type SharedTokens = Arc<Mutex<Tokens>>;
@@ -176,7 +182,8 @@ impl Tokens {
         let name = self.unclaimed(&token_name(&request.device_name));
         self.redeemed
             .push((request.device_name.clone(), request.platform.clone()));
-        let secret = format!("rho_daemon_{:064x}", self.redeemed.len());
+        let made = MADE.fetch_add(1, Ordering::Relaxed);
+        let secret = format!("rho_daemon_{made:064x}");
         self.held.push(Token {
             secret: secret.clone(),
             name: name.clone(),

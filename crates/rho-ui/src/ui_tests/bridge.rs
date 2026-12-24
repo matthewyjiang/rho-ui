@@ -95,16 +95,17 @@ fn open(
     }
 }
 
-/// What the keychain keeps machine `id`'s token as.
-fn account(id: &str) -> String {
-    MachineId::remote(id).token_account()
+/// The token `keychain` keeps for machine `id` at `address`.
+fn token(keychain: &Keychain, id: &str, address: &BridgeAddress) -> Option<String> {
+    let account = MachineId::remote(id).token_account(address);
+    keychain.token(&account).expect("a memory keychain")
 }
 
-/// A keychain that keeps `token` for devbox.
+/// A keychain that keeps `token` for devbox, as rho-ui before 0.31 did.
 fn keychain_with(token: &str) -> Keychain {
     let keychain = Keychain::memory();
     keychain
-        .set(&account(DEVBOX), token)
+        .set(&format!("bridge-token/{DEVBOX}"), token)
         .expect("a memory keychain");
     keychain
 }
@@ -154,7 +155,7 @@ fn pairing(address: &BridgeAddress) -> String {
 
 /// Waits until machine `id` is connected and its token row is In the
 /// keychain.
-fn wait_connected(ui: &mut Harness, id: &str) {
+pub(super) fn wait_connected(ui: &mut Harness, id: &str) {
     let there = MachineId::remote(id);
     let replace = SharedString::from(format!("machine-token-replace-{id}"));
     ui.wait_until("the bridge machine connected", |window, cx, app| {
@@ -166,7 +167,7 @@ fn wait_connected(ui: &mut Harness, id: &str) {
 }
 
 /// The address machine `id` is reached at, as the settings keep it.
-fn kept_address(ui: &mut Harness, id: &str) -> String {
+pub(super) fn kept_address(ui: &mut Harness, id: &str) -> String {
     ui.cx.update(|cx| {
         let settings = cx.global::<Settings>();
         let machine = settings.machine(id).expect("the machine");
@@ -203,7 +204,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.wait_until("a refused token stays out of settings", |window, _, _| {
         is_visible(window, "new-machine-note")
     });
-    assert_eq!(keychain.get(&account(DEVBOX)), Ok(None));
+    assert_eq!(token(&keychain, DEVBOX, &bridge.address()), None);
     ui.cx
         .update(|cx| assert!(cx.global::<Settings>().machine(DEVBOX).is_none()));
     paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
@@ -217,7 +218,10 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.click("add-machine");
     leave_setup(&mut ui);
     wait_connected(&mut ui, DEVBOX);
-    assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
+    assert_eq!(
+        token(&keychain, DEVBOX, &bridge.address()).as_deref(),
+        Some(TOKEN)
+    );
     assert_eq!(kept_address(&mut ui, DEVBOX), address);
     ui.cx.update(|cx| {
         let machine = cx.global::<Settings>().machine(DEVBOX).cloned();
@@ -248,7 +252,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         !is_visible(window, "remove-machine-devbox")
     });
     ui.wait_until("the token gone from the keychain", |_, _, _| {
-        keychain.get(&account(DEVBOX)) == Ok(None)
+        token(&keychain, DEVBOX, &bridge.address()).is_none()
     });
 }
 
@@ -285,7 +289,7 @@ fn a_bridge_cant_add_the_same_machine_again() {
     });
     ui.cx
         .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 1));
-    assert_eq!(keychain.get(&account(DEVBOX)), Ok(None));
+    assert_eq!(token(&keychain, DEVBOX, &bridge.address()), None);
     ui.shot("duplicate");
 }
 
@@ -351,7 +355,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
         vec![(hostname, Some(std::env::consts::OS.to_owned()))],
         "one redeem, by this machine's hostname"
     );
-    let kept = keychain.get(&account(DEVBOX)).expect("a memory keychain");
+    let kept = token(&keychain, DEVBOX, &bridge.address());
     assert!(
         kept.is_some_and(|token| token != TOKEN),
         "the device's own token, which the bridge took"
@@ -426,7 +430,10 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     ui.act(|window, cx| window.press("enter", cx));
     leave_setup(&mut ui);
     wait_connected(&mut ui, ADDED);
-    assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
+    assert_eq!(
+        token(&keychain, ADDED, &bridge.address()).as_deref(),
+        Some(TOKEN)
+    );
     assert_eq!(kept_address(&mut ui, ADDED), address);
 }
 
@@ -471,7 +478,10 @@ fn a_refused_token_reopens_its_box_and_a_new_pairing_string_connects() {
 
     ui.click("machine-token-save-devbox");
     wait_connected(&mut ui, DEVBOX);
-    assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
+    assert_eq!(
+        token(&keychain, DEVBOX, &bridge.address()).as_deref(),
+        Some(TOKEN)
+    );
     ui.wait_until("the Rho row", |window, _, _| {
         is_visible(window, "machine-rho-devbox-sessions-only")
     });
@@ -999,7 +1009,10 @@ fn a_refused_redial_shows_its_refusal() {
     });
 
     keychain
-        .set(&account(DEVBOX), "rho_daemon_revoked")
+        .keep_token(
+            &there.token_account(&bridge.address()),
+            "rho_daemon_revoked",
+        )
         .expect("a memory keychain");
     bridge.stall();
     ui.wait_until("the redial's refusal shown", |_, cx, app| {

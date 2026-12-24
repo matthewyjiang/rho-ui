@@ -36,7 +36,7 @@ use gpui_kit::{
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
-use self::bridge::{forget_token, BridgeFields};
+use self::bridge::BridgeFields;
 use self::devices::DeviceFields;
 use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
@@ -1234,11 +1234,11 @@ fn is_bridge(id: &MachineId, cx: &App) -> bool {
 
 /// Removes machine `id`, and its bridge token from the keychain.
 fn remove_machine(id: &MachineId, cx: &mut App) {
-    let bridge = is_bridge(id, cx);
+    let removed = cx.global::<Settings>().machine(id.as_str()).cloned();
     update(cx, |settings| {
         settings.machines.retain(|machine| machine.id != *id);
     });
-    if bridge {
-        forget_token(id, cx);
+    if let Some(removed) = removed {
+        crate::machines::token::forget(&removed, cx);
     }
 }

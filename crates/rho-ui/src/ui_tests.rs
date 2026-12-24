@@ -80,6 +80,7 @@ mod approvals;
 mod ask_first;
 mod back;
 mod bridge;
+mod bridge_keys;
 mod browser;
 mod browser_notifications;
 mod cards;
