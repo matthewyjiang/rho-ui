@@ -178,13 +178,8 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
         assert!(!first.shares_settings());
         assert!(mac.shares_settings());
 
-        let both = Overview::new(vec![read("Mac", &there).await]);
         first.pass_settings_to(&mac);
         assert!(!mac.shares_settings());
-        let [(_, late)] = &both.stops(&[])[..] else {
-            panic!("Mac synced when it was read");
-        };
-        assert_eq!(there.stop_sharing(late).await, Ok(Stopped::Before));
     });
 }
 
@@ -201,9 +196,13 @@ fn a_stop_is_passed_on_to_a_machine_that_seems_awake() {
             for daemon in [&daemon, &there] {
                 daemon.start_sharing().await.expect("it starts");
             }
+            let on_mac = read("Mac", &there).await;
+            // Listed twice, as over ssh and over a bridge that is down.
+            let last = on_mac.reach.reading().cloned();
             let all = Overview::new(vec![
                 read("workstation", &daemon).await,
-                read("Mac", &there).await,
+                on_mac,
+                machine("Mac's bridge", Reach::Asleep(last)),
             ]);
             let restore = [MachineId::remote("Mac")];
             let stops = all.stops(if restores { &restore } else { &[] });

@@ -265,16 +265,11 @@ pub struct Syncing {
     pub name: String,
     /// Which of the person's machines it is, if it is one of them.
     pub machine: Option<MachineId>,
+    /// Its Rho.
+    pub daemon: DaemonId,
     /// Whether it answers now.
     pub awake: bool,
     writers: Vec<SharedWriter>,
-}
-
-impl Syncing {
-    /// Its Rho.
-    pub fn daemon(&self) -> Option<&DaemonId> {
-        self.writers.first().map(|writer| &writer.machine)
-    }
 }
 
 /// What keeps a machine from passing settings on to those listed before it.
@@ -365,6 +360,7 @@ impl Overview {
                 syncing.push(Syncing {
                     name: machine.name.clone(),
                     machine: Some(machine.id.clone()),
+                    daemon: writer.machine.clone(),
                     awake,
                     writers: vec![writer.clone()],
                 });
@@ -380,7 +376,7 @@ impl Overview {
         for writer in told {
             let known = syncing
                 .iter_mut()
-                .find(|known| known.writers.iter().any(|w| w.machine == writer.machine));
+                .find(|known| known.daemon == writer.machine);
             match known {
                 // One that slept may have started anew since it was read.
                 Some(known) if !known.awake && !known.writers.contains(writer) => {
@@ -395,6 +391,7 @@ impl Overview {
                         .iter()
                         .find(|machine| machine.daemon() == Some(&writer.machine))
                         .map(|machine| machine.id.clone()),
+                    daemon: writer.machine.clone(),
                     awake: false,
                     writers: vec![writer.clone()],
                 }),
@@ -440,9 +437,15 @@ impl Overview {
     pub fn stops(&self, restore: &[MachineId]) -> Vec<(MachineId, SharedStopParams)> {
         let syncing = self.syncing();
         let restores = |id: &MachineId| restore.contains(id);
+        // By its Rho, as one machine may be listed twice.
+        let left_out: BTreeSet<&DaemonId> = syncing
+            .iter()
+            .filter(|syncing| syncing.machine.as_ref().is_some_and(restores))
+            .map(|syncing| &syncing.daemon)
+            .collect();
         let passed_on: Vec<&SharedWriter> = syncing
             .iter()
-            .filter(|syncing| !syncing.machine.as_ref().is_some_and(restores))
+            .filter(|syncing| !left_out.contains(&syncing.daemon))
             .flat_map(|syncing| &syncing.writers)
             .collect();
         self.machines

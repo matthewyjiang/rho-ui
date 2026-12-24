@@ -2836,6 +2836,8 @@ impl SettingsService for Fake {
     }
 
     async fn shared_stop(&self, params: SharedStopParams) -> Result<SharedStopResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedStops).arrive();
+        hold::released(wait).await?;
         self.lock().shared_stop(params)
     }
 

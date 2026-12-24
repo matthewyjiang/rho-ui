@@ -340,6 +340,43 @@ fn a_machine_asleep_still_syncs_after_a_stop() {
     shots(&mut ui, "asleep");
 }
 
+/// A machine lost during the stop still syncs, which the page says once.
+/// When it hears of the stop from another, nothing is left to say, though
+/// Rho UI hasn't reached it since.
+#[test]
+fn a_machine_lost_during_the_stop_stops_later() {
+    let (local, node0) = two_in_bypass();
+    node0.pass_settings_to(&local);
+    let mut ui = open("shared-setup-during", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.wait_until("both syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    });
+    node0.hold(Answers::SharedStops);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("node0 asked to stop", |_, _, _| {
+        node0.waiting(Answers::SharedStops) == 1
+    });
+    stop_node0(&mut ui, &node0);
+    ui.wait_until("node0 alone syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref()
+            == Some("node0 is stopped and still syncs")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+
+    ui.fake().pass_settings_to(&node0);
+    assert!(!node0.shares_settings());
+    node0.pass_settings_to(ui.fake());
+    ui.wait_until("no machine syncing", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+}
+
 /// A machine that was away when the others stopped still syncs until it
 /// hears of it from them, and the page says so. Then what it said before is
 /// no part of a later setup.
