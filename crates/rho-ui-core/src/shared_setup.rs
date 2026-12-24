@@ -171,7 +171,8 @@ pub enum Reach {
     Loading,
     /// It answered.
     Read(Reading),
-    /// It isn't connected; its last answer in this run, if it gave one.
+    /// It isn't connected, whatever the reason; its last answer in this
+    /// run, if it gave one.
     Asleep(Option<Reading>),
     /// Its Rho is from before shared settings.
     NeedsUpdate,

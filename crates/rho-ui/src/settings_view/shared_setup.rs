@@ -39,7 +39,7 @@ use crate::{
     confirm::{open_dialog, opened_on, Confirmation, Stakes},
     design::space,
     experimental::SYNC_SETTINGS,
-    machines::{KnownDaemons, MachineId, Machines},
+    machines::{Connection, KnownDaemons, MachineId, MachineStatus, Machines, Presence},
     rho_settings::RhoSettings,
     settings::update,
     shared_setup::{Leftover, SharedSetup},
@@ -53,6 +53,10 @@ const CHANGES_SHARE: f32 = 0.4;
 /// The dialog's width: room for a setting's name and both its values on a
 /// line.
 const CONFIRM_WIDTH_REMS: f32 = 28.;
+
+/// The room a machine's name and what is said of it take before what updates
+/// its Rho goes below them: "Rho update required" on one line.
+const NAME_REMS: f32 = 10.;
 
 /// Which value each difference gets, as the person picks them.
 struct Compare {
@@ -103,11 +107,12 @@ fn is_ready(reach: &Reach) -> bool {
     matches!(reach, Reach::Read(reading) if reading.trouble().is_none())
 }
 
-/// What the list says of a machine, beside its name.
-fn note(overview: &Overview, machine: &Machine) -> Option<SharedString> {
+/// What the list says of a machine, beside its name: `away` for one that
+/// isn't connected.
+fn note(overview: &Overview, machine: &Machine, away: &'static str) -> Option<SharedString> {
     let trouble = match &machine.reach {
         Reach::Loading => return Some("Reading…".into()),
-        Reach::Asleep(_) => return Some("Asleep".into()),
+        Reach::Asleep(_) => return Some(away.into()),
         Reach::NeedsUpdate => return Some("Rho update required".into()),
         Reach::Unreadable(why) => return Some(why.into()),
         Reach::Read(reading) => reading.trouble(),
@@ -119,6 +124,19 @@ fn note(overview: &Overview, machine: &Machine) -> Option<SharedString> {
         None => overview
             .is_restricted(&machine.id)
             .then(|| "Restricted link".into()),
+    }
+}
+
+/// Why `machine` isn't connected, in a word or two, as the Machines page has
+/// the rest.
+fn away(machines: &Machines, machine: &MachineId, cx: &App) -> &'static str {
+    if machines.status(machine) == Some(&MachineStatus::NewerDaemon) {
+        return "Rho UI update required";
+    }
+    match machines.presence(machine, KnownDaemons::of(machine, cx).as_ref()) {
+        Presence::Asleep(_) => "Asleep",
+        Presence::Down(Connection::Stopped) => "Stopped",
+        Presence::Online | Presence::UnreachableSince(_) | Presence::Down(_) => "Unreachable",
     }
 }
 
@@ -185,20 +203,21 @@ impl SettingsView {
         }
     }
 
-    fn open_compare(&mut self, cx: &mut Context<'_, Self>) {
+    fn open_compare(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.shared_setup.compare = Some(Compare {
             picked: BTreeMap::new(),
             comparison: Comparison::default(),
             matching_open: false,
         });
         self.compare_again(cx);
+        self.focus_no_field(window, cx);
         cx.notify();
     }
 
     /// Leaves the comparison, with nothing changed.
     pub(super) fn close_compare(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.shared_setup.compare = None;
-        self.focus_view(window, cx);
+        self.focus_no_field(window, cx);
         cx.notify();
     }
 
@@ -258,8 +277,8 @@ impl SettingsView {
                             .label(label)
                             .loading(busy)
                             .disabled(busy)
-                            .on_click(move |_, _, cx| {
-                                let _ = open.update(cx, Self::open_compare);
+                            .on_click(move |_, window, cx| {
+                                let _ = open.update(cx, |this, cx| this.open_compare(window, cx));
                             })
                     }))
                     .child(
@@ -427,6 +446,7 @@ impl SettingsView {
         overview: &Overview,
         cx: &Context<'_, Self>,
     ) -> Vec<SettingItem> {
+        let list = self.machine_list.read(cx);
         let mut rows = vec![section_title("Machines".to_owned())];
         rows.extend(overview.machines().iter().map(|machine| {
             let row = MachineRow {
@@ -434,7 +454,7 @@ impl SettingsView {
                 name: machine.name.clone().into(),
                 ticked: compare.is_ticked(overview, &machine.id),
                 fixed: !is_ready(&machine.reach) || syncs(overview, &machine.id),
-                note: note(overview, machine),
+                note: note(overview, machine, away(list, &machine.id, cx)),
                 update: machine.reach == Reach::NeedsUpdate,
                 machines: self.machine_list.clone(),
                 view: cx.weak_entity(),
@@ -473,6 +493,8 @@ impl MachineRow {
         let (id, view) = (self.id.clone(), self.view.clone());
         h_flex()
             .w_full()
+            // What updates its Rho goes below where both don't fit.
+            .flex_wrap()
             .gap(space::GROUP)
             .text_sm()
             .child(
@@ -488,7 +510,7 @@ impl MachineRow {
             .child(
                 h_flex()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(rems(NAME_REMS))
                     .flex_wrap()
                     .gap_x(space::GROUP)
                     .child(div().min_w_0().truncate().child(self.name.clone()))
@@ -518,6 +540,8 @@ fn compare_title(view: WeakEntity<SettingsView>) -> AnyElement {
         .child(
             Button::new("sync-settings-back")
                 .ghost()
+                // Its icon over the groups' edge, past its padding.
+                .ml_neg_2()
                 .icon(Lucide::ArrowLeft)
                 .accessibility_label("Experimental")
                 .on_click(move |_, window, cx| {

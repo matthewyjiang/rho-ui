@@ -22,7 +22,7 @@ use rho_ui_core::{
 
 use crate::{
     experimental::SYNC_SETTINGS,
-    machines::{unreachable_note, MachineId, MachineStatus, Machines},
+    machines::{MachineId, MachineStatus, Machines},
     rho_settings::RhoSettings,
     settings::Settings,
 };
@@ -263,9 +263,8 @@ impl SharedSetup {
         }
         match machines.status(machine) {
             None | Some(MachineStatus::Connecting | MachineStatus::Ready { .. }) => Reach::Loading,
-            Some(MachineStatus::Offline(_)) => Reach::Asleep(self.last.get(machine).cloned()),
             Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => Reach::NeedsUpdate,
-            Some(_) => Reach::Unreadable(unreachable_note(machines, machine).unwrap_or_default()),
+            Some(_) => Reach::Asleep(self.last.get(machine).cloned()),
         }
     }
 

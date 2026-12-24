@@ -143,6 +143,12 @@ impl SettingsView {
         window.focus(&handle, cx);
     }
 
+    /// Keeps the keyboard in the dialog, in no field, as the control that had
+    /// it goes.
+    pub(super) fn focus_no_field(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.narrow.focus, cx);
+    }
+
     /// Puts the keyboard in the search box, on the list in a narrow window.
     pub(super) fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.narrow.listed = true;

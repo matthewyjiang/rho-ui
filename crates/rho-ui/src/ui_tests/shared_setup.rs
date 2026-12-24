@@ -5,7 +5,7 @@
 use rho_ui_core::{
     agent_settings::SettingValue,
     fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
-    Folders, Grant,
+    AwayReason, Folders, Grant, LinkState,
 };
 
 use super::configured::{scroll_page, End};
@@ -45,7 +45,19 @@ fn open(name: &'static str, local: FakeDaemon, others: &[(&str, Option<&FakeDaem
         remote_sockets: sockets.collect(),
         ..Machines::default()
     };
-    Harness::open_with(name, local.target(), Some(local), machines)
+    let db = StateDb::in_memory();
+    if others.iter().any(|(at, _)| *at == "mac") {
+        // Its daemon said it was going to sleep, and rho-ui knew it before.
+        let mac = machine(SharedSettings::Served);
+        local.link_with(&mac);
+        let asleep = LinkState::Asleep {
+            since: 1_750_000_000,
+            reason: AwayReason::Sleep,
+        };
+        local.set_link(&mac, &asleep, None);
+        db.set(Key::MachineDaemons, &format!("mac\t{}", mac.daemon_id()));
+    }
+    Harness::open_on(name, local.target(), Some(local), machines, db)
 }
 
 fn open_experimental(ui: &mut Harness) {
@@ -115,8 +127,12 @@ fn machines_are_compared_then_sync_then_stop() {
             && tick(window, "sync-machine-lab-gpu") == (Some(false), true)
     });
     ui.act(|window, _| {
-        for gone in ["sync-machine-old-nuc", "sync-machine-mac"] {
+        for (gone, says) in [
+            ("sync-machine-old-nuc", "old-nuc, Rho update required"),
+            ("sync-machine-mac", "mac, Asleep"),
+        ] {
             assert_eq!(tick(window, gone), (Some(false), false), "{gone}");
+            assert_eq!(label_of(window, gone).as_deref(), Some(says));
         }
     });
     ui.settle();
@@ -200,7 +216,7 @@ fn machines_that_sync_say_so_with_the_switch_off() {
         tick(window, "sync-machine-node0") == (Some(true), true)
     });
     ui.settle();
-    pick(&mut ui, "sync-setting-behavior.permission_mode", "Bypass");
+    pick(&mut ui, "sync-setting-behavior.permission_mode", "Auto");
     pick(
         &mut ui,
         "sync-setting-compaction.compact_threshold_percent",
