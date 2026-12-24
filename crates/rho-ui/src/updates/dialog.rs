@@ -221,6 +221,7 @@ fn cuts(hold: Hold) -> &'static str {
         Hold::Download => "Restarting now would cancel a download.",
         Hold::SignIn => "Restarting now would end a sign-in.",
         Hold::Machine => "Restarting now would stop adding a machine.",
+        Hold::Rho => "Restarting now would hide whether Rho installed.",
         Hold::OtherTab => "Another tab has unfinished work.",
     }
 }
