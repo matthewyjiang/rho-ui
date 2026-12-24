@@ -34,6 +34,7 @@ mod outputs;
 mod scroll;
 mod scrollbar;
 pub(crate) mod streaming;
+mod texts;
 pub(crate) mod turn_rail;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod video;
@@ -109,7 +110,9 @@ use crate::{
     },
     workspaces::Workspaces,
 };
+pub(crate) use ahead::BuildItem;
 pub(crate) use child_card::{Linked, LinkedPr};
+pub(crate) use scroll::pad_row;
 
 use find::{CardPart, Field, Find};
 pub(crate) use moves::{Marks, Move, MoveHandler, MoveKind, TreeRead};
@@ -1300,6 +1303,15 @@ impl Transcript {
         Some(&self.markdown.get(ix)?.get(part)?.text)
     }
 
+    /// Whether part `part` of entry `ix` may show a video. Kit parses a text
+    /// again when its plugins change, which drops a selection in it, so only
+    /// a part with a video gets the video plugin as its turn ends.
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn has_video(&self, ix: usize, part: usize) -> bool {
+        let part = self.markdown.get(ix).and_then(|parts| parts.get(part));
+        part.is_some_and(|part| part.shown.contains("```video"))
+    }
+
     /// What holds up the running turn, if anything: its header says so.
     pub(crate) fn set_delay(&mut self, delay: Option<Delay>) {
         self.delay = delay;
@@ -1694,7 +1706,7 @@ impl Transcript {
                     let shown = Shown {
                         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
                         // A long running turn can start on a page we haven't loaded.
-                        videos: (self.feed == Feed::Live && !running && (turn.is_some() || self.clock.running_turn().is_none())).then_some(&self.videos),
+                        videos: (self.feed == Feed::Live && !running && (turn.is_some() || self.clock.running_turn().is_none()) && self.has_video(*entry, part)).then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,

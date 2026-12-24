@@ -6,17 +6,20 @@ use std::time::Duration;
 use gpui_kit::{
     point, px,
     test::{TestEventExt as _, TestWindowExt as _},
-    InputEvent as _, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
+    InputEvent as _, MouseButton, Pixels, Point, ScrollDelta, ScrollEvent, SharedString,
 };
 use rho_ui_core::{
-    fake_daemon::{tree_start, tree_turn, Answers, Script, TreeReads},
-    Entry, RunState, SessionId,
+    fake_daemon::{tree_start, tree_turn, Answers, MeshMethods, Script, TreeReads},
+    Daemon, Entry, RunState, SessionId,
 };
 
 use crate::session_view::HistoryShown;
 
 use super::{
-    ask_first::click_at, is_visible, scale_window, Harness, Send, Settings, SmoothScroll, WAIT,
+    ask_first::click_at,
+    is_visible, scale_window,
+    select_past_view::{copied, letter_below},
+    Harness, LaunchDir, Machines, Send, Settings, SmoothScroll, WAIT,
 };
 
 /// The turns of the saved session "old" here, prompts `u0` to `u19`.
@@ -31,22 +34,29 @@ fn start(name: &'static str) -> Harness {
         name,
         Script {
             replay_turns: TURNS,
+            // Names the daemon, so the app reopens its last session.
+            mesh: MeshMethods::Served,
             ..Script::default()
         },
     );
-    let mut rows = vec![tree_start("start")];
-    let mut parent = "start".to_owned();
-    for turn in 0..TURNS {
-        let id = format!("u{turn}");
-        rows.push(tree_turn(&id, &parent, None));
-        parent = id;
-    }
-    ui.fake().set_tree(&SessionId::from("old"), rows, &parent);
+    set_turns(&ui, 0);
     ui.fake().hold(Answers::HistoryPages);
     set(&mut ui, |settings| {
         settings.smooth_scroll = SmoothScroll::Off;
     });
     ui
+}
+
+/// Gives "old" a tree of its turns from `first` on.
+fn set_turns(ui: &Harness, first: usize) {
+    let mut rows = vec![tree_start("start")];
+    let mut parent = "start".to_owned();
+    for turn in first..TURNS {
+        let id = format!("u{turn}");
+        rows.push(tree_turn(&id, &parent, None));
+        parent = id;
+    }
+    ui.fake().set_tree(&SessionId::from("old"), rows, &parent);
 }
 
 fn set(ui: &mut Harness, change: impl FnOnce(&mut Settings)) {
@@ -83,6 +93,22 @@ fn at(ui: &mut Harness) -> usize {
     let mut turn = None;
     ui.act(|window, _| turn = rail(window));
     turn.expect("the rail").0
+}
+
+/// How many of the session's prompts are loaded.
+fn loaded(ui: &mut Harness) -> usize {
+    let session = ui.session();
+    let prompts = session.entries().iter();
+    prompts
+        .filter(|entry| matches!(entry, Entry::User(_)))
+        .count()
+}
+
+/// How many turns the rail has.
+fn turns(ui: &mut Harness) -> Option<usize> {
+    let mut turns = None;
+    ui.act(|window, _| turns = rail(window).map(|(_, turns)| turns));
+    turns
 }
 
 /// Draws 60 frames, 16 ms apart, as a display does, and returns how many
@@ -231,6 +257,84 @@ fn the_rail_is_at_the_turn_read_and_goes_to_others() {
     );
 }
 
+/// With a selection out of view, whose rows are drawn past the transcript's
+/// edges, the rail reads the same turns, its notches stay and a jump lands
+/// where it does without one. A jump leaves the selection too.
+#[test]
+fn a_selection_out_of_view_changes_nothing_on_the_rail() {
+    let mut ui = start("rail-selected");
+    ui.fake().release(Answers::HistoryPages);
+    open(&mut ui);
+    ui.load_whole_history();
+    let left = ui.bounds_of("transcript").left();
+    // Where the rail and the prompts are, all the way down and at each jump.
+    let tour = |ui: &mut Harness, text: Option<&str>| {
+        let mut seen = Vec::new();
+        let mut see = |ui: &mut Harness| {
+            let read = at(ui);
+            seen.push((read, ui.bounds_of("turn-rail"), prompt_at(ui, read)));
+            if let Some(text) = text {
+                assert_eq!(copied(ui), text, "at turn {read}");
+            }
+        };
+        for _ in 0..40 {
+            wheel(ui, -300.);
+            play(ui);
+            see(ui);
+        }
+        // The strip that takes clicks goes past the first notch.
+        let first = notch(ui, 0) - point(px(0.), px(6.));
+        click_at(ui, first);
+        play(ui);
+        see(ui);
+        let twelfth = notch(ui, 12);
+        click_at(ui, twelfth);
+        play(ui);
+        assert_landed(ui, 12);
+        see(ui);
+        for (key, turn) in [("alt-up", 11), ("alt-down", 12), ("alt-down", 13)] {
+            ui.act(|window, cx| window.press(key, cx));
+            play(ui);
+            assert_landed(ui, turn);
+            see(ui);
+        }
+        ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt")));
+        seen
+    };
+    let to_top = |ui: &mut Harness| {
+        wheel(ui, 100_000.);
+        play(ui);
+    };
+    to_top(&mut ui);
+    let without = tour(&mut ui, None);
+
+    // From a letter, and from the left edge above the rail.
+    for from_edge in [false, true] {
+        to_top(&mut ui);
+        let letter = letter_below(&mut ui, point(left + px(200.), px(150.)));
+        let from = if from_edge {
+            point(left + px(20.), letter.y)
+        } else {
+            letter
+        };
+        assert!(from.y < ui.bounds_of("turn-rail").top());
+        let to = letter_below(&mut ui, letter + point(px(20.), px(60.)));
+        ui.act(|window, cx| {
+            window.pointer_down(from, MouseButton::Left, cx);
+            window.pointer_move(letter, Some(MouseButton::Left), cx);
+            window.pointer_move(to, Some(MouseButton::Left), cx);
+            window.pointer_up(to, MouseButton::Left, cx);
+        });
+        let text = copied(&mut ui);
+        assert_ne!(text, "nothing");
+        assert_eq!(
+            tour(&mut ui, Some(&text)),
+            without,
+            "from the edge: {from_edge}"
+        );
+    }
+}
+
 /// A click on a turn that isn't loaded leaves what is read where it is while
 /// its page comes in, and then goes there, unless the user scrolled, pressed
 /// Escape or sent a prompt meanwhile. The page moves no notch.
@@ -349,13 +453,6 @@ fn a_session_opened_at_work_asks_for_its_turns() {
         ui.wait_until("the turn's approval", |window, _, _| {
             is_visible(window, "approval-allow-once")
         });
-        let loaded = |ui: &mut Harness| {
-            let prompts = ui.session();
-            let prompts = prompts.entries().iter();
-            prompts
-                .filter(|entry| matches!(entry, Entry::User(_)))
-                .count()
-        };
         let few = loaded(&mut ui);
         assert!(few < TURNS, "{few} turns opened");
         let turns = then.unwrap_or(few);
@@ -380,4 +477,178 @@ fn a_session_opened_at_work_asks_for_its_turns() {
             rail(window).is_some_and(|(_, of)| of == TURNS + 1)
         });
     }
+}
+
+/// Starts the app again on `ui`'s daemon, which reads trees as `reads` says.
+/// The app reopens "old", whose tree waits for a release.
+fn start_again(ui: Harness, name: &'static str, reads: TreeReads) -> Harness {
+    let machines = Machines {
+        dir: Some(LaunchDir::Default(None)),
+        ..Machines::default()
+    };
+    ui.fake().tree_reads(reads);
+    ui.fake().hold(Answers::HistoryPages);
+    ui.fake().hold(Answers::Trees);
+    let mut ui = ui.reopen_on(name, machines);
+    set(&mut ui, |settings| {
+        settings.smooth_scroll = SmoothScroll::Off;
+    });
+    ui.wait_for_daemon("the tree asked for", |fake| {
+        fake.waiting(Answers::Trees) == 1
+    });
+    scale_window(&mut ui, 100, (1280., 860.));
+    play(&mut ui);
+    ui
+}
+
+/// Checks that the view only observes "old", and offers no history to move
+/// along.
+fn assert_observed(ui: &mut Harness, attaches: usize) {
+    assert_eq!(ui.fake().attaches("old"), attaches);
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let history = view.read(cx).history_shown();
+        assert!(matches!(history, HistoryShown::Refused(_)));
+    });
+}
+
+/// The session the app reopens as it starts, which it only observes, has all
+/// its turns on the rail if its rho reads the tree of one it hasn't loaded,
+/// and a click goes to any without joining the session. An older rho refuses,
+/// which leaves the loaded ones.
+#[test]
+fn the_session_reopened_at_launch_has_its_turns_without_joining() {
+    for reads in [TreeReads::Always, TreeReads::BetweenTurns] {
+        let mut ui = start("rail-first");
+        open(&mut ui);
+        // Unloads the session.
+        ui.fake().restart();
+        let mut ui = start_again(ui, "rail-start", reads);
+        let few = loaded(&mut ui);
+        assert!(few < TURNS, "{few} turns opened");
+        assert_eq!(turns(&mut ui), Some(few));
+        let attaches = ui.fake().attaches("old");
+        ui.fake().release(Answers::Trees);
+        ui.wait_for_daemon("the tree's answer", |fake| {
+            fake.waiting(Answers::Trees) == 0
+        });
+        if reads == TreeReads::Always {
+            ui.wait_until("every turn on the rail", |window, _, _| {
+                rail(window).is_some_and(|(_, turns)| turns == TURNS)
+            });
+            let second = notch(&mut ui, 2);
+            ui.act(|window, cx| window.pointer_move(second, None, cx));
+            play(&mut ui);
+            ui.shot("started");
+            click_at(&mut ui, second);
+            ui.wait_for_daemon("the page asked for", |fake| {
+                fake.waiting(Answers::HistoryPages) == 1
+            });
+            ui.fake().release(Answers::HistoryPages);
+            ui.wait_until("the turn loaded", |window, _, _| {
+                rail(window).is_some_and(|(turn, _)| turn == 2)
+            });
+            play(&mut ui);
+            assert_landed(&mut ui, 2);
+        } else {
+            for _ in 0..3 {
+                play(&mut ui);
+            }
+            assert_eq!(turns(&mut ui), Some(few));
+        }
+        assert_observed(&mut ui, attaches);
+    }
+}
+
+/// The rail keeps its turns while a newer tree is on its way or can't be
+/// read: as the connection comes back, and as the user joins the session.
+/// The new tree then takes away the turns it no longer has.
+#[test]
+fn the_rail_keeps_its_turns_until_a_newer_tree_is_there() {
+    let mut ui = start("rail-kept-first");
+    open(&mut ui);
+    let mut ui = start_again(ui, "rail-kept", TreeReads::Always);
+    ui.fake().release(Answers::Trees);
+    ui.wait_until("every turn on the rail", |window, _, _| {
+        rail(window).is_some_and(|(_, turns)| turns == TURNS)
+    });
+    let asked_again = |ui: &mut Harness| {
+        ui.poll(
+            WAIT,
+            "the tree asked for again",
+            |ui| {
+                ui.cx.advance_clock(Duration::from_millis(16));
+                ui.frame();
+                assert_eq!(turns(ui), Some(TURNS));
+                ui.fake().waiting(Answers::Trees) == 1
+            },
+            Harness::labels_seen,
+        );
+    };
+
+    ui.fake().tree_reads(TreeReads::BetweenTurns);
+    ui.fake().restart();
+    ui.fake().hold(Answers::HistoryPages);
+    ui.fake().hold(Answers::Trees);
+    asked_again(&mut ui);
+    ui.fake().release(Answers::Trees);
+    ui.wait_for_daemon("the refusal", |fake| fake.waiting(Answers::Trees) == 0);
+    play(&mut ui);
+    assert_eq!(turns(&mut ui), Some(TURNS), "refused");
+
+    // Another client's rewind left the last ten.
+    set_turns(&ui, 10);
+    ui.fake().hold(Answers::Trees);
+    ui.click("session-local-old");
+    asked_again(&mut ui);
+    ui.fake().release(Answers::Trees);
+    ui.wait_until("the turns left", |window, _, _| {
+        rail(window).is_some_and(|(_, turns)| turns == 10)
+    });
+}
+
+/// A turn that runs as the app starts is only watched. An older rho is busy
+/// until it ends, and is then asked again.
+#[test]
+fn a_watched_turn_that_ends_has_the_tree_read_again() {
+    let mut ui = start("rail-watched-first");
+    open(&mut ui);
+    ui.send_from_elsewhere("old", "list files", Send::Prompt);
+    ui.wait_until("the turn's approval", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    let mut ui = start_again(ui, "rail-watched", TreeReads::BetweenTurns);
+    let few = loaded(&mut ui);
+    let attaches = ui.fake().attaches("old");
+    ui.fake().release(Answers::Trees);
+    ui.wait_for_daemon("the refusal", |fake| fake.waiting(Answers::Trees) == 0);
+    play(&mut ui);
+    assert_eq!(turns(&mut ui), Some(few));
+
+    // What else happens in the turn has nothing asked again.
+    ui.fake().hold(Answers::Trees);
+    ui.fake().notice(&SessionId::from("old"), "Connected");
+    ui.wait_for_session("the notice", |session| {
+        matches!(session.entries().last(), Some(Entry::Notice(_)))
+    });
+    play(&mut ui);
+    assert_eq!(ui.fake().waiting(Answers::Trees), 0, "asked again");
+    ui.fake().release(Answers::Trees);
+
+    let target = ui.target.clone();
+    ui.cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("a second client connects");
+            let stopped = daemon.cancel(&SessionId::from("old")).await;
+            stopped.expect("the turn stops");
+        })
+        .detach();
+    });
+    ui.wait_until("every turn on the rail", |window, _, _| {
+        rail(window).is_some_and(|(_, turns)| turns == TURNS + 1)
+    });
+    assert_observed(&mut ui, attaches);
 }

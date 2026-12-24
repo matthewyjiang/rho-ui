@@ -104,6 +104,8 @@ pub(super) struct FakeBrowsers {
     /// The page's cursor under each session's person's pointer, and the
     /// tab it is over, since their last mouse input of their turn.
     pointers: HashMap<String, (String, BrowserCursor)>,
+    /// Why watches are refused, if they are.
+    refuses_watches: Option<String>,
 }
 
 #[derive(Debug)]
@@ -227,6 +229,9 @@ impl State {
                 ErrorCode::InvalidParams,
                 format!("no tab {} in a running browser", params.tab),
             ));
+        }
+        if let Some(why) = &self.browsers.refuses_watches {
+            return Err(RpcError::new(ErrorCode::InternalError, why.clone()));
         }
         self.browsers.started += 1;
         let id = BrowserWatchId::new(format!("watch-{}", self.browsers.started));
@@ -565,6 +570,12 @@ impl FakeDaemon {
             session.begin_own_turn(turn);
         }
         session.browser_call(call, tool, input, finished);
+    }
+
+    /// Refuses each new watch of a browser's tab with `why`, as rho does one
+    /// whose page it can't capture, until `None`.
+    pub fn refuse_browser_watches(&self, why: Option<&str>) {
+        self.service.lock().browsers.refuses_watches = why.map(str::to_owned);
     }
 
     /// A person's browser calls, in the order they came.

@@ -202,7 +202,7 @@ fn independent_aac_soundtrack() {
     let mut pcm = vec![0; aac.packets.len() * 1024];
     if let Err(error) = audio(&aac, &mut pcm, &cancel) {
         assert!(
-            matches!(error, Error::Unavailable(_)),
+            matches!(error, Error::Unavailable(_)) && !crate::test_decoder::required(),
             "AAC initialization: {error:?}"
         );
         writeln!(std::io::stderr(), "AAC NOT DECODED: {error:?}").unwrap();

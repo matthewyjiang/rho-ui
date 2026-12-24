@@ -1,18 +1,19 @@
 //! The Prompts page's dialogs, each a [`FileDialog`]: the global
 //! instructions as text, a prompt template with its name, which a save adds,
-//! edits or renames, and one of `config.toml`'s, read-only.
+//! edits or renames, and one of `config.toml`'s, read-only. A per-model
+//! prompt's is in [`super::models`].
 
 use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui_kit::component::{
-    form::{field, h_form, v_form},
+    form::{field, h_form, v_form, Form},
     input::{Input, InputState},
     ActiveTheme as _,
 };
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Entity, IntoElement as _, ParentElement as _,
-    SharedString, Styled as _, Task, Window,
+    div, AnyElement, App, AppContext as _, Entity, FocusHandle, Focusable as _, IntoElement as _,
+    ParentElement as _, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{PromptTemplate, PromptTemplateFile, PromptTemplateSource};
 
@@ -20,13 +21,11 @@ use crate::{
     configured::{Answer, Configured},
     machines::MachineId,
     settings_view::configured::form::{lined, Tried},
-    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, DISCONNECTED},
+    settings_view::controls::Open,
+    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, Unsent},
 };
 
-/// Opens a dialog.
-pub(super) type Open = Rc<dyn Fn(&mut Window, &mut App)>;
-
-/// The width of the template form's labels, in rems, as the hook form's.
+/// The width of a form's labels, in rems, as the hook form's.
 const LABEL_REMS: f32 = 6.;
 
 /// The window's width, in rems, under which the labels stand over their
@@ -61,7 +60,7 @@ pub(super) fn instructions(
             let saved = configured.update(cx, |configured, cx| {
                 configured.save_instructions(&machine, revision, text, cx)
             });
-            saved.ok_or_else(|| DISCONNECTED.into())
+            saved.ok_or(Unsent::Disconnected)
         })
     };
     Rc::new(move |window, cx| {
@@ -115,7 +114,7 @@ pub(super) fn template(
                 let write = saves.update(cx, |configured, cx| {
                     configured.save_template(&machine, replaces, content, cx)
                 });
-                write.ok_or_else(|| DISCONNECTED.into())
+                write.ok_or(Unsent::Disconnected)
             })),
             beside: Some(form),
         }
@@ -246,10 +245,17 @@ impl TemplateForm {
     }
 }
 
-impl Beside for TemplateForm {
-    fn field(&self) -> &Entity<InputState> {
-        &self.name
+impl Beside<Replaces> for TemplateForm {
+    fn field(&self) -> Option<&Entity<InputState>> {
+        Some(&self.name)
     }
+
+    fn focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(self.name.focus_handle(cx))
+    }
+
+    /// The name is the file's own, which its text doesn't change.
+    fn loaded(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
 
     fn adds(&self) -> bool {
         self.opened.is_empty()
@@ -257,6 +263,10 @@ impl Beside for TemplateForm {
 
     fn edited(&self, cx: &App) -> bool {
         self.name.read(cx).value() != self.opened
+    }
+
+    fn load_loses(&self, _: &App) -> bool {
+        false
     }
 
     fn ready(&self, text: &str, cx: &mut App) -> bool {
@@ -283,12 +293,16 @@ impl Beside for TemplateForm {
             Some(problem) => lined(prompt, Some(problem.to_owned()), "prompt-text-line"),
             None => prompt.description("$1, $2 take one argument each. $ARGUMENTS takes them all."),
         };
-        let rem = window.rem_size();
-        let form = if window.viewport_size().width < rem * STACKED_REMS {
-            v_form()
-        } else {
-            h_form().label_width(rem * LABEL_REMS)
-        };
-        form.child(name).child(prompt).into_any_element()
+        form(window).child(name).child(prompt).into_any_element()
+    }
+}
+
+/// A dialog's form, its labels over their fields where the window is narrow.
+pub(super) fn form(window: &Window) -> Form {
+    let rem = window.rem_size();
+    if window.viewport_size().width < rem * STACKED_REMS {
+        v_form()
+    } else {
+        h_form().label_width(rem * LABEL_REMS)
     }
 }

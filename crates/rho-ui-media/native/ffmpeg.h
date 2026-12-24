@@ -36,7 +36,8 @@ struct Version {
 // FFmpeg 9 to 4, newest first. A major version keeps its offsets. Before
 // adding one, compare every field here with offsetof in its own headers and
 // decode the test clips with its real libraries. Then name it in the guide's
-// attachments.md and in the app's message for a missing FFmpeg.
+// attachments.md and in the app's message for a missing FFmpeg. CI decodes
+// with 6 (ci.yml), 7 and 9 (media.yml) alone.
 constexpr Version versions[] = {
     {63, 61, 276, 320},
     {62, 60, 276, 320},

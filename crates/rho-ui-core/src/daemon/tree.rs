@@ -16,12 +16,12 @@ use crate::session_tree::SessionTree;
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum TreeError {
     /// A turn, or another job, is writing the session (`SessionBusy`): the
-    /// daemon reads the tree and previews between turns only. Ask again once
-    /// it ends.
+    /// daemon previews between turns only, as rho before 3.32 reads the
+    /// tree. Ask again once it ends.
     #[error("the session is busy")]
     Busy,
     /// The daemon has not loaded the session (`SessionNotLoaded`), as for
-    /// one no client follows.
+    /// one no client follows. Rho from 3.32 reads its tree all the same.
     #[error("Rho has not loaded the session")]
     NotLoaded,
     /// The daemon is from before rho 3.9 (`MethodNotFound`): it lists no
@@ -87,16 +87,18 @@ fn refusal(error: ClientError) -> TreeError {
 }
 
 impl Daemon {
-    /// `session`'s conversation tree, as the daemon reads it now, between
-    /// turns. Read it again after a turn ends, after a reset replay, and
-    /// after a change of node.
+    /// `session`'s conversation tree, as last saved. Rho from 3.32 also
+    /// reads it during a turn, and without loading a session that isn't
+    /// loaded; it then names no checkpoints. Read it again after a turn
+    /// ends, after a reset replay, and after a change of node.
     ///
     /// # Errors
     ///
-    /// [`TreeError::Busy`] while a turn runs, [`TreeError::NotLoaded`] for
-    /// a session the daemon has not loaded, [`TreeError::Unserved`] from a
-    /// rho older than 3.9, and [`TreeError::Daemon`] for an unknown session
-    /// or if the connection is gone.
+    /// From a rho older than 3.32, [`TreeError::Busy`] while a turn runs and
+    /// [`TreeError::NotLoaded`] for a session the daemon has not loaded;
+    /// [`TreeError::Unserved`] from one older than 3.9, and
+    /// [`TreeError::Daemon`] for an unknown session or if the connection is
+    /// gone.
     pub async fn session_tree(&self, session: &SessionId) -> Result<SessionTree, TreeError> {
         let response = self
             .client

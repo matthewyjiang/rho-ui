@@ -11,7 +11,7 @@
 use std::{borrow::Borrow, future::Future, path::PathBuf};
 
 use gpui_kit::{Context, SharedString, Task};
-use rho_ui_core::Daemon;
+use rho_ui_core::{Daemon, DaemonError};
 
 use super::{Configured, MachineConfig};
 use crate::machines::MachineId;
@@ -24,6 +24,15 @@ pub(crate) enum Outcome {
     Done(Option<SharedString>),
     /// It didn't, and why.
     Failed(SharedString),
+}
+
+impl From<Result<(), DaemonError>> for Outcome {
+    fn from(answer: Result<(), DaemonError>) -> Self {
+        match answer {
+            Ok(()) => Self::Done(None),
+            Err(error) => Self::Failed(error.to_string().into()),
+        }
+    }
 }
 
 /// Where the latest change `C` to one thing stands, for its row.
@@ -151,18 +160,19 @@ impl Configured {
     /// reads it all again, for the project the page shows, or `workspace`,
     /// the one the change was asked for, if it shows none. `None`, sending
     /// nothing, once the machine is gone.
-    pub(super) fn track<K, C, F>(
+    pub(super) fn track<K, C, F, O>(
         &mut self,
         machine: &MachineId,
         changes: fn(&mut MachineConfig) -> &mut Changes<K, C>,
         (key, change, workspace): (K, C, Option<PathBuf>),
         cx: &mut Context<'_, Self>,
         run: impl FnOnce(Daemon) -> F + 'static,
-    ) -> Option<Task<Outcome>>
+    ) -> Option<Task<O>>
     where
         K: PartialEq + 'static,
         C: Copy + 'static,
-        F: Future<Output = Outcome> + 'static,
+        F: Future<Output = O> + 'static,
+        O: Clone + Into<Outcome> + 'static,
     {
         self.entry(machine)?;
         self.asks += 1;
@@ -179,7 +189,7 @@ impl Configured {
                     return;
                 };
                 if let Some(entry) = this.entry_mut(&machine) {
-                    changes(entry).answer(id, read, |_| outcome.clone());
+                    changes(entry).answer(id, read, |_| outcome.clone().into());
                 }
                 cx.notify();
             });

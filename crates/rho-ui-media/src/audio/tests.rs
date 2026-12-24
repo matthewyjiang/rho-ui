@@ -32,7 +32,7 @@ fn silent_video_plays_without_a_device() {
     bytes[audio..audio + 4].copy_from_slice(b"free");
     let clip = match test_decoder::decode(&bytes) {
         Err(error @ crate::Error::Unavailable(crate::Component::Aac)) => panic!("{error}"),
-        Err(error @ crate::Error::Unavailable(_)) => {
+        Err(error @ crate::Error::Unavailable(_)) if !test_decoder::required() => {
             writeln!(std::io::stderr(), "Silent AVC NOT DECODED: {error}").unwrap();
             return;
         }
@@ -62,12 +62,8 @@ fn silent_video_plays_without_a_device() {
 #[test]
 fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay() {
     let _slot = test_decoder::started();
-    let clip = match test_decoder::decode(test_decoder::BARS) {
-        Err(error @ crate::Error::Unavailable(_)) => {
-            writeln!(std::io::stderr(), "Offline AVC/AAC NOT PLAYED: {error}").unwrap();
-            return;
-        }
-        result => result.expect("fixture decode"),
+    let Some(clip) = test_decoder::decoded(test_decoder::BARS) else {
+        return;
     };
     let capture = Arc::new(Mutex::new(Vec::new()));
     let samples = Arc::clone(&capture);
@@ -101,6 +97,40 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
         "Offline AVC/AAC: 48000 samples, seek 42137, replay and retirement verified"
     )
     .unwrap();
+}
+
+// FFmpeg 4.4.2-0ubuntu0.22.04.1: eight 24 fps frames, the last white, and a
+// 1 kHz tone. The picture edit is 334 ms and the audio edit is 333 ms.
+// ffmpeg -loglevel error -f lavfi -i "color=black:s=128x96:r=24:d=0.333333,drawbox=color=white:t=fill:enable=gte(n\,7)" -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=0.333333 -c:v libx264 -bf 0 -c:a aac -b:a 48k rounded.mp4
+#[test]
+fn rounded_edits_preserve_the_last_picture_and_tone_through_replay() {
+    let _slot = test_decoder::started();
+    let bytes = include_bytes!("../../tests/rounded.mp4");
+    let Some(clip) = test_decoder::decoded(bytes) else {
+        return;
+    };
+    assert!(clip.at(13_999).unwrap().nv12[0] < 30);
+    assert!(clip.at(15_999).unwrap().nv12[0] > 220);
+    assert!(clip.at(16_000).is_none());
+    let tail = clip.at(15_520).unwrap().pcm;
+    let cycles = tail.windows(2).filter(|p| p[0] < 0 && p[1] >= 0).count();
+    assert!(cycles.abs_diff(10) <= 1, "last 10 ms: {cycles} cycles");
+    let player = Playback::offline(clip, |_, _| {}).unwrap();
+    assert_eq!(wait(&player, State::Ended), 16_000);
+    player.seek(16_000);
+    assert_eq!(wait(&player, State::Ended), 16_000);
+    player.replay();
+    assert_eq!(wait(&player, State::Ended), 16_000);
+    player.close();
+    assert_eq!(wait(&player, State::Closed), 16_000);
+
+    // Shorten only the last AAC sample-table entry by one movie tick.
+    // Decoder padding still contains the tone and must not reach playback.
+    let mut shortened = bytes.to_vec();
+    let last = bytes.windows(4).rposition(|tag| tag == b"stts").unwrap() + 24;
+    shortened[last..last + 4].copy_from_slice(&(640_u32 - 48).to_be_bytes());
+    let clip = test_decoder::decode(&shortened).unwrap();
+    assert_eq!(clip.at(15_952).unwrap().pcm, &[0; 48]);
 }
 
 /// Hold accepted data behind a device fence: neither a write nor a close

@@ -1109,3 +1109,43 @@ fn a_project_that_cant_be_read_says_why_and_the_others_still_show() {
     scale_window(&mut ui, 100, (720., 600.));
     ui.shot("narrow");
 }
+
+/// Whether the last drawn frame highlights a row of the project window's
+/// first `rows`, as the keyboard's.
+fn highlights_a_row(window: &mut Window, rows: usize) -> bool {
+    let picker = window.within("project-picker");
+    (0..rows).any(|row| {
+        let id = SharedString::from(format!("list-item-{}", IndexPath::new(row)));
+        picker.find(id).selected() == Some(true)
+    })
+}
+
+/// Tab out of the project window's search takes the keyboard's highlight
+/// off its row at once, not when something else has the window drawn.
+#[test]
+fn tab_out_of_the_project_search_clears_its_highlight() {
+    let daemon = FakeDaemon::start(Script::default());
+    let projects = Projects::of(["/w/a", "/w/b", "/w/c"]);
+    let mut ui = Harness::open("ns-blur", daemon.target(), Some(daemon), projects);
+    // GPUI tells of focus moving only in the active window, as the user's is.
+    ui.act(|window, _| window.activate_window());
+    ui.click("new-session");
+    ui.wait_until("the window", |window, _, _| {
+        is_visible(window, "project-local:/w/b")
+    });
+    ui.act(|window, cx| window.press("down", cx));
+    ui.act(|window, _| assert!(highlights_a_row(window, 3), "the keyboard's row"));
+    let tab = gpui_kit::Keystroke::parse("tab").expect("a key");
+    // Not `press`, which draws whether or not the app asked to.
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.dispatch_keystroke(tab, cx);
+            assert!(!window.has_focused_input(cx), "Tab left the search");
+        })
+        .expect("window is open");
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            assert!(!highlights_a_row(window, 3), "no row is the keyboard's");
+        })
+        .expect("window is open");
+}

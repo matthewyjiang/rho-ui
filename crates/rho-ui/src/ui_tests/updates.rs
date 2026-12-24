@@ -40,6 +40,38 @@ fn offer_app_update(
     (outcomes, restarts)
 }
 
+/// The Updates entry takes its room from the list over it, whose shelves
+/// stay whole above it though nothing else has the window drawn again.
+#[test]
+fn the_shelves_make_room_for_the_updates_entry() {
+    let daemon = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open(
+        "updates-shelves",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    ui.wait_until("the settled shelf", |window, _, _| {
+        is_visible(window, "toggle-settled")
+    });
+    ui.settle();
+    let alone = ui.bounds_of("toggle-settled");
+    // No `frame` from here on: it draws whether or not the app asked to.
+    let _offer = offer_app_update(&mut ui, None);
+    let (shelf, entry) = (
+        ui.bounds_of("toggle-settled"),
+        ui.bounds_of("updates-entry"),
+    );
+    assert!(
+        alone.bottom() > entry.top(),
+        "the entry takes the shelf's place: {alone:?}, {entry:?}"
+    );
+    assert!(
+        shelf.bottom() <= entry.top(),
+        "the shelf is above the entry: {shelf:?}, {entry:?}"
+    );
+}
+
 /// A fake daemon from before rho 3.11, which can't update rho.
 fn older_daemon() -> FakeDaemon {
     FakeDaemon::start(Script {
@@ -407,13 +439,13 @@ fn open_on_scoop(name: &'static str, dir: &Path, update: FakeUpdate) -> Harness 
 /// This machine's Rho updates through its daemon, which installs
 /// unattended what `rho update` can't, as on Scoop: the daemon's check
 /// makes the offer Update rather than a command, the daemon runs the
-/// update, and rho-ui connects to the daemon it restarts into. `rho
-/// update` never runs.
+/// update, whose newest line shows in its row, and rho-ui connects to the
+/// daemon it restarts into. `rho update` never runs.
 #[test]
 #[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
 fn this_machines_rho_updates_through_its_daemon() {
     let dir = tempfile::tempdir().expect("a folder for the fake rho");
-    let update = FakeUpdate::installs("3.2.0", &["'rho' (3.2.0) was installed successfully!"]);
+    let update = FakeUpdate::installs("3.2.0", &["Installing rho 3.2.0"]);
     let mut ui = open_on_scoop("update-local-daemon", dir.path(), update);
     let local = MachineId::local();
     let row = UpdateItem::Rho(local.clone());
@@ -424,7 +456,15 @@ fn this_machines_rho_updates_through_its_daemon() {
     });
     ui.shot("offered");
     let restarts = ui.fake().restarts();
+    ui.fake().hold(Answers::Updates);
     ui.click("updates-update");
+    ui.wait_until("the updater's line", |window, _, _| {
+        window
+            .try_find("update-progress-local")
+            .is_some_and(|line| line.label() == Some("Installing rho 3.2.0"))
+    });
+    ui.shot("updating");
+    ui.fake().release(Answers::Updates);
     ui.wait_for_daemon("the daemon's update, and its restart", |daemon| {
         daemon.updates() == 1 && daemon.restarts() == restarts + 1
     });
@@ -434,6 +474,39 @@ fn this_machines_rho_updates_through_its_daemon() {
     });
     assert!(!dir.path().join("updated").exists(), "rho update never ran");
     ui.shot("updated");
+}
+
+/// A busy daemon that ran the update waits for its tasks before it
+/// restarts, which the row says at once: the daemon's status doesn't know
+/// yet when the update ends.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn a_busy_daemon_that_updated_rho_waits_to_restart() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let update = FakeUpdate::installs_when_idle("3.2.0", 2);
+    let mut ui = open_on_scoop("update-busy-daemon", dir.path(), update);
+    let row = UpdateItem::Rho(MachineId::local());
+    open_updates(&mut ui);
+    let offered = row.clone();
+    ui.wait_until("Update", move |_, cx, app| {
+        matches!(row_state(app, &offered, cx), Some(RowState::Available))
+    });
+    ui.click("updates-update");
+    let waiting = row.clone();
+    ui.wait_until("it waits for 2 tasks", move |_, cx, app| {
+        matches!(
+            row_state(app, &waiting, cx),
+            Some(RowState::Waits { tasks: 2 })
+        )
+    });
+    ui.shot("waits");
+
+    // Its status knows by the time rho-ui asks again.
+    ui.fake().replace_program("3.2.0", 1);
+    ui.cx.advance_clock(Duration::from_secs(3));
+    ui.wait_until("it waits for 1 task", move |_, cx, app| {
+        matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 1 }))
+    });
 }
 
 /// Update… beside a message that Rho there is too old opens the Updates

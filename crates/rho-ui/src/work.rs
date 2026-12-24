@@ -33,7 +33,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     presentation, CutShort, Delay, Entry, Lead, OutputKind, RetryReason, SearchLine, SessionId,
-    ToolBody, ToolCall, ToolContent, ToolFact, ToolKind, ToolStatus, TurnInstant,
+    ToolBody, ToolCall, ToolFact, ToolKind, ToolStatus, TurnInstant,
 };
 
 use crate::design::space;
@@ -118,7 +118,8 @@ pub(crate) enum Cut {
     Body,
     /// Text `n` of a call without a card ([`presentation::shown_texts`]).
     Text(usize),
-    /// The patch that is content `n`, shown as text.
+    /// Patch `n` of the call ([`presentation::shown_patches`]), shown as
+    /// text.
     Patch(usize),
 }
 
@@ -129,13 +130,15 @@ impl Cut {
             Self::Command => presentation::full_title(tool),
             Self::Body => match tool.card()?.body() {
                 ToolBody::Text(text) | ToolBody::Code { text, .. } => Some(text),
-                ToolBody::None | ToolBody::Markdown(_) | ToolBody::Search(_) => None,
+                ToolBody::None
+                | ToolBody::Markdown(_)
+                | ToolBody::Search(_)
+                | ToolBody::Diff(_) => None,
             },
             Self::Text(n) => presentation::shown_texts(tool).nth(n),
-            Self::Patch(n) => match tool.content().get(n)? {
-                ToolContent::Diff { patch, .. } => Some(patch),
-                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
-            },
+            Self::Patch(n) => presentation::shown_patches(tool)
+                .nth(n)
+                .map(|(_, patch)| patch),
         }
     }
 }
@@ -169,15 +172,15 @@ pub(crate) struct DiffView {
     /// The tool call's entry index.
     pub(crate) entry: usize,
     state: Entity<DiffState>,
-    /// Which of the tool's contents it shows, by index. The rest show as
-    /// plain text.
+    /// Which of the tool's patches it shows, by index
+    /// ([`presentation::shown_patches`]). The rest show as plain text.
     shown: Vec<usize>,
     /// Rows the patches take, counting a file header as two and a half:
     /// Kit's viewer scrolls its own rows, so it needs a height.
     rows: f32,
-    /// Whether it heads each file with its name: for several files, or a
-    /// moved one, whose header says from where. The step's line names a
-    /// lone file.
+    /// Whether it heads each file with its name: for several files, a
+    /// moved one, whose header says from where, or one the step's line
+    /// doesn't name.
     headers: bool,
 }
 
@@ -250,10 +253,20 @@ impl DiffView {
 /// A tool call's patches, as Kit parsed them.
 struct Patches {
     files: Vec<DiffFile>,
-    /// The contents they came from, by index.
+    /// The patches they came from, by index.
     shown: Vec<usize>,
     rows: f32,
     headers: bool,
+}
+
+/// The rows a one-file `patch` takes below its header: its hunks' lines, a
+/// removed `-- x` too, which reads `--- x` there as a header does.
+fn patch_rows(patch: &str) -> usize {
+    patch
+        .lines()
+        .skip_while(|line| !line.starts_with("@@"))
+        .filter(|line| !line.starts_with('\\'))
+        .count()
 }
 
 /// The files in `tool`'s patches, and the rows they take. A patch Kit can't
@@ -262,30 +275,26 @@ fn parse_patches(tool: &ToolCall) -> Patches {
     let mut files = Vec::new();
     let mut shown = Vec::new();
     let mut rows = 0usize;
-    for (ix, content) in tool.content().iter().enumerate() {
-        let ToolContent::Diff { patch, .. } = content else {
-            continue;
-        };
+    for (ix, (_, patch)) in presentation::shown_patches(tool).enumerate() {
         let Ok(parsed) = DiffFile::parse(patch) else {
             continue;
         };
         files.extend(parsed);
         shown.push(ix);
-        rows += patch
-            .lines()
-            .filter(|line| {
-                line.starts_with("@@")
-                    || (line.starts_with([' ', '+', '-'])
-                        && !line.starts_with("+++")
-                        && !line.starts_with("---"))
-            })
-            .count();
+        rows += patch_rows(patch);
     }
     let count = |n: usize| f32::from(u16::try_from(n).unwrap_or(u16::MAX));
+    let from_card = match tool.card().map(rho_ui_core::ToolCard::body) {
+        Some(ToolBody::Diff(files)) => files.as_slice(),
+        _ => &[],
+    };
     let headers = files.len() > 1
         || files
             .iter()
-            .any(|file| file.status() == DiffFileStatus::Renamed);
+            .any(|file| file.status() == DiffFileStatus::Renamed)
+        || from_card
+            .iter()
+            .any(|file| !tool.label().contains(&*file.path.to_string_lossy()));
     // With no header, one row more for the borders and the taller `@@` rows.
     let chrome = if headers {
         2.5 * count(files.len())
@@ -345,7 +354,7 @@ fn details(step: Step<'_>) -> Option<Details<'_>> {
         Step::Tool(tool) => match tool.card().map(rho_ui_core::ToolCard::body)? {
             ToolBody::Markdown(text) => Some(Details::Markdown(text)),
             ToolBody::Code { language, text } => Some(Details::Code { language, text }),
-            ToolBody::None | ToolBody::Text(_) | ToolBody::Search(_) => None,
+            ToolBody::None | ToolBody::Text(_) | ToolBody::Search(_) | ToolBody::Diff(_) => None,
         },
     }
 }
@@ -432,6 +441,10 @@ impl BodyView {
 
     pub(crate) fn state(&self) -> &Entity<TextViewState> {
         &self.state
+    }
+
+    pub(crate) fn row(&self) -> usize {
+        self.row.get()
     }
 
     /// The view's text as it parsed it, if it has parsed what it was last
@@ -1487,7 +1500,7 @@ pub(crate) fn searched(step: Step<'_>) -> Searched<'_> {
     texts.extend(notes.map(|(n, (text, _))| (Field::Note(n), Cow::Borrowed(text))));
     match tool.card().map(rho_ui_core::ToolCard::body) {
         // A Markdown body is searched as it renders ([`rendered_body`]).
-        Some(ToolBody::None | ToolBody::Markdown(_)) => {}
+        Some(ToolBody::None | ToolBody::Markdown(_) | ToolBody::Diff(_)) => {}
         Some(ToolBody::Text(text)) => {
             texts.push((Field::Output(0), Cow::Borrowed(shown_tail(text))));
         }
@@ -1526,7 +1539,8 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
         ..
     } = state;
     let mut parts: Vec<AnyElement> = match tool.card().map(rho_ui_core::ToolCard::body) {
-        Some(ToolBody::None) => Vec::new(),
+        // Its patches follow.
+        Some(ToolBody::None | ToolBody::Diff(_)) => Vec::new(),
         Some(ToolBody::Text(text)) => {
             let marks = find.marks(ix, Field::Output(0), cx);
             let copy = state.copy_all(Cut::Body);
@@ -1547,30 +1561,26 @@ fn output(tool: &ToolCall, state: StepState<'_>, cx: &App) -> Option<AnyElement>
             .collect(),
     };
     parts.extend(
-        tool.content()
-            .iter()
+        presentation::shown_patches(tool)
             .enumerate()
-            .filter(|(ix, _)| diff.is_none_or(|diff| !diff.shown.contains(ix)))
-            .filter_map(|(n, content)| match content {
-                ToolContent::Diff { path, patch } => Some(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_semibold()
-                                .font_family(cx.theme().mono_font_family.clone())
-                                .child(path.display().to_string()),
-                        )
-                        .child(monospace(
-                            patch,
-                            Marks::unmarked(SharedString::from(format!("patch-{n}"))),
-                            state.copy_all(Cut::Patch(n)),
-                            cx,
-                        ))
-                        .into_any_element(),
-                ),
-                ToolContent::Text(_) | ToolContent::Image(_) | ToolContent::Deferred(_) => None,
+            .filter(|(n, _)| diff.is_none_or(|diff| !diff.shown.contains(n)))
+            .map(|(n, (file, patch))| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_semibold()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .child(file.display().to_string()),
+                    )
+                    .child(monospace(
+                        patch,
+                        Marks::unmarked(SharedString::from(format!("patch-{n}"))),
+                        state.copy_all(Cut::Patch(n)),
+                        cx,
+                    ))
+                    .into_any_element()
             }),
     );
     (!parts.is_empty()).then(|| v_flex().gap_2().children(parts).into_any_element())
@@ -1739,6 +1749,14 @@ mod tests {
     use std::fmt::Write as _;
 
     use super::*;
+
+    /// A changed line that reads like a file header still takes a row, so
+    /// the diff isn't drawn too short for it.
+    #[test]
+    fn a_changed_line_like_a_header_takes_a_row() {
+        let patch = "diff --git a/q b/q\n--- a/q\n+++ b/q\n@@ -1,2 +1,1 @@\n a\n--- c\n\\ No newline at end of file\n+++ d\n";
+        assert_eq!(patch_rows(patch), 4);
+    }
 
     #[test]
     fn tail_keeps_the_last_lines() {

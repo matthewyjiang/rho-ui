@@ -134,6 +134,7 @@ mod mcp_sign_in;
 mod message_enter;
 mod message_times;
 mod model_groups;
+mod model_prompts;
 mod models;
 mod motion;
 mod narrow_window;
@@ -169,6 +170,7 @@ mod runtimes;
 #[cfg(target_os = "linux")]
 mod same_controls;
 mod secret_ask;
+mod select_past_view;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
@@ -176,6 +178,7 @@ mod setup_install;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
+mod skills;
 mod source_control;
 mod source_control_edit;
 mod stale_lists;
@@ -200,6 +203,7 @@ mod views;
 mod waiting;
 mod worked_for;
 mod worktree_project;
+mod worktrees;
 
 /// Points the Vulkan loader at lavapipe before `main`, while the process has
 /// one thread and setting a variable races no one; a variable already set
@@ -11642,53 +11646,6 @@ fn providers_add_a_login_and_sign_out() {
         "the signed-out provider can be added again",
         |window, _, _| is_visible(window, "providers-fake-api-key-save"),
     );
-}
-
-/// Settings → Worktrees lists the daemon's session worktrees with what a
-/// prune would do with each; Remove prunes the merged one on the daemon,
-/// which leaves the list, and keeps the rest.
-#[test]
-fn worktrees_prune_the_merged_ones() {
-    let mut ui = Harness::start("worktrees", Script::default());
-    let main = || "main".to_owned();
-    let fake = ui.fake();
-    fake.add_session_worktree(
-        Some("s1"),
-        "rho/merged",
-        WorktreeVerdict::Merged { base: main() },
-    );
-    fake.add_session_worktree(None, "rho/dirty", WorktreeVerdict::Dirty);
-    fake.add_session_worktree(
-        None,
-        "rho/unmerged",
-        WorktreeVerdict::Unmerged { base: main() },
-    );
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Worktrees");
-    let row = |name: &str| format!("worktree-/rho/worktrees/rho-{name}");
-    ui.wait_until("the worktrees listed", |window, _, _| {
-        ["merged", "dirty", "unmerged"]
-            .into_iter()
-            .all(|name| is_visible(window, row(name)))
-    });
-    // s1's worktree goes by its session's title; the others by branch.
-    assert_eq!(
-        ui.label(row("merged")).as_deref(),
-        Some("first: Merged into main")
-    );
-    ui.shot("listed");
-
-    ui.click("worktrees-remove");
-    ui.wait_until("the prune done", |window, _, _| {
-        !is_visible(window, "worktrees-remove")
-            && window.find("worktrees-refresh").disabled() != Some(true)
-    });
-    assert_eq!(ui.fake().session_worktrees(), ["rho/dirty", "rho/unmerged"]);
-    ui.act(|window, _| {
-        assert!(!is_visible(window, row("merged")), "the removed one leaves");
-        assert!(is_visible(window, row("dirty")), "the kept ones stay");
-    });
-    ui.shot("pruned");
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]

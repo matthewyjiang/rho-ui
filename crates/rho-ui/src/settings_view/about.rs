@@ -15,7 +15,7 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, AxisExt as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, prelude::FluentBuilder as _, AnyElement, App, Entity, IntoElement as _,
+    div, prelude::FluentBuilder as _, rems, AnyElement, App, Entity, IntoElement as _,
     ParentElement as _, SharedString, Styled as _,
 };
 
@@ -174,10 +174,14 @@ fn install_item(
 /// How `updates` are doing, as the footer's entry says, with a button that
 /// opens the Updates dialog.
 fn updates_item(updates: &Entity<Updates>, machines: &Entity<Machines>, cx: &App) -> SettingItem {
-    let summary = updates
-        .read(cx)
-        .entry(cx)
-        .map_or_else(|| "Nothing to update".to_owned(), |entry| entry.text());
+    let summary = {
+        let updates = updates.read(cx);
+        match updates.entry(cx) {
+            Some(entry) => entry.text(),
+            None if updates.check_failed(cx) => "Couldn't check for updates".to_owned(),
+            None => "Nothing to update".to_owned(),
+        }
+    };
     let (updates, machines) = (updates.clone(), machines.clone());
     SettingItem::new(
         "Updates",
@@ -250,7 +254,11 @@ fn machine_row(
         let row = if options.layout().is_vertical() {
             v_flex().child(title.w_full())
         } else {
-            h_flex().justify_between().child(title.flex_1().max_w_3_5())
+            // What updates an older Rho goes below where it leaves too little.
+            h_flex()
+                .flex_wrap()
+                .justify_between()
+                .child(title.flex_1().min_w(rems(12.)).max_w_3_5())
         };
         row.w_full()
             .gap(space::GROUP)

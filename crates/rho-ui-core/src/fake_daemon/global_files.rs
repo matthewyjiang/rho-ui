@@ -1,7 +1,7 @@
-//! The fake daemon's global instructions, `~/.rho/AGENTS.md`, and global
-//! prompt templates, `~/.rho/prompts/`, kept in memory:
-//! `rho/instructions/file/*` and `rho/prompt_templates/*`, shaped and
-//! refused as rho's are.
+//! The fake daemon's global instructions, `~/.rho/AGENTS.md`, global prompt
+//! templates, `~/.rho/prompts/`, and per-model prompts ([`models`]), kept in
+//! memory: `rho/instructions/file/*`, `rho/prompt_templates/*` and
+//! `rho/model_prompts/*`, shaped and refused as rho's are.
 //!
 //! With [`GlobalFiles::Seeded`] the user has instructions of three lines and
 //! the templates `compare.md`, `release.md`, `review.md` and `my notes.md`,
@@ -9,6 +9,8 @@
 //! has a `release` of its own, which overrides the user's there. As in rho,
 //! `config.toml` beats the project, which beats the folder, and of two files
 //! of a name the last in path order wins.
+
+mod models;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -30,8 +32,8 @@ use super::{
     Answers, FakeDaemon, Script,
 };
 
-/// Which global instructions and prompt templates the fake daemon's user
-/// starts with.
+/// Which global instructions, prompt templates and per-model prompts the fake
+/// daemon's user starts with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GlobalFiles {
     /// Those the module says.
@@ -39,6 +41,9 @@ pub enum GlobalFiles {
     Seeded,
     /// None, as on a machine that never had any.
     Empty,
+    /// Those the module says, but as a daemon from before per-model prompts:
+    /// their methods answer `MethodNotFound`.
+    WithoutModels,
     /// As a daemon from before them: each method answers `MethodNotFound`.
     Unserved,
 }
@@ -53,6 +58,9 @@ pub(super) struct FakeGlobalFiles {
     instructions: Option<Vec<u8>>,
     /// The folder's files, by name.
     templates: BTreeMap<String, Vec<u8>>,
+    /// The per-model prompts' files, by name; `None` on a daemon from before
+    /// them.
+    models: Option<BTreeMap<String, Vec<u8>>>,
     /// `config.toml`'s `[prompt_templates]`.
     configured: BTreeMap<String, String>,
     /// Listed after the rest, as a newer rho might list them.
@@ -105,11 +113,19 @@ impl FakeGlobalFiles {
             served: script.global_files != GlobalFiles::Unserved,
             instructions: None,
             templates: BTreeMap::new(),
+            models: match script.global_files {
+                GlobalFiles::Seeded => Some(models::seeded()),
+                GlobalFiles::Empty => Some(BTreeMap::new()),
+                GlobalFiles::WithoutModels | GlobalFiles::Unserved => None,
+            },
             configured: BTreeMap::new(),
             others: Vec::new(),
             locked: false,
         };
-        if script.global_files == GlobalFiles::Seeded {
+        if matches!(
+            script.global_files,
+            GlobalFiles::Seeded | GlobalFiles::WithoutModels
+        ) {
             files.instructions = Some(
                 b"Keep explanations concise.\nSay what changed and why.\n\
                   Run the tests before you finish.\n"

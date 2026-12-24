@@ -15,9 +15,8 @@ use gpui_kit::{rems, App, Context, Styled as _, Task, WeakEntity};
 use rho_ui_core::{Daemon, ProxyQuota};
 
 use super::{MachineId, Section, SettingsView, CONTROL_REMS};
+use crate::settings_view::PROVIDERS_PAGE;
 
-// SettingsState indexes pages in declaration order, including hidden pages.
-const PROVIDERS_PAGE: usize = 5;
 const TERMS: [&str; 3] = ["CLIProxyAPI", "quota", "limits"];
 
 pub(super) struct Quota {

@@ -28,6 +28,7 @@ use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Tra
 use crate::design;
 use crate::parts::Edit;
 use crate::scroll_keys::ScrollKey;
+use crate::session_view::held_rows::Holder;
 
 /// How far past the view Kit's scroller lays items out (its
 /// `LIST_OVERDRAW`).
@@ -105,6 +106,12 @@ impl From<ListOffset> for Spot {
             down: -top.offset_in_item,
         }
     }
+}
+
+/// The list's padding of its rows, for one laid out outside it too: its text
+/// must wrap the same.
+pub(crate) fn pad_row<E: Styled>(row: E) -> E {
+    row.px_4()
 }
 
 /// The transcript's scroller, and where it last drew its items.
@@ -259,8 +266,7 @@ impl Scroll {
         let space = size(width, AvailableSpace::MinContent);
         let height = div()
             .w_full()
-            // As the list pads its rows.
-            .px_4()
+            .map(pad_row)
             .child(build(item, window, cx))
             .into_any_element()
             .layout_as_root(space, window, cx)
@@ -667,8 +673,9 @@ impl Transcript {
     }
 
     /// The transcript's list, about to be drawn anew, called `id`. `build`
-    /// builds its items, `on_wheel` is called as the wheel turns over it, and
-    /// `near_top` while the user is near the top of what is loaded.
+    /// builds its items, and `holder` keeps those a selection ends in.
+    /// `on_wheel` is called as the wheel turns over it, and `near_top` while
+    /// the user is near the top of what is loaded.
     ///
     /// What lays it out comes in order: [`Self::under`] before the scroller,
     /// and [`Self::ahead`] after it.
@@ -676,6 +683,7 @@ impl Transcript {
         &self,
         id: SharedString,
         build: impl Fn(usize, &mut Window, &mut App) -> AnyElement + 'static,
+        holder: Holder,
         on_wheel: impl Fn(&mut Window, &mut App) + 'static,
         near_top: impl Fn(&mut Window, &mut App) + Clone + 'static,
         cx: &mut App,
@@ -702,17 +710,17 @@ impl Transcript {
         let (scroll, end) = (self.scroll.clone(), self.scroll.clone());
         let forget_jump = self.jump_forgetter();
         let items = Rc::clone(&self.items);
+        let (noting, held) = (holder.clone(), Rc::clone(&build));
         let scroller = MessageScroller::new(id, self.scroller.clone(), move |item, window, cx| {
             if item < items.borrow().lead() {
                 near_top(window, cx);
             }
-            scroll
-                .note(build(item, window, cx), item)
-                .into_any_element()
+            let row = scroll.note(build(item, window, cx), item);
+            noting.note(row, item).into_any_element()
         })
         // Its own bar jumps as rows are laid out ([`super::scrollbar`]).
         .scrollbar(false)
-        .with_list_style(StyleRefinement::default().px_4().py_0())
+        .with_list_style(pad_row(StyleRefinement::default()).py_0())
         // Kit pads every row but the last by 32px. The transcript
         // spaces its own rows, so a folded row can take no space.
         .with_row_style(StyleRefinement::default().pb_0())
@@ -730,7 +738,7 @@ impl Transcript {
             .relative()
             .size_full()
             .child(under)
-            .child(scroller)
+            .child(holder.hold(held, scroller))
             .child(ahead)
             .vertical_scrollbar(&self.scroll)
     }

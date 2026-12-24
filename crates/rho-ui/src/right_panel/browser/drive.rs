@@ -1,7 +1,7 @@
 //! A person driving the session's browser from the panel: taking it over
 //! and handing it back, the tabs sized to the frame's box meanwhile, their
 //! mouse, wheel, keys and input method on the
-//! frame, and the toolbar's and chips' calls. rho takes input only while a
+//! frame, and the toolbar's and tabs' calls. rho takes input only while a
 //! person drives; everything here waits for the session's next browser
 //! event to show what it did, as the daemon says, but a new tab and a
 //! load, which show from the click.
@@ -56,6 +56,9 @@ const WHEEL_LINE: f64 = 40.;
 pub(super) struct Driving {
     /// The frame's, which takes the keyboard while the person drives.
     pub(super) focus: FocusHandle,
+    /// Where Esc on the frame leaves the keyboard: beside it, for Tab and
+    /// Shift+Tab to go on from.
+    pub(super) released: FocusHandle,
     /// Where the person's input goes.
     inputs: Option<Inputs>,
     /// What an input method is composing, shown nowhere: the page shows
@@ -73,15 +76,20 @@ pub(super) struct Driving {
     moved: Option<(String, BrowserInput)>,
     /// When the last move went, by the app's clock.
     move_sent: Option<Instant>,
-    /// Why the daemon refused the person's last action, until the next.
+    /// Why the daemon refused the person's last action, until the next, or
+    /// until [`BrowserSurface::settle_refusals`].
     pub(super) refused: Option<SharedString>,
-    /// Why the daemon refused the URL typed into the address.
+    /// Why the daemon refused the URL typed into the address, until it is
+    /// edited or left, or until [`BrowserSurface::settle_refusals`].
     pub(super) url_refused: Option<SharedString>,
+    /// What the refusals above are about.
+    seen: Option<Seen>,
     /// A URL the person typed with no tab to load it in, shown in the
     /// address while the browser starts for them and a new tab opens it.
     pub(super) opening: Option<String>,
-    /// A tab the person opened that the browser doesn't list yet: its chip,
-    /// an empty page and the address show at once, as a local browser's do.
+    /// A tab the person opened that the browser doesn't list yet: it
+    /// shows at once, with an empty page and address, as a local browser's
+    /// does.
     pub(super) new_tab: Option<NewTab>,
     /// How many tabs the person opened, each [`NewTab`]'s ticket, so the
     /// answer for one never fills in another.
@@ -92,12 +100,20 @@ pub(super) struct Driving {
     sizing: Sizing,
 }
 
+/// Who drives, and the tab on screen with its address: a refusal is about
+/// these, and goes once one changes.
+#[derive(PartialEq)]
+struct Seen {
+    driver: BrowserDriver,
+    page: Option<(String, String)>,
+}
+
 /// A tab the person opened, on its way.
 pub(super) struct NewTab {
     /// Which of the person's new tabs it is.
     ticket: u64,
     /// The tabs the browser listed when the person opened it: one it lists
-    /// before the daemon answers is the new tab, its chip not shown twice.
+    /// before the daemon answers is the new tab, which the row shows once.
     before: Vec<String>,
     /// The tabs the browser listed since, not in `before`: the new tab, if
     /// gone again by the time the daemon answers, closed before it showed.
@@ -145,9 +161,9 @@ struct Inputs {
 /// Where a refused action says why.
 #[derive(Clone, Copy)]
 enum Refusal {
-    /// In the status line.
-    Status,
-    /// Under the address field.
+    /// At the page's foot.
+    Action,
+    /// Floating under the address field.
     Address,
 }
 
@@ -160,6 +176,7 @@ impl Driving {
     pub(super) fn new(cx: &mut Context<'_, BrowserSurface>) -> Self {
         Self {
             focus: cx.focus_handle(),
+            released: cx.focus_handle(),
             inputs: None,
             marked: None,
             held: Vec::new(),
@@ -168,6 +185,7 @@ impl Driving {
             move_sent: None,
             refused: None,
             url_refused: None,
+            seen: None,
             opening: None,
             new_tab: None,
             opened_tabs: 0,
@@ -212,7 +230,7 @@ impl BrowserSurface {
     pub(super) fn take_over(&mut self, cx: &mut Context<'_, Self>) {
         let viewport = self.view_size();
         self.driving.sizing = Sizing::TakingOver { asked: viewport };
-        self.act(Refusal::Status, cx, move |daemon, session| async move {
+        self.act(Refusal::Action, cx, move |daemon, session| async move {
             daemon.take_over_browser(&session, viewport).await
         });
     }
@@ -220,7 +238,7 @@ impl BrowserSurface {
     /// Hands the browser back to the agent, whose tabs rho puts back at its
     /// own size.
     pub(super) fn hand_back(&mut self, cx: &mut Context<'_, Self>) {
-        self.act(Refusal::Status, cx, |daemon, session| async move {
+        self.act(Refusal::Action, cx, |daemon, session| async move {
             daemon.hand_back_browser(&session).await
         });
     }
@@ -323,7 +341,7 @@ impl BrowserSurface {
     fn navigate_tab(&mut self, tab: String, to: BrowserDestination, cx: &mut Context<'_, Self>) {
         let shows = match to {
             BrowserDestination::Url { .. } => Refusal::Address,
-            _ => Refusal::Status,
+            _ => Refusal::Action,
         };
         let (to_tab, loaded) = (tab.clone(), tab.clone());
         let went =
@@ -396,17 +414,19 @@ impl BrowserSurface {
 
     /// Closes or switches to a tab, and drops a new tab on its way: it shows
     /// as any tab once the browser lists it. The panel follows the
-    /// browser's current tab again, though a browser call's Show asked for
-    /// another.
+    /// browser's current tab again, though another was looked at.
     pub(super) fn tab(&mut self, action: BrowserTabAction, cx: &mut Context<'_, Self>) {
         self.viewing = None;
         self.driving.new_tab = None;
-        self.act(Refusal::Status, cx, move |daemon, session| async move {
+        // The browser reports only changes: none if its current tab, now
+        // shown, stays current.
+        self.sync(cx);
+        self.act(Refusal::Action, cx, move |daemon, session| async move {
             daemon.browser_tab(&session, action).await
         });
     }
 
-    /// Opens a new tab, whose chip, empty page and address show at once,
+    /// Opens a new tab, which shows at once with an empty page and address,
     /// the address taking the keyboard: once the browser lists the tab, it
     /// shows as any tab and loads what was typed meanwhile, or the refusal
     /// says why. One opens at a time.
@@ -420,7 +440,7 @@ impl BrowserSurface {
         let ticket = self.driving.opened_tabs + 1;
         let went =
             self.act_then(
-                Refusal::Status,
+                Refusal::Action,
                 cx,
                 |daemon, session| async move {
                     daemon.browser_tab(&session, BrowserTabAction::New).await
@@ -494,8 +514,38 @@ impl BrowserSurface {
         }
     }
 
-    /// Whether the chips leave `tab` out: the browser listed it before the
-    /// daemon answered with the new tab on its way, whose chip it is.
+    /// Drops what the daemon refused once the driver, the tab on screen or
+    /// its address changes: it was about what showed before. A refused URL
+    /// never loads, so it moves no tab itself.
+    pub(super) fn settle_refusals(&mut self, browser: Option<&SessionBrowser>) {
+        let seen = browser.map(|browser| {
+            let shown = self.shown_tab(browser);
+            let page = browser
+                .tabs
+                .iter()
+                .find(|tab| shown.as_ref() == Some(&tab.tab));
+            Seen {
+                driver: browser.driver,
+                page: page.map(|tab| (tab.tab.clone(), tab.url.clone())),
+            }
+        });
+        if self.driving.seen != seen {
+            self.driving.seen = seen;
+            self.driving.refused = None;
+            self.driving.url_refused = None;
+        }
+    }
+
+    /// Drops why the daemon refused a URL, as the address no longer shows
+    /// that URL.
+    pub(super) fn forget_url_refusal(&mut self, cx: &mut Context<'_, Self>) {
+        if self.driving.url_refused.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Whether the row leaves `tab` out: the browser listed it before the
+    /// daemon answered with the new tab on its way, which it is.
     pub(super) fn hides(&self, tab: &BrowserTab) -> bool {
         self.driving
             .new_tab
@@ -510,7 +560,7 @@ impl BrowserSurface {
 
     /// Closes the session's browser, tabs and all.
     pub(super) fn close_browser(&mut self, cx: &mut Context<'_, Self>) {
-        self.act(Refusal::Status, cx, |daemon, session| async move {
+        self.act(Refusal::Action, cx, |daemon, session| async move {
             daemon.close_browser(&session).await
         });
     }
@@ -538,9 +588,9 @@ impl BrowserSurface {
         let Some((daemon, session)) = followed(&self.view, cx) else {
             return false;
         };
-        match shows {
-            Refusal::Status => self.driving.refused = None,
-            Refusal::Address => self.driving.url_refused = None,
+        self.driving.refused = None;
+        if matches!(shows, Refusal::Address) {
+            self.driving.url_refused = None;
         }
         let answer = call(daemon, session);
         cx.spawn(async move |this, cx| {
@@ -548,10 +598,10 @@ impl BrowserSurface {
             let _ = this.update(cx, |this, cx| {
                 then(this, &answer, cx);
                 cx.notify();
-                // A Status action that went shows in the next browser
-                // event, and leaves alone a refusal shown since and a
-                // take-over on its way.
-                if answer.is_ok() && matches!(shows, Refusal::Status) {
+                // An action that went shows in the next browser event, and
+                // leaves alone a refusal shown since and a take-over on its
+                // way.
+                if answer.is_ok() && matches!(shows, Refusal::Action) {
                     return;
                 }
                 let why = answer
@@ -563,8 +613,15 @@ impl BrowserSurface {
                         this.driving.sizing = Sizing::Idle;
                     }
                 }
+                // It is about what shows now, not what the last event left.
+                let browser = this.browser(cx);
+                this.settle_refusals(browser.as_ref());
                 match shows {
-                    Refusal::Status => this.driving.refused = why,
+                    Refusal::Action => {
+                        if let Some(why) = why {
+                            this.refuse(why, cx);
+                        }
+                    }
                     // The URL typed has its tab now, or never will.
                     Refusal::Address => {
                         this.driving.url_refused = why;
@@ -632,8 +689,14 @@ impl BrowserSurface {
     }
 
     /// Sends `input` to the tab on screen at once: only once the pointer's
-    /// waiting move has gone, which [`Self::send`] sees to.
+    /// waiting move has gone, which [`Self::send`] sees to. A page that isn't
+    /// live gets releases alone, of what was pressed while it was, or it
+    /// would think that held from then on. A stalled connection holds them,
+    /// and brings them before any later input once it moves again.
     fn send_now(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
+        if !self.is_live(cx) && !is_release(&input) {
+            return;
+        }
         let Some(tab) = self
             .browser(cx)
             .and_then(|browser| self.shown_tab(&browser))
@@ -653,8 +716,7 @@ impl BrowserSurface {
                 while let Some(error) = refusals.next_refusal().await {
                     let why = SharedString::from(error.to_string());
                     let _ = this.update(cx, |this, cx| {
-                        this.driving.refused = Some(why);
-                        cx.notify();
+                        this.refuse(why, cx);
                     });
                 }
             });
@@ -670,15 +732,40 @@ impl BrowserSurface {
         }
     }
 
-    /// Ends the person's input, as they no longer drive or the tab went.
-    pub(super) fn stop_driving(&mut self) {
-        self.driving.inputs = None;
-        if let Some(watch) = &mut self.watch {
-            watch.cursor = None;
+    /// Forgets what is held in the page once `daemon` is on another
+    /// connection than the presses went on: rho hands the browser back as
+    /// that one ends, so no release can follow on this one.
+    pub(super) fn drop_held(&mut self, daemon: &Daemon) {
+        let sent_on_another = (self.driving.inputs.as_ref())
+            .is_some_and(|sent| !sent.daemon.is_same_connection(daemon));
+        if sent_on_another {
+            self.let_go();
         }
+    }
+
+    /// Ends where the person's input goes, with what was held there.
+    fn let_go(&mut self) {
+        self.driving.inputs = None;
         self.driving.held.clear();
         self.driving.keys_down.clear();
         self.driving.moved = None;
+    }
+
+    /// Says why an action or input failed, unless the connection is down,
+    /// which says so itself.
+    fn refuse(&mut self, why: SharedString, cx: &mut Context<'_, Self>) {
+        if self.down(cx).is_none() {
+            self.driving.refused = Some(why);
+            cx.notify();
+        }
+    }
+
+    /// Ends the person's input, as they no longer drive or the tab went.
+    pub(super) fn stop_driving(&mut self) {
+        self.let_go();
+        if let Some(watch) = &mut self.watch {
+            watch.cursor = None;
+        }
         self.driving.move_sent = None;
         self.driving.marked = None;
         self.driving.new_tab = None;
@@ -724,7 +811,7 @@ impl BrowserSurface {
         cx: &mut Context<'_, Self>,
     ) {
         window.focus(&self.driving.focus, cx);
-        if !self.driving(cx) {
+        if !self.driving(cx) || !self.is_live(cx) {
             return;
         }
         let (Some((x, y)), Some(button)) =
@@ -781,7 +868,7 @@ impl BrowserSurface {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !self.driving(cx) {
+        if !self.driving(cx) || !self.is_live(cx) {
             return;
         }
         let point = self.page_point(event.position, cx);
@@ -844,7 +931,12 @@ impl BrowserSurface {
             return;
         }
         if hands_keyboard_back(&event.keystroke) {
-            window.blur(cx);
+            window.focus(&self.driving.released, cx);
+            cx.stop_propagation();
+            return;
+        }
+        // What is typed for the page isn't for the app either.
+        if !self.is_live(cx) {
             cx.stop_propagation();
             return;
         }
@@ -904,6 +996,20 @@ fn key_down(keystroke: &Keystroke) -> BrowserInput {
         keystroke.modifiers.alt = false;
     }
     key(BrowserKeyAction::Down, &keystroke, typed)
+}
+
+/// Whether `input` lets go of a mouse button or key.
+fn is_release(input: &BrowserInput) -> bool {
+    matches!(
+        input,
+        BrowserInput::Mouse {
+            action: BrowserMouseAction::Released,
+            ..
+        } | BrowserInput::Key {
+            action: BrowserKeyAction::Up,
+            ..
+        }
+    )
 }
 
 /// The page's name for a mouse button; none for one it has no name for.

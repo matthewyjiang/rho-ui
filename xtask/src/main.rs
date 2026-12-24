@@ -200,6 +200,32 @@ fn run(command: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// Runs `command`, a `cargo build` of one program, and returns where cargo
+/// put the program. Only cargo knows: its configuration can move the target
+/// directory, and some builds of it ignore `CARGO_TARGET_DIR`.
+fn build_program(command: &mut Command) -> Result<PathBuf> {
+    // Errors and warnings still go to the terminal, as cargo draws them.
+    let output = command
+        .arg("--message-format=json-render-diagnostics")
+        .stderr(Stdio::inherit())
+        .output()
+        .with_context(|| format!("couldn't run {command:?}"))?;
+    ensure!(
+        output.status.success(),
+        "{command:?} failed: {}",
+        output.status
+    );
+    built_program(&output.stdout).with_context(|| format!("{command:?} named no program it built"))
+}
+
+/// The program among `messages`, cargo's JSON messages, one a line.
+fn built_program(messages: &[u8]) -> Option<PathBuf> {
+    messages
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| serde_json::from_slice::<serde_json::Value>(line).ok())
+        .find_map(|message| message["executable"].as_str().map(PathBuf::from))
+}
+
 /// Set for the `rustc` calls of `web --test`, which run through this
 /// program ([`observe_elements`]).
 const OBSERVE: &str = "RHO_UI_XTASK_OBSERVE";
@@ -282,14 +308,14 @@ fn web(profile: Profile) -> Result<()> {
     let checked = |build: &mut Command| {
         build.env("LIBGHOSTTY_VT_SYS_OPTIMIZE", "ReleaseSafe");
     };
-    let (target, profile_dir, out) = match profile {
+    let out = match profile {
         Profile::Release => {
             build.arg("--release");
-            (wasm_target_dir(), "release", "target/web")
+            "target/web"
         }
         Profile::Dev => {
             checked(&mut build);
-            (wasm_target_dir(), "debug", "target/web")
+            "target/web"
         }
         Profile::Test => {
             checked(&mut build);
@@ -302,19 +328,15 @@ fn web(profile: Profile) -> Result<()> {
                 .env("CARGO_BUILD_BUILD_DIR", &target)
                 .env("RUSTC_WRAPPER", std::env::current_exe()?)
                 .env(OBSERVE, "1");
-            (target, "ci", "target/web-test")
+            "target/web-test"
         }
     };
-    run(&mut build)?;
+    let wasm = build_program(&mut build)?;
 
     let out = root().join(out);
     if out.exists() {
         fs::remove_dir_all(&out).with_context(|| format!("couldn't clear {}", out.display()))?;
     }
-    let wasm = target
-        .join(WASM_TARGET)
-        .join(profile_dir)
-        .join("rho-ui.wasm");
     wasm_bindgen_cli_support::Bindgen::new()
         .input_path(&wasm)
         .out_name("rho-ui")
@@ -413,10 +435,7 @@ fn dist() -> Result<()> {
         dist_web()?;
         build.args(["--features", "web"]);
     }
-    run(&mut build)?;
-    let binary = target_dir()
-        .join("release")
-        .join(format!("rho-ui{}", std::env::consts::EXE_SUFFIX));
+    let binary = build_program(&mut build)?;
     let serve = if serves {
         "; run `rho-ui serve` for the browser"
     } else {
@@ -527,11 +546,7 @@ fn dev(checkout: &Path, args: &[&str]) -> Result<()> {
         checkout.display()
     );
 
-    run(cargo(&["build", "--bin", "rho"]).current_dir(&checkout))?;
-    let rho = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| checkout.join("target"), PathBuf::from)
-        .join("debug")
-        .join(format!("rho{}", std::env::consts::EXE_SUFFIX));
+    let rho = build_program(cargo(&["build", "--bin", "rho"]).current_dir(&checkout))?;
 
     let dev = root().join("target/dev");
     let home = dev.join("rho-home");
@@ -563,28 +578,24 @@ fn dev(checkout: &Path, args: &[&str]) -> Result<()> {
         .and_then(|line| line.split("git = \"").nth(1))
         .and_then(|rest| rest.split('"').next())
         .map_or_else(|| "crates-io".to_owned(), |url| format!("'{url}'"));
-    let built = run(cargo(&["build", "-p", "rho-ui", "--config"]).arg(format!(
+    let built = build_program(cargo(&["build", "-p", "rho-ui", "--config"]).arg(format!(
         "patch.{source}.rho-protocol.path='{}'",
         protocol.display()
     )));
     if fs::read(&lock_file).ok().as_ref() != Some(&lock) {
         fs::write(&lock_file, &lock).context("couldn't put Cargo.lock back")?;
     }
-    built?;
+    let rho_ui = built?;
 
     if cfg!(windows) {
         eprintln!("xtask: rho-ui's state in %APPDATA% is your installed rho-ui's too");
     }
-    run(Command::new(
-        target_dir()
-            .join("debug")
-            .join(format!("rho-ui{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .arg("--rho")
-    .arg(&rho)
-    .args(args)
-    .env("RHO_HOME", &home)
-    .env("XDG_STATE_HOME", dev.join("state")))
+    run(Command::new(rho_ui)
+        .arg("--rho")
+        .arg(&rho)
+        .args(args)
+        .env("RHO_HOME", &home)
+        .env("XDG_STATE_HOME", dev.join("state")))
 }
 
 /// Gives the dev rho home `home` what it lacks of your rho home: a copy of
@@ -618,4 +629,25 @@ fn your_rho_home() -> Option<PathBuf> {
     }
     let home = set("HOME").or_else(|| set("USERPROFILE").filter(|_| cfg!(windows)))?;
     Some(PathBuf::from(home).join(".rho"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Cargo names libraries and build scripts as it names the program,
+    /// and only its `executable` tells them apart.
+    #[test]
+    fn the_program_is_found_among_what_cargo_built() {
+        let messages = br#"{"reason":"compiler-artifact","target":{"kind":["custom-build"],"name":"build-script-build"},"filenames":["/t/debug/build/rho-ui-1/build-script-build"],"executable":null,"fresh":true}
+{"reason":"build-script-executed","out_dir":"/t/debug/build/rho-ui-2/out"}
+{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"rho_ui_core"},"filenames":["/t/debug/librho_ui_core.rlib"],"executable":null,"fresh":false}
+{"reason":"compiler-artifact","target":{"kind":["bin"],"name":"rho-ui"},"filenames":["/t/wasm32-unknown-unknown/ci/rho-ui.wasm"],"executable":"/t/wasm32-unknown-unknown/ci/rho-ui.wasm","fresh":true}
+{"reason":"build-finished","success":true}
+"#;
+        assert_eq!(
+            built_program(messages),
+            Some(PathBuf::from("/t/wasm32-unknown-unknown/ci/rho-ui.wasm"))
+        );
+    }
 }

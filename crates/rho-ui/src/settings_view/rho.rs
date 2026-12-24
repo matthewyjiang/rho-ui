@@ -63,7 +63,7 @@ mod models;
 /// The rho page's own state: the text boxes of the shown machine's text and
 /// number settings, and the pickers of its model settings.
 pub(super) struct RhoFields {
-    settings: Entity<RhoSettings>,
+    pub(super) settings: Entity<RhoSettings>,
     inputs: Vec<SettingInput>,
     models: ModelPickers<SettingKey>,
     /// The machine whose settings `inputs` and `models` hold.

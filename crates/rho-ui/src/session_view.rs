@@ -53,11 +53,13 @@ mod back;
 mod command_refresh;
 mod find_bar;
 mod header_menu;
+pub(crate) mod held_rows;
 mod history;
 mod leaving;
 mod older;
 mod outputs;
 mod paging;
+mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
@@ -73,6 +75,7 @@ mod uploads;
 mod waiting;
 
 use std::{
+    cell::RefCell,
     collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
@@ -84,39 +87,41 @@ use web_time::Instant;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::base::{Positioner, TextSelection};
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
+    input::{Copy, InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
     menu::PopupMenu,
     message_scroller::MessageScrollerState,
     notification::Notification,
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, IconName, Sizable as _,
-    Theme, ThemeStyled as _, WindowExt as _,
+    Theme, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    deferred, div, point, px, rems, Anchor, AnyElement, App, AppContext as _, ClickEvent, Context,
-    Entity, EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
-    MouseButton, MouseUpEvent, ParentElement as _, Pixels, Point, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
+    div, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    Point, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceAction, Answer, Answered, Attached, BackgroundId, BackgroundKind,
-    BackgroundWork, BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon,
-    DaemonError, Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions,
-    ModelRef, PermissionMode, Prompt, PromptKey, PullRequestId, Run, RunState, Runtime, Session,
-    SessionId, SessionOptions, SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange,
-    TurnId, TurnInstant, TurnState, Unsteered,
+    surface::{SurfaceAction, Target as SurfaceTarget},
+    Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundWork, BrowserDriver,
+    BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, HandoffState,
+    InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt,
+    PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionOptions,
+    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
+    Unsteered,
 };
 
 use self::back::Back;
 use self::command_refresh::{CommandCheck, CommandRefresh};
 use self::find_bar::FindBar;
+use self::held_rows::{HeldRows, Holder};
+use self::quote::QuoteOffer;
 use self::side_chat::{side_question, Discarding};
 use self::subagent::{Subagent, Writer};
 use self::waiting::SendRefusal;
@@ -542,8 +547,10 @@ pub(crate) struct SessionView {
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
     plan: Disclosure,
-    /// Text selected in the transcript, offered to the composer as a quote.
-    selected: Option<Selected>,
+    /// The offer of the text selected in the transcript to the composer.
+    quote: QuoteOffer,
+    /// Where that selection's ends are.
+    held_rows: Rc<RefCell<HeldRows>>,
     /// The find bar over the transcript, while open.
     find: Option<FindBar>,
     /// Where [`Self::find_at`] wants find's current match, until the
@@ -569,6 +576,8 @@ pub(crate) struct SessionView {
     /// The session's conversation tree, and the moves along it that its
     /// messages offer; see [`history`].
     history: history::History,
+    /// The conversation tree as the turn rail shows it.
+    rail: turns::RailTree,
 }
 
 /// What a session's title bar reads besides the session.
@@ -584,14 +593,6 @@ struct TitleBarSources {
 }
 
 impl EventEmitter<SessionEvent> for SessionView {}
-
-/// Text selected in the transcript, and where its drag ended.
-struct Selected {
-    text: String,
-    /// Where the pointer let go, in window coordinates: the button floats
-    /// above it.
-    at: Point<Pixels>,
-}
 
 impl SessionView {
     fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
@@ -700,7 +701,8 @@ impl SessionView {
             signed_out_turn: None,
             surfaces: Surfaces::default(),
             plan: Disclosure::default(),
-            selected: None,
+            quote: QuoteOffer::None,
+            held_rows: Rc::default(),
             find: None,
             pending_find: None,
             paging: older::Paging::default(),
@@ -712,6 +714,7 @@ impl SessionView {
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
+            rail: turns::RailTree::default(),
         };
         view.initialize(window, cx);
         view
@@ -1196,6 +1199,11 @@ impl SessionView {
     /// The session's browser, once its controls are available.
     pub(crate) fn browser(&self) -> Option<&rho_ui_core::SessionBrowser> {
         self.session.browser().filter(|_| !self.awaiting_join())
+    }
+
+    /// How the session's events reach the view.
+    pub(crate) fn link(&self) -> &Link {
+        &self.link
     }
 
     /// Where the session's newest browser call acted on its page.
@@ -2096,15 +2104,7 @@ impl SessionView {
             None => {}
         }
         self.keep_pace(cx);
-        if let Some(mcp) = &self.mcp {
-            let refused = self.unavailable(Capability::McpReload);
-            mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
-            if busy {
-                mcp.update(cx, McpStatus::turn_began);
-            } else {
-                mcp.update(cx, McpStatus::turn_ended);
-            }
-        }
+        self.sync_mcp(cx);
         if !self.session.waits_on_person() {
             self.waits = Waits::Nothing;
         } else if self.waits == Waits::Nothing {
@@ -2123,9 +2123,25 @@ impl SessionView {
         }
         self.send_held(window, cx);
         self.discard_when_idle(cx);
+        self.read_rail_tree(cx);
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// Tells the MCP servers' status whether a turn runs, and whether the
+    /// session can reload them.
+    fn sync_mcp(&self, cx: &mut Context<'_, Self>) {
+        let Some(mcp) = &self.mcp else {
+            return;
+        };
+        let refused = self.unavailable(Capability::McpReload);
+        mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
+        if self.is_busy() {
+            mcp.update(cx, McpStatus::turn_began);
+        } else {
+            mcp.update(cx, McpStatus::turn_ended);
         }
     }
 
@@ -2940,7 +2956,7 @@ impl SessionView {
                     if matches!(carries, Carries::Input) && !self.awaiting_join() {
                         secret_over(cx);
                     }
-                    self.send_surface_action(action, panel.downgrade(), window, cx);
+                    self.send_surface_action(action, target, panel.downgrade(), window, cx);
                 }
                 for url in acted.open {
                     self.open_url(url, cx);
@@ -2965,6 +2981,7 @@ impl SessionView {
     fn send_surface_action(
         &mut self,
         action: SurfaceAction,
+        target: &SurfaceTarget,
         panel: WeakEntity<SurfacePanel>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -2978,7 +2995,7 @@ impl SessionView {
         window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let _ = panel.update(cx, SurfacePanel::sending);
+        let _ = panel.update(cx, |panel, cx| panel.sending(target, cx));
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
@@ -3317,72 +3334,6 @@ impl SessionView {
         }
     }
 
-    /// Offers what is selected in the window as a quote, once a press in the
-    /// transcript lets go: a click that selects nothing takes the offer back.
-    fn offer_quote(
-        &mut self,
-        event: &MouseUpEvent,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let text = TextSelection::selected_text(window, cx);
-        self.selected = (!text.trim().is_empty()).then_some(Selected {
-            text,
-            at: event.position,
-        });
-        cx.notify();
-    }
-
-    /// Takes back the offer of a quote, as when the transcript scrolls away
-    /// from the button.
-    fn dismiss_quote(&mut self, cx: &mut Context<'_, Self>) {
-        if self.selected.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    /// The "Add to prompt" button floating over the transcript, while text
-    /// selected there is offered.
-    fn render_add_to_prompt(&self, cx: &mut Context<'_, Self>) -> Option<impl IntoElement> {
-        let selected = self.selected.as_ref()?;
-        let text = selected.text.clone();
-        let button = Button::new("add-to-prompt")
-            .with_size(TOOL)
-            .icon(Lucide::TextQuote)
-            .label("Add to prompt")
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.selected = None;
-                TextSelection::clear(window, cx);
-                this.composer.update(cx, |composer, cx| {
-                    composer.add_quote(&text, cx);
-                    window.focus(&composer.focus_handle(cx), cx);
-                });
-                cx.notify();
-            }));
-        // Its bottom left corner 8px above the pointer, which the platform
-        // draws at its own size, and kept 8px inside the window.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the pointer is the platform's, in pixels"
-        )]
-        let gap = px(8.);
-        let corner = selected.at - point(Pixels::ZERO, gap);
-        Some(deferred(
-            Positioner::corner(Anchor::BottomLeft, corner)
-                .margin(gap)
-                .occlude()
-                .child(
-                    div()
-                        .id("add-to-prompt-popover")
-                        .test_support()
-                        .popover_style(cx)
-                        .p_0p5()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.dismiss_quote(cx)))
-                        .child(button),
-                ),
-        ))
-    }
-
     /// Why the session couldn't be opened, with Retry.
     fn render_attach_error(&self, why: &str, cx: &Context<'_, Self>) -> EmptyContent {
         let alert = Alert::error("attach-error", SharedString::from(why.to_owned()))
@@ -3477,12 +3428,9 @@ impl SessionView {
                 });
             }
         };
-        // Following a streaming reply turns no wheel, and leaves the button.
+        let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
         let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, cx| {
-                this.transcript.let_scroll();
-                this.dismiss_quote(cx);
-            });
+            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
@@ -3492,20 +3440,18 @@ impl SessionView {
         );
         let list = self
             .transcript
-            .render_list(id, build, on_wheel, near_top, cx);
+            .render_list(id, build, holder, on_wheel, near_top, cx);
         let rail = self.render_turn_rail(window, cx);
         div()
             .relative()
             .flex_1()
             .min_h_0()
-            // A subagent's session has no composer to quote into.
-            .when(self.takes_messages(), |this| {
-                this.capture_any_mouse_up(cx.listener(|this, event: &MouseUpEvent, window, cx| {
-                    if event.button == MouseButton::Left {
-                        this.offer_quote(event, window, cx);
-                    }
-                }))
-            })
+            // Before the text with the keyboard copies for itself.
+            .capture_action(cx.listener(|this, _: &Copy, window, cx| {
+                if this.copy_past_view(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // The scrollbar and the jump button scroll too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
@@ -4390,6 +4336,12 @@ impl Render for SessionView {
             // Kit's text fields, such as the composer, take the same keys
             // for their own search, which they pass up when they have none.
             .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
+            // From a text field that had nothing of its own to copy.
+            .on_action(cx.listener(|this, _: &Copy, window, cx| {
+                if !this.copy_past_view(window, cx) {
+                    cx.propagate();
+                }
+            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
@@ -4405,12 +4357,16 @@ impl Render for SessionView {
             .on_prepaint({
                 let view = cx.entity().downgrade();
                 move |bounds, _, cx| {
-                    let _ = view.update(cx, |this, cx| {
-                        if this.height != bounds.size.height {
-                            this.height = bounds.size.height;
-                            cx.notify();
-                        }
+                    let height = bounds.size.height;
+                    let changed = view.update(cx, |this, _| {
+                        std::mem::replace(&mut this.height, height) != height
                     });
+                    // A notify while the window is drawn schedules no frame.
+                    if changed.unwrap_or_default() {
+                        cx.defer(move |cx| {
+                            let _ = view.update(cx, |_, cx| cx.notify());
+                        });
+                    }
                 }
             })
     }

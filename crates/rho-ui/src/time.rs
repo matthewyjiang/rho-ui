@@ -3,6 +3,8 @@
 use chrono::{DateTime, Datelike as _, Local, Utc};
 use web_time::{SystemTime, UNIX_EPOCH};
 
+use crate::words::counted;
+
 /// `at` as a wall-clock time here, 24-hour: "14:05".
 pub(crate) fn clock(at: DateTime<Utc>) -> String {
     at.with_timezone(&Local).format("%H:%M").to_string()
@@ -65,6 +67,18 @@ pub(crate) fn relative_age(seconds: i64) -> String {
     }
 }
 
+/// `seconds` ago in full: "just now", "5 minutes ago", "3 hours ago",
+/// "19 days ago".
+pub(crate) fn ago(seconds: i64) -> String {
+    let minutes = seconds.max(0).unsigned_abs() / 60;
+    match minutes {
+        0 => "just now".to_owned(),
+        1..60 => format!("{} ago", counted(minutes, "minute")),
+        60..1440 => format!("{} ago", counted(minutes / 60, "hour")),
+        _ => format!("{} ago", counted(minutes / 1440, "day")),
+    }
+}
+
 /// A running duration in whole minutes: "4m", "1h 5m". `None` under a
 /// minute, so a label that redraws every 30 seconds is never stale.
 pub(crate) fn elapsed(seconds: u64) -> Option<String> {
@@ -107,6 +121,9 @@ mod tests {
         assert_eq!(relative_age(5 * 60), "5m");
         assert_eq!(relative_age(3 * 3600), "3h");
         assert_eq!(relative_age(15 * 86_400), "2w");
+        assert_eq!(ago(59), "just now");
+        assert_eq!(ago(3600), "1 hour ago");
+        assert_eq!(ago(19 * 86_400), "19 days ago");
         assert_eq!(elapsed(12), None);
         assert_eq!(elapsed(4 * 60 + 3).as_deref(), Some("4m"));
         assert_eq!(elapsed(3900).as_deref(), Some("1h 5m"));
