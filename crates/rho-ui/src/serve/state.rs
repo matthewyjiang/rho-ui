@@ -197,7 +197,7 @@ async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
 }
 
 /// [`share`]s with the page connected as `joined`.
-async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut WebSocket) {
+async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &mut WebSocket) {
     // Before the settings are read: one turned off in between counts as new.
     let Some((_, trust_offs)) = trust_now(shared, joined) else {
         return;
@@ -220,7 +220,7 @@ async fn serve(shared: &Shared, joined: Joined, resumed: Resumed, socket: &mut W
         return;
     }
     if !joined.came_back() {
-        let Some(image) = database(shared) else {
+        let Some(image) = database(Arc::clone(shared)).await else {
             return;
         };
         if socket.send(Message::Binary(image.into())).await.is_err() {
@@ -312,14 +312,22 @@ fn settings_file(shared: &Shared) -> SettingsFile {
     }
 }
 
-/// The state database's image, unless it can't be read.
-fn database(shared: &Shared) -> Option<Vec<u8>> {
-    let mut db = shared.db.lock().expect("the state's lock");
-    store::image(&mut db, store::WITHOUT_UNSENT)
-        .inspect_err(|error| {
+/// The state database's image, unless it can't be read. Made on a blocking
+/// thread, as it waits for the database and copies what the page needs of it.
+async fn database(shared: Arc<Shared>) -> Option<Vec<u8>> {
+    let image = tokio::task::spawn_blocking(move || {
+        let mut db = shared.db.lock().expect("the state's lock");
+        store::image(&mut db, &[])
+    });
+    match image.await {
+        Ok(Ok(image)) => Some(image),
+        Ok(Err(error)) => {
             super::say(format_args!("couldn't read the state database: {error}"));
-        })
-        .ok()
+            None
+        }
+        // It panicked, which said why, or the server is ending.
+        Err(_) => None,
+    }
 }
 
 /// What a page has, as far as it was told; `None` is told again.
@@ -517,5 +525,49 @@ fn apply(
             Some(why) => Err(why.to_owned()),
             None => settings::write(path, &without_trust(&text)),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// A tripwire: the page's image starts at once.
+    const HANG: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// A page that waits for the state database, as others open or write,
+    /// leaves the thread it runs on to everyone else's sockets.
+    #[test]
+    fn a_page_waiting_for_the_database_holds_up_no_other() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let connection = StateDb::connect(&dir.path().join("state.sqlite3"));
+        let shared = Arc::new(Shared {
+            db: Mutex::new(connection.expect("the database opens")),
+            settings: None,
+            pages: Arc::default(),
+        });
+        let busy = shared.db.lock().expect("the state's lock");
+        let (went_on, waited) = mpsc::channel();
+        let server = std::thread::spawn({
+            let shared = Arc::clone(&shared);
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("a runtime of one thread");
+                // `join!` asks the page first, then the other.
+                runtime.block_on(async {
+                    let other = async { went_on.send(()).expect("the test waits") };
+                    tokio::join!(biased; database(shared), other).0
+                })
+            }
+        });
+        waited
+            .recv_timeout(HANG)
+            .expect("another task runs while the page waits for the database");
+        drop(busy);
+        let image = server.join().expect("the server's thread ends");
+        assert!(image.is_some_and(|image| StateDb::from_image(&image).is_ok()));
     }
 }

@@ -31,7 +31,7 @@ use super::{
 use crate::{
     app::{Kept, Tab, RESTART_RETRY},
     link_menu::copy,
-    store::{Key, SCHEMA_VERSION, WITHOUT_ATTACHMENTS, WITHOUT_LARGE},
+    store::{Key, SCHEMA_VERSION, UNSENT, UNSENT_MESSAGES, UNSENT_TEXT},
     updates::{Hold, RESTART_COUNTDOWN},
 };
 
@@ -68,13 +68,13 @@ pub(super) fn browser_tab(db: StateDb) -> (Tab, Browser) {
     let tab = Tab {
         db,
         keep: Rc::new(move |db| {
-            let leave_out = match room.get() {
-                Kept::All => "",
-                Kept::WithoutFiles => WITHOUT_ATTACHMENTS,
-                Kept::WithoutEdits => WITHOUT_LARGE,
+            let unsent = match room.get() {
+                Kept::All => UNSENT,
+                Kept::WithoutFiles => UNSENT_TEXT,
+                Kept::WithoutEdits => UNSENT_MESSAGES,
                 Kept::Nothing => return Kept::Nothing,
             };
-            kept.replace(db.image(leave_out).expect("an image"));
+            kept.replace(db.image(unsent).expect("an image"));
             room.get()
         }),
         reload: Rc::new(move || reloads.set(reloads.get() + 1)),
