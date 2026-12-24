@@ -2098,15 +2098,7 @@ impl SessionView {
             None => {}
         }
         self.keep_pace(cx);
-        if let Some(mcp) = &self.mcp {
-            let refused = self.unavailable(Capability::McpReload);
-            mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
-            if busy {
-                mcp.update(cx, McpStatus::turn_began);
-            } else {
-                mcp.update(cx, McpStatus::turn_ended);
-            }
-        }
+        self.sync_mcp(cx);
         if !self.session.waits_on_person() {
             self.waits = Waits::Nothing;
         } else if self.waits == Waits::Nothing {
@@ -2129,6 +2121,21 @@ impl SessionView {
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// Tells the MCP servers' status whether a turn runs, and whether the
+    /// session can reload them.
+    fn sync_mcp(&self, cx: &mut Context<'_, Self>) {
+        let Some(mcp) = &self.mcp else {
+            return;
+        };
+        let refused = self.unavailable(Capability::McpReload);
+        mcp.update(cx, |mcp, cx| mcp.set_reload_refused(refused, cx));
+        if self.is_busy() {
+            mcp.update(cx, McpStatus::turn_began);
+        } else {
+            mcp.update(cx, McpStatus::turn_ended);
         }
     }
 
