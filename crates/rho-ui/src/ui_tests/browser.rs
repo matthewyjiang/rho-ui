@@ -1452,7 +1452,14 @@ fn a_rho_without_a_browser_greys_browser_out() {
     ui.act(|window, _| {
         assert!(!is_visible(window, "panel-tab-browser"));
         assert!(is_visible(window, "panel-surface-list"));
+        assert!(window.try_find("notification").is_none(), "a mouse hovers");
     });
+    // A finger has no tooltip: its tap says why.
+    history::tap(&mut ui, &"open-surface-browser".into());
+    ui.wait_until("why", |window, _, _| {
+        window.try_find("notification").is_some()
+    });
+    ui.shot("greyed-tapped");
 }
 
 /// Drags the right panel's edge so the panel is `width` wide.
