@@ -895,7 +895,7 @@ fn no_tab(browser: Option<&SessionBrowser>, new_tab: Option<AnyElement>, cx: &Ap
             state_of("browser-starting", Spinner::new(), "Starting…", None, cx)
         }
         Some(BrowserState::Unloaded) => {
-            state_of("browser-unloaded", globe(), "Closed while idle", None, cx)
+            state_of("browser-unloaded", globe(), "Browser closed", None, cx)
         }
         Some(BrowserState::Crashed) => state_of(
             "browser-crashed",
