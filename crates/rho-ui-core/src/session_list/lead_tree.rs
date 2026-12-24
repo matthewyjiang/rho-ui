@@ -58,7 +58,8 @@ pub struct LeadTree {
 /// A lead's active work and outstanding requests under it, as of its last rebuild.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LeadSummary {
-    /// Workstreams with a session running, asking another session or queued.
+    /// Workstreams with a session running, waiting on background work,
+    /// asking another session or queued.
     pub working: usize,
     /// Sessions waiting for the person, excluding the lead itself.
     pub waiting: usize,
@@ -386,7 +387,10 @@ impl SessionList {
             if members.any(|&ix| {
                 matches!(
                     self.rows[ix].activity,
-                    Activity::Working(_) | Activity::Asking | Activity::Queued(_)
+                    Activity::Working(_)
+                        | Activity::Background
+                        | Activity::Asking
+                        | Activity::Queued(_)
                 )
             }) {
                 summary.working += 1;
