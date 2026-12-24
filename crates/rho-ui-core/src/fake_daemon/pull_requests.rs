@@ -261,6 +261,10 @@ impl State {
             .push((session.to_owned(), params.read));
         self.pull_requests.served(SESSION_PULL_REQUEST_SHOW)?;
         self.session(&params.session)?;
+        if self.pull_requests.deleted.contains(session) {
+            let missing = format!("no session {session}");
+            return Err(RpcError::new(ErrorCode::SessionNotFound, missing));
+        }
         let set = self.pull_requests.set(session);
         let id = match &params.target {
             PullRequestTarget::Branch => {

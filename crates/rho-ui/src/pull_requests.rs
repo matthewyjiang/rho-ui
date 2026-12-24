@@ -17,9 +17,10 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    same_pr, BranchLookup, Daemon, ForgePullRequestAction, LinkedPullRequest, PullRequestDetail,
-    PullRequestError, PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary,
-    PullRequestTarget, SessionId, SessionPullRequestShowResponse, SessionPullRequests,
+    same_pr, BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
+    PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
+    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
+    SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
@@ -369,8 +370,7 @@ struct MachinePrs {
     list: Cadence<()>,
     /// When the last `list` that answered for each session was sent.
     listed_at: HashMap<SessionId, Instant>,
-    /// How many lists in a row left out each session with no set in
-    /// `sessions`: see [`Self::is_gone`].
+    /// How many lists in a row left out each session: see [`Self::is_gone`].
     left_out: HashMap<SessionId, u32>,
     /// Events taken from this connection, and the count at each session's
     /// last: see [`Self::answered`].
@@ -389,11 +389,11 @@ struct Asked {
 impl MachinePrs {
     /// Replaces `session`'s set with `set`: whether it changed.
     fn store(&mut self, session: &SessionId, set: SessionPullRequests) -> bool {
+        self.left_out.remove(session);
         if self.sessions.get(session) == Some(&set) {
             return false;
         }
         self.sessions.insert(session.clone(), set);
-        self.left_out.remove(session);
         true
     }
 
@@ -429,18 +429,22 @@ impl MachinePrs {
     /// does that too when its lookup fails, so none takes away what is
     /// known; only [`PullRequests::deleted`] does.
     fn is_gone(&self, session: &SessionId) -> bool {
-        self.left_out.get(session).is_some_and(|&lists| lists > 1)
+        !self.sessions.contains_key(session)
+            && self.left_out.get(session).is_some_and(|&lists| lists > 1)
     }
 
     /// Notes that a `list` that asked for `session` left it out. Whether it
     /// is gone since.
     fn omitted(&mut self, session: &SessionId) -> bool {
-        if self.sessions.contains_key(session) {
-            return false;
-        }
-        let lists = self.left_out.entry(session.clone()).or_default();
-        *lists += 1;
-        *lists == 2
+        let was = self.is_gone(session);
+        *self.left_out.entry(session.clone()).or_default() += 1;
+        self.is_gone(session) != was
+    }
+
+    /// Whether the daemon is still looking up something of `session`.
+    fn is_looking(&self, session: &SessionId) -> bool {
+        !self.left_out.contains_key(session)
+            && self.sessions.get(session).is_some_and(still_looking)
     }
 
     /// A request sent now.
@@ -507,14 +511,16 @@ impl MachinePrs {
     /// What `error` says of `machine`, as people read it: a daemon from
     /// before pull requests is [`Serving::Unserved`] from now on, and a
     /// failure of the daemon itself is [`Self::failed`]; what it refused
-    /// of the request alone (`Invalid`) is only the caller's.
+    /// of the request alone (`Invalid`, or its session is deleted) is only
+    /// the caller's.
     fn refused(&mut self, machine: &MachineId, error: PullRequestError) -> SharedString {
         match error {
             PullRequestError::Unserved => {
                 self.serving = Serving::Unserved;
                 unserved(machine)
             }
-            PullRequestError::Invalid(message) => message.into(),
+            PullRequestError::Invalid(message)
+            | PullRequestError::Daemon(DaemonError::SessionMissing(message)) => message.into(),
             PullRequestError::Daemon(error) => {
                 let why = SharedString::from(error.to_string());
                 self.failed = Some(why.clone());
@@ -1207,8 +1213,10 @@ impl PullRequests {
                 .show_pull_request(&shown.session.id, target, read)
                 .await;
             let _ = this.update(cx, |this, cx| {
+                let again = this.show.finish();
                 this.showed(&shown, asked, answer, cx);
-                if this.show.finish() {
+                // What it answered may have started the next.
+                if again && !this.show.is_running() {
                     this.show_now(cx);
                 } else {
                     this.show_when_due(cx);
@@ -1219,7 +1227,7 @@ impl PullRequests {
 
     /// Takes the answer to a `show` of `shown` sent when `asked`. A
     /// refusal stays with what it showed, and what was shown before stays,
-    /// with why it may be out of date.
+    /// with why it may be out of date, unless the session was deleted.
     fn showed(
         &mut self,
         shown: &Shown,
@@ -1231,6 +1239,13 @@ impl PullRequests {
         let Some(entry) = self.current(machine, asked) else {
             return;
         };
+        let missing = matches!(
+            answer,
+            Err(PullRequestError::Daemon(DaemonError::SessionMissing(_)))
+        );
+        if missing {
+            return self.deleted(&shown.session, cx);
+        }
         let before = entry.health();
         let mut stored = false;
         let mut read = None;
@@ -1292,9 +1307,7 @@ impl PullRequests {
             .listed
             .iter()
             .filter(|session| session.machine == *machine);
-        let looking =
-            listed.any(|session| entry.sessions.get(&session.id).is_some_and(still_looking));
-        if looking {
+        if listed.any(|session| entry.is_looking(&session.id)) {
             LOOKING_EVERY
         } else {
             LIST_EVERY

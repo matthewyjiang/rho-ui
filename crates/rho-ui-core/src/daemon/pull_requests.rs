@@ -42,13 +42,16 @@ pub enum PullRequestError {
     Daemon(#[from] DaemonError),
 }
 
-/// Reads the two refusals that mean something here from the error code,
+/// Reads the three refusals that mean something here from the error code,
 /// before [`DaemonError`] folds every refusal into one.
 fn refusal(error: ClientError) -> PullRequestError {
     match error.error_code() {
         Some(ErrorCode::MethodNotFound) => PullRequestError::Unserved,
         Some(ErrorCode::InvalidParams) => {
             PullRequestError::Invalid(DaemonError::from(error).to_string())
+        }
+        Some(ErrorCode::SessionNotFound) => {
+            DaemonError::SessionMissing(DaemonError::from(error).to_string()).into()
         }
         _ => PullRequestError::Daemon(error.into()),
     }

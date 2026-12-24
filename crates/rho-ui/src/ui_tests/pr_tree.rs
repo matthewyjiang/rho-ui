@@ -273,8 +273,8 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
     shots(&mut ui, "empty");
 }
 
-/// Deleting a worker while its PR is open returns to the list without it,
-/// and nothing asks its Rho for it again.
+/// A worker deleted while its PR is open, here or elsewhere, returns the
+/// panel to the list without it, and nothing asks its Rho for it again.
 #[test]
 fn deleting_a_worker_closes_its_pr() {
     let home = tempfile::tempdir().expect("a rho home");
@@ -301,6 +301,23 @@ fn deleting_a_worker_closes_its_pr() {
     ui.cx.advance_clock(Duration::from_mins(1));
     ui.wait_for_daemon("the minute's list", |fake| lists(fake) > before);
     assert_eq!(ui.fake().pull_request_shows(&worker).len(), shows);
+
+    // One deleted elsewhere, which only its Rho's answer tells.
+    ui.click("pr-ended-local-orch");
+    click_row(&mut ui, 5);
+    ui.wait_for_label("pull-request-owner", "Lex strings");
+    ui.fake().delete_keeping_job("gone");
+    ui.cx.advance_clock(Duration::from_secs(30));
+    ui.wait_until("the list, and no trouble", |window, cx, app| {
+        let lead = crate::pull_requests::Shown {
+            session: SessionKey::local("lead"),
+            which: crate::pull_requests::Which::Branch,
+        };
+        let prs = app.pull_requests().read(cx);
+        is_visible(window, row(1))
+            && !is_visible(window, "pr-ended-local-orch")
+            && prs.reading(&lead).trouble.is_none()
+    });
 }
 
 /// Only the rows in view are drawn, yet Tab goes through all of them, and
