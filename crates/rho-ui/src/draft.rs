@@ -100,10 +100,10 @@ use crate::{
         SettingsEvent,
     },
     sign_in::SignInSlot,
-    title_bar::{project_card, ProjectCard, TitleBar},
+    title_bar::{ProjectCard, TitleBar},
     unsent::Message,
     view_focus::ViewFocus,
-    workspaces::{reads_here, WorkspaceRef, Workspaces},
+    workspaces::{reads_here, Workspace, WorkspaceRef, Workspaces},
 };
 
 /// The question over a session's draft's composer, in rems: 26 px at a
@@ -375,7 +375,7 @@ impl DraftView {
             cx.new(|cx| ComposerState::new(remote, window, cx))
         };
         let input = composer.read(cx).input().clone();
-        let project_card = project_card(window, cx);
+        let project_card = cx.new(|cx| ProjectCard::new(window, cx));
         let mut subscriptions = vec![
             cx.observe(&project_card, |_, _, cx| cx.notify()),
             cx.subscribe_in(
@@ -662,11 +662,22 @@ impl DraftView {
 
     /// The card of the title bar's projects, if it names any.
     pub(crate) fn project_card(&self, cx: &App) -> Option<&Entity<ProjectCard>> {
-        let named = match self.kind {
-            Kind::Session => self.workspace.is_some(),
-            Kind::Lead => !self.added_indices(cx).is_empty(),
-        };
-        named.then_some(&self.project_card)
+        (!self.projects(cx).is_empty()).then_some(&self.project_card)
+    }
+
+    /// The projects the title bar names.
+    fn projects<'a>(&'a self, cx: &'a App) -> Vec<&'a Workspace> {
+        let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
+        let workspaces = self.workspaces.read(cx);
+        let added = self.added_indices(cx);
+        let added = added.iter().map(|&ix| workspaces.get(ix));
+        match self.kind {
+            Kind::Session => {
+                let users = self.picker.read(cx).projects().read(cx);
+                session_projects(Kind::Session, own, added, Some(users))
+            }
+            Kind::Lead => session_projects(Kind::Lead, None, added, None),
+        }
     }
 
     /// Where the session will work.
@@ -1897,27 +1908,14 @@ impl DraftView {
         above: Vec<AnyElement>,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
-        let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
-        let added = self.added_indices(cx);
-        let workspaces = self.workspaces.read(cx);
-        let added = added.iter().map(|&ix| workspaces.get(ix));
-        let users = self.picker.read(cx).projects().read(cx);
-        let (projects, in_project, title) = match self.kind {
-            Kind::Session => (
-                session_projects(Kind::Session, own, added, Some(users)),
-                self.picker.read(cx).in_project(cx),
-                NEW_SESSION,
-            ),
-            Kind::Lead => {
-                let picked = session_projects(Kind::Lead, None, added, None);
-                let any = !picked.is_empty();
-                (picked, any, NEW_LEAD)
-            }
+        let projects = self.projects(cx);
+        let (in_project, title) = match self.kind {
+            Kind::Session => (self.picker.read(cx).in_project(cx), NEW_SESSION),
+            Kind::Lead => (!projects.is_empty(), NEW_LEAD),
         };
         let view = cx.entity().downgrade();
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
-        let mut title_bar =
-            TitleBar::new(&projects, title).card(self.project_card.clone(), machine);
+        let mut title_bar = TitleBar::new(&projects, title, &self.project_card, machine);
         if self.kind == Kind::Session && self.checkout(cx) == Checkout::NewWorktree {
             title_bar = title_bar.in_new_worktree();
         }

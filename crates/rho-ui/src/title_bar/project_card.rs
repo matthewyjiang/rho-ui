@@ -12,7 +12,7 @@
 //! to the card: over the gap below the bar, or past the end of the names on
 //! its way to a button at the card's right.
 
-use std::{rc::Rc, time::Duration};
+use std::{mem, rc::Rc, time::Duration};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{Popup, TestSupportExt as _};
@@ -20,15 +20,14 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     popover::Popover,
-    v_flex, ActiveTheme as _, Icon, IconName, Selectable, Sizable as _, StyledExt as _,
-    ThemeStyled as _,
+    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, Anchor, AnyElement, App, AppContext as _, Bounds, Context, DispatchPhase,
-    Entity, FocusHandle, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Rems,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
+    canvas, div, rems, Anchor, AnyElement, App, Bounds, Context, DispatchPhase, Entity,
+    FocusHandle, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Rems, RenderOnce,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window,
 };
 
 use super::{Go, ProjectClick, BADGE_REMS};
@@ -36,6 +35,7 @@ use crate::{
     badge::{Badge, Mark},
     design::{space, CHROME, TOOL},
     desktop::{self, Handed},
+    hang_point::HangPoint,
     machines::MachineTag,
     repo::{self, Head},
     workspaces::Workspace,
@@ -63,8 +63,8 @@ const WIDTH: Rems = Rems(20.);
 /// than the card and these narrows the card.
 const AROUND: Rems = Rems(1.5 + 1.);
 
-/// The tallest the card's projects get before they scroll: six of three
-/// lines each.
+/// The tallest the card's projects get before they scroll: five of three
+/// lines each, and the top of the next, which shows that there is more.
 const PROJECTS_MOST: Rems = Rems(28.);
 
 /// How one bar's card is open, kept across frames.
@@ -72,13 +72,6 @@ pub(crate) struct ProjectCard {
     shown: Shown,
     /// Opens or closes the card for the pointer, once its delay is over.
     due: Option<Task<()>>,
-    /// Where the pointer rests on the projects: it has to go further than
-    /// [`STRAY`] from there to count as moved. Also where it was as the
-    /// card was put away, so it doesn't come back for a pointer that stays.
-    rest: Option<Point<Pixels>>,
-    /// Where the pointer last was on the projects, unless it has been on
-    /// the card since: where its way to the card starts.
-    left: Option<Point<Pixels>>,
     /// The projects' part of the bar, and the card with the gap above it,
     /// as last drawn.
     projects: Option<Hitbox>,
@@ -92,10 +85,19 @@ pub(crate) struct ProjectCard {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shown {
-    Closed,
+    Closed {
+        /// Where the pointer rests: it has to go further than [`STRAY`]
+        /// from there to count as moved. Also where it was as the card was
+        /// put away, so it doesn't come back for a pointer that stays.
+        rest: Option<Point<Pixels>>,
+    },
     /// While the pointer is on the projects or the card, or on its way
     /// from one to the other.
-    Hovered,
+    Hovered {
+        /// Where the pointer last was on the projects, unless it has been
+        /// on the card since: where its way to the card starts.
+        left: Option<Point<Pixels>>,
+    },
     /// Until it is closed.
     Held(By),
 }
@@ -122,10 +124,10 @@ impl ProjectCard {
     /// a click on the projects of the bar before it.
     pub(crate) fn new(window: &Window, cx: &mut Context<'_, Self>) -> Self {
         Self {
-            shown: Shown::Closed,
+            shown: Shown::Closed {
+                rest: Some(window.mouse_position()),
+            },
             due: None,
-            rest: Some(window.mouse_position()),
-            left: None,
             projects: None,
             card: None,
             was_held: false,
@@ -144,14 +146,21 @@ impl ProjectCard {
 
     /// Closes the card until the pointer moves on the projects again.
     pub(crate) fn put_away(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
-        self.rest = Some(window.mouse_position());
-        self.show(Shown::Closed, cx);
+        let rest = Some(window.mouse_position());
+        self.show(Shown::Closed { rest }, cx);
+    }
+
+    /// Closes the card as its bar shows no projects, so it doesn't come
+    /// back, and take the keyboard, when the bar does.
+    pub(super) fn undrawn(&mut self) {
+        self.due = None;
+        self.shown = Shown::Closed { rest: None };
     }
 
     fn show(&mut self, shown: Shown, cx: &mut Context<'_, Self>) {
         self.due = None;
-        if self.shown != shown {
-            self.shown = shown;
+        let was = mem::replace(&mut self.shown, shown);
+        if mem::discriminant(&was) != mem::discriminant(&shown) {
             cx.notify();
         }
     }
@@ -160,10 +169,10 @@ impl ProjectCard {
         matches!(self.shown, Shown::Held(_))
     }
 
-    /// What of them the pointer is on, under no dialog or menu.
+    /// What the pointer is on: neither where a dialog or menu covers it.
     fn over(&self, window: &Window) -> Over {
         let on = |part: &Option<Hitbox>| part.as_ref().is_some_and(|part| part.is_hovered(window));
-        if self.shown == Shown::Hovered && on(&self.card) {
+        if matches!(self.shown, Shown::Hovered { .. }) && on(&self.card) {
             Over::Card
         } else if on(&self.projects) {
             Over::Projects
@@ -175,62 +184,62 @@ impl ProjectCard {
     /// The pointer moved.
     fn moved(&mut self, event: &MouseMoveEvent, window: &Window, cx: &mut Context<'_, Self>) {
         let at = event.position;
-        match (self.shown, self.over(window)) {
-            (Shown::Held(_), _) => {}
+        let stray = STRAY.to_pixels(window.rem_size());
+        let over = self.over(window);
+        match &mut self.shown {
+            Shown::Held(_) => {}
             // A drag that passes over is no look at the projects.
-            (Shown::Closed, Over::Projects) if event.pressed_button.is_none() => {
-                let stray = STRAY.to_pixels(window.rem_size());
-                let rests = |rest: Point<Pixels>| {
+            Shown::Closed { rest } if over == Over::Projects && event.pressed_button.is_some() => {
+                *rest = Some(at);
+                self.due = None;
+            }
+            Shown::Closed { rest } => {
+                let rests = rest.is_some_and(|rest| {
                     let moved = at - rest;
                     moved.x.abs() <= stray && moved.y.abs() <= stray
-                };
-                if !self.rest.is_some_and(rests) {
-                    self.rest = Some(at);
+                });
+                if over != Over::Projects {
+                    // What a click opened may cover them, where the pointer
+                    // stays until that is gone.
+                    if !rests || self.due.is_some() {
+                        *rest = None;
+                    }
+                    self.due = None;
+                } else if !rests {
+                    *rest = Some(at);
                     self.after(OPENS_AFTER, Self::rested, window, cx);
                 }
             }
-            (Shown::Closed, _) => {
-                self.rest = None;
-                self.due = None;
-            }
-            (Shown::Hovered, Over::Projects) => {
-                self.left = Some(at);
-                self.due = None;
-            }
-            (Shown::Hovered, Over::Card) => {
-                self.left = None;
-                self.due = None;
-            }
-            (Shown::Hovered, Over::Neither) => {
-                if self.due.is_none() || self.nears(at, window) {
-                    self.after(CLOSES_AFTER, Self::strayed, window, cx);
+            Shown::Hovered { left } => match over {
+                Over::Projects => {
+                    *left = Some(at);
+                    self.due = None;
                 }
-            }
+                Over::Card => {
+                    *left = None;
+                    self.due = None;
+                }
+                Over::Neither => {
+                    let nears = left
+                        .zip(self.card.as_ref())
+                        .is_some_and(|(left, card)| heads_for(left, card.bounds, at, stray));
+                    if nears || self.due.is_none() {
+                        self.after(CLOSES_AFTER, Self::strayed, window, cx);
+                    }
+                }
+            },
         }
     }
 
     /// The pointer left the window.
     fn exited(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         match self.shown {
-            Shown::Closed => {
-                self.rest = None;
-                self.due = None;
-            }
-            Shown::Hovered if self.due.is_none() => {
+            Shown::Closed { .. } => self.strayed(window, cx),
+            Shown::Hovered { .. } if self.due.is_none() => {
                 self.after(CLOSES_AFTER, Self::strayed, window, cx);
             }
-            Shown::Hovered | Shown::Held(_) => {}
+            Shown::Hovered { .. } | Shown::Held(_) => {}
         }
-    }
-
-    /// Whether a pointer that left the projects is still on its way to the
-    /// card at `at`: between the lines from where it left them to the
-    /// card's two upper corners.
-    fn nears(&self, at: Point<Pixels>, window: &Window) -> bool {
-        let (Some(left), Some(card)) = (self.left, &self.card) else {
-            return false;
-        };
-        heads_for(left, card.bounds, at, STRAY.to_pixels(window.rem_size()))
     }
 
     /// Runs `then` once `delay` is over, in place of what was due.
@@ -251,16 +260,14 @@ impl ProjectCard {
     /// covers them by now.
     fn rested(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
         self.due = None;
-        if self.over(window) == Over::Projects {
-            self.left = self.rest;
-            self.show(Shown::Hovered, cx);
+        if let (Shown::Closed { rest }, Over::Projects) = (self.shown, self.over(window)) {
+            self.show(Shown::Hovered { left: rest }, cx);
         }
     }
 
     /// The pointer has been off the projects and the card.
     fn strayed(&mut self, _: &Window, cx: &mut Context<'_, Self>) {
-        self.rest = None;
-        self.show(Shown::Closed, cx);
+        self.show(Shown::Closed { rest: None }, cx);
     }
 
     /// A button or finger went down, anywhere: a press on the projects is
@@ -349,15 +356,15 @@ impl Facts {
     /// assistive technology reads.
     fn lines(&self) -> Vec<Line> {
         let head = self.head.as_ref().map(|head| match head {
-            Head::Branch(name) => Line::new("branch", Lucide::GitBranch, name, "Branch"),
+            Head::Branch(name) => Line::new("branch", Lucide::GitBranch, name, Some("Branch")),
             Head::Detached(hash) => {
-                Line::new("commit", Lucide::GitCommitHorizontal, hash, "Commit")
+                Line::new("commit", Lucide::GitCommitHorizontal, hash, Some("Commit"))
             }
         });
         let place = match &self.place {
-            Where::Folder(path) => Line::new("place", Lucide::Folder, path, "Folder"),
-            Where::Worktree => Line::new("place", Lucide::FolderGit2, "Worktree", ""),
-            Where::NewWorktree => Line::new("place", Lucide::FolderGit2, "New worktree", ""),
+            Where::Folder(path) => Line::new("place", Lucide::Folder, path, Some("Folder")),
+            Where::Worktree => Line::new("place", Lucide::FolderGit2, "Worktree", None),
+            Where::NewWorktree => Line::new("place", Lucide::FolderGit2, "New worktree", None),
         };
         head.into_iter().chain([place]).collect()
     }
@@ -373,12 +380,15 @@ struct Line {
 impl Line {
     /// `kind` says what `text` is where the icon alone does, to assistive
     /// technology.
-    fn new(id: &'static str, icon: Lucide, text: &str, kind: &str) -> Self {
+    fn new(id: &'static str, icon: Lucide, text: &str, kind: Option<&str>) -> Self {
         Self {
             id,
             icon,
             text: text.to_owned().into(),
-            spoken: format!("{kind} {text}").trim().to_owned().into(),
+            spoken: match kind {
+                Some(kind) => format!("{kind} {text}").into(),
+                None => text.to_owned().into(),
+            },
         }
     }
 
@@ -424,73 +434,15 @@ const NAME_TOUCH_REMS: f32 = 2.;
 /// A line of the card's text, in rems.
 const LINE_REMS: f32 = 1.25;
 
-/// The projects at the head of the bar with their card.
-pub(super) struct WithCard {
+/// What the card shows, shared by its two hosts.
+#[derive(Clone, IntoElement)]
+pub(super) struct Body {
     pub(super) card: Entity<ProjectCard>,
     pub(super) facts: Vec<Facts>,
     /// The machine the session runs on, when it is worth naming.
     pub(super) machine: Option<MachineTag>,
-}
-
-/// What the card shows, shared by its two hosts.
-#[derive(Clone, IntoElement)]
-struct Body {
-    card: Entity<ProjectCard>,
-    facts: Vec<Facts>,
-    machine: Option<MachineTag>,
     /// What a click on the projects does.
-    click: Option<(ProjectClick, Go)>,
-}
-
-impl WithCard {
-    /// `projects`, as the bar draws them, showing the card; `click` is what
-    /// a click on them does.
-    pub(super) fn wrap(
-        self,
-        projects: AnyElement,
-        click: Option<(ProjectClick, Go)>,
-        cx: &App,
-    ) -> AnyElement {
-        let Self {
-            card,
-            facts,
-            machine,
-        } = self;
-        let shown = card.read(cx).shown;
-        let body = Body {
-            card: card.clone(),
-            facts,
-            machine,
-            click,
-        };
-        h_flex()
-            .id("title-project-card")
-            .test_support()
-            .relative()
-            // As tall as the bar, so the card hangs from its edge and the
-            // pointer finds it from anywhere in its height.
-            .h_full()
-            .min_w_0()
-            .on_click({
-                let card = card.clone();
-                move |_, window, cx| {
-                    if window.last_input_was_touch() {
-                        card.update(cx, ProjectCard::tapped);
-                    }
-                }
-            })
-            .child(follow_pointer(card.clone()))
-            .child(projects)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .bottom_0()
-                    .child(hovered(&card, &body, shown, cx))
-                    .child(held(card, body, shown, cx)),
-            )
-            .into_any_element()
-    }
+    pub(super) click: Option<(ProjectClick, Go)>,
 }
 
 /// Tells `card` where its projects are, laid over them, and what the
@@ -527,80 +479,6 @@ fn follow_pointer(card: Entity<ProjectCard>) -> impl IntoElement {
     .top_0()
     .left_0()
     .size_full()
-}
-
-/// The card for the pointer.
-fn hovered(card: &Entity<ProjectCard>, body: &Body, shown: Shown, cx: &App) -> impl IntoElement {
-    let content = (shown == Shown::Hovered).then(|| {
-        let card = card.clone();
-        // The gap is the card's too, so a pointer can stop in it.
-        div()
-            .relative()
-            .pt(GAP)
-            .child(
-                canvas(
-                    move |bounds, window, cx| {
-                        let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
-                        card.update(cx, |card, _| card.card = Some(hitbox));
-                    },
-                    |_, (), _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .child(
-                v_flex()
-                    .id("content")
-                    .tab_group()
-                    .popover_style(cx)
-                    .p_3()
-                    .child(body.clone()),
-            )
-    });
-    let popup = Popup::new("project-card-hovered", HangPoint).anchor(Anchor::TopLeft);
-    match content {
-        Some(content) => popup.content(content),
-        None => popup,
-    }
-}
-
-/// The card held open, hung where the pointer's is.
-fn held(card: Entity<ProjectCard>, body: Body, shown: Shown, cx: &App) -> impl IntoElement {
-    let first = body.has_button().then(|| card.read(cx).first.clone());
-    Popover::new("project-card-held")
-        .anchor(Anchor::TopLeft)
-        .open(matches!(shown, Shown::Held(_)))
-        .on_open_change(move |&open, window, cx| {
-            if !open {
-                card.update(cx, |card, cx| card.put_away(window, cx));
-            }
-        })
-        .when_some(first, |popover, first| popover.track_focus(&first))
-        .trigger(HangPoint)
-        .content(move |_, _, _| body.clone())
-}
-
-/// The point the card hangs from. Kit's Popover takes only a selectable
-/// trigger, and this one is never clicked.
-#[derive(IntoElement)]
-struct HangPoint;
-
-impl Selectable for HangPoint {
-    fn selected(self, _: bool) -> Self {
-        self
-    }
-
-    fn is_selected(&self) -> bool {
-        false
-    }
-}
-
-impl RenderOnce for HangPoint {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        div()
-    }
 }
 
 impl RenderOnce for Body {
@@ -664,13 +542,95 @@ impl RenderOnce for Body {
 }
 
 impl Body {
+    /// `projects`, as the bar draws them, showing the card.
+    pub(super) fn wrap(self, projects: AnyElement, cx: &App) -> AnyElement {
+        let shown = self.card.read(cx).shown;
+        let card = self.card.clone();
+        h_flex()
+            .id("title-project-card")
+            .test_support()
+            .relative()
+            // As tall as the bar, so the card hangs from its edge and the
+            // pointer finds it from anywhere in its height.
+            .h_full()
+            .min_w_0()
+            .on_click(move |_, window, cx| {
+                if window.last_input_was_touch() {
+                    card.update(cx, ProjectCard::tapped);
+                }
+            })
+            .child(follow_pointer(self.card.clone()))
+            .child(projects)
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .bottom_0()
+                    .child(self.hovered(shown, cx))
+                    .child(self.held(shown, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The card for the pointer.
+    fn hovered(&self, shown: Shown, cx: &App) -> impl IntoElement {
+        let content = matches!(shown, Shown::Hovered { .. }).then(|| {
+            let card = self.card.clone();
+            // The gap is the card's too, so a pointer can stop in it.
+            div()
+                .relative()
+                .pt(GAP)
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                            card.update(cx, |card, _| card.card = Some(hitbox));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+                .child(
+                    v_flex()
+                        .id("content")
+                        .tab_group()
+                        .popover_style(cx)
+                        .p_3()
+                        .child(self.clone()),
+                )
+        });
+        Popup::new("project-card-hovered", HangPoint)
+            .anchor(Anchor::TopLeft)
+            .when_some(content, Popup::content)
+    }
+
+    /// The card held open, hung where the pointer's is.
+    fn held(&self, shown: Shown, cx: &App) -> impl IntoElement {
+        let first = self.has_button().then(|| self.card.read(cx).first.clone());
+        let (card, body) = (self.card.clone(), self.clone());
+        Popover::new("project-card-held")
+            .anchor(Anchor::TopLeft)
+            .open(matches!(shown, Shown::Held(_)))
+            .on_open_change(move |&open, window, cx| {
+                if !open {
+                    card.update(cx, |card, cx| card.put_away(window, cx));
+                }
+            })
+            .when_some(first, |popover, first| popover.track_focus(&first))
+            .trigger(HangPoint)
+            .content(move |_, _, _| body.clone())
+    }
+
     fn has_button(&self) -> bool {
         self.facts.iter().any(|facts| facts.page.is_some())
     }
 
     fn machine_line(&self, cx: &App) -> Option<AnyElement> {
         let machine = self.machine.as_ref()?;
-        let line = Line::new("machine", machine.icon.lucide(), &machine.label, "On");
+        let line = Line::new("machine", machine.icon.lucide(), &machine.label, Some("On"));
         Some(line.render("project-card", cx))
     }
 
@@ -733,11 +693,6 @@ fn name_line(facts: &Facts, height: f32, open: Option<Button>) -> impl IntoEleme
                 .child(facts.name.clone()),
         )
         .children(open)
-}
-
-/// A new bar's card, closed.
-pub(crate) fn project_card(window: &Window, cx: &mut App) -> Entity<ProjectCard> {
-    cx.new(|cx| ProjectCard::new(window, cx))
 }
 
 #[cfg(test)]

@@ -41,7 +41,11 @@ impl RhoApp {
 
     /// The card of the projects in the title bar on screen, if it names any.
     pub(super) fn project_card(&self, cx: &App) -> Option<Entity<ProjectCard>> {
-        if self.limits.is_some() {
+        let onboarding = self.onboarding.read(cx);
+        let set_up = self
+            .pane_machine(cx)
+            .is_none_or(|machine| onboarding.journey(&machine).is_none());
+        if self.limits.is_some() || !set_up {
             return None;
         }
         match &self.pane {

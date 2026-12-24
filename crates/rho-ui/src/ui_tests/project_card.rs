@@ -62,7 +62,16 @@ fn open(
         is_visible(window, row.clone())
     });
     ui.act(|window, cx| window.click(row, cx));
-    ui.wait_for_label(NAMES, names);
+    // The names are the folders' until the repositories are read. Leaves
+    // the clock alone, whose next read would count as another.
+    ui.wait_until("the projects, read", |window, cx, app| {
+        let heading = window.try_find(NAMES);
+        heading.is_some_and(|element| element.label() == Some(names))
+            && app.active_session().is_some_and(|view| {
+                let projects = view.read(cx).projects(cx);
+                projects.iter().any(|project| project.head().is_some())
+            })
+    });
     ui.settle();
     ui
 }
@@ -233,6 +242,9 @@ fn the_card_stays_away_from_a_pointer_passing_by() {
     ui.settle();
     assert!(!has_card(&mut ui), "a drag rests on them");
     ui.act(|window, cx| window.pointer_up(names, MouseButton::Left, cx));
+    point_at(&mut ui, names + point(px(1.), px(0.)), None);
+    ui.settle();
+    assert!(!has_card(&mut ui), "nor as it is let go");
 }
 
 /// A click on the projects starts a session with the card open or about to,
@@ -253,7 +265,6 @@ fn a_click_on_the_projects_is_no_look_at_them() {
             window.pointer_up(names, MouseButton::Left, cx);
         });
         wait_for_new_session(&mut ui);
-        ui.settle();
         assert!(!has_card(&mut ui), "the card was open: {card}");
         close_project_window(&mut ui);
         ui.act(|window, cx| window.click("session-local-one", cx));
@@ -314,11 +325,7 @@ fn the_keyboard_opens_the_card_and_gets_its_place_back() {
 #[test]
 fn a_tap_opens_the_card_which_offers_the_click() {
     let mut ui = one_project("project-card-touch");
-    ui.act(|window, cx| {
-        window.resize(size(px(390.), px(800.)));
-        window.bounds_changed(cx);
-    });
-    ui.settle();
+    scale_window(&mut ui, 100, (390., 800.));
     ui.settle();
     let names = SharedString::from(NAMES);
     for open in [true, false, true] {
@@ -412,10 +419,7 @@ fn a_drafts_card_names_no_branch_of_a_worktree_to_come() {
     close_project_window(&mut ui);
     ui.settle();
     for (choice, expected) in [
-        (
-            "Local",
-            &["Branch main", "Folder ~/code/rho-ui"][..],
-        ),
+        ("Local", &["Branch main", "Folder ~/code/rho-ui"][..]),
         ("New worktree", &["New worktree"]),
     ] {
         ui.click("project-checkout");
@@ -426,6 +430,46 @@ fn a_drafts_card_names_no_branch_of_a_worktree_to_come() {
         assert_eq!(says(&mut ui, 0).0, expected, "{choice}");
     }
     shots(&mut ui, "draft");
+}
+
+/// A draft's click opens the project window over the projects; the card
+/// doesn't show after it for a pointer that stayed, give or take a tremble.
+#[test]
+fn a_draft_shows_no_card_it_was_not_asked_for() {
+    let mut ui = one_project("project-card-unasked");
+    ui.click("title-project");
+    wait_for_new_session(&mut ui);
+    close_project_window(&mut ui);
+    let names = ui.bounds_of(NAMES).center();
+    point_at(&mut ui, names, None);
+    ui.act(|window, cx| {
+        window.pointer_down(names, MouseButton::Left, cx);
+        window.pointer_up(names, MouseButton::Left, cx);
+    });
+    ui.settle();
+    point_at(&mut ui, names + point(px(1.), px(0.)), None);
+    close_project_window(&mut ui);
+    point_at(&mut ui, names, None);
+    ui.settle();
+    assert!(!has_card(&mut ui), "the pointer stayed");
+}
+
+/// A card held open goes with the projects as the bar runs out of room, and
+/// doesn't come back by itself with them.
+#[test]
+fn a_held_card_goes_with_a_bar_too_narrow_for_it() {
+    let mut ui = two_projects("project-card-narrow");
+    ui.focus_composer();
+    ui.act(|window, cx| window.press("secondary-i", cx));
+    ui.settle();
+    assert!(has_card(&mut ui));
+    for width in [120., 1200.] {
+        scale_window(&mut ui, 100, (width, 800.));
+        ui.settle();
+        ui.settle();
+        assert_eq!(shows(&mut ui, NAMES), width > 1000., "{width}");
+        assert!(!has_card(&mut ui), "{width}");
+    }
 }
 
 /// The branch a turn switched to shows as the turn ends, with one read, and
@@ -477,7 +521,6 @@ fn a_branch_switched_in_a_turn_shows_as_it_ends() {
         checkout(ui.fake(), "rho-ui", name);
         end(&mut ui);
     }
-    assert_eq!(ui.fake().waiting(Answers::Repos), 1, "the others wait");
     ui.fake().release(Answers::Repos);
     branch(&mut ui, "feat/three");
     assert_eq!(ui.fake().repo_reads(), before + 3);

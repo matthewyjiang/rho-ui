@@ -54,9 +54,9 @@ mod fit;
 mod project_card;
 
 pub(crate) use fit::{Step, TitleFit};
-pub(crate) use project_card::{project_card, ProjectCard};
+pub(crate) use project_card::ProjectCard;
 
-use project_card::{Facts, WithCard};
+use project_card::{Body, Facts};
 
 /// The height of the window's top row, in rems: this bar, and the
 /// sidebar's top row beside it, so the two line up and grow with the UI
@@ -138,8 +138,9 @@ struct Path {
     /// The projects' badges and names; `None` while the pane names none,
     /// as a lead's before it has any.
     project: Option<Project>,
-    /// What shows the projects' card, and the machine it names.
-    card: Option<(Entity<ProjectCard>, Option<MachineTag>)>,
+    /// The projects' card, and the machine it names.
+    card: Entity<ProjectCard>,
+    machine: Option<MachineTag>,
     /// What a click on the project does, and what it is called; without
     /// it, the project is text.
     on_project: Option<(ProjectClick, Go)>,
@@ -155,8 +156,6 @@ struct Path {
 /// The projects at the head of the bar.
 struct Project {
     stack: ProjectStack,
-    /// How many there are, which the stack's width follows.
-    count: usize,
     names: SharedString,
     /// What their card says of each.
     facts: Vec<Facts>,
@@ -166,8 +165,13 @@ struct Project {
 
 impl TitleBar {
     /// A bar reading `projects / title`, or `title` alone with no
-    /// `projects`.
-    pub(crate) fn new(projects: &[&Workspace], title: impl Into<SharedString>) -> Self {
+    /// `projects`, whose `card` names `machine`.
+    pub(crate) fn new(
+        projects: &[&Workspace],
+        title: impl Into<SharedString>,
+        card: &Entity<ProjectCard>,
+        machine: Option<MachineTag>,
+    ) -> Self {
         let first = projects.first();
         Self {
             back: None,
@@ -175,12 +179,12 @@ impl TitleBar {
                 project: first.map(|first| Project {
                     stack: ProjectStack::new("title-projects", projects, rems(BADGE_REMS))
                         .untipped(),
-                    count: projects.len(),
                     names: project_stack::names(projects, Naming::Short),
                     facts: projects.iter().copied().map(Facts::of).collect(),
                     first: first.short_name.clone(),
                 }),
-                card: None,
+                card: card.clone(),
+                machine,
                 on_project: None,
                 parents: Vec::new(),
                 title: title.into(),
@@ -190,12 +194,6 @@ impl TitleBar {
             tools: Vec::new(),
             fit: None,
         }
-    }
-
-    /// Shows the projects' card as `card` says, naming `machine`.
-    pub(crate) fn card(mut self, card: Entity<ProjectCard>, machine: Option<MachineTag>) -> Self {
-        self.path.card = Some((card, machine));
-        self
     }
 
     /// Says in the card that the session will start in a new worktree of
@@ -370,6 +368,7 @@ impl Path {
         let Self {
             project,
             card,
+            machine,
             on_project,
             parents,
             title,
@@ -403,8 +402,19 @@ impl Path {
                     .child(shorten(&label));
                 [step.into_any_element(), slash().into_any_element()]
             });
-        let project = project.map(|project| project_step(project, on_project, card, line, cx));
-        let has_project = project.is_some();
+        let project = project.filter(|_| shown);
+        if project.is_none() {
+            card.update(cx, |card, _| card.undrawn());
+        }
+        let project = project.map(|project| {
+            let body = Body {
+                card,
+                facts: project.facts,
+                machine,
+                click: on_project,
+            };
+            project_step(project.stack, project.names, &project.first, body, line, cx)
+        });
         h_flex()
             .relative()
             .flex_1()
@@ -412,13 +422,13 @@ impl Path {
             .overflow_hidden()
             .h_full()
             .gap_3()
-            .when(has_project && shown, |bar| {
+            .when_some(project, |bar, project| {
                 bar.child(
                     h_flex()
                         .flex_shrink(GIVES_WAY_HARDER)
                         .h_full()
                         .when_some(project_least, Styled::min_w)
-                        .children(project),
+                        .child(project),
                 )
                 .child(slash())
             })
@@ -621,25 +631,19 @@ enum ProjectClick {
     Change,
 }
 
-/// The projects at the head of the bar: the same text with or without a
-/// click, so the bar reads alike in every pane; with `go`, a link, as the
-/// steps after it are.
+/// The projects at the head of the bar, with their card: the same text
+/// with or without a click, so the bar reads alike in every pane; with one,
+/// a link, as the steps after it are.
 fn project_step(
-    project: Project,
-    go: Option<(ProjectClick, Go)>,
-    card: Option<(Entity<ProjectCard>, Option<MachineTag>)>,
+    stack: ProjectStack,
+    names: SharedString,
+    first: &SharedString,
+    body: Body,
     line: IconLine,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
-    let Project {
-        stack,
-        names,
-        facts,
-        first,
-        ..
-    } = project;
     let step = h_flex()
         .min_w_0()
         .gap_2()
@@ -658,16 +662,7 @@ fn project_step(
                 .test_support()
                 .aria_label(names),
         );
-    let with_card = card.map(|(card, machine)| {
-        let with_card = WithCard {
-            card,
-            facts,
-            machine,
-        };
-        (with_card, go.clone())
-    });
-    let has_card = with_card.is_some();
-    let step = match go {
+    let step = match body.click.clone() {
         Some((click, go)) => step
             .id("title-project")
             .test_support()
@@ -680,17 +675,14 @@ fn project_step(
             // A finger can't hover: its tap opens the card, which offers
             // what a click does.
             .on_click(move |_, window, cx| {
-                if !(has_card && window.last_input_was_touch()) {
+                if !window.last_input_was_touch() {
                     go(window, cx);
                 }
             })
             .into_any_element(),
         None => step.into_any_element(),
     };
-    match with_card {
-        Some((with_card, go)) => with_card.wrap(step, go, cx),
-        None => step,
-    }
+    body.wrap(step, cx)
 }
 
 /// `text` in `line`, cut with an ellipsis where the bar has no room for
@@ -707,7 +699,7 @@ impl Project {
     /// Its badges overlapped, and the stub of its names after them
     /// (`gap_2`).
     fn least(&self) -> Rems {
-        let badges = project_stack::stacked_width(self.count, rems(BADGE_REMS));
+        let badges = project_stack::stacked_width(self.facts.len(), rems(BADGE_REMS));
         Rems(badges.0 + 0.5 + Keeps::of(&self.names, STUB_CHARS).width().0)
     }
 }

@@ -44,6 +44,7 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod hang_point;
 mod held_menu;
 mod in_view;
 mod input_card;

@@ -19,6 +19,7 @@ use std::{
 
 use gpui_kit::{App, Context, Entity, SharedString, Task};
 use rho_ui_core::{platform, Daemon, Host, Shells};
+use web_time::Instant;
 
 use crate::{
     badge::Mark,
@@ -146,8 +147,7 @@ impl Workspace {
 
     /// Takes what a fresh read of its repository says.
     fn set_repo(&mut self, repo: Repo, style: PathStyle) {
-        let in_git = repo.head.is_some() || repo.origin.is_some();
-        self.worktree = in_git && !style.under(&self.place.path, &repo.root);
+        self.worktree = !style.under(&self.place.path, &repo.root);
         self.name = repo.name.clone().into();
         self.short_name = repo.short_name().to_owned().into();
         self.initials = repo.initials().into();
@@ -266,6 +266,13 @@ struct Hosted {
     forges: Result<Host, NoHost>,
 }
 
+/// A call that reads repositories.
+struct Read {
+    /// Of these workspaces.
+    of: Vec<usize>,
+    since: Instant,
+}
+
 /// Every workspace seen so far. Only ever appended to, so callers hold
 /// indices instead of paths.
 pub(crate) struct Workspaces {
@@ -282,8 +289,8 @@ pub(crate) struct Workspaces {
     /// at its end: a session list names many at once, which one call to
     /// their machine's daemon reads.
     pending: Vec<usize>,
-    /// The workspaces of each read under way, one for each call.
-    under_way: Vec<Vec<usize>>,
+    /// The reads under way, one for each call.
+    under_way: Vec<Read>,
     /// Those of them to read once more after it; see [`Self::refresh`].
     again: Vec<usize>,
     _reread: Task<()>,
@@ -633,12 +640,17 @@ impl Workspaces {
     /// Reads the repositories of `indices` again, as a turn that worked in
     /// them ended and may have switched their branch. Those a read is under
     /// way for wait for it, as it may have looked before the switch, and are
-    /// then read once more, however often they were asked for meanwhile.
+    /// then read once more, however often they were asked for meanwhile. A
+    /// read with no answer for as long as [`REREAD`], as of a folder on a
+    /// network drive that is gone, is waited for no more.
     pub(crate) fn refresh(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
+        let now = cx.background_executor().now();
+        self.under_way
+            .retain(|read| now.duration_since(read.since) < REREAD);
         let (wait, free): (Vec<_>, Vec<_>) = indices
             .iter()
             .copied()
-            .partition(|ix| self.under_way.iter().flatten().any(|read| read == ix));
+            .partition(|ix| self.under_way.iter().any(|read| read.of.contains(ix)));
         self.again.extend(wait);
         self.read(&free, cx);
     }
@@ -646,7 +658,7 @@ impl Workspaces {
     /// Takes the read of `indices` as over, and reads those of them asked
     /// for since it began.
     fn read_over(&mut self, indices: &[usize], cx: &mut Context<'_, Self>) {
-        if let Some(read) = self.under_way.iter().position(|read| read == indices) {
+        if let Some(read) = self.under_way.iter().position(|read| read.of == indices) {
             self.under_way.swap_remove(read);
         }
         let mut again = std::mem::take(&mut self.again);
@@ -689,7 +701,10 @@ impl Workspaces {
                 .iter()
                 .map(|file| (*file).to_owned())
                 .collect();
-            self.under_way.push(indices.clone());
+            self.under_way.push(Read {
+                of: indices.clone(),
+                since: cx.background_executor().now(),
+            });
             cx.spawn(async move |this, cx| {
                 let read = host.repos(&dirs, candidates).await;
                 let _ = this.update(cx, |this, cx| {

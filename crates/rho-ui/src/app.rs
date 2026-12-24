@@ -4130,12 +4130,16 @@ impl RhoApp {
                 SessionEvent::Saved => {
                     if matches!(&this.pane, Pane::Session(active) if active == view) {
                         this.remember_session(cx);
-                        let folders = view.read(cx).folders(cx);
-                        this.workspaces
-                            .update(cx, |workspaces, cx| workspaces.refresh(&folders, cx));
                     }
                     if !view.read(cx).is_side() {
                         this.sessions_changed(&view.read(cx).key().machine, cx);
+                    }
+                }
+                SessionEvent::TurnEnded => {
+                    if matches!(&this.pane, Pane::Session(active) if active == view) {
+                        let folders = view.read(cx).folders(cx);
+                        this.workspaces
+                            .update(cx, |workspaces, cx| workspaces.refresh(&folders, cx));
                     }
                 }
                 SessionEvent::OpenSubagent { session, title } => {
