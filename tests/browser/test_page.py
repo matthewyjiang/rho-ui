@@ -483,8 +483,66 @@ def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
 
     page.composes_on("start", "b")
     page.tap("browser-keyboard")
+    page.frame()
     page.composes_on("bc", "end", "start", "go", "end")
     typed("mat", "s3", "next", "la", "go")
+
+
+@pytest.mark.parametrize("browser", ["Safari", "Chromium"])
+def test_a_word_half_composed_stays_out_of_the_next_field(page, browser):
+    open_session(page)
+    if browser == "Safari":
+        page.composes_on("start", "sec")
+    else:
+        page.compose("sec")
+    page.wait("the word", lambda: page.value("composer") == "sec")
+    page.press("Mod+Shift+f")
+    page.wait("the search", lambda: page.value("dialog") == "")
+    if browser == "Safari":
+        page.composes_on("secret", "end")
+    else:
+        # The composition is over once the text box holds the search's text.
+        page.wait("the word to end", lambda: page.boxed() == "")
+    page.insert("y")
+    page.wait("the letter", lambda: "y" in page.value("dialog"))
+    assert page.value("dialog") == "y"
+    assert page.value("composer") == "sec"
+
+
+def test_a_word_half_composed_stays_out_of_the_next_file(page, machine):
+    for name in ("one", "two"):
+        (machine.folder / f"{name}.txt").write_text(name)
+
+    def show(name, text):
+        page.click(f"files-entry-{name}.txt")
+        page.wait(name, lambda: page.value("files-text") == text)
+        left, top, *_ = page.wait_still("its text", lambda: page.find("files-text"))["box"]
+        page.tab.mouse.click(left + 150, top + 12)
+        page.frame()
+
+    open_session(page, "files")
+    show("one", "one")
+    page.wait("the caret", lambda: page.boxed() == "one" and page.caret() == 3)
+    page.composes_on("start", "mat")
+    page.wait("the word", lambda: page.value("files-text") == "onemat")
+    show("two", "two")
+    page.composes_on("matt", "end")
+    page.insert("x")
+    page.wait("the letter", lambda: "x" in page.value("files-text"))
+    assert page.value("files-text") == "twox"
+    show("one", "onemat")
+
+
+@pytest.mark.parametrize("computer", ["ipad"], indirect=True)
+def test_a_word_begun_with_no_field_in_use_goes_on_in_the_message(page):
+    page.tap("session-local-tally")
+    page.wait("the session", lambda: page.says("Done."))
+    # From a keyboard of its own: the message box takes the focus as it begins.
+    page.composes_on("start", "k")
+    page.wait("the message box", page.keyboard_is_up)
+    page.frame()
+    page.composes_on("ka", "end")
+    page.wait("the word", lambda: page.value("composer") == "ka")
 
 
 def test_a_page_connects_again_after_its_server_was_lost(network, page, daemon):

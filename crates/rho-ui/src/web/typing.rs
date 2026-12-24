@@ -8,7 +8,9 @@
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{App, KeyDownEvent, Keystroke, Modifiers, PlatformInput, Window};
+use gpui_kit::{
+    App, Global, KeyDownEvent, Keystroke, Modifiers, PlatformInput, WeakFocusHandle, Window,
+};
 use wasm_bindgen::{closure::Closure, JsCast as _};
 
 use crate::keys::Composing;
@@ -24,6 +26,40 @@ pub(super) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// What had the focus when the page last heard of it.
+struct Focused(Option<WeakFocusHandle>);
+
+impl Global for Focused {}
+
+/// Tells the page when the focus has moved, for `web/index.html` to end a word
+/// half composed: GPUI would have it go on in the next field. Called as the app
+/// draws, which it does after each move.
+pub(crate) fn follow_focus(window: &Window, cx: &mut App) {
+    // Once drawn, as a view may take the focus as it draws, and the field
+    // that lost it has then kept what it had of the word.
+    window.defer(cx, |window, cx| {
+        if !note_focus(window, cx) {
+            return;
+        }
+        if let Some((page, moved)) = web_sys::window().zip(web_sys::Event::new("rho:field").ok()) {
+            let _ = page.dispatch_event(&moved);
+        }
+    });
+}
+
+/// Notes what has the focus, and says whether that is news. Noted ahead of
+/// [`follow_focus`], a move leaves a word half composed to go on there.
+pub(super) fn note_focus(window: &Window, cx: &mut App) -> bool {
+    let focused = window.focused(cx).map(|handle| handle.downgrade());
+    let moved = cx
+        .try_global::<Focused>()
+        .is_none_or(|last| last.0 != focused);
+    if moved {
+        cx.set_global(Focused(focused));
+    }
+    moved
 }
 
 /// Gives the app one Enter for one press, the one it gets on macOS, in

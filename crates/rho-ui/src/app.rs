@@ -4827,14 +4827,21 @@ impl RhoApp {
                 this.sidebar.read(cx).save_width();
             }))
     }
+
+    /// Tells the sidebar and the right panel what the window has room for.
+    fn set_room(&self, fits: Room, cx: &mut Context<'_, Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
+        PanelLayout::set_room(fits, cx);
+    }
 }
 
 impl Render for RhoApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        #[cfg(target_family = "wasm")]
+        crate::web::follow_focus(window, cx);
         let fits = Room::of(window);
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_room(fits, cx));
-        PanelLayout::set_room(fits, cx);
+        self.set_room(fits, cx);
         let root = self
             .action_root(cx)
             .relative()
