@@ -114,7 +114,7 @@ fn a_change_made_elsewhere_is_heard_of() {
             .expect("the fake daemon answers the handshake");
         daemon.shared_setup().await.expect("the fake reads");
         fake.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
-        let heard = events.next().await;
+        let heard = events.recv().await;
         assert!(
             matches!(heard, Some(DaemonEvent::SharedSetupChanged)),
             "{heard:?}"
