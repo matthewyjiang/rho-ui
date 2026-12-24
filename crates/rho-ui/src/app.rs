@@ -186,8 +186,8 @@ pub(crate) const REPLACE_WAIT: Duration = DAEMON_RESTART_TIMEOUT;
 /// without a word: as when it crashes, or something killed it.
 pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 
-/// How the app reaches a remote machine; `None` for one it can't.
-pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
+/// How the app reaches a remote machine.
+pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Targets>;
 
 /// Add machine probes the same target that the saved entry would use.
 pub(crate) struct ProbeRemote(pub(crate) RemoteTargets);
@@ -227,8 +227,7 @@ pub(crate) struct LaunchConfig {
     pub(crate) connecting: Option<RemoteHandle<link::Connected>>,
     /// How to reach a remote machine's: [`RemoteMachine::targets`],
     /// except in tests, which reach fake daemons, and in a browser, which
-    /// reaches it through the server ([`RemoteMachine::server_targets`]);
-    /// `None` for one it can't reach, which isn't listed.
+    /// reaches it through the server ([`RemoteMachine::server_targets`]).
     pub(crate) remote: RemoteTargets,
     /// Where the bridge machines' tokens are kept: the OS keychain, except
     /// in tests.
@@ -250,16 +249,16 @@ impl LaunchConfig {
             rho: self.local.rho.clone(),
             clone_folder: settings.local_clone_folder.clone().into(),
         };
-        let remote = settings.machines.iter().filter_map(|remote| {
-            let Targets { daemon, rho } = (self.remote)(remote)?;
-            Some(Machine {
+        let remote = settings.machines.iter().map(|remote| {
+            let Targets { daemon, rho } = (self.remote)(remote);
+            Machine {
                 id: remote.id(),
                 label: remote.shown_label().into(),
                 icon: settings.icon(&remote.id()),
                 target: daemon,
                 rho,
                 clone_folder: remote.clone_folder.clone().into(),
-            })
+            }
         });
         std::iter::once(local).chain(remote).collect()
     }
@@ -865,6 +864,7 @@ impl RhoApp {
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
         cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
+        crate::machines::PageServer::note(&launch.local.daemon, cx);
     }
 
     /// Follows rho-ui's own update, and each machine's Rho's with it.

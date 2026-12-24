@@ -58,27 +58,17 @@ impl From<bool> for HookTrust {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Reach {
     /// Its bridge, which runs in an environment of its own.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a browser reaches daemons through `rho-ui serve`")
-    )]
     Bridge,
     /// A socket, or ssh to one.
     Direct,
 }
 
 impl Reach {
-    #[cfg(not(target_family = "wasm"))]
     fn of(daemon: &Daemon) -> Self {
         match daemon.wire {
             Some(_) => Self::Bridge,
             None => Self::Direct,
         }
-    }
-
-    #[cfg(target_family = "wasm")]
-    fn of(_: &Daemon) -> Self {
-        Self::Direct
     }
 }
 

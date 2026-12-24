@@ -10,6 +10,9 @@
 //! A pairing string of rho 3.12's one-time code ([`BridgePaste::Code`])
 //! is redeemed on the bridge for this device's own token ([`token_of`]),
 //! which is then kept as a pasted one is.
+//!
+//! In a browser, the page's server does all of this with the code a person
+//! pastes, and keeps the token ([`PageServer`]).
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -25,14 +28,22 @@ use gpui_kit::{
     Styled as _, Subscription, Task, WeakEntity, Window,
 };
 use rho_ui_core::{
+    server::{
+        wire::{LinkedAsk, LinkedProblem},
+        LinkedError,
+    },
     BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, KeychainError, LocalNetwork,
     PairingCode,
 };
 
 use super::rows::Row;
 use super::{change_machine, list, Field, Reached, SettingsView, CONTROL_REMS};
+use crate::code_spans;
 use crate::keys::in_page;
-use crate::machines::{self, token, DaemonAction, MachineId, MachineStatus, Machines, Reach};
+use crate::machines::{
+    self, keychain_note, keychain_server, local_label, no_token, token, DaemonAction, MachineId,
+    MachineStatus, Machines, PageServer, Reach,
+};
 use crate::settings::Settings;
 use crate::sign_in::key_box;
 use crate::web_gaps::Gap;
@@ -45,6 +56,9 @@ pub(super) struct BridgeFields {
     followed: BridgeAddress,
     /// Why the address typed can't be one, once applied.
     address_problem: Option<SharedString>,
+    /// Why a page's server didn't trust this network. It stands while that
+    /// is the network in the way.
+    trust_problem: Option<(LocalNetwork, SharedString)>,
     /// A new pairing string, or token alone, while the box is open.
     token: Entity<InputState>,
     /// The box is open for a new token, though the bridge took the one
@@ -78,7 +92,7 @@ impl Unkept {
     /// The token `code` got, if the keychain didn't keep it.
     #[cfg_attr(
         target_family = "wasm",
-        expect(dead_code, reason = "a browser redeems no code")
+        expect(dead_code, reason = "a page's server redeems its codes")
     )]
     fn token(&self, address: &BridgeAddress, code: &PairingCode) -> Option<BridgeToken> {
         self.0
@@ -148,7 +162,7 @@ pub(super) fn pair_and_keep(
                 unkept: Unkept::default(),
             },
             Err(why) => Paired {
-                note: Some(Note::says(keychain_note(&why))),
+                note: Some(Note::says(keychain_note(&why, None))),
                 unkept: Unkept::redeemed(&paste, token),
             },
         }
@@ -169,7 +183,15 @@ impl BridgeFields {
         let address = token::typed(id, cx).unwrap_or(address).clone();
         let address =
             cx.new(|cx| InputState::new(window, cx).default_value(address.as_str().to_owned()));
-        let token = key_box("Pairing string", window, cx);
+        let token = key_box(
+            if in_page(cx) {
+                "Pairing code"
+            } else {
+                "Pairing string"
+            },
+            window,
+            cx,
+        );
         let (address_id, token_id) = (id.clone(), id.clone());
         subscriptions.push(cx.subscribe_in(
             &address,
@@ -202,6 +224,7 @@ impl BridgeFields {
             address,
             followed,
             address_problem: None,
+            trust_problem: None,
             token,
             replacing: false,
             token_problem: None,
@@ -268,7 +291,7 @@ impl SettingsView {
             .iter_mut()
             .find(|fields| fields.id == *machine)
             .and_then(|fields| match &mut fields.reached {
-                Reached::Bridge(bridge) => Some(bridge),
+                Reached::Bridge(bridge) => Some(bridge.as_mut()),
                 Reached::Ssh { .. } => None,
             })
     }
@@ -327,6 +350,9 @@ impl SettingsView {
     /// string's can't be another machine's. A code is redeemed for the token
     /// first, at that address, crossing the networks the machine trusts.
     fn save_token(&mut self, machine: &MachineId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if in_page(cx) {
+            return self.renew_on_server(machine, None, window, cx);
+        }
         let Some((there, trusted)) = reached_at(machine, cx) else {
             return;
         };
@@ -380,6 +406,93 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// [`Self::save_token`] in a page, whose server redeems the code pasted
+    /// for `machine` and keeps its token, with `ws://` crossing `trust` too.
+    fn renew_on_server(
+        &mut self,
+        machine: &MachineId,
+        trust: Option<LocalNetwork>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(fields) = self.bridge_fields(machine) else {
+            return;
+        };
+        let Some(Ok(paste)) = read_paste(&fields.token, cx) else {
+            return;
+        };
+        if fields.keeping.is_some() {
+            return;
+        }
+        if !matches!(paste, BridgePaste::Code { .. }) {
+            fields.token_problem = Some(problem_note(&LinkedProblem::NotACode, None));
+            cx.notify();
+            return;
+        }
+        let ask = LinkedAsk::Renew {
+            id: machine.clone(),
+            pairing: fields.token.read(cx).value().to_string(),
+            trust,
+        };
+        let Some(asked) = PageServer::ask(ask, cx) else {
+            return;
+        };
+        fields.token_problem = None;
+        let (machine, input) = (machine.clone(), fields.token.clone());
+        fields.keeping = Some(cx.spawn_in(window, async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let note = answer.as_ref().err().map(|why| match why {
+                    LinkedError::Problem(LinkedProblem::Duplicate) => {
+                        Note::says("Another machine is at that address.")
+                    }
+                    why => linked_note(why, cx),
+                });
+                let ok = note.is_none();
+                if let Some(fields) = this.bridge_fields(&machine) {
+                    fields.keeping = None;
+                    fields.replacing &= !ok;
+                    fields.token_problem = note;
+                }
+                if ok {
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                    machines::ask(&this.machine_list, DaemonAction::Connect(machine), cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
+    /// The user trusts `network`, which `machine`'s `ws://` crosses now
+    /// ([`trust_network`]). In a page, its server notes that, and the page
+    /// connects again.
+    fn trust_for_address(machine: &MachineId, network: &LocalNetwork, cx: &mut Context<'_, Self>) {
+        let ask = LinkedAsk::Trust {
+            id: machine.clone(),
+            network: network.clone(),
+        };
+        let Some(asked) = PageServer::ask(ask, cx) else {
+            trust_network(machine, network, cx);
+            cx.notify();
+            return;
+        };
+        let (machine, network) = (machine.clone(), network.clone());
+        cx.spawn(async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update(cx, |this, cx| {
+                let problem = answer.err().map(|why| linked_note(&why, cx).text);
+                if let Some(fields) = this.bridge_fields(&machine) {
+                    fields.trust_problem = problem.map(|why| (network, why));
+                }
+                // Refused too: its server may be on another network by now.
+                machines::ask(&this.machine_list, DaemonAction::Connect(machine), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// The user trusts `network`, which the code pasted for `machine` would
     /// cross: the machine trusts it from now on, and Save goes again.
     fn trust_for_token(
@@ -389,6 +502,9 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if in_page(cx) {
+            return self.renew_on_server(machine, Some(network.clone()), window, cx);
+        }
         trust_network(machine, network, cx);
         self.save_token(machine, window, cx);
     }
@@ -438,7 +554,7 @@ pub(super) fn token_of(
     cx.background_spawn(async move { redeem.await.map_err(|error| unpaired(&error)) })
 }
 
-/// A browser pairs no bridge: it doesn't reach one.
+/// A page redeems no code: its server does.
 #[cfg(target_family = "wasm")]
 pub(super) fn token_of(
     paste: &BridgePaste,
@@ -448,7 +564,7 @@ pub(super) fn token_of(
 ) -> Task<Result<BridgeToken, Note>> {
     Task::ready(match paste {
         BridgePaste::Pairing { token, .. } | BridgePaste::Token(token) => Ok(token.clone()),
-        BridgePaste::Code { .. } => Err(Note::says(Gap::Bridge.why())),
+        BridgePaste::Code { .. } => Err(Note::says("This page has no server.")),
     })
 }
 
@@ -457,23 +573,58 @@ pub(super) fn token_of(
 pub(super) fn unpaired(error: &rho_ui_core::PairError) -> Note {
     use rho_ui_core::PairError;
 
-    let text = match error {
-        PairError::Expired => "Pairing code expired".into(),
-        PairError::Unknown => "Pairing code already used".into(),
-        PairError::TooOld => "Rho 3.12 required.".into(),
-        PairError::Refused(refusal) => {
+    let problem = match error {
+        PairError::Expired => LinkedProblem::Expired,
+        PairError::Unknown => LinkedProblem::Used,
+        PairError::TooOld => LinkedProblem::TooOld,
+        PairError::Refused(refusal) => LinkedProblem::Refused(refusal.clone()),
+        PairError::Failed(why) => return Note::says(format!("Couldn't pair: {why}")),
+    };
+    problem_note(&problem, None)
+}
+
+/// What the page says of `error`, its server's.
+pub(super) fn linked_note(error: &LinkedError, cx: &App) -> Note {
+    match error {
+        LinkedError::Problem(problem) => problem_note(problem, Some(local_label(cx))),
+        LinkedError::Server(error) => Note::says(error.to_string()),
+    }
+}
+
+/// What the page says of `problem`, on `server` if a page's server had it.
+pub(super) fn problem_note(problem: &LinkedProblem, server: Option<SharedString>) -> Note {
+    let text = match problem {
+        LinkedProblem::Unlisted => "This machine is no longer on the list.".into(),
+        LinkedProblem::Duplicate => "That machine is on the list.".into(),
+        LinkedProblem::NotACode => {
+            "Not a one-time pairing code. Run `rho machines pair` for one.".into()
+        }
+        LinkedProblem::Expired => "Pairing code expired".into(),
+        LinkedProblem::Used => "Pairing code already used".into(),
+        LinkedProblem::TooOld => "Rho 3.12 required.".into(),
+        LinkedProblem::OtherMachine => "This code is another machine's.".into(),
+        LinkedProblem::Unsaved => format!(
+            "Couldn't save it on {}.",
+            server.unwrap_or_else(|| "this machine".into())
+        )
+        .into(),
+        LinkedProblem::Refused(BridgeRefusal::Keychain(why)) => keychain_note(why, server),
+        LinkedProblem::Refused(refusal) => {
             refusal_note(refusal).unwrap_or_else(|| refusal.to_string().into())
         }
-        PairError::Failed(why) => format!("Couldn't pair: {why}").into(),
+        LinkedProblem::Offline => {
+            "Can't reach the machine. Check that it's awake and online.".into()
+        }
+        LinkedProblem::Failed => "Couldn't connect to the machine.".into(),
     };
-    let untrusted = match error {
-        PairError::Refused(BridgeRefusal::Untrusted { network, .. }) => network.clone(),
+    let untrusted = match problem {
+        LinkedProblem::Refused(BridgeRefusal::Untrusted { network, .. }) => network.clone(),
         _ => None,
     };
     Note {
         text,
         untrusted,
-        new_code: matches!(error, PairError::Expired | PairError::Unknown),
+        new_code: matches!(problem, LinkedProblem::Expired | LinkedProblem::Used),
     }
 }
 
@@ -526,15 +677,6 @@ pub(super) fn note_trust(
     Some(h_flex().child(button))
 }
 
-/// What the page says of `error`, in one line.
-pub(super) fn keychain_note(error: &KeychainError) -> SharedString {
-    match error {
-        KeychainError::Missing => "No keychain. Install gnome-keyring or KWallet.".into(),
-        KeychainError::Locked => "The keychain is locked.".into(),
-        KeychainError::Failed(why) => format!("The keychain failed: {why}").into(),
-    }
-}
-
 /// A bridge machine's address, which applies on Enter or as it loses the
 /// keyboard, with why it can't be one, or what the bridge or rho-ui
 /// refused of it: Trust this network where that is the fix.
@@ -548,26 +690,34 @@ pub(super) fn address_row(
     let BridgeFields {
         address,
         address_problem,
+        trust_problem,
         ..
     } = fields;
     let refused = match machines.status(id) {
         Some(MachineStatus::Refused(refusal)) => Some(refusal.clone()),
         _ => None,
     };
-    let note = address_problem
-        .clone()
-        .or_else(|| token::move_refused(id, cx).map(keychain_note))
-        .or_else(|| refused.as_ref().and_then(refusal_note));
+    let refusal = refused.as_ref().and_then(refusal_note);
     let untrusted = match refused {
         Some(BridgeRefusal::Untrusted { network, .. }) => network,
         _ => None,
     };
+    let untrusting = trust_problem.as_ref();
+    let untrusting = untrusting.filter(|(network, _)| untrusted.as_ref() == Some(network));
+    let note = address_problem
+        .clone()
+        .or_else(|| token::move_refused(id, cx).map(|why| keychain_note(why, None)))
+        .or(refusal);
+    let untrusting = untrusting.map(|(_, why)| ("trust-note", why.clone()));
+    let notes = note.map(|note| ("address-note", note));
+    let notes = notes.into_iter().chain(untrusting);
     let trust = untrusted.map(|network| {
         let (id, view) = (id.clone(), view.clone());
         let button = SharedString::from(format!("machine-trust-{id}"));
         trust_button(button, move |_, cx| {
-            trust_network(&id, &network, cx);
-            let _ = view.update(cx, |_, cx| cx.notify());
+            let _ = view.update(cx, |_, cx| {
+                SettingsView::trust_for_address(&id, &network, cx);
+            });
         })
     });
     let control = v_flex()
@@ -591,9 +741,9 @@ pub(super) fn address_row(
                 .text_color(cx.theme().muted_foreground)
                 .child(why)
         }))
-        .children(note.map(|note| {
+        .children(notes.map(|(kind, note)| {
             div()
-                .id(SharedString::from(format!("machine-address-note-{id}")))
+                .id(SharedString::from(format!("machine-{kind}-{id}")))
                 .test_support()
                 .aria_label(note.clone())
                 .text_xs()
@@ -615,13 +765,14 @@ pub(super) fn token_row(
     let theme = cx.theme();
     let (danger, muted, success) = (theme.danger, theme.muted_foreground, theme.success);
     let line = |kind: &str, text: SharedString, color| {
+        let (text, code) = code_spans::parse(&text);
         div()
             .id(SharedString::from(format!("machine-token-{kind}-{id}")))
             .test_support()
             .aria_label(text.clone())
             .text_xs()
             .text_color(color)
-            .child(text)
+            .child(code_spans::styled(text, code, cx))
     };
     let row_of = |children: Vec<AnyElement>| {
         h_flex()
@@ -638,24 +789,26 @@ pub(super) fn token_row(
                 .outline()
                 .label("Replace")
                 .accessibility_label(list::control_name("Replace token", &id, cx))
-                .on_click(move |_, window, cx| {
-                    if Gap::Bridge.stops(window, cx) {
-                        return;
-                    }
+                .on_click(move |_, _, cx| {
                     let _ = view.update(cx, |this, cx| this.replace_token(&id, cx));
                 });
             let kept = h_flex()
                 .flex_1()
+                .min_w_0()
                 .gap_1()
                 .text_sm()
                 .text_color(muted)
                 .child(Icon::new(Lucide::KeyRound).small().text_color(success))
-                .child("In the keychain");
+                .child(div().min_w_0().child(match keychain_server(cx) {
+                    Some(server) => format!("In the keychain on {server}"),
+                    None => "In the keychain".to_owned(),
+                }));
             row_of(vec![kept.into_any_element(), replace.into_any_element()])
         }
         TokenRow::Unreadable { why, retry } => {
             let note = div()
                 .flex_1()
+                .min_w_0()
                 .child(line("note", why, danger))
                 .into_any_element();
             let retry = retry.then(|| {
@@ -782,12 +935,10 @@ fn token_shown(
         Some(MachineStatus::Refused(BridgeRefusal::Token)) => {
             Some("The bridge refused this token.".into())
         }
-        Some(MachineStatus::Refused(BridgeRefusal::NoToken)) => {
-            Some("No token in the keychain.".into())
-        }
+        Some(MachineStatus::Refused(BridgeRefusal::NoToken)) => Some(no_token(cx)),
         Some(MachineStatus::Refused(BridgeRefusal::Keychain(why))) => {
             return TokenRow::Unreadable {
-                why: keychain_note(why),
+                why: keychain_note(why, keychain_server(cx)),
                 retry: match why {
                     KeychainError::Locked | KeychainError::Failed(_) => true,
                     KeychainError::Missing => false,

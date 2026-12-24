@@ -1,7 +1,7 @@
 //! The machines rho-ui reaches: this one, whose daemon follows the rho home,
 //! and the remote machines the settings list, each reached over ssh or over
 //! its daemon's WebSocket bridge ([`Reach`]); from a browser, by the server
-//! over ssh. Every session, project and folder belongs to one machine, so
+//! ([`PageServer`]). Every session, project and folder belongs to one machine, so
 //! the sidebar lists the sessions of all of them side by side, each
 //! labelled with its machine.
 
@@ -19,11 +19,11 @@ use gpui_kit::{
 };
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::{AppContext as _, Task};
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", test))]
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
-    LocalNetwork, RestartCost, RhoInstall,
+    KeychainError, LocalNetwork, RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget, TokenAccount};
@@ -40,6 +40,7 @@ pub(crate) mod fit;
 mod joins;
 mod link_all;
 mod links;
+mod page;
 mod presence;
 mod setup;
 pub(crate) mod token;
@@ -49,6 +50,7 @@ pub(crate) use client_id::ClientId;
 pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use link_all::{link_problem, listen_notes, Links, Peer, Step, Via};
+pub(crate) use page::PageServer;
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 pub(crate) use setup::{sign_ins, Copied, Phase, Setup, Setups, SignIn};
 
@@ -331,24 +333,29 @@ impl AppKeychain {
     }
 }
 
-#[cfg(target_family = "wasm")]
+#[cfg(any(target_family = "wasm", test))]
 impl RemoteMachine {
     /// How a browser reaches it: through `server`, which reaches it over
-    /// ssh as the desktop app on the server's machine would. A browser
-    /// doesn't reach a machine over its bridge, which needs a token it
-    /// can't send: `None`.
-    pub(crate) fn server_targets(&self, server: &ServerTarget) -> Option<Targets> {
-        let Reach::Ssh { host, rho } = &self.reach else {
-            return None;
-        };
-        let target = server
-            .clone()
-            .with_machine(host.clone())
-            .with_rho(rho.clone());
-        Some(Targets {
-            daemon: DaemonTarget::Server(target.clone()),
-            rho: Some(RhoInstall::Server(target)),
-        })
+    /// ssh, or over its bridge with the token its keychain keeps, as the
+    /// desktop app on the server's machine would.
+    pub(crate) fn server_targets(&self, server: &ServerTarget) -> Targets {
+        match &self.reach {
+            Reach::Ssh { host, rho } => {
+                let target = server.clone().with_machine(host.clone());
+                let target = target.with_rho(rho.clone());
+                Targets {
+                    daemon: DaemonTarget::Server(target.clone()),
+                    rho: Some(RhoInstall::Server(target)),
+                }
+            }
+            Reach::Bridge { address, trusted } => {
+                let reached = (address.clone(), trusted.clone());
+                Targets {
+                    daemon: DaemonTarget::Linked(server.linked(self.id.clone(), reached)),
+                    rho: None,
+                }
+            }
+        }
     }
 }
 
@@ -929,6 +936,33 @@ pub(crate) fn unreachable_note(machines: &Machines, machine: &MachineId) -> Opti
     }
 }
 
+/// The machine whose keychain keeps the tokens, where it isn't this one: a
+/// page's server.
+pub(crate) fn keychain_server(cx: &App) -> Option<SharedString> {
+    crate::keys::in_page(cx).then(|| local_label(cx))
+}
+
+/// What rho-ui says of `error`, in one line: the keychain's of this
+/// computer, or in a browser of `server`.
+pub(crate) fn keychain_note(error: &KeychainError, server: Option<SharedString>) -> SharedString {
+    let on = server.map_or_else(String::new, |server| format!(" on {server}"));
+    match error {
+        KeychainError::Missing => {
+            format!("No keychain{on}. Install gnome-keyring or KWallet.").into()
+        }
+        KeychainError::Locked => format!("The keychain{on} is locked.").into(),
+        KeychainError::Failed(why) => format!("The keychain{on} failed: {why}").into(),
+    }
+}
+
+/// That no token is kept for a bridge machine, and where.
+pub(crate) fn no_token(cx: &App) -> SharedString {
+    match keychain_server(cx) {
+        Some(server) => format!("No token in the keychain on {server}.").into(),
+        None => "No token in the keychain.".into(),
+    }
+}
+
 /// Why rho-ui can't reach a machine, as an alert says it
 /// ([`Machines::unreached`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -942,13 +976,20 @@ impl Machines {
     /// connected, connecting, stopped, or of another protocol. A remote
     /// machine that trying again won't bring back says that it waits for
     /// Reconnect, as the others are tried again by themselves.
-    pub(crate) fn unreached(&self, id: &MachineId) -> Option<Unreached> {
+    pub(crate) fn unreached(&self, id: &MachineId, cx: &App) -> Option<Unreached> {
         let label = self.label(id);
         let cant_reach = format!("Can't reach {label}");
         let (title, why, waits) = match self.status(id)? {
             MachineStatus::Offline(why) => (cant_reach, why.to_string(), false),
             MachineStatus::Failed(Failure { why, .. }) => (cant_reach, why.to_string(), true),
-            MachineStatus::Refused(refusal) => (cant_reach, refusal.to_string(), true),
+            MachineStatus::Refused(refusal) => {
+                let why = match refusal {
+                    BridgeRefusal::Keychain(why) => keychain_note(why, keychain_server(cx)),
+                    BridgeRefusal::NoToken => no_token(cx),
+                    other => other.to_string().into(),
+                };
+                (cant_reach, why.to_string(), true)
+            }
             MachineStatus::NotBack(why) => (
                 format!("Rho on {label} didn't come back"),
                 why.to_string(),
@@ -1175,6 +1216,7 @@ impl Machines {
         match self.get(id).map(|machine| &machine.target) {
             #[cfg(not(target_family = "wasm"))]
             Some(DaemonTarget::Bridge(_)) => "bridge",
+            Some(DaemonTarget::Linked(_)) => "bridge",
             _ => "ssh",
         }
     }
@@ -1329,7 +1371,7 @@ impl Machines {
     /// reason it can't reach its server's own.
     fn is_cut_off_with_server(&self, entry: &Entry) -> bool {
         let through_server = |entry: &&Entry| match entry.machine.target {
-            DaemonTarget::Server(_) => true,
+            DaemonTarget::Server(_) | DaemonTarget::Linked(_) => true,
             #[cfg(not(target_family = "wasm"))]
             _ => false,
         };
@@ -1359,25 +1401,30 @@ mod tests {
     fn a_page_says_once_that_its_server_is_gone() {
         let server = rho_ui_core::ServerTarget::new("http://127.0.0.1:8765", "token", "1.0.0");
         let devbox = RemoteMachine::new("devbox").id();
-        let machine = |id: &MachineId, target: rho_ui_core::ServerTarget| Machine {
+        let machine = |id: &MachineId, target| Machine {
             id: id.clone(),
             label: id.to_string().into(),
             icon: MachineIcon::Server,
-            target: DaemonTarget::Server(target),
+            target,
             rho: None,
             clone_folder: SharedString::default(),
         };
         let mut machines = Machines::default();
         let local = MachineId::local();
+        let linked = MachineId::remote("linked");
+        let address = BridgeAddress::parse("ws://127.0.0.1:8766").expect("an address");
+        let over_bridge = RemoteMachine::bridge(linked.clone(), address, Vec::new());
         machines.set(vec![
-            machine(&local, server.clone()),
-            machine(&devbox, server.with_machine("devbox")),
+            machine(&local, DaemonTarget::Server(server.clone())),
+            machine(&linked, over_bridge.server_targets(&server).daemon),
+            machine(&devbox, DaemonTarget::Server(server.with_machine("devbox"))),
         ]);
         let wrong = |machines: &Machines| -> Vec<MachineId> {
             machines.troubles().map(|(id, ..)| id.clone()).collect()
         };
         let now = Instant::now();
         machines.link_down(&devbox, Down::Dropped, now, Duration::ZERO);
+        machines.link_down(&linked, Down::Dropped, now, Duration::ZERO);
         machines.link_down(&local, Down::Dropped, now, Duration::ZERO);
         while !machines.count_outages(WindowVisibility::Visible) {}
         assert_eq!(
@@ -1389,13 +1436,14 @@ mod tests {
         machines.link_down(&local, Down::Dropped, now, Duration::ZERO);
         assert_eq!(
             wrong(&machines),
-            std::slice::from_ref(&devbox),
-            "the server's went only now, devbox's a while ago"
+            [linked.clone(), devbox.clone()],
+            "the server's went only now, theirs a while ago"
         );
 
         let offline = MachineStatus::Offline("no answer".into());
         machines.set_status(&local, offline.clone());
-        machines.set_status(&devbox, offline);
+        machines.set_status(&devbox, offline.clone());
+        machines.set_status(&linked, offline);
         assert_eq!(
             wrong(&machines),
             std::slice::from_ref(&local),
@@ -1405,6 +1453,7 @@ mod tests {
         let failed = |why: &'static str| MachineStatus::Failed(why.into());
         machines.set_status(&local, failed("out of date"));
         machines.set_status(&devbox, failed("out of date"));
+        machines.set_status(&linked, failed("out of date"));
         assert_eq!(
             wrong(&machines),
             std::slice::from_ref(&local),

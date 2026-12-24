@@ -20,7 +20,6 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
-#[cfg(not(target_family = "wasm"))]
 use rho_ui_core::server::settings::with_changes;
 use rho_ui_core::server::wire::SettingsFile;
 #[cfg(target_family = "wasm")]
@@ -599,6 +598,38 @@ impl Settings {
         }
     }
 
+    /// Shows the linked machines the settings file's `text` lists. Only a
+    /// page's server changes those, so unlike the rest of the file they are
+    /// taken over under an open dialog too: the page's own may have asked
+    /// for the change.
+    #[cfg(any(target_family = "wasm", all(test, unix)))]
+    pub(crate) fn take_linked(text: &str, cx: &mut App) {
+        let linked = |machines: &[RemoteMachine]| -> Vec<RemoteMachine> {
+            let linked = |machine: &&RemoteMachine| matches!(machine.reach, Reach::Bridge { .. });
+            machines.iter().filter(linked).cloned().collect()
+        };
+        let current = cx.global::<Self>();
+        let (had, has) = (linked(&current.machines), linked(&parse(text).machines));
+        if had == has {
+            return;
+        }
+        let mut new = current.clone();
+        new.machines.retain(|machine| {
+            let gone = had.contains(machine);
+            !gone || has.iter().any(|has| has.id == machine.id)
+        });
+        for machine in &has {
+            match new.machine_mut(machine.id.as_str()) {
+                Some(known) => *known = machine.clone(),
+                None => new.machines.push(machine.clone()),
+            }
+        }
+        // As the server has them, so the page's next change isn't one of theirs.
+        let all = |machines: &[RemoteMachine]| -> String { machines.iter().map(lines).collect() };
+        new.written = with_changes(&current.written, &all(&had), &all(&has));
+        new.apply(cx);
+    }
+
     /// Where the settings file is: `settings` in rho-ui's config folder.
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn file() -> Option<PathBuf> {
@@ -828,25 +859,28 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    change(path, |file| with_changes(file, was, now))
+}
+
+/// Writes to the settings file at `path` what `change` makes of its text,
+/// which no other app writes meanwhile. One that can't be read isn't
+/// written over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn change(
+    path: &std::path::Path,
+    change: impl FnOnce(&str) -> String,
+) -> Result<(), String> {
     let _lock = lock(path);
     let file = match read(path) {
         SettingsFile::Missing => String::new(),
         SettingsFile::Text { text } => text,
         SettingsFile::Unreadable { why } => return Err(why),
     };
-    write_file(path, &with_changes(&file, was, now))
-}
-
-/// Writes `text` over the settings file at `path`, for `rho-ui serve`,
-/// which is Unix only.
-///
-/// # Errors
-///
-/// Says why it isn't saved.
-#[cfg(unix)]
-pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
-    let _lock = lock(path);
-    write_file(path, text)
+    write_file(path, &change(&file))
 }
 
 /// Keeps other apps from writing the settings file at `path` until the lock
@@ -992,6 +1026,25 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
         _ => {}
     }
     true
+}
+
+/// The remote machines the settings file's `text` lists, for `rho-ui serve`.
+#[cfg(unix)]
+pub(crate) fn machines(text: &str) -> Vec<RemoteMachine> {
+    parse(text).machines
+}
+
+/// The settings file's lines for `machine` alone.
+#[cfg(any(unix, target_family = "wasm"))]
+pub(crate) fn lines(machine: &RemoteMachine) -> String {
+    let settings = Settings {
+        machines: vec![machine.clone()],
+        ..Settings::default()
+    };
+    let start = format!("machine.{}.", machine.id);
+    let text = settings.to_text();
+    let own = text.lines().filter(|line| line.starts_with(&start));
+    own.flat_map(|line| [line, "\n"]).collect()
 }
 
 /// Adds the line that sets `key` to `value`, without control characters: a

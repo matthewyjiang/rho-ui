@@ -461,6 +461,32 @@ impl StateDb {
         .pop()
     }
 
+    /// The value `connection`'s database keeps at `key`, for `rho-ui serve`.
+    #[cfg(unix)]
+    pub(crate) fn kept(connection: &Connection, key: Key) -> rusqlite::Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+
+        let sql = "SELECT value FROM kv WHERE key = ?1";
+        let row = connection.query_row(sql, [key.name()], |row| row.get(0));
+        row.optional()
+    }
+
+    /// Keeps `value` at `key` in `connection`'s database unless it has one,
+    /// and returns the one it has: for `rho-ui serve`, beside a desktop app.
+    #[cfg(unix)]
+    pub(crate) fn keep_first(
+        connection: &Connection,
+        key: Key,
+        value: &str,
+    ) -> rusqlite::Result<String> {
+        connection.execute(
+            "INSERT OR IGNORE INTO kv (key, value) VALUES (?1, ?2)",
+            (key.name(), value),
+        )?;
+        let kept = Self::kept(connection, key)?;
+        Ok(kept.unwrap_or_else(|| value.to_owned()))
+    }
+
     pub(crate) fn set(&self, key: Key, value: &str) {
         self.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",

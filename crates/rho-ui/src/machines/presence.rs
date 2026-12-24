@@ -33,19 +33,27 @@ impl Global for KnownDaemons {}
 
 impl KnownDaemons {
     pub(crate) fn load(db: &StateDb) -> Self {
-        let by_machine = db
-            .get(Key::MachineDaemons)
-            .unwrap_or_default()
-            .lines()
-            .filter_map(|line| {
-                let (machine, daemon) = line.split_once('\t')?;
-                Some((MachineId::remote(machine), DaemonId::new(daemon).ok()?))
-            })
-            .collect();
+        let text = db.get(Key::MachineDaemons).unwrap_or_default();
         Self {
-            by_machine,
+            by_machine: Self::read(&text).collect(),
             db: db.clone(),
         }
+    }
+
+    /// Reads what [`Self::record`] writes.
+    fn read(text: &str) -> impl Iterator<Item = (MachineId, DaemonId)> + '_ {
+        text.lines().filter_map(|line| {
+            let (machine, daemon) = line.split_once('\t')?;
+            Some((MachineId::remote(machine), DaemonId::new(daemon).ok()?))
+        })
+    }
+
+    /// Those `connection`'s database keeps, for `rho-ui serve`; none if it
+    /// can't be read.
+    #[cfg(unix)]
+    pub(crate) fn kept(connection: &rusqlite::Connection) -> Vec<(MachineId, DaemonId)> {
+        let text = StateDb::kept(connection, Key::MachineDaemons);
+        Self::read(&text.ok().flatten().unwrap_or_default()).collect()
     }
 
     /// The daemon `machine` runs: the one its hello last named, or, for a

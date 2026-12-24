@@ -234,7 +234,6 @@ impl Daemon {
             Some(id) => LimitsReadParams::refresh(LimitsScope::Stored, id.clone()),
         };
         let sections = self.client.request::<LimitsRead>(&params).await?.sections;
-        #[cfg(not(target_family = "wasm"))]
         if self.wire.is_some() && !anonymous_monitor(&sections) {
             return Ok(None);
         }
@@ -304,7 +303,6 @@ fn ordinal(value: &str) -> bool {
 
 // The bridge authenticates devices. Even a relay returning socket rows
 // must not surface local monitors, named accounts or other providers.
-#[cfg(not(target_family = "wasm"))]
 fn anonymous_monitor(sections: &[LimitsSection]) -> bool {
     let [row] = sections else {
         return sections.is_empty();

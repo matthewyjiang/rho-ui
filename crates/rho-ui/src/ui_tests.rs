@@ -156,6 +156,8 @@ mod onboarding;
 mod open_scroll;
 mod origins;
 mod outputs;
+#[cfg(unix)]
+mod page_linked;
 mod page_update;
 mod panel_focus;
 mod panel_menus;
@@ -404,12 +406,29 @@ struct Harness {
     cache: tempfile::TempDir,
 }
 
-/// How a test's app reaches a remote machine: a bridge machine the fake
-/// bridge its address names, with the test's keychain, its heartbeat on
-/// `bridge_clock`; an ssh machine the fake ssh server `remote_ssh` lists
-/// for its host, or else the fake daemon `remote_sockets` lists, or a socket that
-/// isn't there. Never ssh.
+/// Has `daemon` use neither the user's rho home, where leads would make
+/// folders, nor the machine's `sh`, which prompts `sh-3.2$ ` on macOS.
+fn keep_off_this_machine(daemon: &FakeDaemon, rho_home: Option<PathBuf>) {
+    let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
+    daemon.set_rho_home(&rho_home);
+    daemon.set_shell(&TEST_SHELL);
+}
+
+/// Makes the app a page of `server`'s, if there is one.
+fn be_page_of(server: Option<&rho_ui_core::ServerTarget>, cx: &mut App) {
+    if let Some(server) = server {
+        cx.set_global(crate::keys::AsPage);
+        crate::machines::PageServer::note(&DaemonTarget::Server(server.clone()), cx);
+    }
+}
+
+/// How a test's app reaches a remote machine: a bridge machine through
+/// `server`, if there is one, else the fake bridge its address names, with
+/// the test's keychain, its heartbeat on `bridge_clock`; an ssh machine the
+/// fake ssh server `remote_ssh` lists for its host, or else the fake daemon
+/// `remote_sockets` lists, or a socket that isn't there. Never ssh.
 fn fake_remote(
+    server: Option<rho_ui_core::ServerTarget>,
     keychain: Keychain,
     bridge_clock: HeartbeatClock,
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
@@ -419,17 +438,20 @@ fn fake_remote(
     Rc::new(move |remote: &RemoteMachine| {
         let reached = remote.host();
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
+            if let Some(server) = &server {
+                return remote.server_targets(server);
+            }
             let mut targets = remote.targets(&keychain);
             if let DaemonTarget::Bridge(target) = &mut targets.daemon {
                 *target = target.clone().with_heartbeat_clock(bridge_clock.clone());
             }
-            return Some(targets);
+            return targets;
         }
         if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| *host == reached) {
-            return Some(Targets {
+            return Targets {
                 daemon: DaemonTarget::Ssh(target.clone()),
                 rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
-            });
+            };
         }
         let socket = remote_sockets
             .iter()
@@ -439,13 +461,13 @@ fn fake_remote(
                 |(_, socket)| socket.clone(),
             );
         let daemon = DaemonTarget::Socket(socket);
-        Some(Targets {
+        Targets {
             rho: rho.clone().map(|rho| RhoInstall::Here {
                 rho,
                 daemon: daemon.clone(),
             }),
             daemon,
-        })
+        }
     })
 }
 
@@ -534,13 +556,10 @@ impl Harness {
             rho_home,
             window,
             tab,
+            server,
         } = machines;
-        // Never the user's rho home, where leads would make folders.
         if let Some(daemon) = &daemon {
-            let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
-            daemon.set_rho_home(&rho_home);
-            // Nor the machine's `sh`, which prompts `sh-3.2$ ` on macOS.
-            daemon.set_shell(&TEST_SHELL);
+            keep_off_this_machine(daemon, rho_home);
         }
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
         // Never the user's clone folder, whose projects would join the list.
@@ -568,6 +587,7 @@ impl Harness {
         // title bar set theirs.
         cx.update(|cx| cx.set_global(Chrome::System));
         cx.update(|cx| settings.apply(cx));
+        cx.update(|cx| be_page_of(server.as_ref(), cx));
         let launch = LaunchConfig {
             plain: matches!(dir, Some(LaunchDir::Default(_))),
             tab,
@@ -581,6 +601,7 @@ impl Harness {
             },
             connecting: None,
             remote: fake_remote(
+                server,
                 keychain.clone(),
                 bridge_clock,
                 remote_ssh,
@@ -1415,6 +1436,9 @@ struct Machines {
     window: Option<Size<Pixels>>,
     /// The tab's own database, for a page: see [`LaunchConfig::tab`].
     tab: Option<crate::app::Tab>,
+    /// The server a page has, which reaches the bridge machines for it. The
+    /// app still reaches this machine and those over ssh as in other tests.
+    server: Option<rho_ui_core::ServerTarget>,
 }
 
 /// A keychain in memory, empty unless a test fills it.

@@ -50,7 +50,8 @@ esac
     }
 
     fn target(&self) -> DaemonTarget {
-        DaemonTarget::Server(self.server.target(&self.dir.path().join("rho")))
+        let rho = self.dir.path().join("rho").display().to_string();
+        DaemonTarget::Server(self.server.target.clone().with_rho(rho))
     }
 
     /// Has its `rho` find no daemon, until it starts one.

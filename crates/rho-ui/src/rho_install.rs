@@ -9,8 +9,8 @@
 //! A machine's daemon updates its rho, from rho 3.11, saying how it goes
 //! ([`RhoInstall::update`]); else `rho update` does.
 //!
-//! A machine reached over its daemon's WebSocket bridge has no `rho` of
-//! rho-ui's to run: its daemon checks for a newer rho
+//! A machine reached over its daemon's WebSocket bridge, by rho-ui or by a
+//! page's server, has no `rho` of rho-ui's to run: its daemon checks for a newer rho
 //! ([`rho_ui_core::check_through_bridge`]) and updates rho itself
 //! ([`rho_ui_core::update_through_bridge`]), which Settings › Machines and
 //! the Updates dialog offer. Its check looks the release up on GitHub at
@@ -36,10 +36,9 @@ use gpui_kit::{
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
 };
 use rho_ui_core::{
-    platform, DaemonError, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall, Update,
+    platform, DaemonError, DaemonTarget, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall,
+    Unscripted, Update,
 };
-#[cfg(not(target_family = "wasm"))]
-use rho_ui_core::{BridgeTarget, DaemonTarget};
 
 use crate::{
     design::space,
@@ -220,18 +219,19 @@ impl Installs {
     /// Whether rho-ui updates `machine`'s rho through its daemon, over its
     /// bridge: once one there said it does, or refused rho-ui for being
     /// older, which a daemon from rho 3.11 on still serves an update for.
+    /// A page can't speak to one that refused it, so there a person updates
+    /// that by hand.
     pub(crate) fn updates_through_daemon(&self, machine: &MachineId, cx: &App) -> bool {
-        self.bridge(machine, cx).is_some()
-            && matches!(
-                self.machines.read(cx).status(machine),
-                Some(
-                    MachineStatus::Ready {
-                        updates_rho: true,
-                        ..
-                    } | MachineStatus::OlderDaemon { .. }
-                        | MachineStatus::OlderRho
-                )
-            )
+        let Some(bridge) = self.bridge(machine, cx) else {
+            return false;
+        };
+        match self.machines.read(cx).status(machine) {
+            Some(MachineStatus::Ready { updates_rho, .. }) => *updates_rho,
+            Some(MachineStatus::OlderDaemon { .. } | MachineStatus::OlderRho) => {
+                !matches!(bridge, Unscripted::Linked(_))
+            }
+            _ => false,
+        }
     }
 
     /// Whether to offer updating `machine`'s rho through its daemon: it
@@ -483,19 +483,13 @@ impl Installs {
     }
 
     /// `machine`'s bridge, if it is reached over one.
-    #[cfg(not(target_family = "wasm"))]
-    fn bridge(&self, machine: &MachineId, cx: &App) -> Option<BridgeTarget> {
+    fn bridge(&self, machine: &MachineId, cx: &App) -> Option<Unscripted> {
         match &self.machines.read(cx).get(machine)?.target {
-            DaemonTarget::Bridge(target) => Some(target.clone()),
+            #[cfg(not(target_family = "wasm"))]
+            DaemonTarget::Bridge(target) => Some(target.clone().into()),
+            DaemonTarget::Linked(target) => Some(target.clone().into()),
             _ => None,
         }
-    }
-
-    /// A browser reaches no machine over its bridge.
-    #[cfg(target_family = "wasm")]
-    #[expect(clippy::unused_self, reason = "as the desktop app's")]
-    fn bridge(&self, _: &MachineId, _: &App) -> Option<()> {
-        None
     }
 
     /// Checks `machine`'s rho with its `rho`, or through its daemon, over
@@ -506,7 +500,6 @@ impl Installs {
         let check: LocalBoxFuture<'static, Result<Option<RhoCheck>, DaemonError>> =
             match (self.rho(machine, cx), self.bridge(machine, cx)) {
                 (Some(rho), _) => async move { rho.check().await.map(Some) }.boxed_local(),
-                #[cfg(not(target_family = "wasm"))]
                 (None, Some(bridge)) if self.updates_through_daemon(machine, cx) => {
                     rho_ui_core::check_through_bridge(bridge).boxed_local()
                 }
@@ -565,7 +558,6 @@ impl Installs {
                     Ok(update.as_ref().map_or(Changed::MOVED, Changed::by_daemon))
                 }
                 .boxed_local(),
-                #[cfg(not(target_family = "wasm"))]
                 (Change::Update, None, Some(bridge)) => async move {
                     let update = rho_ui_core::update_through_bridge(bridge, sender).await?;
                     Ok(Changed::by_daemon(&update))

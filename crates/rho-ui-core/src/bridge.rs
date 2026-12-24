@@ -28,6 +28,7 @@ use std::{
 
 use rho_protocol::{AnyPairing, BridgeUrl, PairingError};
 pub use rho_protocol::{BridgeToken, PairingCode};
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 /// A bridge's address as the user gave it: `ws://` or `wss://`, a host, a
@@ -300,7 +301,7 @@ pub enum PasteProblem {
 /// network's gateway, so a café that numbers its network as home does
 /// isn't taken for home. Written as `192.168.1.0/24 via 3c:84:6a:01:02:03`,
 /// or the subnet alone on a network without a gateway.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct LocalNetwork {
     subnet: String,
     gateway: Option<String>,
@@ -336,7 +337,8 @@ impl fmt::Display for LocalNetwork {
 /// the user's to fix, in the machine's settings or, for a certificate, on
 /// the bridge or in the OS's trust settings; trying again as it is won't
 /// help.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum BridgeRefusal {
     /// The bridge answered 401: it doesn't know the token, or it was
     /// revoked.
@@ -387,7 +389,8 @@ pub enum BridgeRefusal {
 /// Why the OS refused a bridge's certificate
 /// ([`BridgeRefusal::Certificate`]). Its `Display` ends a sentence about
 /// the certificate.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
 pub enum CertificateProblem {
     /// No CA the OS trusts signed it, as with a self-signed one the user
     /// hasn't trusted.
@@ -415,7 +418,7 @@ pub enum CertificateProblem {
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) use self::native::{connect, open, Wire};
+pub(crate) use self::native::{connect, open, BridgeWire};
 #[cfg(not(target_family = "wasm"))]
 pub use self::native::{BridgeRoute, BridgeTarget};
 
@@ -430,15 +433,13 @@ mod native {
     use std::{
         future::Future,
         net::{IpAddr, SocketAddr},
-        path::PathBuf,
         sync::{Arc, OnceLock},
         time::Duration,
     };
 
     use futures::{SinkExt as _, StreamExt as _};
     use rho_protocol::{
-        frame_channel, Client, ClientEnvironment, ClientHello, FrameStream, HelloResponse,
-        Notifications,
+        frame_channel, Client, ClientHello, FrameStream, HelloResponse, Notifications,
     };
     #[cfg(feature = "test-support")]
     use rustls::pki_types::CertificateDer;
@@ -462,7 +463,7 @@ mod native {
     use super::{BridgeAddress, BridgeRefusal, BridgeToken, CertificateProblem, Network};
     use crate::{
         connection::CONNECT_TIMEOUT,
-        daemon::{handshake, DaemonError, Machine, Reach, MACHINE_DEADLINE},
+        daemon::{handshake, DaemonError, Machine, Reach, Wire, MACHINE_DEADLINE},
         exec,
         heartbeat::{self, Beating, Clock, Monitored, Pulse},
     };
@@ -520,6 +521,22 @@ mod native {
         /// Where the bridge listens.
         pub fn address(&self) -> &BridgeAddress {
             &self.address
+        }
+
+        /// Whether a secret may go there now, as each connection and redeem
+        /// asks before it sends one. This sends nothing.
+        ///
+        /// # Errors
+        ///
+        /// [`DaemonError::Bridge`] if it may not; [`DaemonError::Offline`]
+        /// if the network can't say.
+        pub async fn check(&self) -> Result<(), DaemonError> {
+            let route = self.clone();
+            exec::on_io(async move {
+                let addrs = resolve(&route.address).await?;
+                check_network(&route, addrs).await
+            })
+            .await?
         }
     }
 
@@ -590,30 +607,47 @@ mod native {
         pub fn address(&self) -> &BridgeAddress {
             &self.route.address
         }
+
+        /// Opens a connection to the daemon there and leaves its bytes to
+        /// the caller, as `rho-ui serve` relays them to a page. The second
+        /// resolves once the connection stalls, and has to be held as long
+        /// as the first is used.
+        ///
+        /// # Errors
+        ///
+        /// Why it didn't open, as a [`crate::Daemon::connect`] says.
+        pub async fn open_relay(
+            &self,
+        ) -> Result<
+            (
+                impl AsyncRead + AsyncWrite + Send + 'static,
+                impl Future<Output = ()> + Send + 'static,
+            ),
+            DaemonError,
+        > {
+            let target = self.clone();
+            let (stream, wire) = exec::on_io(async move { open(&target).await }).await??;
+            let stalled = async move {
+                let _ = wire.stalls().wait_for(Option::is_some).await;
+            };
+            Ok((stream, stalled))
+        }
     }
 
     /// The network connection under a bridge's daemon connection: whether
     /// it stalled, and a switch that cuts it.
     #[derive(Debug)]
-    pub(crate) struct Wire {
+    pub(crate) struct BridgeWire {
         pulse: Arc<Pulse>,
         /// Asks the writer for a WebSocket ping; closed once it ends.
         pings: mpsc::UnboundedSender<()>,
-        /// Whether the bridge's side has ended, as when its daemon restarts.
-        ended: watch::Receiver<bool>,
     }
 
-    impl Wire {
+    impl BridgeWire {
         /// How long nothing had moved when it stalled, now and as it
         /// changes; `None` while it flows.
         pub(crate) fn stalls(&self) -> watch::Receiver<Option<Duration>> {
             self.pulse.watch()
-        }
-
-        /// Resolves once the bridge's side has ended: it closed the
-        /// WebSocket, or the connection failed.
-        pub(crate) async fn ended(&self) {
-            let _ = self.ended.clone().wait_for(|ended| *ended).await;
         }
 
         /// Cuts it at once, as one a fresh connection replaced: requests
@@ -623,7 +657,7 @@ mod native {
         }
     }
 
-    impl Beating for Wire {
+    impl Beating for BridgeWire {
         fn pulse(&self) -> &Pulse {
             &self.pulse
         }
@@ -681,7 +715,7 @@ mod native {
     /// As [`connect`].
     pub(crate) async fn open(
         target: &BridgeTarget,
-    ) -> Result<(FrameStream, Arc<Wire>), DaemonError> {
+    ) -> Result<(FrameStream, Arc<BridgeWire>), DaemonError> {
         let address = target.address();
         let token = read_token(target).await?;
         let addrs = resolve(address).await?;
@@ -793,6 +827,10 @@ mod native {
             return Ok(());
         }
         let host = route.address.host();
+        #[cfg(all(lan_trust, feature = "test-support"))]
+        if let Some(network) = crate::fake_bridge::network_of(&addrs) {
+            return lan::judge(&route.trusted, host, vec![lan::Reading::On(network)]);
+        }
         let networks = addrs.iter().map(|addr| Network::of(addr.ip()));
         if networks.clone().any(|network| network == Network::Public) {
             return Err(DaemonError::Bridge(BridgeRefusal::Cleartext { host }));
@@ -1009,14 +1047,13 @@ mod native {
     /// Ends when either side does. The client's go one text frame each;
     /// the daemon's come so until it agrees to compress, then as its zstd
     /// stream in binary frames (rho 3.11).
-    fn relay<S>(socket: WebSocketStream<S>, pulse: Arc<Pulse>) -> (FrameStream, Wire)
+    fn relay<S>(socket: WebSocketStream<S>, pulse: Arc<Pulse>) -> (FrameStream, BridgeWire)
     where
         S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
     {
         let (stream, incoming, mut outgoing) = frame_channel();
         let (pings, mut ping_asks) = mpsc::unbounded_channel::<()>();
         let (mut sink, mut source) = socket.split();
-        let (end, ended) = watch::channel(false);
         exec::spawn_io(async move {
             while let Some(message) = source.next().await {
                 match message {
@@ -1037,7 +1074,6 @@ mod native {
                 }
             }
             // Dropping `incoming` ends the client's reads.
-            end.send_replace(true);
         });
         exec::spawn_io(async move {
             let mut asking = true;
@@ -1061,46 +1097,18 @@ mod native {
             }
             let _ = sink.close().await;
         });
-        (
-            stream,
-            Wire {
-                pulse,
-                pings,
-                ended,
-            },
-        )
+        (stream, BridgeWire { pulse, pings })
     }
 
     /// The machine behind the bridge, as its daemon says, with `wire`: its
-    /// home and login environment, from the hello's answer (rho 3.12) or
-    /// else `rho/host/info` (rho 3.11), answered within `limit`. An earlier
-    /// daemon says neither, and its sessions get the environment the
-    /// bridge's own process has.
+    /// home and login environment, answered within `limit`
+    /// ([`Machine::unscripted`]).
     async fn machine(
         client: &Client,
-        wire: Arc<Wire>,
+        wire: Arc<BridgeWire>,
         limit: Duration,
     ) -> Result<Machine, DaemonError> {
-        let (environment, home, paths) =
-            match crate::host::served_machine_info(client, limit).await? {
-                Some(info) => (
-                    info.login_environment,
-                    Some(PathBuf::from(info.home.as_str())),
-                    info.paths,
-                ),
-                None => (
-                    ClientEnvironment::default(),
-                    None,
-                    crate::HostPathStyle::Unknown,
-                ),
-            };
-        Ok(Machine {
-            environment,
-            home,
-            paths,
-            link: None,
-            wire: Some(wire),
-        })
+        Machine::unscripted(client, Wire::Bridge(wire), limit).await
     }
 
     #[cfg(test)]

@@ -264,7 +264,6 @@ pub(crate) async fn machine_info(
 /// # Errors
 ///
 /// As [`machine_info`].
-#[cfg(not(target_family = "wasm"))]
 pub(crate) async fn served_machine_info(
     client: &Client,
     limit: Duration,

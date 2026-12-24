@@ -26,6 +26,7 @@ mod auth;
 mod files;
 #[cfg(test)]
 pub(crate) mod in_process;
+mod linked;
 mod oauth_return;
 mod pulse;
 mod qr;
@@ -52,7 +53,8 @@ use axum::{
     Router,
 };
 use rho_ui_core::{
-    platform, server::wire, AppOffer, DaemonError, Network, SshLink, SshTarget, MCP_CALLBACK_PATH,
+    platform, server::wire, AppOffer, DaemonError, Keychain, Network, SshLink, SshTarget,
+    MCP_CALLBACK_PATH,
 };
 use serde::Deserialize;
 
@@ -227,14 +229,22 @@ fn runtime() -> tokio::runtime::Runtime {
 
 /// The routes: the page's files and the one a sign-in's browser comes back
 /// to, open to anyone, and the endpoints the page uses, behind `entry`,
-/// `shared` and `updates` among them.
+/// `shared` and `updates` among them. `keychain` keeps the linked machines'
+/// keys.
 fn router(
     entry: Entry,
     web: Web,
     shared: Result<state::Shared, String>,
     updates: Updates,
+    keychain: Keychain,
 ) -> Router {
     let shared = shared.map(Arc::new);
+    let linked = shared.clone().map(|shared| {
+        let linked = Arc::new(linked::Linked::new(shared, keychain));
+        tokio::spawn(Arc::clone(&linked).follow_list());
+        linked
+    });
+    let changes = updates.scripts.clone();
     let scripts = updates.scripts.clone();
     Router::new()
         .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
@@ -243,6 +253,10 @@ fn router(
             get(async move |Query(asked), upgrade| script::open(asked, upgrade, scripts)),
         )
         .route(wire::SOCKET, get(socket::open))
+        .route(
+            wire::LINKED,
+            get(async move |upgrade| linked::open(linked, upgrade, changes)),
+        )
         // Any method: to one that a route doesn't take, axum adds `Allow`, on
         // the refusals too.
         .route(wire::PULSE, any(pulse::open))
@@ -386,10 +400,10 @@ impl Server {
             token: Arc::clone(&self.token),
             version: self.version.clone(),
         };
-        let served = axum::serve(listener, router(entry, self.web.clone(), shared, updates))
-            .with_graceful_shutdown(async {
-                let _ = tokio::signal::ctrl_c().await;
-            });
+        let router = router(entry, self.web.clone(), shared, updates, Keychain::Os);
+        let served = axum::serve(listener, router).with_graceful_shutdown(async {
+            let _ = tokio::signal::ctrl_c().await;
+        });
         tokio::select! {
             served = served => served.map(|()| None),
             Ok(leaving) = left => Ok(Some(leaving)),

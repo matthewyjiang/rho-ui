@@ -59,7 +59,7 @@ fn refused(why: String) -> Response {
 
 /// Relays bytes each way until either side closes or fails, then closes
 /// both.
-async fn relay(socket: WebSocket, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
+pub(super) async fn relay(socket: WebSocket, stream: impl AsyncRead + AsyncWrite + Send + 'static) {
     let (mut send, mut receive) = socket.split();
     let (mut read, mut write) = tokio::io::split(stream);
     let inbound = async {

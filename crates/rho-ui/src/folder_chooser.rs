@@ -1051,7 +1051,7 @@ impl FolderChooser {
         let label = self.machines.read(cx).label(&self.machine);
         // The note leads with what its title says; a failure's detail
         // doesn't.
-        let (title, detail) = match self.machines.read(cx).unreached(&self.machine) {
+        let (title, detail) = match self.machines.read(cx).unreached(&self.machine, cx) {
             Some(Unreached { title, why }) => (title, Some(sentence(&why))),
             None if connecting => (why, None),
             None => (format!("Can't connect to {label}"), Some(why)),

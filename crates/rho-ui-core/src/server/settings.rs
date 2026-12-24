@@ -2,7 +2,9 @@
 //! app and every open page keep a copy, and each writes only what changed
 //! in its own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::BridgeAddress;
 
 /// The settings file `file` with only what an app changed in its own copy,
 /// from `was` to `now`: `key = value` lines, of which the last with a key
@@ -58,6 +60,55 @@ fn machine(key: &str) -> Option<&str> {
     Some(id)
 }
 
+/// Where the machine `id` is reached, by `lines`: over ssh at its ID unless
+/// they say otherwise.
+fn address(lines: &HashMap<&str, &str>, id: &str) -> String {
+    let value = |field: &str| {
+        let line = lines.get(format!("machine.{id}.{field}").as_str())?;
+        let (_, value) = line.split_once('=')?;
+        Some(value.trim()).filter(|value| !value.is_empty())
+    };
+    let ssh = || value("ssh").unwrap_or(id).to_owned();
+    // One written by hand may leave out what the app adds.
+    value("bridge").map_or_else(ssh, |bridge| {
+        BridgeAddress::parse(bridge).map_or_else(|_| bridge.to_owned(), |known| known.to_string())
+    })
+}
+
+/// Whether the change from `was` to `now`, a page's, is one of a linked
+/// machine that a page can't make to `file`. Where such a machine is says
+/// where the server sends its key, so only the server lists, moves and
+/// removes one ([`super::wire::LINKED`]). A page may change its other
+/// settings, such as its name, while its copy of where it is still holds.
+pub fn changes_linked(file: &str, was: &str, now: &str) -> bool {
+    let (there, old, new) = (by_key(file), by_key(was), by_key(now));
+    let all = [&there, &old, &new];
+    let linked = |id: &str| {
+        let key = format!("machine.{id}.bridge");
+        all.iter().any(|lines| lines.contains_key(key.as_str()))
+    };
+    let of = |lines: &HashMap<&str, &str>, id: &str| -> BTreeSet<String> {
+        let own = lines.iter().filter(|(key, _)| machine(key) == Some(id));
+        own.map(|(_, line)| (*line).to_owned()).collect()
+    };
+    let reach = |lines: &HashMap<&str, &str>, id: &str| {
+        let fields = ["bridge", "trusted", "ssh", "rho"];
+        fields.map(|field| {
+            let line = lines.get(format!("machine.{id}.{field}").as_str());
+            line.map(|line| (*line).to_owned())
+        })
+    };
+    let (known, had, has) = (machines(&there), machines(&old), machines(&new));
+    let ids: HashSet<&str> = known.iter().chain(&had).chain(&has).copied().collect();
+    ids.into_iter()
+        .filter(|id| linked(id) && of(&old, id) != of(&new, id))
+        .any(|id| {
+            !(known.contains(id) && had.contains(id) && has.contains(id))
+                || reach(&old, id) != reach(&new, id)
+                || address(&there, id) != address(&old, id)
+        })
+}
+
 /// The line that counts for each key of `text`.
 fn by_key(text: &str) -> HashMap<&str, &str> {
     text.lines().map(|line| (key(line), line)).collect()
@@ -70,7 +121,7 @@ fn machines<'a>(lines: &HashMap<&'a str, &'a str>) -> HashSet<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::with_changes;
+    use super::{changes_linked, with_changes};
 
     /// As an app that knows every setting writes them, with one machine.
     const LOADED: &str =
@@ -143,5 +194,54 @@ mod tests {
             with_changes(other, LOADED, &added),
             "ui_scale = 90\nmachine.a.bridge = ws://b\n"
         );
+    }
+
+    /// A page that could move a linked machine would have its key sent
+    /// elsewhere. One with an older list learns that its change isn't kept.
+    #[test]
+    fn a_page_changes_only_what_a_linked_machine_is_called_here() {
+        let file = "ui_scale = 90\nmachine.a.label = A\nmachine.a.bridge = a:80\n\
+                    machine.a.trusted = \nmachine.s.ssh = s\n";
+        // As a page writes it.
+        let known = file.replace("a:80", "ws://a:80/ws");
+        let without = "ui_scale = 90\nmachine.s.ssh = s\n";
+        for (was, now, refused) in [
+            (known.as_str(), known.replace("90", "100"), false),
+            (&known, known.replace("label = A", "label = B"), false),
+            (&known, known.replace("ssh = s", "ssh = t"), false),
+            (&known, known.replace("//a", "//b"), true),
+            (
+                &known,
+                known.replace("trusted = ", "trusted = 10.0.0.0/8"),
+                true,
+            ),
+            (
+                &known,
+                known.replace("bridge = ws://a:80/ws", "ssh = a"),
+                true,
+            ),
+            (&known, without.to_owned(), true),
+            (
+                without,
+                format!("{without}machine.b.bridge = ws://b\n"),
+                true,
+            ),
+            (without, format!("{without}machine.a.ssh = a\n"), true),
+            // Its list is older than a move, or than a removal.
+            (
+                &known.replace("//a", "//old"),
+                known
+                    .replace("//a", "//old")
+                    .replace("label = A", "label = B"),
+                true,
+            ),
+            (
+                "machine.gone.label = A\nmachine.gone.bridge = ws://g\n",
+                "machine.gone.label = B\nmachine.gone.bridge = ws://g\n".to_owned(),
+                true,
+            ),
+        ] {
+            assert_eq!(changes_linked(file, was, &now), refused, "{was}\n{now}");
+        }
     }
 }

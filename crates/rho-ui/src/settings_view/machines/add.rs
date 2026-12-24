@@ -8,12 +8,14 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
 use rho_ui_core::{BridgePaste, LocalNetwork};
 
-use self::connect::{Action, Problem};
-use super::bridge::{keychain_note, read_paste, Note, Unkept};
+use self::connect::{Action, Found, Problem};
+use super::bridge::{linked_note, read_paste, Note, Unkept};
 use super::{ssh_host_problem, Inspected, SettingsView};
-use crate::machines::{AddAttempt, AddError, MachineId, Machines, Setups};
+use crate::keys::in_page;
+use crate::machines::{
+    keychain_note, AddAttempt, AddError, MachineId, Machines, PageServer, Setups,
+};
 use crate::sign_in::key_box;
-use crate::web_gaps::Gap;
 
 pub(super) struct AddFields {
     adding: Adding,
@@ -72,7 +74,8 @@ impl AddFields {
                                 read_paste(&add.paste, cx),
                                 Some(Ok(BridgePaste::Token(_)))
                             );
-                            if token && !add.token_alone {
+                            // A page takes no token alone, so it asks for no address.
+                            if token && !add.token_alone && !in_page(cx) {
                                 add.address.update(cx, |input, cx| input.focus(window, cx));
                             }
                             add.token_alone = token;
@@ -148,14 +151,29 @@ impl SettingsView {
             let (answer, unkept) = probe.await;
             let result = match answer {
                 Err(problem) => Err(problem),
-                Ok(candidate) => {
+                Ok(Found::OnServer(asked)) => match asked.await {
+                    Ok(id) => {
+                        let Ok(listed) = cx.update(|_, cx| PageServer::listed(&id, cx)) else {
+                            return;
+                        };
+                        listed.await;
+                        Ok(id)
+                    }
+                    Err(why) => {
+                        let Ok(note) = cx.update(|_, cx| linked_note(&why, cx)) else {
+                            return;
+                        };
+                        Err(note.into())
+                    }
+                },
+                Ok(Found::Here(candidate)) => {
                     let join = candidate.join.then_some(machines);
                     let Ok(save) = cx.update(|_, cx| candidate.verified.save(join, cx)) else {
                         return;
                     };
                     save.await.map_err(|why| match why {
                         AddError::Duplicate => Note::says("That machine is on the list.").into(),
-                        AddError::Keychain(why) => Note::says(keychain_note(&why)).into(),
+                        AddError::Keychain(why) => Note::says(keychain_note(&why, None)).into(),
                     })
                 }
             };
@@ -221,19 +239,17 @@ impl SettingsView {
     }
 
     /// The Advanced menu's Add by address….
-    pub(super) fn add_by_address(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(super) fn add_by_address(&mut self, cx: &mut Context<'_, Self>) {
         self.machine_list.update(cx, Machines::refresh_join_choices);
-        self.add_over(Adding::Address, window, cx);
+        self.add_over(Adding::Address, cx);
     }
 
-    pub(super) fn pair_bridge_machine(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        self.add_over(Adding::Pair, window, cx);
+    pub(super) fn pair_bridge_machine(&mut self, cx: &mut Context<'_, Self>) {
+        self.add_over(Adding::Pair, cx);
     }
 
-    fn add_over(&mut self, adding: Adding, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.machines.add.connecting.is_some()
-            || (adding != Adding::Ssh && Gap::Bridge.stops(window, cx))
-        {
+    fn add_over(&mut self, adding: Adding, cx: &mut Context<'_, Self>) {
+        if self.machines.add.connecting.is_some() {
             return;
         }
         let add = &mut self.machines.add;

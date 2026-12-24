@@ -19,7 +19,13 @@ default = ["keychain", "lan-trust", "local", "ssh"]
 # Without it the app keeps the token itself and hands it in
 # (`BridgeTarget::with_token`), as the iOS app does from its own Keychain:
 # keyring's store doesn't build for iOS.
-keychain = ["dep:keyring", "dep:secret-service"]
+keychain = [
+    "dep:keyring",
+    "dep:keyring-core",
+    "dep:secret-service",
+    "dep:zbus",
+    "dep:zbus-secret-service-keyring-store",
+]
 # `ws://` to a bridge on a private network the user trusts, told apart by
 # its subnet and its gateway's hardware address (`BridgeTarget::trusting`,
 # `bridge/lan.rs`). Without it `ws://` goes only to loopback and Tailscale's
@@ -168,12 +174,16 @@ libc = "0.2"
 winapi-util = "0.1"
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
-# Where keyring's store is the Secret Service: its errors, to tell a locked
-# keychain or a dismissed unlock prompt from its other refusals, which
-# keyring reports alike (`keychain.rs`). The version and features keyring's
-# store already builds.
+# Where keyring's store is the Secret Service: that store, for a connection
+# of our own to it, and its errors, to tell a locked keychain, a dismissed
+# unlock prompt or no service at all from its other failures, which keyring
+# reports alike (`keychain.rs`). The versions and features keyring already
+# builds.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+keyring-core = { version = "1.1", optional = true }
 secret-service = { version = "5.2", default-features = false, features = ["crypto-rust"], optional = true }
+zbus = { version = "5.19", default-features = false, optional = true }
+zbus-secret-service-keyring-store = { version = "1.0", features = ["crypto-rust"], optional = true }
 
 # In a browser: its WebSocket and timer, and a plain request, which tells a
 # server that refuses a WebSocket from one that is away (`server/ws.rs`).

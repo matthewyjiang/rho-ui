@@ -157,9 +157,10 @@ pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
 };
-#[cfg(not(target_family = "wasm"))]
-pub use rho_install::{check_through_bridge, update_through_bridge};
-pub use rho_install::{DaemonUpdate, RhoCheck, RhoInstall, Update, UpdateProgress};
+pub use rho_install::{
+    check_through_bridge, update_through_bridge, DaemonUpdate, RhoCheck, RhoInstall, Unscripted,
+    Update, UpdateProgress,
+};
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.
 pub use rho_protocol::display::{
@@ -358,7 +359,7 @@ pub use runtime::{
     Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
     RuntimeOptionValue,
 };
-pub use server::{ServerLink, ServerTarget};
+pub use server::{LinkedError, LinkedTarget, ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
     Cursor, CutShort, Deferred, Delay, Earlier, Entry, FetchedOutput, Handoff, HandoffAsk,

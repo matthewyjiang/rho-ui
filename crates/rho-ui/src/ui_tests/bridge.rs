@@ -141,6 +141,11 @@ pub(super) fn choose_reach(ui: &mut Harness, label: &str) {
 /// Pastes `text` into the field `id`, as from the clipboard.
 pub(super) fn paste_into(ui: &mut Harness, id: &'static str, text: &str) {
     ui.click(id);
+    paste_over(ui, text);
+}
+
+/// Pastes `text` over what the field with the keyboard holds.
+pub(super) fn paste_over(ui: &mut Harness, text: &str) {
     let text = text.to_owned();
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
@@ -362,28 +367,6 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
         "the device's own token, which the bridge took"
     );
     ui.shot("paired");
-}
-
-/// The page can't reach a machine over its bridge: choosing that says why,
-/// and the form stays with ssh.
-#[test]
-fn a_page_says_why_it_adds_no_bridge_machine() {
-    let Rig { mut ui, .. } = open(
-        "bridge-page",
-        |_| Vec::new(),
-        Keychain::memory(),
-        Opens::AddForm,
-        remote(HostMethods::Served),
-    );
-    ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    choose_reach(&mut ui, "Pairing code");
-    ui.settle();
-    ui.shot("reason");
-    ui.act(|window, cx| {
-        assert_eq!(window.notifications(cx).len(), 1, "it says why");
-        assert!(is_visible(window, "new-machine-host"));
-        assert!(!is_visible(window, "new-machine-paste"));
-    });
 }
 
 /// A page shows where a bridge machine is, and says where to change that.
