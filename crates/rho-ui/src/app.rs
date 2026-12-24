@@ -739,8 +739,8 @@ impl RhoApp {
         let forges = cx.new(|cx| Forges::new(workspaces.clone(), rho_settings.clone(), cx));
         let prs = cx.new(|cx| PullRequests::new(forges.clone(), workspaces.clone(), cx));
         let own = launch.tab.as_ref().map_or(db, |tab| tab.db.clone());
-        let (db, spaces, update) = (own.clone(), workspaces.clone(), app_update.clone());
-        let unsaved_files = cx.new(|cx| UnsavedFiles::load(db, spaces, update, cx));
+        let unsaved_files =
+            cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),

@@ -3425,7 +3425,7 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle)
             let consequence = if unsaved == 0 {
                 "This can't be undone.".to_owned()
             } else {
-                let files = counted(u64::try_from(unsaved).unwrap_or(u64::MAX), "file");
+                let files = counted(unsaved, "file");
                 format!(
                     "This can't be undone. Unsaved edits in {files} stay, and show in any session \
                      in this folder."

@@ -173,8 +173,12 @@ impl RhoApp {
 
     /// Tells the server what its restart would cost this page.
     fn look(&mut self, cx: &mut Context<'_, Self>) {
-        // The page's first, as that finds out what the tab has room for.
-        let holds = [self.page_held(cx), self.work_held(cx)];
+        if !self.unsaved_files.read(cx).is_empty() {
+            // Tells them whether the tab has room, for `work_held`.
+            let held = self.unsent_held(cx);
+            self.keeps(&held, cx);
+        }
+        let holds = [self.work_held(cx), self.page_held(cx)];
         let loses = Loses {
             hold: holds.into_iter().flatten().min(),
             terminal: self.panel.read(cx).has_terminal(),
@@ -195,10 +199,6 @@ impl RhoApp {
 
     /// What a page alone would lose in its server's restart.
     fn page_held(&mut self, cx: &mut App) -> Option<Hold> {
-        if !self.unsaved_files.read(cx).is_empty() {
-            let held = self.unsent_held(cx);
-            self.keeps(&held, cx);
-        }
         if self.reload_loses_messages(cx) {
             Some(Hold::Messages)
         } else if !self.keeps_files(cx) {
@@ -403,7 +403,7 @@ impl RhoApp {
         page.looks = None;
         page.keeps = None;
         // First, as it says whether the tab has room for the text in files.
-        self.keep_in_tab(cx);
+        let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
         let has_text = restart_loses_text(cx);
         let costs = if self.reload_loses_messages(cx) {
             let mut costs = vec!["messages you haven't sent".into()];
@@ -415,7 +415,6 @@ impl RhoApp {
             self.keep_and_list_lost(cx)
         };
         let costs = listed(&costs);
-        let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
         if is_kept && !has_text && (costs.is_empty() || !self.empties_tab(cx)) {
             self.load_anew(cx);
             return;

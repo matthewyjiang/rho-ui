@@ -352,16 +352,17 @@ impl UnsavedFiles {
     /// way, and for text that a page's tab wouldn't have after it.
     pub(crate) fn load(
         db: StateDb,
-        workspaces: Entity<Workspaces>,
-        app_update: Entity<AppUpdate>,
+        workspaces: &Entity<Workspaces>,
+        app_update: &Entity<AppUpdate>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let app_update = app_update.clone();
         let waits = waits_while(cx, move |this: &Self, cx| {
             let server = app_update.read(cx).server();
             let kept = this.kept() && !server.is_some_and(Server::empties_tab);
             (this.files.values()).any(|file| file.is_saving() || !kept)
         });
-        cx.subscribe(&workspaces, |this, _, HostConnected(machine), cx| {
+        cx.subscribe(workspaces, |this, _, HostConnected(machine), cx| {
             this.settle_on(machine, cx);
         })
         .detach();
@@ -418,7 +419,7 @@ impl UnsavedFiles {
         let files = files.collect();
         Self {
             db,
-            workspaces,
+            workspaces: workspaces.clone(),
             files,
             revisions,
             unwritten: Vec::new(),
