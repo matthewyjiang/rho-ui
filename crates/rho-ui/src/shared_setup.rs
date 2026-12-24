@@ -42,13 +42,6 @@ struct Connected {
     task: Task<()>,
 }
 
-/// What is being done to the machines' shared settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Busy {
-    Syncing,
-    Stopping,
-}
-
 /// What a run left undone on one machine.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Leftover {
@@ -84,7 +77,9 @@ pub(crate) struct SharedSetup {
     connected: BTreeMap<MachineId, Connected>,
     /// What a machine said last, for once it is asleep.
     last: BTreeMap<MachineId, Reading>,
-    busy: Option<Busy>,
+    /// Machines are being made to sync, or to stop. What they say meanwhile
+    /// is halfway, so it doesn't show.
+    busy: bool,
     leftovers: Vec<Leftover>,
     run: Task<()>,
     _subscriptions: [Subscription; 2],
@@ -112,7 +107,7 @@ impl SharedSetup {
                 rho_settings: rho_settings.clone(),
                 connected: BTreeMap::new(),
                 last: BTreeMap::new(),
-                busy: None,
+                busy: false,
                 leftovers: Vec::new(),
                 run: Task::ready(()),
                 _subscriptions: [
@@ -194,7 +189,11 @@ impl SharedSetup {
             held.stale = true;
             return;
         }
+        if self.busy {
+            return;
+        }
         held.reading = true;
+        held.stale = false;
         let daemon = held.daemon.clone();
         let machine = machine.clone();
         held.task = cx.spawn(async move |this, cx| loop {
@@ -221,7 +220,10 @@ impl SharedSetup {
         let Some(held) = self.connected.get_mut(machine) else {
             return false;
         };
-        held.reading = std::mem::take(&mut held.stale);
+        held.reading = std::mem::take(&mut held.stale) && !self.busy;
+        if self.busy {
+            return false;
+        }
         // An answer from before the last change would undo it on screen.
         if held.reading && held.reach != Reach::Loading {
             return true;
@@ -270,7 +272,7 @@ impl SharedSetup {
 
     /// Whether machines are being made to sync, or to stop.
     pub(crate) fn is_busy(&self) -> bool {
-        self.busy.is_some()
+        self.busy
     }
 
     /// What the last run left undone.
@@ -281,7 +283,7 @@ impl SharedSetup {
     /// Has every machine that syncs stop, as the person confirmed: those
     /// connected now, and through them those asleep.
     pub(crate) fn stop(&mut self, after: AfterStop, cx: &mut Context<'_, Self>) {
-        if self.busy.is_some() {
+        if self.busy {
             return;
         }
         let overview = self.overview(cx);
@@ -293,7 +295,7 @@ impl SharedSetup {
                 Some((machine, daemon, params))
             })
             .collect();
-        self.busy = Some(Busy::Stopping);
+        self.busy = true;
         self.leftovers.clear();
         self.run = cx.spawn(async move |this, cx| {
             let stops = asked
@@ -304,13 +306,11 @@ impl SharedSetup {
                 });
             let stopped = join_all(stops).await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = None;
                 for (machine, stopped) in stopped {
                     this.leftovers
                         .extend(leftover(&machine, stopped, &overview));
-                    this.read(&machine, cx);
                 }
-                cx.notify();
+                this.finish(cx);
             });
         });
         cx.notify();
@@ -323,7 +323,7 @@ impl SharedSetup {
         agreed: Comparison,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.busy.is_some() {
+        if self.busy {
             return;
         }
         let names: Vec<(MachineId, String)> = {
@@ -332,12 +332,11 @@ impl SharedSetup {
             machines.iter().map(name).collect()
         };
         let daemons = self.daemons();
-        self.busy = Some(Busy::Syncing);
+        self.busy = true;
         self.leftovers.clear();
         self.run = cx.spawn(async move |this, cx| {
             let synced = sync(&names, &daemons, &agreed).await;
             let _ = this.update(cx, |this, cx| {
-                this.busy = None;
                 this.leftovers = match synced {
                     Ok(unfinished) => not_synced(unfinished),
                     Err(NotSynced::Changed) => vec![Leftover::Changed],
@@ -346,12 +345,19 @@ impl SharedSetup {
                         why: error.to_string().into(),
                     }],
                 };
-                for (machine, _) in &names {
-                    this.read(machine, cx);
-                }
-                cx.notify();
+                this.finish(cx);
             });
         });
+        cx.notify();
+    }
+
+    /// Ends a run: every machine is read again, as any may have changed.
+    fn finish(&mut self, cx: &mut Context<'_, Self>) {
+        self.busy = false;
+        let machines: Vec<MachineId> = self.connected.keys().cloned().collect();
+        for machine in &machines {
+            self.read(machine, cx);
+        }
         cx.notify();
     }
 
