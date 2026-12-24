@@ -23,7 +23,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState, MaskPattern, NumberInput},
+    input::{Input, InputEvent, InputState, MaskPattern, NumberInput, NumberStep},
     select::Select,
     setting::{RenderOptions, SettingField, SettingItem},
     switch::Switch,
@@ -287,14 +287,13 @@ impl SettingsView {
                         // Bounds for its steps only: with its number mask
                         // Kit would clamp what was typed as the keyboard
                         // leaves, before the page can say so.
-                        let input = input
-                            .mask_pattern(MaskPattern::None)
-                            .step(1.)
-                            .min(as_f64(min));
-                        match max {
+                        let input = input.mask_pattern(MaskPattern::None).min(as_f64(min));
+                        let mut input = match max {
                             Some(max) => input.max(as_f64(max)),
                             None => input,
-                        }
+                        };
+                        step_only_numbers(&mut input, window, cx);
+                        input
                     }
                     TextKind::Text => input,
                 }
@@ -1022,6 +1021,28 @@ fn typed_change(
         change: (!held || unsaved == Some(&set)).then_some(set),
         clamped,
     }
+}
+
+/// Has number box `input` step by one while it holds a number, and not at
+/// all otherwise: Kit counts an empty box up from its minimum, which would
+/// save a value nobody chose.
+fn step_only_numbers(
+    input: &mut InputState,
+    window: &mut Window,
+    cx: &mut Context<'_, InputState>,
+) {
+    let steps = |input: &InputState| input.value().trim().parse::<f64>().is_ok();
+    let step = |steps: bool| steps.then_some(NumberStep::Fixed(1.));
+    let mut stepping = steps(input);
+    input.set_step(step(stepping), window, cx);
+    cx.observe_in(&cx.entity(), window, move |input, _, window, cx| {
+        // Setting the step notifies this again.
+        if stepping != steps(input) {
+            stepping = !stepping;
+            input.set_step(step(stepping), window, cx);
+        }
+    })
+    .detach();
 }
 
 /// A setting's bound as the number box takes it.

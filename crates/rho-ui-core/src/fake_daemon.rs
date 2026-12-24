@@ -262,7 +262,9 @@
 //!   `general.title_model` (a model). "Tools" holds `tools.shell_timeout`
 //!   (seconds, 1 to 3600) and `tools.shell` (text). "Agent" holds
 //!   `behavior.agent_concurrency`, a number that also takes no cap, unless
-//!   [`Script::agent_cap`] makes it rho 3.28's, and, where
+//!   [`Script::agent_cap`] makes it rho 3.28's,
+//!   `compaction.compact_threshold_percent` (percent, 1 to 100), with no
+//!   default and unset at first, and, where
 //!   [`Script::permission_classifier`] lists it, [`PERMISSION_CLASSIFIER`]
 //!   (a model), unset at first. Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
