@@ -4732,14 +4732,7 @@ impl State {
             mesh: mesh::FakeMesh::new(script.mesh),
             mcp_serve: None,
             restart_at_prompt: false,
-            version: match script.host {
-                HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
-                HostMethods::NoWrite => RHO_WITHOUT_WRITE,
-                HostMethods::NoForges => RHO_WITHOUT_FORGES,
-                HostMethods::NoShell => RHO_WITHOUT_SHELL,
-                HostMethods::Missing => OLDER_RHO,
-            }
-            .to_owned(),
+            version: script.host.version().to_owned(),
         };
         if script.tui_job == TuiJob::Running {
             state.run_tui_turn();
