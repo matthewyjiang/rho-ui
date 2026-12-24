@@ -1,5 +1,6 @@
-//! The Machines page. A toolbar picks the view of the machines, and links
-//! two, adds a machine, pairs a device or opens settings sync. Under it,
+//! The Machines page. A toolbar picks the view of the machines, adds a
+//! machine or pairs a device, and keeps what is rarer in its Advanced menu:
+//! linking two, adding one by address, and copying settings. Under it,
 //! that view, the list in [`list`] or the graph in [`graph`], fills the
 //! page until something is selected; then an inspector opens beside the
 //! list, or below the graph, on what [`Inspected`]
@@ -7,7 +8,7 @@
 //! ([`inspector`], [`devices`]) and its MCP server ([`mcp`]), a client of
 //! that server and the machines it reaches, a link between two machines
 //! and what each may do on the other ([`link_inspector`]), the form to add
-//! one ([`add`]), or settings sync between two machines ([`sync`]). Adding a machine
+//! one ([`add`]), or copying settings between two machines ([`sync`]). Adding a machine
 //! connects to it at once; removing one drops its sessions from the
 //! sidebar, and they stay on the machine. Which view the page shows is
 //! remembered across runs ([`MachinesView`]); the graph shows once a
@@ -20,15 +21,16 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     input::{InputEvent, InputState},
+    menu::{DropdownMenu as _, PopupMenuItem},
     scroll::ScrollableElement as _,
-    setting::{SettingItem, SettingPage},
-    v_flex, ActiveTheme as _, Selectable as _, Sizable as _,
+    setting::{SelectIndex, SettingItem, SettingPage},
+    v_flex, ActiveTheme as _, Icon, Sizable as _, Size as ButtonSize,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, rems, size, AnyElement, App, AppContext as _, BorrowAppContext as _, ClickEvent,
-    Context, Div, Entity, FontWeight, Global, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Stateful,
+    div, point, rems, size, Anchor, AnyElement, App, AppContext as _, BorrowAppContext as _,
+    ClickEvent, Context, Div, Entity, FontWeight, Global, InteractiveElement as _,
+    IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_widgets::graph::{GraphModel, GraphState};
@@ -39,7 +41,8 @@ use self::devices::DeviceFields;
 use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
 use self::mcp::McpFields;
-use super::{update, SettingsView, CONTROL_REMS};
+use self::setup::SetupFields;
+use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
 use crate::{
     design::space,
     machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
@@ -75,6 +78,7 @@ mod removal;
 mod rename;
 mod rho;
 mod rows;
+mod setup;
 mod spread;
 mod sync;
 
@@ -92,6 +96,7 @@ pub(super) struct MachineFields {
     local_name: Entity<InputState>,
     local_clone_folder: Entity<InputState>,
     add: AddFields,
+    setup: SetupFields,
     remote: Vec<RemoteFields>,
     devices: DeviceFields,
     links: LinkFields,
@@ -176,7 +181,9 @@ pub(super) enum Inspected {
     Link([graph::Item; 2]),
     /// The form to add a machine.
     AddMachine,
-    /// Settings sync between two machines.
+    /// Setting up a machine just added.
+    SetUp(MachineId),
+    /// Copying settings between two machines.
     Sync,
     /// The client that last called a machine's MCP server with a token, by
     /// the machine and the token's name.
@@ -190,7 +197,7 @@ impl Inspected {
     fn machine(&self) -> Option<&MachineId> {
         match self {
             Self::Machine(id) | Self::Client(id, _) | Self::Clients(id) => Some(id),
-            Self::Peer(_) | Self::Link(_) | Self::AddMachine | Self::Sync => None,
+            Self::Peer(_) | Self::Link(_) | Self::AddMachine | Self::SetUp(_) | Self::Sync => None,
         }
     }
 }
@@ -223,10 +230,11 @@ const TITLE: &str = "Machines";
 
 /// What a settings search finds the page by, beside its title: Kit matches
 /// its one item by these alone. The inspector's row titles, and the
-/// toolbar's tools.
-const KEYWORDS: [&str; 32] = [
+/// toolbar's tools, with what they were called before.
+const KEYWORDS: [&str; 38] = [
     "Graph",
     "Link",
+    "Link machines",
     "Unlink",
     "Most permissive mode",
     "Folders",
@@ -243,7 +251,12 @@ const KEYWORDS: [&str; 32] = [
     "Rho",
     Field::CloneFolder.title(),
     "Add machine",
+    "Add by address",
+    "Pairing code",
+    "Pairing string",
     "Remove machine",
+    "Advanced",
+    "Copy settings",
     "Sync settings",
     "From",
     "To",
@@ -294,9 +307,27 @@ const PAGE_PADDING: Rems = rems(1.);
 /// in the UI tests' shots, and some of what follows.
 const INSPECTOR_IN_SIGHT: Rems = rems(7.);
 
-/// The toolbar with its tools' labels, 604 pixels as measured: Graph and
-/// List, 97, the 8 between, and the tools, 499. Use short labels below it.
-const TOOLBAR_LABELLED: Rems = rems(37.75);
+/// The toolbar with its tools at full size: 480 pixels as measured in the
+/// Ubuntu font, with room for a wider one. Below it they are small and
+/// without icons.
+const TOOLBAR_ROOMY: Rems = rems(33.);
+
+/// The toolbar with its small tools: 416 pixels as measured in the Ubuntu
+/// font, 445 in `DejaVu` Sans. Below it, as on a phone, it takes two rows,
+/// [`TOOLBAR_ROW`] more.
+const TOOLBAR_SMALL: Rems = rems(28.5);
+
+/// A row of small tools, 24 pixels, and the 8 above it.
+const TOOLBAR_ROW: Rems = rems(2.);
+
+/// Whether the toolbar takes two rows in a page `across` wide.
+fn toolbar_stacks(across: Rems) -> bool {
+    across.0 < TOOLBAR_SMALL.0
+}
+
+/// What [`SettingsView::no_machines`] takes of the graph's height, while
+/// that leaves the graph what the shortest dialog gives it.
+const NO_MACHINES: Rems = rems(6.);
 
 /// Reserve the top of the inspector alongside the fitted network. In a
 /// short window leave its two-line heading, in taller ones its first rows.
@@ -369,6 +400,7 @@ impl MachineFields {
             local_name,
             local_clone_folder,
             add: AddFields::new(window, cx),
+            setup: SetupFields::new(cx),
             remote: Vec::new(),
             devices: DeviceFields::new(rho_settings, cx),
             links: LinkFields::new(rho_settings, machine_list, sidebar, cx),
@@ -393,14 +425,24 @@ impl SettingsView {
     /// A toolbar action opens the inspector itself, not a graph selection.
     /// In the graph scroll view the inspector follows the canvas.
     fn open_panel(&mut self, inspected: Inspected, cx: &mut Context<'_, Self>) {
-        if inspected == Inspected::AddMachine {
-            self.machine_list.update(cx, Machines::refresh_join_choices);
-        }
         self.inspect(Some(inspected), cx);
         if MachinesView::get(&self.machines.links, cx) == View::Graph {
             self.machines.view_scroll.scroll_to_top_of_item(1);
             cx.notify();
         }
+    }
+
+    /// Opens Settings on the page to add a machine.
+    pub(super) fn start_add_machine(&mut self, cx: &mut Context<'_, Self>) {
+        self.show_page();
+        // Kit's reveal_item would tint the whole page.
+        let page = SelectIndex {
+            page_ix: super::MACHINES_PAGE,
+            group_ix: None,
+        };
+        self.panel
+            .update(cx, |panel, cx| panel.set_selected_index(page, cx));
+        self.add_machine(cx);
     }
 
     /// Shows `inspected` in the inspector; `None` closes it. Below the
@@ -412,6 +454,9 @@ impl SettingsView {
                 self.machines
                     .view_scroll
                     .set_offset(point(Pixels::ZERO, Pixels::ZERO));
+            }
+            if inspected == Some(Inspected::AddMachine) {
+                self.suggest_hosts(cx);
             }
             self.machines.inspected = inspected;
             // A folder typed for one link's Add folder isn't for the next's.
@@ -454,13 +499,11 @@ impl SettingsView {
         let machines = cx.global::<Settings>().machines.clone();
         let kept = |id: &MachineId| machines.iter().any(|machine| machine.id == *id);
         self.machines.remote.retain(|fields| kept(&fields.id));
-        if self
-            .machines
-            .inspected
-            .as_ref()
-            .and_then(Inspected::machine)
-            .is_some_and(|id| !id.is_local() && !kept(id))
-        {
+        let shown = match &self.machines.inspected {
+            Some(Inspected::SetUp(id)) => Some(id),
+            other => other.as_ref().and_then(Inspected::machine),
+        };
+        if shown.is_some_and(|id| !id.is_local() && !kept(id)) {
             self.inspect(None, cx);
         }
         for machine in machines {
@@ -594,67 +637,59 @@ impl SettingsView {
             )
     }
 
+    /// The room for the view: beside the page list, and the dialog's height
+    /// less the page's title, the toolbar and the space around them: none
+    /// in a dialog shorter than those, as above a phone's keyboard.
+    fn view_room(&self, window: &Window, cx: &App) -> Size<Rems> {
+        let rem = window.rem_size();
+        let dialog = super::dialog_size(window, cx);
+        let beside_view = match self.front(window) {
+            super::Front::Both => BESIDE_VIEW.0,
+            super::Front::List | super::Front::Page => PAGE_PADDING.0 * 2.,
+        };
+        let across = rems(dialog.width / rem - beside_view);
+        let second_row = if toolbar_stacks(across) {
+            TOOLBAR_ROW.0
+        } else {
+            0.
+        };
+        let fill = rems((dialog.height / rem - AROUND_VIEW.0 - second_row).max(0.));
+        size(across, fill)
+    }
+
     /// The toolbar, then the view of the machines, with the inspector
     /// once what is selected has something to show: beside the list, or
     /// below it where that is too narrow, or below the fitted network.
     fn machines_shell(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let entity = cx.entity().downgrade();
+        if let Some(step) = self.add_step(window, cx) {
+            return step;
+        }
         let inspected = self.machines.inspected.clone();
         if let Some(Inspected::Link(ends)) = &inspected {
             self.sync_grant_pickers(ends, window, cx);
         }
         let shown = MachinesView::get(&self.machines.links, cx);
         let rem = window.rem_size();
-        let dialog = super::dialog_size(window, cx);
-        // What the graph fills: the dialog, less the page's title, the
-        // toolbar and the space around them, and beside the page list.
-        let fill = rems(dialog.height / rem - AROUND_VIEW.0);
-        let beside_view = match self.front(window) {
-            super::Front::Both => BESIDE_VIEW.0,
-            super::Front::List | super::Front::Page => PAGE_PADDING.0 * 2.,
-        };
-        let across = rems(dialog.width / rem - beside_view);
+        let room = self.view_room(window, cx);
+        let (across, fill) = (room.width, room.height);
         let inspector = inspected
             .clone()
-            .and_then(|inspected| self.inspector(inspected, &entity, cx));
+            .and_then(|inspected| self.inspector(inspected, &entity, window, cx));
+        // Only while nothing is selected.
+        let none = inspector
+            .is_none()
+            .then(|| self.no_machines(shown, cx))
+            .flatten();
         let view = match shown {
-            View::List => {
-                let beside =
-                    inspector.is_some() && across.0 >= list::WIDTH.0 + 1. + INSPECTOR_LEAST.0;
-                let height = if inspector.is_some() && !beside {
-                    rems((fill.0 - INSPECTOR_IN_SIGHT.0).max(crate::design::LIST_ROW.0))
-                } else {
-                    fill
-                };
-                let list = self.machine_rows(height, &entity, cx);
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_4()
-                    .child(
-                        div()
-                            .map(|slot| {
-                                if beside {
-                                    slot.w(list::WIDTH)
-                                } else {
-                                    slot.w_full()
-                                }
-                            })
-                            .child(list),
-                    )
-                    .children(inspector.map(|inspector| inspector.flex_1().min_w_0()))
-                    .into_any_element()
-            }
+            View::List => self.list_view(room, inspector, none, &entity, cx),
             View::Graph => {
-                let height = if inspected == Some(Inspected::AddMachine)
-                    && !self.mesh(cx).peers.is_empty()
-                {
-                    // Leave room for two linked rows and the form together,
-                    // checked at 1366×1000 and 390×844 in the headless app.
-                    fill * 0.4
-                } else if inspector.is_some() {
+                let height = if inspector.is_some() {
                     inspected_height(fill)
+                } else if none.is_some() {
+                    // The view's gap is 1 rem.
+                    let least = fill.0.min(MIN_HEIGHT_REMS - AROUND_VIEW.0);
+                    rems((fill.0 - NO_MACHINES.0 - 1.).max(least))
                 } else {
                     fill
                 };
@@ -692,6 +727,7 @@ impl SettingsView {
                     .track_scroll(scroll)
                     .overflow_y_scroll()
                     .child(drawn)
+                    .children(none)
                     .children(inspector.map(|inspector| inspector.w_full().flex_shrink_0()));
                 div()
                     .relative()
@@ -710,6 +746,45 @@ impl SettingsView {
             .into_any_element()
     }
 
+    /// The list in `room`, with `none` under it, and `inspector` beside it,
+    /// or below it where that is too narrow.
+    fn list_view(
+        &self,
+        room: Size<Rems>,
+        inspector: Option<ObservedElement<Stateful<Div>>>,
+        none: Option<AnyElement>,
+        entity: &WeakEntity<Self>,
+        cx: &App,
+    ) -> AnyElement {
+        let (across, fill) = (room.width, room.height);
+        let beside = inspector.is_some() && across.0 >= list::WIDTH.0 + 1. + INSPECTOR_LEAST.0;
+        let height = if inspector.is_some() && !beside {
+            rems((fill.0 - INSPECTOR_IN_SIGHT.0).max(crate::design::LIST_ROW.0))
+        } else {
+            fill
+        };
+        let list = self.machine_rows(height, entity, cx);
+        h_flex()
+            .w_full()
+            .flex_wrap()
+            .items_start()
+            .gap_4()
+            .child(
+                div()
+                    .map(|slot| {
+                        if beside {
+                            slot.w(list::WIDTH)
+                        } else {
+                            slot.w_full()
+                        }
+                    })
+                    .child(list)
+                    .children(none),
+            )
+            .children(inspector.map(|inspector| inspector.flex_1().min_w_0()))
+            .into_any_element()
+    }
+
     /// The inspector on what `inspected` says, with a Hide button level with
     /// its title: a ✕ would read as the one that closes Settings. None while
     /// there is nothing to say, as of a link not read yet.
@@ -717,17 +792,14 @@ impl SettingsView {
         &mut self,
         inspected: Inspected,
         entity: &WeakEntity<Self>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<ObservedElement<Stateful<Div>>> {
         let sections = match inspected {
-            Inspected::Machine(id) => self.machine_inspector(&id, cx),
+            Inspected::Machine(id) => self.machine_inspector(&id, window, cx),
             Inspected::Peer(id) => self.linked_sections(Some(&id), cx),
             Inspected::Link(ends) => self.link_inspector(&ends, cx),
-            Inspected::AddMachine => {
-                let mut sections = self.linked_sections(None, cx);
-                sections.push(self.add_section(cx).into_any_element());
-                sections
-            }
+            Inspected::AddMachine | Inspected::SetUp(_) => return None,
             Inspected::Sync => self.sync_sections(cx),
             Inspected::Client(machine, token) => self.client_inspector(&machine, &token, cx),
             Inspected::Clients(machine) => self.mcp_section(&machine, cx).into_iter().collect(),
@@ -753,33 +825,22 @@ impl SettingsView {
         Some(inspector)
     }
 
-    /// Graph | List, while a machine's Rho links machines, then Link…,
-    /// Sync settings and Add machine, each shown selected while the
-    /// inspector holds it, with Pair device… between them: one row
-    /// `across` wide, with shorter labels below [`TOOLBAR_LABELLED`].
+    /// Graph | List, while a machine's Rho links machines, Pair
+    /// device…, the Advanced menu and Add machine: in one row `across`
+    /// wide, of smaller tools below [`TOOLBAR_ROOMY`], or in two below
+    /// [`TOOLBAR_SMALL`], which wrap where large text needs more.
     fn machines_toolbar(
         &self,
         across: Rems,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> impl gpui_kit::IntoElement {
-        let narrow = across.0 < TOOLBAR_LABELLED.0;
-        let labelled = move |button: Button, label: &'static str, short: &'static str| {
-            if narrow {
-                button
-                    .small()
-                    .label(short)
-                    .tooltip(label)
-                    .accessibility_label(label)
-            } else {
-                button.label(label)
-            }
+        let narrow = across.0 < TOOLBAR_ROOMY.0;
+        let size = if narrow {
+            ButtonSize::Small
+        } else {
+            ButtonSize::Medium
         };
-        let pair = labelled(
-            Self::pair_device_tool(cx).when(!narrow, |b| b.icon(Lucide::Smartphone)),
-            "Pair device…",
-            "Pair",
-        );
         let links = self.machines.links.any_links_machines(cx);
         let shown = MachinesView::get(&self.machines.links, cx);
         let views = [
@@ -792,77 +853,124 @@ impl SettingsView {
             };
             segmented::item(id, label, (view, shown), Some(pick), window, cx)
         });
-        let inspected = self.machines.inspected.as_ref();
-        let tool = |id: &'static str, icon: Lucide, label: &'static str, shows: Inspected| {
-            let view = cx.entity().downgrade();
-            let on = inspected == Some(&shows);
-            let button =
-                Button::new(id).when(!narrow || shows == Inspected::AddMachine, |b| b.icon(icon));
-            let button = if !on && shows == Inspected::AddMachine {
-                button.primary()
-            } else {
-                button.ghost()
-            };
-            labelled(
-                button,
-                label,
-                if shows == Inspected::Sync {
-                    "Sync"
-                } else {
-                    "Add"
-                },
-            )
-            .selected(on)
-            .toggled(on)
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |this, cx| this.open_panel(shows.clone(), cx));
-            })
-        };
-        let link = links.then(|| {
-            let view = cx.entity().downgrade();
-            let from = inspected
-                .and_then(Inspected::machine)
-                .filter(|id| self.machines.links.links_machines(id, cx))
-                .cloned();
-            labelled(
-                Button::new("machines-link")
-                    .ghost()
-                    .when(!narrow, |b| b.icon(Lucide::Link)),
-                "Link…",
-                "Link",
-            )
-            .on_click(move |_, window, cx| {
-                link_dialog::open(&view, from.clone(), None, window, cx);
-            })
+        let pair = Self::pair_device_tool(cx)
+            .label("Pair device…")
+            .with_size(size)
+            .when(!narrow, |pair| pair.icon(Lucide::Smartphone));
+        let add = Self::add_machine_button("machines-add", cx)
+            .primary()
+            .with_size(size)
+            .when(!narrow, |add| add.icon(Lucide::Plus));
+        let views = div().when(links, |slot| {
+            slot.child(segmented::group("machines-view", "View", views))
         });
-        h_flex()
+        let advanced = self.advanced_menu(size, cx);
+        let row = || h_flex().w_full().gap_2();
+        v_flex()
             .id("machines-toolbar")
             .test_support()
-            .flex_wrap()
             .w_full()
-            .justify_between()
             .gap_2()
-            .child(div().when(links, |slot| {
-                slot.child(segmented::group("machines-view", "View", views))
-            }))
+            .map(|bar| {
+                if toolbar_stacks(across) {
+                    let row = || row().flex_wrap();
+                    bar.child(row().justify_end().child(add).child(pair))
+                        .child(row().justify_between().child(views).child(advanced))
+                } else {
+                    let tools = h_flex().gap_2().child(pair).child(advanced).child(add);
+                    bar.child(row().justify_between().child(views).child(tools))
+                }
+            })
+    }
+
+    /// The toolbar's Advanced: Link machines… while a machine's Rho links
+    /// machines, from the one the inspector shows, then Add by address… and
+    /// Copy settings….
+    fn advanced_menu(
+        &self,
+        size: ButtonSize,
+        cx: &mut Context<'_, Self>,
+    ) -> impl gpui_kit::IntoElement {
+        let links = self.machines.links.any_links_machines(cx);
+        let view = cx.entity().downgrade();
+        let from = self
+            .machines
+            .inspected
+            .as_ref()
+            .and_then(Inspected::machine)
+            .filter(|id| self.machines.links.links_machines(id, cx))
+            .cloned();
+        Button::new("machines-advanced")
+            .ghost()
+            .with_size(size)
+            .label("Advanced")
+            .dropdown_caret(true)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (link, address, copy) = (view.clone(), view.clone(), view.clone());
+                let from = from.clone();
+                menu.when(links, |menu| {
+                    menu.item(
+                        PopupMenuItem::new("Link machines…")
+                            .icon(Icon::new(Lucide::Link))
+                            .on_click(move |_, window, cx| {
+                                link_dialog::open(&link, from.clone(), None, window, cx);
+                            }),
+                    )
+                })
+                .item(
+                    PopupMenuItem::new("Add by address…")
+                        .icon(Icon::new(Lucide::Globe))
+                        .on_click(move |_, window, cx| {
+                            let _ = address.update(cx, |this, cx| this.add_by_address(window, cx));
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new("Copy settings…")
+                        .icon(Icon::new(Lucide::Copy))
+                        .on_click(move |_, _, cx| {
+                            let _ =
+                                copy.update(cx, |this, cx| this.open_panel(Inspected::Sync, cx));
+                        }),
+                )
+            })
+    }
+
+    /// Opens the page to add a machine.
+    fn add_machine_button(id: &'static str, cx: &mut Context<'_, Self>) -> Button {
+        Button::new(id)
+            .label("Add machine")
+            .on_click(cx.listener(|this, _, _, cx| this.add_machine(cx)))
+    }
+
+    /// What the page says, under this machine, while Rho UI has no other
+    /// and `view` shows none linked with it. The graph also shows one that
+    /// unlinked itself.
+    fn no_machines(&self, view: View, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+        let linked = match view {
+            View::List => !self.peers(cx).is_empty(),
+            View::Graph => !self.mesh(cx).peers.is_empty(),
+        };
+        if linked || !cx.global::<Settings>().machines.is_empty() {
+            return None;
+        }
+        let none = v_flex()
+            .id("machines-none")
+            .test_support()
+            .w_full()
+            .h(NO_MACHINES)
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child("No machines")
             .child(
-                h_flex()
-                    .gap_2()
-                    .children(link)
-                    .child(tool(
-                        "machines-sync",
-                        Lucide::RefreshCw,
-                        "Sync settings",
-                        Inspected::Sync,
-                    ))
-                    .child(pair)
-                    .child(tool(
-                        "machines-add",
-                        Lucide::Plus,
-                        "Add machine",
-                        Inspected::AddMachine,
-                    )),
-            )
+                Self::add_machine_button("machines-none-add", cx)
+                    .outline()
+                    .small(),
+            );
+        Some(none.into_any_element())
     }
 }
 

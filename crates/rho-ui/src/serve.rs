@@ -137,6 +137,39 @@ async fn ssh(host: &str) -> Result<SshLink, DaemonError> {
     SshTarget::new(host).link().await
 }
 
+/// Add machine uses the same SSH client and connection pool as `/script`.
+async fn add_ssh(
+    Query(at): Query<At>,
+    axum::extract::State(scripts): axum::extract::State<update::Count>,
+    upgrade: axum::extract::WebSocketUpgrade,
+) -> axum::response::Response {
+    use axum::extract::ws::Message;
+
+    upgrade.on_upgrade(move |mut socket| async move {
+        let Some(Ok(Message::Text(json))) = socket.recv().await else {
+            return;
+        };
+        let Ok(trust) = serde_json::from_str(&json) else {
+            return;
+        };
+        let reply = match at.machine {
+            Some(host) => {
+                let _running = scripts.one();
+                SshTarget::new(host)
+                    .sign_in(trust)
+                    .await
+                    .map(|_| Vec::new())
+            }
+            None => tokio::task::spawn_blocking(SshTarget::suggestions)
+                .await
+                .map_err(|why| wire::SshProblem::Failed(why.to_string())),
+        };
+        if let Ok(json) = serde_json::to_string(&reply) {
+            let _ = socket.send(Message::Text(json.into())).await;
+        }
+    })
+}
+
 /// How long the server's work may take to stop once it stops itself: a
 /// write to the state database takes about 10 ms.
 const STOP_LIMIT: Duration = Duration::from_secs(1);
@@ -201,6 +234,7 @@ fn router(
     let shared = shared.map(Arc::new);
     let scripts = updates.scripts.clone();
     Router::new()
+        .route(wire::SSH, get(add_ssh).with_state(scripts.clone()))
         .route(
             wire::SCRIPT,
             get(async move |Query(at), upgrade| script::open(at, upgrade, scripts)),

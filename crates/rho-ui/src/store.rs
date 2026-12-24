@@ -200,6 +200,9 @@ pub(crate) enum Key {
     /// The machines each join waits on, a line per machine; see
     /// [`crate::machines::JoinStore`].
     PendingJoins,
+    /// The setups of machines just added that aren't finished, as JSON; see
+    /// [`crate::machines::Setups`].
+    MachineSetups,
     /// The Machines graph's default canvas when a card was first put
     /// somewhere, in thousandths of a rem, `width height`; see
     /// [`crate::settings_view::Places`].
@@ -232,6 +235,7 @@ impl Key {
             #[cfg(not(target_family = "wasm"))]
             Key::ClientId => "client-id",
             Key::PendingJoins => "pending-joins",
+            Key::MachineSetups => "machine-setups",
             Key::MachinesGraphWorld => "machines-graph-world",
         }
     }

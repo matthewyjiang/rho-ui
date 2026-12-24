@@ -26,6 +26,14 @@ use rho_ui_core::{
     UpdateProgress,
 };
 
+fn page_protocols(token: &str, version: &str) -> String {
+    format!(
+        "Sec-WebSocket-Protocol: {}, {}",
+        wire::token_protocol(token),
+        wire::version_protocol(version)
+    )
+}
+
 /// `rho-ui serve`, running until dropped.
 struct Server {
     child: Child,
@@ -115,6 +123,21 @@ impl Server {
 
     /// [`Self::http`], with `host` as the `Host` it names.
     fn http_at(&self, host: &str, request: &str) -> String {
+        self.request(host, request).0
+    }
+
+    fn upgrade(&self, host: &str, path: &str, headers: &[&str]) -> (String, TcpStream) {
+        self.request(
+            host,
+            &format!(
+                "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
+             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}",
+                headers.join("\r\n")
+            ),
+        )
+    }
+
+    fn request(&self, host: &str, request: &str) -> (String, TcpStream) {
         let mut stream = TcpStream::connect(&self.address).expect("the server listens");
         write!(stream, "{request}\r\nHost: {host}\r\n\r\n").expect("a request");
         let mut response = Vec::new();
@@ -125,7 +148,10 @@ impl Server {
                 _ => break,
             }
         }
-        String::from_utf8_lossy(&response).trim_end().to_owned()
+        (
+            String::from_utf8_lossy(&response).trim_end().to_owned(),
+            stream,
+        )
     }
 
     /// The same, with its body, once the server closes the connection.
@@ -233,29 +259,14 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     install_rho(&home, &fake);
     let server = Server::start(&home);
     let ours = format!("Origin: http://{}", server.address);
-    let offer = |token: &str, version: &str| {
-        format!(
-            "Sec-WebSocket-Protocol: {}, {}",
-            wire::token_protocol(token),
-            wire::version_protocol(version)
-        )
-    };
-    let protocol = |token: &str| offer(token, VERSION);
-    let upgrade_at = |path: &str, headers: &[&str]| {
-        server.http(&format!(
-            "GET {path} HTTP/1.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\
-             Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n{}",
-            headers.join("\r\n")
-        ))
-    };
-    let upgrade = |headers: &[&str]| upgrade_at(wire::SCRIPT, headers);
-
+    let protocol = |token: &str| page_protocols(token, VERSION);
     let page = server.http("GET / HTTP/1.1");
     assert!(page.starts_with("HTTP/1.1 200"), "{page}");
     assert!(!page.to_ascii_lowercase().contains("set-cookie"), "{page}");
     assert!(page.contains("frame-ancestors 'none'"), "{page}");
     // What the page asks for makes no difference.
     for path in [
+        wire::SSH,
         wire::SCRIPT,
         wire::SOCKET,
         wire::STATE,
@@ -275,18 +286,24 @@ fn only_a_page_holding_the_token_reaches_the_server() {
             (&[&ours, &cookie], "401"),
             (&[elsewhere, &held], "403"),
             (&[&held], "403"),
-            (&[&ours, &offer(&server.token, "0.0.1")], "409"),
+            (&[&ours, &page_protocols(&server.token, "0.0.1")], "409"),
             (&[&ours, &unversioned], "409"),
         ];
         for (headers, status) in cases {
-            let refused = upgrade_at(path, headers);
+            let (refused, _) = server.upgrade(&server.address, path, headers);
             assert!(
                 refused.starts_with(&format!("HTTP/1.1 {status}")),
                 "{path} {headers:?}: {refused}"
             );
         }
+        let (proxy, _) = server.upgrade("proxy.example", path, &[&ours, &held]);
+        assert!(proxy.starts_with("HTTP/1.1 403"), "{path}: {proxy}");
     }
-    let accepted = upgrade(&[&ours, &protocol(&server.token)]);
+    let (accepted, _) = server.upgrade(
+        &server.address,
+        wire::SCRIPT,
+        &[&ours, &protocol(&server.token)],
+    );
     assert!(accepted.starts_with("HTTP/1.1 101"), "{accepted}");
     let named = format!(
         "sec-websocket-protocol: {}",
@@ -294,8 +311,19 @@ fn only_a_page_holding_the_token_reaches_the_server() {
     );
     assert!(accepted.to_ascii_lowercase().contains(&named), "{accepted}");
 
+    let ssh = home.join(".ssh");
+    std::fs::create_dir_all(&ssh).expect("the server's SSH directory");
+    std::fs::write(ssh.join("config"), "Host workstation\n").expect("an alias");
+    assert_eq!(
+        block_on(server.target().ssh(None)).expect("aliases for the server's page"),
+        ["workstation"]
+    );
     for token in ["wrong", ""] {
         let target = ServerTarget::new(format!("http://{}", server.address), token, VERSION);
+        assert!(matches!(
+            block_on(target.ssh(None)),
+            Err(wire::SshProblem::Failed(_))
+        ));
         let refused = block_on(Daemon::connect(DaemonTarget::Server(target)))
             .map(|_| ())
             .expect_err("the server refuses the token");
@@ -1478,6 +1506,75 @@ fn offers(status: &UpdateStatus, state: &OfferState) -> bool {
         .is_some_and(|offer| offer.latest == "99.0.0" && offer.state == *state)
 }
 
+/// Opening the writer waits for the reader. Keep the test's deadline live
+/// if the request fails before opening the pipe.
+async fn hold_reader(path: PathBuf) -> std::fs::File {
+    let (send, opened) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = send.send(std::fs::File::create(path));
+    });
+    opened.await.expect("the writer ran").expect("a reader")
+}
+
+/// While a restart waits for one script, hold an alias lookup in the
+/// server's config and a sign-in in `ssh -G`. Only the sign-in counts.
+async fn wait_for_login(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
+    let origin = format!("Origin: http://{}", server.address);
+    let offered = page_protocols(&server.token, server.version);
+    let path = format!("{}?machine=workstation", wire::SSH);
+    let (status, _idle) = server.upgrade(&server.address, &path, &[&origin, &offered]);
+    assert!(status.starts_with("HTTP/1.1 101"), "{status}");
+
+    let config = home.join(".ssh/config");
+    let login = home.join("login");
+    std::fs::create_dir_all(home.join(".ssh")).expect("an SSH directory");
+    let made = Command::new("mkfifo").args([&config, &login]).status();
+    assert!(made.is_ok_and(|made| made.success()), "mkfifo");
+    write_program(
+        &home.join("bin/ssh"),
+        "#!/bin/sh\nexec cat \"$HOME/login\"\n",
+    );
+    let target = server.target();
+    let aliases = std::thread::spawn(move || block_on(target.ssh(None)));
+    let listing = hold_reader(config).await;
+    let remote = server.target().with_machine("workstation");
+    let attempt = std::thread::spawn(move || block_on(remote.ssh(None)));
+    let signing_in = hold_reader(login).await;
+
+    for page in &mut *pages {
+        told(page, |status| {
+            status.restart == RestartState::Waiting { scripts: 2 }
+        })
+        .await;
+    }
+    drop(signing_in);
+    let signed_in = attempt.join().expect("sign-in");
+    assert!(signed_in.is_err(), "`ssh -G` printed nothing");
+    for page in pages {
+        told(page, |status| {
+            status.restart == RestartState::Waiting { scripts: 1 }
+        })
+        .await;
+    }
+    drop(listing);
+    let listed = aliases.join().expect("alias lookup");
+    assert_eq!(listed, Ok(Vec::new()), "the config is empty");
+}
+
+/// [`wait_for_login`], failing rather than hanging if it never ends.
+async fn count_only_logins(server: &Server, home: &Path, pages: &mut [ServerUpdate]) {
+    let login = Box::pin(wait_for_login(server, home, pages));
+    // timing-ok: failure bound for the SSH rendezvous, not synchronization
+    let deadline = async_io::Timer::after(DOWNLOAD_WAIT);
+    assert!(
+        matches!(
+            futures::future::select(login, deadline).await,
+            futures::future::Either::Left(_)
+        ),
+        "restart didn't count just the script and the sign-in"
+    );
+}
+
 /// A page has the server install the release that is out and restart into
 /// it. The server goes on as the new version in the same process, at the
 /// same address, with the same key, which is in no environment, neither the
@@ -1550,6 +1647,7 @@ fn the_server_restarts_into_an_update_with_the_same_address_and_key() {
             let waiting = RestartState::Waiting { scripts: 1 };
             told(page, |status| status.restart == waiting).await;
         }
+        count_only_logins(&server, home.path(), &mut pages).await;
         pages[0].ask(UpdateAsk::Restart { now: true });
         for page in &mut pages {
             told(page, |status| status.restart == RestartState::Restarting).await;

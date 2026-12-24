@@ -2,7 +2,7 @@
 //! that has some offers to link it with each of those too, through the
 //! one (`rho/mesh/link_all`). Each machine is ticked but one on an older
 //! Rho or that takes no vouched machine, listed so it shows why. Once Link
-//! is done, [`Machines::link_all`] links the ticked ones, each in full or
+//! is done, [`Setups::link_rest`] links the ticked ones, each in full or
 //! not at all, and says what came of each.
 
 use std::collections::HashSet;
@@ -10,13 +10,13 @@ use std::collections::HashSet;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{checkbox::Checkbox, h_flex, v_flex, ActiveTheme as _, Disableable as _};
 use gpui_kit::{
-    div, AnyElement, App, Context, Entity, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _,
+    div, AnyElement, App, Context, InteractiveElement as _, IntoElement as _, ParentElement as _,
+    SharedString, Styled as _,
 };
 use rho_ui_core::{Daemon, DaemonId, Grant, LinkState};
 
 use super::LinkDialog;
-use crate::machines::{KnownDaemons, MachineId, Machines};
+use crate::machines::{KnownDaemons, MachineId, Peer, Setups, Via};
 use crate::settings_view::machines::link_inspector::grant_words;
 use crate::settings_view::machines::{list, SettingsView};
 use crate::updates::UpdateRho;
@@ -66,7 +66,7 @@ impl Can {
 /// Linking `newcomer`, with no links yet, with what `via` is linked with.
 pub(super) struct Join {
     newcomer: MachineId,
-    newcomer_daemon: Daemon,
+    newcomer_id: DaemonId,
     via: (MachineId, DaemonId),
     others: Vec<Other>,
 }
@@ -93,11 +93,11 @@ impl Join {
         if !joins(&newcomer_daemon) || !links.daemon(via, cx).is_some_and(|via| joins(&via)) {
             return None;
         }
-        let newcomer_id = KnownDaemons::of(newcomer, cx);
+        let newcomer_id = newcomer_daemon.info().identity()?.id.clone();
         let known = KnownDaemons::all(cx);
         let others: Vec<Other> = others
             .into_iter()
-            .filter(|link| Some(&link.machine) != newcomer_id.as_ref())
+            .filter(|link| link.machine != newcomer_id)
             .map(|link| Other {
                 can: Can::of(&link),
                 machine: known
@@ -113,29 +113,32 @@ impl Join {
         }
         Some(Self {
             newcomer: newcomer.clone(),
-            newcomer_daemon,
+            newcomer_id,
             via: (via.clone(), KnownDaemons::of(via, cx)?),
             others,
         })
     }
 
-    /// Once the link is made, has `machines` link the newcomer with each
+    /// Once the link is made, has [`Setups`] link the newcomer with each
     /// machine `unticked` leaves; nothing with none.
-    pub(super) fn start(self, unticked: &Unticked, machines: &Entity<Machines>, cx: &mut App) {
+    pub(super) fn start(self, unticked: &Unticked, cx: &mut App) {
         if unticked.all {
             return;
         }
-        let only: Vec<(DaemonId, String)> = (self.others.into_iter())
+        let peers: Vec<Peer> = (self.others.into_iter())
             .filter(|other| other.can == Can::Link && !unticked.machines.contains(&other.id))
-            .map(|other| (other.id, other.name.to_string()))
+            .map(|other| Peer::waiting(other.id, other.name.to_string()))
             .collect();
-        if only.is_empty() {
+        if peers.is_empty() {
             return;
         }
-        let newcomer = (self.newcomer, self.newcomer_daemon);
-        machines.update(cx, |machines, cx| {
-            machines.link_all(newcomer, self.via, only, cx);
-        });
+        let (machine, daemon) = self.via;
+        let via = Via { machine, daemon };
+        if let Some(setups) = Setups::shared(cx) {
+            setups.update(cx, |setups, cx| {
+                setups.link_rest(&self.newcomer, self.newcomer_id, via, peers, cx);
+            });
+        }
     }
 
     /// The option and a row for each machine, ticked as `unticked` says.
