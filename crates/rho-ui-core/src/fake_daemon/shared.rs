@@ -63,6 +63,8 @@ pub(super) struct FakeShared {
     active: Option<Active>,
     /// The machines to pass a stop on to.
     stops: Vec<SharedWriter>,
+    /// The machines that said last that they don't share.
+    not_syncing: BTreeSet<DaemonId>,
     /// How often it was started, to tell one start from the next.
     starts: usize,
     /// How many values it wrote, for their revisions.
@@ -306,6 +308,7 @@ impl FakeShared {
             methods,
             active: None,
             stops: Vec::new(),
+            not_syncing: BTreeSet::new(),
             starts: 0,
             writes: 0,
             trouble: None,
@@ -336,6 +339,7 @@ impl FakeShared {
         }
         let writer = self.active.as_ref().map(|active| active.writer.clone());
         let mut view = SharedSetup::new(writer, items.into_values().collect());
+        view.not_syncing.extend(self.not_syncing.iter().cloned());
         if let Some(active) = &self.active {
             let peers = active.peers.values().cloned();
             view.machines
@@ -701,6 +705,11 @@ impl FakeDaemon {
         }
         let mut state = other.service.lock();
         let state = &mut *state;
+        if passed.writer.is_some() {
+            state.shared.not_syncing.remove(&from);
+        } else {
+            state.shared.not_syncing.insert(from.clone());
+        }
         if let Some(active) = &mut state.shared.active {
             match passed.writer {
                 Some(writer) => active.peers.insert(from, writer),

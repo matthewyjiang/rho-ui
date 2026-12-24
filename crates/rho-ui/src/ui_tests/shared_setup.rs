@@ -5,14 +5,14 @@
 use rho_ui_core::{
     agent_settings::SettingValue,
     fake_daemon::{FileTrouble, MeshMethods, SharedSettings, COMPACT_THRESHOLD},
-    shared_setup::{sync, Comparison, Daemons, Machine, Overview, Reach},
+    shared_setup::{sync, Answer, Comparison, Daemons, Machine, Overview, Reach},
     AwayReason, Daemon, Folders, Grant, LinkState, MachineId,
 };
 
 use super::configured::{scroll_page, End};
 use super::remote_machines::socket;
 use super::*;
-use crate::session_settings::BYPASS_ALLOWS;
+use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS, shared_setup::SharedSetup};
 
 pub(super) const PERMISSION_MODE: &str = "behavior.permission_mode";
 
@@ -83,9 +83,9 @@ fn open_knowing(
     Harness::open_on(name, local.target(), Some(local), machines, db)
 }
 
-/// Has `first` and `second`, whose settings are the same, sync.
-async fn sync_both(first: &FakeDaemon, second: &FakeDaemon) {
-    let (mut machines, mut daemons, mut read) = (Vec::new(), Daemons::new(), Vec::new());
+/// What another app reads of `first` and `second`.
+async fn read_both(first: &FakeDaemon, second: &FakeDaemon) -> (Daemons, Overview) {
+    let (mut daemons, mut read) = (Daemons::new(), Vec::new());
     for (name, fake) in [("first", first), ("second", second)] {
         let id = MachineId::remote(name);
         let (daemon, _) = Daemon::connect(fake.target()).await.expect("it connects");
@@ -96,10 +96,21 @@ async fn sync_both(first: &FakeDaemon, second: &FakeDaemon) {
             daemon: None,
             reach: Reach::Read(reading),
         });
-        machines.push((id.clone(), name.to_owned()));
         daemons.insert(id, daemon);
     }
-    let agreed = Comparison::new(&Overview::new(read));
+    (daemons, Overview::new(read))
+}
+
+/// Has another app sync `first` and `second`; where they differ, both get
+/// what `second` has.
+async fn sync_both(first: &FakeDaemon, second: &FakeDaemon) {
+    let (daemons, read) = read_both(first, second).await;
+    let named = |machine: &Machine| (machine.id.clone(), machine.name.clone());
+    let machines: Vec<_> = read.machines().iter().map(named).collect();
+    let mut agreed = Comparison::new(&read);
+    for difference in &mut agreed.differences {
+        difference.answer = Answer::Use(1);
+    }
     let synced = sync(&machines, &daemons, &agreed).await;
     assert_eq!(synced, Ok(Vec::new()));
 }
@@ -467,6 +478,103 @@ fn a_restore_that_lost_a_machine_changes_nothing() {
     ui.settle();
     shots(&mut ui, "restore");
     assert!(ui.fake().shares_settings());
+
+    let app = ui.app.clone();
+    let machines = ui.cx.update(|cx| app.read(cx).machine_list().clone());
+    ui.cx.update(|cx| {
+        let connect = DaemonAction::Connect(MachineId::remote("node0"));
+        crate::machines::ask(&machines, connect, cx);
+    });
+    ui.wait_until("nothing left to say", |window, _, _| {
+        !is_visible(window, "sync-settings-left")
+    });
+}
+
+/// Restoring may turn Bypass on where a machine left it while the question
+/// was open, so the question is asked again, with what Bypass allows.
+#[test]
+fn a_restore_asks_again_once_it_would_turn_bypass_on() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    for fake in [&local, &node0] {
+        fake.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    }
+    local.link_with(&node0);
+    futures::executor::block_on(sync_both(&local, &node0));
+    let mut ui = open("shared-setup-anew", local, &[("node0", Some(&node0))]);
+    open_experimental(&mut ui);
+    ui.wait_until("both syncing", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    });
+    ui.click("sync-settings-restore");
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "confirm-warning")));
+
+    node0.edit_agent_setting(PERMISSION_MODE, mode("plan"));
+    // Has it read again.
+    node0.set_file_trouble(None);
+    ui.wait_until("node0 read in Plan", |_, cx, _| {
+        SharedSetup::known(cx).is_some_and(|known| known.may_restore_bypass())
+    });
+    ui.click("confirm-ok");
+    ui.wait_until("the question with its warning", |window, _, _| {
+        is_visible(window, "confirm-warning")
+    });
+    ui.settle();
+    assert!(node0.shares_settings() && ui.fake().shares_settings());
+    ui.click("confirm-ok");
+    ui.wait_until("both stopped", |window, _, _| {
+        !is_visible(window, "sync-settings-status")
+    });
+    assert!(!node0.shares_settings() && !ui.fake().shares_settings());
+}
+
+/// A machine that waited for approval and was stopped by another app while
+/// it was away waits for nothing any more.
+#[test]
+fn a_machine_stopped_in_its_sleep_waits_for_nothing() {
+    let (local, node0, lab) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    for fake in [&local, &node0, &lab] {
+        fake.edit_agent_setting(PERMISSION_MODE, mode("plan"));
+    }
+    local.link_with(&lab);
+    local.link_with(&node0);
+    node0.link_with(&lab);
+    futures::executor::block_on(sync_both(&local, &lab));
+    node0.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    futures::executor::block_on(sync_both(&local, &node0));
+    local.pass_settings_to(&lab);
+    let waits = "Approval required on lab-gpu: Permission mode";
+    let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
+    let mut ui = open("shared-setup-waits", local, &others);
+    open_experimental(&mut ui);
+    ui.wait_until("lab-gpu waiting", |window, _, _| {
+        labels(window).iter().any(|label| label == waits)
+    });
+    lab.stop();
+    ui.wait_until("lab-gpu stopped", |_, cx, app| {
+        app.machine_status(&MachineId::remote("lab-gpu"), cx) == Some(MachineStatus::Stopped)
+    });
+
+    futures::executor::block_on(async {
+        let (daemons, read) = read_both(&lab, &node0).await;
+        let (first, mut stop) = read.stops(&[]).swap_remove(0);
+        // It alone, not those it has heard of.
+        stop.stop_others.clear();
+        let stopped = daemons[&first].stop_sharing(&stop).await;
+        stopped.expect("lab-gpu stops");
+    });
+    lab.pass_settings_to(ui.fake());
+    ui.wait_until("the two syncing without lab-gpu", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+    });
+    ui.act(|window, _| assert!(!labels(window).iter().any(|label| label == waits)));
 }
 
 /// A machine whose settings can't be read says so and can't be ticked,

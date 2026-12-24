@@ -398,7 +398,8 @@ impl Overview {
 
     /// Only the machines that sync: what one that stopped last had isn't
     /// shared any more.
-    fn only_syncing(&self) -> Self {
+    #[must_use]
+    pub fn only_syncing(&self) -> Self {
         let syncing = self.syncing();
         self.only(|machine| {
             let mut ids = syncing.iter().map(|syncing| syncing.machine.as_ref());

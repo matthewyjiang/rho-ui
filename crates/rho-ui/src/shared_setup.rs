@@ -139,6 +139,13 @@ impl SharedSetup {
         }
     }
 
+    /// Every machine as the app's one knows it.
+    #[cfg(test)]
+    pub(crate) fn known(cx: &App) -> Option<Overview> {
+        let shared = cx.try_global::<Shared>()?;
+        Some(shared.0.read(cx).overview(cx))
+    }
+
     /// Reads each machine that connected anew, and lets go of those that
     /// aren't connected any more.
     fn follow(&mut self, cx: &mut Context<'_, Self>) {
@@ -297,11 +304,15 @@ impl SharedSetup {
         };
         let holds = |left: &&Leftover| match left {
             Leftover::StillSyncing { machine, .. } => still_syncs(machine),
+            Leftover::NothingRestored { machines } => {
+                let restorable = overview.restorable();
+                !overview.syncing().is_empty() && machines.iter().any(|id| !restorable.contains(id))
+            }
             _ => true,
         };
         let mut leftovers: Vec<Leftover> = self.leftovers.iter().filter(holds).cloned().collect();
-        if !overview.syncing().is_empty() && !self.busy {
-            leftovers.extend(not_synced(self.waiting(overview)));
+        if !self.busy {
+            leftovers.extend(not_synced(self.waiting(&overview.only_syncing())));
         }
         leftovers
     }
@@ -314,10 +325,11 @@ impl SharedSetup {
 
     /// The settings a machine that syncs doesn't use yet: those it says so
     /// of now, and those the last run couldn't set, unless they are since.
-    fn waiting(&self, overview: &Overview) -> Vec<Unfinished> {
+    /// `syncing` has only machines that sync.
+    fn waiting(&self, syncing: &Overview) -> Vec<Unfinished> {
         let mut waiting = Vec::new();
-        for row in overview.rows() {
-            for (machine, held) in overview.machines().iter().zip(&row.machines) {
+        for row in syncing.rows() {
+            for (machine, held) in syncing.machines().iter().zip(&row.machines) {
                 let left = match &held.standing {
                     Standing::ApprovalRequired => Some(Left::ApprovalRequired),
                     // Done, or someone chose otherwise since.
