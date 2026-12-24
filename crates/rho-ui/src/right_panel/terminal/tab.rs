@@ -556,7 +556,9 @@ impl TerminalTab {
             .child(hitbox)
             .child(pane.view.clone())
             .capture_any_mouse_down(cx.listener(move |this, _, _, cx| this.select(id, cx)))
-            .context_menu(move |menu, _, cx| Self::pane_menu(menu, &tab, id, cx))
+            .context_menu(move |menu, window, cx| {
+                Self::pane_menu(crate::menus::fit(menu, window), &tab, id, cx)
+            })
             .into_any_element()
     }
 }

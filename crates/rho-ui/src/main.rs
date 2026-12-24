@@ -64,6 +64,7 @@ mod machines;
 mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
+mod menus;
 mod model_refresh;
 mod motion;
 mod no_project;

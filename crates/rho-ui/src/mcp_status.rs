@@ -49,6 +49,7 @@ use crate::design::ghost_on_secondary;
 use crate::design::{space, TOOL};
 use crate::machines::MachineId;
 use crate::mcp_sign_in;
+use crate::menus::fit_popover;
 use keys::KeyField;
 
 mod keys;
@@ -613,11 +614,13 @@ fn render_list(this: &WeakEntity<McpStatus>, cx: &App) -> AnyElement {
                 .then(|| div().text_color(muted).child("Loading tool sources…")),
         );
     // The scrollbar wraps the list, so the id UI tests find sits outside it.
-    div()
+    v_flex()
         .id("mcp-status-servers")
         .test_support()
         .track_focus(&status.focus)
         .w(LIST_WIDTH)
+        .max_w_full()
+        .min_h_0()
         .child(list)
         .into_any_element()
 }
@@ -647,7 +650,7 @@ impl Render for McpStatus {
         };
         let this: WeakEntity<Self> = cx.entity().downgrade();
         let changed = this.clone();
-        Popover::new("mcp-status")
+        fit_popover(Popover::new("mcp-status"), window)
             .anchor(Anchor::BottomRight)
             .on_open_change(move |&open, _, cx| {
                 let _ = changed.update(cx, |this, cx| {

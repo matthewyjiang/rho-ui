@@ -48,6 +48,7 @@ pub(crate) use self::output::BackHandler;
 use self::output::OutputView;
 use self::processes::Processes;
 use crate::design::{space, CHROME, TOOL};
+use crate::menus::fit_popover;
 
 /// How long a running process must have written nothing before its status
 /// says how long it has been quiet: as rho's terminal UI does
@@ -549,9 +550,9 @@ fn stop_button(
 }
 
 impl RenderOnce for BackgroundHistory {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
         let (ended, on_open) = (self.ended, self.on_open);
-        Popover::new("background-history")
+        fit_popover(Popover::new("background-history"), window)
             .anchor(Anchor::TopRight)
             .trigger(
                 Button::new("background-history-button")
@@ -565,6 +566,8 @@ impl RenderOnce for BackgroundHistory {
             .content(move |_, _, cx| {
                 v_flex()
                     .w(rems(28.))
+                    .max_w_full()
+                    .min_h_0()
                     .gap_2()
                     .child(
                         div()

@@ -5,11 +5,12 @@ use super::{
     narrow::{self, Front},
     page_header, space,
 };
+use crate::menus::DropdownMenu as _;
 use gpui_kit::component::text::Text;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     setting::{SettingGroup, SettingItem, SettingPage, SettingsState},
     Icon, IconName, Sizable as _,
 };

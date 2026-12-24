@@ -21,7 +21,7 @@ use gpui_kit::component::{
     group_box::GroupBoxVariant,
     h_flex,
     input::{InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     setting::{SelectIndex, SettingItem, SettingPage},
     v_flex, ActiveTheme as _, Icon, Sizable as _, Size as ButtonSize,
@@ -46,6 +46,7 @@ use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
 use crate::{
     design::space,
     machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    menus::DropdownMenu as _,
     rho_settings::RhoSettings,
     segmented,
     settings::Settings,
