@@ -6,6 +6,7 @@ use rho_ui_core::{
     SkillFolder,
 };
 
+use super::ask_first::question;
 use super::configured::{retype, reveal, scroll_page, wait_gone, End};
 use super::narrow_window::is_in_settings;
 use super::prompts::{editable, narrow, open_file, save_fails};
@@ -233,14 +234,11 @@ fn a_skill_is_deleted_only_as_it_was_shown() {
 fn a_skills_delete_says_only_what_is_known_of_its_folder() {
     const MENU: &str = "skill/agents/pdf-tools/menu";
     let asked = |ui: &mut Harness| {
-        let labels = ui
-            .cx
-            .update_window(ui.window, |_, window, _| labels(window).join("\n"))
-            .expect("window is open");
+        let said = question(ui);
         ["only the link", "can't tell", "deletes the folder"]
             .into_iter()
-            .find(|part| labels.contains(part))
-            .unwrap_or_else(|| panic!("no question in {labels}"))
+            .find(|part| said.contains(part))
+            .unwrap_or_else(|| panic!("no question in {said:?}"))
     };
     let mut ui = open_skills("skills-delete-known", Script::default());
     ask_to_delete(&mut ui, "skill/agents/team-style/menu");

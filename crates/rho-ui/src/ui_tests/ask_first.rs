@@ -18,6 +18,18 @@ pub(super) fn asking(ui: &mut Harness) -> bool {
         .expect("window is open")
 }
 
+/// What the question on screen says under its title.
+pub(super) fn question(ui: &mut Harness) -> String {
+    ui.settle();
+    ui.cx
+        .update_window(ui.window, |_, window, _| {
+            let said = window.elements();
+            let said = said.iter().filter_map(|element| element.description());
+            said.collect::<Vec<_>>().join("\n")
+        })
+        .expect("window is open")
+}
+
 fn open_reviewer(ui: &mut Harness) {
     reveal(ui, "agent-def-reviewer/edit");
     ui.click("agent-def-reviewer/edit");

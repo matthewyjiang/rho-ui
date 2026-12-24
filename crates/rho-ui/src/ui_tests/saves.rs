@@ -3,7 +3,7 @@
 //! what became of it. What a save that is answered does is in the tests of
 //! each page.
 
-use super::ask_first::{asking, click_close, click_outside, Close};
+use super::ask_first::{asking, click_close, click_outside, question, Close};
 use super::configured::{open_with_s1, retype, reveal, wait_gone};
 use super::model_prompts::{file, pick_model};
 use super::prompts::{editable, instructions, open_file, open_prompts, prompt_file, save_fails};
@@ -98,10 +98,8 @@ fn a_save_on_its_way_can_be_left() {
         close(&mut ui);
         assert!(asking(&mut ui), "{way} asks");
         ui.cx.advance_clock(Duration::from_secs(1));
-        ui.act(|window, _| {
-            let sent = labels(window).iter().any(|it| it.contains("already sent"));
-            assert!(sent, "{way} says so");
-        });
+        let said = question(&mut ui);
+        assert!(said.contains("already sent"), "{way} says {said:?}");
         shots(&mut ui, "asks");
         ui.click("confirm-cancel");
         assert!(!asking(&mut ui), "{way}, taken back");
@@ -159,7 +157,7 @@ fn a_form_being_saved_can_be_left() {
     leave(&mut ui, "mcp-form", "mcp-save", "mcp-cancel");
     ui.wait_for_daemon("the server saved", |fake| {
         let server = fake.mcp_server("docs").expect("docs stays").0;
-        server["command"].to_string().contains("mine")
+        server.to_string().contains("npx") && server.to_string().contains("mine")
     });
 
     ui.wait_until("the hooks", |window, _, _| {
