@@ -250,13 +250,18 @@ fn a_classifier_chosen_during_the_first_read_counts() {
     daemon.hold(Answers::ModelLists);
     let target = daemon.target();
     let mut ui = Harness::open("child-auto-race", target, Some(daemon), Projects::default());
-    ui.wait_for_daemon("the settings read", |fake| fake.agent_settings_reads() > 0);
+    ui.wait_for_daemon("the settings read", |fake| {
+        fake.waiting(Answers::ModelLists) > 0
+    });
+    let reads = ui.fake().agent_settings_reads();
     let small = SettingValue::Model(ModelSelection::Rho {
         provider: "fake".to_owned(),
         model: "small".to_owned(),
     });
     ui.fake().edit_agent_setting(PERMISSION_CLASSIFIER, small);
-    ui.settle();
+    ui.wait_for_daemon("the settings read again", |fake| {
+        fake.agent_settings_reads() > reads
+    });
     ui.fake().release(Answers::ModelLists);
     open_started_tab(&mut ui);
     ui.wait_until("rho's settings", |window, _, _| {
