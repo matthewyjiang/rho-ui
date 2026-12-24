@@ -15,7 +15,7 @@ use super::{
     is_usable, is_visible, keep,
     older::{land_page, open_old_paused, open_paused, places},
     select_past_view::{clicks_at, copied, letter_below},
-    Harness, Projects,
+    video, Harness, Projects,
 };
 
 /// A reply with a video that can't be read: Play says so, which needs no
@@ -76,6 +76,7 @@ fn play(ui: &mut Harness) {
 /// A video the user opened stays open as a page of older history lands.
 #[test]
 fn an_open_video_stays_as_older_history_lands() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-page", Script::default());
     deliver(&mut ui, REPLY);
     play(&mut ui);
@@ -90,6 +91,7 @@ fn an_open_video_stays_as_older_history_lands() {
 /// view and what is selected stay too.
 #[test]
 fn an_open_video_out_of_view_stays_as_older_history_lands() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-held-page", Script::default());
     deliver(&mut ui, &format!("{REPLY}\n\nAfter the video."));
     play(&mut ui);
@@ -168,6 +170,7 @@ fn a_scrolled_output_stays_as_older_history_joins_its_run() {
     });
     assert_eq!(scrolled(&mut ui), px(100.));
 
+    assert!(ui.session().earlier().is_some(), "opened mid-turn");
     ui.fake().history_pages(HistoryPages::Served);
     while ui.session().earlier().is_some() {
         land_page(&mut ui);
@@ -183,10 +186,8 @@ fn open_at_lone_step(case: &'static str) -> Harness {
         ..Script::default()
     };
     let mut ui = Harness::start(case, script);
-    // As long as leaves the step first in what "old" opens with: 3,500 to
-    // 4,000 bytes do.
-    let last = "x".repeat(3750);
-    ui.fake().deliver(&SessionId::from("old"), &last);
+    // Turn 50's last call: the turns after it are taller than the view.
+    ui.fake().open_from("old", "t50-script");
     open_old_paused(&mut ui);
     assert!(
         matches!(
@@ -238,6 +239,7 @@ fn a_found_step_stays_as_older_history_joins_it() {
 /// and closed, and what is under the row stays where it is read.
 #[test]
 fn a_video_at_the_top_moves_nothing_under_it() {
+    let _turn = video::turn();
     let mut ui = open_paused("video-top", Script::default());
     deliver(&mut ui, REPLY);
     let video = ui.session().entries().len() - 1;

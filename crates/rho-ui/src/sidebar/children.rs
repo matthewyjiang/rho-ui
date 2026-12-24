@@ -4,12 +4,15 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme};
 use gpui_kit::{
-    div, rems, AnyElement, App, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    div, rems, AnyElement, App, Div, Hsla, InteractiveElement as _, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled,
 };
 use rho_ui_core::{Child, ChildRole, Runtime};
 
+use super::status_icon;
+use crate::design::space;
 use crate::logos;
+use crate::session_list::{Counts, Status};
 
 /// The most the agent a child's row names takes of it, cut past that: a
 /// definition's name can be as long as a title. 5 rem holds "explorer"
@@ -53,6 +56,61 @@ pub(super) fn tally(
         );
     }
     (label, words)
+}
+
+/// What a row says of the sessions under its own, in the sidebar and in an
+/// Agents tab.
+pub(crate) struct Under {
+    /// All of it: "5 agents · 1 needs you · 2 working".
+    pub(crate) label: SharedString,
+    pub(crate) icon: Lucide,
+    pub(crate) color: Hsla,
+    /// What presses most, "1 needs you"; `None` beside the session's own
+    /// status, where the icon alone says it.
+    pub(crate) words: Option<SharedString>,
+}
+
+impl Under {
+    /// What `counts` ([`crate::session_list::SessionList::counts_shown`])
+    /// says beside `own`, the session's own status, if any of it presses.
+    pub(crate) fn of(counts: Counts, own: Option<Status>, theme: &Theme) -> Option<Self> {
+        let parts = [
+            (
+                counts.waiting,
+                Status::NeedsYou(None),
+                "needs you",
+                "need you",
+            ),
+            (counts.failed, Status::Failed, "failed", "failed"),
+            (counts.done, Status::Done, "done", "done"),
+            (counts.working, Status::Working(None), "working", "working"),
+        ];
+        let &(count, status, one, many) = parts.iter().find(|&&(count, ..)| count > 0)?;
+        let (icon, color) = status_icon(status, theme);
+        let word = if count == 1 { one } else { many };
+        let parts = parts.map(|(count, status, one, many)| {
+            let (_, color) = status_icon(status, theme);
+            (count, color, one, many)
+        });
+        let (label, _) = tally_words(counts.agents, &parts);
+        Some(Self {
+            label: label.into(),
+            icon,
+            color,
+            words: own.is_none().then(|| format!("{count} {word}").into()),
+        })
+    }
+
+    /// Its icon and words.
+    pub(crate) fn mark(&self) -> Div {
+        h_flex()
+            .flex_shrink_0()
+            .gap(space::PART)
+            .text_xs()
+            .text_color(self.color)
+            .child(Icon::new(self.icon).xsmall())
+            .children(self.words.clone())
+    }
 }
 
 /// How a child of `role` ends, as element `id`'s `-ends`: an icon, and

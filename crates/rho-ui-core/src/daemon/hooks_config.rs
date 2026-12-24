@@ -13,10 +13,11 @@ use rho_protocol::{
 use serde_json::Value;
 
 use super::{Daemon, DaemonError, Enablement};
+use crate::became::Became;
 use crate::hook_draft::{HookDraft, HookProblem};
 
 /// Why a change to a hook didn't land.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum HookEditError {
     /// The daemon predates writing hooks (`rho/hooks/config/*`).
     #[error("Rho there is too old to change hooks")]
@@ -34,9 +35,52 @@ pub enum HookEditError {
     /// The draft lacks something; the form says what first.
     #[error("the hook lacks something: {0:?}")]
     Draft(Vec<HookProblem>),
+    /// The file couldn't be read first, so nothing was sent.
+    #[error(transparent)]
+    Unread(DaemonError),
     /// The daemon refused it, or the connection is gone.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
+}
+
+impl HookDraft {
+    /// Whether a save of it may write over `held`, the hooks of its file: a
+    /// new one's name is free, and an edited one is as it was read.
+    fn may_replace(&self, held: &[HookConfigEntry]) -> Result<(), HookEditError> {
+        let id = self.id.trim();
+        let before = held.iter().find(|hook| hook.id == id);
+        match (self.origin(), before) {
+            (None, Some(_)) => Err(HookEditError::Taken(id.to_owned())),
+            (Some(_), None) => Err(HookEditError::Missing(id.to_owned())),
+            (Some(origin), Some(before)) if origin != before => {
+                Err(HookEditError::Changed(id.to_owned()))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// What became of its save to `file`, which holds `held` now.
+    pub fn became(
+        &self,
+        file: &HooksConfigScope,
+        held: &[HookConfigEntry],
+    ) -> Became<Self, HookEditError> {
+        let id = self.id.trim();
+        let now = held.iter().find(|hook| hook.id == id).map(Self::from_entry);
+        // Both read back and written by the form, as one hook has many
+        // spellings: 60s is 1m.
+        let sent = self.write(file).ok().and_then(|value| {
+            let sent = HookConfigEntry::new(id.to_owned(), value);
+            Self::from_entry(&sent).write(file).ok()
+        });
+        match now {
+            Some(now) if sent.is_some() && now.write(file).ok() == sent => Became::Landed(now),
+            _ => match self.may_replace(held) {
+                Ok(()) => Became::Untouched,
+                Err(why) => Became::Conflict(why),
+            },
+        }
+    }
 }
 
 impl Daemon {
@@ -80,19 +124,8 @@ impl Daemon {
         draft: &HookDraft,
     ) -> Result<(), HookEditError> {
         let id = draft.id.trim();
-        let read = self
-            .hooks_config(file)
-            .await?
-            .ok_or(HookEditError::TooOld)?;
-        let before = read.hooks.iter().find(|hook| hook.id == id);
-        match (draft.origin(), before) {
-            (None, Some(_)) => return Err(HookEditError::Taken(id.to_owned())),
-            (Some(_), None) => return Err(HookEditError::Missing(id.to_owned())),
-            (Some(origin), Some(before)) if origin != before => {
-                return Err(HookEditError::Changed(id.to_owned()));
-            }
-            _ => {}
-        }
+        let read = self.hooks_to_edit(file).await?;
+        draft.may_replace(&read.hooks)?;
         let value = draft.write(file).map_err(HookEditError::Draft)?;
         let change = HookConfigChange::Put {
             id: id.to_owned(),
@@ -149,16 +182,27 @@ impl Daemon {
         self.set_hooks_config(file, revision, change).await
     }
 
+    /// The hooks of `file`, which a change then writes against.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon predates the method, or can't read the file.
+    pub async fn hooks_to_edit(
+        &self,
+        file: &HooksConfigScope,
+    ) -> Result<HooksConfigGetResponse, HookEditError> {
+        let read = self.hooks_config(file).await;
+        read.map_err(HookEditError::Unread)?
+            .ok_or(HookEditError::TooOld)
+    }
+
     /// `file`'s revision, and its hook `id`.
     async fn hook(
         &self,
         file: &HooksConfigScope,
         id: &str,
     ) -> Result<(rho_protocol::ConfigRevision, HookConfigEntry), HookEditError> {
-        let read = self
-            .hooks_config(file)
-            .await?
-            .ok_or(HookEditError::TooOld)?;
+        let read = self.hooks_to_edit(file).await?;
         let hook = read
             .hooks
             .into_iter()

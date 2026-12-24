@@ -18,8 +18,8 @@ fn a_message_sent_while_reconnecting_stays_in_view_until_it_goes() {
         super::reconnect::open_old_on_box("waiting-reconnect", Script::default());
     sshd.unreachable();
     sshd.cut();
-    ui.wait_until("reconnecting", |window, _, _| {
-        is_visible(window, "link-notice")
+    ui.wait_until("reconnecting", |_, cx, app| {
+        super::reconnect::is_down(app, cx)
     });
     ui.send("first");
     let row = ui.label("waiting").expect("the message in view");
@@ -208,9 +208,7 @@ fn a_message_behind_one_answered_during_a_stall_goes_once() {
     send_behind(&mut ui, "and sort them");
     sshd.unreachable();
     sshd.seem_stalled();
-    ui.wait_until("the stall", |window, _, _| {
-        is_visible(window, "link-notice")
-    });
+    ui.wait_until("the stall", |_, cx, app| super::reconnect::is_down(app, cx));
     remote.release(Answers::PromptAnswers);
     ui.wait_until("the second waiting for the link", |window, _, _| {
         is_visible(window, "take-back-waiting")

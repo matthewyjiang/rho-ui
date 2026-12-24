@@ -7716,9 +7716,9 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.31.0"
+version = "1.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4f5b170e32aea8f3c5f3713c7a4094b9ebf45f2260ea275375213e31d07504dc"
+checksum = "85d4fa588183b6e02c60636a7fc4085c5ce376bf36e742c1c118f4dabcf54515"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7736,7 +7736,7 @@ dependencies = [
 
 [[package]]
 name = "rho-ui"
-version = "0.29.0"
+version = "0.30.0"
 dependencies = [
  "async-io",
  "async-process",
@@ -7753,6 +7753,7 @@ dependencies = [
  "gpui_renderer_wgpu",
  "image",
  "js-sys",
+ "libc",
  "libghostty-vt",
  "log",
  "markdown",
@@ -7778,9 +7779,12 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlite-wasm-rs",
+ "syntect",
  "tempfile",
  "tokio",
+ "two-face",
  "typed-path",
+ "unicode-segmentation",
  "url",
  "wasm-bindgen",
  "wasm-bindgen-futures",

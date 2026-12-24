@@ -2,7 +2,7 @@
 
 Rho UI is the desktop app for Rho. See docs/architecture.md for the crate layout, docs/guide/ for behavior, and docs/testing.md for tests.
 
-Fork pull requests follow [CONTRIBUTING.md](CONTRIBUTING.md).
+Every pull request follows [CONTRIBUTING.md](CONTRIBUTING.md). Read its "What we check before merging" before you plan a change: it says what to ask first and what we don't take.
 
 In prose (the docs site and README) write "Rho UI" and "Rho". Keep `rho-ui` and `rho` lowercase in code and for commands, crates, repos and paths.
 

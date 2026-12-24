@@ -41,15 +41,19 @@ impl Notice {
             text,
             retry: true,
         };
-        if let Some(outage) = machines.outage(&machine) {
+        if let Some(outage) = machines.said_outage(&machine) {
             return Some(match outage.down() {
                 Down::Stalled | Down::Dropped => away(format!("Reconnecting to {name}…"), None),
                 Down::Silent => away(format!("Waiting on {name}…"), None),
+                Down::NoRho => away(
+                    format!("Rho isn't running on {name}"),
+                    Some("Reconnect starts it.".to_owned()),
+                ),
             });
         }
         Some(match machines.status(&machine)? {
             MachineStatus::Failed(crate::machines::Failure { why, .. })
-                if server::refused_token(why) =>
+                if server::refused_page(why) =>
             {
                 let (title, text) = why.split_once(". ").unwrap_or((why, ""));
                 Self {
@@ -107,12 +111,15 @@ pub(super) fn render(machines: &Entity<Machines>, cx: &App) -> Option<AnyElement
 mod tests {
     use std::time::Duration;
 
-    use gpui_kit::SharedString;
+    use gpui_kit::{SharedString, WindowVisibility};
     use rho_ui_core::{DaemonTarget, ServerTarget};
     use web_time::Instant;
 
     use super::*;
-    use crate::{machine_icon::MachineIcon, machines::Machine};
+    use crate::{
+        machine_icon::MachineIcon,
+        machines::{Machine, Presence},
+    };
 
     /// A page's empty pane tells an address without its key, which trying
     /// again can't mend, from a server that is away or that failed; it says
@@ -125,7 +132,7 @@ mod tests {
             id: id.clone(),
             label: "devbox".into(),
             icon: MachineIcon::Server,
-            target: DaemonTarget::Server(ServerTarget::new("http://127.0.0.1:8765", "")),
+            target: DaemonTarget::Server(ServerTarget::new("http://127.0.0.1:8765", "", "1.0.0")),
             rho: None,
             clone_folder: SharedString::default(),
         }]);
@@ -147,8 +154,17 @@ mod tests {
 
         machines.set_status(&id, MachineStatus::Connecting);
         machines.link_down(&id, Down::Dropped, Instant::now(), Duration::ZERO);
+        assert_eq!(Notice::of(&machines), None, "it dropped a moment ago");
+        while !machines.count_outages(WindowVisibility::Visible) {}
         let notice = Notice::of(&machines).expect("an outage");
         assert_eq!(notice.title, "Reconnecting to devbox…");
         assert!(notice.retry, "at once, rather than at the next try");
+
+        machines.link_down(&id, Down::NoRho, Instant::now(), Duration::ZERO);
+        let notice = Notice::of(&machines).expect("no Rho");
+        assert_eq!(notice.title, "Rho isn't running on devbox");
+        assert_eq!(notice.text.as_deref(), Some("Reconnect starts it."));
+        assert!(notice.retry, "the button it names");
+        assert_eq!(machines.presence(&id, None), Presence::NoRho);
     }
 }

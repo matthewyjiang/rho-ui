@@ -890,9 +890,11 @@ fn a_handoff_is_one_entry_that_its_compaction_ends() {
 }
 
 /// Only `/handoff`'s reply, which says again what its handoff did, stays
-/// out: its handoff arrives live and stays on the session's model. A turn
-/// that hands off to its model first, after a replayed conversation, keeps
-/// its reply.
+/// out: its handoff arrives live, after its prompt, and stays on the
+/// session's model. A turn that hands off to its model first, after a
+/// replayed conversation, keeps its reply. So does the turn after a quiet
+/// session compacted, which hands off to the same model with no turn, also
+/// one that began just before and waited for it.
 #[test]
 fn only_a_handoff_commands_reply_stays_out() {
     let side = |model: &str| json!({"runtime": "rho", "model": {"provider": "a", "model": model}});
@@ -922,11 +924,16 @@ fn only_a_handoff_commands_reply_stays_out() {
         reply("said"),
         ended("end_turn"),
     ]);
-    let command = [user("/handoff")]
+    let running = json!({"type": "state", "state": "running", "turn": "t2"});
+    let quiet = || handoff("sonnet", "sonnet").into_iter();
+    let next = [user("next"), reply("said"), ended("end_turn")];
+    let after_quiet = quiet().chain([running.clone()]).chain(next.clone());
+    let waited_for_quiet = [running.clone()].into_iter().chain(quiet()).chain(next);
+    let command = [running, user("/handoff")]
         .into_iter()
         .chain(handoff("sonnet", "sonnet"))
         .chain([reply("handed off"), ended("command")]);
-    let cases: [(&str, Vec<serde_json::Value>, Vec<&str>); 2] = [
+    let cases: [(&str, Vec<serde_json::Value>, Vec<&str>); 4] = [
         (
             "a handoff before the turn",
             before_turn.collect(),
@@ -936,6 +943,16 @@ fn only_a_handoff_commands_reply_stays_out() {
             "/handoff",
             command.collect(),
             vec!["user", "agent", "user", "handoff"],
+        ),
+        (
+            "a turn after a quiet compaction",
+            after_quiet.collect(),
+            vec!["user", "agent", "handoff", "user", "agent"],
+        ),
+        (
+            "a turn that waited for a quiet compaction",
+            waited_for_quiet.collect(),
+            vec!["user", "agent", "handoff", "user", "agent"],
         ),
     ];
     for (name, live, want) in cases {
@@ -2145,6 +2162,148 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     session.attached(resumed);
     session.apply(update(user("u1")));
     assert_eq!(texts(&session), shown);
+}
+
+/// Conversations whose calls open in older history than they end, each with
+/// its parts, oldest first: the last is what a session opens with, each other
+/// a page.
+fn split_conversations() -> Vec<(&'static str, Vec<Vec<serde_json::Value>>)> {
+    let content = |id: &str| match id {
+        "ui" => json!([{"type": "surface", "surface": "s", "messages": []}]),
+        "agent" => json!([{"type": "subagent", "run": "r1", "title": "Look around"}]),
+        _ => json!([{"type": "text", "text": id}]),
+    };
+    // As rho sends them: only the opening names the call, and a `ui` call's
+    // has its surface.
+    let opens = |id: &str| {
+        let mut opened = json!({"type": "tool_call", "id": id, "title": format!("read {id}"),
+            "kind": "read", "status": "in_progress"});
+        if id == "ui" {
+            opened["content"] = content(id);
+        }
+        opened
+    };
+    let ends = |id: &str| {
+        json!({"type": "tool_call", "id": id, "status": "completed",
+        "content": content(id)})
+    };
+    let cancelled = |id: &str| json!({"type": "tool_call", "id": id, "status": "cancelled"});
+    let prompt = || {
+        json!({"type": "user_message", "message": "u1",
+        "content": [{"type": "text", "text": "go"}]})
+    };
+    let reply = || json!({"type": "agent_message_chunk", "message": "m1", "text": "done"});
+    vec![
+        (
+            "one call",
+            vec![vec![prompt(), opens("a")], vec![ends("a"), reply()]],
+        ),
+        (
+            "a batch, in its middle",
+            vec![
+                vec![prompt(), opens("a"), opens("b"), opens("c"), ends("a")],
+                vec![ends("b"), cancelled("c"), reply()],
+            ],
+        ),
+        (
+            "a call that still runs",
+            vec![
+                vec![prompt(), opens("a"), opens("b"), ends("a")],
+                vec![json!({"type": "tool_call", "id": "b", "status": "in_progress"})],
+            ],
+        ),
+        (
+            "two pages apart",
+            vec![
+                vec![prompt(), opens("a"), opens("b"), opens("c")],
+                vec![ends("a"), ends("b")],
+                vec![ends("c"), reply()],
+            ],
+        ),
+        (
+            "a page between them, with more of the call",
+            vec![
+                vec![prompt(), opens("a")],
+                vec![json!({"type": "tool_call", "id": "a", "status": "in_progress"})],
+                vec![ends("a"), reply()],
+            ],
+        ),
+        (
+            "a page of nothing else",
+            vec![vec![prompt()], vec![opens("a")], vec![ends("a"), reply()]],
+        ),
+        (
+            "a subagent's card",
+            vec![vec![prompt(), opens("agent")], vec![ends("agent"), reply()]],
+        ),
+        (
+            "a surface",
+            vec![
+                vec![prompt(), opens("ui"), opens("a")],
+                vec![ends("ui"), ends("a"), reply()],
+            ],
+        ),
+    ]
+}
+
+/// A call whose opening is in older history than its result has one place
+/// once that history is there, as a whole replay shows it: named by its
+/// opening, done as its result says, with one surface or card, in order. One
+/// with no result yet still runs. A resume that sends the result again, but
+/// not the opening, leaves it whole.
+#[test]
+fn a_call_split_by_a_page_of_older_history_shows_once() {
+    let calls = |session: &Session| -> Vec<(ToolStatus, ToolKind, Vec<ToolContent>)> {
+        let tools = session.entries().iter().filter_map(|entry| match entry {
+            Entry::Tool(tool) => Some((tool.status(), tool.kind(), tool.content().to_vec())),
+            _ => None,
+        });
+        tools.collect()
+    };
+    for (case, parts) in split_conversations() {
+        let mut whole = session();
+        for event in parts.concat() {
+            whole.apply(update(event));
+        }
+        let mut parts = parts.into_iter().rev();
+        let window = parts.next().expect("what the session opens with");
+        let mut session = Session::new(SessionId::from("s1"));
+        let mut attach = attach_response(JobState::Idle, 0);
+        attach.answer.earlier = Some(EntryId::new("e0"));
+        session.attached(attach);
+        let send_window = |session: &mut Session| {
+            for (n, event) in window.iter().enumerate() {
+                session.apply(SessionUpdate {
+                    after_entry: (n == 0).then(|| EntryId::new("e0")),
+                    ..update(event.clone())
+                });
+            }
+        };
+        send_window(&mut session);
+        while let Some(page) = parts.next() {
+            let through = session.earlier().cloned().expect("a page is left");
+            let events = page
+                .into_iter()
+                .map(|event| HistoryEvent::new(serde_json::from_value(event).unwrap()))
+                .collect();
+            let earlier = (parts.len() > 0).then(|| EntryId::new("older"));
+            let page = SessionHistoryResponse::new(events, earlier);
+            session
+                .prepend_history(HistoryPage::from_wire(through, page))
+                .expect("the page joins");
+        }
+        assert_eq!(texts(&session), texts(&whole), "{case}");
+        assert_eq!(calls(&session), calls(&whole), "{case}");
+
+        session.reattach().expect("events arrived");
+        let mut resumed = attach_response(JobState::Idle, 0);
+        resumed.answer.response.replay = Replay::Tail;
+        resumed.answer.resumed_after = Some(EntryId::new("e0"));
+        session.attached(resumed);
+        send_window(&mut session);
+        assert_eq!(texts(&session), texts(&whole), "{case}, resumed");
+        assert_eq!(calls(&session), calls(&whole), "{case}, resumed");
+    }
 }
 
 /// A window that starts in rho's own turn, after the result card that

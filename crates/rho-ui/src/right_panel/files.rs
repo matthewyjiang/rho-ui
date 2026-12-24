@@ -1,5 +1,6 @@
 //! The Files surface: the files in the folder of the session its tab
-//! belongs to, as a tree, and any one of them previewed read-only below it.
+//! belongs to, as a tree, and any one of them below it: text to edit
+//! ([`edit`]), the rest previewed.
 //! In a git repository it lists what git sees: tracked files
 //! that are there, and untracked ones `.gitignore` doesn't leave out;
 //! outside one, every file under the folder. It reads them on the
@@ -11,39 +12,42 @@
 //! line, even one outside the folder, in one of the session's added
 //! directories.
 
+mod edit;
+mod highlight;
 pub(super) mod keys;
 mod markdown;
+mod read;
+mod tree;
 
-use std::{
-    collections::{BTreeMap, HashSet},
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{collections::HashSet, path::Path, sync::Arc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Editor, EditorState, Position},
+    input::{Editor, EditorState, Position, Rope},
     list::ListItem,
     resizable::{resizable_panel, v_resizable},
     spinner::Spinner,
     tooltip::Tooltip,
-    tree::{tree, TreeEntry, TreeEvent, TreeItem, TreeState},
+    tree::{tree, TreeEntry, TreeEvent, TreeState},
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, rems, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity,
-    InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _,
-    Subscription, Task, WeakEntity, Window,
+    div, point, rems, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _,
+    IntoElement, ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
+    Window,
 };
 
-use rho_ui_core::{Files, Host, HostFile};
+use rho_ui_core::{Files, HostFile};
 
-use self::markdown::{Markdown, MarkdownPreview};
+use self::edit::{indent_of, with_folders, Difference, ReadOnly};
+use self::markdown::MarkdownPreview;
+use self::read::{first_page, is_markdown, limit, Cut, Found, Part, Read};
+use self::tree::{items, list, nodes_with, Node};
 use super::{
     failed_read,
     follow::{follow, follow_offset, Followed},
@@ -52,99 +56,20 @@ use super::{
 };
 use crate::design::space;
 use crate::{
-    attachments::ImagePreview,
     decoded,
     design::{IconLine, OnIconLine as _, TOOL},
     download,
-    folders::{self, NoHost, ReadError},
+    folders::{self, ReadError},
     held_menu::{Foot, HeldMenu},
     keys::in_page,
     machines::Place,
     path_links::{self, Located},
     row_keys::RowCursor,
+    unsaved_files::{same_text, FileKey, Forms, Loaded, Now, Typed, Unsaved, UnsavedFiles},
     web_gaps::Gap,
     words::size,
     workspaces::{tilde, Workspaces},
 };
-
-/// The most of the file list the surface reads, in bytes of paths; past
-/// it the list says it stopped. 8 MiB held 114,000 paths copied from a
-/// 32,000-file monorepo (t3code); in a debug build, parsing and sorting
-/// them off the UI thread took 235 ms and making the tree's items on it
-/// 46 ms.
-const LIST_LIMIT: usize = 8 << 20;
-
-/// The largest text file the surface opens, in bytes. Kit's editor is made for
-/// up to about 50,000 lines: 2 MiB of rho-ui's own Rust is 55,000, which
-/// the editor took in 215 ms in a debug build.
-const FILE_LIMIT: usize = 2 << 20;
-
-/// How much of a longer text file a page shows until asked for all of it,
-/// in bytes. A page has one thread, which Kit blocks to color a file, and
-/// to wrap one that replaces another in its editor: rho-ui's own Rust took
-/// a release build 2.8 ms a KiB for the first and 2.4 ms for the second in
-/// Chromium, so 1.9 MB took 9.7 s, and this much 0.3 s, colors alone.
-const PAGE_PART: usize = 96 << 10;
-
-/// The most text a page wraps, colors or previews as Markdown, in bytes: it
-/// took 0.6 s to wrap and 0.7 s to color. More of it shows plain.
-const PAGE_STYLED: usize = 256 << 10;
-
-/// How much of a file is searched for a NUL to call it binary, as git
-/// does.
-const BINARY_PROBE: usize = 8000;
-
-/// A folder or file of the tree, as [`nodes`] sorts them.
-#[derive(Debug, PartialEq, Eq)]
-struct Node {
-    name: String,
-    /// From the session's folder: the tree's ID for it.
-    path: String,
-    /// What a folder holds; `None` for a file.
-    children: Option<Vec<Node>>,
-}
-
-/// What a read of the open file found.
-#[derive(Debug)]
-enum Read {
-    Text(String),
-    /// Text that previews as Markdown, and as its source on request.
-    Markdown(Arc<Markdown>),
-    Image(ImagePreview),
-    /// A PDF's first page.
-    #[cfg_attr(
-        target_family = "wasm",
-        expect(dead_code, reason = "a page can't draw one")
-    )]
-    Pdf(ImagePreview),
-    /// A PDF in a page, which has no `pdftocairo` to draw it with.
-    PdfInPage,
-    /// It holds a NUL, so it isn't text.
-    Binary,
-    /// Over [`FILE_LIMIT`].
-    TooLarge,
-    /// It isn't there, or isn't a file.
-    Gone,
-}
-
-/// How much of a text file to show.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Part {
-    /// All, as the desktop does.
-    Whole,
-    /// In a page, the first [`PAGE_PART`], or up to as much after the start
-    /// of line `reach`, from 0.
-    First { reach: u32 },
-    /// In a page, all, once asked for.
-    All,
-}
-
-/// That only the first part of a text file shows, in bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Cut {
-    shown: usize,
-    of: usize,
-}
 
 /// What the file list shows.
 enum Status {
@@ -157,17 +82,17 @@ enum Status {
     Ready { failed: Option<ReadError> },
 }
 
-/// What [`FilesSurface::editor`] holds of the open file. It takes text at
-/// the next render, as setting its text takes a window, which reads finish
-/// without.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InEditor {
-    /// Nothing: another file, if any.
-    Nothing,
-    /// An earlier read of it.
-    Earlier,
-    /// Its latest text.
-    Latest,
+/// Which text of the open file [`FilesSurface::editor`] holds. It takes
+/// another at the next render, as setting its text takes a window, which
+/// reads finish without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shown {
+    /// The file's own, as read the so-manieth time ([`OpenFile::read_no`]).
+    Read(u64),
+    /// The file's own, from before the last read.
+    Older,
+    /// The user's, at this revision ([`crate::unsaved_files::Unsaved`]).
+    Unsaved(u64),
 }
 
 /// The file opened from the tree, or from a path link.
@@ -175,25 +100,45 @@ struct OpenFile {
     /// From the session's folder, or absolute for a file outside it,
     /// which a path link opens, as [`folders::read_file`] takes it.
     path: SharedString,
+    key: FileKey,
     /// `None` until the first read of it comes.
     read: Option<Result<Read, SharedString>>,
     /// Why the last read failed, if it did since the one that found
     /// [`Self::read`], which it shows over.
     failed: Option<SharedString>,
-    in_editor: InEditor,
+    /// The whole file, which an edit starts from; `None` until a read finds
+    /// it, and while only a part of it was read.
+    now: Option<Now>,
+    /// Goes up with each read that found something else.
+    read_no: u64,
+    /// `None` while the editor holds another file, if any.
+    shown: Option<Shown>,
+    /// The version of the file whose text the editor last held, which what
+    /// is typed there next edits. It is never a later one than the user saw.
+    held: Option<Arc<Loaded>>,
+    /// The editor's text, as last put there or taken from there.
+    holds: Option<Rope>,
+    /// What the user has unsaved there, if anything.
+    typed: Typed,
+    forms: Forms,
+    /// Whether the user tried to type where they can't.
+    tried: bool,
+    difference: Option<Difference>,
     markdown: Option<Entity<MarkdownPreview>>,
+    /// Which text [`Self::markdown`] shows, or will once it is parsed.
+    previewed: Option<Shown>,
+    parsing: Task<()>,
     source: bool,
     /// How much of it to show, if it is text.
     part: Part,
     /// How much of its text [`Self::read`] holds, unless all.
     cut: Option<Cut>,
-    /// Whether [`FilesSurface::editor`] holds it unwrapped and uncolored,
-    /// as more than [`PAGE_STYLED`] in a page.
+    /// Whether [`FilesSurface::editor`] holds it unwrapped and uncolored, as
+    /// it was once more than [`PAGE_STYLED`] in a page. It stays so, as only a
+    /// new editor, with nothing to undo, could go back.
     plain: bool,
     /// The read under way; a newer one replaces it.
-    load: Task<()>,
-    /// Whether that read hasn't landed yet.
-    reading: bool,
+    load: Option<Task<()>>,
     /// Where to put the caret once the editor shows the text.
     jump: Option<Position>,
 }
@@ -201,6 +146,7 @@ struct OpenFile {
 /// The Files surface of [`super::RightPanel`], for one session.
 pub(super) struct FilesSurface {
     workspaces: Entity<Workspaces>,
+    unsaved: Entity<UnsavedFiles>,
     /// The session's folder.
     place: Place,
     links: TabLinks,
@@ -217,6 +163,9 @@ pub(super) struct FilesSurface {
     /// The list in the tree, so a read that finds the same files leaves
     /// the tree, and its scroll position, alone.
     listing: Files,
+    /// The files the tree shows though the listing lacks them, as they hold
+    /// unsaved text: deleted, ignored by git, or outside the folder.
+    unlisted: Vec<String>,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
     /// Whether that read hasn't landed yet.
@@ -227,13 +176,14 @@ pub(super) struct FilesSurface {
     revealing: Option<SharedString>,
     /// Shows the open file; made at the first render that needs it, as
     /// making one takes a window.
-    editor: Option<Entity<EditorState>>,
-    _subscriptions: [Subscription; 2],
+    editor: Option<(Entity<EditorState>, Subscription)>,
+    _subscriptions: [Subscription; 4],
 }
 
 impl FilesSurface {
     pub(super) fn new(
         workspaces: Entity<Workspaces>,
+        unsaved: Entity<UnsavedFiles>,
         place: Place,
         links: TabLinks,
         cx: &mut Context<'_, Self>,
@@ -252,9 +202,14 @@ impl FilesSurface {
                 this.follow_selection(cx);
                 cx.notify();
             }),
+            cx.observe(&unsaved, |this: &mut Self, _, cx| this.list_unsaved(cx)),
+            cx.subscribe(&unsaved, |this: &mut Self, _, saved, cx| {
+                this.saved(saved, cx);
+            }),
         ];
         let mut this = Self {
             workspaces,
+            unsaved,
             place,
             links,
             tree,
@@ -264,6 +219,7 @@ impl FilesSurface {
             expanded: HashSet::new(),
             status: Status::Loading,
             listing: Files::default(),
+            unlisted: Vec::new(),
             load: Task::ready(()),
             reading: false,
             open: None,
@@ -297,34 +253,86 @@ impl FilesSurface {
         self.reading = false;
         self.status = match read {
             Ok((listing, nodes)) => {
-                if listing != self.listing {
-                    let items = items(&nodes, &self.expanded);
-                    let place = self.cursor.index().filter(|_| self.cursor.has_keyboard());
-                    self.tree.update(cx, |tree, cx| {
-                        // The tree forgets which row it selects.
-                        let selected = tree.selected_item().map(|item| item.id.clone());
-                        tree.set_items(items, cx);
-                        let ix = selected
-                            .and_then(|id| tree.index_of(&id))
-                            // It's gone: the keyboard, if the tree had it
-                            // as last drawn, goes to the row in its place,
-                            // or the last.
-                            .or_else(|| (0..=place?).rev().find(|&ix| tree.entry(ix).is_some()));
-                        tree.set_selected_index(ix, cx);
-                    });
+                let unlisted = self.unlisted_in(&listing, cx);
+                if listing != self.listing || unlisted != self.unlisted {
+                    let nodes = if unlisted.is_empty() {
+                        nodes
+                    } else {
+                        nodes_with(&listing.paths, &unlisted)
+                    };
+                    self.set_nodes(&nodes, cx);
                     self.listing = listing;
+                    self.unlisted = unlisted;
                 }
                 Status::Ready { failed: None }
             }
-            Err(why) => match self.status {
-                Status::Ready { .. } => Status::Ready { failed: Some(why) },
-                Status::Loading | Status::Failed(_) => Status::Failed(why),
-            },
+            Err(why) => {
+                // As once its folder is gone, which leaves the unsaved text.
+                self.list_unlisted(cx);
+                match self.status {
+                    Status::Loading | Status::Failed(_) if self.unlisted.is_empty() => {
+                        Status::Failed(why)
+                    }
+                    _ => Status::Ready { failed: Some(why) },
+                }
+            }
         };
         if let Some(path) = self.revealing.take() {
             self.select(&path, cx);
         }
         cx.notify();
+    }
+
+    /// The files with unsaved text that `listing` lacks.
+    fn unlisted_in(&self, listing: &Files, cx: &gpui_kit::App) -> Vec<String> {
+        let mut files = self.unsaved_here(cx);
+        files.retain(|file| !listing.paths.contains(file));
+        files.sort();
+        files
+    }
+
+    /// Gives a file with unsaved text a row, even once it is gone.
+    fn list_unsaved(&mut self, cx: &mut Context<'_, Self>) {
+        cx.notify();
+        if matches!(self.status, Status::Ready { .. }) {
+            self.list_unlisted(cx);
+        }
+        let edited = self.edit(cx).is_some();
+        let Some(open) = self.open.as_mut().filter(|_| edited) else {
+            return;
+        };
+        // An edit is over all of a file, however much the file grows.
+        if open.cut.is_some() && open.part != Part::All {
+            self.show_all(cx);
+        } else if matches!(open.part, Part::First { .. }) {
+            open.part = Part::All;
+        }
+    }
+
+    fn list_unlisted(&mut self, cx: &mut Context<'_, Self>) {
+        let unlisted = self.unlisted_in(&self.listing, cx);
+        if unlisted != self.unlisted {
+            let nodes = nodes_with(&self.listing.paths, &unlisted);
+            self.set_nodes(&nodes, cx);
+            self.unlisted = unlisted;
+        }
+    }
+
+    fn set_nodes(&mut self, nodes: &[Node], cx: &mut Context<'_, Self>) {
+        let items = items(nodes, &self.expanded);
+        let place = self.cursor.index().filter(|_| self.cursor.has_keyboard());
+        self.tree.update(cx, |tree, cx| {
+            // The tree forgets which row it selects.
+            let selected = tree.selected_item().map(|item| item.id.clone());
+            tree.set_items(items, cx);
+            let ix = selected
+                .and_then(|id| tree.index_of(&id))
+                // It's gone: the keyboard, if the tree had it
+                // as last drawn, goes to the row in its place,
+                // or the last.
+                .or_else(|| (0..=place?).rev().find(|&ix| tree.entry(ix).is_some()));
+            tree.set_selected_index(ix, cx);
+        });
     }
 
     /// Shows the file `located` names below the tree, its caret at
@@ -353,7 +361,7 @@ impl FilesSurface {
             // The read under way, if any, takes it from here.
             if let (Part::First { reach }, Some(at)) = (&mut open.part, open.jump) {
                 *reach = at.line.max(*reach);
-                more = open.lacks(at) && !open.reading;
+                more = open.lacks(at) && !open.is_reading();
             }
         }
         if more {
@@ -380,22 +388,34 @@ impl FilesSurface {
     /// Shows the file at `path`, from the session's folder or absolute, below the tree.
     fn open_file(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
         self.release_preview(cx);
+        let key = self.key(&path);
+        let edited = self.unsaved.read(cx).get(&key).is_some();
         self.open = Some(OpenFile {
             path: path.clone(),
+            key,
             read: None,
             failed: None,
-            in_editor: InEditor::Nothing,
+            now: None,
+            read_no: 0,
+            shown: None,
+            held: None,
+            holds: None,
+            typed: Typed::Text,
+            forms: Forms::default(),
+            tried: false,
+            difference: None,
             markdown: None,
+            previewed: None,
+            parsing: Task::ready(()),
             source: false,
-            part: if in_page(cx) {
-                Part::First { reach: 0 }
-            } else {
-                Part::Whole
+            part: match (in_page(cx), edited) {
+                (true, false) => Part::First { reach: 0 },
+                (true, true) => Part::All,
+                (false, _) => Part::Whole,
             },
             cut: None,
             plain: false,
-            load: Task::ready(()),
-            reading: false,
+            load: None,
             jump: None,
         });
         self.read_file(path, cx);
@@ -410,11 +430,12 @@ impl FilesSurface {
         let host = self.workspaces.read(cx).host(&place.machine);
         let folder = place.path.clone();
         let executor = cx.background_executor().clone();
+        let (key, saves) = (open.key.clone(), self.unsaved.read(cx).saves(&open.key));
         // Not read only to say that it can't show.
         if in_page(cx) && language(&path).eq_ignore_ascii_case("pdf") {
-            return self.file_read(&path, Ok((Read::PdfInPage, None)), cx);
+            return self.file_read(&path, Ok(Found::other(Read::PdfInPage)), cx);
         }
-        open.load = cx.spawn(async move |this, cx| {
+        open.load = Some(cx.spawn(async move |this, cx| {
             let file = folders::read_file(host, &folder, &path, limit(&path)).await;
             // As it is now: a link may have asked for more since.
             let part = this.read_with(cx, |this, _| {
@@ -424,18 +445,20 @@ impl FilesSurface {
             let read = match file {
                 Ok(HostFile::Bytes(bytes)) if bytes.starts_with(b"%PDF-") => {
                     executor
-                        .spawn(async move { Ok((first_page(bytes).await?, None)) })
+                        .spawn(async move { first_page(bytes).await.map(Found::other) })
                         .await
                 }
-                Ok(file) => {
-                    let path = path.clone();
-                    executor
-                        .spawn(async move { Read::new(file, &path, part) })
-                        .await
-                }
+                Ok(file) => executor.spawn(async move { Read::find(file, part) }).await,
                 Err(why) => Err(why.to_string()),
             };
             let _ = this.update(cx, |this, cx| {
+                // It may be from before a save that landed meanwhile.
+                if this.unsaved.read(cx).saves(&key) != saves {
+                    if this.open.as_ref().is_some_and(|open| open.path == path) {
+                        this.read_file(path, cx);
+                    }
+                    return;
+                }
                 this.file_read(&path, read, cx);
                 // A link asked for a line past this part as it was made.
                 let behind = this.open.as_ref().is_some_and(|open| {
@@ -447,27 +470,31 @@ impl FilesSurface {
                     this.read_file(path, cx);
                 }
             });
-        });
-        open.reading = true;
+        }));
         cx.notify();
     }
 
     fn file_read(
         &mut self,
         path: &SharedString,
-        read: Result<(Read, Option<Cut>), String>,
+        read: Result<Found, String>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(open) = self.open.as_mut().filter(|open| open.path == *path) else {
             return;
         };
         cx.notify();
-        open.reading = false;
+        open.load = None;
         open.failed = None;
-        let read = read.map(|(read, cut)| {
-            open.cut = cut;
-            read
+        let read = read.map(|found| {
+            open.cut = found.cut;
+            open.now = found.now;
+            found.read
         });
+        if let (Ok(_), Some(now)) = (&read, &open.now) {
+            self.unsaved
+                .update(cx, |files, cx| files.found(&open.key, now, cx));
+        }
         let read = match (&open.read, read) {
             (Some(Ok(_)), Err(why)) => {
                 open.failed = Some(why.into());
@@ -477,22 +504,10 @@ impl FilesSurface {
             (_, read) => read.map_err(SharedString::from),
         };
         open.release_image(cx);
-        open.markdown = match (&read, open.markdown.take()) {
-            (Ok(Read::Markdown(text)), Some(preview)) => {
-                preview.update(cx, |preview, cx| preview.set_text(Arc::clone(text), cx));
-                Some(preview)
-            }
-            (Ok(Read::Markdown(text)), None) => {
-                let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
-                let (folder, links) = (folder.to_owned(), self.links.clone());
-                Some(cx.new(|cx| MarkdownPreview::new(Arc::clone(text), folder, links, cx)))
-            }
-            _ => None,
-        };
-        if open.in_editor == InEditor::Latest {
-            open.in_editor = InEditor::Earlier;
-        }
+        open.read_no += 1;
         open.read = Some(read);
+        // Now, not as it is next drawn, which may be a while in a hidden tab.
+        self.settle_preview(cx);
     }
 
     fn release_preview(&mut self, cx: &mut gpui_kit::App) {
@@ -512,6 +527,7 @@ impl FilesSurface {
     fn show_all(&mut self, cx: &mut Context<'_, Self>) {
         if let Some(open) = &mut self.open {
             open.part = Part::All;
+            open.tried = false;
             let path = open.path.clone();
             self.read_file(path, cx);
         }
@@ -533,9 +549,24 @@ impl FilesSurface {
         if let Some(preview) = open.markdown.as_ref().filter(|_| !open.source) {
             return Some((open.path.to_string(), preview.read(cx).text().to_owned()));
         }
-        let editor = self.editor.as_ref()?;
-        let text = (open.in_editor == InEditor::Latest).then(|| editor.read(cx).value())?;
+        let (editor, _) = self.editor.as_ref()?;
+        let text = (open.shown == self.latest(cx)).then(|| editor.read(cx).value())?;
         Some((open.path.to_string(), text.to_string()))
+    }
+
+    /// The editor of the open file, for UI tests.
+    #[cfg(test)]
+    pub(super) fn file_editor(&self) -> Option<Entity<EditorState>> {
+        self.editor.as_ref().map(|(editor, _)| editor.clone())
+    }
+
+    /// The text to show.
+    fn latest(&self, cx: &gpui_kit::App) -> Option<Shown> {
+        let open = self.open.as_ref()?;
+        let edit = self.unsaved.read(cx).get(&open.key);
+        Some(edit.map_or(Shown::Read(open.read_no), |edit| {
+            Shown::Unsaved(edit.revision)
+        }))
     }
 
     /// The first line that the open file's preview draws whole, for UI
@@ -546,7 +577,7 @@ impl FilesSurface {
         if let Some(preview) = open.markdown.as_ref().filter(|_| !open.source) {
             return preview.read(cx).top_line(cx);
         }
-        let editor = self.editor.as_ref()?.read(cx);
+        let editor = self.editor.as_ref()?.0.read(cx);
         let top = editor.scroll_offset().y;
         let row = editor.line_height()?;
         let map = editor.display_map();
@@ -571,7 +602,7 @@ impl FilesSurface {
     /// selects, for UI tests.
     #[cfg(test)]
     pub(super) fn caret(&self, cx: &gpui_kit::App) -> Option<(u32, u32, Option<String>)> {
-        let at = self.editor.as_ref()?.read(cx).cursor_position();
+        let at = self.editor.as_ref()?.0.read(cx).cursor_position();
         let selected = self
             .tree
             .read(cx)
@@ -640,8 +671,11 @@ impl FilesSurface {
         let muted = cx.theme().muted_foreground;
         let (links, folder) = (self.links.clone(), self.place.path.clone());
         let (held, foot) = (self.menu.clone(), self.foot.clone());
+        let unsaved = with_folders(self.unsaved_here(cx));
         let tree = tree(&self.tree, move |_, entry, _, _, cx| {
-            let row = render_entry(entry, &view, muted);
+            let marked = unsaved.contains(entry.item().id.as_str()) && !entry.is_expanded();
+            let mark = marked.then(|| edit::dot("files-row-unsaved", cx));
+            let row = render_entry(entry, &view, muted, mark);
             let Some(view) = view.upgrade() else {
                 return row;
             };
@@ -668,10 +702,34 @@ impl FilesSurface {
 
     fn render_preview(
         open: &mut OpenFile,
-        editor: &mut Option<Entity<EditorState>>,
+        editor: &mut Option<(Entity<EditorState>, Subscription)>,
+        unsaved: &Entity<UnsavedFiles>,
+        read_only: Option<&ReadOnly>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
+        let edit = unsaved.read(cx).get(&open.key);
+        if let Some(difference) = Self::render_difference(open, edit) {
+            return difference;
+        }
+        // The user's text shows whatever a read of the file says.
+        let latest = edit.map_or(Shown::Read(open.read_no), |edit| {
+            Shown::Unsaved(edit.revision)
+        });
+        if let Some(len) = open.text_len(edit) {
+            if open.previews(edit) && !open.source {
+                return Self::render_markdown(open);
+            }
+            // Text too long to preview stays in the editor once it isn't.
+            open.source = true;
+            let text = (open.shown != Some(latest)).then(|| match (edit, &open.read) {
+                (Some(edit), _) => edit.text.to_string(),
+                (None, Some(Ok(read))) => read.text().map_or_default(ToString::to_string),
+                (None, _) => String::new(),
+            });
+            let plain = open.part.shows_plain(len);
+            return Self::render_text(open, (latest, text, plain), editor, read_only, window, cx);
+        }
         let page = in_page(cx);
         let offer = page.then(|| {
             Button::new("files-message-download")
@@ -686,7 +744,7 @@ impl FilesSurface {
             None => message("Reading the file…", Some(Spinner::new().into_any_element())),
             Some(Err(why)) => {
                 let retry = super::refresh_button("files-open-refresh", RefreshAt::Message)
-                    .loading(open.reading)
+                    .loading(open.is_reading())
                     .on_click(cx.listener(|this, _, _, cx| this.reload(cx)));
                 message_with_action(why.clone(), None, Some(retry.into_any_element()))
             }
@@ -701,8 +759,7 @@ impl FilesSurface {
                     limit(&open.path) >> 20
                 ),
                 None,
-                // One over an image's limit is over a download's too.
-                offer.filter(|_| limit(&open.path) == FILE_LIMIT),
+                offer,
             ),
             Some(Ok(Read::Image(preview) | Read::Pdf(preview))) => {
                 // Kit has no uncropped, fit-to-pane image tile.
@@ -718,83 +775,103 @@ impl FilesSurface {
                     }))
                     .into_any_element()
             }
-            Some(Ok(Read::Markdown(_))) if !open.source => div()
-                .size_full()
-                .id("files-markdown")
-                .test_support()
-                .px_4()
-                .py_3()
-                .text_sm()
-                .children(open.markdown.clone())
-                .into_any_element(),
-            Some(Ok(Read::Text(_) | Read::Markdown(_))) => {
-                Self::render_text(open, editor, window, cx)
-            }
+            // Shown above.
+            Some(Ok(Read::Text(_))) => div().into_any_element(),
         }
     }
 
-    /// `open`'s text, in the editor.
+    fn render_markdown(open: &OpenFile) -> AnyElement {
+        if open.markdown.is_none() {
+            return message("Reading the file…", Some(Spinner::new().into_any_element()));
+        }
+        div()
+            .size_full()
+            .id("files-markdown")
+            .test_support()
+            .px_4()
+            .py_3()
+            .text_sm()
+            .children(open.markdown.clone())
+            .into_any_element()
+    }
+
+    /// The latest text of `open`, the file's or the user's, in the editor,
+    /// which takes `text` unless it holds it already, unstyled if `plain`.
     fn render_text(
         open: &mut OpenFile,
-        editor: &mut Option<Entity<EditorState>>,
+        (latest, text, plain): (Shown, Option<String>, bool),
+        editor: &mut Option<(Entity<EditorState>, Subscription)>,
+        read_only: Option<&ReadOnly>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let text = match &open.read {
-            Some(Ok(read)) => read.text().unwrap_or_default(),
-            _ => "",
-        };
-        let plain = open.part.shows_plain(text);
-        let was_plain = std::mem::replace(&mut open.plain, plain);
         // A new editor wraps a file as it is drawn, one that held another
-        // file all at once, which would block a page. One that shows plain
-        // text can't go back.
-        if in_page(cx) && open.in_editor == InEditor::Nothing || was_plain && !plain {
+        // file all at once, which would block a page.
+        if in_page(cx) && open.shown.is_none() {
             *editor = None;
-            open.in_editor = InEditor::Nothing;
         }
-        let editor =
-            editor.get_or_insert_with(|| cx.new(|cx| EditorState::new(window, cx).folding(false)));
-        let unstyle =
-            |editor: &mut EditorState, window: &mut Window, cx: &mut Context<'_, EditorState>| {
-                if plain && !was_plain {
-                    editor.set_highlighter("text", cx);
-                    editor.set_soft_wrap(false, window, cx);
+        let (editor, _) = editor.get_or_insert_with(|| {
+            let editor = cx.new(|cx| {
+                let mut editor = EditorState::new(window, cx)
+                    .folding(false)
+                    .auto_close(false);
+                editor.set_highlighter_factory(highlight::factory(), cx);
+                editor
+            });
+            let edited = cx.observe(&editor, |this: &mut Self, editor, cx| {
+                this.edited(&editor, cx);
+            });
+            (editor, edited)
+        });
+        let shown = open.shown;
+        let takes = text.filter(|text| shown.is_none() || !same_text(editor.read(cx).text(), text));
+        // A word being composed ends in the text it began in, and what was typed
+        // since `edited` last heard is the user's.
+        let waits = takes.is_some() && shown.is_some() && {
+            let editor = editor.read(cx);
+            editor.is_composing() || open.holds.as_ref() != Some(editor.text())
+        };
+        if !waits {
+            open.shown = Some(latest);
+        }
+        if let Some(text) = takes.filter(|_| !waits) {
+            let unstyles = plain && !open.plain;
+            open.plain |= plain;
+            let unstyle =
+                |editor: &mut EditorState, window: &mut Window, cx: &mut Context<'_, _>| {
+                    if unstyles {
+                        editor.set_highlighter("text", cx);
+                        editor.set_soft_wrap(false, window, cx);
+                    }
+                };
+            editor.update(cx, |editor, cx| {
+                if shown.is_some() {
+                    return replace_text(editor, &text, unstyle, window, cx);
                 }
-            };
-        match std::mem::replace(&mut open.in_editor, InEditor::Latest) {
-            InEditor::Nothing => {
-                let language = language(&open.path);
-                editor.update(cx, |editor, cx| {
-                    editor.set_highlighter(language, cx);
-                    unstyle(editor, window, cx);
-                    editor.set_value(text.to_owned(), window, cx);
-                });
-            }
-            InEditor::Earlier => {
-                editor.update(cx, |editor, cx| {
-                    replace_text(editor, text, unstyle, window, cx);
-                });
-            }
-            InEditor::Latest => {}
+                editor.set_highlighter(language(&open.path), cx);
+                editor.set_tab_size(indent_of(&text), cx);
+                unstyle(editor, window, cx);
+                editor.set_value(text, window, cx);
+            });
+            open.holds = Some(editor.read(cx).text().clone());
+        }
+        if !waits && matches!(latest, Shown::Read(_)) {
+            let now = open.now.as_ref().and_then(Now::text).cloned();
+            open.hold(now.as_ref());
         }
         // A line past the part shown waits for the read that has it.
-        let waits = open.reading && open.jump.is_some_and(|at| open.lacks(at));
-        if let Some(at) = open.jump.take_if(|_| !waits) {
+        let comes = open.is_reading() && open.jump.is_some_and(|at| open.lacks(at));
+        if let Some(at) = open.jump.take_if(|_| !comes) {
             editor.update(cx, |editor, cx| editor.set_cursor_position(at, window, cx));
         }
-        div()
-            .id("files-text")
-            .test_support()
-            .size_full()
-            .child(
-                Editor::new(editor)
-                    .readonly(true)
-                    .bordered(false)
-                    .h_full()
-                    .aria_label(open.path.clone()),
-            )
-            .into_any_element()
+        let text = div().id("files-text").test_support().size_full().child(
+            Editor::new(editor)
+                .readonly(read_only.is_some())
+                .bordered(false)
+                .h_full()
+                .aria_label(open.path.clone()),
+        );
+        Self::editable(text, read_only, cx).into_any_element()
     }
 
     /// That only the first part of `open` shows, and Show all.
@@ -817,7 +894,7 @@ impl FilesSurface {
                     .ghost()
                     .with_size(TOOL)
                     .label("Show all")
-                    .loading(open.reading && open.part == Part::All)
+                    .loading(open.is_reading() && open.part == Part::All)
                     .on_click(cx.listener(|this, _, _, cx| this.show_all(cx))),
             )
     }
@@ -833,28 +910,19 @@ impl FilesSurface {
             .on_click(cx.listener(|this, _, window, cx| this.download(window, cx)))
     }
 
-    /// The selected file below the tree.
-    fn render_file(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) -> Option<AnyElement> {
-        let open = self.open.as_mut()?;
-        let path = open.path.clone();
-        let body = Self::render_preview(open, &mut self.editor, window, cx);
-        let failed = open.failed.as_ref().map(|why| {
-            let retry = cx.listener(|this, _, _, cx| this.reload(cx));
-            failed_read("files-open", why.clone(), |button| {
-                button.loading(open.reading).on_click(retry)
-            })
-        });
-        let cut = open.cut.map(|cut| Self::render_cut(open, cut, cx));
-        let home = self.workspaces.read(cx).home(&self.place.machine);
-        let (name, folder) = header_parts(&path, home.as_deref());
-        let whole = path;
+    /// The open file's name and folder, and what can be done with it.
+    fn render_header(
+        open: &OpenFile,
+        edit: Option<&Unsaved>,
+        home: Option<&Path>,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> impl IntoElement {
+        let (name, folder) = header_parts(&open.path, home);
+        let whole = open.path.clone();
         let line = IconLine::of(rems(0.75), window, cx);
         let theme = cx.theme();
-        let header = h_flex()
+        h_flex()
             .id("files-open-file")
             .test_support()
             .flex_shrink_0()
@@ -887,12 +955,14 @@ impl FilesSurface {
                     .children(folder.map(|folder| {
                         let folder = div().min_w_0().truncate().child(folder);
                         folder.text_color(theme.muted_foreground)
-                    })),
+                    }))
+                    .children(edit.map(|_| edit::dot("files-unsaved", cx))),
             )
             .when(matches!(open.read, Some(Ok(Read::Pdf(_)))), |row| {
                 row.child("Page 1")
             })
-            .when(open.markdown.is_some(), |row| {
+            .children(edit.map_or_default(|edit| Self::edit_buttons(edit, cx)))
+            .when(open.previews(edit), |row| {
                 let (icon, label) = if open.source {
                     (Lucide::Eye, "Preview Markdown")
                 } else {
@@ -921,12 +991,45 @@ impl FilesSurface {
                     .icon(Icon::new(Lucide::X))
                     .accessibility_label("Close preview")
                     .on_click(cx.listener(|this, _, _, cx| this.close_file(cx))),
-            );
+            )
+    }
+
+    /// The selected file below the tree.
+    fn render_file(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        self.settle_preview(cx);
+        let read_only = self.read_only(cx);
+        let open = self.open.as_mut()?;
+        let (editor, unsaved) = (&mut self.editor, &self.unsaved);
+        let body = Self::render_preview(open, editor, unsaved, read_only.as_ref(), window, cx);
+        let files = self.unsaved.read(cx);
+        let edit = files.get(&open.key);
+        let notice = Self::notice(
+            open,
+            edit,
+            read_only,
+            (&self.place.machine, files.kept()),
+            cx,
+        );
+        let failed = open.failed.as_ref().map(|why| {
+            let retry = cx.listener(|this, _, _, cx| this.reload(cx));
+            failed_read("files-open", why.clone(), |button| {
+                button.loading(open.is_reading()).on_click(retry)
+            })
+        });
+        let cut = open.cut.filter(|_| edit.is_none() && notice.is_none());
+        let cut = cut.map(|cut| Self::render_cut(open, cut, cx));
+        let home = self.workspaces.read(cx).home(&self.place.machine);
+        let header = Self::render_header(open, edit, home.as_deref(), window, cx);
         Some(
             v_flex()
                 .size_full()
                 .child(header)
                 .children(failed)
+                .children(notice)
                 .children(cut)
                 .child(div().flex_1().min_h_0().child(body))
                 .into_any_element(),
@@ -954,6 +1057,7 @@ fn render_entry(
     entry: &TreeEntry,
     view: &WeakEntity<FilesSurface>,
     muted: gpui_kit::Hsla,
+    mark: Option<impl IntoElement>,
 ) -> ListItem {
     let item = entry.item();
     let icon = match (entry.is_folder(), entry.is_expanded()) {
@@ -981,7 +1085,8 @@ fn render_entry(
                 .gap_2()
                 .min_w_0()
                 .child(Icon::new(icon).small().text_color(muted))
-                .child(div().min_w_0().truncate().child(item.label.clone())),
+                .child(div().min_w_0().truncate().child(item.label.clone()))
+                .children(mark),
         );
     if entry.is_folder() {
         // The tree opens and shuts a folder on its own.
@@ -1018,7 +1123,7 @@ impl Render for FilesSurface {
                     })
                 }))
                 .map(|list| {
-                    if self.listing.paths.is_empty() {
+                    if self.listing.paths.is_empty() && self.unlisted.is_empty() {
                         let refresh = self.refresh_button(RefreshAt::Message, cx);
                         list.child(div().flex_1().min_h_0().child(message_with_action(
                             "This folder has no files.",
@@ -1092,7 +1197,8 @@ fn replace_text(
     }
 
     restyle(editor, window, cx);
-    editor.set_value(text.to_owned(), window, cx);
+    // One undo step, which brings back what was there.
+    editor.replace_all(text.to_owned(), window, cx);
     editor.set_selections(selections, cx);
     // Last, as moving the caret scrolls to it.
     let y = top.map_or(Pixels::ZERO, |(row, went, below)| {
@@ -1115,112 +1221,28 @@ fn language(path: &str) -> String {
         .map_or_default(|token| token.to_string_lossy().into_owned())
 }
 
-/// Lists the files in `folder` through `host`, up to [`LIST_LIMIT`], and
-/// sorts them into a tree on `executor`.
-async fn list(
-    host: Result<Host, NoHost>,
-    folder: PathBuf,
-    executor: BackgroundExecutor,
-) -> Result<(Files, Vec<Node>), ReadError> {
-    let limit = u64::try_from(LIST_LIMIT).unwrap_or(u64::MAX);
-    let listed = host?.files(&folder, limit).await?;
-    executor
-        .spawn(async move {
-            let nodes = nodes(&listed.paths);
-            Ok((listed, nodes))
-        })
-        .await
-}
-
-/// `paths` as a tree: in each folder, its folders and then its files, each
-/// by name, ignoring case.
-fn nodes(paths: &[String]) -> Vec<Node> {
-    #[derive(Default)]
-    struct Folder<'a> {
-        folders: BTreeMap<&'a str, Folder<'a>>,
-        files: Vec<&'a str>,
-    }
-
-    fn sorted<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-        let mut names: Vec<&str> = names.collect();
-        names.sort_by_cached_key(|name| (name.to_lowercase(), *name));
-        names
-    }
-
-    fn into_nodes(mut folder: Folder<'_>, prefix: &str) -> Vec<Node> {
-        let path = |name: &str| {
-            if prefix.is_empty() {
-                name.to_owned()
-            } else {
-                format!("{prefix}/{name}")
-            }
-        };
-        let names = sorted(folder.folders.keys().copied());
-        let folders = names.into_iter().map(|name| {
-            let inner = folder.folders.remove(name).unwrap_or_default();
-            let path = path(name);
-            Node {
-                name: name.to_owned(),
-                children: Some(into_nodes(inner, &path)),
-                path,
-            }
-        });
-        let mut nodes: Vec<Node> = folders.collect();
-        nodes.extend(
-            sorted(folder.files.into_iter())
-                .into_iter()
-                .map(|name| Node {
-                    name: name.to_owned(),
-                    path: path(name),
-                    children: None,
-                }),
-        );
-        nodes
-    }
-
-    let mut root = Folder::default();
-    for path in paths {
-        let (parents, name) = path.rsplit_once('/').unwrap_or(("", path));
-        let mut folder = &mut root;
-        for part in parents.split('/').filter(|part| !part.is_empty()) {
-            folder = folder.folders.entry(part).or_default();
-        }
-        folder.files.push(name);
-    }
-    into_nodes(root, "")
-}
-
-/// The tree's items for `nodes`, the folders in `expanded` open.
-fn items(nodes: &[Node], expanded: &HashSet<SharedString>) -> Vec<TreeItem> {
-    nodes
-        .iter()
-        .map(|node| {
-            let id = SharedString::from(node.path.clone());
-            let item = TreeItem::new(id.clone(), node.name.clone());
-            match &node.children {
-                None => item,
-                Some(children) => item
-                    .expanded(expanded.contains(&id))
-                    .children(items(children, expanded)),
-            }
-        })
-        .collect()
-}
-
-fn limit(path: &str) -> usize {
-    match language(path).to_ascii_lowercase().as_str() {
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "pdf" => crate::pictures::FILE_LIMIT,
-        _ => FILE_LIMIT,
-    }
-}
-
 impl OpenFile {
+    /// How long the latest text of it is, the user's or its own, if any.
+    fn text_len(&self, edit: Option<&Unsaved>) -> Option<usize> {
+        match (edit, &self.read) {
+            (Some(edit), _) => Some(edit.text.len()),
+            (None, Some(Ok(read))) => read.text().map(|text| text.len()),
+            (None, _) => None,
+        }
+    }
+
+    /// Whether that text can show as rendered Markdown.
+    fn previews(&self, edit: Option<&Unsaved>) -> bool {
+        is_markdown(&self.path)
+            && (self.text_len(edit)).is_some_and(|len| !self.part.shows_plain(len))
+    }
+
     /// Whether `at` is past the part of the text that was read.
     fn lacks(&self, at: Position) -> bool {
         let Some(Ok(read)) = self.read.as_ref().filter(|_| self.cut.is_some()) else {
             return false;
         };
-        let text = read.text().unwrap_or_default();
+        let text = read.text().map_or("", |text| text);
         usize::try_from(at.line).unwrap_or(usize::MAX) > text.matches('\n').count()
     }
 
@@ -1228,254 +1250,5 @@ impl OpenFile {
         if let Some(Ok(Read::Image(image) | Read::Pdf(image))) = &self.read {
             decoded::release(&image.image(), cx);
         }
-    }
-}
-
-/// Whether the file at `path` previews as Markdown.
-fn is_markdown(path: &str) -> bool {
-    matches!(
-        language(path).to_ascii_lowercase().as_str(),
-        "md" | "markdown" | "mdown"
-    )
-}
-
-impl Read {
-    /// The text it found, if it did.
-    fn text(&self) -> Option<&str> {
-        match self {
-            Self::Text(text) => Some(text),
-            Self::Markdown(text) => Some(&text.source),
-            Self::Image(_)
-            | Self::Pdf(_)
-            | Self::PdfInPage
-            | Self::Binary
-            | Self::TooLarge
-            | Self::Gone => None,
-        }
-    }
-
-    /// Whether `later`, of the same file, found the same to show, so the
-    /// preview can stay as it is.
-    fn shows_as(&self, later: &Self) -> bool {
-        match (self, later) {
-            (Self::Image(old), Self::Image(new)) | (Self::Pdf(old), Self::Pdf(new)) => {
-                old.image().id == new.image().id
-            }
-            (old, new) => old.text().is_some() && old.text() == new.text(),
-        }
-    }
-
-    /// What `read`, of the file at `path`, found, with `part` of it if it is
-    /// text, and what that left out.
-    fn new(read: HostFile, path: &str, part: Part) -> Result<(Self, Option<Cut>), String> {
-        let mut cut = None;
-        let read = match read {
-            HostFile::Bytes(bytes)
-                if matches!(
-                    image::guess_format(&bytes),
-                    Ok(image::ImageFormat::Png
-                        | image::ImageFormat::Jpeg
-                        | image::ImageFormat::Gif
-                        | image::ImageFormat::WebP)
-                ) =>
-            {
-                let preview = ImagePreview::from_file(bytes)?;
-                let (width, height) = preview.pixels();
-                let frame = u64::from(width) * u64::from(height) * 4;
-                let budget = u64::from(crate::pictures::MAX_SIDE).pow(2) * 4;
-                let frames = crate::pictures::frames(preview.image().bytes(), budget / frame + 1);
-                if frame * frames > budget {
-                    return Err(format!(
-                        "Image preview needs at least {} bytes decoded. The limit is {} MiB.",
-                        frame * frames,
-                        budget >> 20
-                    ));
-                }
-                Self::Image(preview)
-            }
-            HostFile::Bytes(bytes) if bytes.len() > FILE_LIMIT => {
-                return Err(format!(
-                    "Text previews are limited to {} MiB. This file is {} bytes.",
-                    FILE_LIMIT >> 20,
-                    bytes.len()
-                ))
-            }
-            HostFile::Bytes(bytes) if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) => {
-                Self::Binary
-            }
-            HostFile::Bytes(bytes) => {
-                let mut text = String::from_utf8_lossy(&bytes).into_owned();
-                let of = text.len();
-                text.truncate(part.end(&text));
-                cut = (text.len() < of).then_some(Cut {
-                    shown: text.len(),
-                    of,
-                });
-                if is_markdown(path) && !part.shows_plain(&text) {
-                    Self::Markdown(Arc::new(Markdown::new(text)))
-                } else {
-                    Self::Text(text)
-                }
-            }
-            HostFile::TooLarge => Self::TooLarge,
-            HostFile::Gone => Self::Gone,
-        };
-        Ok((read, cut))
-    }
-}
-
-impl Part {
-    /// Whether `text`, which it took, is too much for a page to style.
-    fn shows_plain(self, text: &str) -> bool {
-        self != Self::Whole && text.len() > PAGE_STYLED
-    }
-
-    /// Where it ends in `text`: after a whole line, unless that line alone
-    /// is over [`PAGE_PART`].
-    fn end(self, text: &str) -> usize {
-        let Self::First { reach } = self else {
-            return text.len();
-        };
-        let from = match reach {
-            0 => 0,
-            line => text
-                .match_indices('\n')
-                .nth(usize::try_from(line).unwrap_or(usize::MAX) - 1)
-                // Past the end, a link goes to the last line.
-                .map_or(text.len(), |(at, _)| at + 1),
-        };
-        let end = from + PAGE_PART;
-        if end >= text.len() {
-            return text.len();
-        }
-        let end = text.floor_char_boundary(end);
-        text[from..end].rfind('\n').map_or(end, |at| from + at)
-    }
-}
-
-#[cfg(target_family = "wasm")]
-fn first_page(_: Vec<u8>) -> std::future::Ready<Result<Read, String>> {
-    std::future::ready(Ok(Read::PdfInPage))
-}
-
-#[cfg(not(target_family = "wasm"))]
-async fn first_page(bytes: Vec<u8>) -> Result<Read, String> {
-    use crate::pictures::MAX_SIDE;
-    use futures::{AsyncReadExt as _, FutureExt as _};
-    use std::{
-        io::{Seek as _, Write as _},
-        process::Stdio,
-    };
-
-    let mut input = tempfile::tempfile().map_err(|why| why.to_string())?;
-    input
-        .write_all(&bytes)
-        .and_then(|()| input.rewind())
-        .map_err(|why| why.to_string())?;
-    let mut child = async_process::Command::new("pdftocairo")
-        .args([
-            "-png",
-            "-singlefile",
-            "-scale-to",
-            &MAX_SIDE.to_string(),
-            "-",
-            "-",
-        ])
-        .stdin(input)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|why| {
-            if why.kind() == std::io::ErrorKind::NotFound {
-                "Install Poppler (pdftocairo) on this computer to preview PDFs.".to_owned()
-            } else {
-                why.to_string()
-            }
-        })?;
-    // One RGB page plus room for PNG framing. The two local PDF manuals
-    // took 0.29–0.36 s at MAX_SIDE; allow slow machines and dense pages.
-    let limit = u64::from(MAX_SIDE).pow(2) * 4;
-    let render = async {
-        let mut png = Vec::new();
-        let stdout = child.stdout.take().ok_or("No PDF preview output.")?;
-        stdout
-            .take(limit + 1)
-            .read_to_end(&mut png)
-            .await
-            .map_err(|why| why.to_string())?;
-        if u64::try_from(png.len()).unwrap_or(u64::MAX) > limit {
-            return Err(format!(
-                "PDF preview exceeds the {} MiB image limit.",
-                limit >> 20
-            ));
-        }
-        if !child
-            .status()
-            .await
-            .map_err(|why| why.to_string())?
-            .success()
-        {
-            return Err("Could not render the first page of this PDF.".to_owned());
-        }
-        ImagePreview::from_file(png).map(Read::Pdf)
-    };
-    futures::select! {
-        page = render.fuse() => page,
-        _ = async_io::Timer::after(std::time::Duration::from_secs(15)).fuse() => Err("PDF preview took longer than 15 seconds.".to_owned()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Folders come before files, and names sort ignoring case.
-    #[test]
-    fn the_tree_puts_folders_first_by_name() {
-        let paths = ["b.txt", "src/z.rs", "A.txt", "Docs/x.md", "src/a/b.rs"];
-        let paths: Vec<String> = paths.iter().map(|&path| path.to_owned()).collect();
-        let names = |nodes: &[Node]| -> Vec<String> {
-            nodes.iter().map(|node| node.path.clone()).collect()
-        };
-        let tree = nodes(&paths);
-        assert_eq!(names(&tree), ["Docs", "src", "A.txt", "b.txt"]);
-        let src = tree[1].children.as_deref().unwrap();
-        assert_eq!(names(src), ["src/a", "src/z.rs"]);
-        assert_eq!(names(src[0].children.as_deref().unwrap()), ["src/a/b.rs"]);
-    }
-
-    /// A file shows as text unless a NUL in its start says it is binary,
-    /// as git tells them.
-    #[test]
-    fn a_read_tells_text_from_the_rest() {
-        let bytes = |bytes: &[u8]| {
-            let read = Read::new(HostFile::Bytes(bytes.to_vec()), "file", Part::Whole);
-            read.unwrap().0
-        };
-        assert!(matches!(bytes(b"fn main() {}\n"), Read::Text(text) if text == "fn main() {}\n"));
-        assert!(matches!(bytes(b"\x7fELF\0\0"), Read::Binary));
-        let late_nul = [vec![b'x'; BINARY_PROBE], vec![0]].concat();
-        assert!(
-            matches!(bytes(&late_nul), Read::Text(_)),
-            "a NUL past the probe"
-        );
-    }
-
-    /// A page's first part ends with a whole line, but for a line longer
-    /// than the part, and holds the line a link asked for.
-    #[test]
-    fn a_first_part_ends_with_a_line_and_holds_the_one_asked_for() {
-        let first = |reach| Part::First { reach };
-        let lines = "0123456\n".repeat(PAGE_PART);
-        assert_eq!(first(0).end(&lines), PAGE_PART - 1);
-        let asked = u32::try_from(PAGE_PART).unwrap() / 2;
-        assert_eq!(first(asked).end(&lines), PAGE_PART * 5 - 1);
-        assert_eq!(first(u32::MAX).end(&lines), lines.len(), "past the end");
-        assert_eq!(first(0).end(&lines[..PAGE_PART]), PAGE_PART, "it all fits");
-        let long = format!("{}\n", "é".repeat(PAGE_PART));
-        assert_eq!(first(0).end(&long), PAGE_PART);
-        assert_eq!(first(0).end(&format!("x{long}")), PAGE_PART - 1);
-        assert_eq!(Part::Whole.end(&lines), lines.len());
     }
 }

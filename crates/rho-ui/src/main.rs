@@ -36,6 +36,7 @@ mod design;
 mod desktop;
 mod download;
 mod draft;
+mod experimental;
 mod failure;
 mod figures;
 mod fold;
@@ -44,13 +45,16 @@ mod folders;
 mod forge;
 #[cfg(any(target_family = "wasm", test))]
 mod guest;
+mod hang_point;
 mod held_menu;
 mod in_view;
 mod input_card;
 mod keys;
 mod kinetic;
 mod lightbox;
+mod line_ends;
 mod link_menu;
+mod live;
 mod live_diff;
 #[cfg(test)]
 mod local;
@@ -105,12 +109,14 @@ mod time;
 mod title_bar;
 mod tooltip;
 mod transcript;
+mod typed;
 #[cfg(test)]
 #[expect(
     clippy::disallowed_methods,
     reason = "tests size the window and place the pointer in pixels"
 )]
 mod ui_tests;
+mod unsaved_files;
 mod unsent;
 mod updates;
 mod usage;
@@ -133,13 +139,13 @@ mod worktrees;
 use std::path::{Path, PathBuf};
 use std::{borrow::Cow, rc::Rc, sync::Arc};
 
-use gpui_kit::component::input::{Copy, Enter, Paste};
+use gpui_kit::component::input::{Copy, Enter, Paste, Replace};
 use gpui_kit::AppContext as _;
 #[cfg(not(target_family = "wasm"))]
 use gpui_kit::QuitMode;
 use gpui_kit::{
     px, size, Action, App, AssetSource, Axis, DevicePixels, KeyBinding, KeyBindingContextPredicate,
-    NoAction, SharedString, SvgSize, WindowBounds, WindowOptions,
+    NoAction, SharedString, SvgSize, Unbind, WindowBounds, WindowOptions,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{DaemonTarget, Keychain, RhoInstall};
@@ -219,7 +225,11 @@ fn bind_app_keys(cx: &mut App) {
     ]);
     cx.bind_keys([
         shortcut("secondary-,", OpenSettings, Some("RhoApp"), cx),
+        // Everywhere, dialogs too, or a browser would save the page.
+        shortcut("secondary-s", SaveFile, None, cx),
         shortcut("secondary-b", ToggleSidebar, Some("RhoApp"), cx),
+        // Finder's Get Info.
+        shortcut("secondary-i", ShowProject, Some("RhoApp"), cx),
         shortcut("secondary-alt-b", ToggleRightPanel, Some("RhoApp"), cx),
         shortcut("secondary-f", FindInTranscript, Some("RhoApp"), cx),
         shortcut("secondary-shift-f", SearchSessions, Some("RhoApp"), cx),
@@ -228,6 +238,12 @@ fn bind_app_keys(cx: &mut App) {
         shortcut("alt-up", PreviousTurn, Some("SessionView"), cx),
         shortcut("alt-down", NextTurn, Some("SessionView"), cx),
     ]);
+    if mac {
+        // Kit's file editor takes Cmd+Shift+F to replace, which Cmd+F has a
+        // button for. `NoAction` would take it from [`SearchSessions`] too.
+        let replace = Unbind(Replace.name().into());
+        cx.bind_keys([KeyBinding::new("cmd-shift-f", replace, Some("Input"))]);
+    }
 }
 
 gpui_kit::actions!(
@@ -243,6 +259,8 @@ gpui_kit::actions!(
         FilterSessions,
         /// Go back to the session above the one on screen.
         GoBack,
+        /// Show the card of the projects in the title bar, or close it.
+        ShowProject,
         /// Return to the main prompt.
         FocusPrompt,
         /// Stop the running turn in the focused session.
@@ -266,6 +284,8 @@ gpui_kit::actions!(
         ToggleSidebar,
         /// Show the right panel, or hide it.
         ToggleRightPanel,
+        /// Save the file the right panel shows.
+        SaveFile,
         /// Quit the app.
         Quit
     ]
@@ -548,7 +568,10 @@ impl AssetSource for Assets {
         if let Some(font) = web::svg_font(path) {
             return Ok(Some(font));
         }
-        if let Some(bundled) = brand::asset(path).or_else(|| logos::asset(path)) {
+        if let Some(bundled) = brand::asset(path)
+            .or_else(|| logos::asset(path))
+            .or_else(|| live::asset(path))
+        {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
         match ExtraIcons.load(path)? {
@@ -719,7 +742,7 @@ fn open_app(
             let projects = Projects::load(&db);
             #[cfg(not(target_family = "wasm"))]
             geometry.observe(db.clone(), window, cx);
-            RhoApp::new(launch, sidebar, projects, db, window, cx)
+            RhoApp::new(launch, sidebar, projects, &db, window, cx)
         })
     });
     cx.spawn(async move |cx| {
@@ -830,8 +853,11 @@ fn bind_platform_keys(cx: &mut App) {
             cx.bind_keys(
                 [
                     "ctrl-b",
+                    // The shell's Tab.
+                    "ctrl-i",
                     "ctrl-n",
                     "ctrl-f",
+                    "ctrl-s",
                     "ctrl-shift-n",
                     "ctrl-shift-f",
                     "ctrl-c",

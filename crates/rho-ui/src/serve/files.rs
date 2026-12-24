@@ -22,6 +22,9 @@ use gpui_kit::AssetSource as _;
 
 use crate::Assets;
 
+/// What the page loads to start, where `cargo xtask web` puts it.
+pub(crate) const PAGE: [&str; 3] = ["/", "/rho-ui.js", "/rho-ui_bg.wasm"];
+
 /// Where the web build comes from.
 #[derive(Clone, Debug)]
 pub(crate) enum Web {

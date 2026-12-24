@@ -1,5 +1,7 @@
 //! How the app puts names and phrases into its sentences.
 
+use std::fmt::Display;
+
 use gpui_kit::SharedString;
 use rho_ui_core::Attachment;
 
@@ -68,12 +70,19 @@ pub(crate) fn size(bytes: u64) -> String {
     }
 }
 
-/// `count` of what `one` names: "1 file", "3 files".
-pub(crate) fn counted(count: u64, one: &str) -> String {
-    match count {
-        1 => format!("1 {one}"),
-        _ => format!("{count} {one}s"),
-    }
+/// `count` of what `one` names: "1 file", "3 files", "2 branches".
+pub(crate) fn counted<N>(count: N, one: &str) -> String
+where
+    N: Copy + Display + PartialEq + From<u8>,
+{
+    let ending = if count == N::from(1) {
+        ""
+    } else if one.ends_with("ch") {
+        "es"
+    } else {
+        "s"
+    };
+    format!("{count} {one}{ending}")
 }
 
 #[cfg(test)]
@@ -89,6 +98,20 @@ mod tests {
         assert_eq!(size(1_449_999), "1.4 MB");
         assert_eq!(size(1_450_000), "1.5 MB");
         assert_eq!(size(9_849_999_999), "9.8 GB");
+    }
+
+    /// A count reads right for one as for none and several.
+    #[test]
+    fn a_count_reads_right_for_one_and_for_several() {
+        for (count, one, said) in [
+            (0, "file", "0 files"),
+            (1, "borrowed rate", "1 borrowed rate"),
+            (2, "borrowed rate", "2 borrowed rates"),
+            (1, "branch", "1 branch"),
+            (2, "branch", "2 branches"),
+        ] {
+            assert_eq!(counted(count, one), said);
+        }
     }
 
     /// Lists read as a sentence does, however long.

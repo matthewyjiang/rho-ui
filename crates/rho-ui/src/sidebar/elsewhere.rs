@@ -96,7 +96,7 @@ impl SidebarView {
         } else {
             match presence(machines, machine, cx) {
                 Presence::Asleep(_) => Some(Away::Asleep),
-                Presence::UnreachableSince(_) => Some(Away::Unreachable),
+                Presence::UnreachableSince(_) | Presence::NoRho => Some(Away::Unreachable),
                 Presence::Online | Presence::Down(_) => None,
             }
         };

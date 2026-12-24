@@ -15,7 +15,7 @@ use gpui_kit::{App, BorrowAppContext as _, Global, Hsla, Styled as _};
 use rho_ui_core::{AwayReason, DaemonId, LinkState};
 use web_time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::{Connection, MachineId, MachineStatus, Machines};
+use super::{Connection, Entry, MachineId, MachineStatus, Machines};
 use crate::design::pill;
 use crate::store::{Key, StateDb};
 use crate::time;
@@ -114,6 +114,8 @@ pub(crate) enum Presence {
     /// Quiet since this time, as rho-ui's own link to it or a machine
     /// linked with it says.
     UnreachableSince(SystemTime),
+    /// It answers rho-ui, but no Rho runs there ([`super::Down::NoRho`]).
+    NoRho,
     /// rho-ui doesn't reach it, as its connection says, and nothing says
     /// more.
     Down(Connection),
@@ -141,12 +143,14 @@ impl Presence {
 
     /// How long it has been away, as the picker, the Machines page and a
     /// link's details say it: "Asleep since 01:12", "Unreachable since
-    /// 00:40", with an earlier day's date for a time before today; nothing
+    /// 00:40", with an earlier day's date for a time before today, or that
+    /// no Rho runs there; nothing
     /// while it is there or no time is known.
     pub(crate) fn words(self) -> Option<String> {
         match self {
             Self::Asleep(at) => Some(format!("Asleep since {}", time::day_of(at))),
             Self::UnreachableSince(at) => Some(format!("Unreachable since {}", time::day_of(at))),
+            Self::NoRho => Some("Rho isn't running".to_owned()),
             Self::Online | Self::Down(_) => None,
         }
     }
@@ -160,6 +164,7 @@ impl Presence {
             Self::Online | Self::Down(Connection::Connected | Connection::Connecting) => true,
             Self::Asleep(_)
             | Self::UnreachableSince(_)
+            | Self::NoRho
             | Self::Down(Connection::Stopped | Connection::Outdated | Connection::Unreachable) => {
                 false
             }
@@ -176,7 +181,7 @@ impl Presence {
         match self {
             Self::Online => cx.theme().success,
             Self::Asleep(_) => cx.theme().muted_foreground,
-            Self::UnreachableSince(_) => cx.theme().warning,
+            Self::UnreachableSince(_) | Self::NoRho => cx.theme().warning,
             Self::Down(connection) => connection.color(cx),
         }
     }
@@ -211,9 +216,11 @@ impl Machines {
     /// rho-ui's own link, then its connection. Another machine reaching it
     /// makes only a machine seen through a link online: one rho-ui dials
     /// itself and can't reach is down however others reach it.
+    /// One whose link dropped a moment ago still reads as online.
     pub(crate) fn presence(&self, id: &MachineId, daemon: Option<&DaemonId>) -> Presence {
         let status = self.status(id);
-        if matches!(status, Some(MachineStatus::Ready { .. })) {
+        let dropped_unsaid = self.entry(id).is_some_and(Entry::dropped_unsaid);
+        if dropped_unsaid || matches!(status, Some(MachineStatus::Ready { .. })) {
             return Presence::Online;
         }
         let said = daemon.into_iter().flat_map(|daemon| {
@@ -237,6 +244,7 @@ impl Machines {
             return latest;
         }
         match self.outage(id) {
+            Some(outage) if outage.down() == super::Down::NoRho => Presence::NoRho,
             Some(outage) => Presence::UnreachableSince(outage.since()),
             None => Presence::Down(Connection::of(status)),
         }
@@ -247,15 +255,16 @@ impl Machines {
 fn since(presence: Presence) -> SystemTime {
     match presence {
         Presence::Asleep(at) | Presence::UnreachableSince(at) => at,
-        Presence::Online | Presence::Down(_) => UNIX_EPOCH,
+        Presence::Online | Presence::NoRho | Presence::Down(_) => UNIX_EPOCH,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::SharedString;
+    use gpui_kit::{SharedString, WindowVisibility};
+    use web_time::Instant;
 
-    use super::super::{Keychain, Machine, MachineIcon, RemoteMachine, Serves};
+    use super::super::{Down, Keychain, Machine, MachineIcon, RemoteMachine, Serves};
     use super::*;
 
     fn machine(name: &str) -> Machine {
@@ -351,6 +360,23 @@ mod tests {
             machines.presence(&mac, Some(&daemon)),
             Presence::UnreachableSince(at(60))
         );
+    }
+
+    /// A machine whose link dropped a moment ago still reads as there, until
+    /// the views say its link is down.
+    #[test]
+    fn a_machine_is_there_until_its_outage_is_said() {
+        let mut machines = Machines::default();
+        machines.set(vec![machine("mac")]);
+        let mac = MachineId::remote("mac");
+        machines.set_status(&mac, MachineStatus::Connecting);
+        machines.link_down(&mac, Down::Dropped, Instant::now(), Duration::ZERO);
+        assert_eq!(machines.presence(&mac, None), Presence::Online);
+        while !machines.count_outages(WindowVisibility::Visible) {}
+        assert!(matches!(
+            machines.presence(&mac, None),
+            Presence::UnreachableSince(_)
+        ));
     }
 
     /// A daemon is the machine's whose hello named it last: the same daemon

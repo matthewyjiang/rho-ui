@@ -22,7 +22,7 @@ use std::{future::Future, net::SocketAddr, sync::Weak};
 use std::{
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
         Arc,
     },
     task::{Context, Poll},
@@ -178,7 +178,8 @@ pub(crate) struct Pulse {
     last: AtomicU64,
     /// How long nothing had moved when it stalled; `None` while it flows.
     stalled: watch::Sender<Option<Duration>>,
-    cut: AtomicBool,
+    /// Whether [`Self::cut`] ended the connection.
+    cut: watch::Sender<bool>,
     reader: AtomicWaker,
     writer: AtomicWaker,
 }
@@ -189,7 +190,7 @@ impl Pulse {
             last: AtomicU64::new(clock.now()),
             clock,
             stalled: watch::Sender::new(None),
-            cut: AtomicBool::new(false),
+            cut: watch::Sender::new(false),
             reader: AtomicWaker::new(),
             writer: AtomicWaker::new(),
         }
@@ -236,19 +237,29 @@ impl Pulse {
         self.stalled.subscribe()
     }
 
+    /// Waits until the connection stalls or is cut, for what doesn't watch
+    /// its stream.
+    pub(crate) async fn lost(&self) {
+        let (mut stalled, mut cut) = (self.stalled.subscribe(), self.cut.subscribe());
+        tokio::select! {
+            _ = stalled.wait_for(Option::is_some) => {}
+            _ = cut.wait_for(|&cut| cut) => {}
+        }
+    }
+
     /// Fails the stream's reads and writes from now on, so ssh or the
     /// WebSocket ends the connection at once: what waits on it, as a
     /// request whose prompt is still going out, fails rather than wait for
     /// a dead link to time out.
     pub(crate) fn cut(&self) {
-        self.cut.store(true, Ordering::Relaxed);
+        self.cut.send_replace(true);
         self.reader.wake();
         self.writer.wake();
     }
 
     /// Whether [`Self::cut`] ended the connection.
     pub(crate) fn is_cut(&self) -> bool {
-        self.cut.load(Ordering::Relaxed)
+        *self.cut.borrow()
     }
 
     fn check_cut(&self) -> std::io::Result<()> {
@@ -510,6 +521,16 @@ mod tests {
         beat(&quiet);
         let stalled = io().block_on(crate::exec::within(WAIT, stalls.wait_for(Option::is_some)));
         assert!(matches!(stalled, Ok(Ok(_))), "no stall within {WAIT:?}");
+    }
+
+    /// What only waits on a connection hears that it was cut, which stalls
+    /// nothing.
+    #[test]
+    fn a_cut_connection_is_lost() {
+        let pulse = Pulse::new(Clock::Wall);
+        let lost = async { tokio::join!(pulse.lost(), async { pulse.cut() }) };
+        let told = io().block_on(crate::exec::within(WAIT, lost));
+        assert!(told.is_ok(), "not told within {WAIT:?}");
     }
 
     /// A quiet connection is probed before it counts as stalled, so an

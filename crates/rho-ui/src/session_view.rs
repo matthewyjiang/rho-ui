@@ -56,6 +56,7 @@ mod header_menu;
 pub(crate) mod held_rows;
 mod history;
 mod leaving;
+mod live;
 mod older;
 mod outputs;
 mod paging;
@@ -63,6 +64,7 @@ mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
 pub(crate) use leaving::LeftAt;
+pub(crate) use live::under_live;
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -92,7 +94,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
-    input::{Copy, InputEvent, MovePageDown, MovePageUp, Search, TextareaState},
+    input::{Copy, InputEvent, TextareaState},
     menu::PopupMenu,
     message_scroller::MessageScrollerState,
     notification::Notification,
@@ -139,6 +141,7 @@ use crate::{
     input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
+    live::Live,
     machines::{self, DaemonAction, Hold, Machines, Notice, Place, SessionKey},
     mcp_status::McpStatus,
     no_project,
@@ -150,8 +153,7 @@ use crate::{
     pull_requests::PullRequests,
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelLayout, PanelRequest, Surface, Visibility},
-    scroll_keys::ScrollKey,
+    right_panel::{PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -163,19 +165,17 @@ use crate::{
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
     title_bar::{TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Beside, Feed, Handlers, HandoffRetry,
-        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
-        Transcript,
+        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
+        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
     },
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
-    CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn,
 };
 
-/// How often a running turn's header redraws: it counts whole seconds.
+/// How often what counts whole seconds redraws.
 const TICK: Duration = Duration::from_secs(1);
 
 /// What the app needs to hear from a session.
@@ -259,6 +259,14 @@ pub(crate) enum Link {
     Refused(String),
 }
 
+/// Whether the views said that a link is down: one that is for a moment goes
+/// unsaid ([`Machines::said_outage`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DropSaid {
+    No,
+    Yes,
+}
+
 /// Makes one kind of Kit alert, for [`SessionView::render_link`].
 type AlertOf = fn(gpui_kit::ElementId, SharedString) -> Alert;
 
@@ -340,6 +348,13 @@ impl Initial {
         match self {
             Self::New => Loading::Ready,
             Self::Attach | Self::Replay => Loading::Attaching,
+        }
+    }
+
+    fn writer(self) -> Writer {
+        match self {
+            Self::New | Self::Attach => Writer::User,
+            Self::Replay => Writer::Observing { join: false },
         }
     }
 }
@@ -497,6 +512,8 @@ pub(crate) struct SessionView {
     opening: Option<Prompt>,
     /// How the session's events reach the view.
     link: Link,
+    /// Whether the views said that the link is down, since it began to wait.
+    drop_said: DropSaid,
     /// How many attaches have answered: a prompt's try that failed as the
     /// connection ended goes again at once if one answered since it went,
     /// and a tool output fetch's failure from before one is old news.
@@ -568,7 +585,12 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
-    /// Redraws "Working for" while a turn runs.
+    /// The live line and the pill, drawn over this view.
+    live: Entity<Live>,
+    /// A turn ended well out of the person's sight, below what they read, and
+    /// they have not gone there since.
+    ended_above: bool,
+    /// Redraws what counts up while a prompt or the link waits.
     _tick: Task<()>,
     /// The session's model as the view last saw it, which
     /// [`SessionEvent::ModelChanged`] follows.
@@ -599,7 +621,23 @@ impl SessionView {
         let remote = self.machines.read(cx).upload_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
+        let machines = self.machines.read(cx);
+        if matches!(self.link, Link::Waiting(_))
+            && machines.said_outage(&self.key().machine).is_some()
+        {
+            self.drop_said = DropSaid::Yes;
+        }
         cx.notify();
+    }
+
+    /// Whether the running turn shows as it was last known: through a link
+    /// that is down for a moment, but not once the views say that it is.
+    fn follows_turn(&self) -> bool {
+        match self.link {
+            Link::Following => true,
+            Link::Waiting(_) => self.drop_said == DropSaid::No,
+            Link::Reconnecting | Link::Lost | Link::Refused(_) => false,
+        }
     }
 
     /// A saved session starts as [`Loading::Attaching`] until its replay
@@ -653,11 +691,7 @@ impl SessionView {
             cwd,
             workspace,
             role: Role::Main,
-            writer: if matches!(initial, Initial::Replay) {
-                Writer::Observing { join: false }
-            } else {
-                Writer::User
-            },
+            writer: initial.writer(),
             discarding: Discarding::No,
             unloaded: false,
             // A resumed session is already saved.
@@ -682,6 +716,7 @@ impl SessionView {
             command_refresh: CommandRefresh::default(),
             opening: None,
             link: Link::Following,
+            drop_said: DropSaid::No,
             attachments: 0,
             pace: Pace::CaughtUp,
             stopping_turn: None,
@@ -711,6 +746,8 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
+            live: Live::of(cx),
+            ended_above: false,
             _tick: Self::tick(cx),
             model: None,
             history: history::History::default(),
@@ -724,7 +761,6 @@ impl SessionView {
         self.sync_link_dirs(cx);
         self.transcript
             .sync(self.session.entries(), Feed::Replay, cx);
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -752,13 +788,14 @@ impl SessionView {
         )
     }
 
-    /// Redraws every [`TICK`] while a turn runs, for "Working for", or the
-    /// session waits on its link, for how long it has.
+    /// Redraws every [`TICK`] while the daemon has yet to answer a prompt,
+    /// for the message held behind it, or the session waits on its link, for
+    /// how long it has. A running turn's time is [`Live`]'s.
     fn tick(cx: &Context<'_, Self>) -> Task<()> {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
             let tick = this.update(cx, |this, cx| {
-                if this.busy_since.is_some() || matches!(this.link, Link::Waiting(_)) {
+                if this.outgoing.is_some() || matches!(this.link, Link::Waiting(_)) {
                     cx.notify();
                 }
             });
@@ -1286,7 +1323,6 @@ impl SessionView {
         })
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     pub(crate) fn leave_videos(&self, cx: &mut App) {
         self.transcript.leave_videos(cx);
     }
@@ -1296,7 +1332,6 @@ impl SessionView {
     /// is observed again. A subagent's run ended.
     pub(crate) fn unload(&mut self, cx: &mut Context<'_, Self>) {
         self.unloaded = true;
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         if self.is_listed() {
             cx.emit(SessionEvent::LiveChanged);
@@ -1646,6 +1681,7 @@ impl SessionView {
             Err(DaemonError::Closed | DaemonError::Stopping(_)) => {}
             // Shown before: what it showed, and what was typed, stay.
             Err(error) if self.loading.drawn(&self.session).is_some() => {
+                self.forget_turn(cx);
                 self.set_link(Link::Refused(error.to_string()), window, cx);
             }
             Err(error) => {
@@ -1679,12 +1715,13 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<Follow> {
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
         let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
         let shown_again = let_go && self.link == Link::Following;
+        let follows_turn = self.follows_turn();
         self.link = Link::Following;
+        self.drop_said = DropSaid::No;
         self.refused = None;
         cx.notify();
         if !self.follows_again() {
@@ -1698,13 +1735,17 @@ impl SessionView {
         self.reported = None;
         self.command_refresh.reattached();
         self.composer.update(cx, ComposerState::reconnected);
-        // The turn under way, if any, is timed again from what the attach
-        // says: it may have ended meanwhile, or another begun. So may a
-        // question, which nothing dates.
-        self.busy_since = None;
+        // The turn under way, if any, may have ended meanwhile, or another
+        // begun: the session says so once it has caught up, and one that
+        // showed until now shows until then. So may a question, which
+        // nothing dates.
+        if follows_turn {
+            self.transcript.follow_again(TurnInstant::now());
+        } else {
+            self.forget_turn(cx);
+        }
+        self.ended_above = false;
         self.waits = Waits::Unseen;
-        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.forget_turn(drawn, cx);
         self.settings.update(cx, |settings, cx| {
             settings.set_daemon(daemon.clone(), window, cx);
         });
@@ -1721,6 +1762,28 @@ impl SessionView {
             cursor: self.session.reattach(),
             observe: !self.attaches(),
         })
+    }
+
+    /// A prompt goes. A new session's attach may still be on its way, as when
+    /// the first message goes at once; [`Self::after_change`] then takes the
+    /// state for history. The turn this prompt starts is the next one all the
+    /// same: its echo can't come before it is sent.
+    fn expect_turn(&mut self, cx: &mut Context<'_, Self>) {
+        let known = self.busy_since.is_some() && !self.transcript.is_followed_again();
+        if known || !self.session.is_replaying() {
+            return;
+        }
+        self.forget_turn(cx);
+        let now = TurnInstant::now();
+        self.busy_since = Some(now);
+        self.transcript.expect_turn(now);
+    }
+
+    /// Forgets the running turn, as nothing says now whether it runs on.
+    fn forget_turn(&mut self, cx: &mut Context<'_, Self>) {
+        self.busy_since = None;
+        let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.forget_turn(drawn, cx);
     }
 
     /// The ssh link under the session stalled or dropped, and the app dials
@@ -1750,9 +1813,9 @@ impl SessionView {
     pub(crate) fn set_link(&mut self, link: Link, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.link = link;
         if self.link == Link::Following {
+            self.drop_said = DropSaid::No;
             self.refused = None;
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         if self.awaiting_join() {
             self.reported = None;
@@ -1861,7 +1924,7 @@ impl SessionView {
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
                 let from = if kept == 0 {
-                    self.surfaces = Surfaces::default();
+                    self.surfaces.replay();
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1900,7 +1963,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces = Surfaces::default();
+                self.surfaces.replay();
                 Loading::Attaching
             }
         };
@@ -2004,7 +2067,6 @@ impl SessionView {
         });
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     fn sync_video_link(&self, cx: &mut App) {
         // A replacement replay keeps the previous rows on screen. Never
         // authorize those old paths against the replacement connection.
@@ -2050,12 +2112,10 @@ impl SessionView {
             self.sync_sessions(cx);
             self.find_pending(window, cx);
             self.page_on(window, cx);
-            self.fetch_outputs(window, cx);
+            self.fetch_outputs(cx);
             self.surfaces.sync(&mut self.session, window, cx);
-            self.transcript.set_delay(self.session.delay());
             self.sync_browsing();
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.sync_video_link(cx);
         self.sync_settings(window, cx);
         self.sync_kind(window, cx);
@@ -2078,32 +2138,7 @@ impl SessionView {
         } else {
             TurnState::Idle
         };
-        let change = self
-            .transcript
-            .caught_up(state, now, self.session.entries(), cx);
-        match change {
-            // Attached with a turn under way: it runs on.
-            Some(TurnChange::Resumed(_)) => self.busy_since = self.transcript.running_since(),
-            // A turn began, from here or from another client.
-            Some(TurnChange::Began) => {
-                self.busy_since = self.transcript.running_since();
-                self.history_turn_began();
-            }
-            Some(TurnChange::Ended(_)) => {
-                self.busy_since = None;
-                self.history_stale(cx);
-                // A sign-out elsewhere fails the next turn: read whether
-                // the model's profile is still signed in.
-                if matches!(
-                    self.session.state(),
-                    RunState::Failed(_) | RunState::Unauthenticated(_)
-                ) {
-                    self.refresh_sign_ins(cx);
-                }
-                cx.emit(SessionEvent::Saved);
-            }
-            None => {}
-        }
+        self.follow_turn(state, now, cx);
         self.keep_pace(cx);
         self.sync_mcp(cx);
         if !self.session.waits_on_person() {
@@ -2128,6 +2163,50 @@ impl SessionView {
         if self.holds() {
             self.read_history(window, cx);
             self.resume_joined_send(window, cx);
+        }
+    }
+
+    /// The session is caught up at `now`, in `state`: does what follows from a
+    /// turn that began, runs on or ended.
+    fn follow_turn(&mut self, state: TurnState, now: TurnInstant, cx: &mut Context<'_, Self>) {
+        let unopened = self.transcript.began_in_older_history();
+        let change = self
+            .transcript
+            .caught_up(state, now, self.session.entries(), cx);
+        if self.transcript.running_since().is_none() {
+            self.busy_since = None;
+        }
+        match change {
+            // Attached with a turn under way: it runs on.
+            Some(TurnChange::Resumed(_)) => {
+                self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
+            }
+            // A turn began, from here or from another client.
+            Some(TurnChange::Began) => {
+                self.busy_since = self.transcript.running_since();
+                self.ended_above = false;
+                self.history_turn_began();
+            }
+            Some(TurnChange::Ended(turn)) => {
+                // No turn ended if its prompt never came, but one did if its
+                // prompt is only in older history.
+                self.ended_above = (turn.is_some() || unopened)
+                    && matches!(self.session.state(), RunState::Idle)
+                    && self.transcript.scroller().read(cx).is_scrolled_up()
+                    && !self.live.read(cx).is_in_sight();
+                self.history_stale(cx);
+                // A sign-out elsewhere fails the next turn: read whether
+                // the model's profile is still signed in.
+                if matches!(
+                    self.session.state(),
+                    RunState::Failed(_) | RunState::Unauthenticated(_)
+                ) {
+                    self.refresh_sign_ins(cx);
+                }
+                cx.emit(SessionEvent::Saved);
+            }
+            None => {}
         }
     }
 
@@ -2400,15 +2479,7 @@ impl SessionView {
         let prompt = Rc::new(prompt);
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
-        // A new session's attach may still be on its way, as when the first
-        // message goes at once; `after_change` then takes the state for
-        // history. The turn this prompt starts is the next one all the
-        // same: its echo can't come before it is sent.
-        if self.session.is_replaying() && self.busy_since.is_none() {
-            let now = TurnInstant::now();
-            self.busy_since = Some(now);
-            self.transcript.expect_turn(now);
-        }
+        self.expect_turn(cx);
         self.after_change(window, cx);
 
         let daemon = self.daemon.clone();
@@ -2988,21 +3059,28 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
+            self.surfaces.finished(&self.session, cx);
             self.surfaces.unsent(&action);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
-        window.focus(&self.focus_target(window, cx), cx);
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
-        let _ = panel.update(cx, |panel, cx| panel.sending(target, cx));
+        let Ok(pending) = panel.update(cx, |panel, cx| {
+            panel.sending(target, &mut self.surfaces.receipts, &self.session, cx)
+        }) else {
+            self.surfaces.finished(&self.session, cx);
+            return;
+        };
         cx.spawn_in(window, async move |this, cx| {
             let sent = daemon.surface_action(&id, &action).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                let _ = panel.update(cx, SurfacePanel::sent);
+                pending.finish(sent.as_ref().copied());
+                this.surfaces.finished(&this.session, cx);
+                let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => this.surfaces.sent(&action),
+                    Ok(()) => (),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
@@ -3398,13 +3476,14 @@ impl SessionView {
         let content: ItemContent = {
             let view = view.clone();
             let handlers = Rc::clone(&handlers);
-            Rc::new(move |place, _, cx| match view.upgrade() {
+            Rc::new(move |place, window, cx| match view.upgrade() {
                 Some(view) => {
                     let this = view.read(cx);
                     this.transcript.render_content(
                         place,
                         this.loading.drawn(&this.session).unwrap_or_default(),
                         &handlers,
+                        window,
                         cx,
                     )
                 }
@@ -3450,8 +3529,11 @@ impl SessionView {
             }
         };
         let holder = Holder::new(view.clone(), Rc::clone(&self.held_rows));
-        let on_wheel = move |_: &mut Window, cx: &mut App| {
-            let _ = view.update(cx, |this, _| this.transcript.let_scroll());
+        let on_wheel = move |turn: WheelTurn, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, _| match turn {
+                WheelTurn::Begins => this.transcript.let_scroll(),
+                WheelTurn::Scrolled => this.surfaces.scrolled(window),
+            });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
         self.transcript.step_jump(
@@ -3473,7 +3555,7 @@ impl SessionView {
                     cx.stop_propagation();
                 }
             }))
-            // The scrollbar and the jump button scroll too.
+            // The scrollbar scrolls too.
             .capture_any_mouse_down(cx.listener(|this, _, _, _| this.transcript.let_scroll()))
             .children(self.render_add_to_prompt(cx))
             .child(self.link_menu.clone())
@@ -3513,22 +3595,14 @@ impl SessionView {
     fn render_link(&self, cx: &Context<'_, Self>) -> Option<impl IntoElement> {
         let (alert, Notice { title, text }): (AlertOf, Notice) = match &self.link {
             Link::Following => return None,
+            // Nothing, too, once the link is back and the session is being
+            // followed again.
             Link::Waiting(_) => {
                 let machine = self.key().machine;
                 let machines = self.machines.read(cx);
-                let label = machines.label(&machine);
-                let notice = match machines.outage(&machine) {
-                    Some(outage) => {
-                        let now = cx.background_executor().now();
-                        outage.notice(&label, now)
-                    }
-                    // The link is back, and the session is being followed
-                    // again.
-                    None => Notice {
-                        title: format!("Reconnecting to {label}"),
-                        text: "Waiting for connection…".to_owned(),
-                    },
-                };
+                let outage = machines.said_outage(&machine)?;
+                let now = cx.background_executor().now();
+                let notice = outage.notice(&machines.label(&machine), now);
                 (Alert::info, notice)
             }
             // A restarted daemon holds no session yet.
@@ -3557,10 +3631,6 @@ impl SessionView {
         let label = format!("{title}: {text}");
         let button = match &self.link {
             Link::Following | Link::Reconnecting => None,
-            // The link is back, and the session is being followed again.
-            Link::Waiting(_) if self.machines.read(cx).outage(&self.key().machine).is_none() => {
-                None
-            }
             Link::Waiting(_) | Link::Lost => {
                 let connect = DaemonAction::Connect(self.key().machine);
                 let machines = self.machines.clone();
@@ -3870,8 +3940,8 @@ impl SessionView {
     fn transcript_handlers(view: &WeakEntity<Self>) -> Handlers {
         let act: ActionHandler = {
             let view = view.clone();
-            Rc::new(move |action, window, cx| {
-                let _ = view.update(cx, |this, cx| this.act(action, window, cx));
+            Rc::new(move |action, _, cx| {
+                let _ = view.update(cx, |this, cx| this.act(action, cx));
             })
         };
         let open: rail::OpenHandler = {
@@ -3907,8 +3977,8 @@ impl SessionView {
         };
         let retry_outputs: OutputRetry = {
             let view = view.clone();
-            Rc::new(move |window, cx| {
-                let _ = view.update(cx, |this, cx| this.retry_outputs(window, cx));
+            Rc::new(move |_, cx| {
+                let _ = view.update(cx, SessionView::retry_outputs);
             })
         };
         let whole: WholeText = {
@@ -4008,6 +4078,17 @@ impl SessionView {
         self.processes.update(cx, Processes::unfollow);
     }
 
+    /// The folders the session works in, by their index into the
+    /// workspaces: its own and those added, or for a subagent, those of the
+    /// session it runs under.
+    pub(crate) fn folders(&self, cx: &App) -> Vec<usize> {
+        if let Some(parent) = self.parent() {
+            return parent.read(cx).folders(cx);
+        }
+        let added = self.added_dirs.read(cx).indices().iter().copied();
+        added.chain([self.workspace.index()]).collect()
+    }
+
     /// How much of the title bar shows.
     #[cfg(test)]
     pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
@@ -4044,7 +4125,8 @@ impl SessionView {
             next = view.read(cx).parent();
             above.push(view);
         }
-        let mut bar = TitleBar::new(&self.projects(cx), self.title())
+        let machine = self.machines.read(cx).tag(&self.cwd.machine);
+        let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
@@ -4160,8 +4242,13 @@ impl SessionView {
     /// when its parse lands: find may have been waiting for that parse.
     fn scroller_changed(&mut self, _: Entity<MessageScrollerState>, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-        self.transcript.find_reparsed(drawn, cx);
+        if self.transcript.find_reparsed(drawn, cx) {
+            self.fetch_outputs(cx);
+        }
         self.older_scrolled(cx);
+        if !self.transcript.scroller().read(cx).is_scrolled_up() {
+            self.ended_above = false;
+        }
         cx.notify();
     }
 
@@ -4214,6 +4301,7 @@ impl SessionView {
         let from = at.and_then(|at| self.session.entry_at(&at)).unwrap_or(0);
         self.transcript
             .find_from(&query, self.session.entries(), from, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 
@@ -4227,6 +4315,8 @@ impl SessionView {
         let query = bar.query(cx);
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find(&query, drawn, cx);
+        // A match may open its step.
+        self.fetch_outputs(cx);
         self.seek_find(window, cx);
         cx.notify();
     }
@@ -4235,6 +4325,7 @@ impl SessionView {
     fn find_step(&mut self, direction: Direction, cx: &mut Context<'_, Self>) {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.find_step(direction, drawn, cx);
+        self.fetch_outputs(cx);
         cx.notify();
     }
 
@@ -4302,67 +4393,13 @@ impl SessionView {
 impl Render for SessionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
         v_flex()
             .id("session-view")
             .test_support()
-            .key_context("SessionView")
             .track_focus(self.focus.quiet())
             .on_any_mouse_down(cx.listener(|this, _, window, cx| this.focus.tapped(window, cx)))
-            .on_action(cx.listener(|_, _: &CycleStreaming, window, cx| {
-                let mode = cx.global_mut::<Settings>().cycle_streaming();
-                window.push_notification(
-                    Notification::info(format!("Output streaming: {}", mode.label())),
-                    cx,
-                );
-            }))
-            // Escape calls off a jump first, then closes the find bar, then leaves the card, then
-            // cancels an untouched edit or stops the turn.
-            .on_action(cx.listener(|this, _: &StopTurn, window, cx| {
-                if this.transcript.call_off_jump() {
-                    cx.notify();
-                } else if this.find.is_some() {
-                    this.close_find(window, cx);
-                } else if this.leave_card(window, cx) {
-                    // The card keeps what the user filled in.
-                } else if this.edit_untouched(cx) && !this.is_busy() {
-                    this.undo_history(window, cx);
-                } else {
-                    // An idle side chat leaves the key to the panel it is
-                    // in, where that shuts on it.
-                    if this.is_side() && !this.is_busy() && PanelLayout::is_over(cx) {
-                        cx.propagate();
-                    }
-                    this.stop(window, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &FindInTranscript, window, cx| {
-                this.open_find(window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &PreviousTurn, window, cx| {
-                this.step_turn(Beside::Previous, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
-                this.step_turn(Beside::Next, window, cx);
-            }))
-            .on_action(cx.listener(|this, key: &ScrollKey, window, cx| {
-                this.scroll_key(*key, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageUp, window, cx| {
-                this.page_from_composer(ScrollKey::PageUp, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &MovePageDown, window, cx| {
-                this.page_from_composer(ScrollKey::PageDown, window, cx);
-            }))
-            // Kit's text fields, such as the composer, take the same keys
-            // for their own search, which they pass up when they have none.
-            .on_action(cx.listener(|this, _: &Search, window, cx| this.open_find(window, cx)))
-            // From a text field that had nothing of its own to copy.
-            .on_action(cx.listener(|this, _: &Copy, window, cx| {
-                if !this.copy_past_view(window, cx) {
-                    cx.propagate();
-                }
-            }))
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
@@ -4373,6 +4410,7 @@ impl Render for SessionView {
                 bar.render(self.transcript.found(), progress, window, cx)
             }))
             .child(self.render_transcript(window, cx))
+            .child(self.surfaces.watch_pointer())
             .child(self.render_footer(cx))
             .child(self.focus.first_letter())
             .on_prepaint({

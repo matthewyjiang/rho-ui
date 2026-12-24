@@ -23,7 +23,7 @@ use super::*;
 /// Offers rho-ui 0.9.0 in `ui`, needing Rho `needs_rho`, as a release
 /// build's check finds it. The returned sender says how each install of it
 /// ends; the count is of the restarts into it.
-fn offer_app_update(
+pub(super) fn offer_app_update(
     ui: &mut Harness,
     needs_rho: Option<&str>,
 ) -> (UnboundedSender<Result<(), SharedString>>, Rc<Cell<usize>>) {
@@ -73,7 +73,7 @@ fn the_shelves_make_room_for_the_updates_entry() {
 }
 
 /// A fake daemon from before rho 3.11, which can't update rho.
-fn older_daemon() -> FakeDaemon {
+pub(super) fn older_daemon() -> FakeDaemon {
     FakeDaemon::start(Script {
         host: HostMethods::Missing,
         ..Script::default()
@@ -83,7 +83,7 @@ fn older_daemon() -> FakeDaemon {
 /// Writes a fake rho 3.1.0 in `dir` that offers 3.2.0 as `rho update`
 /// installs it, as rho on Windows from 3.10 does too, until it updated,
 /// and fails to while a file `fail` sits next to it. Returns the program.
-fn write_updatable_rho(dir: &Path) -> PathBuf {
+pub(super) fn write_updatable_rho(dir: &Path) -> PathBuf {
     let rho = dir.join(if cfg!(windows) { "rho.cmd" } else { "rho" });
     if cfg!(windows) {
         let script = [
@@ -499,6 +499,13 @@ fn a_busy_daemon_that_updated_rho_waits_to_restart() {
             Some(RowState::Waits { tasks: 2 })
         )
     });
+    let says = |ui: &mut Harness, words: &str| {
+        ui.act(|window, _| {
+            let state = window.find("update-state-local");
+            assert_eq!(state.label(), Some(words));
+        });
+    };
+    says(&mut ui, "Restarts when 2 tasks end");
     ui.shot("waits");
 
     // Its status knows by the time rho-ui asks again.
@@ -507,6 +514,58 @@ fn a_busy_daemon_that_updated_rho_waits_to_restart() {
     ui.wait_until("it waits for 1 task", move |_, cx, app| {
         matches!(row_state(app, &row, cx), Some(RowState::Waits { tasks: 1 }))
     });
+    says(&mut ui, "Restarts when 1 task ends");
+}
+
+/// An update of Rho from Settings, which is no part of the run that updates
+/// rho-ui, holds rho-ui's restart until Rho is installed, not until its
+/// daemon's tasks end.
+#[test]
+#[cfg_attr(windows, ignore = "runs a fake rho written as a POSIX sh script")]
+fn the_restart_waits_for_rho_updated_from_settings() {
+    let dir = tempfile::tempdir().expect("a folder for the fake rho");
+    let update = FakeUpdate::installs_when_idle("3.2.0", 2);
+    let mut ui = open_on_scoop("update-holds-rho", dir.path(), update);
+    ui.fake().hold(Answers::Updates);
+    let (installs, restarts) = offer_app_update(&mut ui, None);
+    open_updates(&mut ui);
+    ui.wait_until("Rho's update out", |window, _, _| {
+        is_visible(window, "update-check-local")
+    });
+    ui.click("update-check-local");
+    ui.click("updates-update");
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let installs = app.read(cx).installs().clone();
+        // As the Machines page's Update does.
+        installs.update(cx, |installs, cx| installs.update(&MachineId::local(), cx));
+    });
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    ui.wait_until("the restart waiting", |_, cx, app| {
+        entry(app, cx) == Some(UpdatesEntry::Held(Hold::Rho))
+    });
+    ui.cx.advance_clock(RESTART_COUNTDOWN * 2);
+    ui.frame();
+    assert_eq!(restarts.get(), 0);
+    ui.shot("waiting");
+
+    ui.fake().release(Answers::Updates);
+    ui.poll(
+        WAIT,
+        "the countdown once Rho is installed",
+        |ui| {
+            ui.cx.advance_clock(Duration::from_secs(1));
+            ui.frame();
+            let app = ui.app.clone();
+            ui.cx.update(|cx| {
+                matches!(
+                    entry(app.read(cx), cx),
+                    Some(UpdatesEntry::Restarting { .. })
+                )
+            })
+        },
+        Harness::labels_seen,
+    );
 }
 
 /// Update… beside a message that Rho there is too old opens the Updates

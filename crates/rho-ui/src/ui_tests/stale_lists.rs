@@ -18,7 +18,7 @@ use rho_ui_core::{
 use super::{
     advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
 };
-use crate::app::RELIST;
+use crate::{app::RELIST, machines::SessionKey};
 
 /// Whether element `id` is in sight.
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -76,6 +76,8 @@ fn a_session_list_refused_once_is_read_again_quietly() {
         ui.cx.update(|cx| app.read(cx).active_session().is_some())
     });
 
+    // Else the first jobs may come only now, which alone read no list.
+    ui.wait_until("the first lists read", |_, _, app| !app.reads_sessions());
     remote.fail_session_lists(1);
     remote.save_session("later", Path::new("/w/later"), "Later");
     // Its job has the sessions listed again.
@@ -93,8 +95,10 @@ fn a_session_list_refused_once_is_read_again_quietly() {
 
 /// A list read page by page lands though the jobs change before every
 /// page: a lead at rest, which only that list has, holds the workers its
-/// orchestrator started, rather than each standing on its own. A change
-/// the read came too late for shows once it is read again.
+/// orchestrator started, rather than each standing on its own, and until
+/// it lands they wait for it out of sight, but for one that asks for an
+/// approval. A change the read came too late for shows once it is read
+/// again.
 #[test]
 fn a_list_lands_while_the_jobs_keep_changing() {
     let daemon = FakeDaemon::start(Script::default());
@@ -127,15 +131,28 @@ fn a_list_lands_while_the_jobs_keep_changing() {
         });
         title = format!("Plain, {worker} working: {starts}");
         ui.fake().retitle("plain", &title);
-        if starts {
+        // The first worker asks for an approval, which never waits.
+        let asks = starts && worker == "w1";
+        if asks {
+            ui.fake().pose(worker, Pose::Approval("cargo test"));
+        } else if starts {
             ui.fake().pose(worker, Pose::Working);
         } else {
             ui.fake().finish(worker);
         }
-        let busy = format!("session-local-{worker}-busy");
+        let key = SessionKey::local(worker);
         advance_until(&mut ui, JobFeed::POLL, "the worker's turn", |ui| {
-            ui.label(busy.clone()).is_some() == starts
+            let app = ui.app.clone();
+            ui.cx.update(|cx| app.read(cx).listed_busy(&key, cx)) == starts
         });
+        if !listed(&mut ui) {
+            let row = format!("session-local-{worker}");
+            if asks {
+                assert!(ui.label(row).is_some(), "{worker} asks, so shows");
+            } else {
+                assert_eq!(ui.label(row), None, "{worker} waits for its lead");
+            }
+        }
         let asked = ui.fake().detailed_lists();
         ui.fake().release(Answers::SessionLists);
         ui.fake().hold(Answers::SessionLists);
@@ -157,9 +174,203 @@ fn a_list_lands_while_the_jobs_keep_changing() {
     ui.wait_for_label("session-local-plain", &title);
 }
 
+/// Has the app read the list again, as when the user comes back to it.
+fn come_back(ui: &mut Harness) {
+    let app = ui.app.clone();
+    ui.act(|_, cx| {
+        app.update(cx, |app, cx| {
+            app.set_visibility(WindowVisibility::Visible, cx);
+        });
+    });
+}
+
+/// Waits for the app to hear that session `id` is at work, which its daemon
+/// pushes: the clock stands still, as time alone has the list read again.
+fn wait_for_work(ui: &mut Harness, id: &str) {
+    let key = SessionKey::local(id);
+    ui.wait_until("the session's work", |_, cx, app| app.listed_busy(&key, cx));
+}
+
+/// Connecting reads the list once, whether the jobs come before it or
+/// after, when it has every session they name.
+#[test]
+fn a_connection_reads_the_list_once() {
+    for held in [Answers::SessionLists, Answers::JobLists] {
+        let daemon = FakeDaemon::start(Script::default());
+        for id in ["busy", "plain"] {
+            daemon.save_session(id, Path::new("/w/plain"), id);
+        }
+        keep(&daemon, &["busy", "plain"]);
+        daemon.pose("busy", Pose::Working);
+        daemon.hold(held);
+        let mut ui = Harness::open_with(
+            "one-read",
+            daemon.target(),
+            Some(daemon),
+            Machines::default(),
+        );
+        if held == Answers::SessionLists {
+            wait_for_work(&mut ui, "busy");
+        } else {
+            ui.wait_until("the list", |window, _, _| {
+                is_visible(window, "session-local-plain")
+            });
+        }
+        ui.fake().release(held);
+        wait_for_work(&mut ui, "busy");
+        ui.wait_until("the list read", |window, _, app| {
+            is_visible(window, "session-local-plain") && !app.reads_sessions()
+        });
+        let connecting = ui.fake().detailed_lists();
+        come_back(&mut ui);
+        ui.wait_until("another read", |_, _, app| !app.reads_sessions());
+        let one = ui.fake().detailed_lists() - connecting;
+        assert_eq!(connecting, one, "{held:?} held: the pages of one read");
+    }
+}
+
+/// The first jobs have a refused list read again at once, though they name
+/// no session at work: why it was refused goes without waiting for the
+/// next timed read.
+#[test]
+fn the_first_jobs_have_a_refused_list_read_again() {
+    let daemon = FakeDaemon::start(Script {
+        // The read and its one quiet retry.
+        failed_session_lists: 2,
+        ..Script::default()
+    });
+    daemon.hold(Answers::JobLists);
+    let mut ui = Harness::open_with(
+        "refused-before-jobs",
+        daemon.target(),
+        Some(daemon),
+        Machines::default(),
+    );
+    advance_until(&mut ui, JobFeed::POLL, "the sessions shown stale", |ui| {
+        shows(ui, "sessions-error-local")
+    });
+    ui.fake().release(Answers::JobLists);
+    ui.wait_until("the list read again", |window, _, _| {
+        !is_visible(window, "sessions-error-local")
+    });
+}
+
+/// A lead begun once the list was asked for, which that list lacks, shows
+/// at once from its job. The first jobs have the list read again for it,
+/// whether they come before that list lands or after, and it goes among the
+/// leads.
+#[test]
+fn a_lead_begun_while_the_list_is_read_is_listed_next() {
+    for lands_first in [Answers::JobLists, Answers::SessionLists] {
+        // Its two sessions make one page, so one request the whole read: a
+        // later page would have the lead.
+        let daemon = FakeDaemon::start(Script::default());
+        keep(&daemon, &["s1"]);
+        daemon.hold(Answers::SessionLists);
+        daemon.hold(Answers::JobLists);
+        let mut ui = Harness::open_with(
+            "begun-while-read",
+            daemon.target(),
+            Some(daemon),
+            Machines::default(),
+        );
+        ui.wait_for_daemon("both lists asked for", |fake| {
+            fake.waiting(Answers::SessionLists) == 1 && fake.waiting(Answers::JobLists) == 1
+        });
+        let fake = ui.fake();
+        fake.save_lead("lead", Path::new("/w/lead"), "Ship the parser", &[]);
+        fake.set_mark("lead", &NewSessionMark::Kept);
+        fake.pose("lead", Pose::Working);
+
+        ui.fake().release(lands_first);
+        if lands_first == Answers::JobLists {
+            wait_for_work(&mut ui, "lead");
+            ui.shot("job-alone");
+            assert!(shows(&mut ui, "session-local-lead"), "it waits for no list");
+            ui.fake().release(Answers::SessionLists);
+        } else {
+            ui.wait_until("the list", |window, _, _| {
+                is_visible(window, "session-local-s1")
+            });
+            ui.fake().release(Answers::JobLists);
+        }
+        ui.wait_until("the lead among the leads", |window, _, _| {
+            is_visible(window, "leads-header") && is_visible(window, "session-local-lead")
+        });
+        ui.shot("listed");
+    }
+}
+
+/// A rename, a pin and a delete made while the list is read leave the read
+/// going. It lands without undoing them, and another read follows once the
+/// daemon has them.
+#[test]
+fn a_list_under_way_outlasts_a_change_made_here() {
+    let mut ui = at_rest("change-while-read");
+    // Past the read's last request, the first page's again.
+    let before = ui.fake().detailed_lists();
+    come_back(&mut ui);
+    ui.wait_until("one read", |_, _, app| !app.reads_sessions());
+    let pages = ui.fake().detailed_lists() - before;
+    ui.fake().retitle("newest", "Renamed elsewhere");
+    ui.fake().hold(Answers::SessionLists);
+    let asked = ui.fake().detailed_lists();
+    come_back(&mut ui);
+    for page in 1..=pages {
+        ui.wait_for_daemon("a page asked for", |fake| {
+            fake.detailed_lists() == asked + page
+        });
+        if page < pages {
+            ui.fake().release(Answers::SessionLists);
+            ui.fake().hold(Answers::SessionLists);
+        }
+    }
+
+    ui.act(|window, cx| window.right_click("session-local-oldest", cx));
+    click_label(&mut ui, "Delete…");
+    ui.wait_until("the confirmation", |window, _, _| {
+        window.try_find_by_label("Cancel").is_some()
+    });
+    ui.settle();
+    ui.act(|window, cx| window.press("tab", cx));
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the delete", |window, _, _| {
+        !is_visible(window, "session-local-oldest")
+    });
+    ui.fake().hold(Answers::SessionChanges);
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    click_label(&mut ui, "Rename…");
+    ui.act(|window, cx| {
+        window.input("Renamed here", cx);
+        window.press("enter", cx);
+    });
+    ui.act(|window, cx| window.right_click("session-local-older", cx));
+    click_label(&mut ui, "Pin");
+    ui.wait_for_daemon("the changes asked for", |fake| {
+        fake.waiting(Answers::SessionChanges) == 2
+    });
+
+    ui.fake().release(Answers::SessionLists);
+    ui.wait_for_label("session-local-newest", "Renamed elsewhere");
+    let stands = |ui: &mut Harness| {
+        assert_eq!(
+            ui.label("session-local-older").as_deref(),
+            Some("Renamed here")
+        );
+        assert!(is_above(ui, "session-local-older", "session-local-newest"));
+        assert!(!shows(ui, "session-local-oldest"), "deleted");
+    };
+    stands(&mut ui);
+    ui.shot("landed");
+
+    ui.fake().retitle("newest", "Listed after");
+    ui.fake().release(Answers::SessionChanges);
+    ui.wait_for_label("session-local-newest", "Listed after");
+    stands(&mut ui);
+}
+
 /// Three saved sessions, newest first, none with work under way, and their
-/// jobs listed once, which has the app read them: no change of the jobs has
-/// it read them again.
+/// jobs listed once: no change of the jobs has the app read them again.
 fn at_rest(name: &'static str) -> Harness {
     let daemon = FakeDaemon::start(Script::default());
     for id in ["oldest", "older", "newest"] {

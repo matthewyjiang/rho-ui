@@ -4,6 +4,7 @@
 pub mod agent_settings;
 mod app_offer;
 mod background;
+mod became;
 mod bridge;
 mod browser_step;
 mod child;
@@ -37,6 +38,7 @@ mod mcp_draft;
 mod oauth_redirect;
 mod options;
 pub mod platform;
+mod pr_set;
 pub mod presentation;
 mod process_log;
 mod prompt;
@@ -67,6 +69,7 @@ pub mod usage;
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
+pub use became::Became;
 #[cfg(not(target_family = "wasm"))]
 pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
@@ -79,8 +82,8 @@ pub use completion::{
     mcp_command, named_command, ArgumentAsk, ArgumentValue, Completion, Edit, Mention,
 };
 pub use connection::{
-    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, REDIAL_WAIT,
-    RETRY_WAIT_MOST,
+    Circumstances, ConnectionFailure, Redial, SshFailure, CONNECT_TIMEOUT, DAEMON_RESTART_TIMEOUT,
+    REDIAL_WAIT, RESTART_DEADLINE, RETRY_WAIT_MOST,
 };
 pub use daemon::guest::{GuestAccess, GuestCreateResponse, GuestGrant, GuestStatusResponse};
 pub use daemon::uploads::{
@@ -114,8 +117,8 @@ pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
 pub use host::{
-    Files, ForgeFetchError, Host, HostError, HostFile, HostShell, Patch, ShellControl, ShellEnded,
-    ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
+    file_digest, Files, ForgeFetchError, Host, HostError, HostFile, HostShell, HostWrite, Patch,
+    ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
 };
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -135,8 +138,8 @@ pub use link::Link;
 pub use machine::{MachineId, Place, SessionKey, LOCAL};
 pub use marks::{provider_mark, Mark};
 pub use mcp_draft::{
-    paste as paste_mcp_config, DraftProblem, DraftSource, DraftValue, McpRuns, McpServerDraft,
-    PasteError,
+    paste as paste_mcp_config, stored_names, DraftProblem, DraftSource, DraftValue, McpRuns,
+    McpServerDraft, PasteError,
 };
 #[cfg(not(target_family = "wasm"))]
 pub use oauth_redirect::RedirectListener;
@@ -145,6 +148,7 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
+pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
@@ -275,8 +279,8 @@ pub use rho_protocol::{
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.
 pub use rho_protocol::{
-    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, GitFolder, GitHead, GitIcon,
-    GitRepo, HostPath, PathStyle as HostPathStyle,
+    FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, FsWriteOver, GitFolder,
+    GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.
@@ -362,4 +366,5 @@ pub use timeline::{
     summary, thought_line, worst_ending, Lead, Row, Step, Summary, Synced, Timeline,
 };
 pub use tool_card::{FilePatch, SearchLine, ToolBody, ToolCard, ToolFact};
+pub use tool_diff::text_patch;
 pub use turn_clock::{TurnChange, TurnClock, TurnInstant, TurnState};

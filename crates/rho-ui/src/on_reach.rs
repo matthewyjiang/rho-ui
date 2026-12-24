@@ -80,8 +80,16 @@ impl<E: InteractiveElement + IntoElement + 'static> RenderOnce for Row<E> {
     }
 }
 
+/// What hidden buttons do with their place.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Place {
+    Kept,
+    Given,
+}
+
 /// Buttons in a [`Reach`]'s row, drawn only while it is reached for. They
-/// keep their place while hidden, and a finger can't press them there.
+/// keep their place while hidden, unless they give it up
+/// ([`Self::gives_way`]), and a finger can't press them there.
 #[derive(IntoElement)]
 pub(crate) struct OnReach {
     id: SharedString,
@@ -89,6 +97,7 @@ pub(crate) struct OnReach {
     tapped: Rc<Cell<bool>>,
     /// `false` keeps them hidden whatever is on them.
     live: bool,
+    place: Place,
     buttons: AnyElement,
 }
 
@@ -103,7 +112,17 @@ impl OnReach {
             group: reach.group,
             tapped: Rc::clone(&reach.tapped),
             live: true,
+            place: Place::Kept,
             buttons: buttons.into_any_element(),
+        }
+    }
+
+    /// Takes no room while they are hidden. The pointer on the row doesn't
+    /// show them then, as what is under it would move: only a tap does.
+    pub(crate) fn gives_way(self) -> Self {
+        Self {
+            place: Place::Given,
+            ..self
         }
     }
 
@@ -125,6 +144,9 @@ impl RenderOnce for OnReach {
             .clone();
         let focused = focus.contains_focused(window, cx);
         let shown = self.live && (focused || self.tapped.get());
+        if !shown && self.place == Place::Given {
+            return div().into_any_element();
+        }
         div()
             .id(self.id)
             .test_support()
@@ -150,5 +172,6 @@ impl RenderOnce for OnReach {
                         }),
                 )
             })
+            .into_any_element()
     }
 }

@@ -14,15 +14,17 @@ use gpui_kit::{
 use rho_ui_core::{InputRequest, PullRequestState};
 
 use super::{
-    inbox::row_height, project_line, status, surface, title_line, Clock, SidebarEvent, SidebarView,
-    LINE_REMS, MACHINE_LABEL_REMS,
+    children::Under, inbox::row_height, project_line, status, status_icon, surface, title_line,
+    Clock, SidebarEvent, SidebarView, LINE_REMS, MACHINE_LABEL_REMS,
 };
-use crate::design::space;
+use crate::design::{pill, space};
 use crate::machines::{MachineTag, SessionKey};
-use crate::pr_mark::state_shown;
+use crate::pr_mark::{dot, state_shown};
 use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
-use crate::session_list::{LeadSummary, Phase, PrState, Progress, Rollup, Row, StreamKind};
+use crate::session_list::{
+    Check, LeadSummary, Phase, PrState, Progress, Rollup, Row, Says, StreamKind,
+};
 
 impl SidebarView {
     pub(super) fn render_lead(
@@ -267,15 +269,35 @@ pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
-/// muted, then what it does, in its color with its icon. A pull request's
-/// number is a button, `id`'s `-pr`, which does `open_pr`.
+/// muted, with its pull request's state's icon and a dot for its checks as
+/// a pull request's mark has them, then what it does, in its color with its
+/// icon. A pull request's number is a button, `id`'s `-pr`, which does
+/// `open_pr`. Last comes what it says of the sessions under it ([`Under`]),
+/// beside which "2 of 4 merged" is left to [`progress_mark`].
+/// `None` when it says nothing.
 pub(crate) fn rollup_line(
     id: &str,
     rollup: Rollup,
     open_pr: Option<impl FnOnce(Button) -> Button>,
     theme: &Theme,
-) -> AnyElement {
-    let progress = rollup.progress.map(|progress| {
+) -> Option<AnyElement> {
+    if rollup.progress.is_none() && rollup.says.is_none() && rollup.under.is_none() {
+        return None;
+    }
+    let own = rollup.says.and_then(|says| match says {
+        Says::Status(status) => Some(status),
+        Says::Pr(_) => None,
+    });
+    let under = (rollup.under).and_then(|counts| Under::of(counts, own, theme));
+    let label = [
+        Some(rollup.label()),
+        under.as_ref().map(|under| under.label.to_string()),
+    ];
+    let label: Vec<String> = (label.into_iter().flatten())
+        .filter(|part| !part.is_empty())
+        .collect();
+    let apart = gives_way(rollup);
+    let progress = rollup.progress.filter(|_| !apart).map(|progress| {
         let label = progress.label();
         match (progress, open_pr) {
             (Progress::Pr(_), Some(open)) => {
@@ -292,47 +314,93 @@ pub(crate) fn rollup_line(
             _ => div().flex_shrink_0().child(label).into_any_element(),
         }
     });
-    let (icon, color) = phase_mark(rollup.phase, theme);
-    h_flex()
+    let separated = progress.is_some();
+    let check = rollup.check.filter(|_| !apart);
+    let says = rollup.says.map(|says| {
+        let (icon, color) = says_icon(says, theme);
+        h_flex()
+            .min_w_0()
+            .gap_1()
+            .text_color(color)
+            .child(Icon::new(icon).xsmall().flex_shrink_0())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(says.word())),
+            )
+    });
+    let line = h_flex()
         .id(SharedString::from(format!("{id}-rollup")))
         .test_support()
-        .aria_label(rollup.label())
+        .aria_label(label.join(" · "))
         .h(rems(LINE_REMS))
         .min_w_0()
         .gap_1()
         .text_xs()
         .text_color(theme.muted_foreground)
-        .when_some(progress, |this, progress| this.child(progress).child("·"))
-        .child(
-            h_flex()
-                .min_w_0()
-                .gap_1()
+        .children(rollup.state.map(|state| {
+            let (_, icon, color) = state_shown(state, theme);
+            Icon::new(icon)
+                .with_size(pill::ICON)
                 .text_color(color)
-                .child(Icon::new(icon).xsmall().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(rollup.phase.word())),
-        )
-        .into_any_element()
+                .flex_shrink_0()
+        }))
+        .children(progress)
+        .children(check.map(|check| checks_dot(id, check, theme)))
+        .when(separated && (says.is_some() || under.is_some()), |line| {
+            line.child("·")
+        })
+        .children(says)
+        .children(under.map(|under| under.mark()));
+    Some(line.into_any_element())
 }
 
-/// The icon and color a workstream's rollup says `phase` in: as a
-/// session's row says its status, and a pull request's mark its state.
-fn phase_mark(phase: Phase, theme: &Theme) -> (Lucide, Hsla) {
+/// Whether `rollup`'s progress is a mark after the row's title
+/// ([`progress_mark`]): "2 of 4 merged" beside what is under it.
+fn gives_way(rollup: Rollup) -> bool {
+    rollup.under.is_some() && matches!(rollup.progress, Some(Progress::Merged { .. }))
+}
+
+/// `rollup`'s progress with the dot for its checks, `id`'s `-progress`,
+/// where a narrow row drops them before the count of what is under it:
+/// [`rollup_line`] leaves both out then.
+pub(crate) fn progress_mark(id: &str, rollup: Rollup, theme: &Theme) -> Option<AnyElement> {
+    let progress = rollup.progress.filter(|_| gives_way(rollup))?;
+    let mark = h_flex()
+        .id(SharedString::from(format!("{id}-progress")))
+        .test_support()
+        .gap_1()
+        .text_xs()
+        .text_color(theme.muted_foreground)
+        .child(progress.label())
+        .children(rollup.check.map(|check| checks_dot(id, check, theme)))
+        .child("·");
+    Some(mark.into_any_element())
+}
+
+/// The dot for a rollup's checks, `id`'s `-checks`.
+fn checks_dot(id: &str, check: Check, theme: &Theme) -> impl IntoElement {
+    dot(check, theme)
+        .id(SharedString::from(format!("{id}-checks")))
+        .test_support()
+}
+
+/// The icon and color of what a rollup says: a session's status as its row
+/// in the sidebar has it, and a pull request's state as its mark does.
+pub(crate) fn says_icon(says: Says, theme: &Theme) -> (Lucide, Hsla) {
     let pr = |state| {
         let (_, icon, color) = state_shown(state, theme);
         (icon, color)
     };
-    match phase {
-        Phase::NeedsYou => (Lucide::CircleAlert, theme.warning),
-        Phase::CantRestore => (Lucide::TriangleAlert, theme.warning),
-        Phase::Done | Phase::CiPassed => (Lucide::CircleCheck, theme.success),
-        Phase::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
-        Phase::Queued(_) => (Lucide::Hourglass, theme.muted_foreground),
-        Phase::Failed | Phase::CiFailing => (Lucide::CircleX, theme.danger),
-        Phase::Working | Phase::CiRunning => (Lucide::CircleDashed, theme.muted_foreground),
-        Phase::Merged => pr(PullRequestState::Merged),
-        Phase::Draft => pr(PullRequestState::Draft),
-        Phase::Closed => pr(PullRequestState::Closed),
-        Phase::Open => pr(PullRequestState::Open),
-        Phase::Idle => (Lucide::Circle, theme.muted_foreground),
+    match says {
+        Says::Status(status) => status_icon(status, theme),
+        Says::Pr(Phase::CiFailing) => (Lucide::CircleX, theme.danger),
+        Says::Pr(Phase::CiRunning) => (Lucide::CircleDashed, theme.muted_foreground),
+        Says::Pr(Phase::CiPassed) => (Lucide::CircleCheck, theme.success),
+        Says::Pr(Phase::Draft) => pr(PullRequestState::Draft),
+        Says::Pr(Phase::Merged) => pr(PullRequestState::Merged),
+        Says::Pr(Phase::Closed) => pr(PullRequestState::Closed),
+        Says::Pr(Phase::Open) => pr(PullRequestState::Open),
     }
 }

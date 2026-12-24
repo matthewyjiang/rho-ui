@@ -71,6 +71,7 @@ use crate::{
     window_chrome::Chrome,
 };
 
+mod add_setup;
 mod agent_sign_in;
 mod agents;
 mod agents_settings;
@@ -96,8 +97,10 @@ mod draft_settings;
 mod ended_background;
 mod endings;
 mod everywhere;
+mod experimental;
 pub(crate) mod export;
 mod failed_turns;
+mod file_edits;
 mod filter;
 mod find;
 mod first_letter;
@@ -120,14 +123,17 @@ mod limits;
 mod link_menu;
 mod list_keys;
 mod live;
+mod live_line;
 mod long_questions;
 mod machine_grants;
 mod machine_graph;
 mod machine_links;
 mod machine_mcp;
 mod machines;
+mod machines_page;
 mod main_sessions;
 mod mcp;
+mod mcp_moves;
 mod mcp_sessions;
 mod mcp_sign_in;
 mod message_enter;
@@ -136,6 +142,7 @@ mod model_groups;
 mod model_prompts;
 mod models;
 mod motion;
+mod narrow_transcript;
 mod narrow_window;
 mod new_session;
 mod no_cap;
@@ -143,14 +150,18 @@ mod older;
 mod onboarding;
 mod origins;
 mod outputs;
+mod page_update;
 mod panel_focus;
 mod panel_menus;
 mod panel_room;
 mod path_links;
+mod phone_sideways;
 mod plugins;
 mod pr_overview;
 mod pr_scroll;
+mod pr_tree;
 mod pr_under_way;
+mod project_card;
 mod project_icons;
 mod prompts;
 mod provider_mark;
@@ -169,8 +180,11 @@ mod runtime_switch;
 mod runtimes;
 #[cfg(target_os = "linux")]
 mod same_controls;
+mod saves;
 mod secret_ask;
+mod seen;
 mod select_past_view;
+mod server_link;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
@@ -556,7 +570,9 @@ impl Harness {
                 cx,
                 // In-memory projects and layout: tests never touch
                 // the user's state database.
-                |window, cx| cx.new(|cx| RhoApp::new(launch, sidebar, projects, db, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| RhoApp::new(launch, sidebar, projects, &db, window, cx))
+                },
             )
         });
         let (window, app) = cx
@@ -1060,11 +1076,22 @@ impl Harness {
         self.settle();
     }
 
-    /// Clicks turn header `id`, and lets its working spring open or shut
+    /// Clicks turn line `id`, and lets its working spring open or shut
     /// ([`Self::settle`]).
     fn toggle_turn(&mut self, id: &'static str) {
         self.click(id);
         self.settle();
+    }
+
+    /// Lists the steps of work row `row`, unless its turn's line, which sums
+    /// up the one row it folds, did already.
+    fn list_steps(&mut self, row: impl Into<SharedString>) {
+        let row = row.into();
+        self.act(|window, cx| {
+            if (window.within(row.clone()).try_find("work-summary")).is_some() {
+                window.within(row).click("work-summary", cx);
+            }
+        });
     }
 
     /// Sends `text` to session `id` as another client would, such as rho's
@@ -1339,7 +1366,7 @@ struct Machines {
     /// The window's size; 1200x800 when `None`.
     window: Option<Size<Pixels>>,
     /// The tab's own database, for a page: see [`LaunchConfig::tab`].
-    tab: Option<StateDb>,
+    tab: Option<crate::app::Tab>,
 }
 
 /// A keychain in memory, empty unless a test fills it.
@@ -1478,13 +1505,9 @@ fn new_session_runs_a_turn_through_an_approval() {
             window.find("session-local-new-1").label(),
             Some("list files")
         );
-        // The turn's header counts up while it runs.
-        let header = window.find("worked-0").label().map(str::to_owned);
         assert!(
-            header
-                .as_deref()
-                .is_some_and(|header| header.starts_with("Working for ")),
-            "the running turn's header: {header:?}"
+            !is_visible(window, "live-line"),
+            "the approval says what the turn waits for"
         );
     });
     ui.shot("approval");
@@ -1680,7 +1703,7 @@ fn a_session_that_fails_to_open_closes_its_composer() {
     assert_eq!(ui.composer_text(), "hello", "what was typed comes along");
 }
 
-/// While the provider makes the turn wait, the turn's header says why and
+/// While the provider makes the turn wait, the live line says why and
 /// for how long, and the agent's plan shows above the composer, folded
 /// until its heading is clicked. A response the provider discarded leaves
 /// the transcript; the retry's answer shows in its place, and the finished
@@ -1717,13 +1740,13 @@ fn a_retried_response_replaces_the_discarded_one_and_the_plan_shows() {
         )
     });
     // The session's state can land after the frame drawn before it.
-    ui.wait_until("the header and the todo", |window, _, _| {
+    ui.wait_until("the live line and the todo", |window, _, _| {
         let label = |id| {
             window
                 .try_find(id)
                 .and_then(|found| found.label().map(str::to_owned))
         };
-        label("worked-0").is_some_and(|header| header.contains(" · rate limited, retrying in "))
+        label("live-line").is_some_and(|line| line == "Rate limited, retrying")
             && label("plan").as_deref() == Some("Todo 1 of 3")
     });
     ui.act(|window, _| {
@@ -3122,9 +3145,16 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
         .expect("the rho home")
         .join("scratch");
     ui.click("new-session");
-    ui.wait_until("No project offered", |window, _, _| {
-        checked(window, "project-none") == Some(false)
-    });
+    // Moved sooner, the draft would open no session in /tmp first.
+    ui.wait_until(
+        "the draft's session, No project offered",
+        |window, cx, app| {
+            checked(window, "project-none") == Some(false)
+                && app
+                    .draft()
+                    .is_some_and(|draft| draft.read(cx).session_key().is_some())
+        },
+    );
     ui.shot("picker");
 
     ui.click("project-none");
@@ -3691,6 +3721,7 @@ fn the_settings_search_finds_each_page_by_its_title() {
         "Notifications",
         "Machines",
         "About",
+        "Experimental",
         "Rho",
         "Providers",
         "Source control",
@@ -3836,7 +3867,7 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     };
     // A row is clickable once its middle is inside the dialog, with 8 px
     // to spare. 10 scrolls of 200 px are 2000 px, about 60 rows at 125%,
-    // over four times the page list's 13 rows.
+    // over four times the page list's 14 rows.
     let inside =
         |row: gpui_kit::Point<Pixels>, shown: Bounds<Pixels>| row.y < shown.bottom() - px(8.);
     for _ in 0..10 {
@@ -3865,7 +3896,7 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
-/// How long the active session's turn `turn` took, as "Worked for" shows;
+/// How long the active session's turn `turn` took, as its line shows;
 /// `None` while it runs.
 fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
     let app = ui.app.clone();
@@ -3876,11 +3907,11 @@ fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
     })
 }
 
-/// A finished turn folds its working behind "Worked". Inside, a run of
-/// tool calls and thoughts is one summary line, which opens into a line per
-/// step, each of which opens into what rho's card for it shows: a search's
-/// matches, a command's output, an edit's diff. What the model read and no
-/// person needs, such as a read file or an edit's receipt, stays hidden.
+/// A finished turn folds its working behind a line that sums it up, which
+/// opens into a line per step, each of which opens into what rho's card for it
+/// shows: a search's matches, a command's output, an edit's diff. What the
+/// model read and no person needs, such as a read file or an edit's receipt,
+/// stays hidden.
 #[test]
 fn finished_work_folds_and_opens_in_levels() {
     use gpui_kit::{point, ScrollDelta};
@@ -3898,16 +3929,10 @@ fn finished_work_folds_and_opens_in_levels() {
     ui.wait_until("the turn folded behind one line", |window, _, _| {
         is_visible(window, "worked-0") && !is_visible(window, "work-2")
     });
-    assert!(turn_took(&mut ui, 0).is_some(), "Worked for its time");
+    assert!(turn_took(&mut ui, 0).is_some(), "it has its time");
     ui.shot("worked");
 
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2") && !is_visible(window, "step-3")
-    });
-    ui.shot("folded");
-
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         ["step-2", "step-3", "step-4", "step-5", "step-6"]
             .into_iter()
@@ -4173,12 +4198,6 @@ fn a_wake_with_no_card_above_keeps_its_line() {
     ui.wait_until("the wake's line", |window, _, _| {
         is_visible(window, wake.clone())
     });
-    ui.act(|window, _| {
-        assert!(
-            is_visible(window, "worked-1"),
-            "the daemon's turn has its own header"
-        );
-    });
     // Past the folds' springs.
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.frame();
@@ -4230,10 +4249,6 @@ fn a_tool_call_can_be_selected_and_copied() {
         is_visible(window, "worked-0")
     });
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2")
-    });
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         is_visible(window, "step-5")
     });
@@ -4305,10 +4320,6 @@ fn a_step_shows_its_card_not_what_the_model_read() {
         is_visible(window, "worked-0")
     });
     ui.toggle_turn("worked-0");
-    ui.wait_until("the steps as one summary line", |window, _, _| {
-        is_visible(window, "work-2")
-    });
-    ui.act(|window, cx| window.within("work-2").click("work-summary", cx));
     ui.wait_until("a line per step", |window, _, _| {
         is_visible(window, "step-6")
     });
@@ -4409,7 +4420,8 @@ fn a_new_prompt_leaves_finished_turns_folded() {
         matches!(session.state(), RunState::Failed(_))
     });
 
-    // Each turn has its own "Worked" line: opening the second opens only it.
+    ui.settle();
+    // Each turn has its own line: opening the second opens only it.
     ui.toggle_turn("worked-1");
     ui.wait_until("the slow turn's tool call", |window, _, _| {
         is_visible(window, "step-10")
@@ -5239,35 +5251,39 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
 }
 
 /// A daemon rho-ui expected to restart, as its upgrade waited, is tried
-/// again quietly until it answers; one that doesn't by the deadline is
-/// said not to have come back.
+/// again quietly until it answers, for as long as rho itself waits; one
+/// that doesn't by the deadline is said not to have come back.
 #[test]
 fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     let mut ui = Harness::start("not-back", Script::default());
     let local = MachineId::local();
     connected(&mut ui, &local);
     upgrade_waits(&mut ui, "3.2.0");
-    ui.fake().turn_away(3);
+    ui.fake().turn_away(usize::MAX);
     ui.fake().restart();
     let restarting = local.clone();
     ui.wait_until("the restart", move |_, cx, app| {
         app.machine_status(&restarting, cx) == Some(MachineStatus::Connecting)
     });
-    advance_until(
-        &mut ui,
-        crate::app::RESTART_RETRY,
-        "back after a few tries",
-        |ui| {
-            let app = ui.app.clone();
-            ui.cx.update(|cx| {
-                matches!(
-                    app.read(cx).machine_status(&MachineId::local(), cx),
-                    Some(MachineStatus::Ready { .. })
-                )
-            })
-        },
-    );
-    assert_eq!(ui.fake().turning_away(), 0, "it took the retries");
+    ui.cx.advance_clock(rho_ui_core::DAEMON_RESTART_TIMEOUT);
+    // Small steps, as the tries take real time while the clock nears the
+    // deadline.
+    let step = Duration::from_millis(10);
+    // One try may have been under way as the clock moved.
+    let left = ui.fake().turning_away() - 1;
+    advance_until(&mut ui, step, "a try as late as rho waits", |ui| {
+        ui.fake().turning_away() < left
+    });
+    ui.fake().turn_away(0);
+    advance_until(&mut ui, step, "back after those tries", |ui| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            matches!(
+                app.read(cx).machine_status(&MachineId::local(), cx),
+                Some(MachineStatus::Ready { .. })
+            )
+        })
+    });
 
     upgrade_waits(&mut ui, "3.3.0");
     drop(ui.daemon.take());
@@ -5275,7 +5291,7 @@ fn a_daemon_that_doesnt_come_back_from_a_restart_says_so() {
     ui.wait_until("connecting again", move |_, cx, app| {
         app.machine_status(&gone, cx) == Some(MachineStatus::Connecting)
     });
-    let before = crate::app::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
+    let before = rho_ui_core::RESTART_DEADLINE.saturating_sub(Duration::from_secs(1));
     ui.cx.advance_clock(before);
     ui.frame();
     let app = ui.app.clone();
@@ -5975,20 +5991,10 @@ fn a_steer_the_provider_took_offers_no_withdraw() {
     ui.shot("taken");
 }
 
-/// Whether turn header `id` shows, counting up.
-fn working(window: &Window, id: &'static str) -> bool {
-    window
-        .try_find(id)
-        .filter(gpui_kit::test::ElementSnapshot::visible)
-        .and_then(|found| found.label().map(|label| label.starts_with("Working for ")))
-        .unwrap_or(false)
-}
-
 /// A steer opens a turn of its own, as the session's replay shows it: the
-/// turn it joined stops there, timed, and the running header moves under
-/// the steer, so one header counts up, not two.
+/// turn it joined stops there, timed, and the steer's runs on.
 #[test]
-fn a_steer_moves_the_running_header_under_it() {
+fn a_steer_ends_the_turn_it_joined() {
     let script = Script {
         tui_job: TuiJob::Running,
         ..Script::default()
@@ -6001,12 +6007,19 @@ fn a_steer_moves_the_running_header_under_it() {
     ui.wait_for_session("the turn under way", |session| {
         session.state() == &RunState::Running
     });
-    // Resumed, the header springs open on the test's clock.
-    ui.frame();
-    ui.cx.advance_clock(Duration::from_secs(1));
-    ui.wait_until("the running header", |window, _, _| {
-        working(window, "worked-0")
+    ui.wait_until("the live line", |window, _, _| {
+        is_visible(window, "live-line")
     });
+    // When the live line's time counts from.
+    let since = |ui: &mut Harness| {
+        let app = ui.app.clone();
+        ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).live_state(cx).since
+        })
+    };
+    let began = since(&mut ui);
+    assert!(began.is_some());
     ui.act(|window, cx| {
         window.input("keep going", cx);
         window.press("enter", cx);
@@ -6014,11 +6027,9 @@ fn a_steer_moves_the_running_header_under_it() {
     ui.wait_for_session("the steer in the conversation", |session| {
         matches!(session.entries().last(), Some(Entry::User(m)) if m.text() == "keep going")
     });
-    ui.wait_until("one running header, under the steer", |window, _, _| {
-        working(window, "worked-1") && !working(window, "worked-0")
-    });
     let joined = turn_took(&mut ui, 0).expect("the steered turn is timed");
     assert_eq!(turn_took(&mut ui, 1), None, "the steer's turn still runs");
+    assert_ne!(since(&mut ui), began, "the live time is the steer's turn's");
     ui.shot("steered");
 
     ui.click("composer-stop");
@@ -6295,34 +6306,6 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     assert_eq!(count(&mut ui), 1, "the title counts it all the same");
     // The box's daemon lasts the test.
     drop(remote);
-}
-
-/// A project with an origin remote gets a button beside its name in the
-/// title bar that opens the repository's page; `repo::web_url` owns which
-/// page. Headless GPUI records no opened URL, so this checks the button.
-#[test]
-fn a_projects_title_bar_links_its_repository() {
-    let checkout = tempfile::tempdir().unwrap();
-    let repo = rho_ui_core::platform::canonicalize(checkout.path()).unwrap();
-    let git = |args: &[&str]| crate::local::test::git(&repo, args);
-    git(&["init", "-q", "-b", "main"]);
-    git(&["remote", "add", "origin", "git@github.com:acme/widgets.git"]);
-    let daemon = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
-        "title-repo",
-        daemon.target(),
-        Some(daemon),
-        Machines {
-            dir: Some(LaunchDir::Given(repo.clone())),
-            ..Machines::default()
-        },
-    );
-    ui.click("new-session");
-    ui.wait_until("the repository's link", |window, _, _| {
-        is_visible(window, "draft-view") && is_visible(window, "title-repo")
-    });
-    ui.act(|window, cx| window.hover("title-repo", cx));
-    ui.shot("hover");
 }
 
 /// The title bar's ⋯ menu lists the directories a session reaches
@@ -6774,6 +6757,48 @@ fn a_gif_cut_short_in_a_reply_shows() {
     assert!(!is_kept(&mut ui), "GPUI let it go too");
 }
 
+/// A picture whose header reads but whose pixels don't, as in a file cut
+/// short, says so: in a reply by the card of one that isn't there, and on
+/// an attachment's tile, which can still be sent. A whole one's doesn't.
+#[test]
+fn a_picture_cut_short_says_so() {
+    let mut cut = crate::attachments::png(640, 320, RED);
+    cut.truncate(cut.len() / 2);
+    let (_dir, mut ui, [plot, _]) = reply_with_pictures("cut-short-png", cut.clone());
+    let shows = |window: &Window, inside: &'static str, id: &'static str| {
+        let inside = ElementId::from(inside);
+        let mut found = window.find_all(id).into_iter();
+        found.any(|element| element.visible() && element.path().contains(&inside))
+    };
+    ui.wait_until("the plot's card", |window, _, _| {
+        shows(window, plot, "picture-failed")
+    });
+    ui.paste(pasted_png(64, 64, RED));
+    ui.paste(gpui_kit::Image::from_bytes(ImageFormat::Png, cut));
+    ui.wait_until("the attachment's mark", |window, _, _| {
+        shows(window, "composer-attachment-2", "picture-broken")
+    });
+    ui.act(|window, _| {
+        let whole = "composer-attachment-1";
+        assert!(!shows(window, whole, "picture-broken"), "the whole one");
+        assert!(is_visible(window, "composer-send"));
+    });
+    ui.shot("reply-and-attachment");
+    ui.click("composer-send");
+    ui.wait_until("the sent one's mark", |window, _, _| {
+        shows(window, "user-3-attachment-1", "picture-broken")
+    });
+    // The message fades in, and so does the lightbox.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("sent");
+    ui.click("user-3-attachment-1");
+    ui.wait_until("its mark in the lightbox", |window, _, _| {
+        shows(window, "lightbox-picture", "picture-broken")
+    });
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("lightbox");
+}
+
 /// `bytes`, an image of `kind`, as a `data:` URL.
 fn data_url(kind: &str, bytes: &[u8]) -> String {
     use base64::Engine as _;
@@ -6875,10 +6900,6 @@ fn background_work_is_listed_stopped_and_handed_to_the_daemons_turn() {
         assert!(
             window.try_find(wake).is_none(),
             "the stop's card says why rho went on, so the wake draws no row"
-        );
-        assert!(
-            is_visible(window, "worked-1"),
-            "the daemon's turn has its own header"
         );
     });
     ui.shot("stopped");
@@ -7199,7 +7220,7 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     assert_eq!(ui.composer_text(), "", "the question left the composer");
     // The question went once the forked conversation was all there, so
     // its turn is the one running, not the turn it forked: the forked
-    // turn's header, once drawn, says how long it worked.
+    // turn's line, once drawn, sums it up.
     let forked = |ui: &mut Harness| {
         ui.cx
             .update_window(ui.window, |_, window, _| {
@@ -7210,10 +7231,10 @@ fn a_side_chat_forks_the_session_into_the_right_panel() {
     };
     ui.poll(
         WAIT,
-        "the forked turn's header",
+        "the forked turn's line",
         |ui| {
             ui.frame();
-            forked(ui).is_some_and(|label| label.starts_with("Worked for "))
+            forked(ui).is_some_and(|label| label.contains(", took "))
         },
         |ui| format!("it says {:?}", forked(ui)),
     );
@@ -9649,15 +9670,14 @@ fn a_subagents_session_opens_nested_under_its_parent() {
             "the sidebar lists only the parent"
         );
     });
-    // The running turn's header springs open.
-    ui.frame();
-    ui.cx.advance_clock(Duration::from_secs(1));
     assert_eq!(
         ui.session().state(),
         &RunState::Running,
         "the subagent's run shows as running"
     );
-    ui.act(|window, _| assert!(is_visible(window, "worked-0"), "with its turn's header"));
+    ui.wait_until("its live line", |window, _, _| {
+        is_visible(window, "live-line")
+    });
     ui.shot("running");
 
     ui.fake().finish_subagent(&parent);
@@ -11361,6 +11381,7 @@ fn a_machine_added_in_settings_lists_its_sessions() {
     ui.click("new-machine-host");
     ui.act(|window, cx| window.input("box", cx));
     ui.click("add-machine");
+    add_setup::leave_setup(&mut ui);
     ui.wait_until("the box's sessions", |window, _, _| {
         is_visible(window, "session-box-s1") && is_visible(window, "remove-machine-box")
     });

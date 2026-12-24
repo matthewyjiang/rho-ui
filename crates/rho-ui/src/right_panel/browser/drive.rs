@@ -19,10 +19,9 @@ use std::{future::Future, ops::Range, time::Duration};
 use web_time::Instant;
 
 use gpui_kit::{
-    App, Bounds, Context, CursorStyle, EntityInputHandler, FocusHandle, Focusable as _,
-    KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection,
-    Window,
+    App, Bounds, Context, CursorStyle, EntityInputHandler, FocusHandle, KeyDownEvent, KeyUpEvent,
+    Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    ScrollDelta, ScrollEvent, SharedString, Task, UTF16Selection, Window,
 };
 use rho_ui_core::{
     BrowserCursor, BrowserDestination, BrowserDriver, BrowserInput, BrowserInputs,
@@ -31,9 +30,9 @@ use rho_ui_core::{
     SessionBrowser, SessionId,
 };
 
-use super::BrowserSurface;
+use super::{keyboard::Typed, BrowserSurface};
 use crate::{
-    keys::{browser_keeps, browser_types, loses_key_up, Panel},
+    keys::{browser_keeps, browser_types, by_touch, loses_key_up, Panel},
     right_panel::followed,
 };
 
@@ -63,7 +62,10 @@ pub(super) struct Driving {
     inputs: Option<Inputs>,
     /// What an input method is composing, shown nowhere: the page shows
     /// the text once committed.
-    marked: Option<String>,
+    pub(super) marked: Option<String>,
+    /// What a phone's on-screen keyboard typed, while the person has it
+    /// shown for the page: `None` on any other device.
+    pub(super) keyboard: Option<Typed>,
     /// The mouse buttons pressed on the frame and not yet released, which
     /// keep a drag going past the frame.
     held: Vec<BrowserMouseButton>,
@@ -79,9 +81,9 @@ pub(super) struct Driving {
     /// Why the daemon refused the person's last action, until the next, or
     /// until [`BrowserSurface::settle_refusals`].
     pub(super) refused: Option<SharedString>,
-    /// Why the daemon refused the URL typed into the address, until it is
-    /// edited or left, or until [`BrowserSurface::settle_refusals`].
-    pub(super) url_refused: Option<SharedString>,
+    /// The URL last entered into the address, or opened from a link and
+    /// refused, until [`BrowserSurface::settle_refusals`].
+    pub(super) entered: Option<Entered>,
     /// What the refusals above are about.
     seen: Option<Seen>,
     /// A URL the person typed with no tab to load it in, shown in the
@@ -98,6 +100,23 @@ pub(super) struct Driving {
     /// shows loading from the click until the daemon answers.
     pub(super) loading: Option<String>,
     sizing: Sizing,
+}
+
+/// A URL that shows in the address in place of the page's own.
+pub(super) enum Entered {
+    /// The daemon hasn't answered yet.
+    Asked(String),
+    /// The daemon refused it, which `why` says under the address until the
+    /// person edits or leaves it.
+    Refused { url: String, why: SharedString },
+}
+
+impl Entered {
+    pub(super) fn url(&self) -> &str {
+        match self {
+            Self::Asked(url) | Self::Refused { url, .. } => url,
+        }
+    }
 }
 
 /// Who drives, and the tab on screen with its address: a refusal is about
@@ -158,13 +177,16 @@ struct Inputs {
     _refusals: Task<()>,
 }
 
+/// A key the browser has no name for, as GPUI's web platform gives it.
+const NAMELESS: &str = "unidentified";
+
 /// Where a refused action says why.
-#[derive(Clone, Copy)]
 enum Refusal {
     /// At the page's foot.
     Action,
-    /// Floating under the address field.
-    Address,
+    /// Floating under the address field, which shows this URL, while the tab
+    /// it was for, if any had it yet, is on screen.
+    Address { url: String, tab: Option<String> },
 }
 
 impl Driving {
@@ -179,12 +201,13 @@ impl Driving {
             released: cx.focus_handle(),
             inputs: None,
             marked: None,
+            keyboard: None,
             held: Vec::new(),
             keys_down: Vec::new(),
             moved: None,
             move_sent: None,
             refused: None,
-            url_refused: None,
+            entered: None,
             seen: None,
             opening: None,
             new_tab: None,
@@ -243,17 +266,18 @@ impl BrowserSurface {
         });
     }
 
-    /// The frame's box as the tabs' viewport: whole CSS pixels, rounded
-    /// down so the page fits. A window pixel is a CSS pixel.
+    /// The frame's box as the tabs' viewport: whole CSS pixels, rounded up
+    /// so the page covers it, as at a display scale of 125 or 150% the box
+    /// ends within one. A window pixel is a CSS pixel.
     fn view_size(&self) -> Option<BrowserViewport> {
         let sides = self.frame_box.get()?.size;
         #[expect(
             clippy::cast_possible_truncation,
             clippy::cast_sign_loss,
             clippy::as_conversions,
-            reason = "a side of the panel, floored, far inside u32; a negative one saturates to 0"
+            reason = "a side of the panel, rounded up, far inside u32; a negative one saturates to 0"
         )]
-        let whole = |side: Pixels| side.as_f32().floor() as u32;
+        let whole = |side: Pixels| side.as_f32().ceil() as u32;
         let viewport = BrowserViewport::new(whole(sides.width), whole(sides.height));
         (viewport.width > 0 && viewport.height > 0).then_some(viewport)
     }
@@ -312,10 +336,7 @@ impl BrowserSurface {
                     Ok(BrowserSizing::NotDriver) => {}
                     // The frames show scaled to fit.
                     Ok(BrowserSizing::Unsupported) => this.driving.sizing = Sizing::Unsupported,
-                    Err(error) => {
-                        this.driving.refused = Some(error.to_string().into());
-                        cx.notify();
-                    }
+                    Err(error) => this.refuse(&error, cx),
                 }
             });
         });
@@ -339,8 +360,11 @@ impl BrowserSurface {
     /// Takes tab `tab` to `to`, which shows loading until the daemon
     /// answers. A refused URL says why under the address.
     fn navigate_tab(&mut self, tab: String, to: BrowserDestination, cx: &mut Context<'_, Self>) {
-        let shows = match to {
-            BrowserDestination::Url { .. } => Refusal::Address,
+        let shows = match &to {
+            BrowserDestination::Url { url } => Refusal::Address {
+                url: url.clone(),
+                tab: Some(tab.clone()),
+            },
             _ => Refusal::Action,
         };
         let (to_tab, loaded) = (tab.clone(), tab.clone());
@@ -374,6 +398,10 @@ impl BrowserSurface {
             && browser
                 .as_ref()
                 .is_some_and(|browser| self.shown_tab(browser).is_some());
+        // A new tab on its way has it as its own.
+        if self.driving.new_tab.is_none() {
+            self.driving.entered = Some(Entered::Asked(url.clone()));
+        }
         if on_screen {
             self.navigate(BrowserDestination::Url { url }, cx);
         } else {
@@ -399,7 +427,11 @@ impl BrowserSurface {
         }
         self.driving.opening = Some(url.clone());
         self.viewing = None;
-        self.act(Refusal::Address, cx, move |daemon, session| async move {
+        let shows = Refusal::Address {
+            url: url.clone(),
+            tab: None,
+        };
+        self.act(shows, cx, move |daemon, session| async move {
             if take_over {
                 daemon.take_over_browser(&session, viewport).await?;
             }
@@ -463,7 +495,7 @@ impl BrowserSurface {
             return;
         }
         self.viewing = None;
-        self.driving.url_refused = None;
+        self.driving.entered = None;
         self.driving.opened_tabs = ticket;
         self.driving.new_tab = Some(NewTab {
             ticket,
@@ -474,7 +506,7 @@ impl BrowserSurface {
         });
         let field = self.url_input(window, cx);
         field.update(cx, |field, cx| field.set_value("", window, cx));
-        window.focus(&field.focus_handle(cx), cx);
+        self.type_url(window, cx);
     }
 
     /// Once the browser lists the new tab on its way, shows it as any tab,
@@ -506,6 +538,9 @@ impl BrowserSurface {
             let typed = new_tab.typed.take();
             self.driving.new_tab = None;
             if let Some(url) = typed {
+                // What was entered before is about another tab.
+                self.settle_refusals(Some(browser));
+                self.driving.entered = Some(Entered::Asked(url.clone()));
                 self.navigate_tab(opened, BrowserDestination::Url { url }, cx);
             }
         } else if new_tab.seen.contains(&opened) {
@@ -532,14 +567,18 @@ impl BrowserSurface {
         if self.driving.seen != seen {
             self.driving.seen = seen;
             self.driving.refused = None;
-            self.driving.url_refused = None;
+            self.driving.entered = None;
+            self.drop_composed();
+            self.forget_typed();
         }
     }
 
     /// Drops why the daemon refused a URL, as the address no longer shows
     /// that URL.
     pub(super) fn forget_url_refusal(&mut self, cx: &mut Context<'_, Self>) {
-        if self.driving.url_refused.take().is_some() {
+        let refused =
+            (self.driving.entered).take_if(|entered| matches!(entered, Entered::Refused { .. }));
+        if refused.is_some() {
             cx.notify();
         }
     }
@@ -588,9 +627,11 @@ impl BrowserSurface {
         let Some((daemon, session)) = followed(&self.view, cx) else {
             return false;
         };
+        self.commit_composed(cx);
+        self.forget_typed();
         self.driving.refused = None;
-        if matches!(shows, Refusal::Address) {
-            self.driving.url_refused = None;
+        if matches!(shows, Refusal::Address { .. }) {
+            self.forget_url_refusal(cx);
         }
         let answer = call(daemon, session);
         cx.spawn(async move |this, cx| {
@@ -620,9 +661,16 @@ impl BrowserSurface {
                         }
                     }
                     // The URL typed has its tab now, or never will.
-                    Refusal::Address => {
-                        this.driving.url_refused = answer.as_ref().err().and_then(why_refused);
+                    Refusal::Address { url, tab } => {
                         this.driving.opening = None;
+                        let why = answer.as_ref().err().and_then(why_refused);
+                        // One entered since still waits for its answer.
+                        let newer = (this.driving.entered.as_ref())
+                            .is_some_and(|entered| entered.url() != url);
+                        let on_screen = browser.and_then(|browser| this.shown_tab(&browser));
+                        if !newer && (tab.is_none() || tab == on_screen) {
+                            this.driving.entered = why.map(|why| Entered::Refused { url, why });
+                        }
                     }
                 }
             });
@@ -634,7 +682,11 @@ impl BrowserSurface {
 
     /// Sends `input` to the tab on screen, after the inputs before it and
     /// the pointer's last move.
-    fn send(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
+    pub(super) fn send(&mut self, input: BrowserInput, cx: &mut Context<'_, Self>) {
+        if moves_caret(&input) {
+            self.commit_composed(cx);
+            self.forget_typed();
+        }
         self.send_moved(cx);
         self.send_now(input, cx);
     }
@@ -743,6 +795,7 @@ impl BrowserSurface {
         self.driving.held.clear();
         self.driving.keys_down.clear();
         self.driving.moved = None;
+        self.forget_typed();
     }
 
     /// Says at the page's foot why the daemon refused an action or input, if
@@ -762,6 +815,7 @@ impl BrowserSurface {
         }
         self.driving.move_sent = None;
         self.driving.marked = None;
+        self.driving.keyboard = None;
         self.driving.new_tab = None;
         self.driving.loading = None;
         // A take-over this view waits on outlasts the agent driving.
@@ -773,6 +827,10 @@ impl BrowserSurface {
     /// `position` on the window as a point of the tab's viewport, in CSS
     /// pixels, if the frame shows there.
     fn page_point(&self, position: Point<Pixels>, cx: &App) -> Option<(f64, f64)> {
+        // The box may cut off the page's last pixel.
+        if !self.frame_box.get()?.contains(&position) {
+            return None;
+        }
         let (viewport, (x, y)) = self.to_page(position, cx)?;
         let inside = (0. ..f64::from(viewport.width)).contains(&x)
             && (0. ..f64::from(viewport.height)).contains(&y);
@@ -805,6 +863,7 @@ impl BrowserSurface {
         cx: &mut Context<'_, Self>,
     ) {
         window.focus(&self.driving.focus, cx);
+        self.settle_keyboard(cx);
         if !self.driving(cx) || !self.is_live(cx) {
             return;
         }
@@ -920,6 +979,11 @@ impl BrowserSurface {
         if !self.driving(cx) || browser_types(&event.keystroke, cx) {
             return;
         }
+        // Android's keyboards send one ahead of each edit, which says what
+        // was typed.
+        if event.keystroke.key == NAMELESS {
+            return;
+        }
         // Its paste comes back as text, to the input handler.
         if browser_keeps(&event.keystroke, Panel::Browser, cx) {
             return;
@@ -1003,6 +1067,18 @@ fn key_down(keystroke: &Keystroke) -> BrowserInput {
     key(BrowserKeyAction::Down, &keystroke, typed)
 }
 
+/// Whether `input` may move the page's caret, or change the field it is in.
+fn moves_caret(input: &BrowserInput) -> bool {
+    !matches!(
+        input,
+        BrowserInput::Wheel { .. }
+            | BrowserInput::Mouse {
+                action: BrowserMouseAction::Moved,
+                ..
+            }
+    )
+}
+
 /// Whether `input` lets go of a mouse button or key.
 fn is_release(input: &BrowserInput) -> bool {
     matches!(
@@ -1063,7 +1139,11 @@ fn modifiers(held: Modifiers) -> BrowserModifiers {
 }
 
 /// A key input for `keystroke`, typing `text`.
-fn key(action: BrowserKeyAction, keystroke: &Keystroke, text: Option<String>) -> BrowserInput {
+pub(super) fn key(
+    action: BrowserKeyAction,
+    keystroke: &Keystroke,
+    text: Option<String>,
+) -> BrowserInput {
     let (key, code) = dom_key(keystroke);
     BrowserInput::Key {
         action,
@@ -1122,17 +1202,20 @@ fn dom_key(keystroke: &Keystroke) -> (String, Option<String>) {
 }
 
 /// Input methods. The page has the text, so the only text the handler
-/// knows is what is being composed; committed text goes to the page as
-/// text. Keys an input method doesn't take reach [`BrowserSurface::key_down`].
+/// knows is what is being composed, and what a phone's keyboard typed
+/// ([`Typed`]); committed text goes to the page as text. Keys an input
+/// method doesn't take reach [`BrowserSurface::key_down`].
 impl EntityInputHandler for BrowserSurface {
     fn text_for_range(
         &mut self,
-        _: Range<usize>,
-        _: &mut Option<Range<usize>>,
+        range: Range<usize>,
+        adjusted: &mut Option<Range<usize>>,
         _: &mut Window,
         _: &mut Context<'_, Self>,
     ) -> Option<String> {
-        None
+        let (text, held) = self.keyboard_text(range)?;
+        *adjusted = Some(held);
+        Some(text)
     }
 
     fn selected_text_range(
@@ -1141,6 +1224,9 @@ impl EntityInputHandler for BrowserSurface {
         _: &mut Window,
         _: &mut Context<'_, Self>,
     ) -> Option<UTF16Selection> {
+        if let Some(selected) = self.keyboard_selection() {
+            return Some(selected);
+        }
         let end = self.marked_len();
         Some(UTF16Selection {
             range: end..end,
@@ -1156,14 +1242,32 @@ impl EntityInputHandler for BrowserSurface {
         self.driving.marked = None;
     }
 
+    fn set_selected_text_range(
+        &mut self,
+        range: Range<usize>,
+        _: &mut Window,
+        _: &mut Context<'_, Self>,
+    ) {
+        self.keyboard_selects(range);
+    }
+
+    /// On a phone only while the person has the keyboard shown, or any tap
+    /// on the page would raise it.
+    fn accepts_text_input(&self, _: &mut Window, cx: &mut Context<'_, Self>) -> bool {
+        self.driving.keyboard.is_some() || !by_touch(cx)
+    }
+
     fn replace_text_in_range(
         &mut self,
-        _: Option<Range<usize>>,
+        range: Option<Range<usize>>,
         text: &str,
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         self.driving.marked = None;
+        if self.keyboard_types(range, text, cx) {
+            return;
+        }
         if self.driving(cx) && !text.is_empty() {
             self.send(
                 BrowserInput::Text {
@@ -1182,7 +1286,7 @@ impl EntityInputHandler for BrowserSurface {
         _: &mut Window,
         _: &mut Context<'_, Self>,
     ) {
-        self.driving.marked = Some(text.to_owned()).filter(|text| !text.is_empty());
+        self.driving.marked = (!text.is_empty()).then(|| text.to_owned());
     }
 
     /// The frame, where the input method's window goes: the page's caret

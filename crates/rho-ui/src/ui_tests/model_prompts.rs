@@ -14,12 +14,12 @@ const OPENAI: &str = "openai_gpt-5.6-sol.md";
 const OPENAI_EDIT: &str = "model-prompt/openai_gpt-5.6-sol.md/open";
 
 /// `text` as the file of `provider`'s `model`.
-fn file(provider: &str, model: &str, mode: &str, text: &str) -> String {
+pub(super) fn file(provider: &str, model: &str, mode: &str, text: &str) -> String {
     format!("---\nprovider: {provider}\nmodel: {model}\nmode: {mode}\n---\n{text}")
 }
 
 /// Picks the first model the dialog finds for `query`.
-fn pick_model(ui: &mut Harness, query: &str) {
+pub(super) fn pick_model(ui: &mut Harness, query: &str) {
     ui.click("model-prompt-model");
     ui.act(|window, cx| window.input(query, cx));
     ui.settle();

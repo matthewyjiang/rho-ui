@@ -202,15 +202,18 @@ impl Ui {
 
     /// The step's primary button, enabled while it moves the journey.
     fn primary(&self, label: impl Into<SharedString>, cx: &App) -> Button {
-        let moves = self
-            .onboarding
-            .read(cx)
-            .moves(&self.machine, &Event::Continue, cx);
         Button::new("onboarding-continue")
             .primary()
             .label(label)
-            .disabled(!moves)
+            .disabled(!self.moves_on(cx))
             .on_click(self.on(Event::Continue))
+    }
+
+    /// Whether the step takes [`Event::Continue`] now.
+    fn moves_on(&self, cx: &App) -> bool {
+        self.onboarding
+            .read(cx)
+            .moves(&self.machine, &Event::Continue, cx)
     }
 
     fn welcome(&self, cx: &App) -> AnyElement {
@@ -741,6 +744,20 @@ impl Ui {
                     .child(SharedString::from(label)),
             )
             .child(self.primary("Done", cx))
+            .when(self.machine.is_local(), |this| {
+                let (onboarding, machine) = (self.onboarding.clone(), self.machine.clone());
+                this.child(
+                    Button::new("onboarding-add-machine")
+                        .ghost()
+                        .label("Add machine")
+                        .disabled(!self.moves_on(cx))
+                        .on_click(move |_, window, cx| {
+                            onboarding.update(cx, |onboarding, cx| {
+                                onboarding.finish_and_add_machine(&machine, window, cx);
+                            });
+                        }),
+                )
+            })
             .into_any_element()
     }
 }

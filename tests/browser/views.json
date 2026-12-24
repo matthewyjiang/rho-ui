@@ -12,6 +12,8 @@
   "share-error": { "from": "context", "open": ["session-menu", "Share session…"], "shows": "share-refresh" },
   "modes": { "from": "share-error", "open": ["close", "config-mode"], "shows": "popup-menu" },
 
+  "project": { "from": "session", "open": ["show-commands", "Show project"], "shows": "project-card" },
+
   "panel": { "from": "session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "changes": { "from": "panel", "open": ["open-surface-diff"], "shows": "diff-summary" },
   "panel-menu": { "from": "changes", "open": ["panel-surfaces"], "shows": "popup-menu" },
@@ -32,9 +34,11 @@
   "settings": { "from": "start", "open": ["open-settings"], "shows": "setting-ui-font" },
   "settings-notifications": { "from": "settings", "open": ["Notifications"], "shows": "needs_you" },
   "settings-machines": { "from": "settings-notifications", "open": ["Machines"], "shows": "machine-graph" },
+  "settings-machines-advanced": { "from": "settings-machines", "open": ["machines-advanced"], "shows": "popup-menu" },
   "settings-add-machine": { "from": "settings-machines", "open": ["machines-add"], "shows": "new-machine-host" },
   "settings-about": { "from": "settings-add-machine", "open": ["About"], "shows": "about-stop-local" },
-  "settings-rho": { "from": "settings-about", "open": ["Rho"], "shows": "setting-model" },
+  "settings-experimental": { "from": "settings-about", "open": ["Experimental"], "shows": "experimental-devin" },
+  "settings-rho": { "from": "settings-experimental", "open": ["Rho"], "shows": "setting-model" },
   "settings-providers": { "from": "settings-rho", "open": ["Providers"], "shows": "providers-store-file" },
   "settings-source-control": { "from": "settings-providers", "open": ["Source control"], "shows": "source-control-github.com" },
   "settings-worktrees": { "from": "settings-source-control", "open": ["Worktrees"], "shows": "worktrees-refresh" },
@@ -55,11 +59,12 @@
   "settings-agents": { "from": "settings-skill-edit", "open": ["skill-file-cancel", "Agents"], "shows": "agent-def-new" },
   "themes": { "from": "settings-agents", "open": ["Appearance", "change-dark-theme"], "shows": "command" },
 
-  "phone": { "open": [], "window": [390, 844], "shows": "sidebar-rail" },
+  "phone": { "open": [], "window": [390, 844], "shows": "toggle-sidebar" },
   "phone-sidebar": { "from": "phone", "open": ["toggle-sidebar"], "shows": "session-local-tally" },
   "phone-session": { "from": "phone-sidebar", "open": ["session-local-tally"], "shows": "reply-1" },
   "phone-panel": { "from": "phone-session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
   "phone-file": { "from": "phone-panel", "open": ["open-surface-files", "files-entry-tally.py"], "shows": "files-text" },
+  "phone-limits": { "from": "phone-sidebar", "open": ["open-limits"], "shows": "Limits not supported" },
   "phone-settings": { "from": "phone-sidebar", "open": ["open-settings"], "shows": "settings-view" },
   "phone-settings-page": { "from": "phone-settings", "open": ["Machines"], "shows": "machines-toolbar" }
 }

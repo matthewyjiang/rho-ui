@@ -19,7 +19,7 @@ use crate::design::space;
 
 /// The guide's steps to install the page by hand.
 const BY_HAND: &str =
-    "https://matthewyjiang.github.io/rho-ui/guide/guest-links/#install-or-upgrade-the-pack";
+    "https://matthewyjiang.github.io/rho-ui/guide/guest-links#install-or-upgrade-the-pack";
 
 /// Which releases this build takes the page from: a release build, which
 /// `.github/workflows/release.yml` makes with `RHO_UI_RELEASE` set for the

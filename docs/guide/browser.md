@@ -12,9 +12,9 @@ A Rho UI [release](./install) for Linux or macOS has the web app inside it:
 rho-ui serve [--port PORT] [--bind ADDRESS]
 ```
 
-On macOS, the install script links `rho-ui` into `~/.local/bin`; for an app you installed by hand, run the one inside it: `/Applications/Rho.app/Contents/MacOS/rho-ui serve`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
+On macOS, the install script links `rho-ui` into `~/.local/bin`; in an app you installed by hand it is `/Applications/Rho.app/Contents/MacOS/rho-ui`. A build from source needs `cargo xtask dist` for this (see [Other platforms](./install#from-source)).
 
-The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Each start makes a new one, so after a restart open the URL it prints then. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
+The server listens on `127.0.0.1:8765` unless told otherwise. Open the URL it prints. The URL holds a token, and the server only talks to a page that has it. Each start by hand makes a new one: open the URL it prints then. An [update](./update-rho-ui#in-a-browser) keeps it. Bound to an address other devices can reach (not loopback or `0.0.0.0`), it prints a QR code of the URL too, for a phone's camera.
 
 ## From another machine
 
@@ -26,7 +26,8 @@ The server listens on localhost, as whoever reaches it can run anything as its u
 - Some things [work only in the desktop app](./browser-limits), such as machines reached over a WebSocket bridge. Those over ssh work in both.
 - Files you attach always [upload](./attachments#files-on-another-machine), even to the server’s machine. Closing the page loses unsent ones, so the browser asks first. A reload keeps pictures and text files, up to about 3 MB together.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
-- In a window narrower than 720 px, as on a phone, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
+- On a phone, and in a window narrower than 720 px, the sidebar and the right panel open over the page. Which of them is open there isn't shared with the desktop app or other tabs.
+- With a finger, hold where a mouse would right-click, as on a session in the sidebar for its menu.
 - On a Linux server without a desktop, `rho-ui` needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora or Amazon Linux 2023.
 
 ## Keyboard

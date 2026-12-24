@@ -10,7 +10,9 @@ use rho_ui_core::{
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
+use super::add_setup::leave_setup;
 use super::machines::{inspect_machine, open_add_machine};
+use super::updates::offer_app_update;
 use super::*;
 use crate::machines::Reach;
 
@@ -193,7 +195,17 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
+    let wrong = TOKEN.replace('0', "f");
+    let refused = FakeBridge::pairing(&bridge.address().to_string(), &wrong, DEVBOX);
+    paste_into(&mut ui, "new-machine-paste", &refused);
+    ui.click("add-machine");
+    ui.wait_until("a refused token stays out of settings", |window, _, _| {
+        is_visible(window, "new-machine-note")
+    });
+    assert_eq!(keychain.get(&account(DEVBOX)), Ok(None));
+    ui.cx
+        .update(|cx| assert!(cx.global::<Settings>().machine(DEVBOX).is_none()));
     paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
     let address = bridge.address().to_string();
     ui.act(|window, _| {
@@ -203,6 +215,7 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.shot("form");
 
     ui.click("add-machine");
+    leave_setup(&mut ui);
     wait_connected(&mut ui, DEVBOX);
     assert_eq!(keychain.get(&account(DEVBOX)), Ok(Some(TOKEN.to_owned())));
     assert_eq!(kept_address(&mut ui, DEVBOX), address);
@@ -239,6 +252,43 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     });
 }
 
+/// The bridge and the configured SSH host reach the same daemon. Its
+/// second address must not get another entry or a token in the keychain.
+#[test]
+fn a_bridge_cant_add_the_same_machine_again() {
+    let remote = FakeDaemon::start(Script {
+        mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
+        ..Script::default()
+    });
+    let id = remote.daemon_id();
+    let Rig {
+        mut ui,
+        bridge,
+        keychain,
+        remote: _remote,
+    } = open(
+        "bridge-duplicate",
+        |_| Vec::new(),
+        Keychain::memory(),
+        Opens::AddForm,
+        remote,
+    );
+    ui.wait_until("the SSH machine identified itself", |_, cx, _| {
+        crate::machines::KnownDaemons::of(&MachineId::remote("workstation"), cx).as_ref()
+            == Some(&id)
+    });
+    choose_reach(&mut ui, "Pairing code");
+    paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
+    ui.click("add-machine");
+    ui.wait_until("duplicate machine", |window, _, _| {
+        is_visible(window, "new-machine-note")
+    });
+    ui.cx
+        .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 1));
+    assert_eq!(keychain.get(&account(DEVBOX)), Ok(None));
+    ui.shot("duplicate");
+}
+
 /// A pairing string of a one-time code (rho 3.12) is redeemed on the
 /// bridge for a token of this device's own, by its hostname, and the
 /// machine added with that token. A code the bridge refuses says why under
@@ -266,7 +316,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
                 .is_some_and(|note| note.label() == Some(says))
         });
     };
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
     let expired = bridge.pairing_code(&at, DEVBOX);
     bridge.expire_codes();
     paste_into(&mut ui, "new-machine-paste", &expired);
@@ -276,7 +326,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
     });
     ui.shot("form");
     ui.click("add-machine");
-    note_says(&mut ui, "the expired code", "This pairing string expired.");
+    note_says(&mut ui, "the expired code", "Pairing code expired");
     ui.cx.update(|cx| {
         assert!(cx.global::<Settings>().machine(DEVBOX).is_none());
     });
@@ -292,6 +342,7 @@ fn a_one_time_code_pairs_this_device_with_a_token_of_its_own() {
     note_says(&mut ui, "the locked keychain", "The keychain is locked.");
     keychain.fail_with(None);
     ui.click("add-machine");
+    leave_setup(&mut ui);
     wait_connected(&mut ui, DEVBOX);
     let hostname = gethostname::gethostname().to_string_lossy().into_owned();
     let hostname = hostname.split('.').next().unwrap_or_default().to_owned();
@@ -320,7 +371,7 @@ fn a_page_says_why_it_adds_no_bridge_machine() {
         remote(HostMethods::Served),
     );
     ui.cx.update(|cx| cx.set_global(crate::keys::AsPage));
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
     ui.settle();
     ui.shot("reason");
     ui.act(|window, cx| {
@@ -348,7 +399,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         Opens::AddForm,
         remote(HostMethods::Served),
     );
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
     let paired = pairing(&bridge.address());
     paste_into(&mut ui, "new-machine-paste", &paired[..paired.len() - 12]);
     ui.act(|window, _| {
@@ -360,9 +411,9 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
         assert!(window.try_find("new-machine-address").is_none());
     });
     // ssh's form says ssh's problems alone.
-    choose_reach(&mut ui, "ssh");
+    choose_reach(&mut ui, "SSH");
     ui.act(|window, _| assert!(window.try_find("new-machine-note").is_none()));
-    choose_reach(&mut ui, "Pairing string");
+    choose_reach(&mut ui, "Pairing code");
 
     paste_into(&mut ui, "new-machine-paste", TOKEN);
     ui.wait_until("the address field", |window, _, _| {
@@ -373,6 +424,7 @@ fn a_token_alone_brings_the_address_field_for_a_bridge_run_by_hand() {
     ui.act(|window, cx| window.input(&address, cx));
     ui.shot("token");
     ui.act(|window, cx| window.press("enter", cx));
+    leave_setup(&mut ui);
     wait_connected(&mut ui, ADDED);
     assert_eq!(keychain.get(&account(ADDED)), Ok(Some(TOKEN.to_owned())));
     assert_eq!(kept_address(&mut ui, ADDED), address);
@@ -498,7 +550,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
         mut ui,
         keychain,
         bridge: _bridge,
-        remote: _remote,
+        remote,
     } = open(
         "bridge-locked",
         |bridge| devbox(bridge.address()),
@@ -515,8 +567,12 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
     ui.shot("locked");
 
     open_add_machine(&mut ui);
-    choose_reach(&mut ui, "Pairing string");
-    let other = FakeBridge::pairing("ws://100.101.102.103:8766/ws", TOKEN, "other");
+    choose_reach(&mut ui, "Pairing code");
+    let DaemonTarget::Socket(socket) = remote.target() else {
+        panic!("fake socket")
+    };
+    let other_bridge = FakeBridge::start(&socket, TOKEN);
+    let other = FakeBridge::pairing(&other_bridge.address().to_string(), TOKEN, "other");
     paste_into(&mut ui, "new-machine-paste", &other);
     ui.click("add-machine");
     ui.wait_until("the add form's note", |window, _, _| {
@@ -529,6 +585,7 @@ fn a_locked_keychain_says_so_and_retry_connects_once_it_is_unlocked() {
     });
 
     keychain.fail_with(None);
+    ui.click("machine-inspector-close");
     inspect_machine(&mut ui, DEVBOX);
     ui.click("machine-token-retry-devbox");
     wait_connected(&mut ui, DEVBOX);
@@ -653,6 +710,7 @@ fn a_too_old_message_updates_a_bridge_machine_that_cant_check() {
 /// A bridge daemon that refused rho-ui's hello for being older still
 /// updates rho over that connection. Busy, it restarts onto the new rho
 /// once its tasks end, which the row says; then rho-ui connects to it.
+/// rho-ui's own update, in the same run, doesn't wait for those tasks.
 #[test]
 fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     let remote = remote(HostMethods::Served);
@@ -682,7 +740,22 @@ fn an_older_bridge_daemon_updates_rho_over_its_refused_connection() {
     });
     ui.shot("older");
 
-    ui.click("machine-rho-update-devbox");
+    let (installs, _restarts) = offer_app_update(&mut ui, None);
+    close_dialogs(&mut ui);
+    open_updates(&mut ui);
+    ui.click("updates-update");
+    ui.click("update-one-devbox");
+    installs.unbounded_send(Ok(())).expect("the install waits");
+    ui.wait_until("the countdown", |window, cx, app| {
+        matches!(entry(app, cx), Some(UpdatesEntry::Restarting { .. }))
+            && window.find("update-state-devbox").label() == Some("Restarts when 2 tasks end")
+    });
+    ui.shot("countdown");
+
+    close_dialogs(&mut ui);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Machines");
+    inspect_machine(&mut ui, DEVBOX);
     let waits = format!("{NEWER} · restarts when 2 tasks end");
     ui.wait_until(&waits, |window, _, _| {
         window

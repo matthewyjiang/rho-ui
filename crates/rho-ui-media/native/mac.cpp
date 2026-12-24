@@ -10,18 +10,21 @@ template <typename T> struct Owned {
 
 struct DecodedImage {
     size_t width, height;
-    uint8_t *output;
+    Frames frames;
     bool received = false;
 };
 
-void receive(void *ctx, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
+// `place` is the packet's own: pictures come back in the order they are
+// stored, not shown.
+void receive(void *ctx, void *place, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image,
              CMTime, CMTime) {
     auto &picture = *static_cast<DecodedImage *>(ctx);
+    uint8_t *dest;
+    if (picture.frames.take(reinterpret_cast<uintptr_t>(place), dest) != Frames::show) return;
     if (status || !image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
         CVPixelBufferGetWidth(image) != picture.width || CVPixelBufferGetHeight(image) != picture.height ||
         CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return;
     bool valid = CVPixelBufferGetPlaneCount(image) == 2;
-    auto dest = picture.output;
     for (size_t plane = 0; valid && plane < 2; ++plane) {
         auto *data = static_cast<const uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(image, plane));
         size_t stride = CVPixelBufferGetBytesPerRowOfPlane(image, plane);
@@ -75,12 +78,13 @@ int pictures(Track track, DecodedImage &picture) {
         if (rc) return rc;
         if (track.stopped()) return failed;
         picture.received = false;
-        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, nullptr, nullptr);
+        const size_t place = track.places[i];
+        rc = VTDecompressionSessionDecodeFrame(session.value, sample.value, 0, reinterpret_cast<void *>(place), nullptr);
+        if (track.slots[place] == hidden) continue; // Even one that failed.
         if (rc) return rc;
         if (!picture.received) return failed;
-        picture.output += picture.width * picture.height * 3 / 2;
     }
-    return ok;
+    return picture.frames.missing() ? failed : ok;
 }
 
 struct AudioInput {
@@ -99,14 +103,18 @@ OSStatus provide(AudioConverterRef, UInt32 *count, AudioBufferList *buffers,
     input.description.mDataByteSize = UInt32(packet.len);
     if (description) *description = &input.description;
     buffers->mNumberBuffers = 1;
-    buffers->mBuffers[0] = {1, UInt32(packet.len), const_cast<uint8_t *>(packet.data)};
+    buffers->mBuffers[0] = {input.track.channels, UInt32(packet.len), const_cast<uint8_t *>(packet.data)};
     return noErr;
 }
 
 int sound(Track track, int16_t *pcm) {
-    AudioStreamBasicDescription aac{48000, kAudioFormatMPEG4AAC, kMPEG4Object_AAC_LC, 0, 1024, 0, 1, 0, 0};
-    AudioStreamBasicDescription raw{48000, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-                                     2, 1, 2, 1, 16, 0};
+    // The same rate and channels on both sides: AudioToolbox only decodes. It
+    // would drop a channel, not mix it.
+    const Float64 rate = track.rate;
+    const UInt32 channels = track.channels, frame = channels * sizeof(int16_t), block = frame * packet_samples;
+    AudioStreamBasicDescription aac{rate, kAudioFormatMPEG4AAC, kMPEG4Object_AAC_LC, 0, packet_samples, 0, channels, 0, 0};
+    AudioStreamBasicDescription raw{rate, kAudioFormatLinearPCM, kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                     frame, 1, frame, channels, 16, 0};
     AudioConverterRef decoder = nullptr;
     OSStatus rc = AudioConverterNew(&aac, &raw, &decoder);
     if (rc) return rc;
@@ -115,20 +123,20 @@ int sound(Track track, int16_t *pcm) {
     AudioInput input{track};
     for (size_t i = 0; !rc && i < track.count; ++i) {
         if (track.stopped()) { rc = failed; break; }
-        UInt32 frames = 1024;
-        AudioBufferList output{1, {{1, 2048, pcm + i * 1024}}};
+        UInt32 frames = packet_samples;
+        AudioBufferList output{1, {{channels, block, pcm + i * packet_samples * channels}}};
         rc = AudioConverterFillComplexBuffer(decoder, provide, &input, &frames, &output, nullptr);
-        if (!rc && (frames != 1024 || output.mNumberBuffers != 1 ||
-                    output.mBuffers[0].mDataByteSize != 2048)) rc = failed;
+        if (!rc && (frames != packet_samples || output.mNumberBuffers != 1 ||
+                    output.mBuffers[0].mDataByteSize != block)) rc = failed;
     }
     OSStatus cleanup = AudioConverterDispose(decoder);
     return rc ? rc : cleanup;
 }
 }
 
-int rho_media_decode(uint16_t w, uint16_t h, size_t, Track track, void *output, OutputError *) {
+int rho_media_decode(uint16_t w, uint16_t h, Track track, void *output, OutputError *) {
     if (track.stopped()) return failed;
     if (!w) return sound(track, static_cast<int16_t *>(output));
-    DecodedImage picture{w, h, static_cast<uint8_t *>(output)};
+    DecodedImage picture{w, h, Frames(track, output, size_t(w) * h * 3 / 2)};
     return pictures(track, picture);
 }

@@ -14,8 +14,8 @@
 //! [`plugins`] manages, the skills its sessions find, in [`skills`], the
 //! user's global instructions and prompt templates, in [`prompts`], and the
 //! agents its sessions load, in [`agents`].
-//! Last, [`about`]
-//! shows the versions of rho-ui and of Rho on each machine.
+//! [`about`] shows the versions of rho-ui and of Rho on each machine, and
+//! [`experimental`] switches the previews rho-ui offers.
 
 mod about;
 mod agents;
@@ -24,6 +24,8 @@ mod configured;
 mod controls;
 mod custom_themes;
 mod detailed;
+mod exit;
+mod experimental;
 mod file_dialog;
 mod in_browser;
 mod machines;
@@ -35,6 +37,7 @@ mod plugins;
 mod prompts;
 mod providers;
 mod rho;
+mod settle;
 mod skills;
 mod source_control;
 mod theme_picker;
@@ -60,7 +63,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
+    div, px, rems, size, Anchor, App, AppContext as _, Context, Div, Entity, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
     Window,
@@ -118,6 +121,12 @@ const MAX_WIDTH_REMS: f32 = 64.;
 /// The page list on the panel's left: room for "Source control" beside
 /// its icon and submenu caret.
 const PAGES_REMS: f32 = 12.;
+/// The border Kit's dialog draws inside its width, on each side.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "border_1's one pixel, whatever the text size"
+)]
+const DIALOG_BORDER: Pixels = px(1.);
 /// Every control's width, so they line up in one column.
 const CONTROL_REMS: f32 = 14.;
 /// Room on the right of the page title for the dialog's close button.
@@ -129,6 +138,8 @@ pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
+    /// The page to add a machine, on Machines.
+    AddMachine,
     /// Add forge… on Source control, over the page.
     AddForge(AddForge),
 }
@@ -148,8 +159,10 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
-        if start == Start::HookTrust {
-            view.reveal_hook_trust(cx);
+        match start {
+            Start::HookTrust => view.reveal_hook_trust(cx),
+            Start::AddMachine => view.start_add_machine(cx),
+            Start::FirstPage | Start::AddForge(_) => {}
         }
         view
     });
@@ -159,7 +172,7 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         dialog
             .entrance(DialogEntrance::Fade)
             .centered()
-            .w(dialog_size(window, cx).width)
+            .w(dialog_size(window, cx).width + DIALOG_BORDER * 2.)
             .p_0()
             .content(move |content, _, _| content.min_h_0().child(view.clone()))
     });
@@ -172,11 +185,11 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     }
 }
 
-/// The dialog's size in `window`: [`VIEWPORT_SHARE`] of it, within the rem
-/// bounds above, and no wider than Kit's dialog lets it be, the window's
-/// frame less the dialog's margin on each side. Kit rebuilds the dialog
-/// every frame, so it follows a resize. In a narrow window it takes that
-/// much of the height too.
+/// The dialog's size in `window`, inside its border: [`VIEWPORT_SHARE`] of
+/// the window, within the rem bounds above, and no wider than Kit's dialog
+/// lets it be, the window's frame less the dialog's margin on each side.
+/// Kit rebuilds the dialog every frame, so it follows a resize. In a narrow
+/// window it takes that much of the height too.
 pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let rem = window.rem_size();
     let viewport = window.viewport_size();
@@ -184,11 +197,12 @@ pub(super) fn dialog_size(window: &Window, cx: &App) -> Size<Pixels> {
     let margins = cx.theme().spacing_tokens().lg * 2.;
     let room = viewport.width - frame.left - frame.right - margins;
     let width = (viewport.width * VIEWPORT_SHARE).clamp(rem * MIN_WIDTH_REMS, rem * MAX_WIDTH_REMS);
+    let inside = |length: Pixels| (length - DIALOG_BORDER * 2.).max(Pixels::ZERO);
     let height = match Room::of(window) {
         Room::Sides => (viewport.height * VIEWPORT_SHARE).max(rem * MIN_HEIGHT_REMS),
-        Room::Page => (viewport.height - frame.top - frame.bottom - margins).max(Pixels::ZERO),
+        Room::Page => inside(viewport.height - frame.top - frame.bottom - margins),
     };
-    size(width.min(room.max(Pixels::ZERO)), height)
+    size(inside(width.min(room)), height)
 }
 
 /// What Settings reads of each machine, from the app.
@@ -624,8 +638,11 @@ impl MachineDropdown {
             .outline()
             .with_size(options.size())
             .disabled(options.is_disabled())
-            .when_some(width, gpui_kit::Styled::w)
-            .max_w(rems(CONTROL_REMS))
+            // At a large text size a phone's row is narrower than a control.
+            .map(|button| match width {
+                Some(width) => button.w(width).max_w_full(),
+                None => button.max_w(rems(CONTROL_REMS)),
+            })
             .tooltip(self.name.clone())
             .justify_between()
             // One child, so the caret alone goes to the end; a long label
@@ -1109,10 +1126,13 @@ fn notifications_page(front: Front, cx: &App) -> SettingPage {
         .group(front.group(page, in_browser::items(choice, cx)))
 }
 
+/// How many pages the App group has, before those of By machine.
+const APP_PAGES: usize = 5;
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
-const PROVIDERS_PAGE: usize = 5;
-const WORKTREES_PAGE: usize = 7;
+const MACHINES_PAGE: usize = 2;
+const PROVIDERS_PAGE: usize = APP_PAGES + 1;
+const WORKTREES_PAGE: usize = APP_PAGES + 3;
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
@@ -1131,7 +1151,14 @@ impl Render for SettingsView {
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
-        let app = [appearance, notifications, machines, finish(about)];
+        let experimental = front.page(experimental::page(front));
+        let app: [_; APP_PAGES] = [
+            appearance,
+            notifications,
+            machines,
+            finish(about),
+            experimental,
+        ];
         let by_machine = [
             finish(rho),
             finish(providers),

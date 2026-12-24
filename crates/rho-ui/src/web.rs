@@ -10,6 +10,7 @@
 //! database, as the server shares them: the page keeps a copy, and sends
 //! its changes back.
 
+mod back;
 mod copy;
 pub(crate) mod files;
 mod mcp_return;
@@ -22,7 +23,10 @@ mod seen;
 mod start_word;
 mod tab;
 mod typing;
+pub(crate) mod video;
 pub(crate) mod webp;
+
+pub(crate) use typing::follow_focus;
 
 use std::{borrow::Cow, rc::Rc, time::Duration};
 
@@ -118,10 +122,10 @@ pub(crate) fn main() {
         });
         return;
     }
-    let tab = tab::open(&window);
+    let tab = tab::tab(&window);
     let token = token(&window);
     let notifier = Notifier::Page(PageNotifier::new(&token));
-    let server = ServerTarget::new(origin, token);
+    let server = ServerTarget::new(origin, token, env!("CARGO_PKG_VERSION"));
     reload_on_new_token(&window);
     let launch = LaunchConfig {
         plain: true,
@@ -144,6 +148,7 @@ pub(crate) fn main() {
             tab::listen(cx);
             mcp_return::init(cx);
             open_app(launch, &db, settings, custom, cx);
+            back::listen(cx);
             files::listen(cx);
             paste::listen(cx);
         });

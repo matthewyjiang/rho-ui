@@ -205,9 +205,9 @@ impl AgentsSurface {
             .update(cx, |_, cx| cx.emit(SidebarEvent::PullRequest { id, pr }));
     }
 
-    /// What session `id` comes to, `rollup`, in its row `row_id`. The number
-    /// it says, `pr`'s, opens that pull request; Tab goes to it from the
-    /// row the keyboard is at.
+    /// What session `id` comes to, `rollup`, in its row `row_id`, if it says
+    /// anything. The number it says, `pr`'s, opens that pull request; Tab
+    /// goes to it from the row the keyboard is at.
     fn rollup(
         &self,
         id: &SessionKey,
@@ -215,7 +215,7 @@ impl AgentsSurface {
         rollup: Rollup,
         pr: Option<PullRequestId>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let here = self.cursor.at() == Some(&RowId::Session(id.clone()));
         let id = id.clone();
         let open = pr.map(|pr| {
@@ -235,15 +235,8 @@ impl AgentsSurface {
         row_id: &SharedString,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
-        match &agent.pr {
-            Some(pr) => {
-                let id = Some(pr.id.clone());
-                Some(self.rollup(&agent.id, row_id, pr.rollup, id, cx))
-            }
-            None => agent
-                .status
-                .map(|status| sidebar::status_mark(row_id, status, cx.theme())),
-        }
+        let pr = agent.pr.as_ref().map(|pr| pr.id.clone());
+        self.rollup(&agent.id, row_id, agent.rollup, pr, cx)
     }
 
     /// `agent`'s row: how it ends, its title, what it runs in, and what it
@@ -292,7 +285,7 @@ impl AgentsSurface {
                     .filter(|line| !carded.contains(&line.row))
                     .filter(|line| {
                         !self.filters.active()
-                            || Agent::of(list.row_at(line.row), prs)
+                            || Agent::of(list, list.row_at(line.row), prs)
                                 .is_some_and(|agent| self.filters.matches(&agent, prs))
                     })
                     .map(|&line| self.render_ask(list, line, cx)),
@@ -306,15 +299,21 @@ impl AgentsSurface {
                             .iter()
                             .map(|&ix| (list.row_at(ix), Some(head))),
                     ) {
-                        if let Some(agent) =
-                            Agent::of(row, prs).filter(|agent| self.filters.matches(agent, prs))
+                        if let Some(agent) = Agent::of(list, row, prs)
+                            .filter(|agent| self.filters.matches(agent, prs))
                         {
                             rows.push(agent.stage(), self.card(&agent, row, parent, cx));
                         }
                     }
                 } else {
                     let items = self.stream_rows(list, stream, prs, cx);
-                    if head.finished() && !items.is_empty() && !self.filters.active() {
+                    // Folded, a session under it that needs the user would be out
+                    // of sight.
+                    let needed = std::iter::once(&stream.row)
+                        .chain(&stream.workers)
+                        .filter_map(|&ix| list.agent_counts(&list.row_at(ix).id))
+                        .any(|under| under.waiting > 0);
+                    if head.finished() && !needed && !items.is_empty() && !self.filters.active() {
                         rows.finished_count += 1;
                         rows.finished.extend(items);
                     } else {
@@ -328,7 +327,7 @@ impl AgentsSurface {
                 continue;
             }
             if let Some(agent) =
-                Agent::of(row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
+                Agent::of(list, row, prs).filter(|agent| !lead || self.filters.matches(agent, prs))
             {
                 let item = if lead && self.board {
                     self.card(&agent, row, None, cx)
@@ -340,19 +339,18 @@ impl AgentsSurface {
         }
         if lead && !self.board && !self.filters.active() {
             let leads = list.leads_started_by(&self.session);
-            rows.leads.extend(leads.map(|row| Self::lead_row(row, cx)));
+            rows.leads
+                .extend(leads.map(|row| self.lead_row(list, row, cx)));
         }
         rows
     }
 
     /// The row of `lead`, which this lead started: its title and what it
     /// does itself, whatever is under it. It opens the lead.
-    fn lead_row(lead: &Row, cx: &Context<'_, Self>) -> Item {
+    fn lead_row(&self, list: &SessionList, lead: &Row, cx: &Context<'_, Self>) -> Item {
         let row_id = SharedString::from(format!("agents-item-{}", lead.id));
         let glyph = glyph_mark(sidebar::LEAD_ICON, cx);
-        let state = lead
-            .status()
-            .map(|status| sidebar::status_mark(&row_id, status, cx.theme()));
+        let state = self.rollup(&lead.id, &row_id, list.session_rollup(lead, None), None, cx);
         let id = lead.id.clone();
         let title = SharedString::from(lead.display_title());
         let row = row(&row_id, glyph, title.clone(), Vec::new(), state, cx)
@@ -392,7 +390,7 @@ impl AgentsSurface {
         let head = list.row_at(stream.row);
         let matches = |row| {
             !self.filters.active()
-                || Agent::of(row, prs).is_some_and(|agent| self.filters.matches(&agent, prs))
+                || Agent::of(list, row, prs).is_some_and(|agent| self.filters.matches(&agent, prs))
         };
         let mut workers = stream
             .workers
@@ -403,7 +401,10 @@ impl AgentsSurface {
         let head_row = if matches(head) {
             let (rollup, pr) = if self.filters.active() {
                 let pr = prs.mark(&head.id).map(|mark| mark.pr.id.clone());
-                (head.rollup(sidebar::pr_state(prs, &head.id)), pr)
+                (
+                    list.session_rollup(head, sidebar::pr_state(prs, &head.id)),
+                    pr,
+                )
             } else {
                 let rollup = list.linked_rollup(stream, |id| prs.of(id));
                 let links = prs.of(&head.id).map_or(&[][..], |set| &set.linked);
@@ -434,7 +435,11 @@ impl AgentsSurface {
                 ),
                 None => (glyph_mark(Lucide::Circle, cx), None),
             };
-            let rollup = worker.rollup(sidebar::pr_state(prs, &worker.id));
+            let rollup = Rollup {
+                // Its row leads with it.
+                state: None,
+                ..list.session_rollup(worker, sidebar::pr_state(prs, &worker.id))
+            };
             self.tree_row(worker, lead, rollup, pr, cx).nested()
         });
         std::iter::once(head_row).chain(workers).collect()
@@ -456,10 +461,11 @@ impl AgentsSurface {
         let marks = logos::runtime_mark(&row_id, session.runtime, Size::XSmall, cx)
             .map(IntoElement::into_any_element)
             .into_iter()
+            .chain(sidebar::progress_mark(&row_id, rollup, cx.theme()))
             .collect();
         let id = session.id.clone();
         let title = SharedString::from(session.display_title());
-        let row = row(&row_id, lead, title.clone(), marks, Some(state), cx)
+        let row = row(&row_id, lead, title.clone(), marks, state, cx)
             .on_click(cx.listener(move |this, _, _, cx| this.open_session(&id, cx)));
         Item::row(RowId::Session(session.id.clone()), title, row)
     }

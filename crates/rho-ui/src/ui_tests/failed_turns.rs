@@ -57,7 +57,10 @@ fn a_failed_turn_shows_until_it_is_dealt_with() {
     });
     let rollup = |ui: &mut Harness, id: &str| ui.label(format!("agents-item-local-{id}-rollup"));
     assert_eq!(rollup(&mut ui, "w-fail").as_deref(), Some("Failed"));
-    assert_eq!(rollup(&mut ui, "w-pr").as_deref(), Some("#307 · Failed"));
+    assert_eq!(
+        rollup(&mut ui, "w-pr").as_deref(),
+        Some("#307, checks passing · Failed")
+    );
     ui.wait_for_label("session-local-s1-failed", "Failed");
     shots(&mut ui, "failed");
 

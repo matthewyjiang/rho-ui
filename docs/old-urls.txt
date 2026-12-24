@@ -35,6 +35,8 @@
 /rho-ui/icon.svg
 /rho-ui/
 /rho-ui/index.html
+/rho-ui/install-guest.ps1
+/rho-ui/install-guest.sh
 /rho-ui/install.ps1
 /rho-ui/install.sh
 /rho-ui/shots/machines-listed.webp
@@ -176,5 +178,11 @@
 /rho-ui/guide/terminal-keys.html
 /rho-ui/guide/browser-limits
 /rho-ui/guide/browser-limits.html
+/rho-ui/guide/new-machine
+/rho-ui/guide/new-machine.html
 /rho-ui/guide/skills
 /rho-ui/guide/skills.html
+/rho-ui/guide/devin
+/rho-ui/guide/devin.html
+/rho-ui/guide/kiro
+/rho-ui/guide/kiro.html

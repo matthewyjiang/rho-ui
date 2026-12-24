@@ -6,7 +6,6 @@
 //! when the page lacks any other control the desktop app has, in the views
 //! of `tests/browser/views.json`.
 
-use gpui_kit::component::{notification::NotificationType, WindowExt as _};
 use gpui_kit::{App, Window};
 
 use crate::{failure, keys::in_page};
@@ -35,7 +34,6 @@ macro_rules! gaps {
 }
 
 gaps! {
-    Video => "Videos in replies play only in the desktop app.",
     Pdf => "PDF previews work only in the desktop app.",
     Bridge => "Machines reached over a WebSocket bridge work only in the desktop app, which keeps their tokens in your keychain.",
 }
@@ -44,14 +42,10 @@ impl Gap {
     /// Whether this is the page, where a click on the control says why
     /// instead of doing what it does.
     pub(crate) fn stops(self, window: &mut Window, cx: &mut App) -> bool {
-        struct Told;
         if !in_page(cx) {
             return false;
         }
-        let notice = failure::closed_by_tap(NotificationType::Info, self.why(), None, |_, _| None)
-            .id1::<Told>(self.why())
-            .autohide(false);
-        window.push_notification(notice, cx);
+        failure::explain(self.why(), window, cx);
         true
     }
 }
@@ -88,6 +82,7 @@ const NO_CONTROL: &[&str] = &[
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
     "An animated WebP shows only its first frame.",
+    "Which videos in replies play depends on the browser, so the page and the desktop app may not play the same ones.",
     "On a phone, signing in to an MCP server fails if the phone closes the connection while you approve. Finish it on a computer.",
     "Screen readers can't read the page.",
     "Chinese, Japanese, Korean, Arabic, Hebrew, Hindi and Thai text shows as boxes.",

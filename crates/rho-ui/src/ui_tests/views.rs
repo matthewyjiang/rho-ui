@@ -202,8 +202,6 @@ fn a_session_left_in_steps_opens_again_at_their_turn() {
     ui.settle();
     ui.toggle_turn("worked-1");
     let row = SharedString::from(format!("work-{work}"));
-    ui.act(|window, cx| window.within(row.clone()).click("work-summary", cx));
-    ui.settle();
     let below_top = |ui: &mut Harness, id: SharedString| {
         let top = ui.bounds_of("transcript").top();
         ui.bounds_of(id).top() - top

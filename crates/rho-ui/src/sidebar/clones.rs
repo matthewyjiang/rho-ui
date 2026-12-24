@@ -1,5 +1,5 @@
 //! The clones that run, as their project windows may be closed: a line for
-//! each in the footer, and one icon in the rail.
+//! each in the footer, and one icon while the sidebar is closed.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -11,9 +11,12 @@ use gpui_kit::{
     Styled as _, Window,
 };
 
-use super::{SidebarEvent, SidebarView};
+use super::{
+    rail::{Asks, Mark},
+    SidebarEvent, SidebarView,
+};
 use crate::{
-    design::{space, IconLine, OnIconLine as _, CHROME, PANE_INSET, TOOL},
+    design::{space, IconLine, OnIconLine as _, PANE_INSET, TOOL},
     projects::Cloning,
 };
 
@@ -63,23 +66,21 @@ impl SidebarView {
             .collect()
     }
 
-    /// The rail's stand-in for the footer's lines of clones that run
-    /// ([`Self::render_clones`]): it names the one, or says how many, and
-    /// opens the sidebar.
-    pub(super) fn clones_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+    /// What stands for the footer's lines of clones that run
+    /// ([`Self::render_clones`]) while the sidebar is closed: it names the
+    /// one, or says how many.
+    pub(super) fn clones_mark(&self, cx: &App) -> Option<Mark> {
         let label = match self.projects.read(cx).clones() {
             [] => return None,
             [clone] => self.clone_line(clone, cx),
             several => format!("Cloning {} projects…", several.len()).into(),
         };
-        let muted = cx.theme().muted_foreground;
-        let button = Button::new("rail-clones")
-            .ghost()
-            .with_size(CHROME)
-            .icon(Icon::new(Lucide::Download).text_color(muted))
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleCollapsed)));
-        Some(button)
+        Some(Mark {
+            id: "rail-clones",
+            label,
+            icon: Icon::new(Lucide::Download),
+            color: cx.theme().muted_foreground,
+            asks: Asks::Nothing,
+        })
     }
 }

@@ -138,7 +138,6 @@ fn without_linking_the_page_is_the_list() {
             !is_visible(window, "machines-view-graph"),
             "no view to pick"
         );
-        assert!(!is_visible(window, "machines-link"));
         assert!(!is_visible(window, node("local")));
     });
 }
@@ -659,7 +658,7 @@ fn find_a_machine_and_inspect_it() {
     ui.settle();
     ui.shot("selected");
     assert_eq!(ui.label("settings-scope").as_deref(), Some("lab-gpu-2"));
-    ui.click("machines-link");
+    super::machines_page::pick_advanced(&mut ui, "Link machines…");
     ui.wait_until("the second machine picker", |window, _, _| {
         is_visible(window, "link-to")
     });
@@ -783,7 +782,7 @@ fn the_view_scrolls_under_the_pages_scrollbar() {
         rows.iter().all(|&y| y > top + quarter),
         "the bar's thumb near the view's top, scrolled to its foot: rows {rows:?} in {view:?}"
     );
-    ui.click("machines-sync");
+    super::machines_page::pick_advanced(&mut ui, "Copy settings…");
     ui.settle();
     let panel = ui.bounds_of("machine-inspector");
     assert!(
@@ -833,6 +832,8 @@ fn a_full_tray_clears_the_controls_with_an_inspector() {
 fn toolbar_panels_open_in_view() {
     let local = FakeDaemon::start(linking());
     let _bridge = FakeBridge::set_up(&local, TOKEN);
+    // The panel opens before this machine's devices and the code are there.
+    local.hold(Answers::DeviceLists);
     let remote = FakeDaemon::start(linking());
     let mut ui = open_machines(
         "graph-panels",
@@ -843,6 +844,12 @@ fn toolbar_panels_open_in_view() {
     );
     ui.wait_until("the graph", |window, _, _| is_visible(window, node("box")));
     ui.click("machines-pair");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(is_visible(window, "machine-inspector"), "the panel");
+        assert!(window.try_find("pairing-qr-local").is_none(), "no code yet");
+    });
+    local.release(Answers::DeviceLists);
     ui.wait_until("pairing", |window, _, _| {
         window.try_find("pairing-qr-local").is_some()
     });
@@ -860,7 +867,7 @@ fn toolbar_panels_open_in_view() {
         );
     };
     in_view(&mut ui, "pairing-qr-local");
-    ui.click("machines-sync");
+    super::machines_page::pick_advanced(&mut ui, "Copy settings…");
     ui.wait_until("sync", |window, _, _| {
         window.try_find("machine-picker-from").is_some()
     });

@@ -780,7 +780,7 @@ fn selection_of(inspected: &Inspected, mesh: &Mesh) -> Option<Selection<Item>> {
             token.clone(),
         ))),
         Inspected::Clients(machine) => Some(Selection::Node(Item::MoreClients(machine.clone()))),
-        Inspected::AddMachine | Inspected::Sync => None,
+        Inspected::AddMachine | Inspected::SetUp(_) | Inspected::Sync => None,
     }
 }
 

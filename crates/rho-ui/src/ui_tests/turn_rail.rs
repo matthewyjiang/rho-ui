@@ -402,7 +402,8 @@ fn a_turn_not_loaded_is_gone_to_once_it_is() {
 
 /// Turned off in Settings, the rail is gone from the open session at once,
 /// and the commands still go from turn to turn. In a window with no gutter
-/// for it, it leaves clicks to the transcript.
+/// for it, it leaves clicks to the transcript, and on a phone's page it
+/// isn't drawn, as the text starts right there.
 #[test]
 fn the_rail_is_there_only_when_wanted_and_takes_clicks_only_with_room() {
     let mut ui = start("rail-off");
@@ -422,15 +423,23 @@ fn the_rail_is_there_only_when_wanted_and_takes_clicks_only_with_room() {
     play(&mut ui);
     assert_landed(&mut ui, 11);
 
-    scale_window(&mut ui, 100, (700., 700.));
-    play(&mut ui);
-    let read = at(&mut ui);
-    let edge = ui.bounds_of("transcript");
-    let rail = ui.bounds_of("turn-rail");
-    for x in [4., 12.] {
-        click_at(&mut ui, point(edge.left() + px(x), rail.top() + px(4.)));
+    for (width, drawn) in [(760., true), (390., false)] {
+        scale_window(&mut ui, 100, (width, 700.));
         play(&mut ui);
-        assert_eq!(at(&mut ui), read);
+        let read = at(&mut ui);
+        let edge = ui.bounds_of("transcript").left();
+        let rail = ui.bounds_of("turn-rail");
+        for x in [4., 12.] {
+            click_at(&mut ui, point(edge + px(x), rail.top() + px(4.)));
+            play(&mut ui);
+            assert_eq!(at(&mut ui), read);
+        }
+        wheel(&mut ui, 40.);
+        ui.settle();
+        let from_edge = |x: f32| f64::from(edge) + f64::from(x);
+        let rows = f64::from(rail.top())..f64::from(rail.bottom());
+        let ticks = ui.drawn_rows(from_edge(1.), from_edge(4.)..from_edge(12.), rows);
+        assert_eq!(!ticks.is_empty(), drawn, "{width} wide");
     }
 }
 

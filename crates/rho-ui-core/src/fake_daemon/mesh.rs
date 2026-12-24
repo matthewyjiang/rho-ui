@@ -883,6 +883,25 @@ impl FakeDaemon {
         link(&a, &b, &online());
     }
 
+    /// Listens for others from now on, as when its bridge came up without
+    /// the call that asked for it hearing so.
+    pub fn listen_unheard(&self) {
+        let machine = self.mesh_machine();
+        let mut machine = lock(&machine);
+        machine.refusal = None;
+        machine.url = Some(format!("http://{}.fake:7777", machine.identity.name));
+    }
+
+    /// Unlinks this daemon's machine and `other`'s on both sides, as if a
+    /// person had.
+    pub fn unlink_from(&self, other: &Self) {
+        let (a, b) = (self.mesh_machine(), other.mesh_machine());
+        for (this, other) in [(&a, &b), (&b, &a)] {
+            let id = lock(other).identity.id.clone();
+            lock(this).links.retain(|kept| kept.identity.id != id);
+        }
+    }
+
     /// Shows the link with `other`'s machine as `state` and `path`, on
     /// both sides.
     pub fn set_link(&self, other: &Self, state: &LinkState, path: Option<LinkPath>) {
@@ -925,7 +944,8 @@ impl FakeDaemon {
         if grant.up_to.is_none() {
             wire = wire.up_to(rho_protocol::PermissionMode::Unknown);
         }
-        self.with_kept(other, |kept| kept.may_here = wire);
+        self.with_kept(other, |kept| kept.may_here = wire.clone());
+        other.with_kept(self, |kept| kept.may_there = wire);
     }
 
     /// Lists `other`'s machine as `name` from now on, as after the two

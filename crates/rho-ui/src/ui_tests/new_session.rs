@@ -217,6 +217,10 @@ fn a_pick_beside_a_half_typed_key_starts_no_message() {
         press(&mut ui, "sign-in-key");
         ui.act(|window, cx| window.input("sk-", cx));
         press(&mut ui, "title-project");
+        if page {
+            // A tap opens the project's card, which has the button.
+            press(&mut ui, "project-card-start");
+        }
         press(&mut ui, "project-local:/w/b");
         assert_eq!(message(&mut ui), "", "another project, page: {page}");
 

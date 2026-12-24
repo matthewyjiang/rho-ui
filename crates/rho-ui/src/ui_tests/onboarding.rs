@@ -348,6 +348,15 @@ fn a_remote_machine_sets_up_from_a_draft_with_a_key() {
             && !onboarding(cx, app, &MachineId::local())
     });
     shoot_at(&mut ui, "onboarding-provider-0", "providers");
+    // On a phone's page it fills the window, and would scroll under the
+    // button that opens the sidebar.
+    let mut wide = gpui_kit::Size::default();
+    ui.act(|window, _| wide = window.viewport_size());
+    scale_window(&mut ui, 100, (320., 568.));
+    ui.shot("providers-phone");
+    let (button, setup) = (ui.bounds_of("toggle-sidebar"), ui.bounds_of("onboarding"));
+    assert!(button.bottom() <= setup.top(), "{button:?} on {setup:?}");
+    scale_window(&mut ui, 100, (wide.width.into(), wide.height.into()));
 
     ui.act(|window, cx| window.click("onboarding-provider-0", cx));
     next(&mut ui);

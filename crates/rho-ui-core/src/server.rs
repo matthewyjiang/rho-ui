@@ -11,6 +11,7 @@ mod heartbeat;
 pub mod settings;
 mod state;
 mod stream;
+mod update;
 pub mod wire;
 mod ws;
 
@@ -22,6 +23,7 @@ use tokio::sync::watch;
 
 pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
+pub use self::update::{NoUpdate, ServerUpdate};
 use self::ws::{Frame, Unopened};
 use crate::{
     daemon::{handshake, DaemonError, Machine, Reach, Start},
@@ -43,9 +45,17 @@ pub const NO_KEY: &str =
     "This address is missing its key. Open the whole address that rho-ui serve \
                       printed when it last started.";
 
-/// Whether `why` is what a page is told whose token the server refused.
-pub fn refused_token(why: &str) -> bool {
-    [OLD_LINK, NO_KEY].contains(&why)
+/// What a page is told that a server of another version refuses.
+const UPDATED: &str = "Rho UI was updated. Reload this page.";
+
+/// What a page is told whose own address isn't the one its requests name to
+/// the server, as when a proxy in front puts another `Host` in.
+const CHANGED_HOST: &str = "A proxy in front of Rho UI changed the Host header. Set it to \
+                                pass Host on as the browser sent it, then reload this page.";
+
+/// Whether `why` is what a page is told that the server refused for good.
+pub fn refused_page(why: &str) -> bool {
+    [OLD_LINK, NO_KEY, UPDATED, CHANGED_HOST].contains(&why)
 }
 
 /// A machine reached through `rho-ui serve`.
@@ -55,6 +65,8 @@ pub struct ServerTarget {
     address: String,
     /// The token the server printed, which each WebSocket offers.
     token: String,
+    /// The page's rho-ui version, which the server compares with its own.
+    version: String,
     rho: String,
     /// The ssh host of the machine, when the server reaches a remote one
     /// for the browser; `None` for the server's own.
@@ -63,12 +75,17 @@ pub struct ServerTarget {
 
 impl ServerTarget {
     /// The machine of the server at `address`, an `http://` URL with no
-    /// path, as `http://127.0.0.1:8765`, which printed `token`. It runs the
-    /// program `rho` there.
-    pub fn new(address: impl Into<String>, token: impl Into<String>) -> Self {
+    /// path, as `http://127.0.0.1:8765`, which printed `token`, for a page
+    /// of rho-ui `version`. It runs the program `rho` there.
+    pub fn new(
+        address: impl Into<String>,
+        token: impl Into<String>,
+        version: impl Into<String>,
+    ) -> Self {
         Self {
             address: address.into(),
             token: token.into(),
+            version: version.into(),
             rho: "rho".to_owned(),
             machine: None,
         }
@@ -82,12 +99,82 @@ impl ServerTarget {
         self
     }
 
+    /// Whether it is the server's own machine, not one it reaches over ssh.
+    pub(crate) fn is_own(&self) -> bool {
+        self.machine.is_none()
+    }
+
+    /// Lists SSH aliases on the server, or signs in to the host selected
+    /// by [`Self::with_machine`], with the key the person just approved, if any.
+    ///
+    /// # Errors
+    ///
+    /// Returns the login problem or a failure to reach the server.
+    pub async fn ssh(
+        &self,
+        trust: Option<wire::HostKeyOffer>,
+    ) -> Result<Vec<String>, wire::SshProblem> {
+        use wire::SshProblem;
+
+        let link = self.link();
+        let url = link.url(wire::SSH, &[]);
+        let target = link.target;
+        let failed = |error: serde_json::Error| SshProblem::Failed(error.to_string());
+        let ask = async move {
+            let (mut send, mut receive) =
+                Box::pin(ws::open(&url, &target)).await.map_err(|why| {
+                    match target.refused(why) {
+                        DaemonError::Offline(_) => SshProblem::Offline,
+                        error => SshProblem::Failed(error.to_string()),
+                    }
+                })?;
+            send.send_text(&serde_json::to_string(&trust).map_err(failed)?)
+                .await
+                .map_err(|_| SshProblem::Offline)?;
+            let Some(Frame::Text(json)) = receive.recv().await else {
+                return Err(SshProblem::Offline);
+            };
+            serde_json::from_str(&json).map_err(failed)?
+        };
+        on_io(async move {
+            within(crate::connection::CONNECT_TIMEOUT, ask)
+                .await
+                .unwrap_or(Err(SshProblem::Offline))
+        })
+        .await
+        .map_err(|_| SshProblem::Offline)?
+    }
+
     /// Runs `rho` on the machine to start its daemon: a name looked up on
     /// the server's PATH, or a path.
     #[must_use]
     pub fn with_rho(mut self, rho: impl Into<String>) -> Self {
         self.rho = rho.into();
         self
+    }
+
+    /// The subprotocols each WebSocket to it offers.
+    fn protocols(&self) -> [String; 2] {
+        [
+            wire::token_protocol(&self.token),
+            wire::version_protocol(&self.version),
+        ]
+    }
+
+    /// Why a WebSocket that opens for any page of the server's didn't.
+    fn refused(&self, error: Unopened) -> DaemonError {
+        DaemonError::Unreachable(
+            match error {
+                Unopened::Away(why) => {
+                    return DaemonError::Offline(format!("couldn't reach rho-ui serve: {why}"));
+                }
+                Unopened::Page(why) => why,
+                Unopened::Updated(_) => UPDATED,
+                Unopened::Refused(_) if self.token.is_empty() => NO_KEY,
+                Unopened::Refused(_) => OLD_LINK,
+            }
+            .to_owned(),
+        )
     }
 
     /// The `rho` program it runs on the machine; see [`Self::with_rho`].
@@ -111,7 +198,8 @@ impl ServerTarget {
 #[derive(Clone, Debug)]
 pub struct ServerLink {
     target: Arc<ServerTarget>,
-    /// The heartbeat of the daemon connection it came from, if it did.
+    /// The heartbeat of the daemon connection it came from, or its own
+    /// ([`Self::watched`]).
     pulse: Option<Arc<Pulse>>,
 }
 
@@ -134,7 +222,7 @@ impl ServerLink {
     }
 
     /// This link with a heartbeat of its own, which beats while anything
-    /// holds it: for a connection to the daemon.
+    /// holds it: for a connection to the daemon, or a script with no deadline.
     pub(crate) fn watched(&self) -> Self {
         Self {
             target: Arc::clone(&self.target),
@@ -194,28 +282,24 @@ impl ServerLink {
     ///
     /// The script's WebSocket is its own: a lost network can leave it dead,
     /// yet open, while the daemon's recovers. So without a deadline it ends
-    /// once the daemon connection this link came from stalls. A link that
-    /// came from none waits on ([`ServerTarget::link`]).
+    /// once this link's heartbeat stalls or ends. A link without one waits on
+    /// ([`ServerTarget::link`]).
     pub(crate) async fn script(
         &self,
         input: Vec<u8>,
         deadline: Option<Duration>,
+        on_restart: wire::OnRestart,
     ) -> Result<Vec<u8>, ScriptError> {
-        let url = self.url(wire::SCRIPT, &[]);
-        let token = self.target.token.clone();
+        let query: &[_] = match on_restart {
+            wire::OnRestart::Waits => &[],
+            wire::OnRestart::Ends => &[("on_restart", "ends")],
+        };
+        let url = self.url(wire::SCRIPT, query);
+        let target = Arc::clone(&self.target);
         let ran = async move {
-            let (mut send, mut receive) = ws::open(&url, &token).await.map_err(|error| {
-                ScriptError::Session(match error {
-                    Unopened::Away(why) => {
-                        DaemonError::Offline(format!("couldn't reach rho-ui serve: {why}"))
-                    }
-                    // It runs a script for any page with its token.
-                    Unopened::Refused(_) => {
-                        let why = if token.is_empty() { NO_KEY } else { OLD_LINK };
-                        DaemonError::Unreachable(why.to_owned())
-                    }
-                })
-            })?;
+            let (mut send, mut receive) = ws::open(&url, &target)
+                .await
+                .map_err(|error| ScriptError::Session(target.refused(error)))?;
             // It says how a script ended, so without that the link went.
             let gone = || {
                 let why = "the connection to rho-ui serve closed".to_owned();
@@ -258,14 +342,14 @@ impl ServerLink {
             }
             Err(gone())
         };
-        let stalls = self.stalls();
+        let watched = self.pulse.clone().map(|pulse| (pulse.watch(), pulse));
         let lost = async move {
-            let Some(mut stalls) = stalls else {
+            let Some((mut stalls, pulse)) = watched else {
                 return pending().await;
             };
             // Any change: a stall may end before this is polled.
             if stalls.borrow().is_none() {
-                let _ = stalls.changed().await;
+                select(pin!(stalls.changed()), pin!(pulse.lost())).await;
             }
         };
         let ran = async move {
@@ -288,7 +372,7 @@ impl ServerLink {
     /// Whether the server can't be reached now.
     async fn is_away(&self) -> bool {
         let url = self.url(wire::PULSE, &[]);
-        let opened = Box::pin(ws::open(&url, &self.target.token)).await;
+        let opened = Box::pin(ws::open(&url, &self.target)).await;
         matches!(opened, Err(Unopened::Away(_)))
     }
 
@@ -298,7 +382,7 @@ impl ServerLink {
     /// network.
     pub(crate) async fn socket(&self, socket: &str) -> Result<Monitored<WsStream>, DaemonError> {
         let url = self.url(wire::SOCKET, &[("path", socket)]);
-        let (send, receive) = ws::open(&url, &self.target.token).await.map_err(|error| {
+        let (send, receive) = ws::open(&url, &self.target).await.map_err(|error| {
             let why = format!(
                 "couldn't reach Rho's socket {socket} through {}: {error}",
                 self.name()
@@ -306,6 +390,8 @@ impl ServerLink {
             match error {
                 Unopened::Away(_) => DaemonError::Offline(why),
                 Unopened::Refused(_) => DaemonError::Unreachable(why),
+                Unopened::Page(why) => DaemonError::Unreachable(why.to_owned()),
+                Unopened::Updated(_) => DaemonError::Unreachable(UPDATED.to_owned()),
             }
         })?;
         let pulse = self
@@ -364,7 +450,9 @@ pub(crate) async fn connect(
     };
     let (client, notifications, hello, setup) = match reached.await {
         // The link failed under the script or the handshake.
-        Err(DaemonError::Unreachable(why)) if server.is_lost() || server.is_away().await => {
+        Err(DaemonError::Unreachable(why) | DaemonError::NotRunning(why))
+            if server.is_lost() || server.is_away().await =>
+        {
             return Err(DaemonError::Offline(why));
         }
         reached => reached?,

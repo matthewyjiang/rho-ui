@@ -1,13 +1,16 @@
-//! rho-ui's own settings: light or dark and the theme for each, UI scale, fonts, whether scrolling
-//! glides, which sessions send desktop notifications, whether the sidebar
-//! warns of a development build, the machines it connects to, and the
+//! rho-ui's own settings: light or dark and the theme for each, UI scale,
+//! fonts, whether scrolling glides, which sessions send desktop
+//! notifications, whether the sidebar warns of a development build, which
+//! experimental features it offers, the machines it connects to, and the
 //! forge CLIs' programs on each. They live in `settings` in rho-ui's config
 //! folder ([`AppDir::Config`]: by default `~/.config/rho-ui`), one
 //! `key = value` per line. In a browser they are that file on the server's
 //! machine, as `rho-ui serve` shares it. The look applies to GPUI Kit's
 //! theme; the app follows the machines.
 
+use std::collections::HashSet;
 use std::fmt::Display;
+use std::future::Future;
 #[cfg(not(target_family = "wasm"))]
 use std::io;
 #[cfg(not(target_family = "wasm"))]
@@ -26,6 +29,7 @@ use rho_ui_core::{BridgeAddress, Daemon, HookTrust, LocalNetwork};
 
 use crate::{
     attention::Call,
+    experimental::{Feature, FEATURES},
     keys::mac_keys,
     machine_icon::MachineIcon,
     machines::{MachineId, Reach, RemoteMachine, LOCAL},
@@ -377,6 +381,8 @@ pub(crate) struct Settings {
     /// Whether the sidebar warns where Rho or rho-ui is a development build
     /// ([`crate::machines::Fit::Unordered`]).
     pub(crate) warn_other_builds: bool,
+    /// The keys of the [`FEATURES`] switched on; see [`Self::is_on`].
+    experimental: HashSet<&'static str>,
     /// What the sidebar calls this machine.
     pub(crate) local_label: SharedString,
     /// The icon chosen for this machine; `None` shows
@@ -431,6 +437,7 @@ impl Default for Settings {
             ui_font: DEFAULT_UI_FONT.into(),
             code_font: DEFAULT_CODE_FONT.into(),
             warn_other_builds: true,
+            experimental: HashSet::new(),
             local_label: LOCAL.into(),
             local_icon: None,
             local_clone_folder: String::new(),
@@ -546,6 +553,35 @@ impl Settings {
     #[cfg(target_family = "wasm")]
     pub(crate) fn shared(file: SettingsFile, writer: StateWriter) -> Self {
         Self::from_file(file, Saved::Server(writer))
+    }
+
+    /// Waits until the server has answered every change a page made, of the
+    /// settings or the state database ([`StateWriter::synced`]).
+    pub(crate) fn synced(cx: &App) -> impl Future<Output = ()> + use<> {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
+        #[cfg(target_family = "wasm")]
+        let writer = match &cx.global::<Self>().saved {
+            Saved::Server(writer) => Some(writer.clone()),
+            Saved::Nowhere => None,
+        };
+        async move {
+            #[cfg(target_family = "wasm")]
+            if let Some(writer) = writer {
+                writer.synced().await;
+            }
+        }
+    }
+
+    /// Whether a page changed settings that its server may not have saved.
+    pub(crate) fn changes_unsaved(cx: &App) -> bool {
+        #[cfg(not(target_family = "wasm"))]
+        let _ = cx;
+        #[cfg(target_family = "wasm")]
+        if let Saved::Server(writer) = &cx.global::<Self>().saved {
+            return !writer.saved_settings();
+        }
+        false
     }
 
     /// Whether the page changed a setting after the `heard` changes that
@@ -705,6 +741,21 @@ impl Settings {
         cx.refresh_windows();
     }
 
+    /// Whether the user switched the experimental `feature` on.
+    pub(crate) fn is_on(&self, feature: &Feature) -> bool {
+        self.experimental.contains(feature.key)
+    }
+
+    /// Switches the experimental `feature` on.
+    pub(crate) fn switch_on(&mut self, feature: &Feature) {
+        self.experimental.insert(feature.key);
+    }
+
+    /// Switches the experimental `feature` off.
+    pub(crate) fn switch_off(&mut self, feature: &Feature) {
+        self.experimental.remove(feature.key);
+    }
+
     /// The icon `machine` shows: the one chosen, else its default.
     pub(crate) fn icon(&self, machine: &MachineId) -> MachineIcon {
         let chosen = if machine.is_local() {
@@ -730,8 +781,8 @@ impl Settings {
     /// machine `machine.<id>.label`, how it is reached (`.ssh` and `.rho`,
     /// or `.bridge` and `.trusted`), `.clone_folder` and `.<program>`;
     /// `local.icon` and `machine.<id>.icon` once one is chosen, and
-    /// `local.trust_project_hooks` and `machine.<id>.trust_project_hooks`
-    /// while on.
+    /// `experimental.<key>`, `local.trust_project_hooks` and
+    /// `machine.<id>.trust_project_hooks` while on.
     fn to_text(&self) -> String {
         let mut text = String::new();
         let mut line = |key: &str, value: &dyn Display| write_line(&mut text, key, value);
@@ -747,6 +798,11 @@ impl Settings {
         line("ui_font", &self.ui_font);
         line("code_font", &self.code_font);
         line("warn_other_builds", &self.warn_other_builds);
+        for feature in FEATURES {
+            if self.is_on(feature) {
+                line(&format!("experimental.{}", feature.key), &true);
+            }
+        }
         line("local.label", &self.local_label);
         line("local.clone_folder", &self.local_clone_folder);
         if let Some(icon) = self.local_icon {
@@ -1014,7 +1070,14 @@ fn parse(text: &str) -> Settings {
             "local.trust_project_hooks" => settings.local_hook_trust = (value == "true").into(),
             "local.clone_folder" => value.clone_into(&mut settings.local_clone_folder),
             key => {
-                if let Some((id, field)) = key
+                if let Some(key) = key.strip_prefix("experimental.") {
+                    let feature = FEATURES.iter().find(|feature| feature.key == key);
+                    match (feature, value) {
+                        (Some(feature), "true") => settings.switch_on(feature),
+                        (Some(feature), "false") => settings.switch_off(feature),
+                        _ => {}
+                    }
+                } else if let Some((id, field)) = key
                     .strip_prefix("machine.")
                     .and_then(|rest| rest.rsplit_once('.'))
                 {
@@ -1115,6 +1178,30 @@ mod tests {
         assert_eq!(settings.dark_theme, themes::DEFAULT_DARK);
         assert_eq!(parse("ui_scale = 133").ui_scale, UiScale::default());
         assert_eq!(parse("appearance = sepia").appearance, Appearance::Dark);
+    }
+
+    /// Only what is on is written, off takes its line out, and the line of a
+    /// feature that left Experimental, or isn't there yet, changes nothing
+    /// and stays for the version that knows it.
+    #[test]
+    fn an_experimental_switch_is_a_line_while_on() {
+        const FILE: &str = "experimental.kiro = true\nexperimental.gone = true\n\
+                            experimental.devin = maybe\n";
+        let mut settings = parse(FILE);
+        assert_eq!(settings.experimental, HashSet::from(["kiro"]));
+        assert_eq!(
+            parse(&settings.to_text()).experimental,
+            settings.experimental
+        );
+        let was = settings.to_text();
+        settings.switch_off(FEATURES[0]);
+        assert_eq!(
+            with_changes(FILE, &was, &settings.to_text()),
+            "experimental.gone = true\nexperimental.devin = maybe\n"
+        );
+        // Of two lines, the last counts.
+        let twice = parse("experimental.kiro = true\nexperimental.kiro = false\n");
+        assert!(!twice.is_on(FEATURES[0]));
     }
 
     #[test]

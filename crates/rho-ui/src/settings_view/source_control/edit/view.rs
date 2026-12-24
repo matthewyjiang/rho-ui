@@ -20,9 +20,10 @@ use gpui_kit::{
 };
 use rho_ui_core::{forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer};
 
-use super::{ForgeForm, Phase, Row, LABEL_REMS};
+use super::{ForgeForm, Row, LABEL_REMS};
 use crate::design::{problem_line, space};
-use crate::settings_view::configured::form::{alerted, lined, refused, Lines};
+use crate::settings_view::configured::form::{alerted, lined, Lines};
+use crate::settings_view::{exit, settle};
 use crate::window_fit::Room;
 
 /// Rho's page on what an adapter is and how to write one.
@@ -95,7 +96,7 @@ fn said(problem: &ForgeProblem, draft: &ForgeDraft, place: &str) -> String {
 
 impl ForgeForm {
     fn saving(&self) -> bool {
-        matches!(self.phase, Phase::Saving)
+        self.saves.is_busy()
     }
 
     /// The host, and what serves it, where that is a choice.
@@ -258,9 +259,8 @@ impl ForgeForm {
                 Button::new("forge-cancel")
                     .outline()
                     .label("Cancel")
-                    .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = cancel.update(cx, |this, cx| this.cancel(window, cx));
+                        let _ = cancel.update(cx, |this, cx| exit::cancel(this, window, cx));
                     }),
             )
             .child(
@@ -270,7 +270,7 @@ impl ForgeForm {
                     .loading(saving)
                     .disabled(saving)
                     .on_click(move |_, window, cx| {
-                        let _ = submit.update(cx, |this, cx| this.submit(window, cx));
+                        let _ = submit.update(cx, |this, cx| settle::save(this, window, cx));
                     }),
             )
     }
@@ -333,10 +333,6 @@ impl Render for ForgeForm {
         let warning = self.warning(&draft);
         let warning =
             warning.map(|text| alerted("forge-warning", AlertVariant::Warning, None, text));
-        let refusal = match &self.phase {
-            Phase::Editing(Some(why)) => Some(refused("forge-refused", why)),
-            _ => None,
-        };
         v_flex()
             .id("forge-form")
             .test_support()
@@ -344,7 +340,7 @@ impl Render for ForgeForm {
             .child(form)
             .children(variables)
             .children(warning)
-            .children(refusal)
+            .children(self.saves.alert("forge-refused"))
             .child(self.footer(cx))
     }
 }

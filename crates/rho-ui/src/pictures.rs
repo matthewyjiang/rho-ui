@@ -128,7 +128,6 @@ enum Source {
 
 /// What a view of web pictures keeps besides its pictures.
 struct Web {
-    machine: MachineId,
     /// Its PR's forge, once [`Pictures::set_site`] says: until then none
     /// is fetched, nor counted.
     site: Option<Site>,
@@ -143,6 +142,8 @@ struct Web {
 /// machine's `gh` signs in there.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Site {
+    /// The machine that fetches them.
+    pub(crate) machine: MachineId,
     pub(crate) host: String,
     pub(crate) signing: Signing,
 }
@@ -193,11 +194,9 @@ impl Pictures {
         Self::new(Source::Files(place), workspaces)
     }
 
-    /// Pictures from the web, fetched on `machine`. They wait for
-    /// [`Self::set_site`].
-    pub(crate) fn web(machine: MachineId, workspaces: Entity<Workspaces>) -> Self {
+    /// Pictures from the web. They wait for [`Self::set_site`].
+    pub(crate) fn web(workspaces: Entity<Workspaces>) -> Self {
         let web = Web {
-            machine,
             site: None,
             admitted: HashSet::new(),
             decoded: 0,
@@ -331,6 +330,29 @@ impl Pictures {
         }
     }
 
+    /// The picture at `src` in text `entry` was read, but doesn't decode. One
+    /// from the web may load whole the next time.
+    fn refuse(&mut self, entry: usize, src: &str, cx: &mut Context<'_, Self>) {
+        let Some(load) = self.loads.get_mut(&(entry, src.to_owned())) else {
+            return;
+        };
+        let Load::Read(preview) = load else {
+            return;
+        };
+        let why = "Its image data doesn't decode.".into();
+        *load = match &mut self.source {
+            Source::Files(_) => Load::Failed(why),
+            Source::Web(web) => {
+                // What `fetch` counted: a still, as a GIF with no frame
+                // that decodes was never read.
+                let (width, height) = preview.pixels();
+                web.decoded -= u64::from(width) * u64::from(height) * 4;
+                Load::Unread(why)
+            }
+        };
+        cx.emit(PictureRead { entry });
+    }
+
     /// Moves the pictures along by `added` entries, put before the first
     /// as older history loads.
     pub(crate) fn prepend(&mut self, added: usize) {
@@ -387,7 +409,7 @@ impl Pictures {
             Source::Files(place) => (&place.machine, Job::File(place.path.clone())),
             Source::Web(web) => match &web.site {
                 Some(site) => (
-                    &web.machine,
+                    &site.machine,
                     Job::Web(site.clone(), WEB_DECODED - web.decoded),
                 ),
                 None => return,
@@ -1029,6 +1051,8 @@ impl Plugin {
             Load::Read(preview) => {
                 let (widest, aspect) = wanted.room(preview.pixels(), window);
                 let image = preview.image();
+                let (pictures, entry, src) =
+                    (self.pictures.clone(), self.entry, wanted.src.clone());
                 let shown = div()
                     .w_full()
                     .max_w(widest)
@@ -1036,7 +1060,14 @@ impl Plugin {
                     .rounded(theme.radius)
                     .overflow_hidden()
                     .child(
-                        decoded::near(move || {
+                        decoded::near(move |window, cx| {
+                            if decoded::fails(&image, window, cx) {
+                                // Once this frame is drawn, as its row's
+                                // height changes.
+                                cx.defer(move |cx| {
+                                    pictures.update(cx, |it, cx| it.refuse(entry, &src, cx));
+                                });
+                            }
                             decoded::playing(&image, |img| img).into_any_element()
                         })
                         .size_full(),

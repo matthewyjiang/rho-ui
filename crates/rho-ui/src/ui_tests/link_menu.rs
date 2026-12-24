@@ -181,7 +181,7 @@ fn menu(ui: &mut Harness) -> Vec<String> {
 }
 
 /// How many notices the window shows.
-fn notices(ui: &mut Harness) -> usize {
+pub(super) fn notices(ui: &mut Harness) -> usize {
     ui.frame();
     read(ui, |window, cx| window.notifications(cx).len())
 }
@@ -393,9 +393,8 @@ fn a_page_downloads_a_sessions_files() {
     saved(&mut ui, 1, "report.pdf", &report);
 
     let pdf = repo.join("docs/report.pdf");
-    let over = u64::try_from(crate::pictures::FILE_LIMIT).unwrap() + 1;
     let file = std::fs::OpenOptions::new().write(true).open(&pdf);
-    file.unwrap().set_len(over).unwrap();
+    file.unwrap().set_len(crate::download::LIMIT + 1).unwrap();
     download_fails(&mut ui, reply);
     ui.shot("over");
     std::fs::remove_file(&pdf).unwrap();

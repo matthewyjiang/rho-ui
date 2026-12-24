@@ -1,5 +1,6 @@
 //! How a server's row stands: a change on its way or that failed first,
-//! then its configuration, then how a session found it ([`Found`]).
+//! then its configuration, then a key that a save cut short left it
+//! without, then how a session found it ([`Found`]).
 
 use rho_ui_core::{
     ConfiguredMcpServer, Enablement, McpSave, McpSeenOutcome, McpServerSeen,
@@ -7,7 +8,7 @@ use rho_ui_core::{
 };
 
 use crate::{
-    configured::{ChangeState, McpChange, Outcome},
+    configured::{ChangeState, Lack, Lacking, McpChange, Outcome},
     settings_view::Mark,
 };
 
@@ -87,11 +88,15 @@ fn seen_standing(seen: &McpServerSeen) -> Option<Standing> {
         ),
         McpSeenOutcome::NeedsSecret { missing } => {
             let names: Vec<&str> = missing.iter().map(|slot| slot.name.as_str()).collect();
-            Standing::needs_key(Some(format!("No stored value for {}.", names.join(", "))))
+            Standing::needs_key(Some(no_value(&names)))
         }
         McpSeenOutcome::NeedsLogin => Standing::needs_sign_in(),
         _ => return None,
     })
+}
+
+fn no_value(names: &[&str]) -> String {
+    format!("No stored value for {}.", names.join(", "))
 }
 
 /// How a row's server stands, and why, when that needs saying.
@@ -145,6 +150,25 @@ impl Standing {
         }
     }
 
+    /// Lacks the keys `lacking`, or may, which its save cut short.
+    fn lacks(lacking: &Lacking) -> Self {
+        let of = |lack| {
+            let names = lacking.iter().filter(move |(_, it)| **it == lack);
+            names.map(|(name, _)| name.as_str()).collect::<Vec<_>>()
+        };
+        let gone = of(Lack::Gone);
+        if !gone.is_empty() {
+            return Self::needs_key(Some(no_value(&gone)));
+        }
+        let unsure = of(Lack::Unsure).join(", ");
+        Self {
+            text: "May need a key".to_owned(),
+            ..Self::needs_key(Some(format!(
+                "The connection dropped before Rho said whether {unsure} is stored."
+            )))
+        }
+    }
+
     /// Without why: what a session says is how to sign in elsewhere,
     /// which the row's Sign in does here.
     fn needs_sign_in() -> Self {
@@ -156,11 +180,13 @@ impl Standing {
 }
 
 /// How `server` stands: a change on its way or that failed first, then its
-/// configuration, then how a session `found` it.
+/// configuration, then the keys a save left it `lacking`, then how a session
+/// `found` it.
 pub(super) fn standing(
     server: &ConfiguredMcpServer,
     found: Option<Found<'_>>,
     change: Option<&ChangeState<McpChange>>,
+    lacking: &Lacking,
 ) -> Standing {
     match change {
         Some(ChangeState::Busy(change)) => {
@@ -193,6 +219,10 @@ pub(super) fn standing(
     }
     if !server.enabled {
         return Standing::plain(Mark::Off, "Disabled", None);
+    }
+    // A session on screen started before.
+    if !lacking.is_empty() {
+        return Standing::lacks(lacking);
     }
     found.map_or_else(Standing::enabled, Found::standing)
 }

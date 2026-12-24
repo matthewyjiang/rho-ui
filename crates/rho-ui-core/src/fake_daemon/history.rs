@@ -5,7 +5,7 @@
 use std::ops::Range;
 
 use rho_protocol::methods::{HistoryEvent, ReplayWindow, SessionHistoryResponse};
-use rho_protocol::{EntryId, ErrorCode, RpcError, StreamEvent};
+use rho_protocol::{EntryId, ErrorCode, RpcError, SessionEvent, StreamEvent, ToolCallId};
 
 /// Whether the fake answers `rho/session/history`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +79,27 @@ fn fitting(
     first
 }
 
+/// Whether `sent` is of `call`.
+pub(super) fn is_call(sent: &StreamEvent, call: &ToolCallId) -> bool {
+    matches!(&sent.event, SessionEvent::ToolCall(update) if update.id == *call)
+}
+
+/// The one of `entries` that holds `call`.
+fn holding(
+    conversation: &[StreamEvent],
+    entries: &[(Range<usize>, EntryId)],
+    call: &ToolCallId,
+) -> usize {
+    entries
+        .iter()
+        .position(|(range, _)| {
+            conversation[range.clone()]
+                .iter()
+                .any(|sent| is_call(sent, call))
+        })
+        .expect("the call it opens at is saved")
+}
+
 /// Where a replay of the saved `conversation` starts, for an attach the
 /// stream can't tail.
 pub(super) enum SavedStart {
@@ -95,12 +116,13 @@ pub(super) enum SavedStart {
 }
 
 /// Where an attach after `after_entry`, if any, with `window`, if any,
-/// replays the saved `conversation` from.
+/// replays the saved `conversation` from. A window starts at the call given
+/// with it, if one is, rather than where its bytes put it.
 pub(super) fn saved_start(
     conversation: &[StreamEvent],
     unmarked: Option<&EntryId>,
     after_entry: Option<&EntryId>,
-    window: Option<&ReplayWindow>,
+    window: Option<(&ReplayWindow, Option<&ToolCallId>)>,
 ) -> SavedStart {
     let resumed = after_entry.and_then(|entry| {
         conversation
@@ -111,9 +133,11 @@ pub(super) fn saved_start(
     });
     resumed.unwrap_or_else(|| {
         let entries = saved_entries(conversation, unmarked);
-        let first = window.map_or(0, |window| {
-            fitting(conversation, &entries, window.max_bytes)
-        });
+        let first = match window {
+            Some((_, Some(call))) => holding(conversation, &entries, call),
+            Some((window, None)) => fitting(conversation, &entries, window.max_bytes),
+            None => 0,
+        };
         match first.checked_sub(1) {
             Some(before) => SavedStart::Reset {
                 at: entries[first].0.start,

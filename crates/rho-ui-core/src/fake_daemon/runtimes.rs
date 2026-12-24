@@ -11,20 +11,22 @@
 //!   is not installed ([`ANTIGRAVITY_UNAVAILABLE`]), lists no models, and opens no
 //!   session. Devin follows, on the models its last session offered
 //!   ([`DEVIN_MODELS`]), as rho lists them once a run saw them, with its
-//!   options ([`super::runtime_options`]).
+//!   options ([`super::runtime_options`]). Kiro is last, on models of the
+//!   fake's own ([`KIRO_MODELS`]), with its effort ([`KIRO_EFFORT`]).
 //!   With [`super::Script::claude_code`] [`ClaudeCode::Missing`], Claude
 //!   Code is unavailable from the start, and with [`super::Script::devin`]
 //!   [`DevinOptions::Missing`] Devin is. Each lists the permission modes
 //!   rho 3.27 says a session on it takes ([`takes`]), though the fake opens
 //!   one on Claude Code in any.
-//! - A session on Claude Code, Antigravity or Devin runs as the runtime's
-//!   built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
-//!   [`DEVIN_AGENT`]), on its
+//! - A session on Claude Code, Antigravity, Devin or Kiro runs as the
+//!   runtime's built-in agent ([`CLAUDE_AGENT`], [`ANTIGRAVITY_AGENT`],
+//!   [`DEVIN_AGENT`], [`KIRO_AGENT`]), on its
 //!   default model, with the reasoning it runs at, which rho can't change
 //!   ([`SessionCapability::ModelSettings`]), the modes it takes, and no
 //!   fast mode or commands. It offers only the model it runs, named by its
 //!   id, as rho's does; an Antigravity session opens on agy's own `default`.
-//!   Devin runs in Bypass alone, and Antigravity in Plan or Bypass: a
+//!   Devin runs in Bypass alone, Antigravity in Plan or Bypass, and Kiro in
+//!   those or Supervised: a
 //!   session opens on one only in a mode it runs in, asked for or the
 //!   config's `behavior.permission_mode`, and rho refuses a switch to Devin
 //!   from any other mode ([`ErrorCode::PermissionModeUnsupported`]). Its
@@ -46,8 +48,9 @@ use rho_protocol::{
     },
     AgentRuntime, ClientEnvironment, ContentBlock, DaemonFeature, EngineUnsupported, ErrorCode,
     JobState, RpcError, RuntimeInfo, RuntimeInstall, RuntimeInstallResponse, RuntimeListResponse,
-    RuntimeModels, SessionCapability, SessionCapabilityStatus, SessionChange, SessionEvent,
-    SessionId, TurnError, TurnErrorKind, TurnOutcome,
+    RuntimeModels, RuntimeOption, RuntimeOptionValue, SeenRuntimeOptions, SessionCapability,
+    SessionCapabilityStatus, SessionChange, SessionEvent, SessionId, TurnError, TurnErrorKind,
+    TurnOutcome,
 };
 
 use super::{DevinOptions, FakeDaemon, FakeSession, Settings, StartedRuntimes, State, Turn};
@@ -254,6 +257,30 @@ pub fn devin_model(name: &str) -> ModelRef {
     }
 }
 
+/// The provider Kiro's models are named under.
+pub const KIRO_PROVIDER: &str = "kiro";
+
+/// The built-in agent a Kiro session runs as: the runtime's name.
+pub const KIRO_AGENT: &str = "kiro";
+
+/// Kiro's models, `(model, label)`, its default first: made up, as nobody
+/// has run rho on real Kiro.
+pub const KIRO_MODELS: [(&str, &str); 2] =
+    [("auto", "Auto"), ("claude-opus-5.6", "Claude Opus 5.6")];
+
+/// Kiro's effort option as `rho/runtime/list` lists it: its id, its name,
+/// its values, its default.
+pub const KIRO_EFFORT: (&str, &str, [&str; 3], &str) =
+    ("effortLevel", "Effort", ["low", "medium", "high"], "medium");
+
+/// Kiro's model `name`.
+pub fn kiro_model(name: &str) -> ModelRef {
+    ModelRef {
+        provider: KIRO_PROVIDER.to_owned(),
+        model: name.to_owned(),
+    }
+}
+
 /// Claude Code's model `name`.
 pub fn claude_model(name: &str) -> ModelRef {
     ModelRef {
@@ -294,6 +321,7 @@ fn built_in_agent(runtime: AgentRuntime) -> Option<&'static str> {
         AgentRuntime::ClaudeCli => Some(CLAUDE_AGENT),
         AgentRuntime::Antigravity => Some(ANTIGRAVITY_AGENT),
         AgentRuntime::Devin => Some(DEVIN_AGENT),
+        AgentRuntime::Kiro => Some(KIRO_AGENT),
         _ => None,
     }
 }
@@ -305,15 +333,17 @@ fn model_provider(runtime: AgentRuntime) -> Option<&'static str> {
         AgentRuntime::ClaudeCli => Some(CLAUDE_PROVIDER),
         AgentRuntime::Antigravity => Some(ANTIGRAVITY_PROVIDER),
         AgentRuntime::Devin => Some(DEVIN_PROVIDER),
+        AgentRuntime::Kiro => Some(KIRO_PROVIDER),
         _ => None,
     }
 }
 
 /// The runtimes whose built-in agent a session may run as.
-const AGENT_RUNTIMES: [AgentRuntime; 3] = [
+const AGENT_RUNTIMES: [AgentRuntime; 4] = [
     AgentRuntime::ClaudeCli,
     AgentRuntime::Antigravity,
     AgentRuntime::Devin,
+    AgentRuntime::Kiro,
 ];
 
 /// The runtime that runs `model`: the agent's whose provider names it,
@@ -343,6 +373,7 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
         AgentRuntime::ClaudeCli => Some(claude_default()),
         AgentRuntime::Antigravity => Some(antigravity_model("default")),
         AgentRuntime::Devin => Some(devin_model(DEVIN_MODELS[0].0)),
+        AgentRuntime::Kiro => Some(kiro_model(KIRO_MODELS[0].0)),
         _ => None,
     }
 }
@@ -355,7 +386,7 @@ fn opening_model(runtime: AgentRuntime) -> Option<ModelRef> {
 pub(super) fn takes(runtime: AgentRuntime) -> Vec<PermissionMode> {
     use PermissionMode::{AllowEdits, Auto, Bypass, Plan, Supervised};
     match runtime {
-        AgentRuntime::ClaudeCli => vec![Plan, Supervised, Bypass],
+        AgentRuntime::ClaudeCli | AgentRuntime::Kiro => vec![Plan, Supervised, Bypass],
         AgentRuntime::Antigravity => vec![Plan, Bypass],
         AgentRuntime::Devin => vec![Bypass],
         _ => vec![Plan, Supervised, AllowEdits, Auto, Bypass],
@@ -435,6 +466,7 @@ fn runtime_list(
         claude,
         antigravity,
         devin_info,
+        kiro_info(),
     ];
     RuntimeListResponse::new(
         runtimes
@@ -445,6 +477,31 @@ fn runtime_list(
             })
             .collect(),
     )
+}
+
+/// Kiro as `rho/runtime/list` lists it once a run on it showed its models
+/// and its effort: a preview, installed.
+fn kiro_info() -> RuntimeInfo {
+    // 2026-01-01, as the fake's saved sessions; rho-ui reads none.
+    let seen_at = 1_767_225_600;
+    let models = RuntimeModels::LastSeen {
+        models: KIRO_MODELS
+            .iter()
+            .map(|(name, label)| ModelChoice {
+                model: kiro_model(name),
+                label: (*label).to_owned(),
+                reasoning: None,
+            })
+            .collect(),
+        default: kiro_model(KIRO_MODELS[0].0),
+        seen_at,
+    };
+    let (id, name, values, default) = KIRO_EFFORT;
+    let values = values.map(|value| RuntimeOptionValue::new(value, value));
+    let effort = RuntimeOption::new(id, name, values.to_vec(), default);
+    RuntimeInfo::new(AgentRuntime::Kiro, None, models)
+        .with_preview(true)
+        .with_options(SeenRuntimeOptions::new(vec![effort], seen_at))
 }
 
 /// Every capability, in the order the `engine` event lists them, as rho's.
@@ -514,6 +571,7 @@ macro_rules! agent_reasons {
 agent_reasons!(claude_code_reason, "Claude Code");
 agent_reasons!(antigravity_reason, "Antigravity");
 agent_reasons!(devin_reason, "Devin");
+agent_reasons!(kiro_reason, "Kiro");
 
 /// Why a session `engine` runs can't do `capability`, for a person, as the
 /// `engine` event and the refusal say it; `None` when it can.
@@ -522,6 +580,9 @@ pub fn unavailable(engine: AgentRuntime, capability: SessionCapability) -> Optio
         AgentRuntime::ClaudeCli => claude_code_reason(capability),
         AgentRuntime::Antigravity => antigravity_reason(capability),
         AgentRuntime::Devin => devin_reason(capability),
+        // Kiro reads one between its steps.
+        AgentRuntime::Kiro if capability == SessionCapability::Steer => None,
+        AgentRuntime::Kiro => kiro_reason(capability),
         AgentRuntime::Rho if capability == SessionCapability::RuntimeOptions => {
             Some("rho's own loop takes no runtime options")
         }
@@ -757,7 +818,14 @@ impl State {
         let missing = self.claude_missing(environment);
         let install =
             matches!(self.claude_adapter, ClaudeAdapter::Missing(_)).then_some(CLAUDE_INSTALL);
-        Ok(runtime_list(self.antigravity, self.devin, missing, install))
+        let mut listed = runtime_list(self.antigravity, self.devin, missing, install);
+        if !self.config.lists_auto() {
+            let rho = (listed.runtimes.iter_mut()).find(|info| info.runtime == AgentRuntime::Rho);
+            if let Some(modes) = rho.and_then(|info| info.permission_modes.as_mut()) {
+                modes.retain(|mode| *mode != PermissionMode::Auto);
+            }
+        }
+        Ok(listed)
     }
 
     /// Why a client of `environment` can't run Claude Code, if it can't.

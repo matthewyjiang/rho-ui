@@ -4,7 +4,13 @@
 //! basic catalog.
 
 use gpui_kit::component::message_scroller::MessageScrollerState;
-use rho_ui_core::{fake_daemon::surface::REFUSED_EVENT, surface::Target};
+use gpui_kit::{
+    point, InputEvent as _, KeyDownEvent, Keystroke, ListOffset, MouseMoveEvent, Point,
+    ScrollDelta, ScrollEvent,
+};
+use rho_ui_core::{
+    fake_daemon::surface::REFUSED_EVENT, session_list::LiveSession, surface::Target,
+};
 use serde_json::json;
 
 use super::*;
@@ -60,11 +66,11 @@ fn scroll(
 /// until the form's check passes, and while a number field holds text
 /// that is not a number, which stays out of the data model. What the user
 /// types and picks reaches the session with the button's event. The form
-/// stays in the transcript, usable, after its turn folds; a later call
-/// that changes it changes its controls, and it says so once the session
+/// stays in the transcript and reopens when its turn ends;
+/// a later call changes it and lets it send again. It says so once the session
 /// refuses an action from it.
 #[test]
-fn a_form_sends_what_the_user_entered_and_stays_usable() {
+fn a_form_sends_once_until_the_turn_ends_or_the_form_changes() {
     let mut ui = Harness::start("surface-form", Script::default());
     let (name, deploy) = (control("deploy", "name"), control("deploy", "deploy"));
     new_session_with(&mut ui, "ui");
@@ -149,20 +155,34 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
         !is_visible(window, "step-1") && is_visible(window, name.clone())
     });
 
+    ui.act(|window, _| assert!(is_enabled(window, &deploy)));
     widen(&mut ui, &session);
+    ui.wait_until("the answer receipt", |window, _, _| {
+        window.find(deploy.clone()).label() == Some("Deploy, sent")
+    });
+    let cancel = control("deploy", "cancel");
+    ui.act(|window, _| {
+        assert!(!is_enabled(window, &deploy));
+        assert!(!is_enabled(window, &cancel));
+    });
+    shots(&mut ui, "sent");
+    refuse_answer(&mut ui, &session);
+}
 
-    // The form takes no action while one is on its way.
+/// A fresh call reopens the buttons, but the session can close the form.
+fn refuse_answer(ui: &mut Harness, session: &SessionId) {
+    ui.send("widen");
     let refuse = control("deploy", "stale");
-    ui.wait_until("the second action answered", |window, _, _| {
+    ui.wait_until("a fresh set of choices", |window, _, _| {
         is_enabled(window, &refuse)
     });
     ui.act(|window, cx| window.click(refuse.clone(), cx));
     ui.wait_for_daemon("the refused action", |fake| {
-        fake.surface_actions(&session).len() == 3
+        fake.surface_actions(session).len() == 3
     });
     let names: Vec<_> = ui
         .fake()
-        .surface_actions(&session)
+        .surface_actions(session)
         .iter()
         .map(|sent| sent.action["action"]["name"].clone())
         .collect();
@@ -172,6 +192,7 @@ fn a_form_sends_what_the_user_entered_and_stays_usable() {
     ui.wait_until("the form to say it is out of date", |window, _, _| {
         is_drawn(window, &stale)
     });
+    let deploy = control("deploy", "deploy");
     ui.act(|window, _| {
         assert!(
             !is_enabled(window, &deploy),
@@ -220,6 +241,325 @@ fn a_button_that_sends_no_input_works_while_a_number_is_invalid() {
     let sent = ui.fake().surface_actions(&session).remove(0);
     assert_eq!(sent.action["action"]["name"], "plain");
     assert_eq!(sent.data_model, None);
+}
+
+/// Runs `act`, then draws the next frame as the app does: only the views that
+/// changed, where [`Harness::frame`] draws them all. Returns how many
+/// callers had asked for that frame.
+fn next_frame(ui: &mut Harness, act: impl FnOnce(&mut Window, &mut App)) -> usize {
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            act(window, cx);
+            window.simulate_next_frame(cx)
+        })
+        .expect("window is open")
+}
+
+/// Moves the pointer to `position`.
+fn point_at(ui: &mut Harness, position: Point<Pixels>) {
+    let to = MouseMoveEvent {
+        position,
+        ..MouseMoveEvent::default()
+    };
+    next_frame(ui, |window, cx| {
+        window.dispatch_event(to.to_platform_input(), cx);
+    });
+}
+
+/// Rests the pointer at `position` until nothing asks for another frame.
+fn rest_at(ui: &mut Harness, position: Point<Pixels>) {
+    point_at(ui, position);
+    ui.poll(
+        WAIT,
+        "the window at rest",
+        |ui| {
+            ui.cx.advance_clock(Duration::from_millis(16));
+            next_frame(ui, |_, _| ()) == 0
+        },
+        Harness::labels_seen,
+    );
+}
+
+/// Turns the wheel by `delta` at `position`, where the pointer is.
+fn wheel(ui: &mut Harness, position: Point<Pixels>, delta: ScrollDelta) {
+    let turn = ScrollEvent {
+        position,
+        delta,
+        ..ScrollEvent::default()
+    };
+    next_frame(ui, |window, cx| {
+        window.dispatch_event(turn.to_platform_input(), cx);
+    });
+}
+
+/// Presses at `position`, where the pointer is.
+fn press(ui: &mut Harness, position: Point<Pixels>) {
+    ui.act(|window, cx| {
+        window.pointer_down(position, MouseButton::Left, cx);
+        window.pointer_up(position, MouseButton::Left, cx);
+    });
+}
+
+/// Draws frames until the wheel's turn has brought button `id` to
+/// `position`, however long it glides for. Each frame has a turn by `run_on`
+/// of its own, as the system sends them after a touchpad's swipe.
+fn wait_for_button_at(
+    ui: &mut Harness,
+    id: &SharedString,
+    position: Point<Pixels>,
+    run_on: Option<ScrollDelta>,
+) {
+    ui.poll(
+        WAIT,
+        "the button under the pointer",
+        |ui| {
+            match run_on {
+                Some(delta) => wheel(ui, position, delta),
+                None => {
+                    next_frame(ui, |_, _| ());
+                }
+            }
+            ui.bounds_of(id.clone()).contains(&position)
+        },
+        Harness::labels_seen,
+    );
+}
+
+/// Opens a session with the gallery, at the transcript's end.
+fn gallery_at_end(ui: &mut Harness) {
+    new_session_with(ui, "gallery");
+    let plain = control("gallery", "plain");
+    ui.wait_until("the button", |window, _, _| is_enabled(window, &plain));
+    ui.wait_for_session("the turn to finish", |session| {
+        session.state() == &RunState::Idle
+    });
+    // Past the turn's fold.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    scroll_to_end(ui);
+}
+
+/// The session on screen.
+fn shown(ui: &mut Harness) -> LiveSession {
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).live()
+    })
+}
+
+/// Presses at `position`, on button `id`, and asserts that nothing was sent
+/// and that the window says so.
+#[track_caller]
+fn press_misses(ui: &mut Harness, id: &SharedString, position: Point<Pixels>) {
+    assert!(ui.bounds_of(id.clone()).contains(&position));
+    press(ui, position);
+    ui.act(|window, cx| {
+        let told = window.notifications(cx).len();
+        assert_eq!(told, 1, "it says nothing was sent");
+        assert!(is_enabled(window, id), "an answer would lock it");
+        window.clear_notifications(cx);
+    });
+}
+
+/// Presses at `position`, and waits for the session's one action.
+fn press_counts(ui: &mut Harness, position: Point<Pixels>) {
+    press(ui, position);
+    let session = ui.session().id().clone();
+    ui.wait_for_daemon("the one action", |fake| {
+        fake.surface_actions(&session).len() == 1
+    });
+}
+
+/// A button that slides under the resting pointer by itself takes no press
+/// until the pointer moves, even right after a wheel step: one elsewhere, which
+/// leaves the session as it was drawn, one that scrolled, one that still
+/// glides at the transcript's end, and one another session was opened on.
+#[test]
+fn a_press_misses_a_button_that_came_by_itself_after_a_wheel_step() {
+    let mut ui = Harness::start("surface-slide", Script::default());
+    replied(&mut ui);
+    let other = shown(&mut ui);
+    gallery_at_end(&mut ui);
+    // The button slides to where it is a little above the end.
+    let mut near = ListOffset::default();
+    scroll(&mut ui, |scroller, _| near = scroller.logical_scroll_top());
+    near.offset_in_item -= px(60.);
+    let slide = |ui: &mut Harness| {
+        scroll(ui, |scroller, cx| {
+            scroller.scroll_to_offset(near, cx);
+        });
+    };
+    slide(&mut ui);
+    let plain = control("gallery", "plain");
+    let spot = ui.bounds_of(plain.clone()).center();
+    let sidebar = ui.bounds_of("sidebar").center();
+    let step = ScrollDelta::Pixels(point(px(0.), px(-10.)));
+    for over in [sidebar, spot] {
+        scroll_to_top(&mut ui);
+        rest_at(&mut ui, over);
+        wheel(&mut ui, over, step);
+        point_at(&mut ui, spot);
+        assert!(!ui.bounds_of(plain.clone()).contains(&spot));
+        slide(&mut ui);
+        // A hand's tremor is still at rest.
+        press_misses(&mut ui, &plain, spot + point(px(1.), px(1.)));
+    }
+
+    let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
+    let come = move |cx: &mut App| {
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(near, cx));
+    };
+    scroll_to_end(&mut ui);
+    rest_at(&mut ui, spot);
+    // Short, as the transcript corrects a frame's step that is longer than
+    // what it lays out past the view, and with it the slide.
+    wheel(&mut ui, spot, ScrollDelta::Lines(point(0., -10.)));
+    assert!(!ui.bounds_of(plain.clone()).contains(&spot));
+    let after_the_step = come.clone();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            // Before that frame is drawn.
+            cx.defer(after_the_step);
+        })
+        .expect("window is open");
+    press_misses(&mut ui, &plain, spot);
+
+    // It comes while the other session is shown.
+    scroll_to_top(&mut ui);
+    rest_at(&mut ui, spot);
+    let gallery = shown(&mut ui);
+    let app = ui.app.clone();
+    let open = |session: LiveSession, window: &mut Window, cx: &mut App| {
+        app.update(cx, |app, cx| {
+            let LiveSession { id, cwd, .. } = session;
+            app.open_session(id, cwd, None, Kind::Session, window, cx);
+        });
+    };
+    next_frame(&mut ui, |window, cx| {
+        let step = ScrollEvent {
+            position: spot,
+            delta: step,
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(step.to_platform_input(), cx);
+        open(other, window, cx);
+    });
+    rest_at(&mut ui, spot);
+    ui.cx.update(come);
+    next_frame(&mut ui, |window, cx| open(gallery, window, cx));
+    press_misses(&mut ui, &plain, spot);
+
+    let aimed = spot + point(px(8.), px(0.));
+    point_at(&mut ui, aimed);
+    press_counts(&mut ui, aimed);
+}
+
+/// A button the wheel brings under the resting pointer takes a press there,
+/// while the step still glides, and as a touchpad's swipe runs on.
+#[test]
+fn a_press_counts_on_a_button_the_wheel_brought() {
+    let mut ui = Harness::start("surface-wheel", Script::default());
+    let far = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    let notches = ScrollDelta::Lines(point(0., -200.));
+    let swipe = ScrollDelta::Pixels(point(px(0.), px(-20.)));
+    for (turn, run_on) in [(far, None), (notches, None), (swipe, Some(swipe))] {
+        // Its answer locks the button for the rest of the session.
+        gallery_at_end(&mut ui);
+        let plain = control("gallery", "plain");
+        let spot = ui.bounds_of(plain.clone()).center();
+        scroll_to_top(&mut ui);
+        rest_at(&mut ui, spot);
+        assert!(!ui.bounds_of(plain.clone()).contains(&spot));
+        wheel(&mut ui, spot, turn);
+        wait_for_button_at(&mut ui, &plain, spot, run_on);
+        press_counts(&mut ui, spot);
+    }
+}
+
+/// So does one in a dialog that scrolls, but not one that Tab brings there, or
+/// the window's new size as the wheel turns at the dialog's end.
+#[test]
+fn a_press_counts_on_a_button_the_wheel_brought_in_a_dialog() {
+    let mut ui = Harness::start("surface-wheel-dialog", Script::default());
+    gallery_at_end(&mut ui);
+    let confirm = control("gallery", "confirm");
+    let mut middle = Point::default();
+    ui.act(|window, cx| {
+        middle = Bounds::new(middle, window.viewport_size()).center();
+        window.click(control("gallery", "modal"), cx);
+    });
+    ui.wait_until("the modal", |window, _, _| is_drawn(window, &confirm));
+    // Past the dialog's fade in.
+    ui.cx.advance_clock(Duration::from_secs(1));
+    let turn = |lines| ScrollDelta::Lines(point(0., lines));
+
+    rest_at(&mut ui, middle);
+    wheel(&mut ui, middle, turn(-200.));
+    rest_at(&mut ui, middle);
+    let spot = ui.bounds_of(confirm.clone()).center();
+    let away = |ui: &mut Harness| {
+        rest_at(ui, middle);
+        wheel(ui, middle, turn(200.));
+        rest_at(ui, spot);
+        assert!(!ui.bounds_of(confirm.clone()).contains(&spot));
+    };
+
+    away(&mut ui);
+    let tab = KeyDownEvent {
+        keystroke: Keystroke::parse("tab").expect("a key"),
+        is_held: false,
+        prefer_character_input: false,
+    };
+    ui.poll(
+        WAIT,
+        "Tab to reach the button",
+        |ui| {
+            // One more step, which has nothing left to scroll.
+            wheel(ui, spot, ScrollDelta::Pixels(point(px(0.), px(10.))));
+            next_frame(ui, |window, cx| {
+                window.dispatch_event(tab.clone().to_platform_input(), cx);
+            });
+            ui.bounds_of(confirm.clone()).contains(&spot)
+        },
+        Harness::labels_seen,
+    );
+    press_misses(&mut ui, &confirm, spot);
+
+    away(&mut ui);
+    wheel(&mut ui, spot, turn(-200.));
+    rest_at(&mut ui, middle);
+    let resize = |window: &mut Window, cx: &mut App, width| {
+        window.resize(size(px(width), px(800.)));
+        window.bounds_changed(cx);
+    };
+    ui.act(|window, cx| resize(window, cx, 1400.));
+    let there = ui.bounds_of(confirm.clone()).center();
+    ui.act(|window, cx| resize(window, cx, 1200.));
+    rest_at(&mut ui, there);
+    assert!(!ui.bounds_of(confirm.clone()).contains(&there));
+    next_frame(&mut ui, |window, cx| {
+        let turn = ScrollEvent {
+            position: there,
+            delta: turn(-200.),
+            ..ScrollEvent::default()
+        };
+        window.dispatch_event(turn.to_platform_input(), cx);
+        resize(window, cx, 1400.);
+        // A test's window forgets where the pointer is as its size changes.
+        let back = MouseMoveEvent {
+            position: there,
+            ..MouseMoveEvent::default()
+        };
+        window.dispatch_event(back.to_platform_input(), cx);
+    });
+    press_misses(&mut ui, &confirm, there);
+    ui.act(|window, cx| resize(window, cx, 1200.));
+
+    away(&mut ui);
+    wheel(&mut ui, spot, turn(-200.));
+    wait_for_button_at(&mut ui, &confirm, spot, None);
+    press_counts(&mut ui, spot);
 }
 
 /// Sends the prompt "widen", whose call raises the form's replicas to 20

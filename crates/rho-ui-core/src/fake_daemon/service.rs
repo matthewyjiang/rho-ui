@@ -163,6 +163,12 @@ impl Fake {
         self.closed.send_replace(());
     }
 
+    /// Waits while a test holds [`Answers::EntryWrites`].
+    async fn entry_write(&self) -> Result<(), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::EntryWrites).arrive();
+        hold::released(wait).await
+    }
+
     /// Drops every connection without a word, nor an answer to what it was
     /// asked; no client follows a session any more.
     pub(super) fn crash(&self) {
@@ -220,7 +226,7 @@ impl State {
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
-            .filter(|(id, _)| !self.unlisted.contains(*id))
+            .filter(|(id, _)| !self.unlisted.contains(*id) && !self.folderless.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
         saved.sort_by_key(|(_, session)| std::cmp::Reverse(session.updated_at));
@@ -1330,31 +1336,9 @@ impl Service for Fake {
         if state.ended_work == super::ended::EndedWork::Kept {
             features.insert(DaemonFeature::EndedBackground);
         }
-        if state.host.methods != HostMethods::Missing {
-            features.insert(DaemonFeature::Host);
-            features.insert(DaemonFeature::HostFs);
-            features.insert(DaemonFeature::HostGit);
-            features.insert(DaemonFeature::HostForge);
-            features.insert(DaemonFeature::DaemonUpdate);
-            if state.host.check.is_some() {
-                features.insert(DaemonFeature::DaemonUpdateCheck);
-            }
-        }
-        if matches!(
-            state.host.methods,
-            HostMethods::Served | HostMethods::NoForges | HostMethods::ShellAlone
-        ) {
-            features.insert(DaemonFeature::HostShell);
-        }
-        if state.host.methods == HostMethods::Served {
-            features.insert(DaemonFeature::Forges);
-        }
-        if matches!(
-            state.host.methods,
-            HostMethods::Served | HostMethods::NoForges
-        ) {
-            features.insert(DaemonFeature::HostStreamQueuedReads);
-            features.insert(DaemonFeature::HostShellForeground);
+        state.host.methods.add_features(&mut features);
+        if state.host.methods != HostMethods::Missing && state.host.check.is_some() {
+            features.insert(DaemonFeature::DaemonUpdateCheck);
         }
         if state.devices.methods != DeviceMethods::Missing {
             features.insert(DaemonFeature::Devices);
@@ -2212,7 +2196,9 @@ impl Service for Fake {
         params: SessionSeenParams,
     ) -> Result<SessionSeenResponse, RpcError> {
         let mut state = self.lock();
-        let seen = &mut state.session(&params.session)?.seen;
+        let session = state.session(&params.session)?;
+        session.sights += 1;
+        let seen = &mut session.seen;
         if let Some(ended) = seen.turn_ended_at_ms.filter(|_| seen.ended_unseen()) {
             seen.seen_at_ms = Some(unix_ms(SystemTime::now()).max(ended));
         }
@@ -2659,12 +2645,17 @@ impl Service for Fake {
     }
 
     async fn list_jobs(&self) -> JobListResponse {
+        let wait = self.lock().answer_holds.of(Answers::JobLists).arrive();
+        // Its connection is closing if the daemon stopped meanwhile.
+        let _ = hold::released(wait).await;
         let mut state = self.lock();
         state.job_lists += 1;
         job_list(&state)
     }
 
     async fn watch_jobs(&self) -> Option<JobWatch> {
+        let wait = self.lock().answer_holds.of(Answers::JobLists).arrive();
+        let _ = hold::released(wait).await;
         let mut state = self.lock();
         if state.job_pushes == JobLists::Polled {
             return None;
@@ -2882,6 +2873,7 @@ impl SettingsService for Fake {
         &self,
         params: ConfigTableSetParams,
     ) -> Result<ConfigTableSetResponse, RpcError> {
+        self.entry_write().await?;
         let revision = self.lock().config_files.set_table(params)?;
         Ok(ConfigTableSetResponse::new(revision))
     }
@@ -2912,6 +2904,7 @@ impl SettingsService for Fake {
         &self,
         params: HooksConfigSetParams,
     ) -> Result<HooksConfigSetResponse, RpcError> {
+        self.entry_write().await?;
         let revision = self.lock().hooks_files.set_config(&params)?;
         Ok(HooksConfigSetResponse::new(revision))
     }
@@ -2995,6 +2988,8 @@ impl SettingsService for Fake {
         &self,
         params: rho_protocol::SkillsFileSetParams,
     ) -> Result<rho_protocol::SkillsFileSetResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SkillWrites).arrive();
+        hold::released(wait).await?;
         self.lock().skills.set(params)
     }
 
@@ -3170,7 +3165,7 @@ impl SettingsService for Fake {
         &self,
         params: McpSecretSetParams,
     ) -> Result<McpSecretSetResponse, RpcError> {
-        self.lock().set_mcp_secret(params)?;
+        self.mcp_write(|state| state.set_mcp_secret(params)).await?;
         Ok(McpSecretSetResponse::default())
     }
 
@@ -3178,9 +3173,10 @@ impl SettingsService for Fake {
         &self,
         params: McpSecretDeleteParams,
     ) -> Result<McpSecretDeleteResponse, RpcError> {
-        Ok(McpSecretDeleteResponse::new(
-            self.lock().delete_mcp_secret(params),
-        ))
+        let deleted = self
+            .mcp_write(|state| Ok(state.delete_mcp_secret(params)))
+            .await?;
+        Ok(McpSecretDeleteResponse::new(deleted))
     }
 
     async fn mcp_probe(&self, params: McpProbeParams) -> Result<McpProbeResponse, RpcError> {
@@ -3220,7 +3216,10 @@ impl SettingsService for Fake {
         &self,
         params: McpConfigSetParams,
     ) -> Result<McpConfigSetResponse, RpcError> {
-        let revision = self.lock().secrets.set_mcp(params)?;
+        self.entry_write().await?;
+        let revision = self
+            .mcp_write(|state| state.secrets.set_mcp(params))
+            .await?;
         Ok(McpConfigSetResponse::new(revision))
     }
 }

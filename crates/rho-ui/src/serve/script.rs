@@ -5,40 +5,55 @@
 use std::process::{ExitStatus, Stdio};
 
 use axum::{
-    extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
-        Query,
-    },
+    extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use rho_ui_core::{
     platform,
-    server::wire::{Ending, ScriptEnd},
+    server::wire::{Ending, OnRestart, ScriptEnd},
 };
+use serde::Deserialize;
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
     process::{Child, Command},
 };
 
+use super::update::Count;
+
 /// How much of stdout one message carries at most. The client gathers it
 /// all, so this only bounds a message: 64 KiB, as a pipe holds on Linux.
 const CHUNK: usize = 64 * 1024;
 
-pub(crate) async fn open(Query(at): Query<super::At>, upgrade: WebSocketUpgrade) -> Response {
-    upgrade.on_upgrade(move |socket| run(socket, at.machine))
+/// Where a script runs, and what a restart does about it, from the query.
+#[derive(Deserialize)]
+pub(crate) struct Asked {
+    #[serde(flatten)]
+    at: super::At,
+    #[serde(default)]
+    on_restart: OnRestart,
 }
 
-/// Reads the script's input, runs it here or on the remote machine at ssh
-/// host `machine`, and sends what it prints and how it ended. The client
-/// closing the WebSocket first kills the script.
-async fn run(socket: WebSocket, machine: Option<String>) {
+/// Runs the script the client sends.
+pub(super) fn open(asked: Asked, upgrade: WebSocketUpgrade, scripts: Count) -> Response {
+    upgrade.on_upgrade(async move |socket| run(socket, asked, &scripts).await)
+}
+
+/// Reads the script's input, runs it where `asked` says, and sends what it
+/// prints and how it ended. The client closing the WebSocket first kills the
+/// script. It is one of `scripts` while it runs, if a restart waits for it.
+async fn run(socket: WebSocket, asked: Asked, scripts: &Count) {
     let (mut send, mut receive) = socket.split();
     let Some(Ok(Message::Binary(input))) = receive.next().await else {
         return;
     };
+    // Not before: a client may open the WebSocket and send nothing.
+    let _running = match asked.on_restart {
+        OnRestart::Waits => Some(scripts.one()),
+        OnRestart::Ends => None,
+    };
     let ran = async {
-        match machine {
+        match asked.at.machine {
             None => run_here(&input, &mut send).await,
             Some(host) => run_there(&host, input.to_vec(), &mut send).await,
         }

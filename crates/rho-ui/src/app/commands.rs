@@ -13,9 +13,10 @@ use gpui_kit::{Action, App, AppContext as _, Context, ParentElement as _, Styled
 
 use super::{Pane, RhoApp};
 use crate::right_panel::{OpenSurface, Surface};
+use crate::title_bar::ProjectCard;
 use crate::{
     FilterSessions, FindInTranscript, FocusPrompt, GoBack, NewLead, NewSession, NextTurn,
-    OpenSettings, PreviousTurn, SearchSessions, ToggleRightPanel, ToggleSidebar,
+    OpenSettings, PreviousTurn, SearchSessions, ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 impl RhoApp {
@@ -34,6 +35,18 @@ impl RhoApp {
                 Pane::Session(view) => view.read(cx).has_prompt(),
                 Pane::Empty => false,
             }
+    }
+
+    /// Opens the card of the title bar's projects for the keyboard, or
+    /// closes it.
+    pub(super) fn show_project(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        if let Some(card) = ProjectCard::on_screen(cx) {
+            self.uncover(window, cx);
+            card.update(cx, |card, cx| card.toggle(window, cx));
+        }
     }
 
     /// Opens `surface` in the right panel, shown if it was hidden, for the
@@ -66,6 +79,9 @@ impl RhoApp {
             commands.push(("Find in transcript", Box::new(FindInTranscript)));
             commands.push(("Previous turn", Box::new(PreviousTurn)));
             commands.push(("Next turn", Box::new(NextTurn)));
+        }
+        if ProjectCard::on_screen(cx).is_some() {
+            commands.push(("Show project", Box::new(ShowProject)));
         }
         if self.has_prompt(cx) {
             commands.push(("Focus prompt", Box::new(FocusPrompt)));

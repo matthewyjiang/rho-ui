@@ -35,11 +35,13 @@ use rho_ui_core::{
     ModelChoice, ModelOptions, ModelRef, ProviderEntry, Runtime,
 };
 
-use super::{code_actions, message_style, rule_line, small_text, Action, ActionHandler, Ix};
+use super::{
+    centered_line, code_actions, message_style, rule_line, small_text, Action, ActionHandler, Ix,
+};
 use crate::design::space;
 use crate::previews::Previews;
 use crate::work::Disclosure;
-use crate::{link_menu, logos, path_links::PathLinks, usage};
+use crate::{link_menu, logos, path_links::PathLinks, usage, window_fit::Room};
 
 /// The least of a side a narrow pane keeps: its mark (12 px), the gap
 /// after it (4 px), and 20 px for the start of its name, a letter or two
@@ -322,6 +324,7 @@ pub(super) struct Notice<'a> {
     pub(super) again: Option<&'a ModelRef>,
     /// The paths and links the session mentions, as its replies link them.
     pub(super) links: &'a Entity<PathLinks>,
+    pub(super) room: Room,
     pub(super) act: &'a ActionHandler,
     pub(super) retry: &'a HandoffRetry,
 }
@@ -332,12 +335,17 @@ impl Notice<'_> {
         let theme = cx.theme();
         let (labels, moves) = (self.labels, &self.handoff.moves);
         let icon = |icon: Lucide| Icon::new(icon).xsmall().flex_shrink_0().into_any_element();
+        // On a phone's page a label that doesn't fit one line takes more.
+        let words = |label: &Label| match self.room {
+            Room::Sides => label.line(),
+            Room::Page => label.wrapped(),
+        };
         // The rule, its label, and what shows under it.
         let (line, label, under) = match &self.handoff.state {
             HandoffState::Running => {
                 let label = labels.moved("Handing off", moves);
                 let mark = Spinner::new().xsmall().into_any_element();
-                let line = rule_line(mark, label.line(), None, theme.muted_foreground);
+                let line = rule_line(mark, words(&label), None, theme.muted_foreground);
                 (line, label, Vec::new())
             }
             HandoffState::Done(counts) if moves.from.runtime != moves.to.runtime => {
@@ -348,7 +356,7 @@ impl Notice<'_> {
                 let toggle = self.summary.map(|_| self.summary_toggle(&id));
                 let line = rule_line(
                     icon(Lucide::ArrowRightLeft),
-                    label.line(),
+                    words(&label),
                     toggle,
                     theme.muted_foreground,
                 );
@@ -437,7 +445,7 @@ impl Notice<'_> {
             .w_full()
             .justify_center()
             .gap(space::SIBLING)
-            .child(div().min_w_0().truncate().child(format!(
+            .child(centered_line(self.room).child(format!(
                 "{} starts from a summary of the conversation above",
                 moves.to.runtime.map_or("Another runtime", Runtime::name)
             )))
@@ -503,7 +511,7 @@ impl Notice<'_> {
                 .gap_1()
                 .text_xs()
                 .child(Icon::new(Lucide::Shield).xsmall().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(why))
+                .child(centered_line(self.room).child(why))
                 .into_any_element(),
         )
     }

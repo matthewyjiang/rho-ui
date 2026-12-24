@@ -6,15 +6,15 @@ When you run Rho on more than one computer, you can **link** two of them. A link
 
 ![Two linked machines on the Machines page](/shots/machines-graph.webp)
 
-Adding a machine to Rho UI doesn't link it, and removing one doesn't unlink it. A link lets two machines reach each other, whether Rho UI runs or not.
+Adding a machine to Rho UI [offers to link it](./new-machine); removing one doesn't unlink it. A link lets two machines reach each other, whether Rho UI runs or not.
 
 ## Linking
 
-In **Settings → Machines**, **Link…** picks two machines, or drag from the ring on a machine's edge onto another. Rho UI first shows what each side's agents will be allowed to do.
+In **Settings → Machines**, **Advanced → Link machines…** picks two machines, or drag from the ring on a machine's edge onto another. Rho UI first shows what each side's agents will be allowed to do.
 
 ![What each machine may do, before linking](/shots/machines-link-preview.webp)
 
-- **Both machines must be in Rho UI and connected**, with a Rho that can link (see [Rho versions](./versions)). Until a connected machine's Rho can, the page is a list, without the graph or **Link…**.
+- **Both machines must be in Rho UI and connected**, with a Rho that can link (see [Rho versions](./versions)). Until a connected machine's Rho can, the page is a list, without the graph or **Link machines…**.
 - **Linking turns on each machine's bridge** on its Tailscale or NetBird address, unless it already listens. A machine with neither can't link until you connect it to one, or set its bridge up with `rho daemon bridge setup --http <address>`.
 - **Keep bridges on a network only your machines reach**, such as your tailnet: a machine trusts the bridge it dials to say which machine it is.
 - **Two machines link once.** While either still lists the other, linking again is refused.

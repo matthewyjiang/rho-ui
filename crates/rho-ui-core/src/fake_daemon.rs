@@ -476,7 +476,7 @@ pub use service::StreamPart;
 mod sessions;
 mod shell;
 mod skills;
-pub use skills::SkillMethods;
+pub use skills::{SkillMethods, SkillPlace};
 mod started;
 mod steers;
 pub mod surface;
@@ -511,12 +511,14 @@ use history::SavedStart;
 pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
-pub use host::{HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL};
+pub use host::{
+    HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL, RHO_WITHOUT_WRITE,
+};
 use listener::Listener;
 use mcp::FakeMcp;
 pub use mcp::{
-    McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO, MCP_INTRO_TEXT,
-    MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
+    McpFault, McpStartup, MCP_CHANGELOG, MCP_DOCS, MCP_GITHUB, MCP_GITHUB_SECRET, MCP_INTRO,
+    MCP_INTRO_TEXT, MCP_NOTES, MCP_QUERIES, MCP_REFUSED_SECRET, MCP_SEARCH, MCP_USER,
 };
 pub use mcp_login::{MCP_AUTHORIZE_URL, MCP_SIGN_IN_URL};
 pub use mcp_probe::{Probed, PROBE_TOOLS};
@@ -739,7 +741,8 @@ pub fn refused_start(cost: RestartCost) -> String {
 /// for tests that stand in a fake `rho` or the like. A handle written through
 /// this process would leak into the processes other tests spawn meanwhile,
 /// until they exec, and running the file then fails with "Text file busy"
-/// (ETXTBSY).
+/// (ETXTBSY). So does writing to a program that is running, so the new one
+/// is written beside `path` and renamed over it.
 ///
 /// # Panics
 ///
@@ -748,7 +751,10 @@ pub fn write_program(path: &Path, text: &str) {
     let status = std::process::Command::new("sh")
         .args([
             "-c",
-            r#"printf '%s' "$1" > "$2" && chmod 755 "$2""#,
+            r#"new=$2.$$
+printf '%s' "$1" > "$new" && chmod 755 "$new" && mv -f "$new" "$2" && exit
+rm -f "$new"
+exit 1"#,
             "sh",
             text,
         ])
@@ -1517,6 +1523,25 @@ impl FakeDaemon {
         self.service.lock().on_demand.history = pages;
     }
 
+    /// Has session `id` open at its call `call`, with what came before as
+    /// older history, however many bytes that leaves in the window.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or that has no call `call`: the
+    /// test has a bug.
+    pub fn open_from(&self, id: &str, call: &str) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        let call = ToolCallId::new(call);
+        let has_call = (session.history.iter()).any(|sent| history::is_call(sent, &call));
+        assert!(has_call, "session {id} has no call {call:?}");
+        session.opens_from = Some(call);
+    }
+
     /// The title session `id` has saved, if it has one.
     pub fn title(&self, id: &str) -> Option<String> {
         self.service.lock().sessions.get(id)?.title.clone()
@@ -1657,9 +1682,26 @@ impl FakeDaemon {
     /// daemon's machine, as on another machine: its git reads say it is
     /// its own project, on `main`, with `origin` at `origin_url`.
     pub fn add_repo(&self, dir: &Path, origin_url: &str) {
-        self.service.lock().repos.push(git::Checkout {
+        self.add_checkout(dir, dir, git::branch("main"), Some(origin_url));
+    }
+
+    /// [`Self::add_repo`], with `head` checked out, of the repository whose
+    /// main checkout is `project`, with or without an `origin`; put there
+    /// again, as it is now.
+    pub fn add_checkout(
+        &self,
+        dir: &Path,
+        project: &Path,
+        head: rho_protocol::GitHead,
+        origin: Option<&str>,
+    ) {
+        let mut state = self.service.lock();
+        state.repos.retain(|known| known.dir != dir);
+        state.repos.push(git::Checkout {
             dir: dir.to_path_buf(),
-            origin_url: origin_url.to_owned(),
+            project: project.to_path_buf(),
+            head,
+            origin_url: origin.map(str::to_owned),
         });
     }
 
@@ -1678,6 +1720,52 @@ impl FakeDaemon {
         for n in 0..rounds {
             tool_calls(session, n);
         }
+    }
+
+    /// Ends session `id`'s turn with a batch of `reads` parallel calls, as
+    /// rho replays one whose results came apart from their
+    /// calls: every call opens, then each result follows without naming its
+    /// call, saved as it comes. The turn's cancel stops the last.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn read_in_parallel(&self, id: &str, reads: usize) {
+        let mut state = self.service.lock();
+        let session = state
+            .sessions
+            .get_mut(id)
+            .unwrap_or_else(|| panic!("the fake daemon has no session {id}"));
+        let call = |n: usize| ToolCallId::new(format!("read-{n}"));
+        let shown = |n: usize, status| {
+            let path = format!("src/part_{n}.rs");
+            let header = ToolHeader::call("read_file", Some(path));
+            card(status, ToolFamily::FileCommand, header)
+        };
+        for n in 0..reads {
+            session.tool(
+                &call(n),
+                (&format!("read_file(src/part_{n}.rs)"), ToolKind::Read),
+                ToolStatus::InProgress,
+                Vec::new(),
+                shown(n, ToolStatus::InProgress),
+            );
+        }
+        for n in 0..reads.saturating_sub(1) {
+            session.publish(SessionEvent::tool_call(ToolCallUpdate {
+                id: call(n),
+                title: None,
+                kind: None,
+                status: Some(ToolStatus::Completed),
+                raw_input: None,
+                content: Some(vec![text(&"let part = whole.split();\n".repeat(40))]),
+                locations: None,
+                display: Some(shown(n, ToolStatus::Completed).into()),
+            }));
+            let _ = session.save();
+        }
+        session.cancelled(&call(reads.saturating_sub(1)));
+        session.end_turn(TurnOutcome::Cancelled, JobState::Cancelled);
     }
 
     /// Prompts session `id` with `prompt` as the session that started it
@@ -1796,6 +1884,15 @@ impl FakeDaemon {
             .sessions
             .get(id)
             .map_or_default(|session| session.seen)
+    }
+
+    /// How many times clients said a person saw session `id`, Done or not.
+    pub fn sights(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .map_or(0, |session| session.sights)
     }
 
     /// The mark session `id` has saved, if it has one.
@@ -2189,6 +2286,18 @@ impl FakeDaemon {
             .map_or_default(|session| session.surface_actions.clone())
     }
 
+    /// Has `session`'s events so far say no time, as an earlier rho's do.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session: the test has a bug.
+    pub fn forget_times(&self, session: &UiSessionId) {
+        let mut state = self.service.lock();
+        for sent in &mut state.session_mut(session).history {
+            sent.at = None;
+        }
+    }
+
     /// Unloads `session`, as rho's daemon does a while after nothing follows
     /// it: it loads again in a stream of its own, so attaching with a
     /// cursor from before replays all of it.
@@ -2305,9 +2414,9 @@ impl FakeDaemon {
     }
 
     /// Takes saved session `id`'s folder away, as with its drive: rho
-    /// leaves the session out of its lists, and keeps it.
+    /// leaves the session out of its lists, and keeps it and its job.
     pub fn take_folder(&self, id: &str) {
-        self.service.lock().unlisted.insert(id.to_owned());
+        self.service.lock().folderless.insert(id.to_owned());
     }
 
     /// Stops listing subagent `id`'s run in the job list, as rho does some
@@ -2820,6 +2929,8 @@ struct FakeSession {
     /// its job says: stamped as rho's are ([`Self::publish_as`],
     /// `rho/session/seen`).
     seen: rho_protocol::SessionSeen,
+    /// How many `rho/session/seen` it got.
+    sights: usize,
     /// Who is behind its turn, as its job says; `None` until
     /// [`FakeDaemon::set_prompted_by`] says, as a daemon before rho 3.28.
     prompted_by: Option<rho_protocol::PromptedBy>,
@@ -2840,6 +2951,9 @@ struct FakeSession {
     /// entries it marks in its stream, one per save, as `e{n}`. rho marks
     /// one per saved row; a client can't tell, as it compares none.
     saves: Vec<usize>,
+    /// The call a windowed reset starts at, if not where the window's bytes
+    /// put it ([`FakeDaemon::open_from`]).
+    opens_from: Option<ToolCallId>,
     /// The save the next event published marks: the latest turn's, until
     /// an event marks it.
     mark_next: Option<EntryId>,
@@ -2959,6 +3073,7 @@ impl FakeSession {
             held_started: Vec::new(),
             state: JobState::Idle,
             seen: rho_protocol::SessionSeen::default(),
+            sights: 0,
             prompted_by: None,
             queue: None,
             worktree: None,
@@ -2971,6 +3086,7 @@ impl FakeSession {
             publishers: Vec::new(),
             attaches: 0,
             hook_trust: None,
+            opens_from: None,
             tails: 0,
             resumes: 0,
             places: Places::Held,
@@ -3077,6 +3193,7 @@ impl FakeSession {
             // A window counts what is sent: deferred items as their
             // placeholders.
             let conversation: Vec<StreamEvent> = conversation.into_iter().map(thin).collect();
+            let window = window.map(|window| (window, self.opens_from.as_ref()));
             let start = history::saved_start(&conversation, unmarked.as_ref(), after_entry, window);
             let (replay, at) = match start {
                 SavedStart::After(entry, at) => {
@@ -4254,9 +4371,11 @@ struct State {
         tokio::sync::oneshot::Receiver<()>,
     )>,
     sessions: BTreeMap<String, FakeSession>,
-    /// The sessions rho keeps and leaves out of its lists: a subagent's,
-    /// some time after its run ended, and one whose folder isn't there now.
+    /// The subagents' sessions rho leaves out of its lists, some time after
+    /// their run ended.
     unlisted: BTreeSet<String>,
+    /// The saved sessions whose folder is gone.
+    folderless: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
     /// How many `rho/session/list_detailed` requests it got, each page and
@@ -4303,6 +4422,9 @@ struct State {
     session_holds: usize,
     /// The MCP servers `rho/mcp/probe` tested, in order.
     probes: Vec<Probed>,
+    /// The write of an MCP server or its secret to fail, by how many are
+    /// made before it.
+    mcp_fault: Option<(usize, McpFault)>,
     /// The upgrade `rho/daemon/status` reports.
     upgrade: Option<PendingUpgrade>,
     /// What `rho/daemon/status` says stopping or restarting would cut short.
@@ -4529,6 +4651,7 @@ impl State {
             delete_gate: None,
             sessions: seeded_sessions(&script),
             unlisted: BTreeSet::new(),
+            folderless: BTreeSet::new(),
             session_lists: script.session_lists,
             detailed_lists: 0,
             process_reads: 0,
@@ -4553,6 +4676,7 @@ impl State {
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),
+            mcp_fault: None,
             upgrade: None,
             in_progress: 0,
             clients: None,
@@ -4610,6 +4734,7 @@ impl State {
             restart_at_prompt: false,
             version: match script.host {
                 HostMethods::Served | HostMethods::ShellAlone => "9.9.9",
+                HostMethods::NoWrite => RHO_WITHOUT_WRITE,
                 HostMethods::NoForges => RHO_WITHOUT_FORGES,
                 HostMethods::NoShell => RHO_WITHOUT_SHELL,
                 HostMethods::Missing => OLDER_RHO,
@@ -4720,5 +4845,42 @@ impl State {
         self.sessions
             .get_mut(id.as_str())
             .ok_or_else(|| RpcError::new(ErrorCode::SessionNotFound, format!("no session {id}")))
+    }
+}
+
+// Linux alone: macOS and Windows have other rules for a running program.
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use std::{
+        io::{Read as _, Write as _},
+        process::{Command, Stdio},
+    };
+
+    /// Tests put another fake `rho` where the app may still run the last.
+    #[test]
+    fn a_running_program_is_written_over() {
+        let dir = tempfile::tempdir().expect("a folder");
+        // Not a script, which is only busy while it starts.
+        let program = dir.path().join("cat");
+        let copied = Command::new("cp").arg("/bin/cat").arg(&program).status();
+        assert!(copied.is_ok_and(|copied| copied.success()), "cp");
+        let mut running = Command::new(&program)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the old program runs");
+
+        super::write_program(&program, "#!/bin/sh\necho new\n");
+
+        let next = Command::new(&program).output().expect("the new one runs");
+        assert_eq!(next.stdout, b"new\n");
+        let mut input = running.stdin.take().expect("its input");
+        input.write_all(b"old").expect("the old one still reads");
+        drop(input);
+        let mut said = String::new();
+        let mut output = running.stdout.take().expect("its output");
+        output.read_to_string(&mut said).expect("its answer");
+        assert_eq!(said, "old");
+        assert!(running.wait().expect("it ends").success());
     }
 }

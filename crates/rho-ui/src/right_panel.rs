@@ -107,15 +107,18 @@ pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     confirm::{Confirmation, Stakes},
     design::{space, CHROME, PANE_INSET, TOOL},
+    failure,
     machines::{Place, SessionKey},
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
     row_keys::RowKey,
-    session_view::{SessionEvent, SessionView},
+    session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
+    status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
     title_bar::TOP_ROW_REMS,
+    unsaved_files::{Saved, UnsavedFiles},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Choice, Push, Room, Side, Squeeze},
     workspaces::Workspaces,
@@ -139,6 +142,10 @@ pub(crate) const MIN_PANE_REMS: f32 = 30.;
 /// A tab's size in the header, and its +. Tabs carry labels, so they stay a
 /// size under the header's controls, to fit more of them.
 const TAB: Size = Size::Small;
+
+/// The widest the tooltip of a greyed-out surface gets before it wraps: 320
+/// px at the default scale, inside a phone's screen.
+const REFUSED_TIP_REMS: f32 = 20.;
 
 /// What the panel can show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -649,6 +656,7 @@ fn browser_tab(view: &WeakEntity<SessionView>, cx: &mut Context<'_, RightPanel>)
 pub(crate) struct RightPanel {
     /// Where surfaces read the session's machine.
     workspaces: Entity<Workspaces>,
+    unsaved: Entity<UnsavedFiles>,
     /// Each session's tabs, from the first time it is on screen. They live
     /// on while others show, a terminal's shells too.
     sets: HashMap<SessionKey, TabSet>,
@@ -675,6 +683,7 @@ pub(crate) struct RightPanel {
 impl RightPanel {
     pub(crate) fn new(
         workspaces: Entity<Workspaces>,
+        unsaved: Entity<UnsavedFiles>,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
         cx: &mut Context<'_, Self>,
@@ -684,8 +693,13 @@ impl RightPanel {
             this.offer_agents(cx);
             cx.notify();
         });
+        // Its tabs' dots.
+        cx.observe(&unsaved, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&unsaved, |this, _, _: &Saved, cx| this.read_changes(cx))
+            .detach();
         Self {
             workspaces,
+            unsaved,
             sets: HashMap::new(),
             session: None,
             hovered: None,
@@ -695,6 +709,12 @@ impl RightPanel {
             _layout: layout,
             _children: children,
         }
+    }
+
+    /// Whether a terminal is open, in any session.
+    pub(crate) fn has_terminal(&self) -> bool {
+        let mut tabs = self.sets.values().flat_map(|set| &set.tabs);
+        tabs.any(|tab| matches!(tab, Tab::Terminal { .. }))
     }
 
     /// Whether something in the panel has the keyboard. Asked before the
@@ -1035,6 +1055,16 @@ impl RightPanel {
         }
     }
 
+    /// Reads what Changes shows again, as a file was saved. Those of the
+    /// sessions not on screen are read as they show.
+    fn read_changes(&self, cx: &mut Context<'_, Self>) {
+        for tab in self.set().into_iter().flat_map(|set| &set.tabs) {
+            if let Tab::Diff(diff) = tab {
+                diff.update(cx, DiffSurface::reload);
+            }
+        }
+    }
+
     /// The surfaces the session on screen can open here, with a tab or
     /// without ([`TabSet::tools`]).
     pub(crate) fn tools(&self, cx: &App) -> Vec<Surface> {
@@ -1227,7 +1257,8 @@ impl RightPanel {
             Surface::Background => Tab::Background,
             Surface::Diff => Tab::Diff(cx.new(|cx| DiffSurface::new(workspaces, place, links, cx))),
             Surface::Files => {
-                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, place, links, cx)))
+                let unsaved = self.unsaved.clone();
+                Tab::Files(cx.new(|cx| FilesSurface::new(workspaces, unsaved, place, links, cx)))
             }
             Surface::PullRequest => {
                 let (prs, session) = (self.prs.clone(), session.clone());
@@ -1482,6 +1513,26 @@ impl RightPanel {
         self.set()?.active_tab()
     }
 
+    /// The Files tab on screen, if it shows a file.
+    fn shown_file(&self, cx: &App) -> Option<&Entity<FilesSurface>> {
+        match self.active_tab()? {
+            Tab::Files(files) => files.read(cx).has_file().then_some(files),
+            _ => None,
+        }
+    }
+
+    /// Whether it shows a file, for the key that saves.
+    pub(crate) fn shows_file(&self, cx: &App) -> bool {
+        self.shown_file(cx).is_some()
+    }
+
+    /// Saves the file it shows, if that has unsaved text.
+    pub(crate) fn save_file(&self, cx: &mut App) {
+        if let Some(files) = self.shown_file(cx).cloned() {
+            files.update(cx, FilesSurface::save_edits);
+        }
+    }
+
     /// Runs `shortcut` on the terminal with the keyboard, or else the one
     /// under the pointer, in the tab on screen. Returns whether there was
     /// one, so the key otherwise goes on as if unbound.
@@ -1583,6 +1634,15 @@ impl RightPanel {
             Tab::Files(files) => files.read(cx).open_file_text(cx),
             _ => None,
         })
+    }
+
+    /// The editor of that file, for UI tests.
+    #[cfg(test)]
+    pub(crate) fn file_editor(
+        &self,
+        cx: &App,
+    ) -> Option<Entity<gpui_kit::component::input::EditorState>> {
+        self.shown_file(cx)?.read(cx).file_editor()
     }
 
     /// What the Diff surface draws at the top of its view, a line or a
@@ -1759,6 +1819,12 @@ impl RightPanel {
         let key = tab.key();
         let (surface, id) = (key.surface, key.id());
         let label = tab.label(cx);
+        let unsaved = matches!(tab, Tab::Files(files) if files.read(cx).holds_unsaved(cx));
+        let said = if unsaved {
+            format!("{label}, unsaved changes").into()
+        } else {
+            label.clone()
+        };
         // × replaces the icon while hovered, so the tab keeps its width.
         let close = self.session.as_ref().filter(|_| self.hovered == Some(key));
         let lead = if let Some((session, _)) = close {
@@ -1781,7 +1847,13 @@ impl RightPanel {
                 }))
                 .into_any_element()
         } else {
-            Icon::new(surface.icon()).small().into_any_element()
+            let icon = Icon::new(surface.icon()).small();
+            if unsaved {
+                let dot = Mark::Dot(cx.theme().primary);
+                StatusMark::new(icon, dot).into_any_element()
+            } else {
+                icon.into_any_element()
+            }
         };
         let view = cx.entity().downgrade();
         let selected = set.active == Some(key);
@@ -1792,7 +1864,7 @@ impl RightPanel {
             .when(carried == Some(key), |button| {
                 button.bg(gpui_kit::transparent_black())
             })
-            .accessibility_label(label.clone())
+            .accessibility_label(said)
             .child(
                 // As big as the close button it holds: Kit's xsmall icon
                 // button, 1.25 rem (`button.rs`, `Size::XSmall => size_5`).
@@ -1951,15 +2023,32 @@ impl RightPanel {
                         .child(Icon::new(surface.icon()).small().flex_shrink_0())
                         .child(div().flex_1().min_w_0().truncate().child(label)),
                 );
-            let row = match refused.clone() {
-                Some(why) => row
-                    .disabled(true)
-                    .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx)),
-                None => row.on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick(surface, window, cx);
-                })),
-            };
-            rows.push(row.into_any_element());
+            rows.push(match refused.clone() {
+                Some(why) => {
+                    let said = why.clone();
+                    let row = row.disabled(true).tooltip(move |window, cx| {
+                        Tooltip::new(why.clone())
+                            .max_w(rems(REFUSED_TIP_REMS))
+                            .build(window, cx)
+                    });
+                    // Kit's disabled row takes no click. A finger can't rest
+                    // on it for the tooltip, so a tap says why.
+                    div()
+                        .id(SharedString::from(format!("refused-{}", surface.id())))
+                        .on_click(move |_, window, cx| {
+                            if window.last_input_was_touch() {
+                                failure::explain(said.clone(), window, cx);
+                            }
+                        })
+                        .child(row)
+                        .into_any_element()
+                }
+                None => row
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.pick(surface, window, cx);
+                    }))
+                    .into_any_element(),
+            });
         }
         v_flex()
             .id("panel-surface-list")
@@ -1972,7 +2061,7 @@ impl RightPanel {
     }
 
     /// What `tab`'s surface shows of `set`'s session.
-    fn render_surface(set: &TabSet, tab: &Tab, cx: &App) -> AnyElement {
+    fn render_surface(set: &TabSet, tab: &Tab, window: &Window, cx: &App) -> AnyElement {
         match tab {
             // The session on screen is open.
             Tab::Background => set.view.upgrade().map_or_else(
@@ -1989,7 +2078,9 @@ impl RightPanel {
             Tab::History(history) => history.clone().into_any_element(),
             Tab::PullRequest { view, .. } => view.clone().into_any_element(),
             Tab::Terminal { view, .. } => view.clone().into_any_element(),
-            Tab::SideChat { view, .. } => view.clone().into_any_element(),
+            Tab::SideChat { view, .. } => {
+                under_live(view, window, cx).size_full().into_any_element()
+            }
         }
     }
 }
@@ -2112,7 +2203,7 @@ impl Render for RightPanel {
         let body = match self.set() {
             None => message("No session open.", None),
             Some(set) => match set.active.and_then(|key| set.tab(key)) {
-                Some(tab) => Self::render_surface(set, tab, cx),
+                Some(tab) => Self::render_surface(set, tab, window, cx),
                 None => self.render_list(set, cx).into_any_element(),
             },
         };

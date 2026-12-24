@@ -32,6 +32,16 @@ pub(crate) fn tell(
     window.push_notification(notice, cx);
 }
 
+/// Says `why` a control does nothing, until dismissed.
+pub(crate) fn explain(why: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    struct Explained;
+    let why = why.into();
+    let notice = closed_by_tap(NotificationType::Info, why.clone(), None, |_, _| None)
+        .id1::<Explained>(why)
+        .autohide(false);
+    window.push_notification(notice, cx);
+}
+
 /// A notice of `tone` that says `title`, then `text`, then `more`, closed by
 /// a finger's tap anywhere on it. A button in `more` has to `occlude`, or a
 /// tap on it closes the notice too.

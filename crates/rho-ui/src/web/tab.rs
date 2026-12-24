@@ -1,15 +1,23 @@
-//! What this tab takes up again when it reloads: the messages not sent and
-//! what was on screen, in a state database of its own, kept in the tab's
-//! `sessionStorage`. Other tabs and the desktop app have theirs.
+//! What this tab takes up again when it reloads: the messages not sent, the
+//! text typed in files and what was on screen, in a state database of its
+//! own, kept in the tab's `sessionStorage`. Other tabs and the desktop app
+//! have theirs.
 
-use std::{cell::Cell, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
-use gpui_kit::App;
+use gpui_kit::{App, AsyncApp};
 use web_sys::{Event, Storage, VisibilityState};
 
 use super::files::{document, listen_to, page_app};
-use crate::store::{Key, StateDb, WITHOUT_ATTACHMENTS};
+use crate::{
+    app::{Kept, Tab},
+    store::{Key, StateDb, UNSENT, UNSENT_MESSAGES, UNSENT_TEXT},
+};
 
 /// The key the tab keeps the database under, as base64.
 const KEY: &str = "rho-ui-tab";
@@ -24,6 +32,28 @@ const SETTLED: Duration = Duration::from_secs(10);
 thread_local! {
     /// A write is about to be kept, with every other of the same change.
     static WAITS: Cell<bool> = const { Cell::new(false) };
+    /// The page loads itself anew, having said what that costs.
+    static RELOADS: Cell<bool> = const { Cell::new(false) };
+    /// The app, from when it opens.
+    static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
+}
+
+/// The tab, for the app.
+pub(super) fn tab(window: &web_sys::Window) -> Tab {
+    let page = window.clone();
+    Tab {
+        db: open(window),
+        keep: Rc::new(keep),
+        reload: Rc::new(move || {
+            RELOADS.set(true);
+            let _ = page.location().reload();
+        }),
+    }
+}
+
+/// Whether the page loads itself anew, so nothing need be asked.
+pub(super) fn reloads() -> bool {
+    RELOADS.get()
 }
 
 /// This tab's own database, as it was when the page last went, or empty.
@@ -32,8 +62,10 @@ thread_local! {
 /// still in the sidebar.
 ///
 /// Each write to it is kept: while the page shows, but for what is attached,
-/// so that typing stays smooth, and in a hidden page all of it.
-pub(super) fn open(window: &web_sys::Window) -> StateDb {
+/// so that typing stays smooth, and in a hidden page all of it. With text
+/// typed in files that took 3 ms for 64 KiB, 27 ms for 1 MiB and 79 ms for
+/// 3 MiB, most a second after a change, in Chromium.
+fn open(window: &web_sys::Window) -> StateDb {
     let storage = storage();
     let kept = storage
         .as_ref()
@@ -68,15 +100,15 @@ pub(super) fn open(window: &web_sys::Window) -> StateDb {
             if is_hidden() {
                 keep(&own);
             } else {
-                put(&own, WITHOUT_ATTACHMENTS);
+                keep_text(&own);
             }
         });
     })
 }
 
 /// Marks that the app opens now, and has the tab keep all of its database as
-/// the page is hidden, or goes as it reloads, for as long as it is open. A phone may drop a hidden page
-/// without another word.
+/// the page is hidden, or goes as it reloads, for as long as it is open. A
+/// phone may drop a hidden page without another word.
 pub(super) fn listen(cx: &App) {
     let Some((window, document)) = web_sys::window().zip(document()) else {
         return;
@@ -90,6 +122,7 @@ pub(super) fn listen(cx: &App) {
     })
     .detach();
     let app = cx.to_async();
+    APP.set(Some(app.clone()));
     listen_to(&window, "pagehide", {
         let app = app.clone();
         move |_: Event| {
@@ -106,28 +139,58 @@ pub(super) fn listen(cx: &App) {
 /// Has the tab keep all of its database, with what changed last.
 fn keep_all(cx: &mut App) {
     let own = page_app(cx).map(|app| app.update(cx, |app, cx| app.saved_tab(cx)));
-    WAITS.set(false);
     settled();
     if let Some(own) = own {
         keep(&own);
     }
 }
 
-/// Keeps all of `own`, or what isn't attached where that takes too much
-/// room.
-fn keep(own: &StateDb) {
-    if !put(own, "") {
-        put(own, WITHOUT_ATTACHMENTS);
+/// Keeps all of `own`, or as much as the tab has room for: attachments go
+/// first, then what was typed in files.
+fn keep(own: &StateDb) -> Kept {
+    if put(own, UNSENT) {
+        tell(Kept::All)
+    } else {
+        keep_text(own)
     }
 }
 
-/// Puts `own` in the tab's storage but for what `leave_out` deletes, in
-/// place of what was there. Says whether there was room.
-fn put(own: &StateDb, leave_out: &str) -> bool {
+/// Keeps what was typed in `own`, without the attachments.
+fn keep_text(own: &StateDb) -> Kept {
+    tell(if put(own, UNSENT_TEXT) {
+        Kept::WithoutFiles
+    } else if put(own, UNSENT_MESSAGES) {
+        Kept::WithoutEdits
+    } else {
+        Kept::Nothing
+    })
+}
+
+/// Tells the app what the tab `kept`, once it is done with what it does now.
+fn tell(kept: Kept) -> Kept {
+    WAITS.set(false);
+    APP.with_borrow(|app| {
+        let Some(app) = app.clone() else {
+            return;
+        };
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                if let Some(page) = page_app(cx) {
+                    page.update(cx, |page, cx| page.tab_kept(kept, cx));
+                }
+            });
+        });
+    });
+    kept
+}
+
+/// Puts `own` in the tab's storage, with only the tables in `unsent` of what
+/// isn't sent, in place of what was there. Says whether there was room.
+fn put(own: &StateDb, unsent: &[&str]) -> bool {
     let Some(storage) = storage() else {
         return false;
     };
-    match own.image(leave_out) {
+    match own.image(unsent) {
         Ok(image) => storage.set_item(KEY, &STANDARD.encode(image)).is_ok(),
         Err(error) => {
             log::error!("rho-ui: couldn't keep what isn't sent: {error}");
@@ -148,7 +211,7 @@ fn settled() {
     }
 }
 
-fn is_hidden() -> bool {
+pub(super) fn is_hidden() -> bool {
     document().is_some_and(|page| page.visibility_state() == VisibilityState::Hidden)
 }
 

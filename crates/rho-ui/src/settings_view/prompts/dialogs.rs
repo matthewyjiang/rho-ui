@@ -3,7 +3,7 @@
 //! edits or renames, and one of `config.toml`'s, read-only. A per-model
 //! prompt's is in [`super::models`].
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui_kit::component::{
@@ -13,7 +13,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, AppContext as _, Entity, FocusHandle, Focusable as _, IntoElement as _,
-    ParentElement as _, SharedString, Styled as _, Task, Window,
+    ParentElement as _, Styled as _, Task, Window,
 };
 use rho_ui_core::{PromptTemplate, PromptTemplateFile, PromptTemplateSource};
 
@@ -22,7 +22,8 @@ use crate::{
     machines::MachineId,
     settings_view::configured::form::{lined, Tried},
     settings_view::controls::Open,
-    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, TextBox, Unsent},
+    settings_view::file_dialog::{Beside, FileDialog, FileText, Read, Save, Target, TextBox},
+    settings_view::settle::DISCONNECTED,
 };
 
 /// The width of a form's labels, in rems, as the hook form's.
@@ -60,15 +61,16 @@ pub(super) fn instructions(
             let saved = configured.update(cx, |configured, cx| {
                 configured.save_instructions(&machine, revision, text, cx)
             });
-            saved.ok_or(Unsent::Disconnected)
+            saved.ok_or_else(|| DISCONNECTED.into())
         })
     };
+    let configured = configured.clone();
     Rc::new(move |window, cx| {
         FileDialog {
             ids: "instructions-file",
             title: title.clone(),
             read: Rc::clone(&read),
-            save: Some(Rc::clone(&save)),
+            save: Some((configured.clone(), Rc::clone(&save))),
             beside: None,
         }
         .open(window, cx);
@@ -100,22 +102,31 @@ pub(super) fn template(
         };
         let mut taken = files(configured.read(cx), &machine);
         taken.retain(|it| Some(it) != file.as_ref());
-        let form = Rc::new(TemplateForm::new(name, taken, window, cx));
-        let name = form.name.clone();
-        let (reads, saves) = ((machine.clone(), configured.clone()), configured.clone());
-        let machine = machine.clone();
+        let form = Rc::new(TemplateForm {
+            name: cx.new(|cx| InputState::new(window, cx).default_value(name.clone())),
+            machine: machine.clone(),
+            configured: configured.clone(),
+            opened: RefCell::new(name),
+            taken,
+            tried: Cell::new(Tried::Not),
+        });
+        let save: Save<Replaces> = {
+            let (name, machine) = (form.name.clone(), machine.clone());
+            let configured = configured.clone();
+            Rc::new(move |over, text, cx| {
+                let content = (name.read(cx).value().trim().to_owned(), text);
+                let replaces = over.revision.clone();
+                let write = configured.update(cx, |configured, cx| {
+                    configured.save_template(&machine, replaces, content, cx)
+                });
+                write.ok_or_else(|| DISCONNECTED.into())
+            })
+        };
         FileDialog {
             ids: "prompt-file",
             title: title.to_owned(),
-            read: Rc::new(move |cx| read(&reads.0, file.clone(), &reads.1, cx)),
-            save: Some(Rc::new(move |over, text, cx| {
-                let content = (name.read(cx).value().trim().to_owned(), text);
-                let replaces = over.revision.clone();
-                let write = saves.update(cx, |configured, cx| {
-                    configured.save_template(&machine, replaces, content, cx)
-                });
-                write.ok_or(Unsent::Disconnected)
-            })),
+            read: read(&machine, file, None, &configured),
+            save: Some((configured.clone(), save)),
             beside: Some(form),
         }
         .open(window, cx);
@@ -139,39 +150,43 @@ fn files(configured: &Configured, machine: &MachineId) -> Vec<String> {
 /// a write adds one.
 type Replaces = Option<PromptTemplateFile>;
 
-/// Reads template `file`; a new one has nothing to read.
+/// Reads template `file`, or the one called `name` where that isn't there; a
+/// new one has neither, and nothing to read.
 fn read(
     machine: &MachineId,
     file: Option<String>,
+    name: Option<String>,
     configured: &Entity<Configured>,
-    cx: &mut App,
-) -> Option<Task<Result<FileText<Replaces>, SharedString>>> {
-    let absent = FileText {
-        text: None,
-        revision: None,
-    };
-    let Some(file) = file else {
-        return Some(Task::ready(Ok(absent)));
-    };
-    let read = configured.update(cx, |configured, cx| {
-        configured.read_template(machine, file, cx)
-    })?;
-    Some(cx.spawn(async move |_| {
-        let found = read.await.map_err(|error| error.to_string())?;
-        let Some(found) = found else {
-            return Ok(absent);
+) -> Read<Replaces> {
+    let (machine, configured) = (machine.clone(), configured.clone());
+    Rc::new(move |cx| {
+        let absent = FileText {
+            text: None,
+            revision: None,
         };
-        let PromptTemplateSource::File { file, revision, .. } = found.source else {
-            return Ok(absent);
-        };
-        if found.text.is_none() {
-            return Err(format!("{file} isn't UTF-8 text.").into());
+        if file.is_none() && name.is_none() {
+            return Some(Task::ready(Ok(absent)));
         }
-        Ok(FileText {
-            text: found.text,
-            revision: Some(PromptTemplateFile::new(file, revision)),
-        })
-    }))
+        let read = configured.update(cx, |configured, cx| {
+            configured.read_template(&machine, file.clone(), name.clone(), cx)
+        })?;
+        Some(cx.spawn(async move |_| {
+            let found = read.await.map_err(|error| error.to_string())?;
+            let Some(found) = found else {
+                return Ok(absent);
+            };
+            let PromptTemplateSource::File { file, revision, .. } = found.source else {
+                return Ok(absent);
+            };
+            if found.text.is_none() {
+                return Err(format!("{file} isn't UTF-8 text.").into());
+            }
+            Ok(FileText {
+                text: found.text,
+                revision: Some(PromptTemplateFile::new(file, revision)),
+            })
+        }))
+    })
 }
 
 /// `text`, a template rho-ui can't change, titled `title`.
@@ -187,7 +202,7 @@ pub(super) fn view(title: String, text: String) -> Open {
                     revision: (),
                 })))
             }),
-            save: None::<Save<()>>,
+            save: None,
             beside: None,
         }
         .open(window, cx);
@@ -197,8 +212,10 @@ pub(super) fn view(title: String, text: String) -> Open {
 /// A template's name, beside its text.
 struct TemplateForm {
     name: Entity<InputState>,
-    /// The name the dialog opened on; empty for a new template.
-    opened: String,
+    machine: MachineId,
+    configured: Entity<Configured>,
+    /// The name of the file the dialog edits; empty for a new template.
+    opened: RefCell<String>,
     /// The folder's other files.
     taken: Vec<String>,
     /// Whether the user tried to save, after which a field left empty says
@@ -206,17 +223,13 @@ struct TemplateForm {
     tried: Cell<Tried>,
 }
 
-impl TemplateForm {
-    fn new(opened: String, taken: Vec<String>, window: &mut Window, cx: &mut App) -> Self {
-        let name = opened.clone();
-        Self {
-            name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
-            opened,
-            taken,
-            tried: Cell::new(Tried::Not),
-        }
-    }
+/// The name rho gives the template in `file`.
+fn named(file: &PromptTemplateFile) -> &str {
+    let name = file.file.rsplit_once('.');
+    name.map_or(&*file.file, |(name, _)| name)
+}
 
+impl TemplateForm {
     /// What is wrong with the name; one left empty, only once the user
     /// tried to save.
     fn name_problem(&self, cx: &App) -> Option<String> {
@@ -230,7 +243,7 @@ impl TemplateForm {
             return Some("Letters, numbers, - and _ only.".to_owned());
         }
         // Another file may share the name it has already, which rho allows.
-        if name == self.opened {
+        if name == *self.opened.borrow() {
             return None;
         }
         let taken = self.taken.iter().find(|file| {
@@ -254,15 +267,17 @@ impl Beside<Replaces> for TemplateForm {
         Some(self.name.focus_handle(cx))
     }
 
-    /// The name is the file's own, which its text doesn't change.
-    fn loaded(&self, _: &FileText<Replaces>, _: &mut Window, _: &mut App) {}
+    /// The name typed stays; one that isn't the file's renames it.
+    fn loaded(&self, file: &FileText<Replaces>, window: &mut Window, cx: &mut App) {
+        self.saved(file, window, cx);
+    }
 
     fn adds(&self) -> bool {
-        self.opened.is_empty()
+        self.opened.borrow().is_empty()
     }
 
     fn edited(&self, cx: &App) -> bool {
-        self.name.read(cx).value() != self.opened
+        self.name.read(cx).value().trim() != *self.opened.borrow()
     }
 
     fn load_loses(&self, _: &App) -> bool {
@@ -272,6 +287,22 @@ impl Beside<Replaces> for TemplateForm {
     fn ready(&self, text: &str, cx: &mut App) -> bool {
         self.tried.set(Tried::Yes);
         self.name_problem(cx).is_none() && Self::text_problem(text).is_none()
+    }
+
+    /// A new name moves the file.
+    fn target(&self, over: &FileText<Replaces>, _: &str, cx: &App) -> Option<Target<Replaces>> {
+        let name = self.name.read(cx).value().trim().to_owned();
+        let file = over.revision.as_ref().map(|it| it.file.clone());
+        Some(Target {
+            read: read(&self.machine, file, Some(name.clone()), &self.configured),
+            holds: Rc::new(move |now| now.as_ref().is_some_and(|it| named(it) == name)),
+        })
+    }
+
+    fn saved(&self, file: &FileText<Replaces>, _: &mut Window, _: &mut App) {
+        if let Some(file) = &file.revision {
+            self.opened.replace(named(file).to_owned());
+        }
     }
 
     fn draw(&self, text: TextBox<'_>, window: &mut Window, cx: &mut App) -> AnyElement {

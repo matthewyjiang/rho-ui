@@ -20,7 +20,7 @@ A template is a prompt you send by name: `/prompt:review` sends the text of `rev
 
 - **Names** use letters, numbers, `-` and `_`, and can't be the name of one of Rho's own commands. Upper and lower case count as the same name.
 - **Arguments** are the words after the command. `$1` and `$2` take one each, and `$ARGUMENTS` takes them all. A template with none of these gets the words added at its end.
-- **Only sessions on Rho expand them.** Claude Code, Antigravity and Devin sessions don't list templates, and get `/prompt:review` as you typed it.
+- **Only sessions on Rho expand them.** Sessions on another runtime don't list templates, and get `/prompt:review` as you typed it.
 
 When several templates share a name, the first of these is used:
 
@@ -40,4 +40,6 @@ A per-model prompt adds to Rho's own instructions, or replaces them, in one mode
 
 ## When the file changed meanwhile
 
-If a file changed after you opened it, Rho doesn't save over it. **Load new version** replaces your text with the file's. **Overwrite** replaces the file with your text. The same goes for [agent files](./agent-definitions) and the [hooks file](./hooks).
+If a file changed after you opened it, Rho doesn't save over it. You choose which text to keep. The same goes for [agent files](./agent-definitions) and the [hooks file](./hooks).
+
+If the connection drops during a save, Rho UI checks the file once the machine is back.

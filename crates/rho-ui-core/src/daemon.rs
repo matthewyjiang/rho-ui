@@ -220,6 +220,15 @@ impl DaemonTarget {
     pub fn is_network(&self) -> bool {
         !self.is_direct()
     }
+
+    /// The `rho-ui serve` it goes through, if it does.
+    pub fn server(&self) -> Option<&ServerTarget> {
+        match self {
+            Self::Server(server) => Some(server),
+            #[cfg(not(target_family = "wasm"))]
+            _ => None,
+        }
+    }
 }
 
 #[cfg(local)]
@@ -267,6 +276,10 @@ pub enum DaemonError {
     /// which is meant for people.
     #[error("{0}")]
     Unreachable(String),
+    /// The machine answered that no daemon runs there. Holds the reason,
+    /// which is meant for people.
+    #[error("{0}")]
+    NotRunning(String),
     /// The machine couldn't be reached over the network, or the link to it
     /// failed while connecting: trying again may get through, as once a
     /// plane's wifi is back. Holds the reason, which is meant for people.
@@ -327,8 +340,17 @@ pub enum DaemonError {
 
 /// Why a request failed whose answer this client can't read, or a
 /// connection ended on an event it can't.
-const UNREADABLE: &str = "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
+pub(crate) const UNREADABLE: &str =
+    "Rho UI can't read what Rho sent, as Rho there seems to be newer. \
                           Update Rho UI.";
+
+impl DaemonError {
+    /// Whether the connection went before the daemon answered, so it may
+    /// have done what it was asked.
+    pub fn lost_answer(&self) -> bool {
+        matches!(self, Self::Closed | Self::Stopping(_))
+    }
+}
 
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {
@@ -563,6 +585,12 @@ impl DaemonInfo {
         ]
         .iter()
         .all(|feature| self.features.contains(feature))
+    }
+
+    /// Whether it saves text files on its machine ([`crate::Host::write`];
+    /// `host_fs_write`, rho 3.32 on).
+    pub fn writes_files(&self) -> bool {
+        self.features.contains(&DaemonFeature::HostFsWrite)
     }
 
     /// Whether an MCP server's stored secrets can be sealed from it and to

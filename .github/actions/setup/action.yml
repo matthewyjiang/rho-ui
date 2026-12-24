@@ -15,6 +15,12 @@ inputs:
       video tests decode with. rho-ui loads them when it plays a video; no
       build needs them, and a release build mustn't.
     default: "false"
+  toolchain:
+    description: >-
+      Install Rust, Zig and Ghostty's source. Tests built elsewhere need
+      none of them; the browser tests ask the runner's own cargo where the
+      build is.
+    default: "true"
 runs:
   using: composite
   steps:
@@ -28,7 +34,7 @@ runs:
     # 13 of 85 Linux jobs and the step took 2 to 7 min there (median 24 s;
     # CI runs 46731161250 to 46875980983). Only main saves, as for the
     # Rust cache: a new runner image misses once, then main saves its own.
-    # CI's tests save one set, with lavapipe and FFmpeg, and its browser job
+    # CI's tests save one set, with lavapipe and FFmpeg, and its other jobs
     # the plain one, which a release restores too.
     # Bump the key's v when the install changes, or to drop a bad entry.
     - name: Name the system packages
@@ -156,9 +162,15 @@ runs:
 
     # Rust and Zig: libghostty-vt's build script builds Ghostty with Zig.
     # Third-party actions are pinned by commit, as they make what the
-    # release ships; GitHub's own (actions/*) by major version.
+    # release ships; GitHub's own (actions/*) by major version. Only main
+    # saves the tools' cache, as for the others: 177 MB on Linux and 185 MB
+    # on Windows, which each PR saved again while main's was missing.
     - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
+      if: inputs.toolchain == 'true'
+      with:
+        cache_save: ${{ github.ref == 'refs/heads/main' }}
 
     # Ghostty's source for libghostty-vt, from the cache
     # (.github/actions/ghostty).
     - uses: ./.github/actions/ghostty
+      if: inputs.toolchain == 'true'

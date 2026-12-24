@@ -4,9 +4,10 @@
 //! command, notes, output or diff), or the whole thought. A row with one step
 //! is just that step's line. While the turn runs, the folded summary line
 //! shows the newest step instead. A step that acted on another session, as
-//! a lead's `sessions` calls do, links to it, with what it is doing now.
+//! a lead's `sessions` calls do, links to it, with what it is doing now. When
+//! the row is all its finished turn did, the turn's line stands for its own.
 
-use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc, time::Duration};
+use std::{borrow::Cow, cell::Cell, collections::HashMap, ops::Range, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{TestSupportExt as _, TextSelection};
@@ -18,9 +19,6 @@ use gpui_kit::component::{
     h_flex,
     link::Link,
     scroll::ScrollableElement as _,
-    separator::Separator,
-    shimmer::ShimmerText,
-    spinner::Spinner,
     text::{RenderedText, TextView, TextViewState, TextViewStyle},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
@@ -32,8 +30,8 @@ use gpui_kit::{
     StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    presentation, CutShort, Delay, Entry, Lead, OutputKind, RetryReason, SearchLine, SessionId,
-    ToolBody, ToolCall, ToolFact, ToolKind, ToolStatus, TurnInstant,
+    presentation, Entry, Lead, OutputKind, SearchLine, SessionId, ToolBody, ToolCall, ToolFact,
+    ToolKind, ToolStatus,
 };
 
 use crate::design::space;
@@ -51,6 +49,7 @@ use crate::{
         streaming::Release,
         Action, Ix, Keys, Linked, Phase, IMAGE_HEIGHT,
     },
+    words::counted,
 };
 
 pub(crate) mod deferred;
@@ -586,6 +585,9 @@ pub(crate) struct WorkRow<'a> {
     pub(crate) whole: &'a WholeText,
     /// What marks its lines for the keyboard.
     pub(crate) lines: Lines<'a>,
+    /// Its turn's line sums it up, so its steps show without a line of its
+    /// own.
+    pub(crate) said_above: bool,
     pub(crate) on_fold: FoldHandler,
 }
 
@@ -630,6 +632,7 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         fetches,
         whole,
         lines,
+        said_above,
         on_fold,
     } = row;
     let live = phase == Phase::Live;
@@ -665,13 +668,14 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
             })
     };
     let id = SharedString::from(format!("work-{name}"));
+    // Under the same ID with one step as with those that may join it.
+    let row = v_flex().id(id).w_full();
     if entries.len() == 1 {
-        // Under the same ID as with the steps that may join it.
-        return v_flex()
-            .id(id)
-            .w_full()
-            .children(steps())
-            .into_any_element();
+        return row.children(steps()).into_any_element();
+    }
+    let row = row.test_support();
+    if said_above {
+        return row.child(list(steps(), cx)).into_any_element();
     }
 
     let summary = rho_ui_core::summary(entries);
@@ -681,13 +685,9 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         // Folded, the line shows what runs now; listed, that step is right
         // below, so the line sums up the row instead.
         Some(newest) if live && !listed.is_open() => (
-            Spinner::new().xsmall().into_any_element(),
+            step_icon(newest, cx),
             waiting_label(newest, browsing.calls, cx)
-                .unwrap_or_else(|| ShimmerText::new(newest.label()).into_any_element()),
-        ),
-        _ if live => (
-            Spinner::new().xsmall().into_any_element(),
-            summary.text.into_any_element(),
+                .unwrap_or_else(|| newest.label().into_any_element()),
         ),
         _ => (
             summary_icon(entries, summary.lead, cx),
@@ -700,14 +700,9 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
         .test_support()
         .aria_label(says)
         .aria_expanded(listed.is_open())
-        .font_medium()
         .text_color(cx.theme().foreground)
         .on_click(move |_, window, cx| toggle(Fold::Steps, window, cx));
-    v_flex()
-        .id(id)
-        .test_support()
-        .w_full()
-        .child(lines.mark(summary, Fold::Steps, cx))
+    row.child(lines.mark(summary, Fold::Steps, cx))
         .child(
             Collapsible::new()
                 .open(listed.is_open())
@@ -720,16 +715,11 @@ pub(crate) fn render(row: WorkRow<'_>, cx: &App) -> AnyElement {
 /// summary's icon and keeps each step's icon in its original column.
 fn list(steps: impl Iterator<Item = AnyElement>, cx: &App) -> impl IntoElement {
     v_flex()
-        .gap(space::SIBLING)
-        .child(
-            v_flex()
-                .ml(rems(ICON_REMS / 2.))
-                .border_l_1()
-                .border_color(cx.theme().border)
-                .pl(rems(ICON_REMS / 2.))
-                .children(steps),
-        )
-        .child(Separator::horizontal())
+        .ml(rems(ICON_REMS / 2.))
+        .border_l_1()
+        .border_color(cx.theme().border)
+        .pl(rems(ICON_REMS / 2.))
+        .children(steps)
 }
 
 /// The icon of a settled row's summary line: how its steps ended, if not
@@ -804,10 +794,7 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
         ..
     } = state;
     let has_details = opens(step, images);
-    let icon = match step {
-        Step::Thought(_) => lead_icon(Lead::Tool(ToolKind::Think), cx),
-        Step::Tool(tool) => status_icon(tool, cx),
-    };
+    let icon = step_icon(step, cx);
     let facts = match step {
         Step::Tool(tool) => line_facts(tool, cx),
         Step::Thought(_) => None,
@@ -832,7 +819,10 @@ fn step(step: Step<'_>, state: StepState<'_>, on_fold: &FoldHandler, cx: &App) -
     let label = if let Some(waiting) = waiting_label(step, state.browsing.calls, cx) {
         waiting
     } else if newest && is_running(step) {
-        ShimmerText::new(label).into_any_element()
+        div()
+            .text_color(cx.theme().foreground)
+            .child(label)
+            .into_any_element()
     } else if let Some(linked) = session_label(step, &label, &marks, state, cx) {
         linked
     } else if let Some(linked) = linked_label(step, &label, &marks, state.links, cx) {
@@ -1015,122 +1005,11 @@ fn part(name: &str, ix: Ix, height: Height, content: AnyElement, cx: &App) -> im
         )
 }
 
-/// What a turn's header, under its prompt, says.
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum Header {
-    /// "Working for 38s": the turn runs, and has for this long, after
-    /// what holds it up, if anything does: "· compacting the context",
-    /// "· rate limited, retrying in 12s".
-    Working {
-        running: Duration,
-        delay: Option<Delay>,
-    },
-    /// "Worked for 1m 20s". `took` is how long the turn worked, by the
-    /// daemon's times ([`rho_ui_core::Timeline::worked`]), which a replay
-    /// gives to the second, so it reads in whole seconds, live or replayed.
-    /// A daemon that times no events gives none in a replay: the line
-    /// then reads "Worked", as it still folds the turn's working. A turn
-    /// that was `cut` short reads "Stopped after 4s" or "Failed after 4s".
-    /// `fold` is whether its working shows, if it has any to fold.
-    Worked {
-        took: Option<Duration>,
-        cut: Option<CutShort>,
-        fold: Option<Disclosure>,
-    },
-}
-
-/// What holds a turn up, in words: "waiting for a slot", "compacting the
-/// context", "rate limited, retrying in 12s", "retrying" once the wait is
-/// over.
-fn delay_text(delay: Delay) -> String {
-    let (reason, until) = match delay {
-        Delay::Queued => return "waiting for a slot".to_owned(),
-        Delay::Compacting => return "compacting the context".to_owned(),
-        Delay::Retrying { reason, until } => (reason, until),
-    };
-    let why = match reason {
-        RetryReason::RateLimit => Some("rate limited"),
-        RetryReason::ProviderError => Some("provider error"),
-        RetryReason::InvalidResponse => Some("bad response"),
-        RetryReason::ContextOverflow => Some("context full"),
-        RetryReason::RequestFailed => Some("request failed"),
-        RetryReason::Other => None,
-    };
-    // Rounded up, so the count reaches 1s, not 0s, before the retry.
-    let left = until
-        .map(TurnInstant::remaining)
-        .filter(|left| !left.is_zero())
-        .map(|left| Duration::from_secs(left.as_secs() + u64::from(left.subsec_nanos() > 0)));
-    let retrying = match left {
-        Some(left) => format!("retrying in {}", presentation::running(left)),
-        None => "retrying".to_owned(),
-    };
-    match why {
-        Some(why) => format!("{why}, {retrying}"),
-        None => retrying,
-    }
-}
-
-/// A turn's header: a line with a rule to its right, so it reads as a
-/// divider. Once the turn finishes it opens and folds the turn's working.
-/// It is keyed by `turn`, the same element while the turn runs and after,
-/// and GPUI keeps hover and click state per element id, so turns sharing
-/// one id would hover and open as one. `keys` marks it for the keyboard.
-pub(crate) fn turn_header(
-    turn: Ix,
-    header: Header,
-    on_click: impl Fn(&mut Window, &mut App) + 'static,
-    keys: &Keys,
-    cx: &App,
-) -> AnyElement {
-    let (label, color, fold) = match header {
-        Header::Working { running, delay } => {
-            let running = format!("Working for {}", presentation::running(running));
-            let label = match delay {
-                Some(delay) => format!("{running} · {}", delay_text(delay)),
-                None => running,
-            };
-            (label, None, None)
-        }
-        Header::Worked { took, cut, fold } => {
-            let (ended, linked, color) = match cut {
-                None => ("Worked", "for", None),
-                Some(CutShort::Stopped) => ("Stopped", "after", None),
-                Some(CutShort::Failed) => ("Failed", "after", Some(cx.theme().danger)),
-            };
-            let label = match took {
-                Some(took) => format!("{ended} {linked} {}", presentation::running(took)),
-                None => ended.to_owned(),
-            };
-            (label, color, fold)
-        }
-    };
-    let text = div()
-        .when_some(color, Styled::text_color)
-        .child(label.clone());
-    let line = line(None, text.into_any_element(), None, fold, cx)
-        .id(SharedString::from(format!("worked-{turn}")))
-        .test_support()
-        .aria_label(label)
-        .child(Separator::horizontal().flex_1());
-    let Some(fold) = fold else {
-        return line.into_any_element();
-    };
-    let line = line
-        .aria_expanded(fold.is_open())
-        .w_auto()
-        .mx(-space::SIBLING)
-        .px(space::SIBLING)
-        .on_click(move |_, window, cx| on_click(window, cx));
-    keys.mark(line, Action::Worked { turn: turn.now }, cx)
-        .into_any_element()
-}
-
 /// An icon column, a label, `facts` that never truncate and, when the line
 /// opens something, a chevron saying which way. Kit's `Button` centres and
 /// pads its content; these lines need a fixed icon column so labels stack,
 /// so they're laid out here.
-fn line(
+pub(crate) fn line(
     icon: Option<AnyElement>,
     label: AnyElement,
     facts: Option<AnyElement>,
@@ -1294,7 +1173,7 @@ fn session_status(status: Status, cx: &App) -> AnyElement {
         .aria_label(word.clone())
         .tooltip(move |window, cx| Tooltip::new(word.clone()).build(window, cx))
         .flex_shrink_0()
-        .child(icon.xsmall().text_color(color))
+        .child(Icon::new(icon).xsmall().text_color(color))
         .into_any_element()
 }
 
@@ -1392,13 +1271,20 @@ fn ended_icon(status: ToolStatus, cx: &App) -> Option<Icon> {
     Some(icon.small().text_color(color))
 }
 
+fn step_icon(step: Step<'_>, cx: &App) -> AnyElement {
+    match step {
+        Step::Thought(_) => lead_icon(Lead::Tool(ToolKind::Think), cx),
+        Step::Tool(tool) => status_icon(tool, cx),
+    }
+}
+
 /// A tool's kind, or how it ended if not well.
 fn status_icon(tool: &ToolCall, cx: &App) -> AnyElement {
     let (id, label) = match tool.status() {
-        ToolStatus::Pending | ToolStatus::Running => {
-            return Spinner::new().small().into_any_element()
+        // The live line says that it runs ([`crate::live`]).
+        ToolStatus::Pending | ToolStatus::Running | ToolStatus::Done => {
+            return lead_icon(Lead::of(tool), cx)
         }
-        ToolStatus::Done => return lead_icon(Lead::of(tool), cx),
         ToolStatus::Failed => ("step-failed", "Failed"),
         ToolStatus::Cancelled => ("step-cancelled", "Cancelled"),
     };
@@ -1737,7 +1623,7 @@ fn tailed(hidden: usize, copy: CopyAll<'_>, body: impl IntoElement) -> impl Into
                 h_flex()
                     .gap(space::SIBLING)
                     .text_xs()
-                    .child(format!("{hidden} earlier lines hidden"))
+                    .child(format!("{} hidden", counted(hidden, "earlier line")))
                     .child(copy.button()),
             )
         })

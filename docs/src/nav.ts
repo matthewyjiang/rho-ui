@@ -40,7 +40,10 @@ export const sidebar = [
       ]),
       { label: 'Attachments', slug: 'guide/attachments' },
       { label: 'Commands and skills', slug: 'guide/commands' },
-      { label: 'Claude Code, Antigravity and Devin', slug: 'guide/runtimes' },
+      topic('Claude Code, Antigravity and previews', 'guide/runtimes', [
+        { label: 'Devin', slug: 'guide/devin' },
+        { label: 'Kiro', slug: 'guide/kiro' },
+      ]),
       { label: "Claude Code's adapter", slug: 'guide/claude-code-adapter' },
       { label: 'Switching models', slug: 'guide/switching-models' },
     ],
@@ -83,6 +86,7 @@ export const sidebar = [
       { label: 'Remote machines', slug: 'guide/machines' },
       topic('Linked machines', 'guide/linked-machines', [
         { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
+        { label: 'Setting up a new machine', slug: 'guide/new-machine' },
         { label: 'Every linked machine at once', slug: 'guide/every-linked-machine' },
         { label: 'What a linked machine may do', slug: 'guide/machine-access' },
         { label: 'Sessions on other machines', slug: 'guide/sessions-on-other-machines' },

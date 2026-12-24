@@ -30,7 +30,12 @@ use rho_protocol::{
     VouchedPairing,
 };
 
-use super::{host::HostMethods, service::Fake, FakeDaemon};
+use super::{
+    hold::{self, Answers},
+    host::HostMethods,
+    service::Fake,
+    FakeDaemon,
+};
 use crate::fake_bridge::{lock, SharedTokens};
 
 /// The machine's name, in the pairings it mints.
@@ -93,7 +98,10 @@ impl FakeDevices {
     /// unless rho 3.12's.
     pub(super) fn new(methods: DeviceMethods, host: HostMethods) -> Self {
         let methods = match host {
-            HostMethods::Served | HostMethods::NoForges | HostMethods::ShellAlone => methods,
+            HostMethods::Served
+            | HostMethods::NoWrite
+            | HostMethods::NoForges
+            | HostMethods::ShellAlone => methods,
             HostMethods::NoShell | HostMethods::Missing => DeviceMethods::Missing,
         };
         Self {
@@ -298,7 +306,13 @@ impl DeviceService for Fake {
         caller: Caller,
         _: DeviceListParams,
     ) -> Result<DeviceListResponse, RpcError> {
-        self.lock().devices.list(caller.bridge_device())
+        let (listed, wait) = {
+            let mut state = self.lock();
+            let listed = state.devices.list(caller.bridge_device());
+            (listed, state.answer_holds.of(Answers::DeviceLists).arrive())
+        };
+        hold::released(wait).await?;
+        listed
     }
 
     async fn revoke(

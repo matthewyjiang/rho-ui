@@ -735,8 +735,9 @@ impl Transcript {
 
     /// Searches again the entries whose Markdown was still parsing, once
     /// it has. Call it whenever the transcript's scroller changes: a text
-    /// view whose parse lands remeasures its item.
-    pub(crate) fn find_reparsed(&mut self, entries: &[Entry], cx: &mut App) {
+    /// view whose parse lands remeasures its item. Returns whether it searched
+    /// any, which may have opened a step.
+    pub(crate) fn find_reparsed(&mut self, entries: &[Entry], cx: &mut App) -> bool {
         let parsed: Vec<usize> = self
             .find
             .pending
@@ -772,6 +773,7 @@ impl Transcript {
                 self.find.from = None;
             }
         }
+        any
     }
 
     /// Whether a text view of entry `entry` hasn't parsed its latest text
@@ -962,11 +964,9 @@ impl Transcript {
         if let Some(turn) = self.timeline.turn_of(row) {
             let folds =
                 self.clock.is_finished(turn) && self.timeline.folds_in_working(turn, row, entries);
-            if let Some(worked) = self.worked.get_mut(turn).filter(|_| folds) {
-                if !worked.is_open() {
-                    *worked = Disclosure::Open;
-                    opened = self.timeline.turn_rows(turn);
-                }
+            if folds && !self.worked[turn].is_open() {
+                self.open_working(turn);
+                opened = self.timeline.turn_rows(turn);
             }
         }
         let open = |shows: Option<&mut Disclosure>| {

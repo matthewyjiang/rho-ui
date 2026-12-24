@@ -17,10 +17,12 @@ use gpui_kit::{
     div, rems, AnyElement, AppContext as _, Context, Entity, IntoElement as _, ParentElement as _,
     SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{DraftSource, DraftValue, McpSave};
+use rho_ui_core::{DraftSource, DraftValue, McpEditError, McpSave};
 
-use super::{Phase, ServerForm};
+use super::{Sent, ServerForm};
+use crate::configured::{Lack, Lacking};
 use crate::design::space;
+use crate::settings_view::settle::Saves;
 use crate::view_focus::guard_secret;
 
 /// Where a row's value comes from.
@@ -39,10 +41,21 @@ pub(super) enum Held {
     Nothing,
     /// A value in the credential store.
     Stored,
-    /// A value a session found missing from the store.
-    Missing,
+    /// A value missing from the store, or maybe.
+    Missing(Lack),
     /// A value `config.toml` holds itself.
     InConfig,
+}
+
+impl Held {
+    fn placeholder(self) -> &'static str {
+        match self {
+            Self::Nothing => "Its value",
+            Self::Stored => "Stored · type to replace",
+            Self::Missing(_) => "Paste the value",
+            Self::InConfig => "In config.toml · type to move it",
+        }
+    }
 }
 
 /// One variable or header.
@@ -64,11 +77,11 @@ pub(super) struct Rows {
 }
 
 impl Rows {
-    /// The rows of `values`, `missing` naming those a session found no
-    /// stored value for; an edit's value with none typed is stored.
+    /// The rows of `values`, `missing` naming those with no stored value, or
+    /// maybe none; an edit's other value with none typed is stored.
     pub(super) fn new(
         values: &[DraftValue],
-        missing: &[String],
+        missing: &Lacking,
         save: McpSave,
         window: &mut Window,
         cx: &mut Context<'_, ServerForm>,
@@ -80,8 +93,8 @@ impl Rows {
         for value in values {
             let (from, typed, held) = match &value.source {
                 DraftSource::Secret(Some(typed)) => (Source::Value, typed.as_str(), Held::Nothing),
-                DraftSource::Secret(None) if missing.contains(&value.name) => {
-                    (Source::Value, "", Held::Missing)
+                DraftSource::Secret(None) if missing.contains_key(&value.name) => {
+                    (Source::Value, "", Held::Missing(missing[&value.name]))
                 }
                 DraftSource::Secret(None) if save == McpSave::Edit => {
                     (Source::Value, "", Held::Stored)
@@ -105,12 +118,6 @@ impl Rows {
         window: &mut Window,
         cx: &mut Context<'_, ServerForm>,
     ) {
-        let placeholder = match held {
-            Held::Nothing => "Its value",
-            Held::Stored => "Stored · type to replace",
-            Held::Missing => "Paste the value",
-            Held::InConfig => "In config.toml · type to move it",
-        };
         let field =
             |text: &str, placeholder: &str, window: &mut Window, cx: &mut Context<'_, _>| {
                 let (text, placeholder) = (text.to_owned(), placeholder.to_owned());
@@ -127,7 +134,7 @@ impl Rows {
         let name = field(name, "NAME", window, cx);
         let value = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder(placeholder)
+                .placeholder(held.placeholder())
                 .masked(true)
                 .default_value(value_typed.to_owned())
         });
@@ -154,6 +161,57 @@ impl Rows {
         self.next += 1;
     }
 
+    /// Has no row say that a value is stored which a save left the server
+    /// `lacking`.
+    pub(super) fn lack(
+        &mut self,
+        lacking: &Lacking,
+        window: &mut Window,
+        cx: &mut Context<'_, ServerForm>,
+    ) {
+        for row in self.rows.iter_mut().filter(|row| row.held == Held::Stored) {
+            if let Some(lack) = lacking.get(row.name.read(cx).value().trim()) {
+                row.hold(Held::Missing(*lack), window, cx);
+            }
+        }
+    }
+
+    /// Keeps what is typed, now that the server runs the other way and holds
+    /// none of these.
+    pub(super) fn leave(&mut self, window: &mut Window, cx: &mut Context<'_, ServerForm>) {
+        for row in &mut self.rows {
+            row.hold(Held::Nothing, window, cx);
+        }
+    }
+
+    /// Keeps what is typed, now that `config.toml` has the values `sent`: a
+    /// row of one typed then, or from a variable, holds nothing from before.
+    pub(super) fn landed(
+        &mut self,
+        sent: &[DraftValue],
+        window: &mut Window,
+        cx: &mut Context<'_, ServerForm>,
+    ) {
+        for row in &mut self.rows {
+            let name = row.name.read(cx).value();
+            let wrote = |it: &DraftValue| {
+                it.name.trim() == name.trim()
+                    && !matches!(it.source, DraftSource::Secret(None) | DraftSource::Kept)
+            };
+            if sent.iter().any(wrote) {
+                row.hold(Held::Nothing, window, cx);
+            }
+        }
+    }
+
+    /// Whether one needs a value and has none, for all the form knows.
+    pub(super) fn has_blank(&self, cx: &gpui_kit::App) -> bool {
+        self.rows.iter().any(|row| {
+            let typed = row.value.read(cx).unmask_value();
+            row.from == Source::Value && row.held == Held::Nothing && typed.trim().is_empty()
+        })
+    }
+
     /// What the rows write, as the draft takes it.
     pub(super) fn values(&self, cx: &gpui_kit::App) -> Vec<DraftValue> {
         self.rows
@@ -177,15 +235,15 @@ impl Rows {
             .collect()
     }
 
-    /// The rows' elements, then Add `noun`, all disabled while the form
-    /// saves.
+    /// The rows' elements, then Add `noun`, all disabled while `saves` is
+    /// busy.
     pub(super) fn render(
         &self,
         noun: &'static str,
-        phase: &Phase,
+        saves: &Saves<Sent, McpEditError>,
         cx: &mut Context<'_, ServerForm>,
     ) -> AnyElement {
-        let saving = matches!(phase, Phase::Saving);
+        let saving = saves.is_busy();
         let view = cx.entity().downgrade();
         let rows = self.rows.iter().map(|row| {
             let key = row.key;
@@ -196,13 +254,18 @@ impl Rows {
                 Source::Env => Input::new(&row.var).prefix("$"),
             };
             let remove = view.clone();
-            let warning = (row.held == Held::Missing).then(|| {
+            let missing = match row.held {
+                Held::Missing(Lack::Gone) => Some("Nothing stored yet"),
+                Held::Missing(Lack::Unsure) => Some("May not be stored"),
+                Held::Nothing | Held::Stored | Held::InConfig => None,
+            };
+            let warning = missing.map(|said| {
                 h_flex()
                     .gap(space::PART)
                     .text_xs()
                     .text_color(cx.theme().warning)
                     .child(Icon::new(Lucide::KeyRound).xsmall())
-                    .child("Nothing stored yet")
+                    .child(said)
             });
             v_flex()
                 .gap(space::PART)
@@ -267,12 +330,12 @@ impl Rows {
             .into_any_element()
     }
 
-    /// The value field of the first row a session found missing, which
+    /// The value field of the first row missing its value, which
     /// Add key opens the dialog to type in.
     pub(super) fn missing(&self) -> Option<Entity<InputState>> {
         self.rows
             .iter()
-            .find(|row| row.held == Held::Missing)
+            .find(|row| matches!(row.held, Held::Missing(_)))
             .map(|row| row.value.clone())
     }
 
@@ -289,5 +352,12 @@ impl Rows {
 impl Row {
     pub(super) fn set_from(&mut self, from: Source) {
         self.from = from;
+    }
+
+    fn hold(&mut self, held: Held, window: &mut Window, cx: &mut Context<'_, ServerForm>) {
+        self.held = held;
+        self.value.update(cx, |value, cx| {
+            value.set_placeholder(held.placeholder(), window, cx);
+        });
     }
 }

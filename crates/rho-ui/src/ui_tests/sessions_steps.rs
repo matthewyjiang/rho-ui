@@ -87,7 +87,7 @@ fn sessions_steps_link_the_sessions_they_acted_on() {
     ui.shot("summary");
 
     for &row in &rows {
-        ui.act(|window, cx| window.within(row).click("work-summary", cx));
+        ui.list_steps(row);
         ui.frame();
         ui.cx.advance_clock(Duration::from_secs(1));
     }

@@ -11,6 +11,7 @@ Changing any one of the four settings overrides all four for that session's chil
 - **A start that names its own runtime, agent or model keeps it**, and an agent that names its own model keeps that model.
 - **A reasoning level runs at the nearest one their model takes.** Child sessions on Claude Code or Antigravity, an agent that names its own level, and one that runs on its starter's model reason as they would without it.
 - **A mode their runtime doesn't take makes each start fail.** Claude Code takes neither Auto nor Allow edits, and Supervised only for an agent that reports to its starter, such as an orchestrator. With one of these as the mode in Rho's config, choose another here for child sessions on Claude Code. On Rho's own loop, Auto needs a **Permission classifier model** in **Settings → Rho**, and isn't offered without one.
+- **A linked machine uses its own settings** for the sessions started there, in at most the permission mode chosen here.
 - **A runtime this machine can't run isn't offered.** A saved choice of one makes each start fail, and says why.
 
 ## The agent budget

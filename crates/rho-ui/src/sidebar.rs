@@ -103,9 +103,11 @@ use crate::{
     store::{Key, StateDb},
     time,
     title_bar::TOP_ROW_REMS,
+    unsaved_files::UnsavedFiles,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Push, Room, Side},
+    words::counted,
     workspaces::{Workspace, Workspaces},
 };
 
@@ -153,8 +155,13 @@ mod filter;
 mod inbox;
 mod keys;
 mod lead_card;
+mod page_button;
 mod press;
-pub(crate) use lead_card::{pr_state, question, rollup_line, stream_glyph};
+#[cfg(test)]
+pub(crate) use children::Under;
+#[cfg(test)]
+pub(crate) use lead_card::says_icon;
+pub(crate) use lead_card::{pr_state, progress_mark, question, rollup_line, stream_glyph};
 mod rail;
 
 pub(crate) use filter::SavedFilter;
@@ -353,9 +360,40 @@ pub(crate) enum SidebarEvent {
     Leave,
     /// The open sidebar went back to its default width; lay it out again.
     Resized,
-    /// Tell the session's daemon the user saw it. Its row says Done no
-    /// more already.
-    Seen(SessionKey),
+    /// Tell the session's daemon the user saw it, whether or not it was
+    /// Done. Its row says Done no more already.
+    Seen(SessionKey, Sight),
+}
+
+/// What the user seeing a session changed in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sight {
+    /// It was Done, and no longer is.
+    ClearedDone,
+    /// Nothing: it wasn't Done.
+    ChangedNothing,
+}
+
+/// Whether to tell a daemon again that the user saw a session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Retry {
+    /// Once it is back, as the connection was gone.
+    Reconnected,
+    /// It refused.
+    No,
+}
+
+/// Why the session on screen may be seen now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Look {
+    /// The user came to it: its daemon hears of it, Done or not.
+    New,
+    /// The daemon has yet to hear of the last such look, and just listed
+    /// its jobs.
+    Untold,
+    /// The user was there already: it hears only of a Done, as when a turn
+    /// ends in view.
+    Same,
 }
 
 /// What a drag of the open sidebar's edge carries. The drag draws nothing:
@@ -457,6 +495,8 @@ pub(crate) struct SidebarView {
     /// Each active row's PR, which its branch line marks, and whether its
     /// agent watches one, which its status says.
     prs: Entity<PullRequests>,
+    /// What a session's delete leaves in its folder.
+    unsaved_files: Entity<UnsavedFiles>,
     layout: SidebarLayout,
     saved_filter: SavedFilter,
     folds: SectionFolds,
@@ -466,6 +506,11 @@ pub(crate) struct SidebarView {
     /// An unloaded replay can acknowledge its displayed completion once,
     /// never a newer completion the job feed learns about afterwards.
     replay: Option<Replay>,
+    /// The daemon of the session on screen has yet to hear of the last look
+    /// at it: the connection was gone, as when a phone's page comes back, or
+    /// its jobs weren't listed. It hears at its next listing, if the user
+    /// still looks.
+    untold: bool,
     /// The listed draft on screen.
     active_draft: Option<EntityId>,
     limits_open: bool,
@@ -491,8 +536,9 @@ pub(crate) struct SidebarView {
     viewport: Pixels,
     _subscriptions: [Subscription; 7],
     _tick: Task<()>,
-    /// Redraws every second while a machine's link is down, for how long
-    /// its line says it has been.
+    /// Every second while a machine's link is down, counts it for the
+    /// outage ([`Machines::count_outages`]) and redraws, for how long its
+    /// line says it has been.
     _outage_tick: Task<()>,
 }
 
@@ -509,6 +555,8 @@ pub(crate) struct SidebarModels {
     pub(crate) projects: Entity<Projects>,
     /// Each active row's PR.
     pub(crate) prs: Entity<PullRequests>,
+    /// What a session's delete leaves in its folder.
+    pub(crate) unsaved_files: Entity<UnsavedFiles>,
 }
 
 impl EventEmitter<SidebarEvent> for SidebarView {}
@@ -543,6 +591,7 @@ impl SidebarView {
             updates,
             projects,
             prs,
+            unsaved_files,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
         let cursor = RowCursor::new(cx);
@@ -576,10 +625,15 @@ impl SidebarView {
                 break;
             }
         });
-        let outage_tick = cx.spawn(async move |this, cx| loop {
+        let outage_tick = cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(1)).await;
-            let tick = this.update(cx, |this, cx| {
+            let tick = this.update_in(cx, |this, window, cx| {
                 if this.machines.read(cx).any_outage() {
+                    this.machines.update(cx, |machines, cx| {
+                        if machines.count_outages(window.visibility()) {
+                            cx.notify();
+                        }
+                    });
                     cx.notify();
                 }
             });
@@ -609,11 +663,13 @@ impl SidebarView {
             updates,
             projects,
             prs,
+            unsaved_files,
             layout: state.layout,
             saved_filter: state.filter,
             folds: state.folds,
             focus: Focus::Focused,
             replay: None,
+            untold: false,
             active_draft: None,
             limits_open: false,
             hover: None,
@@ -634,15 +690,18 @@ impl SidebarView {
 
     /// Replaces `machine`'s saved sessions, and the sessions they and its
     /// outside agents started on other machines, with a fresh
-    /// `list_sessions` result.
+    /// `list_sessions` result, which may be from before the user renamed or
+    /// marked those in `changed` and deleted those in `deleted`.
     pub(crate) fn set_saved(
         &mut self,
         machine: &MachineId,
         listing: SessionListing,
+        changed: &HashSet<SessionKey>,
+        deleted: &HashSet<SessionKey>,
         cx: &mut Context<'_, Self>,
     ) {
         let list = &self.list;
-        let (saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
+        let (mut saved, remote) = self.workspaces.update(cx, |workspaces, cx| {
             let saved: Vec<SavedSession> = listing
                 .sessions
                 .into_iter()
@@ -711,6 +770,7 @@ impl SidebarView {
             }));
             (saved, remote)
         });
+        self.list.keep_changed(changed, deleted, &mut saved);
         self.list.set_saved(machine, saved);
         self.list.set_remote(machine, remote);
         self.rebuild(cx);
@@ -802,6 +862,14 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    /// `machine`'s daemon refused to list its saved sessions: see
+    /// [`SessionList::list_refused`].
+    pub(crate) fn list_refused(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        if self.list.list_refused(machine) {
+            self.rebuild(cx);
+        }
+    }
+
     /// `machine` connects anew: see [`SessionList::jobs_unheard`].
     pub(crate) fn jobs_unheard(&mut self, machine: &MachineId) {
         self.list.jobs_unheard(machine);
@@ -835,16 +903,43 @@ impl SidebarView {
             .map(|(id, turn)| (SessionKey::new(machine.clone(), id.clone()), *turn))
             .collect();
         let changed = self.list.set_last_turns(machine, turns);
-        if self.mark_active_seen(cx) || changed {
+        if changed {
+            self.rebuild(cx);
+        }
+        let on_screen = self.list.on_screen();
+        let look = if self.untold && on_screen.is_some_and(|id| id.machine == *machine) {
+            Look::Untold
+        } else {
+            Look::Same
+        };
+        if self.mark_active_seen(look, cx) {
             self.rebuild(cx);
         }
     }
 
-    /// Shows session `id` Done again once telling its daemon the user saw
-    /// it failed.
-    pub(crate) fn unheard_seen(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
-        self.list.unheard_seen(id);
-        self.rebuild(cx);
+    /// Whether session `id` shows as an unloaded replay.
+    fn is_snapshot(&self, id: &SessionKey) -> bool {
+        (self.replay.as_ref()).is_some_and(|replay| replay.snapshot && replay.id == *id)
+    }
+
+    /// Telling session `id`'s daemon of a `sight` failed: its row shows
+    /// Done again, if that cleared it.
+    pub(crate) fn unheard_seen(
+        &mut self,
+        id: &SessionKey,
+        sight: Sight,
+        retry: Retry,
+        cx: &mut Context<'_, Self>,
+    ) {
+        // Another session on screen has a look of its own, and this one's
+        // next is new.
+        if retry == Retry::Reconnected && self.list.on_screen() == Some(id) {
+            self.untold = true;
+        }
+        if sight == Sight::ClearedDone {
+            self.list.unheard_seen(id);
+            self.rebuild(cx);
+        }
     }
 
     /// Records an open session's title, activity and added directories.
@@ -934,7 +1029,7 @@ impl SidebarView {
         if self.list.on_screen() != id {
             self.list.set_on_screen(id);
             if focus == Focus::Focused {
-                self.see_on_screen(cx);
+                self.see_on_screen(Look::New, cx);
             }
             // Its PR is listed, whichever shelf it is on.
             self.rebuild(cx);
@@ -978,29 +1073,41 @@ impl SidebarView {
     /// have seen it, so its row says Done until the focus comes back
     /// ([`Self::set_focus`]). Returns whether it cleared a Done; the list
     /// needs a rebuild after one.
-    fn mark_active_seen(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        self.focus == Focus::Focused && self.see_on_screen(cx)
+    fn mark_active_seen(&mut self, look: Look, cx: &mut Context<'_, Self>) -> bool {
+        self.focus == Focus::Focused && self.see_on_screen(look, cx)
     }
 
     /// Clears the Done of the session on screen and asks the app to tell
-    /// its daemon, which keeps Done for every client. Returns whether it
-    /// was Done; the list needs a rebuild after it.
-    fn see_on_screen(&mut self, cx: &mut Context<'_, Self>) -> bool {
-        if let Some(replay) = self
-            .replay
-            .as_mut()
-            .filter(|replay| replay.snapshot && Some(&replay.id) == self.list.on_screen())
-        {
-            if replay.ended.take().is_none() {
-                return false;
-            }
+    /// its daemon, which keeps Done for every client, of that and of each
+    /// new `look`: the daemon also asks whether the user came back. Returns
+    /// whether it was Done; the list needs a rebuild after it.
+    fn see_on_screen(&mut self, look: Look, cx: &mut Context<'_, Self>) -> bool {
+        let Some(id) = self.list.on_screen().cloned() else {
+            return false;
+        };
+        let snapshot = self.is_snapshot(&id);
+        let acknowledges =
+            !snapshot || (self.replay.as_mut()).is_some_and(|replay| replay.ended.take().is_some());
+        let sight = if acknowledges && self.list.mark_on_screen_seen().is_some() {
+            Sight::ClearedDone
+        } else {
+            Sight::ChangedNothing
+        };
+        // Opened by itself in a window without the focus, nobody looks.
+        let mut looks = look != Look::Same && self.focus == Focus::Focused;
+        if looks && !acknowledges {
+            // Telling the daemon would clear a Done this replay doesn't
+            // show, so its jobs have to say first that there is none.
+            let turn = self.list.row(&id).map_or_default(|row| row.last_turn);
+            let listed = look == Look::Untold || turn != LastTurn::default();
+            self.untold = !listed;
+            looks = listed && !turn.seen.ended_unseen();
         }
-        let id = self.list.mark_on_screen_seen();
-        let seen = id.is_some();
-        if let Some(id) = id {
-            cx.emit(SidebarEvent::Seen(id));
+        if looks || sight == Sight::ClearedDone {
+            self.untold = false;
+            cx.emit(SidebarEvent::Seen(id, sight));
         }
-        seen
+        sight == Sight::ClearedDone
     }
 
     /// The window gained the focus or lost it. Back in it, the user sees
@@ -1008,7 +1115,7 @@ impl SidebarView {
     pub(crate) fn set_focus(&mut self, focus: Focus, cx: &mut Context<'_, Self>) {
         if self.focus != focus {
             self.focus = focus;
-            self.mark_active_seen(cx);
+            self.mark_active_seen(Look::New, cx);
             self.rebuild(cx);
         }
     }
@@ -1125,11 +1232,11 @@ impl SidebarView {
         self.refresh_lead_summaries(cx);
         // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf();
-        let shown = self
+        // The panel of the session on screen lists those under it too.
+        let panel = self
             .list
             .on_screen()
-            .filter(|id| self.list.row(id).is_some_and(|row| row.kind == Kind::Lead))
-            .and_then(|id| self.list.lead_tree(id));
+            .map_or_default(|id| self.list.pr_tree(id).members);
         let drawn = self.list.items().iter().flat_map(|&item| {
             let (ix, streams) = match item {
                 Item::Session(ix) => (Some(ix), &[][..]),
@@ -1142,22 +1249,28 @@ impl SidebarView {
                     .flat_map(|stream| self.list.stream_pr_sessions(stream)),
             )
         });
-        let panel = shown
-            .iter()
-            .flat_map(|tree| tree.active.iter().chain(&tree.done))
-            .flat_map(|stream| self.list.stream_pr_sessions(stream));
         let leads = self.list.leads().map(|row| &row.id);
+        let closely: HashSet<&SessionKey> = self
+            .list
+            .rows()
+            .filter(|row| !row.is_idle_child())
+            .map(|row| &row.id)
+            .chain(self.list.on_screen())
+            .collect();
         let mut seen = HashSet::new();
-        let listed = active
+        let mut listed = Vec::new();
+        let ids = active
             .iter()
             .chain(leads)
             .chain(drawn)
-            .chain(panel)
-            .chain(self.list.on_screen())
-            .filter(|&id| seen.insert(id))
-            .cloned()
-            .collect();
-        self.prs.update(cx, |prs, cx| prs.set_listed(listed, cx));
+            .chain(panel.iter().map(|member| &member.id));
+        for id in ids {
+            if seen.insert(id) {
+                listed.push(id.clone());
+            }
+        }
+        self.prs
+            .update(cx, |prs, cx| prs.set_listed(listed, &closely, cx));
         cx.notify();
     }
 
@@ -1985,18 +2098,20 @@ impl SidebarView {
                     .text_color(theme.muted_foreground)
                     .child(right),
             );
+        let view = cx.weak_entity();
+        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
+        let slot = div().w_full().h(rems(SHELVED_ROW_REMS));
+        // Over a phone's page the card would have no room beside the
+        // sidebar, and would lie on the rows, which then take no finger.
+        if self.layout.squeeze().is_narrow() {
+            return slot.child(line).into_any_element();
+        }
         let trigger = HoverCard::new(SharedString::from(&row.element_id))
             .anchor(Anchor::LeftCenter)
             .trigger_style(StyleRefinement::default().size_full())
             .ml_3()
             .content(move |_, _, cx| card.render(cx));
-        let view = cx.weak_entity();
-        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
-        div()
-            .w_full()
-            .h(rems(SHELVED_ROW_REMS))
-            .child(trigger.trigger(line))
-            .into_any_element()
+        slot.child(trigger.trigger(line)).into_any_element()
     }
 
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
@@ -2298,9 +2413,9 @@ impl SidebarView {
                     .title(format!("Rho{on} is newer than Rho UI"));
                 alert_with("newer", alert, Vec::new())
             }
-            // Only a new link helps, not another try.
+            // Only a new link or a reload helps, not another try.
             MachineStatus::Failed(crate::machines::Failure { why, .. })
-                if server::refused_token(why) =>
+                if server::refused_page(why) =>
             {
                 let id = SharedString::from(format!("machine-error-{machine}"));
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
@@ -2404,7 +2519,7 @@ impl SidebarView {
                     ..
                 }
             );
-        let outage = machines.outage(machine);
+        let outage = machines.said_outage(machine);
         // Where rho-ui couldn't get through: its link is down, or it
         // couldn't connect. Not a refusal, which is the user's to fix
         // however the machine is.
@@ -2646,7 +2761,9 @@ impl Render for SidebarView {
         let contents = self
             .render_open(window, cx)
             .when_some(shown.fade(), Styled::opacity);
-        let stand_in = (shown.stand_in() > 0.).then(|| {
+        // Over the page, which has a button of its own, it has no rail.
+        let narrow = self.layout.squeeze().is_narrow();
+        let stand_in = (shown.stand_in() > 0. && !narrow).then(|| {
             div()
                 .absolute()
                 .top_0()
@@ -2662,7 +2779,7 @@ impl Render for SidebarView {
             // [`crate::app::RhoApp`] follows the drag, as it lays out the
             // row the sidebar sits in. Over the page, its width is the
             // window's to say.
-            .children((!self.layout.squeeze().is_narrow()).then(|| {
+            .children((!narrow).then(|| {
                 resize_handle::<ResizeSidebar, ResizeSidebar>("sidebar-edge", Axis::Horizontal)
                     .inside(HandleEdge::Trailing)
                     .on_drag(ResizeSidebar, |drag, _, _, cx| {
@@ -3070,7 +3187,7 @@ fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -
 }
 
 /// What a child is doing, as element `id`'s `-status`: [`status_icon`]
-/// and its word, as its row in the Agents tab and its card say it.
+/// and its word, as its card says it.
 pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
     let (icon, color) = status_icon(status, theme);
     let word = SharedString::from(status.word());
@@ -3082,15 +3199,15 @@ pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement
         .gap_1()
         .text_xs()
         .text_color(color)
-        .child(icon.xsmall())
+        .child(Icon::new(icon).xsmall())
         .child(word)
         .into_any_element()
 }
 
 /// The icon a session's row shows `status` with, and its color; a step
 /// that links the session shows it the same way.
-pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
-    let (icon, color) = match status {
+pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Lucide, Hsla) {
+    match status {
         Status::Working(_) => (Lucide::CircleDashed, theme.muted_foreground),
         Status::NeedsYou(_) => (Lucide::CircleAlert, theme.warning),
         Status::Asking => (Lucide::MessageCircleQuestionMark, theme.blue),
@@ -3101,8 +3218,7 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Icon, Hsla) {
         Status::Ended(RunEnd::Done) => (Lucide::Check, theme.muted_foreground),
         Status::Failed | Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
         Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
-    };
-    (Icon::new(icon), color)
+    }
 }
 
 /// What [`status`] says of the session's activity.
@@ -3136,6 +3252,7 @@ fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme)
     };
     let word = SharedString::from(status.word());
     let (icon, color) = status_icon(status, theme);
+    let icon = Icon::new(icon);
     // A status with no clock, as element `{row}-{suffix}`.
     let still = |icon: Icon, suffix: &str, aria: SharedString| {
         h_flex()
@@ -3395,6 +3512,7 @@ fn copy_menu(
 /// keyboard to `back` once answered.
 fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle) -> PopupMenuItem {
     let (view, id, title) = (view.clone(), row.id.clone(), row.title.clone());
+    let place = Place::new(id.machine.clone(), row.cwd.clone());
     PopupMenuItem::new("Delete…")
         .icon(Icon::new(Lucide::Trash))
         .disabled(row.busy)
@@ -3403,11 +3521,24 @@ fn delete_item(view: &WeakEntity<SidebarView>, row: &MenuRow, back: FocusHandle)
             // A dialog gives it back to what has it now: the menu, which is
             // closing.
             window.focus(&back, cx);
+            let unsaved = view.upgrade().map_or(0, |view| {
+                let files = view.read(cx).unsaved_files.read(cx);
+                files.listed_in(&place).len()
+            });
+            let consequence = if unsaved == 0 {
+                "This can't be undone.".to_owned()
+            } else {
+                let files = counted(unsaved, "file");
+                format!(
+                    "This can't be undone. Unsaved edits in {files} stay, and show in any session \
+                     in this folder."
+                )
+            };
             Confirmation {
                 icon: Lucide::Trash,
                 stakes: Stakes::Loss,
                 title: format!("Delete “{title}”?").into(),
-                consequence: "This can't be undone.".into(),
+                consequence: consequence.into(),
                 confirm: "Delete".into(),
             }
             .ask(window, cx, move |_, cx| {

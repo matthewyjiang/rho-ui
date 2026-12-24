@@ -159,6 +159,17 @@ pub(crate) fn shown_path<'a>(path: &'a Path, workspace: Option<&Path>) -> &'a Pa
         .unwrap_or(path)
 }
 
+/// What turns `old` into `new`, two texts of the file at `path`, as a one-file
+/// patch in git format.
+#[must_use]
+pub fn text_patch(path: &str, old: &str, new: &str) -> String {
+    let change = Change::Modified {
+        old: old.to_owned(),
+        new: new.to_owned(),
+    };
+    git_patch(Path::new(path), &change, None)
+}
+
 /// `change` to the file at `path` as a one-file patch in git format, naming
 /// files from the workspace when they are in it.
 fn git_patch(path: &Path, change: &Change, workspace: Option<&Path>) -> String {

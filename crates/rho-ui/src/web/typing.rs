@@ -1,12 +1,18 @@
 //! Puts right what GPUI's web platform does with a key that also types in
 //! the hidden text box it takes text from. Delete this, `keys.rs`'s
 //! `browser_types` and `Composing`, the terminal's exception for Enter, and
-//! what `web/index.html` does on `beforeinput` and `input`, each once
-//! `gpui_platform_web` handles it itself.
+//! what `web/index.html` does to that text box, each once
+//! `gpui_platform_web` handles it itself; so too what
+//! `right_panel/browser/keyboard.rs` asks of that box, its stand-in text,
+//! `is_up`, `end_composing` and `refill_box`, and `drive.rs`'s `NAMELESS`.
 
 use std::{cell::Cell, rc::Rc};
 
-use gpui_kit::{App, KeyDownEvent, Keystroke, Modifiers, PlatformInput, Window};
+use gpui_kit::{
+    component::{input::AnyInputState, WindowExt as _},
+    App, Entity, EntityInputHandler, Global, KeyDownEvent, Keystroke, Modifiers, PlatformInput,
+    WeakFocusHandle, Window,
+};
 use wasm_bindgen::{closure::Closure, JsCast as _};
 
 use crate::keys::Composing;
@@ -14,6 +20,7 @@ use crate::keys::Composing;
 pub(super) fn init(cx: &mut App) {
     let shift = Rc::new(Cell::new(false));
     listen(Rc::clone(&shift));
+    keep_ended_words(cx);
     cx.intercept_keystrokes(move |pressed, window, cx| {
         if pressed.keystroke.key == "enter" && pressed.keystroke.key_char.is_none() {
             let mut keystroke = pressed.keystroke.clone();
@@ -22,6 +29,84 @@ pub(super) fn init(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// What had the focus when the page last heard of it.
+struct Focused(Option<WeakFocusHandle>);
+
+impl Global for Focused {}
+
+/// Tells the page when the focus has moved, for `web/index.html` to end a word
+/// half composed: GPUI would have it go on in the next field. Called as the app
+/// draws, which it does after each move.
+pub(crate) fn follow_focus(window: &Window, cx: &mut App) {
+    // Once drawn, as a view may take the focus as it draws, and the field
+    // that lost it has then kept what it had of the word.
+    window.defer(cx, |window, cx| {
+        if !note_focus(window, cx) {
+            return;
+        }
+        if let Some((page, moved)) = web_sys::window().zip(web_sys::Event::new("rho:field").ok()) {
+            let _ = page.dispatch_event(&moved);
+        }
+    });
+}
+
+/// Notes what has the focus, and says whether that is news. Noted ahead of
+/// [`follow_focus`], a move leaves a word half composed to go on there.
+pub(super) fn note_focus(window: &Window, cx: &mut App) -> bool {
+    let focused = window.focused(cx).map(|handle| handle.downgrade());
+    let moved = cx
+        .try_global::<Focused>()
+        .is_none_or(|last| last.0 != focused);
+    if moved {
+        cx.set_global(Focused(focused));
+    }
+    moved
+}
+
+/// Has a field keep a word whose end GPUI didn't hear, or the next word would
+/// replace it. GPUI hears none amid an update, as when a tap in the field has
+/// it restart the keyboard, which ends the word.
+fn keep_ended_words(cx: &App) {
+    let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+        return;
+    };
+    let app = cx.to_async();
+    let on_end = Closure::<dyn Fn()>::new(move || {
+        let app = app.clone();
+        // Once the update is over, and before the browser's next event.
+        wasm_bindgen_futures::spawn_local(async move {
+            app.update(|cx| {
+                let Some(window) = cx.windows().first().copied() else {
+                    return;
+                };
+                let _ = window.update(cx, |_, window, cx| match window.focused_input(cx) {
+                    Some(AnyInputState::Input(field)) => keep_marked(&field, window, cx),
+                    Some(AnyInputState::Textarea(field)) => keep_marked(&field, window, cx),
+                    Some(AnyInputState::Editor(field)) => keep_marked(&field, window, cx),
+                    Some(AnyInputState::Otp(_)) | None => {}
+                });
+            });
+        });
+    });
+    let on_end = on_end.into_js_value();
+    // As the event bubbles, so after GPUI's own listener: ahead of it, this
+    // would have GPUI drop the text that a word ends with.
+    let listening =
+        document.add_event_listener_with_callback("compositionend", on_end.unchecked_ref());
+    if let Err(error) = listening {
+        log::error!("rho-ui: a tap amid a word may lose it: {error:?}");
+    }
+}
+
+/// Makes what `field` has half composed its text, where the caret stays.
+fn keep_marked<T: EntityInputHandler>(field: &Entity<T>, window: &mut Window, cx: &mut App) {
+    field.update(cx, |field, cx| {
+        if field.marked_text_range(window, cx).is_some() {
+            field.unmark_text(window, cx);
+        }
+    });
 }
 
 /// Gives the app one Enter for one press, the one it gets on macOS, in

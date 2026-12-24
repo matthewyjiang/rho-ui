@@ -35,11 +35,13 @@ use rho_ui_core::{
 use crate::agent_sign_in::{AgentSignIn, Over};
 use crate::auths::agents::asks_freely;
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
+use crate::experimental;
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
 use crate::rho_install::{last_lines, Change, Installs, Offer};
 use crate::rho_settings::{Loaded, Model, RhoSettings};
 use crate::session_settings::{Fetched, InstallChanged, RuntimeInstalls};
+use crate::settings::Settings;
 use crate::sign_in::{key_box, save_key};
 pub(crate) use agents::{starts_on, SetupAgents};
 use machine::{
@@ -89,6 +91,8 @@ pub(crate) enum OnboardingEvent {
     SetUp(MachineId),
     /// The machine's new sessions run on an agent from now on: open one.
     AgentChosen(MachineId),
+    /// This machine is set up, and the user goes on to add another.
+    AddMachine,
 }
 
 /// The agents of one machine, read as its connection starts and as the
@@ -116,7 +120,7 @@ pub(crate) struct Onboarding {
     machines: Entity<Machines>,
     found: Vec<Found>,
     journeys: Vec<Under>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// One provider the provider step lists.
@@ -157,6 +161,11 @@ impl Onboarding {
                 this.sync(window, cx);
             }),
             cx.observe(&machines, |_, _, cx| cx.notify()),
+            // An experimental agent switched on or off.
+            cx.observe_global_in::<Settings>(window, |this, window, cx| {
+                this.sync(window, cx);
+                cx.notify();
+            }),
         ];
         Self {
             rho_settings,
@@ -421,6 +430,12 @@ impl Onboarding {
                 .map(|agents| self.with_attempts(agents, machine, cx))
                 .map(|agents| self.with_sign_ins(agents, machine, cx)),
         };
+        let remembered = SetupAgents::of(machine, cx);
+        if let Some(agents) = &mut agents {
+            agents.retain(|agent| {
+                experimental::offers(agent.runtime, cx) || remembered == Some(agent.runtime)
+            });
+        }
         if let (StuckAgents::ClaudeCode, Some(agents)) = (suits, &mut agents) {
             agents.retain(|agent| agent.runtime == Runtime::ClaudeCode);
         }
@@ -452,7 +467,7 @@ impl Onboarding {
             models,
             agents,
             mode,
-            remembered: SetupAgents::of(machine, cx).is_some(),
+            remembered: remembered.is_some(),
             reopened: reopened.is_some(),
         }
     }
@@ -727,6 +742,17 @@ impl Onboarding {
         if let Some(effect) = effect {
             self.carry_out(machine, effect, window, cx);
         }
+    }
+
+    /// Ends `machine`'s setup, then goes on to add another machine.
+    pub(crate) fn finish_and_add_machine(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.send(machine, Event::Continue, window, cx);
+        cx.emit(OnboardingEvent::AddMachine);
     }
 
     /// Makes the agent's sign-in as journey `ix` comes to its step, and

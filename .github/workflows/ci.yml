@@ -41,29 +41,257 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
 
-# One job per OS, sharing their steps (`steps: *steps`), except Windows,
-# which splits its tests over two jobs. macOS runs only in a dispatched
-# run, never on a PR or a push: the account runs at most 5 macOS jobs at
-# once, shared with rho and rho-mobile, and other work queued behind them
-# for up to 67 min. A PR is checked on Linux and Windows, and macos-batch
-# has main checked on macOS every few merges; what breaks there alone
-# turns that run red, for a fix PR.
+# Linux and Windows each build the tests once, as a nextest archive, and
+# share them over shards, which need no Rust and no build cache. Lints run
+# beside the build, as the shards wait for the whole build job. macOS runs
+# everything in one job, and only in a dispatched run, never on a PR or a
+# push: the account runs at most 5 macOS jobs at once, shared with rho and
+# rho-mobile, and other work queued behind them for up to 67 min. A PR is
+# checked on Linux and Windows, and macos-batch has main checked on macOS
+# every few merges; what breaks there alone turns that run red, for a fix PR.
 #
-# Each job stops at 90 min, not GitHub's 6 h: about twice the slowest job
-# measured, a cold Windows build of 44 min (runs 46395969979, 46399343753);
-# a warm one takes 4 to 9.
+# Each job that builds stops at 90 min, not GitHub's 6 h: about twice the
+# slowest measured, a cold Windows build of 44 min (runs 46395969979,
+# 46399343753); a warm one takes 4 to 9.
 jobs:
+  build-linux:
+    name: ubuntu-24.04 build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs: &archived
+      tests: ${{ steps.archive.outputs.artifact-id }}
+    steps: &build
+      - uses: actions/checkout@v7
+      # GPUI's system packages, Rust and Zig (.github/actions/setup).
+      - uses: ./.github/actions/setup
+
+      # rust-cache restores its exact key, else the newest cache whose key
+      # starts with the same prefix: `key` below, the OS, and a hash of the
+      # Rust versions and CARGO_*/RUST* variables. The rest of the exact key
+      # hashes Cargo.lock and the member crates' manifests, so a dependency
+      # edit restores main's last cache and rebuilds what changed. The root
+      # manifest is in neither, so its [profile] sections, which change how
+      # every dependency builds, go into the prefix here. Only they do: the
+      # whole file sent every version bump or dependency edit to a cold
+      # build on every OS. Their settings only, without blank or comment
+      # lines: a comment above the next section, such as a [patch] after
+      # them, falls in their span.
+      #
+      # Bump `check`'s v to start every OS over from a cold build, and
+      # `browser`'s when xtask's `observe_elements` changes: cargo doesn't
+      # know to build Kit again.
+      - &cache-names
+        name: Name the build caches
+        id: caches
+        shell: bash
+        run: |
+          hash=$(awk '/^\[/ { p = /^\[profile/ } p && !/^[[:space:]]*(#|$)/' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)
+          echo "check=v2-profile-$hash-check" >> "$GITHUB_OUTPUT"
+          echo "browser=v1-profile-$hash-browser" >> "$GITHUB_OUTPUT"
+
+      # rust-cache's key hashes every installed toolchain, the runner's
+      # own stable too, so each runner image that moved it went cold: image
+      # 20261129 took stable from 1.100.0 to 1.100.1, and every OS built
+      # from nothing for 24 to 34 min (Linux in runs 46787920368 and
+      # 46834675602). While an image rolls out, runs alternate between the
+      # two keys. Only the toolchain mise.toml pins builds here, which
+      # mise-action names in RUSTUP_TOOLCHAIN; the uninstall takes under a
+      # second (run 46845503326).
+      - &one-toolchain
+        name: Remove the runner's other Rust toolchains
+        shell: bash
+        run: |
+          : "${RUSTUP_TOOLCHAIN:?mise-action sets it to the Rust mise.toml pins}"
+          for toolchain in $(rustup toolchain list --quiet | awk '{print $1}'); do
+            case "$toolchain" in
+              "$RUSTUP_TOOLCHAIN"-*) ;;
+              *) rustup toolchain uninstall "$toolchain" ;;
+            esac
+          done
+
+      # A cold build takes 8 to 13 minutes a step, almost all of it
+      # dependencies, so keep them even when a test fails.
+      #
+      # Only main saves. A PR reads main's cache (with a new Cargo.lock,
+      # main's closest), and its own copies, 1.3 to 1.9 GB an OS, pushed
+      # the repository past GitHub's 10 GB, which evicted main's: 6 of 16
+      # runs built some OS cold. A cancelled PR run also saved a half-built
+      # cache that later runs restored as a hit. Main cancels no run, and a
+      # failed test there still leaves a whole build to save.
+      #
+      # `shared-key` rather than `key` and the job's id: an OS's build, lint
+      # and browser jobs restore the one cache its build job saves.
+      - &build-cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+          shared-key: ${{ steps.caches.outputs.check }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      # Only a macOS run restores macOS's cache, about every 8th merge, so
+      # past 10 GB GitHub evicts it early, as the least recently used: 14 of
+      # 23 macOS jobs on 2026-12-22 found none and took 30 min, not 10. A
+      # lookup counts as a use and downloads nothing (run 51262911477). Every
+      # run does it, PRs too, as every run uses the other caches.
+      #
+      # It finds the cache only by the very paths rust-cache saves on macOS,
+      # which its log lists under "Cache Paths", and the key.
+      - name: Mark macOS's cache as used
+        if: runner.os == 'Linux'
+        continue-on-error: true
+        uses: actions/cache/restore@v6
+        with:
+          lookup-only: true
+          key: v0-rust-${{ steps.caches.outputs.check }}-Darwin-arm64-
+          path: |
+            /Users/runner/.cargo/bin
+            /Users/runner/.cargo/.crates.toml
+            /Users/runner/.cargo/.crates2.json
+            /Users/runner/.cargo/registry
+            /Users/runner/.cargo/git
+            /Users/runner/work/rho-ui/rho-ui/target
+
+      - &nextest
+        uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
+        with:
+          tool: nextest@0.9.148
+      # Builds use the ci profile (Cargo.toml): dev without debug info.
+      - name: Build the tests
+        run: cargo nextest archive --locked --cargo-profile ci --archive-file tests.tar.zst
+      - id: archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: tests-${{ runner.os }}
+          path: tests.tar.zst
+          # After that, "Re-run failed jobs" finds no archive: re-run them all.
+          retention-days: 3
+          compression-level: 0 # It is zstd already.
+          if-no-files-found: error
+      # What the shards can't run: nextest runs no doctests, and this test
+      # lists the icons in Kit's source, in cargo's registry.
+      - name: Test the docs
+        run: cargo test --locked --profile ci --doc
+      # In the whole workspace, as built above: `-p` changes the dependencies'
+      # features, which built them again for 6 to 12 min (run 51590662014).
+      - name: Test Kit's icons
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        run: cargo nextest run --locked --cargo-profile ci -E 'test(=tests::every_icon_of_kits_bundle_is_bundled)'
+      # The lint job restores this job's cache, so main builds its share too.
+      # Whether a lint fails is that job's to say. It runs even after a failed
+      # test, as the cache saved then stays until its key changes.
+      - name: Build what lint does
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          cargo clippy --locked --profile ci --all-targets || true
+          if [ "$RUNNER_OS" = Linux ]; then cargo xtask clippy-web; fi
+
+  build-windows:
+    name: windows-2025 build
+    runs-on: windows-2025
+    timeout-minutes: 90
+    outputs: *archived
+    steps: *build
+
   linux:
-    name: ${{ matrix.os }}
+    name: ubuntu-24.04 tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build-linux
+    # Once the tests are built, even if one the build job runs failed.
+    if: ${{ !cancelled() && needs.build-linux.outputs.tests }}
     strategy:
+      # A failed test in one shard mustn't cancel the others, whose results
+      # would go unseen.
+      fail-fast: false
       matrix:
-        os: [ubuntu-24.04]
-        # 0: one job runs everything. Windows splits its tests over shards 1
-        # and 2; shard 2 runs only tests, shard 1 the rest of the checks too.
-        shard: [0]
+        shard: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps: &test
+      # Tests read fixtures from the source tree.
+      - uses: actions/checkout@v7
+      # Lavapipe, which the UI tests render on, and FFmpeg 6, which the
+      # video tests decode with. media.yml tests with newer versions.
+      - uses: ./.github/actions/setup
+        with:
+          lavapipe: true
+          ffmpeg: true
+          toolchain: false
+      - *nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: tests-${{ runner.os }}
+      # Slices deal the tests out in turn, so each shard gets its share of a
+      # module whose tests are slow. The archive unpacks into this checkout,
+      # at the path the build had, which some tests hold.
+      - name: Test
+        shell: bash
+        env:
+          SLICE: ${{ matrix.shard }}/${{ strategy.job-total }}
+          # One review gallery. Every OS still captures pixel checks and timeouts.
+          RHO_UI_SHOTS: ${{ runner.os == 'Linux' && '1' || '0' }}
+          # Every OS has a decoder here, so a video test without one fails.
+          RHO_UI_REQUIRE_MEDIA: 1
+        run: |
+          mkdir -p target/tmp # CARGO_TARGET_TMPDIR, which cargo makes.
+          cargo-nextest nextest run --archive-file tests.tar.zst \
+            --workspace-remap . --extract-to . --extract-overwrite \
+            --partition "slice:$SLICE" --no-fail-fast \
+            -E 'not test(=tests::every_icon_of_kits_bundle_is_bundled)' # The build job's.
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-shots-${{ runner.os == 'Linux' && 'ubuntu-24.04' || 'windows-2025' }}-${{ matrix.shard }}
+          path: target/ui-shots/
+          # The Linux ones are in the `gallery` job's artifact.
+          retention-days: ${{ runner.os == 'Linux' && 3 || 14 }}
+          if-no-files-found: ignore
+      # The desktop's half of the `views` job, from the shard whose test
+      # writes it. If none did, that job fails.
+      - uses: actions/upload-artifact@v7
+        if: runner.os == 'Linux'
+        with:
+          name: views-desktop
+          path: target/views-desktop/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  windows:
+    name: windows-2025 tests (${{ matrix.shard }}/${{ strategy.job-total }})
+    needs: build-windows
+    if: ${{ !cancelled() && needs.build-windows.outputs.tests }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps: *test
+
+  # The Linux shards' screenshots in one gallery, whatever their tests did.
+  gallery:
+    name: UI screenshots
+    needs: linux
+    if: ${{ !cancelled() && needs.linux.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/upload-artifact/merge@v7
+        with:
+          name: ui-shots-ubuntu-24.04
+          pattern: ui-shots-ubuntu-24.04-*
+          retention-days: 14
+
+  lint:
+    name: ${{ matrix.os }} lint
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    steps: &steps
+    steps:
       - uses: actions/checkout@v7
 
       # The install scripts run for real only once a release is published
@@ -71,21 +299,25 @@ jobs:
       - name: Check install.sh
         if: runner.os == 'Linux'
         run: shellcheck scripts/install.sh crates/rho-ui-core/src/guest_pack/install.sh
-      - name: Check install.ps1
-        if: runner.os == 'Windows' && matrix.shard != 2
+      - name: Check the install.ps1 scripts
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd\scripts\install.ps1", [ref]$null, [ref]$errors) | Out-Null
-          $errors
-          exit $errors.Count
+          $failed = 0
+          foreach ($script in "scripts\install.ps1", "crates\rho-ui-core\src\guest_pack\install.ps1") {
+              $errors = $null
+              [System.Management.Automation.Language.Parser]::ParseFile("$pwd\$script", [ref]$null, [ref]$errors) | Out-Null
+              $errors
+              $failed += $errors.Count
+          }
+          exit $failed
       # install.sh's own tests run with rho-ui-core's
       # (release_install_tests.rs). install.ps1 writes the user's PATH and
       # Start menu, so it runs only here: a made-up release over a running
       # rho-ui, which Windows won't overwrite, and again over that one's
       # update, while the first still runs from the file moved aside.
       - name: Update a running rho-ui with install.ps1
-        if: runner.os == 'Windows' && matrix.shard != 2
+        if: runner.os == 'Windows'
         shell: powershell
         run: |
           $release = "$env:RUNNER_TEMP\rho-ui-release"
@@ -119,149 +351,54 @@ jobs:
           $running | Stop-Process
           # The program and the two moved aside, all running.
           if ($ended -or $left.Count -ne 3) { throw "expected three programs, all running" }
-
-      # GPUI's system packages, Rust and Zig, and lavapipe, which the UI
-      # tests render on, and FFmpeg 6, which the video tests decode with
-      # (.github/actions/setup). media.yml tests with newer versions.
-      - uses: ./.github/actions/setup
-        with:
-          lavapipe: true
-          ffmpeg: true
-
-      # rust-cache restores its exact key, else the newest cache whose key
-      # starts with the same prefix: `key` below, the OS, and a hash of the
-      # Rust versions and CARGO_*/RUST* variables. The rest of the exact key
-      # hashes Cargo.lock and the member crates' manifests, so a dependency
-      # edit restores main's last cache and rebuilds what changed. The root
-      # manifest is in neither, so its [profile] sections, which change how
-      # every dependency builds, go into the prefix here. Only they do: the
-      # whole file sent every version bump or dependency edit to a cold
-      # build on every OS. Their settings only, without blank or comment
-      # lines: a comment above the next section, such as a [patch] after
-      # them, falls in their span.
-      - &hash-profile
-        name: Hash the root's [profile] sections
-        id: profile
-        shell: bash
-        run: echo "hash=$(awk '/^\[/ { p = /^\[profile/ } p && !/^[[:space:]]*(#|$)/' Cargo.toml | tr -d '\r' | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
-      # rust-cache's key hashes every installed toolchain, the runner's
-      # own stable too, so each runner image that moved it went cold: image
-      # 20261129 took stable from 1.100.0 to 1.100.1, and every OS built
-      # from nothing for 24 to 34 min (Linux in runs 46787920368 and
-      # 46834675602). While an image rolls out, runs alternate between the
-      # two keys. Only the toolchain mise.toml pins builds here, which
-      # mise-action names in RUSTUP_TOOLCHAIN; the uninstall takes under a
-      # second (run 46845503326).
-      - &one-toolchain
-        name: Remove the runner's other Rust toolchains
-        shell: bash
+      # As a person runs it, over a pack the daemon has open, from a made-up
+      # release: the newest, then one whose pack isn't the one it lists.
+      # install.sh's tests are guest_pack_tests.rs.
+      - name: Install the guest page with install.ps1
+        if: runner.os == 'Windows'
+        shell: powershell
         run: |
-          : "${RUSTUP_TOOLCHAIN:?mise-action sets it to the Rust mise.toml pins}"
-          for toolchain in $(rustup toolchain list --quiet | awk '{print $1}'); do
-            case "$toolchain" in
-              "$RUSTUP_TOOLCHAIN"-*) ;;
-              *) rustup toolchain uninstall "$toolchain" ;;
-            esac
-          done
+          $env:RHO_HOME = "$env:RUNNER_TEMP\a [rho] home"
+          $guest = "$env:RHO_HOME\guest"
+          $pack = "$guest\rho-ui-guest-v1.zip"
+          [IO.Directory]::CreateDirectory($guest) | Out-Null
+          [IO.File]::WriteAllText($pack, "old pack")
+          $sum = (Get-FileHash -InputStream ([IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes("new pack")))).Hash
+          function Invoke-WebRequest([switch]$UseBasicParsing, $TimeoutSec, $Headers, $Method, $Uri) {
+              $body = switch -Wildcard ($Uri) {
+                  "*/SHA256SUMS" { "$sum  rho-ui-guest-v1.zip`n" }
+                  "*/v0.30.0/*.zip" { "new pack" }
+                  default { "changed" }
+              }
+              @{
+                  BaseResponse = @{ ResponseUri = "https://github.com/matthewyjiang/rho-ui/releases/tag/v0.30.0" }
+                  RawContentStream = [IO.MemoryStream]::new([Text.Encoding]::ASCII.GetBytes($body))
+              }
+          }
+          $daemon = [IO.File]::Open($pack, "Open", "Read", "Read, Write, Delete")
+          foreach ($version in "", "v0.31.0") {
+              $env:RHO_UI_VERSION = $version
+              Get-Content -Raw crates/rho-ui-core/src/guest_pack/install.ps1 | Invoke-Expression
+              $there = [IO.File]::ReadAllText($pack) + " " + [IO.File]::ReadAllText("$guest\rho-ui-guest-v1.release")
+              if ($there -ne "new pack 0.30.0`n") { throw "after '$version' there is: $there" }
+              $left = [IO.Directory]::GetFileSystemEntries($guest)
+              if ($left.Count -ne 2) { throw "left behind: $left" }
+          }
+          $daemon.Close()
 
-      # A cold build takes 8 to 13 minutes a step, almost all of it
-      # dependencies, so keep them even when a test fails. Bump the key's v
-      # to start every OS over from a cold build: here, in the macOS lookup
-      # below and in the browser job.
-      #
-      # Only main saves. A PR reads main's cache (with a new Cargo.lock,
-      # main's closest), and its own copies, 1.3 to 1.9 GB an OS, pushed
-      # the repository past GitHub's 10 GB, which evicted main's: 6 of 16
-      # runs built some OS cold. A cancelled PR run also saved a half-built
-      # cache that later runs restored as a hit. Main cancels no run, and a
-      # failed test there still leaves a whole build to save.
-      #
-      # `shared-key` rather than `key` and the job's id, which differs per OS
-      # now: it spells the key those gave, `…-check-<OS>-…`, so the caches
-      # main saved stay its own.
-      #
-      # Windows's second shard saves nothing: its build is the first's,
-      # without clippy's.
+      - uses: ./.github/actions/setup
+      - *cache-names
+      - *one-toolchain
+      # The build job's cache, which that job saves.
       - uses: Swatinem/rust-cache@v2
         with:
-          cache-on-failure: true
-          shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.shard != 2 }}
-
-      # Only a macOS run restores macOS's cache, about every 8th merge, so
-      # past 10 GB GitHub evicts it early, as the least recently used: 14 of
-      # 23 macOS jobs on 2026-12-22 found none and took 30 min, not 10. A
-      # lookup counts as a use and downloads nothing (run 51262911477). Every
-      # run does it, PRs too, as every run uses the other caches.
-      #
-      # It finds the cache only by the very paths rust-cache saves on macOS,
-      # which its log lists under "Cache Paths", and the key above.
-      - name: Mark macOS's cache as used
-        if: runner.os == 'Linux'
-        continue-on-error: true
-        uses: actions/cache/restore@v6
-        with:
-          lookup-only: true
-          key: v0-rust-v2-profile-${{ steps.profile.outputs.hash }}-check-Darwin-arm64-
-          path: |
-            /Users/runner/.cargo/bin
-            /Users/runner/.cargo/.crates.toml
-            /Users/runner/.cargo/.crates2.json
-            /Users/runner/.cargo/registry
-            /Users/runner/.cargo/git
-            /Users/runner/work/rho-ui/rho-ui/target
-
-      # Builds use the ci profile (Cargo.toml): dev without debug info.
-      - run: cargo fmt --all --check
-      - name: Clippy
-        if: matrix.shard != 2
+          shared-key: ${{ steps.caches.outputs.check }}
+          save-if: false
+      - &fmt
+        run: cargo fmt --all --check
+      - &clippy
+        name: Clippy
         run: cargo clippy --locked --profile ci --all-targets -- -D warnings
-      # Windows shard 1 runs the rho-ui binary's ui_tests submodules beside
-      # clippy. Shard 2 skips those modules and runs everything else.
-      - name: Test${{ matrix.shard && format(' (shard {0} of 2)', matrix.shard) || '' }}
-        shell: bash
-        env:
-          SHARD: ${{ matrix.shard }}
-          # One review gallery. Every OS still captures pixel checks and timeouts.
-          RHO_UI_SHOTS: ${{ runner.os == 'Linux' && '1' || '0' }}
-          # Every OS has a decoder here, so a video test without one fails.
-          RHO_UI_REQUIRE_MEDIA: 1
-        run: |
-          test=(cargo test --locked --profile ci)
-          # On main shard 1 builds the whole workspace to warm both shards' cache.
-          if [ "$SHARD" = 1 ] && [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            test+=(--bin rho-ui)
-          fi
-          filters=()
-          if [ "$SHARD" != 0 ]; then
-            list=$("${test[@]}" -q -- --list --format terse)
-            mapfile -t modules < <(printf '%s\n' "$list" | tr -d '\r' | sed -n 's/^\(ui_tests::[a-z0-9_]*::\).*: test$/\1/p' | sort -u)
-            if [ "${#modules[@]}" = 0 ]; then
-              echo "::error::no ui_tests submodule tests to split: update the Test step in ci.yml"
-              exit 1
-            fi
-            for module in "${modules[@]}"; do
-              if [ "$SHARD" = 1 ]; then filters+=("$module"); else filters+=(--skip "$module"); fi
-            done
-          fi
-          "${test[@]}" --no-fail-fast -- "${filters[@]}"
-      # rho-ui-core as the iOS app builds it, for the iPhone, with the iOS
-      # SDK in the runner's Xcode: the core-bridge-only job's build, but for
-      # iOS, where it builds other code: rustls-platform-verifier on
-      # Security.framework, and ring's and zstd's C against the SDK. It
-      # also catches a dependency that doesn't build for iOS leaking into
-      # this build, as keyring did before it went behind `keychain` (#319).
-      # Here rather than in a job of its own, as macOS runners are scarce
-      # (see above). After Test, and whatever Test did, so a failure here
-      # hides no test result and leaves main a whole build to cache. The
-      # target is added here, not in mise.toml, which would install it on
-      # every OS and machine.
-      - name: Check rho-ui-core for iOS
-        if: runner.os == 'macOS' && !cancelled()
-        run: |
-          rustup target add aarch64-apple-ios
-          cargo check --locked --profile ci -p rho-ui-core --no-default-features --target aarch64-apple-ios
       # The web build (docs/architecture.md, "In a browser"). One OS is
       # enough: the target is the same everywhere. xtask builds in the dev
       # profile: alone (`-p xtask`) its dependencies take other features
@@ -273,26 +410,10 @@ jobs:
       # Test code that waits on wall-clock time (sleeps, elapsed asserts,
       # sub-second deadlines) flakes under CI load; see xtask/src/test_timing/mod.rs.
       # It reads source only, and runs last, even after a failure, so a hit
-      # hides no test result.
+      # hides no other lint's.
       - name: Check test timing
         if: runner.os == 'Linux' && !cancelled()
         run: cargo xtask check-test-timing
-
-      - name: Upload UI screenshots
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: ui-shots-${{ matrix.os }}${{ matrix.shard && format('-{0}', matrix.shard) || '' }}
-          path: target/ui-shots/
-          retention-days: 14
-          if-no-files-found: ignore
-      # The desktop's half of the `views` job.
-      - uses: actions/upload-artifact@v7
-        if: runner.os == 'Linux'
-        with:
-          name: views-desktop
-          path: target/views-desktop/
-          retention-days: 14
 
   # rho-ui-core without its default features, `ssh`, `local`, `keychain`
   # and `lan-trust`, as the iOS app builds it: a client that reaches
@@ -313,6 +434,7 @@ jobs:
       - uses: jdx/mise-action@924e7c586e33d7d4bae9c14e26c5d22e2beb6e78 # v5.3.0
         with:
           install_args: rust
+          cache_save: ${{ github.ref == 'refs/heads/main' }}
       # As in the jobs above: rust-cache's key hashes every installed
       # toolchain, so the runner's own would send it cold with each image.
       - name: Remove the runner's other Rust toolchains
@@ -352,34 +474,67 @@ jobs:
       - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
 
   # The web build, opened in Chromium in front of a fake daemon, which
-  # fails on any panic or error in the console (tests/browser). The jobs
-  # above only compile it.
-  browser:
-    name: web page in Chromium
+  # fails on any panic or error in the console (tests/browser). The lint job
+  # only compiles it.
+  browser-build:
+    name: web page build
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
-      - *hash-profile
+      - *cache-names
       - *one-toolchain
       # The Linux job's cache, for `rho-ui serve` and the fake daemon, whose
       # dependencies it holds as cargo test builds them. That job saves it.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: v2-profile-${{ steps.profile.outputs.hash }}-check
+          shared-key: ${{ steps.caches.outputs.check }}
           save-if: false
-      # The page's own, which shares nothing with the other web builds. Bump
-      # the key's v when xtask's `observe_elements` changes: cargo doesn't
-      # know to build Kit again.
+      # The page's own, which shares nothing with the other web builds.
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: v1-profile-${{ steps.profile.outputs.hash }}-browser
+          shared-key: ${{ steps.caches.outputs.browser }}
           workspaces: . -> target/wasm-test
           cache-directories: target/web-fonts
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo xtask web --test
       - run: cargo build --locked --profile ci --bin rho-ui --example browser-test-daemon
+      # As a tar, since an artifact keeps no program's permission to run.
+      - name: Pack what the tests open
+        run: tar -I 'zstd -T0' -cf page.tar.zst target/web-test target/ci/rho-ui target/ci/examples/browser-test-daemon
+      - uses: actions/upload-artifact@v7
+        with:
+          name: page
+          path: page.tar.zst
+          retention-days: 3
+          compression-level: 0
+          if-no-files-found: error
+
+  browser:
+    name: web page in Chromium (${{ matrix.part }})
+    needs: browser-build
+    strategy:
+      fail-fast: false
+      matrix:
+        # `views` opens every view and leaves the `views` job its half; the
+        # others take about as long.
+        include:
+          - part: steps
+            tests: --ignore=test_views.py
+          - part: views
+            tests: test_views.py
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+        with:
+          toolchain: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: page
+      - run: tar -xf page.tar.zst
       - name: Install Chromium
         working-directory: tests/browser
         run: |
@@ -387,15 +542,16 @@ jobs:
           uv run --locked playwright install chromium --no-shell
       - name: Test the page
         working-directory: tests/browser
-        run: uv run --locked pytest
+        run: uv run --locked pytest ${{ matrix.tests }}
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: browser-test
+          name: browser-test-${{ matrix.part }}
           path: target/browser-test/
           retention-days: 14
           if-no-files-found: ignore
       - uses: actions/upload-artifact@v7
+        if: matrix.part == 'views'
         with:
           name: views-page
           path: target/views-page/
@@ -405,6 +561,8 @@ jobs:
   views:
     name: same controls on the web
     needs: [linux, browser]
+    # Without this a failed build job would skip it, though both halves are in.
+    if: ${{ !cancelled() && needs.linux.result == 'success' && needs.browser.result == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -415,33 +573,49 @@ jobs:
           path: target
       - run: python3 tests/browser/compare_views.py target/views-desktop target/views-page
 
-  windows:
-    name: ${{ matrix.os }} (${{ matrix.shard }}/2)
-    strategy:
-      # A failed test in one shard mustn't cancel the other: its results
-      # would go unseen, and on main a cancelled shard 1 would save a
-      # half-built cache under the exact key.
-      fail-fast: false
-      matrix:
-        os: [windows-2025]
-        shard: [1, 2]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    steps: *steps
-
-  # Its name is spelled out: a PR or a push skips it before the matrix
-  # expands, and would list it as "matrix.os". macos-batch finds it by the
-  # name's start.
+  # Its name is spelled out for macos-batch, which finds it by the name's
+  # start.
   macos:
     name: macos-15
     if: github.event_name == 'workflow_dispatch'
-    strategy:
-      matrix:
-        os: [macos-15]
-        shard: [0]
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     timeout-minutes: 90
-    steps: *steps
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - *cache-names
+      - *one-toolchain
+      - *build-cache
+      - *fmt
+      - *clippy
+      - name: Test
+        env:
+          RHO_UI_REQUIRE_MEDIA: 1
+        run: cargo test --locked --profile ci --no-fail-fast
+      # rho-ui-core as the iOS app builds it, for the iPhone, with the iOS
+      # SDK in the runner's Xcode: the core-bridge-only job's build, but for
+      # iOS, where it builds other code: rustls-platform-verifier on
+      # Security.framework, and ring's and zstd's C against the SDK. It
+      # also catches a dependency that doesn't build for iOS leaking into
+      # this build, as keyring did before it went behind `keychain` (#319).
+      # Here rather than in a job of its own, as macOS runners are scarce
+      # (see above). After Test, and whatever Test did, so a failure here
+      # hides no test result and leaves main a whole build to cache. The
+      # target is added here, not in mise.toml, which would install it on
+      # every OS and machine.
+      - name: Check rho-ui-core for iOS
+        if: ${{ !cancelled() }}
+        run: |
+          rustup target add aarch64-apple-ios
+          cargo check --locked --profile ci -p rho-ui-core --no-default-features --target aarch64-apple-ios
+      - name: Upload UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: ui-shots-macos-15
+          path: target/ui-shots/
+          retention-days: 14
+          if-no-files-found: ignore
 
   # Starts a dispatched run on main once EVERY merges have passed since the
   # last one that macOS ran in. It counts from GitHub's list of runs, not

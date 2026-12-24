@@ -255,6 +255,15 @@ pub(super) fn check_landing(ui: &mut Harness, case: Case) {
     );
 }
 
+/// [`check_landing`], and the entries that landed.
+fn land(ui: &mut Harness, case: Case) -> Vec<Entry> {
+    let had = ui.session().entries().len();
+    check_landing(ui, case);
+    let session = ui.session();
+    let entries = session.entries();
+    entries[..entries.len() - had].to_vec()
+}
+
 /// As pages of older history land, what is on screen moves by as much as the
 /// user scrolls between two frames and no more, wherever they read: on the row
 /// that stands for the rest, on the work the page joins, which folds once its
@@ -276,9 +285,12 @@ fn a_page_of_older_history_moves_nothing_on_screen() {
         (1, 10., &[], 2, &[Wheel(30.)]),
         (40, 0., &[Wheel(900.)], 0, &[Wheel(-600.)]),
     ];
+    let mut joins = false;
     for case in cases {
-        check_landing(&mut ui, case);
+        let page = land(&mut ui, case);
+        joins |= matches!(page.first(), Some(first) if !matches!(first, Entry::User(_)));
     }
+    assert!(joins, "no page started in the middle of a turn");
 }
 
 /// A reply over 4 KiB is empty until it is parsed in the background, after
@@ -293,9 +305,12 @@ fn a_long_reply_parsed_after_it_landed_pushes_nothing() {
     };
     let mut ui = open_paused("paging-long", script);
     // Where a page ends in its turn varies: some end with a reply.
+    let mut replied = false;
     for _ in 0..6 {
-        check_landing(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+        let page = land(&mut ui, (1, 0., &[], 1, &[Wheel(300.)]));
+        replied |= matches!(page.last(), Some(Entry::Agent(reply)) if reply.text().len() > 4096);
     }
+    assert!(replied, "no page ended with a long reply");
 }
 
 /// A jump to a prompt as its page lands reads that prompt: it stays as the
@@ -671,7 +686,7 @@ fn scrolling_away_calls_off_a_jump_to_older_history() {
 
 /// A turn so long that the session opens in the middle of its work, its
 /// prompt in older history, runs on once the prompt pages in: its working
-/// stays open under "Working for", not folded as a finished turn's.
+/// stays open, not folded as a finished turn's.
 #[test]
 fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     let fake = FakeDaemon::start(Script::default());
@@ -695,11 +710,90 @@ fn a_long_turn_runs_on_once_its_prompt_pages_in() {
     ui.fake().release(Answers::HistoryPages);
     ui.load_whole_history();
     ui.frame();
-    let header = ui.header_id(0);
-    let header = ui.label(header).unwrap_or_default();
-    assert!(
-        header.starts_with("Working for"),
-        "the turn's header: {header}"
-    );
+    ui.act(|window, _| {
+        assert!(is_visible(window, "work-summary"), "its working");
+        assert!(is_visible(window, "live-line"));
+    });
     ui.shot("running");
+}
+
+/// How many calls [`open_split_batch`]'s turn made at once.
+const READS: usize = 100;
+
+/// Opens a finished turn of [`READS`] parallel reads in the middle of their
+/// results, their openings in older history, which waits for
+/// [`FakeDaemon::release`]. Its steps show.
+fn open_split_batch(name: &'static str) -> Harness {
+    let fake = FakeDaemon::start(Script::default());
+    fake.start_session("s1", "w9", "Read every part", Started::Working);
+    fake.read_in_parallel("w9", READS);
+    keep(&fake, &["s1", "old"]);
+    fake.hold(Answers::HistoryPages);
+    let target = fake.target();
+    let mut ui = Harness::open(name, target, Some(fake), Projects::default());
+    ui.search_sidebar("Read every part");
+    ui.click("session-local-w9");
+    ui.wait_for_session("w9 caught up", |session| {
+        session.id().as_str() == "w9" && !session.is_replaying()
+    });
+    assert!(
+        ui.session().entries().len() < READS,
+        "opened in the middle of the batch"
+    );
+    ui.wait_until("the calls' line", |window, _, _| {
+        is_visible(window, "work-summary")
+    });
+    ui.click("work-summary");
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.settle();
+    ui
+}
+
+/// A page with the openings of calls whose results show already adds no step
+/// for them, and those on screen stay where they are.
+#[test]
+fn a_page_that_opens_calls_shown_already_moves_and_doubles_nothing() {
+    let mut ui = open_split_batch("paging-split");
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        let scroller = view.read(cx).transcript().scroller().clone();
+        let read = ListOffset {
+            item_ix: 1,
+            offset_in_item: px(60.),
+        };
+        scroller.update(cx, |scroller, cx| scroller.scroll_to_offset(read, cx));
+    });
+    ui.settle();
+    let before = places(&mut ui);
+    assert!(!before.is_empty(), "steps show");
+
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_session("the whole history", |session| session.earlier().is_none());
+    ui.settle();
+    let after = places(&mut ui);
+    ui.act(|window, cx| {
+        Scrolls::Wheel(300.).go(window, cx);
+    });
+    ui.settle();
+    ui.shot("above");
+    for (row, at) in &before {
+        assert_eq!(after.get(row), Some(at), "the steps stay in place");
+    }
+    let session = ui.session();
+    let steps = session.entries().iter();
+    let steps = steps.filter(|entry| matches!(entry, Entry::Tool(_)));
+    assert_eq!(steps.count(), READS);
+}
+
+/// Find, paging in older history, finds a call whose result showed already by
+/// the name the page gives it.
+#[test]
+fn find_reaches_a_call_a_page_names() {
+    let mut ui = open_split_batch("paging-split-find");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    let last = format!("src/part_{}.rs", READS - 1);
+    ui.act(|window, cx| window.input(&last, cx));
+    ui.fake().release(Answers::HistoryPages);
+    ui.wait_for_label("find-count", "1 of 1");
 }

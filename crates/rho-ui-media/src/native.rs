@@ -1,3 +1,4 @@
+use crate::sound::{Aac, Format, PACKET};
 use crate::{mp4::Movie, progress, Component, Error};
 use std::ffi::{c_char, c_void, CStr};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,9 +22,14 @@ impl Packet {
 struct Track {
     packets: *const Packet,
     count: usize,
+    places: *const usize,
+    slots: *const usize,
+    shown: usize,
     config: Packet,
     sps: Packet,
     pps: Packet,
+    rate: u32,
+    channels: u32,
     context: *const c_void,
     cancelled: unsafe extern "C" fn(*const c_void) -> bool,
     entered: unsafe extern "C" fn(*const c_void, *const c_char),
@@ -49,13 +55,18 @@ unsafe extern "C" fn entered(context: *const c_void, step: *const c_char) {
     progress::enter(job.stream, step.to_str().unwrap_or("unknown"));
 }
 
-fn track(packets: &[Packet], config: &[u8], sps: &[u8], pps: &[u8], job: &Job<'_>) -> Track {
+fn track(packets: &[Packet], config: &[u8], job: &Job<'_>) -> Track {
     Track {
         packets: packets.as_ptr(),
         count: packets.len(),
+        places: std::ptr::null(),
+        slots: std::ptr::null(),
+        shown: 0,
         config: Packet::new(config),
-        sps: Packet::new(sps),
-        pps: Packet::new(pps),
+        sps: Packet::new(&[]),
+        pps: Packet::new(&[]),
+        rate: 0,
+        channels: 0,
         context: std::ptr::from_ref(job).cast(),
         cancelled,
         entered,
@@ -81,7 +92,6 @@ unsafe extern "C" {
     fn rho_media_decode(
         width: u16,
         height: u16,
-        period: usize,
         track: Track,
         output: *mut c_void,
         error: *mut OutputError,
@@ -95,7 +105,11 @@ fn packets(slices: &[&[u8]]) -> Vec<Packet> {
 pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> Result<(), Error> {
     let frames = packets(&movie.video);
     let pixels = usize::from(movie.width) * usize::from(movie.height);
-    if dest.len() != pixels * 3 / 2 * frames.len() {
+    let timeline = &movie.timeline;
+    if dest.len() != pixels * 3 / 2 * timeline.starts.len() {
+        return Err(Error::Invalid);
+    }
+    if timeline.places.len() != frames.len() {
         return Err(Error::Invalid);
     }
     let job = Job {
@@ -104,20 +118,22 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
     };
     progress::enter(job.stream, "adapter");
     let mut error = OutputError::default();
-    // SAFETY: all packet storage lives through this synchronous call, and
-    // dest has room for one packed NV12 frame per packet (native/media.h).
+    let track = Track {
+        places: timeline.places.as_ptr(),
+        slots: timeline.slots.as_ptr(),
+        shown: timeline.starts.len(),
+        sps: Packet::new(movie.avcc.sps),
+        pps: Packet::new(movie.avcc.pps),
+        ..track(&frames, movie.avcc.record, &job)
+    };
+    // SAFETY: all packet storage and tables live through this synchronous
+    // call. There is one place per packet and one slot per place, and dest
+    // has room for one packed NV12 frame per slot (native/media.h).
     let result = unsafe {
         rho_media_decode(
             movie.width,
             movie.height,
-            movie.samples_per_frame,
-            track(
-                &frames,
-                movie.avcc.record,
-                movie.avcc.sps,
-                movie.avcc.pps,
-                &job,
-            ),
+            track,
             dest.as_mut_ptr().cast(),
             &raw mut error,
         )
@@ -125,13 +141,10 @@ pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> 
     error.finish(result, "NV12")
 }
 
-pub(super) fn audio(
-    audio: &crate::mp4::Aac<'_>,
-    dest: &mut [i16],
-    cancel: &AtomicBool,
-) -> Result<(), Error> {
-    let samples = packets(&audio.packets);
-    if dest.len() != samples.len() * 1024 {
+pub(super) fn audio(aac: &Aac<'_>, dest: &mut [i16], cancel: &AtomicBool) -> Result<(), Error> {
+    let samples = packets(&aac.packets);
+    let Format { rate, channels } = aac.format;
+    if dest.len() != samples.len() * PACKET * usize::from(channels) {
         return Err(Error::Invalid);
     }
     let job = Job {
@@ -140,18 +153,14 @@ pub(super) fn audio(
     };
     progress::enter(job.stream, "adapter");
     let mut error = OutputError::default();
-    // SAFETY: width zero selects mono audio. Each packet can write 1024
-    // samples, and neither the packets nor the output are retained.
-    let result = unsafe {
-        rho_media_decode(
-            0,
-            0,
-            1024,
-            track(&samples, audio.config, &[], &[], &job),
-            dest.as_mut_ptr().cast(),
-            &raw mut error,
-        )
+    let track = Track {
+        rate: rate.into(),
+        channels: channels.into(),
+        ..track(&samples, aac.config, &job)
     };
+    // SAFETY: width zero selects audio. Each packet can write 1024 samples of
+    // each channel, and neither the packets nor the output are retained.
+    let result = unsafe { rho_media_decode(0, 0, track, dest.as_mut_ptr().cast(), &raw mut error) };
     error.finish(result, "PCM")
 }
 
@@ -199,7 +208,7 @@ fn independent_aac_soundtrack() {
     let cancel = AtomicBool::new(false);
     let movie = Movie::parse(include_bytes!("../tests/bars.mp4"), &cancel).unwrap();
     let aac = movie.audio.unwrap();
-    let mut pcm = vec![0; aac.packets.len() * 1024];
+    let mut pcm = vec![0; aac.packets.len() * PACKET];
     if let Err(error) = audio(&aac, &mut pcm, &cancel) {
         assert!(
             matches!(error, Error::Unavailable(_)) && !crate::test_decoder::required(),
@@ -208,7 +217,7 @@ fn independent_aac_soundtrack() {
         writeln!(std::io::stderr(), "AAC NOT DECODED: {error:?}").unwrap();
         return;
     }
-    let presentation = &pcm[aac.priming..aac.priming + movie.duration];
+    let presentation = &pcm[aac.start..aac.start + movie.duration];
     assert_eq!(presentation.len(), 48000);
     for (k, block) in presentation.as_chunks::<6000>().0.iter().enumerate() {
         let cycles = block[300..2700]

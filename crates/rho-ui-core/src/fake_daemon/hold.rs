@@ -43,6 +43,9 @@ pub enum Answers {
     /// `rho/session/configure`, applied and answered once released, as by
     /// a daemon slow to get to it.
     Configures,
+    /// `rho/device/list`, read as it is asked but answered once released, as
+    /// over a slow link. A new pairing's code shows only after one.
+    DeviceLists,
     /// `rho/session/history`, read as it is asked but answered once
     /// released, as a page comes late over a slow link.
     HistoryPages,
@@ -77,6 +80,9 @@ pub enum Answers {
     /// daemon's list comes late: it says what was saved when it was asked.
     /// A daemon from before `list_detailed` refuses that at once.
     SessionLists,
+    /// `rho/job/list`, answered once released with the jobs of then, as by
+    /// a busy daemon. The changes it pushes after go out at once.
+    JobLists,
     /// The end of `rho/daemon/update`'s output, which comes once released,
     /// as a long build's does: the update is under way meanwhile.
     Updates,
@@ -84,6 +90,9 @@ pub enum Answers {
     /// once released, as a big file's do over a slow link: the read is
     /// partway meanwhile.
     FileStreams,
+    /// `rho/fs/write`, written at once and answered once released, as over
+    /// a slow link.
+    FileWrites,
     /// `rho/mesh/grant/set` and `/update`, applied and answered once
     /// released, as by a machine slow to answer.
     GrantChanges,
@@ -156,6 +165,12 @@ pub enum Answers {
     /// `rho/runtime/login_code`, taken and answered once released, as an
     /// agent is slow to check a code.
     AgentLoginCodes,
+    /// `rho/skills/file/set`, made and answered once released, as over a
+    /// slow link.
+    SkillWrites,
+    /// The writes of one hook, of the MCP servers and of a table of
+    /// `config.toml`, made and answered once released, as over a slow link.
+    EntryWrites,
     /// The answers to `rho/skills/delete`, whose skill is already gone.
     SkillDeletes,
     /// `rho/model/list`, read and answered once released, as when a

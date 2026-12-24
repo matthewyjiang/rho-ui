@@ -29,7 +29,7 @@ use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
-    download,
+    download, keys,
     path_links::{LinksEvent, Located, PathLinks},
     right_panel::PanelRequest,
     web_link,
@@ -105,6 +105,9 @@ pub(crate) enum Act {
     Browse(String),
     /// Opens a file on this machine in the app the system opens it with.
     OpenFile(String),
+    /// Opens a video on this machine likewise, if that is what it is
+    /// ([`FileAct::OpenVideo`]).
+    OpenVideo(String),
     /// Copies a file of the session's machine here, then opens the copy
     /// ([`copy`]).
     OpenCopy(String),
@@ -147,6 +150,10 @@ impl From<Act> for Pick {
         Self::Desktop(act)
     }
 }
+
+const OPEN_FILE: &str = "Open in default app";
+const OPEN_COPY: &str = "Open a copy in default app";
+const DOWNLOAD: &str = "Download";
 
 /// What showing a file in the file manager is called where rho-ui runs.
 pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
@@ -240,20 +247,12 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
     )];
     match here.runs {
         Runs::Here => entries.extend([
-            item(
-                "Open in default app",
-                Lucide::ExternalLink,
-                Act::OpenFile(path()),
-            ),
+            item(OPEN_FILE, Lucide::ExternalLink, Act::OpenFile(path())),
             item(SHOW_FILE, Lucide::FolderOpen, Act::ShowFile(path())),
         ]),
-        Runs::Remote => entries.push(item(
-            "Open a copy in default app",
-            Lucide::ExternalLink,
-            Act::OpenCopy(path()),
-        )),
+        Runs::Remote => entries.push(item(OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path()))),
         Runs::BehindPage => {
-            entries.push(item("Download", Lucide::Download, Act::Download(path())));
+            entries.push(item(DOWNLOAD, Lucide::Download, Act::Download(path())));
         }
     }
     entries.extend([
@@ -268,6 +267,19 @@ fn file_entries(file: &FileLink, here: Here) -> Vec<Entry> {
         ));
     }
     entries
+}
+
+/// What a video that can't be played here offers instead, in the words of
+/// its file's menu, for `path` among the files `links` finds.
+pub(crate) fn open_video(links: &PathLinks, path: &str, cx: &App) -> (&'static str, Lucide, Act) {
+    let path = links.absolute(path);
+    if keys::in_page(cx) {
+        (DOWNLOAD, Lucide::Download, Act::Download(path))
+    } else if links.machine().is_local() {
+        (OPEN_FILE, Lucide::ExternalLink, Act::OpenVideo(path))
+    } else {
+        (OPEN_COPY, Lucide::ExternalLink, Act::OpenCopy(path))
+    }
 }
 
 /// Whether web page `url`, read as a browser reads it, is on the machine
@@ -312,6 +324,7 @@ pub(crate) fn act(act: Act, links: &Entity<PathLinks>, window: &mut Window, cx: 
     match act {
         Act::Browse(url) => desktop::hand(Handed::Page(url), cx),
         Act::OpenFile(path) => desktop::hand_file(&path, FileAct::Open, window, cx),
+        Act::OpenVideo(path) => desktop::hand_file(&path, FileAct::OpenVideo, window, cx),
         Act::ShowFile(path) => desktop::hand_file(&path, FileAct::Show, window, cx),
         Act::OpenCopy(path) => copy::open_copy(links, path, window, cx),
         Act::Download(path) => {

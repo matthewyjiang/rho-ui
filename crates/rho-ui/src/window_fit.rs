@@ -11,9 +11,10 @@
 //! open until the window narrows again, or until the window would keep it
 //! open anyway, as when they close the other side.
 //!
-//! In a narrow window ([`Room::Page`]), a phone's, none of this applies: both
-//! sides are shut, and one the user opens lies over the page. That is kept
-//! apart from what they chose in a wider window, and never saved.
+//! In a narrow window, and on a phone however it is held ([`Room::Page`]),
+//! none of this applies: both sides are shut, the sidebar with no rail, and
+//! one the user opens lies over the page. That is kept apart from what they
+//! chose in a wider window, and never saved.
 
 use gpui_kit::component::{notification::NotificationSettings, ActiveTheme as _, Theme};
 use gpui_kit::{px, rems, App, Pixels, Rems, Window};
@@ -29,7 +30,11 @@ use crate::right_panel::MIN_PANE_REMS;
 )]
 pub(crate) const DESKTOP_LEAST: Pixels = px(720.);
 
-/// What a side over the page leaves of it, to press to shut the side.
+/// The most a phone's screen measures across its short side, in CSS pixels:
+/// the largest phones are about 480 and the smallest tablets about 600.
+const PHONE_SIDE: i32 = 540;
+
+/// What the sidebar over the page leaves of it, to press to shut it.
 #[expect(
     clippy::disallowed_methods,
     reason = "a finger's width doesn't follow the UI scale"
@@ -41,13 +46,20 @@ const BESIDE: Pixels = px(48.);
 pub(crate) enum Room {
     /// The page, and the sides beside it as far as they fit.
     Sides,
-    /// The page alone: a narrow window's, where a side lies over it.
+    /// The page alone: a narrow window's and a phone's, where a side lies
+    /// over it.
     Page,
 }
 
 impl Room {
     pub(crate) fn of(window: &Window) -> Self {
-        if window.viewport_size().width < DESKTOP_LEAST {
+        Self::fitting(window.viewport_size().width, Device::here)
+    }
+
+    /// What a window `width` wide has room for on `device`. A phone held on
+    /// its side is wide enough for the sides, and too short for them.
+    fn fitting(width: Pixels, device: impl FnOnce() -> Option<Device>) -> Self {
+        if width < DESKTOP_LEAST || device().is_some_and(Device::is_phone) {
             Self::Page
         } else {
             Self::Sides
@@ -55,7 +67,76 @@ impl Room {
     }
 }
 
-/// How wide a side lies over the page: all but [`BESIDE`], up to `most` rems.
+/// What the browser that shows the page runs on.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Device {
+    /// The screen's short side, in CSS pixels: the same whichever way the
+    /// device is held, and while its on-screen keyboard leaves the window
+    /// a strip.
+    short_side: i32,
+    /// Whether it is mostly used with fingers ([`crate::keys::by_finger`]).
+    by_finger: bool,
+}
+
+impl Device {
+    #[cfg(target_family = "wasm")]
+    pub(crate) fn here() -> Option<Self> {
+        let screen = web_sys::window()?.screen().ok()?;
+        Some(Self {
+            short_side: screen.width().ok()?.min(screen.height().ok()?),
+            by_finger: crate::keys::by_finger(),
+        })
+    }
+
+    /// The desktop app runs in no browser.
+    #[cfg(all(not(target_family = "wasm"), not(test)))]
+    fn here() -> Option<Self> {
+        None
+    }
+
+    #[cfg(test)]
+    fn here() -> Option<Self> {
+        on_phone::DEVICE.get()
+    }
+
+    pub(crate) fn is_phone(self) -> bool {
+        self.by_finger && self.short_side <= PHONE_SIDE
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod on_phone {
+    use std::cell::Cell;
+
+    use super::Device;
+
+    thread_local! {
+        pub(super) static DEVICE: Cell<Option<Device>> = const { Cell::new(None) };
+    }
+
+    /// Has a headless test's app run on a phone, until this is dropped.
+    #[must_use]
+    pub(crate) struct OnPhone(());
+
+    impl OnPhone {
+        pub(crate) fn new() -> Self {
+            DEVICE.set(Some(Device {
+                short_side: 402,
+                by_finger: true,
+            }));
+            Self(())
+        }
+    }
+
+    impl Drop for OnPhone {
+        fn drop(&mut self) {
+            DEVICE.set(None);
+        }
+    }
+}
+
+/// How wide the sidebar lies over the page: all but [`BESIDE`], up to `most`
+/// rems.
 pub(crate) fn over_width(most: f32, window: &Window) -> Rems {
     let room = window.viewport_size().width - BESIDE;
     rems((room / window.rem_size()).min(most))
@@ -278,7 +359,43 @@ impl Squeeze {
 
 #[cfg(test)]
 mod tests {
-    use super::{loose, push, Choice, Loose, Push, Pushes, Side};
+    use gpui_kit::px;
+
+    use super::{loose, push, Choice, Device, Loose, Push, Pushes, Room, Side};
+
+    /// A phone has room for the page alone whichever way it is held; a
+    /// tablet and a computer have what the window's width leaves, however
+    /// small the computer's screen.
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "a window's width is in pixels")]
+    fn a_phone_on_its_side_has_room_for_the_page_alone() {
+        let device = |short_side, by_finger| {
+            Some(Device {
+                short_side,
+                by_finger,
+            })
+        };
+        let cases = [
+            // (width, device) -> room
+            (402., device(402, true), Room::Page),
+            (750., device(402, true), Room::Page),
+            (956., device(440, true), Room::Page),
+            (744., device(744, true), Room::Sides),
+            (1133., device(744, true), Room::Sides),
+            (960., device(600, true), Room::Sides),
+            (600., device(600, true), Room::Page),
+            (853., device(480, false), Room::Sides),
+            (750., None, Room::Sides),
+            (719., None, Room::Page),
+        ];
+        for (width, device, room) in cases {
+            assert_eq!(
+                Room::fitting(px(width), || device),
+                room,
+                "{width} {device:?}"
+            );
+        }
+    }
 
     /// The sidebar, `choice`, at `open` rems, with its 3 rem rail.
     fn sidebar(open: f32, choice: Choice) -> Side {
