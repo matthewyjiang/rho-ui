@@ -128,7 +128,7 @@ impl SharedSetup {
         shared
     }
 
-    /// `machine`'s settings changed: reads them again, for the app's one,
+    /// `machine`'s shared settings changed: reads them again, for the app's one,
     /// once Settings has opened it.
     pub(crate) fn changed(machine: &MachineId, cx: &mut App) {
         if let Some(shared) = cx.try_global::<Shared>().map(|shared| shared.0.clone()) {

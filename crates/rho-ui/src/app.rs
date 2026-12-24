@@ -1636,10 +1636,10 @@ impl RhoApp {
             DaemonEvent::AgentSettingsChanged(changed) => {
                 self.invalidate_limits(machine, cx);
                 SettingsSync::settings_changed(machine, &changed, cx);
-                SharedSetup::changed(machine, cx);
                 self.rho_settings
                     .update(cx, |settings, cx| settings.changed(machine, changed, cx));
             }
+            DaemonEvent::SharedSetupChanged => SharedSetup::changed(machine, cx),
             DaemonEvent::LoginPrompt { login, prompt } => {
                 self.auths.update(cx, |auths, cx| {
                     auths.login_prompt(machine, login, prompt, cx);

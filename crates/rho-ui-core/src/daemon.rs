@@ -892,6 +892,10 @@ pub enum DaemonEvent {
     /// take did, as a sign-in does. Sent once [`Daemon::agent_settings`]
     /// has read them; apply it with [`AgentSettings::apply`].
     AgentSettingsChanged(AgentSettingsChanged),
+    /// What [`Daemon::shared_setup`] answers changed: a setting of the
+    /// machine, what it shares, or with which machines. Sent once it was
+    /// read; read it again.
+    SharedSetupChanged,
     /// What the user must do to finish a login [`Daemon::login`] started:
     /// open a page, and for a device code enter the code there.
     LoginPrompt {
@@ -1016,6 +1020,9 @@ impl DaemonEvents {
                     return Some(DaemonEvent::AgentSettingsChanged(AgentSettingsChanged(
                         Changed::Models(models),
                     )));
+                }
+                DaemonNotification::SharedChanged(_) => {
+                    return Some(DaemonEvent::SharedSetupChanged);
                 }
                 DaemonNotification::LoginPrompt(prompt) => {
                     return Some(DaemonEvent::LoginPrompt {

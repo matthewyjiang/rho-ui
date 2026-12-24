@@ -10,7 +10,7 @@ use rho_ui_core::{
         sync, use_on, AfterStop, Allows, Answer, Comparison, Daemons, Effect, Left, Machine, Moved,
         NotSynced, Overview, Reach, Refusal, Standing, Stopped, Trouble, Wanted,
     },
-    Daemon, Folders, Grant, LinkState, MachineId,
+    Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
 use smol::block_on;
 
@@ -99,6 +99,25 @@ fn an_override_is_for_one_machine_as_it_was_seen() {
         assert_eq!(
             fake.agent_setting(COMPACT_THRESHOLD),
             Some(SettingValue::Integer(65))
+        );
+    });
+}
+
+/// Whoever read a machine's settings hears that they changed, by an edit of
+/// its file too.
+#[test]
+fn a_change_made_elsewhere_is_heard_of() {
+    block_on(async {
+        let fake = fake();
+        let (daemon, mut events) = Daemon::connect(fake.target())
+            .await
+            .expect("the fake daemon answers the handshake");
+        daemon.shared_setup().await.expect("the fake reads");
+        fake.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(70));
+        let heard = events.next().await;
+        assert!(
+            matches!(heard, Some(DaemonEvent::SharedSetupChanged)),
+            "{heard:?}"
         );
     });
 }
