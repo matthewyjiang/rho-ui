@@ -506,7 +506,9 @@ impl Label {
                 Node::Icon(Icon { name }) => icon = icon.or_else(|| name.clone()),
                 // A modal's trigger is often a button.
                 Node::Button(button) => {
-                    text.push(button.label.text.as_str());
+                    if !button.label.text.is_empty() {
+                        text.push(button.label.text.as_str());
+                    }
                     icon = icon.or_else(|| button.label.icon.clone());
                 }
                 _ => {}
