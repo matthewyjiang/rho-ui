@@ -4,7 +4,7 @@ title: Updating Rho
 
 Rho UI checks each machine for a newer Rho when it connects, at most once an hour, because GitHub allows 60 unauthenticated requests an hour. **Updates**, in the sidebar and in **Settings → About**, updates Rho on each machine you leave checked, the way it was installed.
 
-- **On this computer, the daemon runs the update when it can.** Otherwise, and always over ssh, Rho UI runs `rho update`.
+- **The daemon runs the update when it can,** on this computer, over ssh and [in a browser](./browser) alike. Otherwise Rho UI runs `rho update` there, which shows no progress.
 - **Over a bridge, the daemon updates itself.** **Update** on the machine's **Rho** row in **Settings → Machines** runs it. A bridge machine whose Rho is too old for that (see [Older Rho versions](./versions-older)) needs `rho update` in a terminal there once. If the daemon doesn't come back, as when the bridge's service stopped, restart the bridge there.
 - **Some installs need a terminal.** When the update needs one, as pacman's `sudo` does, Rho UI shows the command to copy instead. It does the same for a Cargo or mise install on Windows.
 - **Scoop installs** on this computer update without a terminal while no Rho program runs from Scoop's folder, such as `rho` in a terminal or the bridge (`rho daemon serve --http`). Scoop skips an app while one does, so Rho UI shows the command until they're closed. A global Scoop install (`scoop install -g`) always needs an administrator's terminal.

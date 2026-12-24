@@ -11,10 +11,10 @@ use rho_ui_core::{
 };
 use smol::block_on;
 
-#[expect(dead_code, reason = "this file has no use for `poll_until`")]
+#[cfg_attr(windows, expect(dead_code, reason = "the tests that wait are Unix's"))]
 mod support;
 #[cfg(unix)]
-use support::{within, WAIT};
+use support::{poll_until, within, WAIT};
 
 /// Connects through `fake_sshd`, which runs the setup script and the
 /// scripts after it with `sh`, to a fake daemon whose socket the machine's
@@ -105,6 +105,137 @@ fn a_daemon_over_ssh_runs_sessions_in_the_machines_login_environment() {
         None,
         "this process's environment stays here"
     );
+}
+
+/// Updating rho over ssh has the daemon there do it, saying how it goes,
+/// also one that refuses rho-ui for being older; `rho update`, which says
+/// nothing, runs only where the daemon is from before rho 3.11.
+#[cfg(unix)]
+#[test]
+fn an_update_over_ssh_goes_through_the_daemon_that_can() {
+    use futures::{channel::mpsc, StreamExt as _};
+    use rho_ui_core::{
+        fake_daemon::{FakeDaemon, FakeUpdate, HostMethods, Script},
+        DaemonUpdate, RestartCost, RhoInstall, UpdateProgress,
+    };
+
+    let update = |home: &std::path::Path, fake: &FakeDaemon| {
+        install_rho(home, fake);
+        fake.answer_updates(FakeUpdate::installs("99.0.0", &["Downloading rho"]));
+        let sshd = FakeSshd::start(home);
+        let (progress, said) = mpsc::unbounded();
+        let updated = block_on(RhoInstall::Ssh(sshd.target()).update(progress));
+        let said: Vec<UpdateProgress> = block_on(said.collect());
+        let runs = std::fs::read_to_string(home.join("rho-runs")).unwrap_or_default();
+        let by_hand = runs.lines().any(|run| run == "update");
+        (updated.expect("the update"), said, by_hand)
+    };
+    let by_daemon = (
+        Some(DaemonUpdate::Installed {
+            waiting_for: 0,
+            to: "99.0.0".to_owned(),
+        }),
+        vec![UpdateProgress::Said("Downloading rho".to_owned())],
+        false,
+    );
+    let dir = tempfile::tempdir().expect("a temporary directory");
+
+    let fake = FakeDaemon::start(Script::default());
+    assert_eq!(update(&dir.path().join("accepts"), &fake), by_daemon);
+
+    let fake = FakeDaemon::start(Script::default());
+    let idle = RestartCost {
+        in_progress: 0,
+        clients: 0,
+    };
+    fake.speak_older_protocol(idle, &dir.path().join("never"));
+    assert_eq!(update(&dir.path().join("refuses"), &fake), by_daemon);
+
+    let fake = FakeDaemon::start(Script {
+        host: HostMethods::Missing,
+        ..Script::default()
+    });
+    assert_eq!(
+        update(&dir.path().join("before-3.11"), &fake),
+        (None, Vec::new(), true)
+    );
+}
+
+/// An update over an ssh link that goes quiet ends, saying so, rather than
+/// wait for the network to give up on it.
+#[cfg(unix)]
+#[test]
+fn an_update_over_a_link_that_stalls_ends() {
+    use rho_ui_core::{
+        fake_daemon::{Answers, FakeDaemon, Script},
+        RhoInstall,
+    };
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    fake.hold(Answers::Updates);
+    let sshd = FakeSshd::start(&home);
+    let (progress, _said) = futures::channel::mpsc::unbounded();
+    let rho = RhoInstall::Ssh(sshd.target());
+    let (updated, ()) = block_on(async {
+        futures::join!(
+            within(WAIT, "the update's end", rho.update(progress)),
+            async {
+                poll_until(WAIT, "the update", || fake.waiting(Answers::Updates) == 1).await;
+                sshd.stall();
+            }
+        )
+    });
+    assert!(
+        matches!(updated, Err(DaemonError::Offline(_))),
+        "{updated:?}"
+    );
+}
+
+/// A check over ssh that `rho` couldn't make is the daemon's to answer,
+/// which may have the proxy a script lacks. The daemon may still run an
+/// older rho than the newest, installed there.
+#[cfg(unix)]
+#[test]
+fn a_check_over_ssh_that_fails_asks_the_daemon() {
+    use rho_ui_core::{
+        fake_daemon::{write_program, FakeCheck, FakeDaemon, Script},
+        RhoCheck, RhoInstall, Update,
+    };
+
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let fake = FakeDaemon::start(Script::default());
+    install_rho(&home, &fake);
+    let rho = home.join(".local/bin/rho");
+    let program = std::fs::read_to_string(&rho).expect("the fake rho");
+    let program = program.replace(
+        "\nesac",
+        "\n  --version) echo 'rho 98.0.0' ;;\n  update*) echo 'Error: no way out' >&2; exit 1 ;;\nesac",
+    );
+    write_program(&rho, &program);
+    let sshd = FakeSshd::start(&home);
+    let latest = |version: &str| FakeCheck::Latest(version.to_owned());
+    for (told, update) in [
+        (
+            latest("99.0.0"),
+            Update::Available {
+                latest: "99.0.0".to_owned(),
+            },
+        ),
+        (latest("98.0.0"), Update::UpToDate),
+        (
+            FakeCheck::Fails("nor for the daemon".to_owned()),
+            Update::Unknown("no way out".to_owned()),
+        ),
+    ] {
+        fake.answer_update_checks(told);
+        let found = block_on(RhoInstall::Ssh(sshd.target()).check());
+        let current = "98.0.0".to_owned();
+        assert_eq!(found, Ok(RhoCheck::Installed { current, update }));
+    }
 }
 
 /// Gives the machine whose home is `home` a `rho` where the setup script

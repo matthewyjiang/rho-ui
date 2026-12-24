@@ -6,9 +6,8 @@
 //! and Settings › About ([`render_install`]), updates in the Updates dialog
 //! ([`crate::updates`]).
 //!
-//! This machine's daemon updates its rho, from rho 3.11, and says whether a
-//! newer one installs without a terminal ([`RhoInstall::update`],
-//! [`RhoInstall::check`]): `rho update` can't update a Scoop install.
+//! A machine's daemon updates its rho, from rho 3.11, saying how it goes
+//! ([`RhoInstall::update`]); else `rho update` does.
 //!
 //! A machine reached over its daemon's WebSocket bridge has no `rho` of
 //! rho-ui's to run: its daemon checks for a newer rho
@@ -34,7 +33,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, AnyElement, App, Context, Div, Entity, EventEmitter, InteractiveElement as _, IntoElement,
-    ParentElement as _, SharedString, Styled as _, Task,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
 };
 use rho_ui_core::{
     platform, DaemonError, DaemonUpdate, PendingUpgrade, RhoCheck, RhoInstall, Update,
@@ -125,8 +124,9 @@ pub(crate) enum InstallsEvent {
     Installed(MachineId),
     /// rho was updated under the machine's daemon, which may restart in
     /// place, or stop for the next client to start the new rho, if it
-    /// hasn't while rho updated ([`Installs::updating`]).
-    Updated(MachineId),
+    /// hasn't while rho updated ([`Installs::updating`]); with what the
+    /// daemon said it waits for first, if it ran the update.
+    Updated(MachineId, Option<PendingUpgrade>),
 }
 
 /// How a daemon's update of rho is coming along.
@@ -161,6 +161,8 @@ struct Changed {
     /// What is now known of rho there, when the change said; else a check
     /// finds out.
     check: Option<RhoCheck>,
+    /// What the daemon said it waits for before it moves.
+    waits: Option<PendingUpgrade>,
 }
 
 impl Changed {
@@ -168,13 +170,24 @@ impl Changed {
     const MOVED: Self = Self {
         moved: true,
         check: None,
+        waits: None,
     };
 
     /// What an update through a daemon did, which it says.
     fn by_daemon(update: &DaemonUpdate) -> Self {
+        let waits = match update {
+            DaemonUpdate::Installed { to, waiting_for } if *waiting_for > 0 => {
+                Some(PendingUpgrade {
+                    version: to.clone(),
+                    waiting_for: *waiting_for,
+                })
+            }
+            _ => None,
+        };
         Self {
             moved: matches!(update, DaemonUpdate::Installed { .. }),
             check: Some(update.check()),
+            waits,
         }
     }
 }
@@ -525,9 +538,8 @@ impl Installs {
         self.tasks.insert(machine.clone(), task);
     }
 
-    /// Makes `change` on `machine` with its `rho`, which updates this
-    /// machine's through its daemon, or, for an update over its bridge,
-    /// through its daemon. An update's output shows as it comes.
+    /// Makes `change` on `machine` with its `rho`, or, for an update over
+    /// its bridge, through its daemon. An update's output shows as it comes.
     fn change(&mut self, machine: &MachineId, change: Change, cx: &mut Context<'_, Self>) {
         let (sender, said) = mpsc::unbounded();
         let run: LocalBoxFuture<'static, Result<Changed, DaemonError>> =
@@ -614,7 +626,11 @@ impl Installs {
         self.tasks.remove(machine);
         self.progress.remove(machine);
         match changed {
-            Ok(Changed { moved, check }) => {
+            Ok(Changed {
+                moved,
+                check,
+                waits,
+            }) => {
                 let found = check.is_some();
                 if let Some(check) = check {
                     let at = Instant::now();
@@ -625,7 +641,7 @@ impl Installs {
                 if moved {
                     cx.emit(match change {
                         Change::Install => InstallsEvent::Installed(machine.clone()),
-                        Change::Update => InstallsEvent::Updated(machine.clone()),
+                        Change::Update => InstallsEvent::Updated(machine.clone(), waits),
                     });
                 }
                 if !found {
@@ -820,7 +836,10 @@ fn check_failed_text(why: &str, label: &str) -> SharedString {
     let why = CHECK_FAILED
         .iter()
         .fold(why, |why, lead| why.strip_prefix(lead).unwrap_or(why));
-    if why.starts_with("HTTP status client error (429") {
+    if why.trim().is_empty() {
+        // As when it was killed.
+        "The check stopped without saying why.".into()
+    } else if why.starts_with("HTTP status client error (429") {
         "GitHub allows no more requests from this network for now. Try again later.".into()
     } else if why.starts_with("HTTP status client error (403") {
         "GitHub refused the check. It allows 60 an hour from one network, so try again later."
@@ -869,6 +888,26 @@ pub(crate) fn render_check_failed(
                     installs.update(cx, |installs, cx| installs.retry_check(&machine, cx));
                 }),
         )
+}
+
+/// The newest line an update of `machine`'s rho `said`, on one line, among
+/// what `place` names.
+pub(crate) fn render_said(
+    place: &str,
+    machine: &MachineId,
+    said: &SharedString,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div()
+        .id(SharedString::from(format!("{place}-progress-{machine}")))
+        .test_support()
+        .aria_label(said.clone())
+        .w_full()
+        .text_xs()
+        .text_color(cx.theme().muted_foreground)
+        .font_family(cx.theme().mono_font_family.clone())
+        .truncate()
+        .child(said.clone())
 }
 
 /// That `command` updates rho on `machine` in a terminal there, with Copy,
@@ -949,6 +988,7 @@ mod tests {
             own
         );
         assert_eq!(program(own), own);
+        assert!(!check_failed_text("", "box").is_empty(), "it was killed");
     }
 
     /// A recent check goes stale once the daemon runs another version than

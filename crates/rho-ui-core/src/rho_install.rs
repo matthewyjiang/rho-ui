@@ -2,19 +2,20 @@
 //! whether a newer release is out, installing or updating it, and
 //! restarting a daemon too old to talk to. On this machine rho-ui runs
 //! `rho` itself: `rho --version` and `rho update --check --json` to check,
-//! `rho daemon restart` to restart. Its daemon updates rho, from rho 3.11
-//! (`through_daemon`), and says whether a newer one installs without a
-//! terminal: `rho update` runs from rho's folder, so it can't update a
-//! Scoop install, which the daemon can. With no daemon that can, rho-ui
-//! runs `rho update`. Installing runs rho's own installer, its
-//! `install.sh` with `sh` on Unix ([`INSTALL_SCRIPT`]) and its
-//! `install.ps1` with `powershell` on Windows. On a remote machine, which
-//! is Unix, each job is one POSIX `sh` script over ssh: [`CHECK_SCRIPT`],
-//! [`INSTALL_SCRIPT`], [`UPDATE_SCRIPT`] and [`RESTART_SCRIPT`]. A machine
-//! reached over its daemon's WebSocket bridge has no ssh: its daemon
-//! updates rho itself.
+//! `rho daemon restart` to restart. Installing runs rho's own installer,
+//! its `install.sh` with `sh` on Unix ([`INSTALL_SCRIPT`]) and its
+//! `install.ps1` with `powershell` on Windows. On a machine reached over
+//! ssh or through `rho-ui serve`, which is Unix, each of these is one POSIX
+//! `sh` script: [`CHECK_SCRIPT`], [`INSTALL_SCRIPT`] and [`RESTART_SCRIPT`].
+//!
+//! Everywhere the daemon updates rho, from rho 3.11 (`through_daemon`),
+//! saying how it goes. With no daemon that can, rho-ui runs `rho update`,
+//! elsewhere as [`UPDATE_SCRIPT`]. On this machine the daemon also says
+//! whether a newer rho installs without a terminal: `rho update` runs from
+//! rho's folder, so it can't update a Scoop install, which the daemon can.
+//! A machine reached over its daemon's WebSocket bridge has only its
+//! daemon.
 
-#[cfg(not(target_family = "wasm"))]
 mod through_daemon;
 
 #[cfg(not(target_family = "wasm"))]
@@ -104,11 +105,17 @@ pub enum Update {
 /// What updating rho through its daemon did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DaemonUpdate {
-    /// rho `to` is installed, and the daemon moves onto it: now, or once
-    /// what is in progress there ends, as its status then says.
+    /// rho `to` is installed, and the daemon moves onto it.
     Installed {
         /// The version installed.
         to: String,
+        /// How many things in progress the daemon waits for before it
+        /// restarts onto it. 0 for one that restarts now, and for one that
+        /// stops for the next client to start it, waiting or not: asked to
+        /// restart, that one runs the old program again. The daemon's
+        /// status says so too, but only from its next look at its program,
+        /// up to a second on.
+        waiting_for: u64,
     },
     /// The newest rho runs already.
     UpToDate {
@@ -132,7 +139,7 @@ impl DaemonUpdate {
     #[must_use]
     pub fn check(&self) -> RhoCheck {
         let (current, update) = match self {
-            Self::Installed { to } => (to.clone(), Update::UpToDate),
+            Self::Installed { to, .. } => (to.clone(), Update::UpToDate),
             Self::UpToDate { current } => (current.clone(), Update::UpToDate),
             Self::InTerminal {
                 current,
@@ -167,10 +174,11 @@ pub enum UpdateProgress {
 }
 
 impl RhoInstall {
-    /// Finds out whether rho is there and a newer release is out, and,
-    /// here, when one is, whether it installs without a terminal, as the
-    /// daemon says when it can. Asks GitHub, through rho, once,
-    /// and through the daemon once more then.
+    /// Finds out whether rho is there and a newer release is out. Asks
+    /// GitHub, through rho, once, and through the daemon once more for what
+    /// only that may know: here, whether a newer one installs without a
+    /// terminal; elsewhere, whether one is out, when rho couldn't tell, as
+    /// the daemon may have the proxy that a script there lacks.
     ///
     /// # Errors
     ///
@@ -188,7 +196,17 @@ impl RhoInstall {
             }
             Place::There(link, rho) => {
                 let output = link.run_script(CHECK_SCRIPT, &[rho]).await?;
-                parse_check(&String::from_utf8_lossy(&output))
+                match parse_check(&String::from_utf8_lossy(&output)) {
+                    Ok(RhoCheck::Installed {
+                        current,
+                        update: update @ Update::Unknown(_),
+                    }) => {
+                        let told = through_daemon::check_through_link(link, rho.to_owned()).await;
+                        let update = as_told(update, told, &current);
+                        Ok(RhoCheck::Installed { current, update })
+                    }
+                    checked => checked,
+                }
             }
         };
         checked.map_err(|why| DaemonError::Unreachable(format!("Rho's update check {why}")))
@@ -237,19 +255,21 @@ impl RhoInstall {
         }
     }
 
-    /// Installs the newest release the way rho was installed: here through
-    /// the daemon, which says what it did, sending its progress to
-    /// `progress`, and moves onto the new rho once nothing would be cut
-    /// short; else with `rho update`, which says nothing more, and whose
-    /// daemon upgrades in place as that one would. `rho update` runs here
-    /// only when no daemon listens, or it is from before rho 3.11.
+    /// Installs the newest release the way rho was installed: through the
+    /// daemon, which says what it did, sending its progress to `progress`,
+    /// and moves onto the new rho once nothing would be cut short; else
+    /// with `rho update`, which says nothing more, and whose daemon
+    /// upgrades in place as that one would. `rho update` runs only when no
+    /// daemon answers there, or it is from before rho 3.11, or, in a
+    /// browser, when the daemon refuses rho-ui for being older.
     ///
     /// # Errors
     ///
-    /// Fails, with what rho printed, if it fails or can't run; here also
-    /// with the daemon's words, or why a daemon that listens couldn't be
-    /// asked, as one that didn't answer its hello in time, or one newer
-    /// than rho-ui ([`DaemonError::Incompatible`]).
+    /// Fails with the daemon's words, or with what rho printed; or with why
+    /// a daemon that listens couldn't be asked, as one that didn't answer
+    /// its hello in time, or one newer than rho-ui
+    /// ([`DaemonError::Incompatible`]); or with [`DaemonError::Offline`]
+    /// once the link there went quiet while the daemon updates.
     pub async fn update(
         &self,
         progress: UnboundedSender<UpdateProgress>,
@@ -268,8 +288,11 @@ impl RhoInstall {
                     .map(|()| None)
             }
             Place::There(link, rho) => {
-                // Its output isn't followed.
-                drop(progress);
+                let update =
+                    through_daemon::update_through_link(link.watched(), rho.to_owned(), progress);
+                if let Some(update) = update.await? {
+                    return Ok(Some(update));
+                }
                 link.run_long_script(UPDATE_SCRIPT, &[rho])
                     .await
                     .map(|_| None)
@@ -583,14 +606,25 @@ async fn refine(found: RhoCheck, daemon: &DaemonTarget) -> RhoCheck {
     else {
         return found;
     };
-    let update = match through_daemon::check_through_local(daemon.clone()).await {
-        Ok(Some(RhoCheck::Installed {
-            update: told @ (Update::UpToDate | Update::Available { .. } | Update::InTerminal { .. }),
-            ..
-        })) => told,
-        _ => update,
-    };
+    let told = through_daemon::check_through_local(daemon.clone()).await;
+    let update = as_told(update, told, &current);
     RhoCheck::Installed { current, update }
+}
+
+/// `update`, which a check of rho `current` there found, or what its daemon
+/// `told`, if it could tell. The daemon may still run an older rho than
+/// `current`, the newest.
+fn as_told(update: Update, told: Result<Option<RhoCheck>, DaemonError>, current: &str) -> Update {
+    let Ok(Some(RhoCheck::Installed { update: told, .. })) = told else {
+        return update;
+    };
+    match told {
+        Update::Available { latest } | Update::InTerminal { latest, .. } if latest == current => {
+            Update::UpToDate
+        }
+        Update::UpToDate | Update::Available { .. } | Update::InTerminal { .. } => told,
+        Update::Unknown(_) | Update::CantCheck => update,
+    }
 }
 
 /// Reads [`CHECK_SCRIPT`]'s output.
