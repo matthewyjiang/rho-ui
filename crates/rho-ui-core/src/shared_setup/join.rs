@@ -86,6 +86,7 @@ async fn read(
         Ok(Machine {
             id: id.clone(),
             name: name.clone(),
+            daemon: None,
             reach: Reach::Read(reading),
         })
     });

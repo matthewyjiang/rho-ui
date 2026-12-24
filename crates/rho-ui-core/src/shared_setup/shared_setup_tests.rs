@@ -89,6 +89,7 @@ fn machine(name: &str, reach: Reach) -> Machine {
     Machine {
         id: MachineId::remote(name),
         name: name.to_owned(),
+        daemon: None,
         reach,
     }
 }
@@ -355,6 +356,16 @@ fn a_sleeping_machine_syncs_and_is_stopped_through_another() {
         syncing,
         expected.map(|(name, awake)| (name.to_owned(), awake))
     );
+
+    // Known from an earlier run, and not read in this one.
+    let mut known = all.clone();
+    known.machines.push(Machine {
+        daemon: Some(daemon(3)),
+        ..machine("lab", Reach::Asleep(None))
+    });
+    let lab = known.syncing().pop().expect("three sync");
+    let found = (lab.name.as_str(), lab.machine, lab.awake);
+    assert_eq!(found, ("lab", Some(MachineId::remote("lab")), false));
 
     let stops = all.stops(AfterStop::Previous);
     let [(id, params)] = stops.as_slice() else {

@@ -464,11 +464,13 @@ impl SettingsView {
         let list = self.machine_list.read(cx);
         let mut rows = vec![section_title("Machines".to_owned())];
         rows.extend(overview.machines().iter().map(|machine| {
+            let syncs = syncs(overview, &machine.id);
             let row = MachineRow {
                 id: machine.id.clone(),
                 name: machine.name.clone().into(),
-                ticked: compare.is_ticked(overview, &machine.id),
-                fixed: !is_ready(&machine.reach) || syncs(overview, &machine.id),
+                // One that syncs and can't be compared now still takes part.
+                ticked: syncs || compare.is_ticked(overview, &machine.id),
+                fixed: syncs || !is_ready(&machine.reach),
                 note: note(overview, machine, away(list, &machine.id, cx)),
                 update: machine.reach == Reach::NeedsUpdate,
                 machines: self.machine_list.clone(),

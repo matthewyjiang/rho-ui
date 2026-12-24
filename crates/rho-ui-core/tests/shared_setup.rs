@@ -33,6 +33,7 @@ fn machine(name: &str, reach: Reach) -> Machine {
     Machine {
         id: MachineId::remote(name),
         name: name.to_owned(),
+        daemon: None,
         reach,
     }
 }

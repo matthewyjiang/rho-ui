@@ -218,13 +218,17 @@ pub struct Machine {
     pub id: MachineId,
     /// What the person calls it.
     pub name: String,
+    /// Which Rho runs on it, if the client remembers: so others can speak of
+    /// it before it was ever read.
+    pub daemon: Option<DaemonId>,
     /// What is known of its settings.
     pub reach: Reach,
 }
 
 impl Machine {
     fn daemon(&self) -> Option<&DaemonId> {
-        self.reach.reading()?.daemon.as_ref()
+        let read = self.reach.reading().and_then(|read| read.daemon.as_ref());
+        read.or(self.daemon.as_ref())
     }
 }
 
@@ -370,7 +374,11 @@ impl Overview {
                 None if spoken_for.contains(&writer.machine) => {}
                 None => syncing.push(Syncing {
                     name: self.name_of(&writer.machine),
-                    machine: None,
+                    machine: self
+                        .machines
+                        .iter()
+                        .find(|machine| machine.daemon() == Some(&writer.machine))
+                        .map(|machine| machine.id.clone()),
                     awake: false,
                     writers: vec![writer.clone()],
                 }),

@@ -22,7 +22,7 @@ use rho_ui_core::{
 
 use crate::{
     experimental::SYNC_SETTINGS,
-    machines::{MachineId, MachineStatus, Machines},
+    machines::{KnownDaemons, MachineId, MachineStatus, Machines},
     rho_settings::RhoSettings,
     settings::Settings,
 };
@@ -258,6 +258,7 @@ impl SharedSetup {
         let listed = machines.iter().map(|machine| Machine {
             id: machine.id.clone(),
             name: machines.spoken_label(&machine.id),
+            daemon: KnownDaemons::of(&machine.id, cx),
             reach: self.reach(&machine.id, machines),
         });
         Overview::new(listed.collect())
