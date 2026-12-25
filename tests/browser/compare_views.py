@@ -16,7 +16,9 @@ WORDS = {"machine-node-state-local", "project-card-#-place"}
 
 def control(id, label):
     """What to know a control by on both sides: numbers differ from run to
-    run, and an id that is only a place says nothing without its label."""
+    run, as does the age a session's row says, since the page's walks take
+    longer, and an id that is only a place says nothing without its label."""
+    label = re.sub(r", (now|\d+[mhdwy])(?=,|$)", ", age", label)  # time.rs, relative_age
     id, label = (re.sub(r"\d+", "#", text) for text in (id, label))
     if "/" in id or not re.search(r"[a-z]", id):
         id = ""
