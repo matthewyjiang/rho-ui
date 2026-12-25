@@ -20,9 +20,7 @@ fn open_cap(name: &'static str, agent_cap: AgentCap, value: SettingValue) -> Har
     // GPUI tells a field it lost the keyboard only in an active window.
     ui.act(|window, _| window.activate_window());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("concurrent", cx));
+    search_rho_settings(&mut ui, "concurrent");
     ui.wait_until("the cap", |window, _, _| {
         window.try_find_by_label(LABEL).is_some()
     });

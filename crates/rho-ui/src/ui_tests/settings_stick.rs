@@ -292,9 +292,7 @@ fn open_shell_settings(name: &'static str) -> Harness {
 
 /// Shows Settings → Rho, narrowed to the shell settings.
 fn find_shell_settings(ui: &mut Harness) {
-    open_settings_page(ui, "Rho");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("shell", cx));
+    search_rho_settings(ui, "shell");
 }
 
 /// Closes Settings with one Escape.
@@ -399,9 +397,7 @@ fn open_agent_numbers(name: &'static str) -> Harness {
     // GPUI tells a field it lost the keyboard only in an active window.
     ui.act(|window, _| window.activate_window());
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("agent", cx));
+    search_rho_settings(&mut ui, "agent");
     ui.wait_until("the number boxes", |window, _, _| {
         let boxes = ["Compact threshold", "Compact target", "Concurrent agents"];
         boxes.map(|label| window.try_find_by_label(label).is_some()) == [true; 3]
