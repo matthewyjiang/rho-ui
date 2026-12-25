@@ -362,6 +362,84 @@ fn a_button_sends_what_the_user_entered_once_its_checks_pass() {
     assert_eq!((acted.open, acted.error), (Vec::new(), None));
 }
 
+/// An event carries the inputs whose place it is bound to, or a parent or a
+/// part of it by whole segments, wherever in its context or message that is.
+#[test]
+fn an_event_carries_the_inputs_it_is_bound_to() {
+    let cases: [(Value, &[&str]); 7] = [
+        (
+            json!({"context": {"all": {"@path": "/a"}}}),
+            &["one", "ten"],
+        ),
+        (json!({"context": {"one": {"@path": "/a/q1"}}}), &["one"]),
+        (json!({"context": {"part": {"@path": "/a/q1/0"}}}), &["one"]),
+        (
+            json!({"context": {"in": [{"deep": {"@path": "/a/q10"}}]}}),
+            &["ten"],
+        ),
+        (
+            json!({"context": {"text": {"@call": "formatString",
+                "args": {"value": "First: ${/a/q1}"}}}}),
+            &["one"],
+        ),
+        (json!({"userMessage": {"@path": "/a/q10"}}), &["ten"]),
+        (
+            json!({"context": {"one": "/a/q1", "other": {"@path": "/b"}}}),
+            &[],
+        ),
+    ];
+    for (mut event, expected) in cases {
+        event["name"] = json!("send");
+        let store = store_of(vec![
+            create(),
+            components(&json!([
+                {"id": "root", "component": "Column", "children": ["one", "ten", "send"]},
+                {"id": "one", "component": "CheckBox", "label": "1", "value": {"@path": "/a/q1"}},
+                {"id": "ten", "component": "CheckBox", "label": "10", "value": {"@path": "/a/q10"}},
+                {"id": "send", "component": "Button", "child": "label",
+                    "action": {"event": &event}},
+                {"id": "label", "component": "Text", "text": "Send"},
+            ])),
+        ]);
+        let tree = store.tree("s").expect("the surface has a root");
+        let send = tree.root.descendants().find_map(|node| match node {
+            Node::Button(button) => Some(button),
+            _ => None,
+        });
+        let send = send.expect("it has a button");
+        let carried: Vec<_> = (tree.root.descendants())
+            .filter_map(|node| match node {
+                Node::CheckBox(checkbox) => Some(&checkbox.input),
+                _ => None,
+            })
+            .filter(|input| send.carries(input))
+            .map(|input| input.target.component())
+            .collect();
+        assert_eq!(carried, expected, "{event}");
+    }
+}
+
+/// A slider at zero is an answer, but not one that has no value yet, which
+/// draws the same.
+#[test]
+fn a_slider_without_a_value_is_not_set() {
+    for (model, is_set) in [(json!({}), false), (json!({"level": 0}), true)] {
+        let store = store_of(vec![
+            create(),
+            components(
+                &json!([{"id": "root", "component": "Slider", "label": "Level",
+                "max": 10, "value": {"@path": "/level"}}]),
+            ),
+            json!({"version": "1.0", "updateDataModel": {"surfaceId": "s", "value": &model}}),
+        ]);
+        let tree = store.tree("s").expect("the surface has a root");
+        let Node::Slider(slider) = &tree.root else {
+            panic!("a slider: {:?}", tree.root);
+        };
+        assert_eq!((slider.value, slider.is_set), (0., is_set), "{model}");
+    }
+}
+
 /// A date field reads only its kind of ISO 8601 moment, and writes a
 /// moment back the way it reads one. A number field keeps text that is
 /// not a finite number out of the data model.

@@ -13,7 +13,7 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::*;
+use super::{panel_focus::composer_focused, *};
 use crate::surface_view::{element_id, Part};
 
 pub(super) const BASIC_CATALOG: &str =
@@ -226,6 +226,82 @@ fn a_section_keeps_its_answer_until_its_own_update() {
     );
     ui.wait_until("the changed answer", |w, _, _| is_enabled(w, &reject));
     assert_eq!(ui.fake().surface_actions(&session).len(), 1);
+}
+
+/// Choices beside titles send nothing by themselves. The button that sends
+/// them locks each until its item changes or the turn ends; an item without a
+/// choice stays open.
+#[test]
+fn choices_beside_titles_are_sent_together() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-choices", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    let item = |id: &str, title: &str| {
+        json!({"id":id,"component":"Collapsible","@catalogId":RHO_CATALOG,
+            "title":title,"actions":[format!("{id}_choice")],"content":"more"})
+    };
+    let picker = |id: &str| {
+        json!({"id":format!("{id}_choice"),"component":"ChoicePicker","displayStyle":"chips",
+            "variant":"mutuallyExclusive","value":{"@path":format!("/a/{id}")},
+            "options":[{"label":"Yes","value":"yes"},{"label":"Later","value":"later"}]})
+    };
+    ui.fake().stream(&session, StreamPart::Surface("ask", "plan", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"plan", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Column","children":["merge","tag","docs","send"]},
+            item("merge", "Merge it?"), picker("merge"),
+            item("tag", "Tag it?"), picker("tag"),
+            item("docs", "Update the docs"),
+            {"id":"docs_choice","component":"Row","children":["done"]},
+            {"id":"done","component":"CheckBox","label":"Done","value":{"@path":"/a/docs"}},
+            {"id":"more","component":"Text","text":"More"},
+            {"id":"send","component":"Button","child":"send_label","variant":"primary",
+                "action":{"event":{"name":"send","context":{"a":{"@path":"/a"}}}}},
+            {"id":"send_label","component":"Text","text":"Send"}
+        ]}}
+    )]));
+    let option = |id: &str, ix| element_id("plan", Part::Option(&Target::new(id), ix));
+    let [yes, later] = [0, 1].map(|ix| option("merge_choice", ix));
+    let (tag, done) = (option("tag_choice", 1), control("plan", "done"));
+    ui.wait_until("the choices", |window, _, _| {
+        is_visible(window, done.clone())
+    });
+    ui.focus_composer();
+    ui.act(|window, cx| window.click(control("plan", "merge"), cx));
+    assert!(
+        composer_focused(&mut ui),
+        "a title beside a picker takes no keys"
+    );
+    ui.act(|window, cx| window.click(yes.clone(), cx));
+    ui.act(|window, cx| window.click(later.clone(), cx));
+    ui.act(|window, cx| window.click(done.clone(), cx));
+    assert_eq!(ui.fake().surface_actions(&session).len(), 0);
+    ui.act(|window, cx| window.click(control("plan", "send"), cx));
+    ui.wait_for_daemon("the choices arrived", |fake| {
+        fake.surface_actions(&session).len() == 1
+    });
+    assert_eq!(
+        ui.fake().surface_actions(&session)[0].action["action"]["context"],
+        json!({"a": {"merge": ["later"], "docs": true}})
+    );
+    let assert_open = |ui: &mut Harness, expected: [bool; 3]| {
+        ui.act(|window, _| {
+            let open = [&yes, &tag, &done].map(|id| is_enabled(window, id));
+            assert_eq!(open, expected);
+        });
+    };
+    assert_open(&mut ui, [false, true, false]);
+
+    let retitled = json!({"version":"1.0", "updateComponents":{
+        "surfaceId":"plan", "components":[item("merge", "Merge it on Monday?")]}});
+    ui.fake()
+        .stream(&session, StreamPart::Surface("next", "plan", &[retitled]));
+    ui.wait_until("the changed item", |window, _, _| is_enabled(window, &yes));
+    assert_open(&mut ui, [true, true, false]);
+
+    ui.fake().stream(&session, StreamPart::Done(""));
+    ui.wait_until("the turn's end", |window, _, _| is_enabled(window, &done));
 }
 
 /// A template's rows are known only by their place. The row that moves up
@@ -694,8 +770,8 @@ fn a_press_counts_on_a_button_the_wheel_brought() {
     }
 }
 
-/// A section's button too takes no press where a section opened above it
-/// pushed it, but one where the wheel brought it.
+/// A section's button or choice too takes no press where a section opened
+/// above it pushed it, but a button does where the wheel brought it.
 #[test]
 fn a_press_misses_a_button_that_an_opened_section_pushed() {
     use rho_ui_core::fake_daemon::StreamPart;
@@ -710,27 +786,33 @@ fn a_press_misses_a_button_that_an_opened_section_pushed() {
             {"id":"below","component":"Text","text":"A result.\n\n".repeat(8)},
             {"id":"logs","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Logs","content":"log"},
             {"id":"log","component":"Text","text":"A line.\n\n".repeat(4)},
-            {"id":"merge","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Merge it?","actions":["yes"],"content":"log"},
+            {"id":"merge","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Merge it?","actions":["yes","after"],"content":"log"},
             {"id":"yes","component":"Button","child":"yes_label","action":{"event":{"name":"yes"}}},
-            {"id":"yes_label","component":"Text","text":"Merge"}
+            {"id":"yes_label","component":"Text","text":"Merge"},
+            {"id":"after","component":"CheckBox","label":"Delete it after","value":{"@path":"/after"}}
         ]}}
     )]));
-    let (logs, yes) = (control("plan", "logs"), control("plan", "yes"));
+    let [logs, yes, after] = ["logs", "yes", "after"].map(|id| control("plan", id));
     ui.wait_until("the button", |window, _, _| {
         window.try_find(yes.clone()).is_some()
     });
     ui.settle();
     scroll_to_end(&mut ui);
-    tab_to(&mut ui, &logs);
-    ui.act(|window, cx| window.press("space", cx));
-    ui.settle();
-    let spot = ui.bounds_of(yes.clone()).center();
-    ui.act(|window, cx| window.press("space", cx));
-    ui.settle();
-    rest_at(&mut ui, spot);
-    assert!(!ui.bounds_of(yes.clone()).contains(&spot));
-    next_frame(&mut ui, |window, cx| window.press("space", cx));
-    press_misses(&mut ui, &yes, spot);
+    for pushed in [&yes, &after] {
+        tab_to(&mut ui, &logs);
+        ui.act(|window, cx| window.press("space", cx));
+        ui.settle();
+        let spot = ui.bounds_of(pushed.clone()).center();
+        ui.act(|window, cx| window.press("space", cx));
+        ui.settle();
+        rest_at(&mut ui, spot);
+        assert!(!ui.bounds_of(pushed.clone()).contains(&spot));
+        next_frame(&mut ui, |window, cx| window.press("space", cx));
+        press_misses(&mut ui, pushed, spot);
+        ui.act(|window, cx| window.press("space", cx));
+        ui.settle();
+    }
+    ui.act(|window, _| assert_eq!(window.find(after.clone()).checked(), Some(false)));
 
     scroll_to_end(&mut ui);
     let spot = ui.bounds_of(yes.clone()).center();
