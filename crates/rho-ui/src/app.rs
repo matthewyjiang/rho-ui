@@ -1403,7 +1403,8 @@ impl RhoApp {
     /// Shows which sessions have work under way in `machine`'s daemon, and
     /// gives each of its open sessions the runs it started. A change in
     /// the sessions with work is also when the saved list goes stale: a
-    /// session another client started appears, or one's turn ended. A
+    /// session another client started appears, or one's turn ended. What a
+    /// session a client started runs as isn't: its job alone says it. A
     /// listing also clears why the last one was refused, and says which
     /// sessions are Done or failed. Returns whether the sessions with work changed.
     fn set_jobs(&mut self, machine: &MachineId, jobs: &Jobs, cx: &mut Context<'_, Self>) -> bool {
@@ -1438,16 +1439,21 @@ impl RhoApp {
         let Some(connection) = self.connection_mut(machine) else {
             return false;
         };
-        let same = connection.jobs.as_ref().is_some_and(|jobs| {
+        let same_work = connection.jobs.as_ref().is_some_and(|jobs| {
             jobs.len() == active.len()
                 && jobs
                     .iter()
                     .zip(active)
                     .all(|(was, now)| was.is_same_work(now))
-        }) && connection.children == jobs.children;
-        if same {
+        });
+        if same_work && connection.children == jobs.children {
             return false;
         }
+        let started = |children: &HashMap<SessionId, Child>| -> HashMap<SessionId, Child> {
+            let children = children.iter().filter(|(_, child)| !child.is_by_client());
+            children.map(|(id, it)| (id.clone(), it.clone())).collect()
+        };
+        let outdated = !same_work || started(&connection.children) != started(&jobs.children);
         let first = connection.jobs.is_none();
         connection.jobs = Some(active.to_vec());
         connection.children.clone_from(&jobs.children);
@@ -1457,7 +1463,7 @@ impl RhoApp {
         self.prs.update(cx, |prs, cx| prs.work_changed(machine, cx));
         if first {
             self.first_jobs(machine, cx);
-        } else {
+        } else if outdated {
             self.refresh_sessions(machine, cx);
         }
         true

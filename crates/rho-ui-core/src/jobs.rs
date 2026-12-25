@@ -31,11 +31,13 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 pub struct Jobs {
     /// The sessions with work under way, whichever client started them,
-    /// and the subagents whose ended runs the daemon still lists.
+    /// those at rest above one, and the subagents whose ended runs the
+    /// daemon still lists.
     pub active: Vec<Job>,
     /// What each child session in the listing is to the session that
     /// started it, at work or at rest: a session at rest has no
-    /// [`Self::active`] job, but its job still says.
+    /// [`Self::active`] job, but its job still says. A session a client
+    /// started is here too once its job names its agent.
     pub children: HashMap<SessionId, Child>,
     /// How each session's last turn stands, as the latest job of its turns
     /// says, at work or at rest.
@@ -170,6 +172,9 @@ pub enum JobActivity {
     Queued(Option<QueuePlace>),
     /// A subagent's run is over, as the job list still shows it.
     Ended(RunEnd),
+    /// Nothing of it runs, but a session it started works, itself or through
+    /// others.
+    Resting,
 }
 
 /// Where a queued job waits: its place in line in a concurrency budget.
@@ -354,18 +359,28 @@ impl Job {
             )
             .collect();
         let by_id: HashMap<&JobId, &JobSummary> = jobs.iter().map(|job| (&job.id, job)).collect();
+        let mut above = HashSet::new();
+        for job in jobs {
+            let works = job.state.in_progress() || started.contains(&job.id);
+            let mut next = job.parent.as_ref().filter(|_| works);
+            while let Some(id) = next.filter(|id| above.insert(*id)) {
+                next = by_id.get(id).and_then(|job| job.parent.as_ref());
+            }
+        }
         jobs.iter()
-            .filter_map(|job| Self::from_wire(job, &started, &by_id, children))
+            .filter_map(|job| Self::from_wire(job, &started, &above, &by_id, children))
             .collect()
     }
 
     /// The job as the sidebar needs it, or `None` for one that is neither
-    /// a session with work under way nor a subagent. `started` holds the
-    /// jobs whose background work runs; `children` also records sessions
-    /// at rest, which may no longer appear in the saved list.
+    /// a session with work under way or above one, nor a subagent.
+    /// `started` holds the jobs whose background work runs, and `above`
+    /// those up the parents of a job at work; `children` also records
+    /// sessions at rest, which may no longer appear in the saved list.
     fn from_wire(
         job: &JobSummary,
         started: &HashSet<&JobId>,
+        above: &HashSet<&JobId>,
         by_id: &HashMap<&JobId, &JobSummary>,
         children: &mut HashMap<SessionId, Child>,
     ) -> Option<Self> {
@@ -378,6 +393,11 @@ impl Job {
                 child.title = title_of(job);
             }
             children.insert(job.session.clone()?.into(), child);
+        } else if let Some(agent) = &job.agent {
+            children
+                .entry(job.session.clone()?.into())
+                .and_modify(|child| child.runs_now(agent))
+                .or_insert_with(|| Child::by_client(agent));
         }
         // A subagent shows only under its parent: one whose parent the
         // listing lacks is left out, as the daemon keeps ended runs long
@@ -401,6 +421,9 @@ impl Job {
                 RunStatus::Queued { place } => JobActivity::Queued(place),
                 RunStatus::Running => JobActivity::Working,
             },
+            // Only one that names its agent: the sidebar can't tell a lead
+            // otherwise, and leaves the session to the saved list.
+            _ if above.contains(&job.id) && job.agent.is_some() => JobActivity::Resting,
             _ => return None,
         };
         let updated = i64::try_from(job.updated_at).unwrap_or(i64::MAX);
@@ -428,9 +451,8 @@ impl Job {
             parent_address: job.parent_address.clone(),
             started_by_machine: job.started_by_machine.clone(),
             runtime: job
-                .child
-                .as_ref()
-                .and_then(|child| child.engine)
+                .engine
+                .or_else(|| job.child.as_ref()?.engine)
                 .and_then(Runtime::from_wire),
             updated,
             waits_since: dated.then_some(updated),
@@ -661,6 +683,7 @@ impl RunStatus {
 fn title_of(job: &JobSummary) -> Option<String> {
     let live = job.live.as_ref().and_then(|live| live.title.clone());
     live.or_else(|| job.child.as_ref()?.title.clone())
+        .or_else(|| job.title.clone())
 }
 
 #[cfg(test)]
@@ -668,6 +691,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::Kind;
 
     fn summary(
         id: &str,
@@ -815,6 +839,72 @@ mod tests {
                 .collect();
             assert_eq!(activities, Vec::from_iter(want), "a {state} {kind}");
         }
+    }
+
+    /// Sessions at rest above one at work are listed with what they run as,
+    /// however far up, so the sidebar has the lead its worker goes under. A
+    /// job that names no agent, as an older daemon's, leaves its session to
+    /// the saved list, and so do those above no work.
+    #[test]
+    fn sessions_at_rest_above_work_are_listed_once_they_name_their_agent() {
+        let cases = [
+            ("running", Some("lead"), vec!["s-lead", "s-mid", "s-low"]),
+            ("running", None, vec!["s-mid", "s-low"]),
+            ("completed", Some("lead"), vec![]),
+        ];
+        for (state, agent, listed) in cases {
+            let named = |id, state, parent, agent: Option<&str>| {
+                let mut job = summary(id, "session", state, parent, &json!(null));
+                job.agent = agent.map(str::to_owned);
+                job.title = agent.map(|agent| format!("The {agent}"));
+                job
+            };
+            let jobs = Jobs::from_list(
+                vec![
+                    named("lead", "completed", None, agent),
+                    named("mid", "completed", Some("lead"), Some("orchestrator")),
+                    named("low", state, Some("mid"), None),
+                ],
+                &[],
+            );
+            let case = format!("{state} under {agent:?}");
+            let sessions = jobs.active.iter().map(|job| job.session().as_str());
+            assert_eq!(Vec::from_iter(sessions), listed, "{case}");
+            let lead = jobs.children.get(&SessionId::from("s-lead"));
+            assert_eq!(
+                lead.and_then(Child::kind),
+                agent.map(|_| Kind::Lead),
+                "{case}"
+            );
+            if let [above @ .., _] = &jobs.active[..] {
+                for job in above {
+                    assert_eq!(job.activity(), JobActivity::Resting, "{case}");
+                    assert!(job.title().is_some(), "{case}");
+                }
+            }
+        }
+    }
+
+    /// A client's prompt gives a subagent's session a job of its own, which
+    /// names its agent and no parent: it stays a subagent, whichever job is
+    /// listed last. Of a session's own jobs the latest says its agent.
+    #[test]
+    fn a_sessions_later_job_says_its_agent_but_leaves_a_subagent_one() {
+        let mut run = summary("run", "subagent", "completed", Some("top"), &json!(null));
+        run.child = serde_json::from_value(json!({"role": "delegated", "agent": "explorer"}))
+            .expect("a valid child");
+        let mut own = summary("own", "session", "completed", None, &json!(null));
+        own.session.clone_from(&run.session);
+        own.agent = Some("explorer".to_owned());
+        let top = summary("top", "session", "completed", None, &json!(null));
+        for jobs in [[&top, &run, &own], [&top, &own, &run]] {
+            let jobs = Jobs::from_list(jobs.map(Clone::clone).to_vec(), &[]);
+            assert!(jobs.children[&SessionId::from("s-run")].is_delegated());
+        }
+        let mut later = own.clone();
+        later.agent = Some("lead".to_owned());
+        let jobs = Jobs::from_list(vec![own, later], &[]);
+        assert!(jobs.children[&SessionId::from("s-run")].runs("lead"));
     }
 
     /// A child is listed by its role, not its job's kind: a subagent under

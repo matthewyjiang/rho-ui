@@ -30,6 +30,8 @@ pub struct Child {
     /// A started session's title, as its job says it: the only one left
     /// once the session catalog no longer lists it.
     pub(crate) title: Option<String>,
+    /// See [`Self::is_by_client`].
+    by_client: bool,
 }
 
 /// What a job in the daemon's listing is to the sidebar, the one place
@@ -54,6 +56,7 @@ impl Listed {
                 agent: job.child.as_ref().and_then(|child| child.agent.clone()),
                 starter: None,
                 title: None,
+                by_client: false,
             }),
         })
     }
@@ -101,6 +104,7 @@ impl Child {
             agent: agent.map(str::to_owned),
             starter: None,
             title: None,
+            by_client: false,
         }
     }
 
@@ -111,6 +115,30 @@ impl Child {
             agent: Some(agent.to_owned()),
             starter: None,
             title: None,
+            by_client: false,
+        }
+    }
+
+    /// A session a client started, running as `agent`, as its job says.
+    pub(crate) fn by_client(agent: &str) -> Self {
+        Self {
+            by_client: true,
+            ..Self::started(Some(agent))
+        }
+    }
+
+    /// Whether a client started it, not a session: it is no child, and is
+    /// here for its agent alone.
+    pub fn is_by_client(&self) -> bool {
+        self.by_client
+    }
+
+    /// Has it run as `agent`, as a later job of its session says. A
+    /// subagent stays what its run's job says: a prompt from a client gives
+    /// its session a job of its own, which knows less.
+    pub(crate) fn runs_now(&mut self, agent: &str) {
+        if !self.is_delegated() {
+            self.agent = Some(agent.to_owned());
         }
     }
 
@@ -125,9 +153,9 @@ impl Child {
         self.role == ChildRole::Delegated
     }
 
-    /// The kind of a started session, by the agent its job says it runs as,
-    /// before the saved list has it. `None` when the job doesn't say, and
-    /// for a subagent, which is no lead whatever agent it runs.
+    /// The kind of a session that is no subagent, by the agent its job says
+    /// it runs as. `None` when the job doesn't say, and for a subagent, which
+    /// is no lead whatever agent it runs.
     pub(crate) fn kind(&self) -> Option<Kind> {
         let agent = self.agent.as_deref().filter(|_| !self.is_delegated())?;
         Some(Kind::of(agent))
@@ -223,6 +251,7 @@ mod tests {
                 agent: agent.map(str::to_owned),
                 starter: None,
                 title: None,
+                by_client: false,
             };
             assert_eq!(
                 child.label(runtime),

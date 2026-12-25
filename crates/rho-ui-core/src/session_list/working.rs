@@ -31,14 +31,16 @@ const MOVES_AFTER: Duration = Duration::from_secs(20);
 /// Where a row was as of the last rebuild.
 #[derive(Clone, Copy, Debug)]
 struct Spot {
-    /// What it sorts by: while it works, what it did before.
-    rank: Rank,
+    /// What it sorts by: while it works, what it did before. A job's date
+    /// is not that, so `None` until its daemon lists the session.
+    rank: Option<Rank>,
     working: bool,
 }
 
 #[derive(Debug, Default)]
 pub(super) struct Spots {
-    /// Those of the active main sessions their daemons list.
+    /// Those of the active main sessions their daemons list, or whose jobs
+    /// say what they are.
     rows: HashMap<SessionKey, Spot>,
     moves_in: Option<Duration>,
 }
@@ -92,7 +94,7 @@ impl SessionList {
 
     /// What row `ix` sorts by in the grouped list, if it has a spot there.
     pub(super) fn held_rank(&self, ix: usize) -> Option<Rank> {
-        Some(self.spots.rows.get(&self.rows[ix].id)?.rank)
+        self.spots.rows.get(&self.rows[ix].id)?.rank
     }
 
     /// Works out each active row's spot as of `clock` from its last one.
@@ -113,26 +115,32 @@ impl SessionList {
             // at work is no longer.
             let shelved =
                 row.shelf != Shelf::Active && !(gone && was.is_some_and(|was| was.working));
-            // One its daemon has yet to list has no date to sort by.
-            if shelved || !row.saved {
+            // Before the list, only a job that names its agent tells a lead,
+            // which never moves. A holder is no session.
+            let known = row.saved || self.children.contains_key(&row.id) || (gone && was.is_some());
+            if shelved || !known {
                 continue;
             }
             let runs =
                 marks.busy && marks.rank.attention >= Attention::Rests && row.kind != Kind::Lead;
             let used = self.stays_shown(families, ix);
             let held = runs || used || gone;
-            let mut spot = was.copied().filter(|_| held).unwrap_or(Spot {
-                rank: Rank {
-                    // One that ran before this rho-ui saw it was at rest then.
-                    attention: if runs {
-                        Attention::Rests
-                    } else {
-                        marks.rank.attention
-                    },
-                    ..marks.rank
+            let rank = Rank {
+                // One that ran before this rho-ui saw it was at rest then.
+                attention: if runs {
+                    Attention::Rests
+                } else {
+                    marks.rank.attention
                 },
-                working: false,
-            });
+                ..marks.rank
+            };
+            let was = was.filter(|_| held);
+            let mut spot = Spot {
+                rank: was
+                    .and_then(|was| was.rank)
+                    .or_else(|| row.saved.then_some(rank)),
+                working: was.is_some_and(|was| was.working),
+            };
             if row.pinned.is_some() {
                 spot.working = false;
             } else if runs && !used && !spot.working {
@@ -168,9 +176,12 @@ impl SessionList {
 mod tests {
     use std::path::Path;
 
-    use super::super::tests::{ended, here, id, mark, named, rebuild, saved, shown};
+    use super::super::tests::{ended, here, id, job, live, mark, named, rebuild, saved, shown};
     use super::*;
-    use crate::{session_list::SavedSession, SessionMark};
+    use crate::{
+        session_list::{JobSession, SavedSession},
+        Child, JobActivity, SessionMark,
+    };
 
     /// "a", "b" and "c", last active in that order, "a" latest, at rest.
     fn list() -> SessionList {
@@ -366,5 +377,63 @@ mod tests {
             works(&mut list, "child", 60);
             assert_eq!(shown(&list).join(" "), parts);
         }
+    }
+
+    /// Its job places a session at work before the list does, but for a lead,
+    /// which stays under Leads, and one from a Rho that doesn't say which it
+    /// is. The list then moves neither, and orders Working by its own dates.
+    #[test]
+    fn a_job_places_a_session_that_no_list_has_yet() {
+        let started = TurnInstant::now();
+        let works = |list: &mut SessionList, clock: TurnInstant, ran: u64, agents: &[&str]| {
+            let sessions = ["lead", "x", "y"];
+            let children = sessions.iter().zip(agents);
+            let children = children.map(|(name, agent)| (id(name), Child::by_client(agent)));
+            list.set_children(&here(), children.collect());
+            let jobs = [("lead", 1), ("x", 3), ("y", 2)].map(|(name, updated)| JobSession {
+                updated,
+                ..job(name, JobActivity::Working, Some(ran))
+            });
+            list.set_jobs(&here(), jobs.into(), clock, 40);
+            let named = named(|_| ("atlas", Path::new("/w")));
+            list.rebuild(40, clock, &HashSet::new(), named);
+            shown(list).join(" ")
+        };
+        let agents = ["lead", "default", "default"];
+        let mut list = SessionList::default();
+        let early = works(&mut list, started, 5, &agents);
+        assert!(
+            early.starts_with("[Leads] job lead [Sessions] job"),
+            "{early}"
+        );
+        assert_eq!(list.moves_in(), Some(Duration::from_secs(15)));
+
+        let clock = started.checked_add(Duration::from_secs(15));
+        let clock = clock.expect("in range");
+        let moved = "[Leads] job lead ~ [Working 2]";
+        assert_eq!(works(&mut list, clock, 20, &agents), moved, "no list yet");
+        list.toggle(Part::Working);
+        let lead = SavedSession {
+            kind: Kind::Lead,
+            ..saved("lead", Some("job lead"), 5)
+        };
+        let of = |name, updated| saved(name, Some(name), updated);
+        list.set_saved(&here(), vec![lead, of("x", 20), of("y", 30)]);
+        rebuild(&mut list, 40);
+        assert_eq!(shown(&list).join(" "), format!("{moved} y x"));
+
+        let mut list = SessionList::default();
+        let older = works(&mut list, started, 60, &[]);
+        assert!(!older.contains("Working"), "{older}");
+
+        // Its daemon goes away while a view has it open.
+        let mut list = SessionList::default();
+        let open = live("x", Some("x"), Activity::Background);
+        list.set_live(open, 0, None, 40);
+        works(&mut list, started, 60, &agents);
+        list.set_children(&here(), HashMap::new());
+        list.jobs_lost(&here(), started, 40);
+        rebuild(&mut list, 40);
+        assert_eq!(shown(&list), ["~", "[Working 1]"]);
     }
 }
