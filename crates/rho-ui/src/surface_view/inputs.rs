@@ -12,7 +12,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, Context, Div, FocusHandle, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
     Window,
 };
@@ -65,6 +65,90 @@ pub(super) enum Checks {
 }
 
 impl SurfacePanel {
+    /// The color of what is chosen or set in `input`.
+    pub(super) fn ink(&self, input: &Input, cx: &App) -> Hsla {
+        if self.is_closed(input) {
+            cx.theme().muted_foreground
+        } else {
+            cx.theme().primary
+        }
+    }
+
+    /// The fill and border of what is chosen in `input`. Once closed it steps
+    /// back behind what still waits for an answer: it has an open choice's
+    /// border, and a fill that tells it from one in either theme.
+    pub(super) fn chosen_colors(&self, input: &Input, cx: &App) -> (Hsla, Hsla) {
+        let ink = self.ink(input, cx);
+        if self.is_closed(input) {
+            (ink.alpha(0.15), cx.theme().input)
+        } else {
+            (ink.alpha(0.1), ink)
+        }
+    }
+
+    /// Whether the picker's failed checks matter yet: the reader chose
+    /// something or left it.
+    pub(super) fn choice_checks(&self, choices: &Choices) -> Checks {
+        let touched = self.choices[&choices.input.target].touched;
+        if touched || choices.options.iter().any(|option| option.selected) {
+            Checks::Show
+        } else {
+            Checks::Hint
+        }
+    }
+
+    /// What tells that the reader left the picker `target`.
+    pub(super) fn choice_focus(&self, target: &Target) -> &FocusHandle {
+        &self.choices[target].focus
+    }
+}
+
+/// `mark` in the padding before a choice's label, never in the label's space.
+pub(super) fn before_label(mark: impl IntoElement) -> Div {
+    h_flex()
+        .absolute()
+        .w_3()
+        .top_0()
+        .bottom_0()
+        .justify_center()
+        .child(mark)
+}
+
+/// The dot of a chosen option.
+pub(super) fn dot(ink: Hsla) -> Div {
+    div().size_1p5().rounded_full().bg(ink)
+}
+
+/// Writes which of the picker's options are chosen. Its value is their
+/// values, in the options' order.
+pub(super) fn writer(
+    choices: &Choices,
+    panel: &Handle,
+) -> impl Fn(&[bool], &mut App) + Clone + use<> {
+    let (panel, binding) = (panel.clone(), choices.input.binding.clone());
+    let edited = choices.input.target.clone();
+    let options = choices.options.iter();
+    let values: Vec<String> = options.map(|option| option.value.clone()).collect();
+    move |chosen, cx| {
+        let Some(binding) = binding.clone() else {
+            return;
+        };
+        let value = values
+            .iter()
+            .zip(chosen)
+            .filter(|(_, chosen)| **chosen)
+            .map(|(value, _)| Value::String(value.clone()))
+            .collect();
+        let _ = panel.update(cx, |panel, cx| {
+            if let Some(visit) = panel.choices.get_mut(&edited) {
+                visit.touched = true;
+            }
+            cx.emit(SurfaceEvent::Write { binding, value });
+        });
+    }
+}
+
+impl SurfacePanel {
     pub(super) fn render_checkbox(
         &self,
         checkbox: &CheckBox,
@@ -78,7 +162,7 @@ impl SurfacePanel {
             .label(SharedString::from(input.label.clone()))
             .accessibility_label(input.accessible_name.clone())
             .checked(checkbox.checked)
-            .disabled(input.binding.is_none() || self.stale.is_some())
+            .disabled(self.is_closed(input))
             .on_click(move |checked, _, cx| {
                 if let Some(binding) = writes.clone() {
                     let value = Value::Bool(*checked);
@@ -92,31 +176,9 @@ impl SurfacePanel {
         let input = &choices.input;
         let target = &input.target;
         let options = &choices.options;
-        let disabled = input.binding.is_none() || self.stale.is_some();
-        let values: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
+        let disabled = self.is_closed(input);
         let chosen: Vec<bool> = options.iter().map(|option| option.selected).collect();
-        // The picker's value is the chosen options' values, in the
-        // options' order.
-        let write = {
-            let (panel, binding, edited) = (panel.clone(), input.binding.clone(), target.clone());
-            move |chosen: &[bool], cx: &mut App| {
-                let Some(binding) = binding.clone() else {
-                    return;
-                };
-                let value = values
-                    .iter()
-                    .zip(chosen)
-                    .filter(|(_, chosen)| **chosen)
-                    .map(|(value, _)| Value::String(value.clone()))
-                    .collect();
-                let _ = panel.update(cx, |panel, cx| {
-                    if let Some(visit) = panel.choices.get_mut(&edited) {
-                        visit.touched = true;
-                    }
-                    cx.emit(SurfaceEvent::Write { binding, value });
-                });
-            }
-        };
+        let write = writer(choices, panel);
         let picker = match choices.style {
             ChoiceStyle::Chips | ChoiceStyle::OneChip => {
                 let single = choices.style == ChoiceStyle::OneChip;
@@ -168,14 +230,9 @@ impl SurfacePanel {
                     .into_any_element()
             }
         };
-        let visit = &self.choices[target];
-        let checks = if visit.touched || chosen.iter().any(|yes| *yes) {
-            Checks::Show
-        } else {
-            Checks::Hint
-        };
+        let checks = self.choice_checks(choices);
         let picker = div()
-            .track_focus(&visit.focus)
+            .track_focus(self.choice_focus(target))
             .child(picker)
             .into_any_element();
         labelled(
@@ -190,12 +247,8 @@ impl SurfacePanel {
         let Some(control) = self.sliders.get(&input.target) else {
             return div().into_any_element();
         };
-        let disabled = input.binding.is_none() || self.stale.is_some();
-        let color = if disabled {
-            cx.theme().muted_foreground
-        } else {
-            cx.theme().primary
-        };
+        let disabled = self.is_closed(input);
+        let color = self.ink(input, cx);
         let kit = v_flex()
             .w_full()
             .gap(space::PART)
@@ -264,9 +317,27 @@ impl SurfacePanel {
         checks: Checks,
         cx: &App,
     ) -> AnyElement {
+        match self.messages(input, problem, checks, cx) {
+            Some(messages) => v_flex()
+                .w_full()
+                .gap_1()
+                .child(control)
+                .child(messages)
+                .into_any_element(),
+            None => control,
+        }
+    }
+
+    pub(super) fn messages(
+        &self,
+        input: &Input,
+        problem: Option<Problem>,
+        checks: Checks,
+        cx: &App,
+    ) -> Option<Div> {
         let (target, failures) = (&input.target, &input.failures);
         if failures.is_empty() && problem.is_none() {
-            return control;
+            return None;
         }
         let problem = problem.map(|problem| {
             let says = match problem {
@@ -274,33 +345,34 @@ impl SurfacePanel {
             };
             design::problem_line(self.id(Part::Problem(target)), says.into(), cx)
         });
-        v_flex()
-            .w_full()
-            .gap_1()
-            .child(control)
-            .children(problem)
-            .children(failures.iter().enumerate().map(|(ix, failure)| {
-                let id = self.id(Part::Failure(target, ix));
-                if checks == Checks::Show && failure.blocks() {
-                    design::problem_line(id, failure.message.clone().into(), cx).into_any_element()
-                } else {
-                    div()
-                        .id(id)
-                        .test_support()
-                        .aria_label(failure.message.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(failure.message.clone())
-                        .into_any_element()
-                }
-            }))
-            .into_any_element()
+        let messages =
+            v_flex()
+                .w_full()
+                .gap_1()
+                .children(problem)
+                .children(failures.iter().enumerate().map(|(ix, failure)| {
+                    let id = self.id(Part::Failure(target, ix));
+                    if checks == Checks::Show && failure.blocks() {
+                        design::problem_line(id, failure.message.clone().into(), cx)
+                            .into_any_element()
+                    } else {
+                        div()
+                            .id(id)
+                            .test_support()
+                            .aria_label(failure.message.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(failure.message.clone())
+                            .into_any_element()
+                    }
+                }));
+        Some(messages)
     }
 }
 
 impl SurfacePanel {
     fn chip(&self, id: SharedString, option: &ChoiceOption, choices: &Choices, cx: &App) -> Toggle {
-        let disabled = choices.input.binding.is_none() || self.stale.is_some();
+        let disabled = self.is_closed(&choices.input);
         let chip = Toggle::new(id)
             .relative()
             .px_5()
@@ -317,24 +389,16 @@ impl SurfacePanel {
         if !option.selected {
             return chip;
         }
-        let ink = if disabled {
-            cx.theme().muted_foreground
-        } else {
-            cx.theme().primary
-        };
+        let ink = self.ink(&choices.input, cx);
         // The mark occupies the padding, never the label's space.
-        let mark = h_flex()
-            .absolute()
-            .left_1()
-            .w_3()
-            .top_0()
-            .bottom_0()
-            .justify_center();
         let mark = if choices.style == ChoiceStyle::OneChip {
-            mark.child(div().size_1p5().rounded_full().bg(ink))
+            dot(ink).into_any_element()
         } else {
-            mark.child(Icon::new(Lucide::Check).xsmall().text_color(ink))
+            let check = Icon::new(Lucide::Check).xsmall().text_color(ink);
+            check.into_any_element()
         };
-        chip.bg(ink.alpha(0.1)).border_color(ink).child(mark)
+        let mark = before_label(mark).left_1();
+        let (fill, border) = self.chosen_colors(&choices.input, cx);
+        chip.bg(fill).border_color(border).child(mark)
     }
 }

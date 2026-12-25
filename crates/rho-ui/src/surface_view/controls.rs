@@ -89,11 +89,6 @@ impl FieldWidget {
                 FieldControl::Moment(moment) => !moment.model.is_empty(),
             }
     }
-
-    /// Whether it can be edited.
-    pub(super) fn is_bound(&self) -> bool {
-        self.binding.is_some()
-    }
 }
 
 impl TextInput {

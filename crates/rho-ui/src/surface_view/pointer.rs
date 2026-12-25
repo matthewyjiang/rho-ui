@@ -8,13 +8,11 @@ use std::{
 
 use gpui_kit::component::{button::Button, notification::Notification, WindowExt as _};
 use gpui_kit::{
-    canvas, div, App, Bounds, DispatchPhase, GestureTuning, HitboxBehavior,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels,
-    Point, ScrollEvent, Styled as _, Window,
+    canvas, div, App, Bounds, ClickEvent, DispatchPhase, FocusHandle, GestureTuning,
+    HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent,
+    ParentElement as _, Pixels, Point, ScrollEvent, Styled as _, Window,
 };
 use web_time::Instant;
-
-use super::answers;
 
 // A hand's tremor of a pixel or two can land just inside either edge.
 #[expect(
@@ -23,8 +21,45 @@ use super::answers;
 )]
 const TREMOR: Pixels = gpui_kit::px(2.);
 
-#[derive(Default)]
-pub(super) struct Position(Cell<Option<(Bounds<Pixels>, Instant)>>);
+/// What the user presses: a button, a check box or one option of a picker.
+pub(super) struct Press {
+    pub(super) focus: FocusHandle,
+    /// Where it was last painted, and since when.
+    position: Cell<Option<(Bounds<Pixels>, Instant)>>,
+    /// The mouse or a finger went down on it, and that counted.
+    down: Cell<bool>,
+}
+
+impl Press {
+    pub(super) fn new(focus: FocusHandle) -> Self {
+        Self {
+            focus,
+            position: Cell::default(),
+            down: Cell::default(),
+        }
+    }
+
+    /// Whether `event` counts. A key's always does.
+    pub(super) fn counts(&self, event: &ClickEvent) -> bool {
+        !matches!(event, ClickEvent::Mouse(_)) || self.down.take()
+    }
+}
+
+/// What a press does, for the notice that one didn't.
+#[derive(Clone, Copy)]
+pub(super) enum Does {
+    Sends,
+    Chooses,
+}
+
+impl Does {
+    fn missed(self) -> &'static str {
+        match self {
+            Self::Sends => "Nothing sent. The button moved.",
+            Self::Chooses => "Nothing changed. The choice moved.",
+        }
+    }
+}
 
 /// What tells that the wheel scrolled a dialog.
 #[derive(Default)]
@@ -132,12 +167,12 @@ impl PointerIntent {
         self.blocked.get().is_none()
     }
 
-    fn painted(&self, position: &Position, bounds: Bounds<Pixels>, mouse: Point<Pixels>) {
-        let last = position.0.get();
+    fn painted(&self, press: &Press, bounds: Bounds<Pixels>, mouse: Point<Pixels>) {
+        let last = press.position.get();
         if last.is_some_and(|(old, _)| old == bounds) {
             return;
         }
-        position.0.set(Some((bounds, Instant::now())));
+        press.position.set(Some((bounds, Instant::now())));
         if !self.is_scrolling()
             && bounds.dilate(TREMOR).contains(&mouse)
             && !last.is_some_and(|(old, _)| old.dilate(TREMOR).contains(&mouse))
@@ -149,42 +184,44 @@ impl PointerIntent {
     pub(super) fn guard(
         self: &Rc<Self>,
         kit: Button,
-        control: &Rc<answers::Button>,
+        press: &Rc<Press>,
+        does: Does,
     ) -> impl IntoElement + use<> {
         let pointer = Rc::clone(self);
-        let pressed = Rc::clone(control);
+        let pressed = Rc::clone(press);
         let kit = kit.capture_any_mouse_down(move |event, window, cx| {
             if event.button != MouseButton::Left {
                 return;
             }
             pressed.down.set(false);
-            let message = if window.last_input_was_touch() {
+            let again = if window.last_input_was_touch() {
                 // GPUI delivers a tap as down/up together. Give the new target
                 // one double-tap interval to settle before accepting a tap.
-                if pressed.position.0.get().is_some_and(|(_, at)| {
+                if pressed.position.get().is_some_and(|(_, at)| {
                     at.elapsed() >= GestureTuning::default().multi_tap_interval
                 }) {
                     pressed.down.set(true);
                     return;
                 }
-                "Nothing sent. The button moved. Check your choice and tap again."
+                "Check your choice and tap again."
             } else {
                 if pointer.accepts(event.position) {
                     pressed.down.set(true);
                     return;
                 }
-                "Nothing sent. The button moved. Move the pointer and click again."
+                "Move the pointer and click again."
             };
             cx.stop_propagation();
+            let message = format!("{} {again}", does.missed());
             window.push_notification(Notification::info(message), cx);
         });
         let pointer = Rc::clone(self);
-        let painted = Rc::clone(control);
+        let painted = Rc::clone(press);
         div().relative().flex_shrink_0().child(kit).child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, _| {
-                    pointer.painted(&painted.position, bounds, window.mouse_position());
+                    pointer.painted(&painted, bounds, window.mouse_position());
                 },
             )
             .absolute()
