@@ -257,6 +257,10 @@ mod system {
     /// header. A larger one would be copied, but paste nowhere.
     const X11_LIMIT: usize = (16 << 20) - 64;
 
+    /// More than a PNG of so many pixels is ever larger than they are: one
+    /// of noise was 0.004 MiB larger.
+    const PNG_ROOM: usize = 1 << 20;
+
     /// Made by the first copy, then kept: on X11 a copy lasts only as long
     /// as this does.
     #[derive(Clone, Default)]
@@ -289,8 +293,7 @@ mod system {
         // As `arboard` chooses. Its fallback from Wayland to XWayland doesn't
         // show, so a larger one isn't refused there.
         let on_x11 = cfg!(unix) && std::env::var_os("WAYLAND_DISPLAY").is_none();
-        // A PNG is hardly ever larger than its pixels.
-        if on_x11 && pixels.len() > X11_LIMIT {
+        if on_x11 && pixels.len() > X11_LIMIT - PNG_ROOM {
             let size = super::png(&pixels)?.len();
             if size > X11_LIMIT {
                 let size = size.div_ceil(1 << 20);
