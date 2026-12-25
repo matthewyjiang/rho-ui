@@ -248,7 +248,7 @@ def test_the_fonts_are_asked_for_at_once(page):
     asked = []
     page.context.route("**/fonts/*", asked.append)
     page.tab.reload()
-    page.wait("all eight, with none answered", lambda: len(asked) == 8)
+    page.wait("all nine, with none answered", lambda: len(asked) == 9)
     for font in asked:
         font.continue_()
     page.wait("the page to open", lambda: page.find("toggle-sidebar"))
