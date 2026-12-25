@@ -315,7 +315,7 @@ async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut A
             held.take()
                 .filter(|(_, writes)| !cx.global::<Settings>().wrote_since(*writes))
                 .into_iter()
-                .for_each(|(text, _)| Settings::take_over(text, cx));
+                .for_each(|(text, _)| Settings::take_over(&text, cx));
         });
     }
 }

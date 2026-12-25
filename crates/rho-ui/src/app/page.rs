@@ -14,7 +14,7 @@ use crate::{
     app_update::{AppUpdate, Loses, Restart, Server},
     failure,
     link_menu::copy,
-    machines::AddAttempt,
+    machines::MachineWork,
     settings::Settings,
     store::{Key, StateDb},
     unsent::{Attached, Held, Message},
@@ -347,7 +347,7 @@ impl RhoApp {
             (side_chat, "a side chat"),
             (self.downloads(cx), "a download"),
             (self.auths.read(cx).is_signing_in(), "a sign-in"),
-            (AddAttempt::is_under_way(cx), "the machine you were adding"),
+            (MachineWork::is_under_way(cx), "the machine you were adding"),
         ]
         .into_iter()
         .filter(|(ends, _)| *ends)

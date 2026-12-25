@@ -314,6 +314,13 @@ impl FakeBridge {
         lock(&self.tokens).redeemed()
     }
 
+    /// The device of every token it takes, by name.
+    pub fn devices(&self) -> Vec<String> {
+        let tokens = lock(&self.tokens);
+        let devices = tokens.devices();
+        devices.iter().map(|token| token.name.clone()).collect()
+    }
+
     /// What the heartbeats of its clients run on, given it
     /// (`BridgeTarget::with_heartbeat_clock`): it moves only as
     /// [`Self::stall`] says.

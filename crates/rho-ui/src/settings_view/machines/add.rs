@@ -6,14 +6,17 @@ mod view;
 
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, Task, Window};
-use rho_ui_core::{BridgePaste, LocalNetwork};
+use rho_ui_core::{
+    server::wire::{LinkedDone, LinkedProblem},
+    BridgePaste, LocalNetwork,
+};
 
 use self::connect::{Action, Found, Problem};
-use super::bridge::{linked_note, read_paste, Note, Unkept};
+use super::bridge::{linked_note, problem_note, read_paste, Note};
 use super::{ssh_host_problem, Inspected, SettingsView};
 use crate::keys::in_page;
 use crate::machines::{
-    keychain_note, AddAttempt, AddError, MachineId, Machines, PageServer, Setups,
+    keychain_note, AddError, MachineId, MachineWork, Machines, PageServer, Setups,
 };
 use crate::sign_in::key_box;
 
@@ -25,7 +28,6 @@ pub(super) struct AddFields {
     token_alone: bool,
     problem: Option<Problem>,
     trusted: Vec<LocalNetwork>,
-    unkept: Unkept,
     connecting: Option<Task<()>>,
     also_add: bool,
     extra: Option<Extra>,
@@ -94,7 +96,6 @@ impl AddFields {
             token_alone: false,
             problem: None,
             trusted: Vec::new(),
-            unkept: Unkept::default(),
             connecting: None,
             also_add: true,
             extra: None,
@@ -146,14 +147,16 @@ impl SettingsView {
         };
         add.problem = None;
         let machines = self.machine_list.clone();
-        let attempt = AddAttempt::begin(cx);
+        let work = MachineWork::begin(cx);
         add.connecting = Some(cx.spawn_in(window, async move |this, cx| {
-            let (answer, unkept) = probe.await;
-            let result = match answer {
+            let result = match probe.await {
                 Err(problem) => Err(problem),
                 Ok(Found::OnServer(asked)) => match asked.await {
-                    Ok(id) => {
-                        let Ok(listed) = cx.update(|_, cx| PageServer::listed(&id, cx)) else {
+                    Ok(LinkedDone { id, .. }) => {
+                        let Ok(listed) = cx.update(|_, cx| {
+                            let id = id.clone();
+                            PageServer::heard(move |it| it.machine(id.as_str()).is_some(), cx)
+                        }) else {
                             return;
                         };
                         listed.await;
@@ -172,7 +175,9 @@ impl SettingsView {
                         return;
                     };
                     save.await.map_err(|why| match why {
-                        AddError::Duplicate => Note::says("That machine is on the list.").into(),
+                        AddError::Duplicate(there) => {
+                            problem_note(&LinkedProblem::Duplicate(there), None).into()
+                        }
                         AddError::Keychain(why) => Note::says(keychain_note(&why, None)).into(),
                     })
                 }
@@ -181,15 +186,12 @@ impl SettingsView {
                 let add = &mut this.machines.add;
                 add.connecting = None;
                 match result {
-                    Err(problem) => {
-                        add.unkept = unkept;
-                        add.problem = Some(problem);
-                    }
+                    Err(problem) => add.problem = Some(problem),
                     Ok(id) => this.connected(id, window, cx),
                 }
                 cx.notify();
             });
-            drop(attempt);
+            drop(work);
         }));
         cx.notify();
     }

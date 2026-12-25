@@ -5,13 +5,20 @@
 use std::{path::Path, sync::Arc};
 
 use futures::FutureExt as _;
-use rho_ui_core::{fake_bridge::FakeBridge, BridgeAddress};
+use rho_ui_core::{
+    fake_bridge::{self, FakeBridge},
+    fake_daemon::MeshMethods,
+    BridgeAddress, KeychainError,
+};
 
 use super::bridge::{kept_address, paste_into, wait_connected};
 use super::machines::inspect_machine;
 use super::settings_stick::close_settings;
 use super::*;
-use crate::{key_watch::KeyWatch, machines::AppKeychain};
+use crate::{
+    key_watch::KeyWatch,
+    machines::{AppKeychain, ClientId, MachineWork},
+};
 
 /// The token every bridge here takes, as one that moved with its machine.
 const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -32,18 +39,36 @@ impl Shared {
     /// devbox as an older rho-ui left it, and `N` bridges that reach it:
     /// it is at the first.
     fn before<const N: usize>() -> (Self, [Arc<FakeBridge>; N]) {
+        let remote = FakeDaemon::start(Script::default());
+        let bridge = || Arc::new(FakeBridge::start(remote.socket(), TOKEN));
+        let bridges = [(); N].map(|()| bridge());
+        (Self::reaching(remote, &bridges), bridges)
+    }
+
+    /// As [`Self::before`], with one bridge, whose Rho can revoke a token.
+    fn revoking() -> (Self, Arc<FakeBridge>) {
+        let remote = FakeDaemon::start(Script {
+            mesh: MeshMethods::Served,
+            ..Script::default()
+        });
+        let bridge = Arc::new(FakeBridge::set_up(&remote, TOKEN));
+        (
+            Self::reaching(remote, std::slice::from_ref(&bridge)),
+            bridge,
+        )
+    }
+
+    fn reaching(remote: FakeDaemon, bridges: &[Arc<FakeBridge>]) -> Self {
         let shared = Self {
             folder: tempfile::tempdir().expect("a folder"),
             keychain: Keychain::memory(),
-            remote: FakeDaemon::start(Script::default()),
+            remote,
         };
-        let bridge = || Arc::new(FakeBridge::start(shared.remote.socket(), TOKEN));
-        let bridges = [(); N].map(|()| bridge());
         let listed = format!("machine.{DEVBOX}.bridge = {}\n", bridges[0].address());
         std::fs::write(shared.settings(), listed).expect("settings");
         let kept = shared.keychain.set(BEFORE, TOKEN);
         kept.expect("a memory keychain");
-        (shared, bridges)
+        shared
     }
 
     fn settings(&self) -> std::path::PathBuf {
@@ -65,7 +90,11 @@ impl Shared {
 /// An app on `settings` and `keychain`, showing devbox, once connected.
 fn open(name: &'static str, settings: &Path, keychain: &Keychain) -> Harness {
     let local = FakeDaemon::start(Script::default());
-    let mut ui = Harness::open_with(
+    // Else the page turns from the list to the graph as devbox connects, if
+    // its Rho links machines, and devbox's settings move out of sight.
+    let state = StateDb::in_memory();
+    state.set(Key::MachinesView, "list");
+    let mut ui = Harness::open_on(
         name,
         local.target(),
         Some(local),
@@ -75,6 +104,7 @@ fn open(name: &'static str, settings: &Path, keychain: &Keychain) -> Harness {
             window: Some(size(px(1200.), px(1500.))),
             ..Machines::default()
         },
+        state,
     );
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Machines");
@@ -194,6 +224,107 @@ fn assert_shown(ui: &mut Harness, address: &BridgeAddress) {
     });
 }
 
+/// A token being saved as Settings closes is saved, and the one before it
+/// ended. If the machine is removed first, by another app or here, both are
+/// ended, and the keychain keeps none.
+#[test]
+fn a_save_leaves_no_token_without_a_use() {
+    #[derive(Clone, Copy, PartialEq)]
+    enum Removed {
+        No,
+        ByAnother,
+        Here,
+    }
+    for removed in [Removed::No, Removed::ByAnother, Removed::Here] {
+        let (shared, bridge) = Shared::revoking();
+        let mut ui = open("bridge-keys-ends", &shared.settings(), &shared.keychain);
+        renew(&mut ui, &bridge);
+        let had = shared.token(&bridge).expect("the first code's");
+
+        let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+        ui.click("machine-token-replace-devbox");
+        save_code(&mut ui, &bridge);
+        ui.wait_until("the code is redeemed", |_, _, _| bridge.paired().len() == 2);
+        match removed {
+            Removed::No => close_settings(&mut ui),
+            Removed::ByAnother => {
+                close_settings(&mut ui);
+                std::fs::write(shared.settings(), "").expect("settings");
+            }
+            Removed::Here => {
+                // Its keychain has the new token by the time it is read.
+                ui.settle();
+                ui.click("remove-machine-devbox");
+                ui.click("confirm-ok");
+            }
+        }
+        drop(held);
+        let kept = usize::from(removed == Removed::No);
+        ui.wait_until("the tokens without a use ended", |_, _, _| {
+            let token = shared.token(&bridge);
+            bridge.devices().len() == 1 + kept
+                && token.iter().count() == kept
+                && token.is_none_or(|token| token != had && bridge.takes(&token))
+        });
+        assert!(bridge.devices().contains(&fake_bridge::DEVICE.to_owned()));
+        assert!(!bridge.takes(&had));
+        ui.wait_until("the change ends", |_, cx, _| !MachineWork::is_under_way(cx));
+        ui.settle();
+        let says = "127.0.0.1 still accepts its token";
+        ui.act(|window, _| assert!(!labels(window).iter().any(|label| label == says)));
+    }
+}
+
+/// Saves a one-time code of `bridge` in devbox's open token box.
+fn save_code(ui: &mut Harness, bridge: &FakeBridge) {
+    let code = bridge.pairing_code(bridge.address().as_str(), DEVBOX);
+    paste_into(ui, "machine-token-devbox", &code);
+    ui.click("machine-token-save-devbox");
+}
+
+/// While the keychain takes its time with a new token, a code for another
+/// machine is used, and one for the same address is pasted into Add machine.
+/// Neither ends the token being saved.
+#[test]
+fn a_token_being_saved_is_not_ended_by_another_code() {
+    use super::{bridge::choose_reach, machines::open_add_machine};
+
+    let (shared, bridge) = Shared::revoking();
+    let mut ui = open("bridge-keys-both", &shared.settings(), &shared.keychain);
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+    ui.click("machine-token-replace-devbox");
+    save_code(&mut ui, &bridge);
+    ui.wait_until("the code is redeemed", |_, _, _| bridge.paired().len() == 1);
+
+    let other = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    let other = FakeBridge::set_up(&other, OTHER);
+    open_add_machine(&mut ui);
+    choose_reach(&mut ui, "Pairing code");
+    let same = bridge.pairing_code(bridge.address().as_str(), DEVBOX);
+    paste_into(&mut ui, "new-machine-paste", &same);
+    ui.click("add-machine");
+    ui.wait_until("it is on the list", |window, _, _| {
+        is_visible(window, "new-machine-note")
+    });
+    let code = other.pairing_code(other.address().as_str(), "other");
+    paste_into(&mut ui, "new-machine-paste", &code);
+    ui.click("add-machine");
+    ui.wait_until("the other code is redeemed", |_, _, _| {
+        other.paired().len() == 1
+    });
+    ui.settle();
+    drop(held);
+    ui.wait_until("both are kept", |_, _, _| {
+        shared.token(&bridge).is_some_and(|token| token != TOKEN) && shared.text().contains("other")
+    });
+    assert!(shared.token(&bridge).is_some_and(|it| bridge.takes(&it)));
+    assert_eq!(bridge.devices().len(), 2);
+    assert_eq!(other.devices().len(), 2);
+}
+
 /// Until the keychain has the token for an address the user typed, that move
 /// can be neither taken back nor crossed by a new code for the same address,
 /// so nothing deletes the token there. The code is good once the machine has
@@ -250,24 +381,61 @@ fn a_move_goes_on_whatever_else_changes() {
 }
 
 /// A machine removed on its way to an address the user typed leaves no token,
-/// and doesn't come back.
+/// and doesn't come back: whether it goes before it is there, as where its
+/// token can't be ended, or waits for the keychain to say which one to end.
 #[test]
 fn a_machine_removed_as_it_moves_leaves_no_token() {
-    let (shared, [first, typed]) = Shared::before();
-    let mut ui = open("bridge-keys-removed", &shared.settings(), &shared.keychain);
+    for at_once in [true, false] {
+        let (shared, [first, typed]) = Shared::before();
+        if at_once {
+            shared.remote.run_version("3.18.0");
+        }
+        let mut ui = open("bridge-keys-removed", &shared.settings(), &shared.keychain);
+        let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+        type_address(&mut ui, &typed.address());
+        ui.click("remove-machine-devbox");
+        shot_dialog(&mut ui, "Remove", "remove");
+        ui.click("confirm-ok");
+        let gone = |_: &Window, _: &App, _: &RhoApp| !shared.text().contains(DEVBOX);
+        if at_once {
+            ui.wait_until("it is gone", gone);
+        }
+        drop(held);
+        ui.wait_until("it is gone", gone);
+        ui.settle();
+        ui.wait_until("no token is left", |_, _, _| {
+            shared.keychain.get(BEFORE) == Ok(None)
+                && [&first, &typed].iter().all(|it| shared.token(it).is_none())
+        });
+        assert!(!shared.text().contains(DEVBOX));
+    }
+}
+
+/// A machine that waits to be removed says so, and nothing about it can be
+/// changed meanwhile.
+#[test]
+fn a_machine_says_that_it_is_being_removed() {
+    let (shared, bridge) = Shared::revoking();
+    let mut ui = open("bridge-keys-removing", &shared.settings(), &shared.keychain);
+    let controls = ["remove-machine-devbox", "machine-token-replace-devbox"];
+    let greyed = |window: &Window| controls.map(|id| window.find(id).disabled() == Some(true));
+    ui.act(|window, _| assert_eq!(greyed(window), [false; 2]));
     let held = ui.cx.update(|cx| AppKeychain::hold(cx));
-    type_address(&mut ui, &typed.address());
     ui.click("remove-machine-devbox");
-    shot_dialog(&mut ui, "Remove", "remove");
     ui.click("confirm-ok");
-    ui.wait_until("it is gone", |_, _, _| !shared.text().contains(DEVBOX));
-    drop(held);
     ui.settle();
-    ui.wait_until("no token is left", |_, _, _| {
-        shared.keychain.get(BEFORE) == Ok(None)
-            && [&first, &typed].iter().all(|it| shared.token(it).is_none())
+    ui.shot("removing");
+    ui.act(|window, _| {
+        assert_eq!(greyed(window), [true; 2]);
+        let remove = window.find("remove-machine-devbox");
+        assert_eq!(remove.label(), Some("Removing 127.0.0.1…"));
     });
-    assert!(!shared.text().contains(DEVBOX));
+    paste_into(&mut ui, "machine-address-devbox", "ws://127.0.0.1:1");
+    assert_shown(&mut ui, &bridge.address());
+    drop(held);
+    ui.wait_until("it is gone", |window, _, _| {
+        !shared.text().contains(DEVBOX) && !is_visible(window, "remove-machine-devbox")
+    });
 }
 
 /// A token alone, saved after the keychain refused the move to the address
@@ -387,4 +555,175 @@ fn an_app_with_an_old_list_gives_no_address_anothers_token() {
     assert!(shared.text().contains(moved.address().as_str()));
     assert_eq!(shared.token(&moved), kept);
     watch.assert_each_address_had_its_token();
+}
+
+/// Another app moves the machine, then removes it: an open one goes along to
+/// the new address, and then says why the machine is gone.
+#[test]
+fn an_open_app_goes_along_with_what_another_does_to_its_machine() {
+    let (shared, [first, moved]) = Shared::before();
+    let (settings, keychain) = (shared.settings(), &shared.keychain);
+    let mut one = open("bridge-keys-goes-along", &settings, keychain);
+    one.cx.update(crate::settings::follow);
+    let mut two = open("bridge-keys-changes-it", &settings, keychain);
+    assert_eq!(kept_address(&mut one, DEVBOX), first.address().as_str());
+
+    renew(&mut two, &moved);
+    one.poll(
+        WAIT,
+        "the new address",
+        |ui| {
+            ui.settle();
+            kept_address(ui, DEVBOX) == moved.address().as_str()
+        },
+        Harness::labels_seen,
+    );
+    wait_connected(&mut one, DEVBOX);
+
+    two.click("remove-machine-devbox");
+    two.click("confirm-ok");
+    let title = "127.0.0.1 was removed elsewhere";
+    one.poll(
+        WAIT,
+        title,
+        |ui| {
+            two.settle();
+            ui.settle();
+            let shown = |_, window: &mut Window, _: &mut App| {
+                window.try_find_by_label(title).is_some()
+                    && !is_visible(window, "machine-row-devbox")
+            };
+            ui.cx.update_window(ui.window, shown).expect("a window")
+        },
+        Harness::labels_seen,
+    );
+    one.shot("removed-elsewhere");
+    two.settle();
+    two.act(|window, _| {
+        assert!(
+            window.try_find_by_label(title).is_none(),
+            "it did it itself"
+        );
+    });
+}
+
+/// With a slip in the machine's line of the settings file, which leaves it on
+/// the app's list, a new token for its address is kept.
+#[test]
+fn a_slip_in_the_settings_file_costs_no_token() {
+    let (shared, [bridge]) = Shared::before();
+    let mut ui = open("bridge-keys-slip", &shared.settings(), &shared.keychain);
+    let slip = format!("machine.{DEVBOX}.bridge = http://box\n");
+    std::fs::write(shared.settings(), slip).expect("the settings");
+    ui.click("machine-token-replace-devbox");
+    save_code(&mut ui, &bridge);
+    ui.wait_until("the save ends", |_, cx, _| {
+        bridge.paired().len() == 1 && !MachineWork::is_under_way(cx)
+    });
+    let kept = shared.token(&bridge).expect("a token");
+    assert!(kept != TOKEN && bridge.takes(&kept));
+}
+
+/// While a code's token is being saved, another app puts a machine over ssh in
+/// the place of the one it is for: the token is ended, and kept nowhere.
+#[test]
+fn a_token_for_a_machine_now_over_ssh_is_ended() {
+    let (shared, bridge) = Shared::revoking();
+    let mut ui = open("bridge-keys-ssh", &shared.settings(), &shared.keychain);
+    ui.click("machine-token-replace-devbox");
+    let held = ui.cx.update(|cx| AppKeychain::hold(cx));
+    save_code(&mut ui, &bridge);
+    ui.wait_until("the code redeemed", |_, _, _| bridge.devices().len() == 2);
+    std::fs::write(shared.settings(), "machine.devbox.ssh = devbox\n").expect("the settings");
+    drop(held);
+    ui.wait_until("the token ended", |_, cx, _| {
+        bridge.devices().len() == 1 && !MachineWork::is_under_way(cx)
+    });
+    assert_eq!(shared.token(&bridge), None);
+}
+
+/// While the keychain copies the token for an address the user typed, another
+/// app moves the machine with a new one: it stays there, with that token.
+#[test]
+fn a_move_that_crosses_another_apps_leaves_that_ones_token() {
+    let (shared, [_first, typed, moved]) = Shared::before();
+    let settings = shared.settings();
+    let mut one = open("bridge-keys-crossed", &settings, &shared.keychain);
+    let mut two = open("bridge-keys-crosses", &settings, &shared.keychain);
+    let held = one.cx.update(|cx| AppKeychain::hold(cx));
+    type_address(&mut one, &typed.address());
+    renew(&mut two, &moved);
+    two.wait_until("moved", |_, cx, _| {
+        shared.text().contains(moved.address().as_str()) && !MachineWork::is_under_way(cx)
+    });
+    let kept = shared.token(&moved);
+    assert!(kept.is_some());
+    let text = shared.text();
+    one.cx.update(|cx| Settings::take_linked(&text, cx));
+    drop(held);
+    wait_connected(&mut one, DEVBOX);
+    one.wait_until("the copy goes", |_, _, _| shared.token(&typed).is_none());
+    assert_eq!(kept_address(&mut one, DEVBOX), moved.address().as_str());
+    assert_eq!(shared.token(&moved), kept);
+}
+
+/// Removed in an app with an old list, a machine that another app has moved
+/// leaves no token: neither the moved one's nor, there, this app's own.
+#[test]
+fn a_removal_with_an_old_list_ends_the_token_where_the_machine_is() {
+    let (shared, first) = Shared::revoking();
+    let (settings, keychain) = (shared.settings(), &shared.keychain);
+    let mut one = open("bridge-keys-old-list", &settings, keychain);
+    let mut two = open("bridge-keys-moves-it", &settings, keychain);
+    // Both are this install's.
+    let client = StateDb::in_memory();
+    for ui in [&mut one, &mut two] {
+        ui.cx.update(|cx| cx.set_global(ClientId::load(&client)));
+    }
+    let moved = FakeBridge::set_up(&shared.remote, TOKEN);
+    renew(&mut two, &moved);
+    assert!(shared.token(&moved).is_some());
+    assert_eq!(moved.devices().len(), 2);
+
+    one.click("remove-machine-devbox");
+    one.click("confirm-ok");
+    one.wait_until("no token is left", |_, _, _| {
+        !shared.text().contains(DEVBOX)
+            && [&*first, &moved]
+                .iter()
+                .all(|it| shared.token(it).is_none())
+    });
+    assert_eq!(moved.devices(), [fake_bridge::DEVICE], "ended there");
+}
+
+/// A code's token that the keychain refused is held for a retry, and ended
+/// once another code is used, or the machine is removed.
+#[test]
+fn a_token_the_keychain_refused_is_ended_without_a_retry() {
+    for removed in [false, true] {
+        let (shared, bridge) = Shared::revoking();
+        let mut ui = open("bridge-keys-held", &shared.settings(), &shared.keychain);
+        ui.click("machine-token-replace-devbox");
+        shared.keychain.fail_with(Some(KeychainError::Locked));
+        save_code(&mut ui, &bridge);
+        ui.wait_until("the keychain refuses it", |window, _, _| {
+            bridge.paired().len() == 1 && !save_waits(window)
+        });
+        assert_eq!(bridge.devices().len(), 2, "held for a retry");
+        shared.keychain.fail_with(None);
+        if removed {
+            ui.click("remove-machine-devbox");
+            ui.click("confirm-ok");
+        } else {
+            save_code(&mut ui, &bridge);
+        }
+        let left = if removed { 1 } else { 2 };
+        ui.wait_until("the held token ended", |_, _, _| {
+            bridge.paired().len() == 2 - usize::from(removed) && bridge.devices().len() == left
+        });
+        if !removed {
+            wait_connected(&mut ui, DEVBOX);
+            assert!(shared.token(&bridge).is_some_and(|it| bridge.takes(&it)));
+        }
+    }
 }

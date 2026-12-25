@@ -235,6 +235,16 @@ mod native {
             Ok(token)
         }
 
+        /// As [`Self::token`], but not one this process read before.
+        ///
+        /// # Errors
+        ///
+        /// As [`KeychainError`] says.
+        pub fn token_again(&self, account: &TokenAccount) -> Result<Option<String>, KeychainError> {
+            self.cache().remove(&account.own);
+            self.token(account)
+        }
+
         /// The token kept as `account` now, not one this process read before:
         /// another app may have replaced or removed it. It asks nobody to
         /// unlock a locked Secret Service: for `rho-ui serve`, whose screen

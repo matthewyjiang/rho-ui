@@ -14,16 +14,16 @@ use axum::{
     extract::ws::{Message, WebSocket, WebSocketUpgrade},
     response::Response,
 };
-use futures::Future;
+use futures::{future::OptionFuture, Future};
 use rho_ui_core::{
-    redeem,
+    end_key, redeem,
     server::{
         settings::with_changes,
-        wire::{LinkedAnswer, LinkedAsk, LinkedProblem, SettingsFile},
+        wire::{LinkedAnswer, LinkedAsk, LinkedDone, LinkedProblem, SettingsFile},
     },
     BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken, Daemon,
-    DaemonError, DaemonId, DaemonTarget, Keychain, KeychainError, LocalNetwork, MachineId,
-    PairError, PairingCode, TokenAccount,
+    DaemonError, DaemonId, DaemonTarget, KeyThere, Keychain, KeychainError, LocalNetwork,
+    MachineId, PairError, PairingCode, TokenAccount,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -94,8 +94,11 @@ struct OneTime {
 /// trying it again takes this key.
 struct Unkept {
     address: BridgeAddress,
+    trusted: Vec<LocalNetwork>,
     code: PairingCode,
     key: BridgeToken,
+    /// The listed machine it is for, if it isn't for one to add.
+    machine: Option<MachineId>,
 }
 
 /// What a code got: a key that opened a connection.
@@ -104,6 +107,16 @@ struct Paired {
     /// The daemon it opened, from rho 3.16 on.
     daemon: Option<DaemonId>,
     trusted: Vec<LocalNetwork>,
+}
+
+/// What became of a machine to add, whose key a code got.
+enum Listed {
+    /// It is on the list from now on, as this.
+    Now(MachineId),
+    /// It was on the list, so the key has no use.
+    Already,
+    /// Another app listed it meanwhile, and this is its key now.
+    WithThisKey,
 }
 
 /// Does what the page asks ([`LinkedAsk`]), one of `scripts` meanwhile, but
@@ -227,7 +240,7 @@ impl Linked {
     /// either side closes, it stalls, or the machine leaves the list.
     async fn relay(&self, id: MachineId, mut socket: WebSocket) {
         let opened = self.connect(&id).await;
-        let answer = opened.as_ref().map(|_| id).map_err(Clone::clone);
+        let answer = opened.as_ref().map(|_| done(id)).map_err(Clone::clone);
         if !tell(&mut socket, &answer).await {
             return;
         }
@@ -258,7 +271,7 @@ impl Linked {
         let (address, trusted) = self.machine(id)?;
         let account = id.token_account(&address);
         let key = self
-            .keychain(move |keychain| keychain.read_token(&account))
+            .key(account)
             .await?
             .ok_or(LinkedProblem::Refused(BridgeRefusal::NoToken))?;
         // As kept by `keep`, or by the desktop app, which checks it too.
@@ -284,8 +297,8 @@ impl Linked {
             LinkedAsk::Renew { id, pairing, trust } => {
                 self.renew(id, OneTime::read(&pairing)?, trust).await
             }
-            LinkedAsk::Trust { id, network } => self.trust(id, network).await,
-            LinkedAsk::Remove { id } => self.remove(id).await,
+            LinkedAsk::Trust { id, network } => self.trust(id, network).await.map(done),
+            LinkedAsk::Remove { id, told } => self.remove(id, told).await,
         }
     }
 
@@ -293,19 +306,36 @@ impl Linked {
     /// as nothing asks for the key of a machine not on the list.
     async fn add(self: &Arc<Self>, code: OneTime, trust: Option<LocalNetwork>) -> LinkedAnswer {
         let mut unkept = self.pairing.lock().await;
-        let listed = |machines: &[RemoteMachine]| {
-            let address = code.address.as_str();
-            machines.iter().any(|m| m.reach.address() == address)
-        };
-        let machines = self.machines()?;
-        if listed(&machines) {
-            return Err(LinkedProblem::Duplicate);
+        if code.listed(&self.machines()?) {
+            let there = self
+                .end_held_if(&mut unkept, |held| held.address == code.address)
+                .await;
+            return Err(LinkedProblem::Duplicate(there));
         }
+        let paired = self
+            .pair(&code, None, Vec::new(), trust, &mut unkept)
+            .await?;
+        let listed = self.list_paired(&code, &paired).await?;
+        *unkept = None;
+        let there = match listed {
+            Listed::Now(id) => return Ok(done(id)),
+            Listed::WithThisKey => KeyThere::Gone,
+            Listed::Already => self.end_new(&code, paired).await,
+        };
+        Err(LinkedProblem::Duplicate(there))
+    }
+
+    /// Lists the machine that `code` got `paired` from, unless it is listed.
+    async fn list_paired(
+        self: &Arc<Self>,
+        code: &OneTime,
+        paired: &Paired,
+    ) -> Result<Listed, LinkedProblem> {
         let Paired {
             key,
             daemon,
             trusted,
-        } = self.pair(&code, Vec::new(), trust, &mut unkept).await?;
+        } = paired;
         let _changing = self.changing.lock().await;
         // Another app may have added one by now.
         let machines = self.machines()?;
@@ -315,40 +345,116 @@ impl Linked {
             Some(known) == daemon.as_ref() && (machine.is_local() || taken(machine.as_str()))
         });
         if known {
-            *unkept = None;
-            return Err(LinkedProblem::Duplicate);
+            return Ok(Listed::Already);
         }
         let id = match &daemon {
             Some(daemon) if !taken(daemon.as_str()) => MachineId::remote(daemon.as_str()),
-            Some(_) => {
-                *unkept = None;
-                return Err(LinkedProblem::Duplicate);
-            }
+            Some(_) => return Ok(Listed::Already),
             None if code.name.is_empty() => MachineId::new_remote(&code.address.host(), taken),
             None => MachineId::new_remote(&code.name, taken),
         };
         // One of a machine that had this ID before may be left.
         self.forget(id.token_account(&code.address)).await?;
-        self.keep(&id, &code.address, key).await?;
+        self.keep(&id, &code.address, key.clone()).await?;
         let machine = RemoteMachine {
             label: code.name.clone(),
-            ..RemoteMachine::bridge(id.clone(), code.address.clone(), trusted)
+            ..RemoteMachine::bridge(id.clone(), code.address.clone(), trusted.clone())
         };
         let mut added = false;
         let written = self.write(|file| {
             let there = settings::machines(file);
-            let taken = listed(&there) || there.iter().any(|m| m.id == machine.id);
+            let taken = code.listed(&there) || there.iter().any(|m| m.id == machine.id);
             added = !taken;
             added.then(|| (String::new(), settings::lines(&machine)))
         });
-        if written.is_ok() {
-            *unkept = None;
-            if added {
-                return Ok(id);
-            }
+        if added && written.is_ok() {
+            return Ok(Listed::Now(id));
         }
         self.discard_unlisted(&id, &code.address).await;
-        written.and(Err(LinkedProblem::Duplicate))
+        written?;
+        // Another app listed this one, perhaps with this key by now.
+        if matches!(self.machine(&id), Ok((there, _)) if there == code.address)
+            && self.key(id.token_account(&code.address)).await?.as_deref() == Some(key.secret())
+        {
+            return Ok(Listed::WithThisKey);
+        }
+        Ok(Listed::Already)
+    }
+
+    /// Ends the key that `code` got, which this computer has no use for.
+    async fn end_new(&self, code: &OneTime, paired: Paired) -> KeyThere {
+        let reached = (code.address.clone(), paired.trusted);
+        self.end(reached, paired.key, None).await
+    }
+
+    /// Ends the key held for a retry if it `is` one that has no use now.
+    async fn end_held_if(
+        &self,
+        unkept: &mut Option<Unkept>,
+        is: impl FnOnce(&Unkept) -> bool,
+    ) -> KeyThere {
+        match unkept.take_if(|held| is(held)) {
+            Some(held) => self.end_held(held).await,
+            None => KeyThere::Gone,
+        }
+    }
+
+    /// Ends the key held for machine `id`, or for `address`, as the machine
+    /// is removed. A code being redeemed now ends its own key.
+    async fn end_held_of(&self, id: &MachineId, address: Option<&BridgeAddress>) -> KeyThere {
+        let Ok(mut unkept) = self.pairing.try_lock() else {
+            return KeyThere::Gone;
+        };
+        let its =
+            |held: &Unkept| held.machine.as_ref() == Some(id) || Some(&held.address) == address;
+        self.end_held_if(&mut unkept, its).await
+    }
+
+    /// Ends the key `held`, which nobody tries again, unless the keychain
+    /// kept it late for the machine there, which has it now.
+    async fn end_held(&self, held: Unkept) -> KeyThere {
+        let Ok(machines) = self.machines() else {
+            return KeyThere::Stays;
+        };
+        let there = |m: &&RemoteMachine| m.reach.address() == held.address.as_str();
+        let listed = machines.iter().find(there);
+        if let Some(account) = listed.and_then(RemoteMachine::token_account) {
+            // After a late change of it.
+            let reading = self.change_key(move |keychain| keychain.read_token(&account));
+            match answered(timeout(KEYCHAIN_LIMIT, reading).await) {
+                Ok(kept) if kept.as_deref() == Some(held.key.secret()) => return KeyThere::Gone,
+                Ok(_) => {}
+                Err(_) => return KeyThere::Stays,
+            }
+        }
+        self.end((held.address, held.trusted), held.key, None).await
+    }
+
+    /// Ends the key `held` that another code's replaced. The page that got
+    /// it has moved on, so the server's terminal says if it stays.
+    async fn end_superseded(&self, held: Unkept) {
+        let address = held.address.clone();
+        if self.end_held(held).await == KeyThere::Stays {
+            super::say(format!(
+                "a token that an earlier code got stays valid at {address} until you revoke it"
+            ));
+        }
+    }
+
+    /// Ends `key` on the machine `reached` that way if it is this
+    /// computer's own, and with `daemon`, only if that one answers. Waits on
+    /// another machine, so never while [`Self::changing`] is held.
+    async fn end(
+        &self,
+        (address, trusted): (BridgeAddress, Vec<LocalNetwork>),
+        key: BridgeToken,
+        daemon: Option<DaemonId>,
+    ) -> KeyThere {
+        let route = BridgeRoute::new(address).trusting(trusted);
+        match self.shared.client_id().map_err(unsaved) {
+            Ok(client) => end_key(route, key, client, daemon).await,
+            Err(_) => KeyThere::Stays,
+        }
     }
 
     /// Takes a new key for machine `id`, and its address, from `code`, if the
@@ -360,7 +466,14 @@ impl Linked {
         trust: Option<LocalNetwork>,
     ) -> LinkedAnswer {
         let mut unkept = self.pairing.lock().await;
-        let (address, mut trusted) = self.machine(&id)?;
+        let (address, mut trusted) = match self.machine(&id) {
+            Err(LinkedProblem::Unlisted) => {
+                let its = |held: &Unkept| held.machine.as_ref() == Some(&id);
+                let there = self.end_held_if(&mut unkept, its).await;
+                return Err(LinkedProblem::Removed(there));
+            }
+            found => found?,
+        };
         // As the desktop app forgets them: another host is on another way.
         if address.host() != code.address.host() {
             trusted.clear();
@@ -368,14 +481,18 @@ impl Linked {
         let machines = self.machines()?;
         let there = |m: &RemoteMachine| m.reach.address() == code.address.as_str();
         if machines.iter().any(|m| m.id != id && there(m)) {
-            return Err(LinkedProblem::Duplicate);
+            let there = self
+                .end_held_if(&mut unkept, |held| held.address == code.address)
+                .await;
+            return Err(LinkedProblem::Duplicate(there));
         }
         // macOS may ask on its screen about this key alone, which it does as
         // it is replaced too: before the code is spent.
         let account = id.token_account(&address);
-        self.keychain(move |keychain| keychain.read_token(&account))
+        self.key(account).await?;
+        let paired = self
+            .pair(&code, Some(&id), trusted, trust, &mut unkept)
             .await?;
-        let paired = self.pair(&code, trusted, trust, &mut unkept).await?;
         let known = self.shared.known_daemons();
         let known = known.into_iter().find(|(machine, _)| *machine == id);
         let known = known
@@ -383,33 +500,72 @@ impl Linked {
             .or_else(|| DaemonId::new(id.as_str()).ok());
         if known.is_some() && known != paired.daemon {
             *unkept = None;
-            return Err(LinkedProblem::OtherMachine);
+            let there = self.end_new(&code, paired).await;
+            return Err(LinkedProblem::OtherMachine(there));
         }
+        let old = match self.switch(&id, &code.address, &paired).await {
+            Err(LinkedProblem::Unlisted) => {
+                *unkept = None;
+                let there = self.end_new(&code, paired).await;
+                return Err(LinkedProblem::Removed(there));
+            }
+            old => old?,
+        };
+        *unkept = None;
+        let old_key = match (old, known) {
+            (None, _) => KeyThere::Gone,
+            // The old key goes there only as the same daemon took the new
+            // one. An earlier try may have put the new one in its place.
+            (Some(old), Some(daemon)) if old != paired.key.secret() => match old.parse() {
+                Ok(old) => {
+                    let reached = (code.address, paired.trusted);
+                    self.end(reached, old, Some(daemon)).await
+                }
+                // Nothing takes it.
+                Err(_) => KeyThere::Gone,
+            },
+            (Some(_), _) => KeyThere::Stays,
+        };
+        Ok(LinkedDone { id, old_key })
+    }
+
+    /// Has machine `id` reached at `address` with the key `paired`, and
+    /// returns the key it had.
+    async fn switch(
+        self: &Arc<Self>,
+        id: &MachineId,
+        address: &BridgeAddress,
+        paired: &Paired,
+    ) -> Result<Option<String>, LinkedProblem> {
         let _changing = self.changing.lock().await;
-        let (address, _) = self.machine(&id)?;
-        let account = id.token_account(&address);
-        let settling = self.change_key(move |keychain| keychain.settle_token(&account));
+        let account = id.token_account(&self.machine(id)?.0);
+        let settled = account.clone();
+        let settling = self.change_key(move |keychain| keychain.settle_token(&settled));
         answered(timeout(KEYCHAIN_LIMIT, settling).await)?;
-        self.keep(&id, &code.address, paired.key).await?;
+        let old = self.key(account).await?;
+        self.keep(id, address, paired.key.clone()).await?;
         // The switch: the address says which key is the machine's.
         let mut was = None;
-        let moved = self.reach(&id, |machine| {
+        let moved = self.reach(id, |machine| {
             was = machine.bridge_address().cloned();
-            machine.set_address(code.address.clone());
+            machine.set_address(address.clone());
             cross(machine, &paired.trusted);
             true
         });
         let (Ok(true), Some(was)) = (&moved, was) else {
-            self.discard_unlisted(&id, &code.address).await;
+            self.discard_unlisted(id, address).await;
             return moved.and(Err(LinkedProblem::Unlisted));
         };
-        *unkept = None;
-        self.discard_unlisted(&id, &was).await;
-        Ok(id)
+        // Another app may have moved it meanwhile, with another key.
+        Ok(self.discard_unlisted(id, &was).await.or(old))
     }
 
     /// The person trusts `network` for machine `id`.
-    async fn trust(&self, id: MachineId, network: LocalNetwork) -> LinkedAnswer {
+    async fn trust(
+        &self,
+        id: MachineId,
+        network: LocalNetwork,
+    ) -> Result<MachineId, LinkedProblem> {
         let (address, trusted) = self.machine(&id)?;
         let trusted = crossing(&address, trusted, Some(network)).await?;
         // Not of the place it moved to meanwhile.
@@ -423,22 +579,36 @@ impl Linked {
         there.then_some(id).ok_or(LinkedProblem::Offline)
     }
 
-    /// Forgets machine `id`: its key first, so that none stays behind a
-    /// machine that is gone, then its settings, which ends its connections.
-    async fn remove(&self, id: MachineId) -> LinkedAnswer {
-        let _changing = self.changing.lock().await;
+    /// Ends machine `id`'s key there, unless the person was `told` that it
+    /// stays, then forgets the machine whatever came of that: its key first,
+    /// so that none stays behind a machine that is gone, then its settings,
+    /// which ends its connections.
+    async fn remove(&self, id: MachineId, told: KeyThere) -> LinkedAnswer {
+        let ended = match told {
+            KeyThere::Gone => self.end_listed(&id).await?,
+            KeyThere::Stays => None,
+        };
+        let changing = self.changing.lock().await;
         let address = match self.machine(&id) {
             Ok((address, _)) => address,
-            Err(LinkedProblem::Unlisted) => return Ok(id),
+            Err(LinkedProblem::Unlisted) => {
+                drop(changing);
+                let old_key = self.end_held_of(&id, None).await;
+                return Ok(LinkedDone { id, old_key });
+            }
             Err(why) => return Err(why),
         };
+        let mut old_key = told;
         match self.forget(id.token_account(&address)).await {
-            Ok(()) => {}
+            // Not the one ended if it was replaced meanwhile.
+            Ok(Some(forgotten)) if ended.as_ref() != Some(&forgotten) => old_key = KeyThere::Stays,
+            Ok(_) => {}
             // Nothing to forget it from, unless the keychain is only away.
             Err(LinkedProblem::Refused(BridgeRefusal::Keychain(KeychainError::Missing))) => {
                 super::say(format!(
-                    "no keychain, so one that is away may still hold {id}'s key"
+                    "no keychain, so one that is away may still hold {id}'s token"
                 ));
+                old_key = KeyThere::Stays;
             }
             Err(why) => return Err(why),
         }
@@ -451,17 +621,46 @@ impl Linked {
         })?;
         // Another app moved it meanwhile, with a key for there.
         if let Some(there) = there.filter(|there| *there != address) {
-            self.discard_unlisted(&id, &there).await;
+            let left = self.discard_unlisted(&id, &there).await;
+            if left.is_some() && left != ended {
+                old_key = KeyThere::Stays;
+            }
         }
-        Ok(id)
+        drop(changing);
+        if self.end_held_of(&id, Some(&address)).await == KeyThere::Stays {
+            old_key = KeyThere::Stays;
+        }
+        Ok(LinkedDone { id, old_key })
     }
 
-    /// Redeems `code`, unless `unkept` holds the key it got, and connects
-    /// with that key. Nothing is redeemed before the keychain is known to
-    /// keep keys, nor unless `ws://` may go there.
+    /// Ends machine `id`'s key there, and returns the key if it did.
+    async fn end_listed(&self, id: &MachineId) -> Result<Option<String>, LinkedProblem> {
+        let reached = match self.machine(id) {
+            Err(LinkedProblem::Unlisted) => return Ok(None),
+            reached => reached?,
+        };
+        let secret = match self.key(id.token_account(&reached.0)).await {
+            Err(LinkedProblem::Refused(BridgeRefusal::Keychain(KeychainError::Missing))) => None,
+            secret => secret?,
+        };
+        let Some((secret, key)) = secret.and_then(|secret| {
+            let key = secret.parse().ok()?;
+            Some((secret, key))
+        }) else {
+            return Ok(None);
+        };
+        let there = self.end(reached, key, None).await;
+        Ok((there == KeyThere::Gone).then_some(secret))
+    }
+
+    /// Redeems `code`, for the listed `machine` or one to add, unless
+    /// `unkept` holds the key it got, and connects with that key. Nothing is
+    /// redeemed before the keychain is known to keep keys, nor unless `ws://`
+    /// may go there.
     async fn pair(
         &self,
         code: &OneTime,
+        machine: Option<&MachineId>,
         trusted: Vec<LocalNetwork>,
         trust: Option<LocalNetwork>,
         unkept: &mut Option<Unkept>,
@@ -470,26 +669,32 @@ impl Linked {
         // In turn too: a change of a key that is stuck would hold up this one.
         answered(timeout(KEYCHAIN_LIMIT, self.change_key(Keychain::check)).await)?;
         let route = BridgeRoute::new(code.address.clone()).trusting(trusted.clone());
-        let held = unkept
-            .take()
-            .filter(|held| held.address == code.address && held.code == code.code);
-        let key = if let Some(held) = held {
-            held.key
-        } else {
-            let client = self.shared.client_id().map_err(unsaved)?;
-            redeem(route.clone(), code.code.clone(), hostname(), client)
-                .await
-                .map_err(unpaired)?
+        let mut superseded = None;
+        let key = match unkept {
+            Some(held) if held.address == code.address && held.code == code.code => {
+                held.key.clone()
+            }
+            _ => {
+                let client = self.shared.client_id().map_err(unsaved)?;
+                let key = redeem(route.clone(), code.code.clone(), hostname(), client)
+                    .await
+                    .map_err(unpaired)?;
+                superseded = unkept.replace(Unkept {
+                    address: code.address.clone(),
+                    trusted: trusted.clone(),
+                    code: code.code.clone(),
+                    key: key.clone(),
+                    machine: machine.cloned(),
+                });
+                key
+            }
         };
-        *unkept = Some(Unkept {
-            address: code.address.clone(),
-            code: code.code.clone(),
-            key: key.clone(),
-        });
         let target = BridgeTarget::with_token(route, key.clone());
-        let (daemon, _events) = Daemon::connect(DaemonTarget::Bridge(target))
-            .await
-            .map_err(problem)?;
+        // Together, as either may wait for a machine that is away.
+        let ending = superseded.map(|held| self.end_superseded(held));
+        let connecting = Daemon::connect(DaemonTarget::Bridge(target));
+        let (_, connected) = tokio::join!(OptionFuture::from(ending), connecting);
+        let (daemon, _events) = connected.map_err(problem)?;
         let identity = daemon.info().identity().map(|identity| identity.id.clone());
         daemon.close();
         Ok(Paired {
@@ -533,46 +738,53 @@ impl Linked {
         self.discard_unlisted(&id, &address).await;
     }
 
-    /// Forgets the key kept for machine `id` at `address`, unless the
-    /// settings say that it is there, or can't be read. If the keychain
-    /// can't, the server's terminal says so: nothing uses that key.
-    async fn discard_unlisted(&self, id: &MachineId, address: &BridgeAddress) {
+    /// Forgets the key kept for machine `id` at `address`, and returns it,
+    /// unless the settings say that it is there, or can't be read. If the
+    /// keychain can't, the server's terminal says so: nothing uses that key.
+    async fn discard_unlisted(&self, id: &MachineId, address: &BridgeAddress) -> Option<String> {
         let listed = match self.machine(id) {
             Ok((there, _)) => there == *address,
             Err(why) => why != LinkedProblem::Unlisted,
         };
         if listed {
-            return;
+            return None;
         }
         let account = id.token_account(address);
+        let key = self.key(account.clone()).await.ok().flatten();
         let forgetting = self.change_key(move |keychain| keychain.discard_token(&account));
         let forgotten = match timeout(KEYCHAIN_LIMIT, forgetting).await {
             Ok(Ok(Err(why))) => why.to_string(),
-            Ok(Ok(Ok(()))) => return,
+            Ok(Ok(Ok(()))) => return key,
             Ok(Err(_)) | Err(_) => "no answer".to_owned(),
         };
         super::say(format!(
-            "couldn't remove the key {id} had for {address} from the keychain: {forgotten}"
+            "couldn't remove the token {id} had for {address} from the keychain: {forgotten}"
         ));
+        key
     }
 
-    /// Forgets every key kept as `account`.
-    async fn forget(&self, account: TokenAccount) -> Result<(), LinkedProblem> {
+    /// Forgets every key kept as `account`, and returns the one that counted.
+    async fn forget(&self, account: TokenAccount) -> Result<Option<String>, LinkedProblem> {
         // Says so if it is locked, where `forget_token` would wait. macOS may
         // ask about this key alone, so other machines' don't wait for that.
-        let read = account.clone();
-        self.keychain(move |keychain| keychain.read_token(&read))
-            .await?;
+        let key = self.key(account.clone()).await?;
         let forgetting = self.change_key(move |keychain| keychain.forget_token(&account));
-        answered(timeout(KEYCHAIN_LIMIT, forgetting).await)
+        answered(timeout(KEYCHAIN_LIMIT, forgetting).await)?;
+        Ok(key)
+    }
+
+    /// The key kept as `account` now, if there is one.
+    async fn key(&self, account: TokenAccount) -> Result<Option<String>, LinkedProblem> {
+        self.keychain(move |keychain| keychain.read_token(&account))
+            .await
     }
 
     /// As [`Self::call`], for a `change` of a machine's key, once those
     /// before it ended.
-    fn change_key(
+    fn change_key<T: Send + 'static>(
         &self,
-        change: impl FnOnce(&Keychain) -> Kept + Send + 'static,
-    ) -> JoinHandle<Kept> {
+        change: impl FnOnce(&Keychain) -> Result<T, KeychainError> + Send + 'static,
+    ) -> JoinHandle<Result<T, KeychainError>> {
         let turn = Arc::clone(&self.turn);
         self.call(move |keychain| {
             let _turn = turn.blocking_lock();
@@ -649,6 +861,20 @@ impl OneTime {
             }),
             _ => Err(LinkedProblem::NotACode),
         }
+    }
+
+    /// Whether one of `machines` is where the code is for.
+    fn listed(&self, machines: &[RemoteMachine]) -> bool {
+        let address = self.address.as_str();
+        machines.iter().any(|m| m.reach.address() == address)
+    }
+}
+
+/// What the page asked of machine `id` is done, and took no key from it.
+fn done(id: MachineId) -> LinkedDone {
+    LinkedDone {
+        id,
+        old_key: KeyThere::Gone,
     }
 }
 
