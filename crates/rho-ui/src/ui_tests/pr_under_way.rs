@@ -191,13 +191,15 @@ fn an_unread_link_offers_retry_where_it_can_help() {
 
 /// A link in the brief to one of the lead's PRs opens it in the panel, as
 /// the transcript's do; with a modifier held, or to another PR, it opens
-/// in the browser.
+/// in the browser. The brief is `BRIEF.md`, also beside an older `brief.md`.
 #[test]
 fn a_briefs_pr_link_opens_in_the_panel() {
     let (mut ui, _rho_home) = start_lead("brief-links");
     let folder = ui.fake().cwd("new-2").expect("the lead's folder");
     let brief = "[Ours](https://github.com/acme/widgets/pull/12/)\n\n\
                  [Theirs](https://github.com/acme/tools/pull/9)\n";
+    // Where the names are one file, the second write replaces the first.
+    std::fs::write(folder.join("brief.md"), "Old").expect("write the old brief");
     std::fs::write(folder.join("BRIEF.md"), brief).expect("write the brief");
     ui.fake()
         .edit_pull_requests(&SessionKey::local("new-2").id, |set| {
