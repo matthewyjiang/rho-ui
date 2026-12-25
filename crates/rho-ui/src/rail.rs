@@ -590,8 +590,10 @@ impl CardRows<'_> {
         } else {
             Extras::InRows
         };
-        let under = (extras == Extras::Under)
-            .then(|| reach_line(card, ends, &on_open, moves.take(), (&reach, &toggle), cx));
+        // Not while it is shut: a line that came with the tap that opens it, or
+        // went with one on another card, would move the title being tapped.
+        let under = (extras == Extras::Under && !matches!(toggle, Toggle::Shut(_)))
+            .then(|| reach_line(card, ends, &on_open, moves.take(), cx));
         let count = card.lines.len();
         let mut rows = Vec::with_capacity(count + usize::from(detail.is_some()));
         for (n, line) in card.lines.iter().enumerate() {
@@ -656,14 +658,13 @@ impl CardRows<'_> {
 
 /// On a phone's page, what `card`'s rows show on hover elsewhere, on a line
 /// under them: the buttons that open its sessions, its `moves`, then its
-/// time. It takes no room until the card is tapped or is open. A card that
-/// doesn't open always has it: a mouse has no other way to it.
+/// time. One that opens has it only then, and one that doesn't, always: a
+/// mouse has no other way to it.
 fn reach_line(
     card: &Card<'_>,
     ends: Ends,
     on_open: &OpenHandler,
     moves: Option<AnyElement>,
-    (reach, toggle): (&Reach, &Toggle),
     cx: &App,
 ) -> Option<AnyElement> {
     let key = &card.key;
@@ -681,14 +682,7 @@ fn reach_line(
             card.arrived
                 .map(|at| time_label(format!("{key}-time"), Some(at), cx)),
         );
-    let line = on_rail(None, ends, cx).child(line);
-    Some(match toggle {
-        Toggle::None | Toggle::Open(_) => line.into_any_element(),
-        Toggle::Shut(_) => {
-            let id = format!("{key}-reach");
-            OnReach::new(id, reach, line).gives_way().into_any_element()
-        }
-    })
+    Some(on_rail(None, ends, cx).child(line).into_any_element())
 }
 
 /// Opens the session line `n` of a card, `key`, is about, if it is about one

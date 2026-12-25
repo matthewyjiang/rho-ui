@@ -24,12 +24,12 @@ fn toggle(ui: &mut Harness, component: &str) {
     ui.settle();
 }
 
-fn follows(ui: &mut Harness) -> bool {
+pub(super) fn follows(ui: &mut Harness) -> bool {
     let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
     ui.cx.update(|cx| scroller.read(cx).is_following_tail())
 }
 
-fn wheel(ui: &mut Harness, up: Pixels) {
+pub(super) fn wheel(ui: &mut Harness, up: Pixels) {
     ui.act(|window, cx| {
         let position = window.find("transcript").bounds().center();
         let turn = ScrollEvent {

@@ -37,9 +37,13 @@ impl Transcript {
         near_top: impl FnOnce(&mut Window, &mut App) + 'static,
     ) -> impl IntoElement {
         let scroll = self.scroll.clone();
+        let fetches = self.fetches_outputs();
         canvas(
             move |_, window, cx| {
                 scroll.laid_out(cx);
+                if !fetches {
+                    scroll.settles(cx);
+                }
                 scroll.draw_found(&build, window, cx);
                 // This one laid out more than others, or a panel slides and
                 // the next lays out all anew.

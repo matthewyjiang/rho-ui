@@ -27,6 +27,7 @@ use gpui_kit::{
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
 use crate::design::CONTENT_WIDTH;
+use crate::fold::Folding;
 use crate::parts::{Edit, Items};
 use crate::scroll_keys::ScrollKey;
 use crate::session_view::held_rows::Holder;
@@ -91,6 +92,16 @@ pub(super) struct Spot {
     pub(super) down: Pixels,
 }
 
+/// Until when the view stays where it is, as the reader opened or shut
+/// something in it. The later wins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Hold {
+    /// All of it is there. At its end, the transcript then follows it again.
+    Settled,
+    /// The reader goes elsewhere.
+    Left,
+}
+
 /// What the user reads, which stays as texts are parsed late.
 #[derive(Clone, Copy)]
 enum Reading {
@@ -143,11 +154,10 @@ pub(super) struct Scroll {
     reading: Rc<Cell<Option<Reading>>>,
     /// Whether the user scrolled since the list was laid out.
     scrolled: Rc<Cell<bool>>,
-    /// Whether the view stays where it is, as the reader opened or shut a
-    /// section, until they scroll.
-    held: Rc<Cell<bool>>,
+    /// Until when the view stays where it is, if it does.
+    held: Rc<Cell<Option<Hold>>>,
     /// Whether items came, went or may be another height since the list was
-    /// last laid out.
+    /// last laid out, as while one folds.
     changed: Rc<Cell<bool>>,
     /// How tall the list was last laid out.
     height: Rc<Cell<Pixels>>,
@@ -527,7 +537,7 @@ impl Scroll {
     /// Scrolls to `place`, for the user to read what is there; whether there
     /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
-        self.held.set(false);
+        self.held.set(None);
         self.reading.set(None);
         self.scrolled.set(false);
         self.list_at(place, cx)
@@ -581,13 +591,42 @@ impl Scroll {
             .collect();
     }
 
+    /// The reader opens or shuts something: its line stays where it is,
+    /// whatever grows below it, for as long as `until` says.
+    fn hold(&self, until: Hold, cx: &mut App) {
+        self.settle_wheel(cx);
+        let held = self.held.get();
+        if self.follows(cx) {
+            self.to(self.top(cx), cx);
+        }
+        self.held.set(held.max(Some(until)));
+    }
+
+    /// [`Self::hold`], for a step or a card of the transcript's own.
+    pub(super) fn hold_until_settled(&self, cx: &mut App) {
+        self.hold(Hold::Settled, cx);
+    }
+
+    /// The list was laid out with all there is to show. If nothing in it
+    /// folds or is still empty, what the reader opened is all there.
+    pub(super) fn settles(&self, cx: &App) {
+        if self.held.get() == Some(Hold::Settled) && !self.changed.get() && !self.has_empty(cx) {
+            self.held.set(None);
+        }
+    }
+
+    /// `fold`, in one of the items, whose height changes while it moves.
+    pub(super) fn folds(&self, fold: Folding) -> Folding {
+        fold.tells(Rc::clone(&self.changed))
+    }
+
     /// Items grew, shrank, came or went, or the view is another size, right
     /// before the list is laid out. One held where it is follows its end again
     /// by itself once that is in view, as it is while a long text just opened
     /// is still empty. It would then move the section's title. Any earlier,
     /// the list is drawn as scrolled up for a frame.
     fn keep_held(&self, cx: &mut App) {
-        if self.held.get() && self.follows(cx) {
+        if self.held.get().is_some() && self.follows(cx) {
             // An item on its way to its place still goes there.
             let at = self.listed(cx);
             self.scroller
@@ -638,13 +677,13 @@ impl Scroll {
     /// Whether the list is scrolled up, or may be once it is laid out: held at
     /// its end as items changed. While it isn't on screen, it isn't laid out.
     pub(super) fn is_leaving_end(&self, cx: &App) -> bool {
-        self.is_scrolled_up(cx) || self.held.get() && self.changed.get()
+        self.is_scrolled_up(cx) || self.held.get().is_some() && self.changed.get()
     }
 
     /// Whether the reader reads what is in view: scrolled up, or in a section
     /// they opened, also with the transcript's end in view.
     pub(super) fn is_read(&self, cx: &App) -> bool {
-        self.held.get() || self.is_scrolled_up(cx)
+        self.held.get().is_some() || self.is_scrolled_up(cx)
     }
 
     /// Where the scroller shows the items.
@@ -653,7 +692,7 @@ impl Scroll {
     }
 
     pub(super) fn to_end(&self, cx: &mut App) {
-        self.held.set(false);
+        self.held.set(None);
         self.reading.set(None);
         self.put.set(None);
         self.scroller
@@ -689,7 +728,7 @@ impl Scroll {
         if self.view().size.height == Pixels::ZERO {
             return;
         }
-        self.held.set(false);
+        self.held.set(None);
         let rest = self.rest();
         let turned = self.take_turned(cx).turned;
         self.put(rest.item, rest.down - distance + turned, cx);
@@ -707,7 +746,7 @@ impl Scroll {
         let ends = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
         if ends || delta.y.abs() >= delta.x.abs() {
             if delta.y != Pixels::ZERO {
-                self.held.set(false);
+                self.held.set(None);
                 self.leaves_place();
             }
             let mut wheel = self.wheel.get();
@@ -870,15 +909,11 @@ impl Transcript {
         self.scroll.to_end(cx);
     }
 
-    /// A section is about to open or shut: its title stays under the
-    /// pointer, whatever grows below it, until the reader scrolls.
+    /// A surface's section is about to open or shut: its title stays under
+    /// the pointer, whatever grows below it, until the reader scrolls.
     pub(crate) fn hold_still(&self, cx: &mut App) {
-        self.scroll.settle_wheel(cx);
         self.let_scroll();
-        if self.scroll.follows(cx) {
-            self.scroll.to(self.scroll.top(cx), cx);
-        }
-        self.scroll.held.set(true);
+        self.scroll.hold(Hold::Left, cx);
     }
 
     /// The reader is on to something else, such as a message they send: no
@@ -892,7 +927,7 @@ impl Transcript {
     /// The reader is done with what they opened: at its end, the transcript
     /// follows it again.
     pub(super) fn let_go(&self) {
-        self.scroll.held.set(false);
+        self.scroll.held.set(None);
     }
 
     /// Scrolls as `key` says.
