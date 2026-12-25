@@ -82,12 +82,15 @@ impl SurfacePanel {
             MediaKind::Video => (Lucide::Film, "Video"),
             MediaKind::Audio => (Lucide::Music, "Audio"),
         };
-        let name = if media.description.is_empty() && media.url.starts_with("data:") {
-            what.to_owned()
-        } else if media.description.is_empty() {
-            media.url.rsplit('/').next().unwrap_or(what).to_owned()
-        } else {
+        let file = pictures::file_path(&media.url).ok();
+        let name = if !media.description.is_empty() {
             media.description.clone()
+        } else if media.url.starts_with("data:") {
+            what.to_owned()
+        } else {
+            let address = file.as_ref().unwrap_or(&media.url);
+            let last = address.rsplit(['/', '\\']).next();
+            last.unwrap_or(what).to_owned()
         };
         if media.kind == MediaKind::Image {
             let look = Look {
@@ -98,10 +101,10 @@ impl SurfacePanel {
                 in_dialog: canvas.in_dialog,
             };
             if let Some(preview) = self.embedded.get(&media.url) {
-                let image = decoded::playing(&preview.image(), look.style(cx));
+                let image = |style| decoded::playing(&preview.image(), style);
                 return look.frame(look.read(preview, image, cx));
             }
-            if pictures::file_path(&media.url).is_ok() {
+            if file.is_some() {
                 let slot = Slot {
                     pictures: self.files.clone(),
                     entry: 0,
@@ -125,10 +128,7 @@ impl RenderOnce for FromFile {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { slot, look } = self;
         let shown = match slot.load(cx) {
-            Load::Read(preview) => {
-                let image = slot.image(&preview, look.style(cx));
-                look.read(&preview, image, cx)
-            }
+            Load::Read(preview) => look.read(&preview, |style| slot.image(&preview, style), cx),
             Load::Reading | Load::Held(_) => look.reading(cx),
             Load::Failed(why) => look.failed(why, cx),
             Load::Unread(why) => slot
@@ -187,18 +187,6 @@ impl Look {
         matches!(self.size, ImageSize::Icon | ImageSize::Avatar)
     }
 
-    /// How its picture is drawn in what [`Self::read`] gives it.
-    fn style(&self, cx: &App) -> impl FnOnce(Img) -> Img + 'static {
-        let radius = cx.theme().radius;
-        let fit = match self.fit {
-            // In room of its own shape.
-            ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => ObjectFit::Contain,
-            ImageFit::Cover => ObjectFit::Cover,
-            ImageFit::None => ObjectFit::None,
-        };
-        move |img| img.rounded(radius).object_fit(fit)
-    }
-
     /// The image's box, around what one of the methods below draws.
     fn frame(&self, shown: AnyElement) -> AnyElement {
         div()
@@ -213,10 +201,15 @@ impl Look {
             .into_any_element()
     }
 
-    /// The picture `preview`, which `image` draws over the room it is given.
-    /// A click enlarges it, but in a dialog, over which the lightbox can't
-    /// open.
-    fn read(&self, preview: &ImagePreview, image: impl IntoElement, cx: &App) -> AnyElement {
+    /// The picture `preview`, which `image` draws as GPUI's `img` over the
+    /// room it is given, in the style it is given. A click enlarges it, but
+    /// in a dialog, over which the lightbox can't open.
+    fn read<E: IntoElement>(
+        &self,
+        preview: &ImagePreview,
+        image: impl FnOnce(Box<dyn FnOnce(Img) -> Img>) -> E,
+        cx: &App,
+    ) -> AnyElement {
         if self.size == ImageSize::Avatar {
             return Avatar::new()
                 .small()
@@ -230,8 +223,9 @@ impl Look {
         // A2UI's default is `fill`, which stretches a picture out of
         // proportion: it shows as `scaleDown`, and so does `contain`, which
         // blurs a small one.
-        let (place, shown) = match self.fit {
-            ImageFit::Cover | ImageFit::None => (div(), room.full()),
+        let (fit, place, shown) = match self.fit {
+            ImageFit::Cover => (ObjectFit::Cover, div(), room.full()),
+            ImageFit::None => (ObjectFit::None, div(), room.full()),
             ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => {
                 #[expect(
                     clippy::disallowed_methods,
@@ -239,12 +233,15 @@ impl Look {
                 )]
                 let own = px(width);
                 (
+                    ObjectFit::Contain,
                     div().w(relative((aspect / room.aspect).min(1.))).max_w(own),
                     div().w_full().aspect_ratio(aspect),
                 )
             }
         };
-        let shown = shown.relative().overflow_hidden().child(image);
+        let radius = cx.theme().radius;
+        let style = Box::new(move |img: Img| img.rounded(radius).object_fit(fit));
+        let shown = shown.relative().overflow_hidden().child(image(style));
         let shown = if self.is_glyph() {
             shown.into_any_element()
         } else {
@@ -252,7 +249,7 @@ impl Look {
             let edge = div()
                 .absolute()
                 .inset_0()
-                .rounded(cx.theme().radius)
+                .rounded(radius)
                 .border_1()
                 .border_color(cx.theme().border);
             let shown = shown.child(edge);
@@ -285,34 +282,32 @@ impl Look {
     /// The picture can't be shown, as `why` says.
     fn failed(&self, why: SharedString, cx: &App) -> AnyElement {
         let icon = Icon::new(Lucide::ImageOff);
-        if self.is_glyph() {
-            let label = SharedString::from(format!("{}: {why}", self.name));
-            let glyph = if self.size == ImageSize::Avatar {
-                Avatar::new()
-                    .small()
-                    .placeholder(icon)
-                    .text_color(cx.theme().muted_foreground)
-                    .into_any_element()
-            } else {
-                self.blank(cx).child(icon.xsmall()).into_any_element()
-            };
-            return div()
-                .id("picture-failed")
-                .test_support()
-                .aria_label(label)
-                .tooltip(move |window, cx| Tooltip::new(why.clone()).build(window, cx))
-                .child(glyph)
-                .into_any_element();
-        }
-        self.blank(cx)
+        let label = SharedString::from(format!("{}: {why}", self.name));
+        let shown = if self.size == ImageSize::Avatar {
+            Avatar::new()
+                .small()
+                .placeholder(icon)
+                .text_color(cx.theme().muted_foreground)
+                .into_any_element()
+        } else if self.is_glyph() {
+            self.blank(cx).child(icon.xsmall()).into_any_element()
+        } else {
+            self.blank(cx)
+                .p_2()
+                .gap(space::PART)
+                .text_xs()
+                .text_center()
+                .child(icon.small().flex_shrink_0())
+                .child(div().w_full().line_clamp(3).child(why))
+                .into_any_element()
+        };
+        div()
             .id("picture-failed")
             .test_support()
-            .p_2()
-            .gap(space::PART)
-            .text_xs()
-            .text_center()
-            .child(icon.small().flex_shrink_0())
-            .child(div().w_full().line_clamp(3).child(why))
+            .aria_label(label.clone())
+            // Which picture it is, and all of a long reason.
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child(shown)
             .into_any_element()
     }
 

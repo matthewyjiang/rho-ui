@@ -249,10 +249,15 @@ impl SurfacePanel {
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
         self.embedded.keep(&images, cx);
-        if self.call.as_deref() != call {
-            // The files may have changed since the call before.
-            self.files.update(cx, |files, cx| files.clear(cx));
-        }
+        let new_call = self.call.as_deref() != call;
+        self.files.update(cx, |files, cx| {
+            if new_call {
+                // The files may have changed since the call before.
+                files.clear(cx);
+            } else {
+                files.keep(&images, cx);
+            }
+        });
         let previous = std::mem::replace(&mut self.tree, tree);
         self.sync_dialogs(call, window, cx);
         self.sync_controls(call, window, cx);

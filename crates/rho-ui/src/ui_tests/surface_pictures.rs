@@ -139,6 +139,9 @@ fn a_board_reads_the_picture_that_is_opened() {
     });
     board.ui.settle();
     assert_eq!(board.reads(), 0, "nothing is open");
+    board.ui.act(|window, _| {
+        assert!(!shows(window, "web", "picture-failed"), "it's a link");
+    });
 
     board
         .ui

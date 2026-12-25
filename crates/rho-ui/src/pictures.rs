@@ -381,6 +381,20 @@ impl Pictures {
         self.queue.retain(|((at, _), _)| *at < entry);
     }
 
+    /// Forgets the pictures at any address but `srcs`, and frees what GPUI
+    /// decoded of them.
+    pub(crate) fn keep(&mut self, srcs: &HashSet<&str>, cx: &mut App) {
+        self.loads.retain(|(_, src), load| {
+            let kept = srcs.contains(src.as_str());
+            if let (false, Load::Read(preview)) = (kept, load) {
+                decoded::release(&preview.image(), cx);
+            }
+            kept
+        });
+        self.queue
+            .retain(|((_, src), _)| srcs.contains(src.as_str()));
+    }
+
     /// Forgets every picture, as the texts that showed them went, and the
     /// read under way with them: the next starts at once. Frees what GPUI
     /// decoded of them.
