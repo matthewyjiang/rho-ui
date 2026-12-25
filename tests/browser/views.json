@@ -62,6 +62,7 @@
   "settings-agents": { "from": "settings-skill-edit", "open": ["skill-file-cancel", "Agents"], "shows": "agent-def-new" },
   "settings-all-machines": { "from": "start", "syncs": true, "open": ["open-settings", "Rho"], "shows": "setting-behavior.permission_mode-menu" },
   "settings-allow-bypass": { "from": "settings-all-machines", "open": ["setting-behavior.permission_mode", "Bypass"], "shows": "confirm-ok" },
+  "settings-remove-override": { "from": "settings-all-machines", "open": ["setting-behavior.permission_mode", "Bypass", "confirm-ok", "machine-picker-machine", "machine-1", "Plan", "remove-override-behavior.permission_mode-local"], "shows": "confirm-ok" },
   "settings-setting-menu": { "from": "settings-allow-bypass", "open": ["confirm-cancel", "setting-behavior.permission_mode-menu"], "shows": "popup-menu" },
   "themes": { "from": "settings-agents", "open": ["Appearance", "change-dark-theme"], "shows": "command" },
 
