@@ -111,6 +111,7 @@ mod time;
 mod title_bar;
 mod tooltip;
 mod transcript;
+mod triggers;
 mod typed;
 #[cfg(test)]
 #[expect(

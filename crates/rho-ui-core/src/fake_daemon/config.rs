@@ -99,6 +99,22 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
     }
 }
 
+/// A number without a default, as rho 3.34 picks it from the model.
+fn compact_threshold() -> SettingSpec {
+    spec(
+        COMPACT_THRESHOLD,
+        SettingKind::Integer {
+            min: 1,
+            max: Some(100),
+            unit: Some(IntegerUnit::Percent),
+        },
+        None,
+        ("agent", None),
+        ("Compact at", "How full the context gets before compaction."),
+        Applies::NextTurn,
+    )
+}
+
 /// [`PERMISSION_CLASSIFIER`], a model of rho's own, unset at first.
 fn permission_classifier() -> SettingSpec {
     spec(
@@ -281,6 +297,7 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                 Applies::Restart,
             ),
             agent_cap(cap),
+            compact_threshold(),
             trust_project_hooks(),
         ],
         file_only: Vec::new(),
@@ -325,6 +342,9 @@ impl FakeConfig {
                 Some(SettingValue::Text(mode.to_owned()));
         }
         if script.shared_settings == SharedSettings::Served {
+            // As rho 3.33 has it, with a default.
+            let threshold = SettingKey::new(COMPACT_THRESHOLD);
+            schema.settings.retain(|spec| spec.key != threshold);
             schema.settings.extend(shared_specs());
         }
         let schema = ConfigSchemaAnswer::new(schema, unlimited);

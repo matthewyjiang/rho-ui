@@ -168,6 +168,7 @@ use crate::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
     },
+    triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
@@ -609,6 +610,9 @@ struct TitleBarSources {
     /// directories it names; see [`SessionView::with_projects`]. `None`
     /// for a subagent's view, which names its root session's.
     projects: Option<Entity<Projects>>,
+    /// The triggers, for those that run in the session; see
+    /// [`SessionView::with_triggers`].
+    triggers: Option<(Entity<Triggers>, Subscription)>,
     /// What redraws it: for a subagent's view, the sessions above it, as
     /// they are renamed, and its root's projects; else the projects.
     _redraws: Vec<Subscription>,
@@ -852,6 +856,7 @@ impl SessionView {
             writer: Writer::Run,
             title_bar: TitleBarSources {
                 projects: None,
+                triggers: None,
                 _redraws: renamed,
             },
             ..view
@@ -914,6 +919,7 @@ impl SessionView {
             added_dirs,
             title_bar: TitleBarSources {
                 projects: Some(projects.clone()),
+                triggers: None,
                 _redraws: vec![cx.observe(projects, |_, _, cx| cx.notify())],
             },
             ..self
@@ -974,6 +980,18 @@ impl SessionView {
         });
         self.prs = Some((prs, redraw));
         self.sync_sessions(cx);
+        self
+    }
+
+    /// Shows the triggers that run in the session in its title bar, as
+    /// `triggers` has them.
+    pub(crate) fn with_triggers(
+        mut self,
+        triggers: Entity<Triggers>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let redraw = cx.observe(&triggers, |_, _, cx| cx.notify());
+        self.title_bar.triggers = Some((triggers, redraw));
         self
     }
 
@@ -4118,7 +4136,7 @@ impl SessionView {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
-        let watched = if self.title_fit.read(cx).step().compacts_pill() {
+        let watched = if self.title_fit.read(cx).step().is_compact() {
             Watched::Eye
         } else {
             Watched::Words
@@ -4134,7 +4152,7 @@ impl SessionView {
 
     /// The project, which starts a new session in it, the sessions above
     /// this one, each a link to it, and this one's title, with its pull
-    /// request, ended background work and ⋯ menu at the right.
+    /// request, ended background work, triggers and ⋯ menu at the right.
     fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
@@ -4176,6 +4194,10 @@ impl SessionView {
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
+        tools.extend(self.title_bar.triggers.as_ref().and_then(|(triggers, _)| {
+            let step = self.title_fit.read(cx).step();
+            triggers::title_button(triggers, &self.key(), step, cx)
+        }));
         tools.push(self.render_header_menu(cx));
         let marks: Vec<AnyElement> = self
             .render_origin(cx)

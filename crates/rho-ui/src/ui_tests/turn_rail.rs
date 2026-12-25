@@ -111,20 +111,37 @@ fn turns(ui: &mut Harness) -> Option<usize> {
     turns
 }
 
+/// How long a display shows a frame.
+const FRAME: Duration = Duration::from_millis(16);
+
 /// Draws 60 frames, 16 ms apart, as a display does, and returns how many
 /// were asked for.
 fn play(ui: &mut Harness) -> usize {
-    (0..60)
-        .map(|_| {
-            ui.cx.advance_clock(Duration::from_millis(16));
-            let asked = ui
-                .cx
-                .update_window(ui.window, |_, window, cx| window.simulate_next_frame(cx))
-                .expect("the window is open");
-            ui.frame();
-            asked
-        })
-        .sum()
+    pass(ui, FRAME)
+}
+
+/// As [`play`], for a tour of many stops: while no frame is asked for, it
+/// draws one every 160 ms, for what a timer changes.
+fn rest(ui: &mut Harness) {
+    pass(ui, FRAME * 10);
+}
+
+/// Lets 60 frames' time pass. Draws a frame every [`FRAME`], or every `idle`
+/// after a step in which none was asked for. Returns how many were asked for.
+fn pass(ui: &mut Harness, idle: Duration) -> usize {
+    let (mut left, mut step, mut all) = (FRAME * 60, FRAME, 0);
+    while !left.is_zero() {
+        ui.cx.advance_clock(step);
+        let asked = ui
+            .cx
+            .update_window(ui.window, |_, window, cx| window.simulate_next_frame(cx))
+            .expect("the window is open");
+        ui.frame();
+        all += asked;
+        left -= step;
+        step = if asked == 0 { idle.min(left) } else { FRAME };
+    }
+    all
 }
 
 /// Turns the wheel over the transcript, up if positive.
@@ -280,22 +297,22 @@ fn a_selection_out_of_view_changes_nothing_on_the_rail() {
         };
         for _ in 0..40 {
             wheel(ui, -300.);
-            play(ui);
+            rest(ui);
             see(ui);
         }
         // The strip that takes clicks goes past the first notch.
         let first = notch(ui, 0) - point(px(0.), px(6.));
         click_at(ui, first);
-        play(ui);
+        rest(ui);
         see(ui);
         let twelfth = notch(ui, 12);
         click_at(ui, twelfth);
-        play(ui);
+        rest(ui);
         assert_landed(ui, 12);
         see(ui);
         for (key, turn) in [("alt-up", 11), ("alt-down", 12), ("alt-down", 13)] {
             ui.act(|window, cx| window.press(key, cx));
-            play(ui);
+            rest(ui);
             assert_landed(ui, turn);
             see(ui);
         }
@@ -304,7 +321,7 @@ fn a_selection_out_of_view_changes_nothing_on_the_rail() {
     };
     let to_top = |ui: &mut Harness| {
         wheel(ui, 100_000.);
-        play(ui);
+        rest(ui);
     };
     to_top(&mut ui);
     let without = tour(&mut ui, None);

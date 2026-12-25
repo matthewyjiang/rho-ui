@@ -210,6 +210,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod transcript_keys;
+mod triggers;
 mod turn_endings;
 mod turn_rail;
 mod unsent;
