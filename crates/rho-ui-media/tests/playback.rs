@@ -160,17 +160,19 @@ fn numbered(clip: &Clip, sample: usize) -> usize {
     })
 }
 
-/// The same clip cut further on, before picture 6: of the hidden ones, the
-/// second can't be decoded, and no other needs it. A decoder with more than
-/// one thread says so while it takes a later packet.
+/// The same clip cut further on, before picture 6. One of the hidden ones,
+/// which no other needs, can't be decoded. A decoder with more than one thread
+/// says so only when it has the next packet, whose picture is shown.
 #[test]
 fn a_picture_that_is_not_shown_may_fail() {
     let _serial = started();
     let mut bytes = include_bytes!("reordered.mp4").to_vec();
     let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
     bytes[edit + 16..edit + 20].copy_from_slice(&28u32.to_be_bytes());
-    // The slice of the fourth packet, behind its length and type.
-    bytes[832..850].fill(1);
+    // The slice of the fifth packet, behind its length and type. It now starts
+    // far outside the picture.
+    bytes[855..874].fill(1);
+    bytes[855..858].copy_from_slice(&[0, 0, 3]);
     if let Some(clip) = decoded(&bytes) {
         assert_eq!([0, 3_000].map(|sample| numbered(&clip, sample)), [6, 8]);
     }
