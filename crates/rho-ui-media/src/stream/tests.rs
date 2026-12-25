@@ -32,6 +32,7 @@ struct Fake {
 
 impl Decoder for Fake {
     fn feed(&mut self, packet: Option<(&[u8], usize)>) -> Result<(), Error> {
+        crate::progress::enter("video", "feed"); // No longer at rest.
         let Some((bytes, place)) = packet else {
             self.ended = true;
             return Ok(());
