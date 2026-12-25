@@ -55,6 +55,7 @@ mod find_bar;
 mod header_menu;
 pub(crate) mod held_rows;
 mod history;
+mod hooks_notice;
 mod leaving;
 mod live;
 mod older;
@@ -63,6 +64,8 @@ mod paging;
 mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
+pub(crate) use hooks_notice::ClosedHooksNotices;
+use hooks_notice::Conversation;
 pub(crate) use leaving::LeftAt;
 pub(crate) use live::under_live;
 mod rewind_dialog;
@@ -586,6 +589,9 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
+    /// The notice that the project's hooks are off; none for a side chat's
+    /// or a subagent's session.
+    hooks_notice: Option<hooks_notice::HooksNotice>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
     /// A turn ended well out of the person's sight, below what they read, and
@@ -750,6 +756,7 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
+            hooks_notice: None,
             live: Live::of(cx),
             ended_above: false,
             _tick: Self::tick(cx),
@@ -951,9 +958,10 @@ impl SessionView {
     }
 
     /// Names `Default` for the sessions it starts after the model rho's
-    /// config names on the session's machine, as `rho_settings` keeps it.
+    /// config names on the session's machine, as `rho_settings` keeps it, and
+    /// says whether the project's hooks are off, as it says too.
     pub(crate) fn with_rho_settings(
-        self,
+        mut self,
         rho_settings: &Entity<RhoSettings>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -962,6 +970,14 @@ impl SessionView {
         self.settings.update(cx, |settings, cx| {
             settings.follow_config(rho_settings, machine, window, cx);
         });
+        self.hooks_notice = Some(hooks_notice::HooksNotice::new(
+            rho_settings.clone(),
+            self.session.id(),
+            cx,
+        ));
+        if matches!(self.loading, Loading::Ready) {
+            self.read_skipped_hooks(cx);
+        }
         self
     }
 
@@ -1692,6 +1708,7 @@ impl SessionView {
                 self.history_attached(cx);
                 self.transcript.reattached();
                 self.attachments += 1;
+                self.read_skipped_hooks(cx);
                 self.give_back_dropped_steers(window, cx);
             }
             // The connection ends next; the next one follows the session
@@ -2218,6 +2235,8 @@ impl SessionView {
                     && self.transcript.scroller().read(cx).is_scrolled_up()
                     && !self.live.read(cx).is_in_sight();
                 self.history_stale(cx);
+                // Rho refuses the read while a turn runs.
+                self.read_skipped_hooks(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
                 if matches!(
@@ -2501,6 +2520,7 @@ impl SessionView {
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         self.expect_turn(cx);
+        self.settle_hooks_notice(Conversation::FollowsAMessage, window, cx);
         self.after_change(window, cx);
 
         let daemon = self.daemon.clone();
@@ -3776,6 +3796,7 @@ impl SessionView {
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
+                .children(self.render_hooks_notice(cx))
                 .child(
                     Composer::new(
                         &self.composer,
@@ -4434,6 +4455,7 @@ impl Render for SessionView {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
+        self.settle_hooks_notice(Conversation::Stays, window, cx);
         v_flex()
             .id("session-view")
             .test_support()

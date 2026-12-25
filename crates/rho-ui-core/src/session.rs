@@ -843,14 +843,15 @@ impl Notice {
 
     /// Whether it says that the session skipped its project's hooks, as
     /// nobody chose to trust them.
-    pub(crate) fn says_hooks_are_off(&self) -> bool {
+    pub fn says_hooks_are_off(&self) -> bool {
         matches!(self.subject(), Some(NotificationSubject::ProjectHooks))
     }
 
-    /// Whether the card of the child it is about shows it instead: a
-    /// subagent's result. It still opens the turn that reads it.
+    /// Whether something else shows it instead: the card of the child it is
+    /// about, for a subagent's result, which still opens the turn that reads
+    /// it, or the app's own notice that the project's hooks don't run.
     pub fn is_absorbed(&self) -> bool {
-        self.absorbed
+        self.absorbed || self.says_hooks_are_off()
     }
 
     /// How it reads.
