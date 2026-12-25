@@ -1,5 +1,5 @@
-//! A press in the sidebar whose row moves before the release, as when a
-//! lead above it starts to say what its sessions do.
+//! A press in the sidebar whose row moves before the release, as when a new
+//! lead lists above it.
 
 use gpui_kit::{point, MouseButton, Point};
 use rho_ui_core::fake_daemon::Pose;
@@ -49,8 +49,12 @@ fn release(ui: &mut Harness, at: Point<Pixels>) {
     ui.act(|window, cx| window.pointer_up(at, MouseButton::Left, cx));
 }
 
-/// The lead's worker starts a turn, which pushes `id` off `at`.
+/// Another lead starts, whose row pushes `id` off `at`.
 fn push_away(ui: &mut Harness, id: &'static str, at: Point<Pixels>) {
+    let folder = Path::new("/nonexistent/rho/leads/second");
+    ui.fake().save_lead("second", folder, "Ship the lexer", &[]);
+    ui.fake().set_mark("second", &NewSessionMark::Kept);
+    // The turn that starts has the sidebar read the daemon's list again.
     ui.fake().pose("w1", Pose::Working);
     advance_until(ui, Duration::from_secs(1), "the row to move", |ui| {
         !ui.bounds_of(id).contains(&at)

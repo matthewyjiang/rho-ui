@@ -138,13 +138,10 @@ fn a_devin_model_starts_a_devin_session() {
     });
     shots(&mut ui, "signed-out");
 
-    let mark: &'static str = format!("session-local-{}-runtime", ui.session().id()).leak();
-    ui.wait_until("the marks", |window, _, _| {
-        is_visible(window, "title-runtime") && is_visible(window, mark)
-    });
-    assert_eq!(ui.label("title-runtime").as_deref(), Some("Devin preview"));
-    ui.act(|window, cx| window.hover(mark, cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_for_label("title-runtime", "Devin preview");
+    let row = format!("session-local-{}", ui.session().id());
+    let card = session_card::facts(&mut ui, &row);
+    assert!(card.contains(&"Devin preview".to_owned()), "{card:?}");
     shots(&mut ui, "mark");
 }
 

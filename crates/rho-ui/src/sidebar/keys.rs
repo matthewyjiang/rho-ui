@@ -1,12 +1,30 @@
 //! The list from the keyboard: which rows it walks, and what each key does
 //! at one.
 
-use gpui_kit::{App, Context, EntityId, ScrollStrategy, Window};
+use std::time::Duration;
+
+use gpui_kit::{App, Context, EntityId, ScrollStrategy, Task, Window};
 
 use super::{SidebarEvent, SidebarView};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
 use crate::session_list::{shelf::Shelf, Fold, Item, Section};
+
+/// How long the pointer or the keyboard is at a row before its card shows,
+/// so that going through the list shows none: Kit's own wait for a card
+/// under the pointer.
+pub(super) const CARD_DELAY: Duration = Duration::from_millis(600);
+
+/// The card of the row an arrow brought the highlight to.
+#[derive(Default)]
+pub(super) enum KeyCard {
+    #[default]
+    None,
+    /// It shows once the task ends.
+    Soon(#[expect(dead_code, reason = "dropped to call the wait off")] Task<()>),
+    /// It shows while the highlight is on this row.
+    Shown(RowId),
+}
 
 /// What the keyboard can be at in the list: every row that does something.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -23,16 +41,14 @@ pub(super) enum RowId {
 }
 
 impl SidebarView {
-    /// What the keyboard can be at of `item`: not a header with nothing to
-    /// fold, as every one is while a search holds them open, nor a session
-    /// only another machine's daemon lists, which can't open.
+    /// `item`'s row, but for a header with nothing to fold, as every one is
+    /// while a search holds them open.
     fn row_id(&self, item: Item) -> Option<RowId> {
         let folds = |fold| fold != Fold::Showing;
         match item {
             Item::Draft(ix) => Some(RowId::Draft(self.list.draft_at(ix).id)),
             Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
-                let row = self.list.row_at(ix);
-                (!row.only_heard()).then(|| RowId::Session(row.id.clone()))
+                Some(RowId::Session(self.list.row_at(ix).id.clone()))
             }
             Item::Section(line) => folds(line.fold).then_some(RowId::Section(line.section)),
             Item::Header(which) => {
@@ -43,9 +59,23 @@ impl SidebarView {
         }
     }
 
+    /// The rows the keyboard walks: not a session only another machine's
+    /// daemon lists, which can't open.
     pub(super) fn row_ids(&self) -> Vec<RowId> {
-        let items = self.list.items().iter();
+        let opens = |item: &&Item| match **item {
+            Item::Session(ix) | Item::Shelved(ix) | Item::Lead(ix) => {
+                !self.list.row_at(ix).only_heard()
+            }
+            _ => true,
+        };
+        let items = self.list.items().iter().filter(opens);
         items.filter_map(|&item| self.row_id(item)).collect()
+    }
+
+    /// Whether the list has `row`, on screen or scrolled out.
+    pub(super) fn has_row(&self, row: &RowId) -> bool {
+        let mut items = self.list.items().iter();
+        items.any(|&item| self.row_id(item).as_ref() == Some(row))
     }
 
     /// The row drawn as open.
@@ -82,6 +112,7 @@ impl SidebarView {
     /// Forgets the highlighted row, so the next walk starts over, as when
     /// the user opened one or left.
     pub(crate) fn restart_cursor(&mut self, cx: &mut Context<'_, Self>) {
+        self.key_card = KeyCard::None;
         self.cursor.clear();
         self.follow_rows();
         cx.notify();
@@ -92,7 +123,11 @@ impl SidebarView {
     /// list highlights the open one, else the first.
     pub(super) fn follow_keyboard(&mut self, window: &Window, cx: &App) {
         let search = self.search_focus_handle(cx);
-        if !self.cursor.follow_keyboard(Some(&search), window) {
+        let took = self.cursor.follow_keyboard(Some(&search), window);
+        if !self.cursor.has_keyboard() {
+            self.key_card = KeyCard::None;
+        }
+        if !took {
             return;
         }
         if self.cursor.at().is_none() && self.cursor.focus_handle().is_focused(window) {
@@ -122,14 +157,15 @@ impl SidebarView {
 
     /// Does what `key`, pressed in the search or the list, asks.
     pub(super) fn row_key(&mut self, key: RowKey, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.key_card = KeyCard::None;
         match key {
             RowKey::Previous => {
                 self.cursor.previous(&self.row_ids());
-                self.reveal_highlight();
+                self.stopped(cx);
             }
             RowKey::Next => {
                 self.cursor.next(&self.row_ids());
-                self.reveal_highlight();
+                self.stopped(cx);
             }
             RowKey::Open => self.open_highlighted(cx),
             RowKey::Menu => {
@@ -142,6 +178,22 @@ impl SidebarView {
             }
         }
         cx.notify();
+    }
+
+    /// An arrow brought the highlight to a row, whose card shows after a
+    /// while.
+    fn stopped(&mut self, cx: &Context<'_, Self>) {
+        self.reveal_highlight();
+        let Some(row) = self.cursor.at().cloned() else {
+            return;
+        };
+        self.key_card = KeyCard::Soon(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CARD_DELAY).await;
+            let _ = this.update(cx, |this, cx| {
+                this.key_card = KeyCard::Shown(row);
+                cx.notify();
+            });
+        }));
     }
 
     /// Does what a click on the highlighted row does. The highlight stays
@@ -161,6 +213,7 @@ impl SidebarView {
 
     /// Does what a click on `row` does.
     pub(super) fn act_on(&mut self, row: &RowId, cx: &mut Context<'_, Self>) {
+        self.clicked = Some(row.clone());
         match row {
             RowId::Draft(id) => cx.emit(SidebarEvent::OpenDraft(EntityId::from(*id))),
             RowId::Session(id) => {
