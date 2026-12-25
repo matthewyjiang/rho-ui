@@ -15,7 +15,7 @@ from urllib.parse import urljoin
 import pytest
 from PIL import Image
 
-from page import Page, middle
+from page import PLAIN_HOST, Page, middle
 from rho import ROOT
 
 on_each_computer = pytest.mark.parametrize("computer", ["linux", "mac"], indirect=True)
@@ -87,6 +87,68 @@ def test_a_gif_cut_short_in_a_reply_shows(page, machine):
     page.type("pictures")
     page.press("Enter")
     page.wait_drawn("picture")
+
+
+@on_each_computer
+@pytest.mark.parametrize("host", ["127.0.0.1", PLAIN_HOST])
+def test_a_picture_is_copied_whole_and_pasted_once(page, machine, host):
+    webp = io.BytesIO()
+    Image.linear_gradient("L").resize((640, 320)).save(webp, "WEBP")
+    (machine.folder / "plot.png").write_bytes(webp.getvalue())
+    if host == PLAIN_HOST:
+        page.open(machine.url.replace("127.0.0.1", host))
+    assert page.tab.evaluate("isSecureContext") == (host != PLAIN_HOST)
+    open_session(page)
+    page.type("pictures")
+    page.press("Enter")
+    page.wait_drawn("picture")
+    page.tab.evaluate("""() => {
+        globalThis.pastes = [];
+        addEventListener("paste", ({ clipboardData }) => pastes.push(
+            Promise.all([...clipboardData.files].map(async file => {
+                const { width, height } = await createImageBitmap(file);
+                return [file.type, width, height];
+            }))), true);
+    }""")
+
+    def copy_nothing():
+        page.tab.evaluate("""() => {
+            const put = event => {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                event.clipboardData.setData("text/plain", " ");
+            };
+            addEventListener("copy", put, { capture: true, once: true });
+            document.execCommand("copy");
+        }""")
+
+    def pasted():
+        """What files one paste holds: none until the picture is copied."""
+        before = page.tab.evaluate("pastes.length")
+        page.press("Mod+v")
+        page.wait("the paste", lambda: page.tab.evaluate("pastes.length") > before)
+        return page.tab.evaluate("pastes.at(-1)")
+
+    def paste(nth):
+        """In the message box, which has the keyboard again."""
+        assert page.wait("the picture", pasted) == [["image/png", 640, 320]]
+        page.wait("the attachment", lambda: page.find(f"composer-attachment-{nth}"))
+        page.frame()
+        assert not page.find(f"composer-attachment-{nth + 1}")
+
+    copy_nothing()
+    page.click("picture")
+    page.wait_drawn("lightbox-picture")
+    page.press("Mod+c")
+    page.press("Escape")
+    page.wait("the lightbox to close", lambda: not page.find("lightbox"))
+    paste(1)
+
+    copy_nothing()
+    page.click("picture", button="right")
+    page.click("Copy image")
+    page.wait("the menu to close", lambda: not page.find("popup-menu"))
+    paste(2)
 
 
 def test_a_webp_draws_and_a_damaged_one_can_still_be_sent(page, machine, daemon):

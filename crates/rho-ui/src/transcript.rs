@@ -263,9 +263,9 @@ fn xsmall_text(cx: &App) -> Pixels {
     cx.theme().font_size * 0.75
 }
 
-/// How long a code block's copy button shows a check after it copies, as
-/// Kit's own `Clipboard` does.
-const COPIED_FOR: Duration = Duration::from_secs(2);
+/// How long a copy button shows a check after it copies, as Kit's own
+/// `Clipboard` does.
+pub(crate) const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// A code block's corner in a message or card: its language, and a button
 /// that copies its code. Kit drops its own language name once a block has

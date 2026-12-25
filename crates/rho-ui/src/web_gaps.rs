@@ -69,6 +69,7 @@ const NO_CONTROL: &[&str] = &[
     "Browsers on iPhone and Chrome on Android don't let a page send notifications.",
     "The browser keeps some shortcuts for itself.",
     "On an address that is neither https nor localhost, Paste in a menu doesn't work, but the keyboard's does.",
+    "On an address that is neither https nor localhost, only Chrome and Edge can copy an image.",
     "An animated WebP shows only its first frame.",
     "Which videos in replies play depends on the browser, so the page and the desktop app may not play the same ones.",
     "On a phone, signing in to an MCP server fails if the phone closes the connection while you approve. Finish it on a computer.",

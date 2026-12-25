@@ -34,6 +34,14 @@ pub(crate) fn decode(
 }
 
 async fn draw(blob: Result<Blob, JsValue>) -> Result<Arc<RenderImage>, JsValue> {
+    let (canvas, context) = canvas(blob).await?;
+    read(&context, canvas.width(), canvas.height())
+}
+
+/// The image `blob`, as the browser decodes it, on a canvas of its size.
+pub(super) async fn canvas(
+    blob: Result<Blob, JsValue>,
+) -> Result<(OffscreenCanvas, OffscreenCanvasRenderingContext2d), JsValue> {
     let window = web_sys::window().ok_or("no browser window")?;
     let bitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob?)?).await?;
     let bitmap: ImageBitmap = bitmap.dyn_into()?;
@@ -47,7 +55,7 @@ async fn draw(blob: Result<Blob, JsValue>) -> Result<Arc<RenderImage>, JsValue> 
     let context: OffscreenCanvasRenderingContext2d = context.dyn_into()?;
     context.draw_image_with_image_bitmap(&bitmap, 0., 0.)?;
     bitmap.close();
-    read(&context, width, height)
+    Ok((canvas, context))
 }
 
 /// The picture on a canvas, from its top left corner.

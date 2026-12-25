@@ -45,7 +45,8 @@ impl FakeDaemon {
             ..Script::default()
         });
         fake.enable_uploads();
-        fake.save_session("checks", folder, "Run the checks");
+        // Its picture has a menu.
+        fake.save_session_with_picture("checks", folder, "Run the checks");
         fake.start_session(
             "checks",
             "counts",

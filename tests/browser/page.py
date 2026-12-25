@@ -12,6 +12,10 @@ from playwright.sync_api import Error
 # will never show it, not a time anything should take.
 LIMIT = 60
 
+# Another name for this machine, on which plain http is as insecure to the
+# browser as another machine's: it trusts 127.0.0.1.
+PLAIN_HOST = "rho.test"
+
 DESK = {"viewport": {"width": 1280, "height": 800}}
 PHONE = {"viewport": {"width": 390, "height": 844}, "is_mobile": True, "has_touch": True}
 TABLET = {"viewport": {"width": 1180, "height": 820}, "is_mobile": True, "has_touch": True}

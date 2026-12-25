@@ -12,6 +12,8 @@
 
 mod back;
 mod copy;
+mod copy_frame;
+pub(crate) mod copy_image;
 pub(crate) mod files;
 mod mcp_return;
 mod notifications;

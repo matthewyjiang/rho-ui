@@ -32,6 +32,7 @@ mod code_spans;
 mod composer;
 mod configured;
 mod confirm;
+mod copy_image;
 mod decoded;
 mod design;
 mod desktop;

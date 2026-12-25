@@ -1671,27 +1671,52 @@ impl FakeDaemon {
     /// Saves session `id` in workspace `cwd`, titled `title`, with one
     /// message and its reply: a saved session in a folder of the test's.
     pub fn save_session(&self, id: &str, cwd: &Path, title: &str) {
-        self.save_as(id, cwd, title, |_| {});
+        self.save_as(id, cwd, title, Vec::new(), |_| {});
+    }
+
+    /// [`Self::save_session`], its message with a picture.
+    fn save_session_with_picture(&self, id: &str, cwd: &Path, title: &str) {
+        let picture = ContentBlock::Image {
+            mime_type: "image/png".to_owned(),
+            data: TOOL_IMAGE.to_owned(),
+        };
+        self.save_as(id, cwd, title, vec![picture], |_| {});
     }
 
     /// Saves lead `id` as [`Self::save_session`] does, running as
     /// [`crate::LEAD_AGENT`] and working in `projects`, its added
     /// directories, which rho keeps sorted.
     pub fn save_lead(&self, id: &str, cwd: &Path, title: &str, projects: &[PathBuf]) {
-        self.save_as(id, cwd, title, |lead| {
+        self.save_as(id, cwd, title, Vec::new(), |lead| {
             crate::LEAD_AGENT.clone_into(&mut lead.agent);
             lead.settings.added_dirs = projects.to_vec();
             lead.settings.added_dirs.sort();
         });
     }
 
-    /// [`Self::save_session`], with the session changed by `edit` first.
-    fn save_as(&self, id: &str, cwd: &Path, title: &str, edit: impl FnOnce(&mut FakeSession)) {
+    /// [`Self::save_session`], with `attached` to its message and the
+    /// session changed by `edit` first.
+    fn save_as(
+        &self,
+        id: &str,
+        cwd: &Path,
+        title: &str,
+        attached: Vec<ContentBlock>,
+        edit: impl FnOnce(&mut FakeSession),
+    ) {
         let mut state = self.service.lock();
         let date = state.next_date();
         let mut session = FakeSession::new(&cwd.to_string_lossy(), Some(title), date);
         edit(&mut session);
-        session.publish(user_message(&format!("{id}-u1"), title));
+        let mut content = vec![ContentBlock::Text {
+            text: title.to_owned(),
+        }];
+        content.extend(attached);
+        session.publish(SessionEvent::UserMessage {
+            message: MessageId::new(format!("{id}-u1")),
+            content,
+            steer: None,
+        });
         session.say(&format!("{id}-m1"), "Done.");
         state.sessions.insert(id.to_owned(), session);
     }
