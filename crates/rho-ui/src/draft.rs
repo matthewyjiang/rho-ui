@@ -1821,7 +1821,7 @@ impl Render for DraftView {
                 ..
             } => (
                 Some(settings.clone()),
-                sign_in.card(session.auth(), session.state(), cx),
+                sign_in.card(session.auth(), None, cx),
             ),
             SessionState::Asleep(_)
             | SessionState::Opening

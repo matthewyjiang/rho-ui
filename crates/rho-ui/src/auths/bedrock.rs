@@ -17,6 +17,12 @@ use rho_ui_core::{
 use super::{Auths, MachineAuths, Note, Profiles, Providers, ANOTHER_UNDER_WAY};
 use crate::machines::MachineId;
 
+/// How often a machine's AWS login was made from here. A turn that failed for
+/// want of it needs it made while this is what it was then: rho can't tell
+/// that the AWS CLI's session expired.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct AwsSignIns(pub(super) usize);
+
 /// What one sign-in to Bedrock does to a machine's config. One runs at a
 /// time on a machine, so what is unsettled there is its own.
 pub(super) struct Setting {
@@ -194,17 +200,9 @@ impl Auths {
         })
     }
 
-    /// Whether Bedrock's AWS login was made on `machine` since a turn last
-    /// failed for want of it.
-    pub(crate) fn aws_signed_in_since(&self, machine: &MachineId) -> bool {
-        self.aws_signed_in_since.contains(machine)
-    }
-
-    /// A turn on `machine` failed for want of Bedrock's AWS login.
-    pub(crate) fn aws_refused(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        if self.aws_signed_in_since.remove(machine) {
-            cx.notify();
-        }
+    /// How often `machine`'s AWS login was made from here.
+    pub(crate) fn aws_sign_ins(&self, machine: &MachineId) -> AwsSignIns {
+        self.aws_sign_ins.get(machine).copied().unwrap_or_default()
     }
 
     /// `machine` connected: puts back what a sign-in to Bedrock lost with

@@ -217,6 +217,16 @@ fn an_expired_login_signs_in_again_as_it_was() {
     ui.fake().approve_login();
     wait_gone(&mut ui, "sign-in-card");
     assert_eq!(ui.fake().bedrock_entry(), Some(entry));
+
+    // Hours later, it expires again.
+    ui.fake().expire_aws();
+    ui.send("hello");
+    ui.click("sign-in-login");
+    ui.wait_until("the login's page", |window, _, _| {
+        is_visible(window, "sign-in-prompt")
+    });
+    ui.fake().approve_login();
+    wait_gone(&mut ui, "sign-in-card");
     ui.send("hello");
     ui.wait_for_session("the turn under way", |session| {
         session.state() == &RunState::NeedsAction

@@ -17,6 +17,7 @@ use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
 use crate::design::{space, TOOL};
 use crate::session_settings::{way_on, Availability, InstallNotice};
+use crate::sign_in::SignInSlot;
 
 /// What Continue sends.
 const CONTINUE: &str = "Continue";
@@ -47,6 +48,7 @@ impl SessionView {
         if let Some((_, SignIn::Needed)) = self.failed_agent(cx) {
             self.signed_out_turn = self.session.ended_turn().cloned();
         }
+        self.note_unauthenticated(cx);
         let runtime = self.settings.read(cx).runtime();
         if !matches!(self.session.state(), RunState::Failed(_)) || runtime.external().is_none() {
             self.failed_turn = None;
@@ -68,6 +70,24 @@ impl SessionView {
             _redraw: cx.observe(&notice, |_, _, cx| cx.notify()),
             notice,
         });
+    }
+
+    /// Notes the AWS sign-ins of when the last turn is first seen to have
+    /// failed for want of a sign-in, however it was heard of.
+    fn note_unauthenticated(&mut self, cx: &App) {
+        if !matches!(self.session.state(), RunState::Unauthenticated(_)) {
+            self.unauthenticated = None;
+            return;
+        }
+        let turn = self.session.ended_turn();
+        let noted = self.unauthenticated.as_ref();
+        if noted.is_some_and(|(noted, _)| noted.as_ref() == turn) {
+            return;
+        }
+        if let Some((auths, machine)) = self.sign_in.as_ref().map(SignInSlot::auths) {
+            let sign_ins = auths.read(cx).aws_sign_ins(machine);
+            self.unauthenticated = Some((turn.cloned(), sign_ins));
+        }
     }
 
     /// Why the last turn failed, if it did, with the button to go on.
@@ -168,23 +188,20 @@ impl SessionView {
     }
 
     /// The last turn failed: reads the sign-ins again, as a sign-out
-    /// elsewhere may be why, and marks its agent signed out, or its AWS
-    /// login expired, where the daemon says that is why.
+    /// elsewhere may be why, and marks its agent signed out where the
+    /// daemon says that is why.
     pub(super) fn refresh_sign_ins(&self, cx: &mut Context<'_, Self>) {
         let Some(slot) = &self.sign_in else {
             return;
         };
         slot.refresh(cx);
-        if !matches!(self.session.state(), RunState::Unauthenticated(_)) {
-            return;
-        }
-        if let Some(runtime) = self.session.engine().external() {
+        if let (RunState::Unauthenticated(_), Some(runtime)) =
+            (self.session.state(), self.session.engine().external())
+        {
             let (auths, machine) = slot.auths();
             auths.update(cx, |auths, cx| {
                 auths.agent_signed_out(machine, runtime, cx);
             });
-        } else {
-            slot.refused(self.session.auth(), cx);
         }
     }
 

@@ -31,8 +31,9 @@
 
 pub(crate) mod agents;
 mod bedrock;
+pub(crate) use bedrock::AwsSignIns;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
@@ -347,9 +348,8 @@ pub(crate) struct Auths {
     /// machine's config, to put back. It outlives the connection, which the
     /// change may have been lost with.
     unsettled: HashMap<MachineId, ProviderChange>,
-    /// The machines whose AWS login was made from here since a turn last
-    /// failed for want of it. The turn's session outlives the connection.
-    aws_signed_in_since: HashSet<MachineId>,
+    /// How often each machine's AWS login was made from here.
+    aws_sign_ins: HashMap<MachineId, AwsSignIns>,
 }
 
 impl EventEmitter<AuthsEvent> for Auths {}
@@ -360,7 +360,7 @@ impl Auths {
         Self {
             machines: Vec::new(),
             unsettled: HashMap::new(),
-            aws_signed_in_since: HashSet::new(),
+            aws_sign_ins: HashMap::new(),
         }
     }
 
@@ -1064,7 +1064,7 @@ impl Auths {
             entry.notes.insert(auth.clone(), note);
         }
         if result.is_ok() && ended.to_bedrock {
-            self.aws_signed_in_since.insert(machine.clone());
+            self.aws_sign_ins.entry(machine.clone()).or_default().0 += 1;
         }
         if result.is_err() {
             self.check_after(machine, &ended.of, cx);

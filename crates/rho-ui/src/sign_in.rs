@@ -24,13 +24,11 @@ use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{
-    is_aws_login, AuthKind, AuthStatus, AuthSummary, BedrockSetup, LoginPrompt, RunState,
-};
+use rho_ui_core::{is_aws_login, AuthKind, AuthStatus, AuthSummary, BedrockSetup, LoginPrompt};
 
 use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
-    auths::{login_page, opens_in_browser, Auths, Note},
+    auths::{login_page, opens_in_browser, Auths, AwsSignIns, Note},
     bedrock_form::{asks_region, BedrockForm},
     machines::MachineId,
     view_focus::guard_secret,
@@ -442,40 +440,21 @@ impl SignInSlot {
             .update(cx, |auths, cx| auths.refresh(&self.machine, cx));
     }
 
-    /// Whether the turn that ended in `state` failed for want of profile
-    /// `auth`'s login though rho counts it as signed in, as Bedrock's is
-    /// when the AWS CLI's session expired, and it wasn't made again since.
-    fn expired(&self, profile: &AuthSummary, state: &RunState, cx: &App) -> bool {
-        is_aws_login(profile)
-            && matches!(state, RunState::Unauthenticated(_))
-            && !self.auths.read(cx).aws_signed_in_since(&self.machine)
-    }
-
-    /// A turn failed for want of auth profile `auth`.
-    pub(crate) fn refused(&self, auth: Option<&str>, cx: &mut App) {
-        self.auths.update(cx, |auths, cx| {
-            let profile = auth.and_then(|auth| auths.profile(&self.machine, auth));
-            if profile.is_some_and(is_aws_login) {
-                auths.aws_refused(&self.machine, cx);
-            }
-        });
-    }
-
-    /// The card for auth profile `auth` of a session in `state`, while it
-    /// needs the user: signed out, its login expired, or signed in but not
-    /// checked, which the card says until dismissed, as the key or the
-    /// region may be wrong.
+    /// The card for auth profile `auth`, while it needs the user: signed
+    /// out, an AWS login not made since a turn failed for want of a sign-in
+    /// at `failed`, or signed in but not checked, which the card says until
+    /// dismissed, as the key or the region may be wrong.
     pub(crate) fn card(
         &self,
         auth: Option<&str>,
-        state: &RunState,
+        failed: Option<AwsSignIns>,
         cx: &App,
     ) -> Option<AnyElement> {
         let auths = self.auths.read(cx);
         let profile = auths.profile(&self.machine, auth?)?;
         let note = auths.note(&self.machine, &profile.auth).cloned();
         let unchecked = matches!(note, Some(Note::Unchecked(_)));
-        let expired = self.expired(profile, state, cx);
+        let expired = is_aws_login(profile) && failed == Some(auths.aws_sign_ins(&self.machine));
         if profile.status != AuthStatus::SignedOut && !unchecked && !expired {
             return None;
         }
