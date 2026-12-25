@@ -51,7 +51,7 @@ use self::{
     setting::{
         settings_of, typed_change, BoxText, Place, SettingInput, SettingRef, TextKind, Typed,
     },
-    shared_lines::{reset_lines, settles, Settles},
+    shared_lines::{offers_removal, reset_lines, settles, Settles},
 };
 use super::model_picker::{ModelPickers, ModelSelect};
 use super::shared_setup::later_words;
@@ -780,7 +780,7 @@ impl SettingsView {
 
     /// The control of number setting `spec`: its box, and beside it a
     /// checkbox for no cap if it takes that, or while the file sets one that
-    /// can be automatic, what resets it.
+    /// can be automatic, what resets it, unless its row removes an override.
     fn number_control(
         &self,
         spec: &SettingSpec,
@@ -829,8 +829,10 @@ impl SettingsView {
                         });
                     })
             });
-            let reset = (can_be_automatic && setting.is_set(cx))
-                .then(|| reset_button(&label, view.clone(), setting.clone()));
+            let resets = can_be_automatic
+                && setting.is_set(cx)
+                && !offers_removal(setting.shared.read(cx), &setting.scope, &setting.key);
+            let reset = resets.then(|| reset_button(&label, view.clone(), setting.clone()));
             match column {
                 Some(width) => v_flex()
                     .w(rems(width))

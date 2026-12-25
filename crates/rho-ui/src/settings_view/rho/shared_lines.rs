@@ -247,6 +247,13 @@ pub(super) fn lines(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> 
     lines
 }
 
+/// Whether [`lines`] offers to remove an override.
+pub(super) fn offers_removal(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> bool {
+    let lines = lines_of(shared, scope, key);
+    let mut answers = lines.iter().flat_map(|line| &line.answers);
+    answers.any(|answer| matches!(answer.does, Does::RemoveOverride(_)))
+}
+
 fn lines_of(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> Vec<Line> {
     let Some(row) = shared.row(key) else {
         return Vec::new();

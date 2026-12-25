@@ -1396,6 +1396,15 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     });
     ui.settle();
     shots_everywhere(&mut ui, "own", End::Bottom);
+    let mut shown = [false; 2];
+    ui.act(|window, _| {
+        shown = [
+            "Remove override: Compact target, node0",
+            "Reset Compact target…",
+        ]
+        .map(|label| window.try_find_by_label(label).is_some());
+    });
+    assert_eq!(shown, [true, false], "one button takes the number back");
     ui.click("reset");
     let asked = question(&mut ui);
     for change in ["threshold: 40% → Automatic", "target: 6% → Automatic"] {
