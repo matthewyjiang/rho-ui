@@ -59,7 +59,9 @@ use crate::{
 pub(crate) use notifications::PageNotifier;
 
 /// The fonts the page loads, from the server's `/fonts/`: its default UI
-/// and code fonts (`settings.rs`), in the styles rho-ui draws.
+/// and code fonts (`settings.rs`), in the styles rho-ui draws. A guest's
+/// page loads these alone: Rho takes no guest pack with another file in it
+/// (`scripts/package-guest.py`).
 const FONTS: [&str; 8] = [
     "NotoSans-Regular.ttf",
     "NotoSans-Bold.ttf",
@@ -70,6 +72,11 @@ const FONTS: [&str; 8] = [
     "JetBrainsMonoNerdFont-Italic.ttf",
     "JetBrainsMonoNerdFont-BoldItalic.ttf",
 ];
+
+/// The UI font's medium weight, for titles, which a guest sees in regular.
+/// It goes to GPUI after [`FONTS`]: semibold is as near to it as to bold,
+/// and GPUI takes the first of the two.
+const MEDIUM_FONT: &str = "NotoSans-Medium.ttf";
 
 /// The fonts GPUI's SVG renderer asks the assets for, in place of the
 /// system's, which a browser has none of: for a diagram's text. They are
@@ -117,7 +124,7 @@ pub(crate) fn main() {
     // A reload without the key must never try to restore an owner session.
     if window.location().pathname().expect("the page has a path") == "/guest" {
         let token = crate::guest::browser::take_token(&window);
-        run(async move |cx| {
+        run(FONTS, async move |cx| {
             cx.update(|cx| crate::guest::browser::open(token, cx));
         });
         return;
@@ -141,7 +148,7 @@ pub(crate) fn main() {
         },
         notifier,
     };
-    run(async move |cx| {
+    run(FONTS.into_iter().chain([MEDIUM_FONT]), async move |cx| {
         let (db, settings, custom, news) = shared_state(&server).await;
         cx.update(|cx| {
             notifications::init(cx);
@@ -156,7 +163,10 @@ pub(crate) fn main() {
     });
 }
 
-fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
+fn run(
+    fonts: impl IntoIterator<Item = &'static str> + 'static,
+    open: impl AsyncFnOnce(&mut AsyncApp) + 'static,
+) {
     gpui_kit::platform::single_threaded_web()
         .with_assets(Assets)
         .run(move |cx| {
@@ -167,7 +177,7 @@ fn run(open: impl AsyncFnOnce(&mut AsyncApp) + 'static) {
             #[cfg(feature = "browser-test")]
             seen::init(cx);
             cx.spawn(async move |cx: &mut AsyncApp| {
-                let fonts = load_fonts().await;
+                let fonts = load_fonts(fonts).await;
                 cx.update(|cx| {
                     if let Err(error) = cx.text_system().add_fonts(fonts) {
                         log::error!("rho-ui: the fonts didn't load: {error}");
@@ -342,10 +352,12 @@ fn reload_on_new_token(window: &web_sys::Window) {
     changed.forget(); // It listens for as long as the page is open.
 }
 
-/// [`FONTS`], asked for at once, each as the server sent it; one that didn't
-/// come is left out, and said in the browser's console.
-async fn load_fonts() -> Vec<Cow<'static, [u8]>> {
-    let loads = FONTS.map(async |font| (font, fetch(&format!("/fonts/{font}")).await));
+/// `files`, asked for at once, each as the server sent it, in their order;
+/// one that didn't come is left out, and said in the browser's console.
+async fn load_fonts(files: impl IntoIterator<Item = &'static str>) -> Vec<Cow<'static, [u8]>> {
+    let loads = files
+        .into_iter()
+        .map(async |font| (font, fetch(&format!("/fonts/{font}")).await));
     let mut fonts = Vec::new();
     for (font, loaded) in join_all(loads).await {
         match loaded {
