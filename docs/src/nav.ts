@@ -53,6 +53,7 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Steering a turn', slug: 'guide/steering' },
+      { label: 'Suggested next message', slug: 'guide/suggested-message' },
       { label: 'Edit, retry and branches', slug: 'guide/branches' },
       { label: 'Rewind', slug: 'guide/rewind' },
       { label: 'Questions with a timeout', slug: 'guide/questions' },

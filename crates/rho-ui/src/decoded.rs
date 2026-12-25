@@ -23,7 +23,7 @@ use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::{h_flex, tooltip::Tooltip, Icon};
 use gpui_kit::{
     canvas, div, img, AnyElement, App, AppContext as _, Asset, Bounds, Context, Corners, ElementId,
-    Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, Img, InteractiveElement as _,
+    Entity, Global, Image, ImageCacheError, ImageFormat, ImageSource, InteractiveElement as _,
     IntoElement, ObjectFit, ParentElement as _, Pixels, Render, RenderImage, SharedString,
     SharedUri, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription,
     SvgRenderer, Task, Window,
@@ -421,7 +421,7 @@ pub(crate) fn or_broken(image: &Arc<Image>) -> impl IntoElement {
 }
 
 /// What shows over the room of a picture that doesn't decode.
-fn broken() -> AnyElement {
+pub(crate) fn broken() -> AnyElement {
     h_flex()
         .id("picture-broken")
         .test_support()
@@ -437,6 +437,7 @@ fn broken() -> AnyElement {
 /// nothing that only observes them, such as the right panel.
 struct Playing {
     image: Arc<RenderImage>,
+    shape: Shape,
     frame: usize,
     /// When `frame` was due, unless it rests.
     since: Option<Instant>,
@@ -491,10 +492,11 @@ impl Playing {
             }
         }
         let (image, frame) = (Arc::clone(&self.image), self.frame);
-        let fitted = ObjectFit::Contain.get_bounds(bounds, image.size(frame));
+        let fitted = self.shape.fit.get_bounds(bounds, image.size(frame));
+        let corners = Corners::all(self.shape.radius);
         // It fails only where GPUI has no room for the picture, and then as
         // `img` does: it isn't there.
-        let _ = window.paint_image(bounds, fitted, Corners::default(), image, frame, false);
+        let _ = window.paint_image(bounds, fitted, corners, image, frame, false);
     }
 }
 
@@ -511,14 +513,32 @@ impl Render for Playing {
     }
 }
 
-/// `image` over the room its parent gives, as GPUI's `img` with `style`; an
-/// animated one plays there instead, fitted into it whatever its `style`.
+/// How a picture takes the room it is given.
+pub(crate) struct Shape {
+    pub(crate) fit: ObjectFit,
+    /// Of the corners.
+    pub(crate) radius: Pixels,
+}
+
+impl Default for Shape {
+    /// All of it, with its own corners.
+    fn default() -> Self {
+        Self {
+            fit: ObjectFit::Contain,
+            radius: Pixels::ZERO,
+        }
+    }
+}
+
+/// `image` over the room its parent gives, in `shape`; an animated one
+/// plays. One that doesn't decode shows `fallback`.
 ///
 /// An `img` with an ID would play too, but draws its view at every frame of
 /// the display, also while it is out of sight.
 pub(crate) fn playing(
     image: &Arc<Image>,
-    style: impl FnOnce(Img) -> Img + 'static,
+    shape: Shape,
+    fallback: impl Fn() -> AnyElement + 'static,
 ) -> impl IntoElement {
     let image = Arc::clone(image);
     canvas(
@@ -526,9 +546,12 @@ pub(crate) fn playing(
             let mut picture = match show(&image, window, cx) {
                 Some(Ok(drawn)) if drawn.frame_count() > 1 => {
                     let key = ("playing-picture", image.id()).into();
-                    kept_playing(key, drawn, window, cx).into_any_element()
+                    kept_playing(key, drawn, shape, window, cx).into_any_element()
                 }
-                _ => style(img(source(&image)).with_fallback(broken))
+                _ => img(source(&image))
+                    .with_fallback(fallback)
+                    .object_fit(shape.fit)
+                    .rounded(shape.radius)
                     .size_full()
                     .into_any_element(),
             };
@@ -545,6 +568,7 @@ pub(crate) fn playing(
 fn kept_playing(
     key: ElementId,
     image: Arc<RenderImage>,
+    shape: Shape,
     window: &mut Window,
     cx: &mut App,
 ) -> Entity<Playing> {
@@ -553,11 +577,13 @@ fn kept_playing(
             let playing = kept.unwrap_or_else(|| {
                 cx.new(|_| Playing {
                     image,
+                    shape: Shape::default(),
                     frame: 0,
                     since: None,
                     next: None,
                 })
             });
+            playing.update(cx, |playing, _| playing.shape = shape);
             (playing.clone(), playing)
         })
     })

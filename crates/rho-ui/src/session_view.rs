@@ -551,8 +551,6 @@ pub(crate) struct SessionView {
     reported: Option<LiveSession>,
     /// The kind of session the added directories are worded for.
     kind: Kind,
-    /// What the empty composer reads, for the session's kind and runtime.
-    hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
     /// The refused model switch whose error shows, with the error: a
@@ -696,6 +694,7 @@ impl SessionView {
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
+            surfaces: Surfaces::new(cwd.clone(), workspace.table().clone()),
             daemon,
             session,
             cwd,
@@ -739,12 +738,10 @@ impl SessionView {
             waits: Waits::Unseen,
             reported: None,
             kind: Kind::Session,
-            hint: Kind::Session.placeholder().into(),
             error: None,
             refused_switch: None,
             failed_turn: None,
             signed_out_turn: None,
-            surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             quote: QuoteOffer::None,
             held_rows: Rc::default(),
@@ -3231,6 +3228,16 @@ impl SessionView {
         });
     }
 
+    /// The session's suggested next message, unless a question or a message
+    /// waits, which goes first.
+    fn suggestion(&self) -> Option<SharedString> {
+        let waits = !self.session.inputs().is_empty()
+            || self.session.held().is_some()
+            || self.session.pending_steers().next().is_some();
+        let suggestion = self.session.suggestion().filter(|_| !waits)?;
+        Some(suggestion.to_owned().into())
+    }
+
     /// Has the transcript find its paths in the session's added
     /// directories too, as the session lists them: before it syncs, so its
     /// first checks look there.
@@ -3253,11 +3260,8 @@ impl SessionView {
         let hint = self
             .follow_up_hint()
             .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()).into());
-        if hint != self.hint {
-            self.hint = hint.clone();
-            let input = self.composer.read(cx).input().clone();
-            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
-        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_hint(hint, window, cx));
     }
 
     /// Paths the transcript names turned out to be files, or a link was
@@ -3832,6 +3836,7 @@ impl SessionView {
                     .status(self.mcp.clone())
                     .usage(Some(self.usage_ring(cx)))
                     .refused(self.send_refusal(cx))
+                    .suggestion(self.suggestion())
                     .on_machine(&self.cwd.machine),
                 ),
         )

@@ -419,8 +419,8 @@ impl DraftView {
                 .cloned()
                 .map(|folder| WorkspaceRef::new(workspaces, &folder, cx)),
             Kind::Lead => {
-                input.update(cx, |input, cx| {
-                    input.set_placeholder(Kind::Lead.placeholder(), window, cx);
+                composer.update(cx, |composer, cx| {
+                    composer.set_hint(Kind::Lead.placeholder().into(), window, cx);
                 });
                 None
             }
@@ -1396,8 +1396,8 @@ impl DraftView {
         self.runtime = runtime;
         if self.kind == Kind::Session {
             let hint = SharedString::from(self.kind.placeholder_on(runtime.external()));
-            let input = self.composer.read(cx).input().clone();
-            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
+            self.composer
+                .update(cx, |composer, cx| composer.set_hint(hint, window, cx));
         }
     }
 

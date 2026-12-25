@@ -2744,14 +2744,14 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
+        title: None,
+        agent: None,
+        engine: None,
         worktree: session.worktree.clone(),
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.subagent),
-        agent: None,
-        engine: None,
-        title: None,
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),

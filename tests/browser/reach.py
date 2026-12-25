@@ -94,10 +94,12 @@ class Reach:
             tried = set()
             while out := sorted(past(edge).keys() - tried):
                 tried.add(out[0])
-                turned.append(self._beside(out[0]))
-                self.page.scroll(turned[-1], **way)
-                self.page.frame()
-                looked_at |= self._still().keys()
+                for spot in [self._beside, self._around]:
+                    if out[0] in past(edge):
+                        turned.append(spot(out[0]))
+                        self.page.scroll(turned[-1], **way)
+                        self.page.frame()
+                        looked_at |= self._still().keys()
             stuck |= past(edge)
         # Back to where lists begin, for the step after this.
         for box in turned:
@@ -114,6 +116,19 @@ class Reach:
             left, top, right, bottom = e["box"]
             return len(os.path.commonprefix([path, tuple(e["path"])])), (right - left) * (bottom - top)
 
-        left, top, right, bottom = max((e for e in self.page.seen()["elements"] if e["visible"]), key=near)["box"]
+        return self._in_window(max((e for e in self.page.seen()["elements"] if e["visible"]), key=near))
+
+    def _around(self, path):
+        """The part in the window of the innermost element that `path` stands
+        in. For where `_beside` finds one that a dialog cuts off: the middle of
+        what is left of it in the window may be below the dialog."""
+        def holds(e):
+            return e["visible"] and len(e["path"]) < len(path) and tuple(e["path"]) == path[:len(e["path"])]
+
+        around = filter(holds, self.page.seen()["elements"])
+        return self._in_window(max(around, key=lambda e: len(e["path"]), default={"box": (0, 0, *self._size())}))
+
+    def _in_window(self, element):
+        left, top, right, bottom = element["box"]
         width, height = self._size()
         return max(left, 0), max(top, 0), min(right, width), min(bottom, height)

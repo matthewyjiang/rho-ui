@@ -486,6 +486,7 @@ mod skills;
 pub use skills::{SkillMethods, SkillPlace};
 mod started;
 mod steers;
+mod suggestion;
 pub mod surface;
 mod tally;
 mod tree;
@@ -2231,6 +2232,9 @@ impl FakeDaemon {
             updated_at: 0,
             error: None,
             queue: None,
+            title: None,
+            agent: None,
+            engine: None,
             live: None,
             worktree: None,
             worktree_stale: false,
@@ -2238,9 +2242,6 @@ impl FakeDaemon {
             child: (kind == JobKind::Subagent).then(|| ChildInfo::new(ChildRole::WorkflowNode)),
             seen: rho_protocol::SessionSeen::default(),
             prompted_by: None,
-            agent: None,
-            engine: None,
-            title: None,
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
@@ -3049,6 +3050,8 @@ struct FakeSession {
     tree: tree::FakeTree,
     /// Its browser, as its latest `browser` event said, once it has one.
     browser: Option<rho_protocol::SessionBrowser>,
+    /// The next message it suggests, while it does.
+    suggestion: Option<String>,
 }
 
 impl FakeSession {
@@ -3146,6 +3149,7 @@ impl FakeSession {
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
             browser: None,
+            suggestion: None,
         }
     }
 
@@ -3264,12 +3268,9 @@ impl FakeSession {
                 ..
             })
         );
-        // The browser as it is now, just before the trailing activity,
-        // as rho replays it, in a tail too.
-        if let Some(browser) = &self.browser {
-            let event = SessionEvent::Browser {
-                browser: Box::new(browser.clone()),
-            };
+        // The browser and the suggestion as they are now, just before the
+        // trailing activity, as rho replays them, in a tail too.
+        for event in self.standing() {
             let at = replayed.len() - usize::from(ends_with_activity);
             replayed.insert(at, StreamEvent::new(Seq(0), event));
         }
@@ -3443,6 +3444,7 @@ impl FakeSession {
             | SessionEvent::StartedSessionsSource(_)
             | SessionEvent::Engine { .. }
             | SessionEvent::Browser { .. }
+            | SessionEvent::Suggestion { .. }
             | SessionEvent::MarkChanged { .. } => Replayed::Never,
             _ => Replayed::Always,
         }
@@ -3588,12 +3590,23 @@ impl FakeSession {
     /// session's activity turns active, as rho sends them.
     fn state(&mut self, state: JobState) {
         if state.in_progress() && !self.state.in_progress() {
+            self.suggest(None);
             self.publish(SessionEvent::Activity {
                 state: SessionActivity::Active,
             });
         }
         let turn = self.turn.as_ref().map(|turn| turn.id.clone());
         self.publish(SessionEvent::State { state, turn });
+    }
+
+    /// Its browser and the message it suggests, as their events say them.
+    fn standing(&self) -> impl Iterator<Item = SessionEvent> {
+        let browser = self.browser.clone().map(|browser| SessionEvent::Browser {
+            browser: Box::new(browser),
+        });
+        let suggestion = self.suggestion.clone();
+        let suggestion = suggestion.map(|text| SessionEvent::Suggestion { text: Some(text) });
+        browser.into_iter().chain(suggestion)
     }
 
     fn say(&mut self, message: &str, text: &str) {
