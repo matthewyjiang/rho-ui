@@ -470,10 +470,10 @@ impl SharedSetup {
     }
 
     /// Forgets what the last run left, once the person turns the switch, but
-    /// for what a machine may still do.
+    /// for the machines that didn't answer, until they are read.
     pub(crate) fn forget_leftovers(&mut self, cx: &mut Context<'_, Self>) {
-        let may_still = |left: &Leftover| matches!(left, Leftover::NoAnswer { .. });
-        self.leftovers.retain(may_still);
+        let is_unanswered = |left: &Leftover| matches!(left, Leftover::NoAnswer { .. });
+        self.leftovers.retain(is_unanswered);
         cx.notify();
     }
 
@@ -652,10 +652,7 @@ impl SharedSetup {
         };
         let daemons = self.daemons_in_time(cx);
         let syncing = self.overview(cx).syncing().into_iter();
-        let synced_before: BTreeSet<MachineId> =
-            syncing.filter_map(|syncing| syncing.machine).collect();
-        self.joining = synced_before.clone();
-        self.joining.extend(machines.iter().cloned());
+        self.joining = syncing.filter_map(|syncing| syncing.machine).collect();
         let joining = machines.to_vec();
         self.run = Some(Run::Sync);
         self.leftovers.clear();
@@ -666,12 +663,12 @@ impl SharedSetup {
             let silent: Vec<MachineId> = missed.map(|(machine, _)| machine.clone()).collect();
             let _ = this.update(cx, |this, cx| {
                 let is_settled = synced.is_ok();
+                if synced.as_ref().map_or_else(|not| not.asked, |_| true) {
+                    this.joining.extend(joining.iter().cloned());
+                }
                 match synced {
                     Ok(unfinished) => this.unfinished = unfinished,
                     Err(not) => {
-                        if !not.asked {
-                            this.joining = synced_before;
-                        }
                         this.leftovers = vec![match not.why {
                             WhyNot::Changed => Leftover::Changed,
                             WhyNot::Failed { machine, error } => Leftover::Failed {
@@ -683,14 +680,6 @@ impl SharedSetup {
                 }
                 if !silent.is_empty() {
                     let over_with = is_settled.then_some(joining);
-                    // A change that one didn't answer stands so on all, but
-                    // the others only lack it.
-                    let unanswered = Left::Refused(Refusal::Failed(DaemonError::NoAnswer));
-                    for unfinished in &mut this.unfinished {
-                        if unfinished.left == unanswered && !silent.contains(&unfinished.machine) {
-                            unfinished.left = Left::Pending(Pending::NotThere);
-                        }
-                    }
                     // Nobody knows if it did what it was asked, so nothing
                     // is said to have failed.
                     this.leftovers = vec![Leftover::SyncUnfinished { silent, over_with }];

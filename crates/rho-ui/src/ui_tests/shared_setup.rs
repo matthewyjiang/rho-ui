@@ -1237,7 +1237,7 @@ fn a_refused_restore_that_hangs_put_nothing_back() {
 }
 
 /// A refused stop leaves nothing that may still happen, and nobody knows
-/// whether the machine syncs. Turning the switch on doesn't make it known.
+/// whether the machine syncs.
 #[test]
 fn a_refused_stop_that_hangs_only_did_not_answer() {
     let mut ui = refuse_and_hang("shared-setup-refused-stop", "experimental-sync");
