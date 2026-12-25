@@ -38,13 +38,14 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter, Img,
+    div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use rho_ui_core::{ForgeFetchError, Host, HostFile};
 
+use crate::decoded::Shape;
 use crate::design::{space, HOVER_OPACITY};
 use crate::{
     attachments::{ImagePreview, IN_PAGE},
@@ -876,13 +877,9 @@ impl Slot {
             .update(cx, |pictures, cx| pictures.load(self.entry, &self.src, cx))
     }
 
-    /// The picture, read as `preview`, over the room its parent gives, as
-    /// GPUI's `img` with `style`. If it doesn't decode, it fails.
-    pub(crate) fn image(
-        self,
-        preview: &ImagePreview,
-        style: impl FnOnce(Img) -> Img + 'static,
-    ) -> impl IntoElement {
+    /// The picture, read as `preview`, over the room its parent gives, in
+    /// `shape`. If it doesn't decode, it fails.
+    pub(crate) fn image(self, preview: &ImagePreview, shape: Shape) -> impl IntoElement {
         let image = preview.image();
         decoded::near(move |window, cx| {
             if decoded::fails(&image, window, cx) {
@@ -892,7 +889,7 @@ impl Slot {
                         .update(cx, |it, cx| it.refuse(self.entry, &self.src, cx));
                 });
             }
-            decoded::playing(&image, style).into_any_element()
+            decoded::playing(&image, shape, decoded::broken).into_any_element()
         })
         .size_full()
     }
@@ -1156,7 +1153,7 @@ impl Plugin {
                     .aspect_ratio(aspect)
                     .rounded(theme.radius)
                     .overflow_hidden()
-                    .child(slot.image(&preview, |img| img));
+                    .child(slot.image(&preview, Shape::default()));
                 row.child(div().w_full().max_w(widest).child(lightbox::opens(
                     "picture",
                     &preview,

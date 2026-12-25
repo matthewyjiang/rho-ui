@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
-    ElementId, FocusHandle, Img, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point,
     Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
     StyledImage as _, Window,
@@ -28,7 +28,7 @@ use gpui_kit::{
 
 use self::drawing::{Drawing, Sharp};
 use crate::attachments::ImagePreview;
-use crate::decoded;
+use crate::decoded::{self, Shape};
 use crate::design::{space, TOOL};
 use crate::download;
 use crate::keys::{in_page, main_modifier};
@@ -338,12 +338,15 @@ impl Lightbox {
             (stage.width - shown.width) / 2. + self.offset.x,
             (stage.height - shown.height) / 2. + self.offset.y,
         );
-        let filled = |img: Img| img.size_full().object_fit(ObjectFit::Fill);
         let picture = match self.picture.clone() {
-            Picture::Image(image) => decoded::playing(&image.image(), filled).into_any_element(),
-            Picture::Drawing(drawing) => {
-                filled(img(self.drawn(&drawing, shown, window, cx))).into_any_element()
+            Picture::Image(image) => {
+                decoded::playing(&image.image(), Shape::default(), decoded::broken)
+                    .into_any_element()
             }
+            Picture::Drawing(drawing) => img(self.drawn(&drawing, shown, window, cx))
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .into_any_element(),
         };
         div()
             .id("lightbox-picture")

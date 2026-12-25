@@ -267,3 +267,68 @@ fn an_image_stays_within_a_centered_column() {
         is_visible(window, "lightbox-picture")
     });
 }
+
+/// An animated image fills its box with `cover`, as a still one does.
+#[test]
+fn an_animated_image_covers_its_box() {
+    let mut board = Board::open("surface-pictures-gif");
+    std::fs::write(board.folder.join("plot.gif"), gif::red_then_blue()).expect("write the GIF");
+    board.show(
+        "ask",
+        &json!([{"id": "root", "component": "Image", "url": "plot.gif",
+            "variant": "header", "fit": "cover"}]),
+    );
+    board.ui.poll(
+        WAIT,
+        "the GIF",
+        |ui| {
+            ui.frame();
+            ui.cx.update(crate::decoded::test::count) > 0
+        },
+        Harness::labels_seen,
+    );
+    board.ui.settle();
+    let shown = board.ui.bounds_of(control("root"));
+    let left = gpui_kit::point(shown.left() + px(10.), shown.center().y);
+    assert_eq!(gif::frame(&mut board.ui, left), gif::Frame::Red);
+}
+
+/// A picture whose address the reader changes is forgotten, without another
+/// call, and read again if they change it back.
+#[test]
+fn a_picture_the_reader_leaves_is_forgotten() {
+    let mut board = Board::open("surface-pictures-bound");
+    std::fs::write(board.folder.join("a.png"), png(64, 32, RED)).expect("write the picture");
+    board.show(
+        "ask",
+        &json!([
+            {"id": "root", "component": "Column", "children": ["name", "shot"]},
+            {"id": "name", "component": "TextField", "label": "File", "value": {"@path": "/file"}},
+            {"id": "shot", "component": "Image", "url": {"@path": "/file"},
+                "variant": "largeFeature"},
+        ]),
+    );
+    board.ui.wait_until("the field", |window, _, _| {
+        is_visible(window, control("name"))
+    });
+    board.ui.act(|window, cx| {
+        window.click(control("name"), cx);
+        window.input("a.png", cx);
+    });
+    board.ui.wait_until("its picture", |window, _, _| {
+        shows(window, "shot", "picture")
+    });
+    let read = board.reads();
+    board.ui.act(|window, cx| window.input("x", cx));
+    board
+        .ui
+        .wait_until("that a.pngx isn't there", |window, _, _| {
+            shows(window, "shot", "picture-failed")
+        });
+    board.ui.act(|window, cx| window.press("backspace", cx));
+    board.ui.wait_until("the picture again", |window, _, _| {
+        shows(window, "shot", "picture")
+    });
+    // What isn't there is asked for too.
+    assert_eq!(board.reads() - read, 2);
+}

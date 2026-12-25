@@ -9,7 +9,7 @@ const BLUE: [u8; 4] = [0, 0, 255, 255];
 
 /// A GIF of a red frame with no delay, which shows for 100 ms, and a blue
 /// one of 200 ms.
-fn red_then_blue() -> Vec<u8> {
+pub(super) fn red_then_blue() -> Vec<u8> {
     let picture = |color, delay| {
         let pixels = image::RgbaImage::from_pixel(320, 160, image::Rgba(color));
         let delay = image::Delay::from_numer_denom_ms(delay, 1);
@@ -31,13 +31,13 @@ fn pass(ui: &mut Harness, time: u64) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Frame {
+pub(super) enum Frame {
     Red,
     Blue,
 }
 
 /// The frame of the GIF that shows at `at`.
-fn frame(ui: &mut Harness, at: Point<Pixels>) -> Frame {
+pub(super) fn frame(ui: &mut Harness, at: Point<Pixels>) -> Frame {
     let scale = ui
         .cx
         .update_window(ui.window, |_, window, _| window.scale_factor())

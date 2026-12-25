@@ -17,11 +17,10 @@ use gpui_kit::component::{
     avatar::Avatar, button::Button, h_flex, spinner::Spinner, tooltip::Tooltip, ActiveTheme as _,
     Icon, Sizable as _,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, relative, rems, AnyElement, App, Div, Img, InteractiveElement as _, IntoElement,
-    ObjectFit, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
-    Styled as _, StyledImage as _, Window,
+    div, px, relative, rems, size, AnyElement, App, Div, InteractiveElement as _, IntoElement,
+    ObjectFit, ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 use rho_ui_core::{
     surface::{Align, ImageFit, ImageSize, Media, MediaKind},
@@ -30,9 +29,10 @@ use rho_ui_core::{
 
 use super::{emit, render::Canvas, Handle, Part, SurfaceEvent, SurfacePanel};
 use crate::attachments::{ImagePreview, Preview};
+use crate::decoded::{self, Shape};
 use crate::design::space;
 use crate::pictures::{self, Load, Slot};
-use crate::{decoded, lightbox, web_link};
+use crate::{lightbox, web_link};
 
 /// The pictures a panel's images show from `data:` URLs, decoded once
 /// each, by URL; `None` for a URL that holds no picture this app draws.
@@ -120,7 +120,8 @@ impl SurfacePanel {
                 in_dialog: canvas.in_dialog,
             };
             if let Some(preview) = self.embedded.get(&media.url) {
-                let image = |style| decoded::playing(&preview.image(), style);
+                let shape = look.shape(cx);
+                let image = decoded::playing(&preview.image(), shape, decoded::broken);
                 return look.frame(look.read(preview, image, cx));
             }
             if file.is_some() {
@@ -147,7 +148,10 @@ impl RenderOnce for FromFile {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self { slot, look } = self;
         let shown = match slot.load(cx) {
-            Load::Read(preview) => look.read(&preview, |style| slot.image(&preview, style), cx),
+            Load::Read(preview) => {
+                let image = slot.image(&preview, look.shape(cx));
+                look.read(&preview, image, cx)
+            }
             Load::Reading | Load::Held(_) => look.reading(cx),
             Load::Failed(why) => look.failed(why, cx),
             Load::Unread(why) => slot
@@ -208,74 +212,89 @@ impl Look {
         matches!(self.size, ImageSize::Icon | ImageSize::Avatar)
     }
 
+    /// How its picture takes the room that `read` gives it.
+    fn shape(&self, cx: &App) -> Shape {
+        Shape {
+            fit: match self.fit {
+                ImageFit::Cover => ObjectFit::Cover,
+                ImageFit::None => ObjectFit::None,
+                ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => ObjectFit::Contain,
+            },
+            radius: cx.theme().radius,
+        }
+    }
+
     /// The image's box, around what one of the methods below draws.
     fn frame(&self, shown: AnyElement) -> AnyElement {
-        div()
+        let frame = div()
             .id(self.id.clone())
             .test_support()
             .aria_label(self.name.clone())
             .flex_shrink_0()
-            .when(self.size != ImageSize::Avatar, |frame| {
-                frame.w(rems(self.room().width)).max_w_full()
-            })
-            .child(shown)
+            .child(shown);
+        if self.size == ImageSize::Avatar {
+            // As wide as Kit's avatar, so that a click beside it does nothing.
+            return h_flex().child(frame).into_any_element();
+        }
+        frame
+            .w(rems(self.room().width))
+            .max_w_full()
             .into_any_element()
     }
 
-    /// The picture `preview`, which `image` draws as GPUI's `img` over the
-    /// room it is given, in the style it is given. A click enlarges it, but
-    /// in a dialog, over which the lightbox can't open.
-    fn read<E: IntoElement>(
-        &self,
-        preview: &ImagePreview,
-        image: impl FnOnce(Box<dyn FnOnce(Img) -> Img>) -> E,
-        cx: &App,
-    ) -> AnyElement {
+    /// The picture `preview`, which `image` draws over the room it is given.
+    /// A click enlarges it, but in a dialog, over which the lightbox can't
+    /// open.
+    fn read(&self, preview: &ImagePreview, image: impl IntoElement, cx: &App) -> AnyElement {
         if self.size == ImageSize::Avatar {
-            return Avatar::new()
+            let avatar = Avatar::new()
                 .small()
                 .name(self.name.clone())
-                .src(decoded::source(&preview.image()))
-                .into_any_element();
+                .src(decoded::source(&preview.image()));
+            return self.said(avatar);
         }
         let room = self.room();
         let (width, height) = pictures::sides(preview.pixels());
         let aspect = width / height;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "a picture is sized from its own pixels"
+        )]
+        let own = size(px(width), px(height));
         // A2UI's default is `fill`, which stretches a picture out of
         // proportion: it shows as `scaleDown`, and so does `contain`, which
         // blurs a small one.
-        let (fit, place, shown) = match self.fit {
-            ImageFit::Cover => (ObjectFit::Cover, div().w_full(), room.full()),
-            ImageFit::None => (ObjectFit::None, div().w_full(), room.full()),
-            ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "a picture is sized from its own pixels"
-                )]
-                let own = px(width);
-                (
-                    ObjectFit::Contain,
-                    div().w(relative((aspect / room.aspect).min(1.))).max_w(own),
-                    div().w_full().aspect_ratio(aspect),
-                )
-            }
+        let (place, shown) = match self.fit {
+            ImageFit::Cover => (div().w_full(), room.full()),
+            // Cut off where the room ends.
+            ImageFit::None => (
+                div().w_full().max_w(own.width),
+                div()
+                    .w_full()
+                    .h(own.height)
+                    .max_h(rems(room.width / room.aspect)),
+            ),
+            ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => (
+                div()
+                    .w(relative((aspect / room.aspect).min(1.)))
+                    .max_w(own.width),
+                div().w_full().aspect_ratio(aspect),
+            ),
         };
-        let radius = cx.theme().radius;
-        let style = Box::new(move |img: Img| img.rounded(radius).object_fit(fit));
-        let shown = shown.relative().overflow_hidden().child(image(style));
+        let shown = shown.relative().overflow_hidden().child(image);
         let shown = if self.is_glyph() {
-            shown.into_any_element()
+            self.said(shown)
         } else {
             // A white screenshot has no edge of its own on a white page.
             let edge = div()
                 .absolute()
                 .inset_0()
-                .rounded(radius)
+                .rounded(cx.theme().radius)
                 .border_1()
                 .border_color(cx.theme().border);
             let shown = shown.child(edge);
             if self.in_dialog {
-                shown.into_any_element()
+                self.said(shown)
             } else {
                 lightbox::opens("picture", preview, self.name.clone(), shown)
                     .labelled(self.name.clone())
@@ -283,7 +302,21 @@ impl Look {
             }
         };
         aligned(room.full(), self.align)
+            .overflow_hidden()
             .child(place.child(shown))
+            .into_any_element()
+    }
+
+    /// `shown`, a picture that isn't a button, with its name for a screen
+    /// reader.
+    fn said(&self, shown: impl IntoElement) -> AnyElement {
+        div()
+            .id("picture")
+            .test_support()
+            .role(Role::Image)
+            .aria_label(self.name.clone())
+            .size_full()
+            .child(shown)
             .into_any_element()
     }
 
@@ -327,6 +360,7 @@ impl Look {
         div()
             .id("picture-failed")
             .test_support()
+            .role(Role::Image)
             .aria_label(label.clone())
             // Which picture it is, and all of a long reason.
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
