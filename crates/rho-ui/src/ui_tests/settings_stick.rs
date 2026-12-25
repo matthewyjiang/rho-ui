@@ -324,6 +324,76 @@ fn boxed(ui: &mut Harness, label: &str) -> Option<String> {
         .expect("window is open")
 }
 
+/// Presses step button `button` of the number box called `label`.
+fn press_step(ui: &mut Harness, label: &str, button: &'static str) {
+    ui.act(|window, cx| {
+        let at = window.find_by_label(label).bounds();
+        let center = window
+            .find_all(button)
+            .into_iter()
+            .map(|button| button.bounds().center())
+            .find(|center| at.contains(center))
+            .expect("the box has step buttons");
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    });
+}
+
+/// An empty number box, never set or emptied by hand, doesn't step: Kit
+/// would count it up from 1, which saves as the box loses the keyboard. One
+/// that holds a number does.
+#[test]
+fn an_empty_number_box_does_not_step() {
+    const KEY: &str = "compaction.compact_threshold_percent";
+    const LABEL: &str = "Compact at";
+    const OTHER: &str = "Concurrent agents";
+    let mut ui = Harness::start("settings-empty-number", Script::default());
+    // GPUI tells a field it lost the keyboard only in an active window.
+    ui.act(|window, _| window.activate_window());
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("agent", cx));
+    ui.wait_until("both number boxes", |window, _, _| {
+        [LABEL, OTHER].map(|label| window.try_find_by_label(label).is_some()) == [true, true]
+    });
+
+    // The other number saves after whatever leaving the empty box saves.
+    let step_empty = |ui: &mut Harness, other: u64| {
+        for _ in 0..2 {
+            press_step(ui, LABEL, "increment");
+            press_step(ui, LABEL, "decrement");
+            ui.act(|window, cx| window.press("up", cx));
+            ui.act(|window, cx| window.press("down", cx));
+        }
+        press_step(ui, LABEL, "increment");
+        assert_eq!(boxed(ui, LABEL).as_deref().unwrap_or_default(), "");
+        click_label(ui, OTHER);
+        retype(ui, &other.to_string());
+        ui.act(|window, cx| window.press("enter", cx));
+        ui.wait_for_daemon("the other number saved", |fake| {
+            fake.agent_setting("behavior.agent_concurrency") == Some(SettingValue::Integer(other))
+        });
+        assert_eq!(ui.fake().agent_setting(KEY), None);
+    };
+    step_empty(&mut ui, 20);
+    shots(&mut ui, "unset");
+
+    click_label(&mut ui, LABEL);
+    retype(&mut ui, "40");
+    press_step(&mut ui, LABEL, "increment");
+    ui.act(|window, cx| window.press("up", cx));
+    press_step(&mut ui, LABEL, "decrement");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the stepped number saved", |fake| {
+        fake.agent_setting(KEY) == Some(SettingValue::Integer(41))
+    });
+
+    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
+    ui.act(|window, cx| window.press("backspace", cx));
+    step_empty(&mut ui, 30);
+}
+
 const SHELL_PROBLEM: &str = "setting-tools.shell-problem";
 const TIMEOUT_PROBLEM: &str = "setting-tools.shell_timeout-problem";
 
