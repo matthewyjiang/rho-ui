@@ -27,7 +27,7 @@ use std::{
 use gpui_kit::{Context, SharedString, Task};
 use rho_ui_core::{
     AgentError, AgentsListResponse, Daemon, DaemonError, Enablement, HookEditError, HookEvent,
-    HookTrust, HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
+    HookWarning, HooksConfigGetResponse, HooksConfigScope, HooksListResponse, IfExists,
     InstructionsFileGetResponse, McpConfigGetResponse, McpListResponse, ModelPromptsListResponse,
     Plugin, PluginError, PluginInstallSource, PluginScope, PluginTarget, PluginUpdateOutcome,
     PluginsUpdateResponse, PromptTemplatesListResponse, SkillsListResponse,
@@ -162,9 +162,6 @@ struct MachineConfig {
     /// The read on its way, by its number, and the workspace it asks
     /// about. What was read stays until it answers.
     asking: Option<(u64, Option<PathBuf>)>,
-    /// How its sessions trusted their projects' hooks when it was last
-    /// asked, which the hooks listed go by.
-    read_with: Option<HookTrust>,
     /// The latest change to each plugin, by the workspace it was asked for.
     plugin_changes: Changes<PluginKey, Change>,
     /// The latest Update all, by the workspace it was asked for.
@@ -291,7 +288,6 @@ impl Configured {
             daemon,
             read: None,
             asking: None,
-            read_with: None,
             plugin_changes: Changes::default(),
             update_all: None,
             mcp_changes: Changes::default(),
@@ -354,7 +350,6 @@ impl Configured {
             return;
         };
         entry.asking = Some((ask, workspace.clone()));
-        entry.read_with = Some(entry.daemon.hook_trust());
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {

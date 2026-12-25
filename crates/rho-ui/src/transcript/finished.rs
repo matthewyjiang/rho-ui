@@ -67,7 +67,7 @@ impl Transcript {
                 items.any(|item| self.scroll.on_screen(item))
             };
             let mut after = prompt + 1..rows.end;
-            let working = if !self.scroll.is_scrolled_up(cx) {
+            let working = if !self.scroll.is_read(cx) {
                 Working::Folded
             } else if reads(prompt) && after.clone().any(reads) {
                 Working::Unsaid
@@ -95,7 +95,7 @@ impl Transcript {
             let items = self.items.borrow().of(prompt..prompt + 1);
             let in_view = self.scroll.down(items.end, cx) > Pixels::ZERO
                 && self.scroll.down(items.start, cx) < height;
-            if in_view && self.scroll.is_scrolled_up(cx) {
+            if in_view && self.scroll.is_read(cx) {
                 continue;
             }
             self.worked[turn] = Working::Kept;

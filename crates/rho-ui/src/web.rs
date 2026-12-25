@@ -267,7 +267,6 @@ async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut A
                 settings.unsaved = why.map(Into::into);
                 cx.set_global(settings);
             }),
-            Some(Some(SharedNews::HookTrust)) => cx.update(Settings::show_hook_trust),
             Some(Some(SharedNews::Themes(files))) => cx.update(|cx| themes::take_over(files, cx)),
             Some(Some(SharedNews::Garbled(why))) => {
                 log::error!("rho-ui: the server said something that doesn't read: {why}");

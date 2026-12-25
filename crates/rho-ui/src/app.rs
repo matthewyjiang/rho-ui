@@ -778,7 +778,10 @@ impl RhoApp {
             Self::follow_onboarding(&rho_settings, &auths, &installs, &machines, window, cx);
         let notifier = launch.notifier.clone();
         let (spaces, unsaved) = (workspaces.clone(), unsaved_files.clone());
-        let panel = cx.new(|cx| RightPanel::new(spaces, unsaved, prs.clone(), sidebar.clone(), cx));
+        let panel = cx.new(|cx| {
+            let (prs, sidebar) = (prs.clone(), sidebar.clone());
+            RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), cx)
+        });
         let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
@@ -1200,8 +1203,6 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         let info = daemon.info();
-        // Before any request opens a session.
-        cx.global::<Settings>().give_hook_trust(machine, daemon);
         // Its open sessions follow first: reattach's tasks are spawned
         // first, and the foreground executor runs them, sending their
         // attaches, before the requests below. Asked after those, an
@@ -1669,8 +1670,16 @@ impl RhoApp {
             DaemonEvent::AgentSettingsChanged(changed) => {
                 self.invalidate_limits(machine, cx);
                 SettingsSync::settings_changed(machine, &changed, cx);
-                self.rho_settings
-                    .update(cx, |settings, cx| settings.changed(machine, changed, cx));
+                let switched = self.rho_settings.update(cx, |settings, cx| {
+                    let before = settings.hook_switch(machine);
+                    settings.changed(machine, changed, cx);
+                    settings.hook_switch(machine) != before
+                });
+                if switched {
+                    // Which of a project's hooks run goes by it.
+                    self.configured
+                        .update(cx, |configured, cx| configured.reread(machine, cx));
+                }
             }
             DaemonEvent::SharedSetupChanged => SharedSetup::changed(machine, cx),
             DaemonEvent::LoginPrompt { login, prompt } => {
@@ -3078,9 +3087,9 @@ impl RhoApp {
     /// session before the attach is sent, so the events that follow the
     /// attach always have somewhere to go. While its machine connects, the
     /// draft waits, and [`Self::connected`] opens it. While rho's settings
-    /// are read there, it waits too where an agent is remembered: they say
-    /// whether the session starts on it. A draft asleep needs none until it
-    /// is shown ([`DraftView::wake`]).
+    /// are read there, it waits too: they say whether the session trusts its
+    /// project's hooks, and whether it starts on an agent remembered there. A
+    /// draft asleep needs none until it is shown ([`DraftView::wake`]).
     fn open_draft_session(
         &mut self,
         draft: &Entity<DraftView>,
@@ -3103,10 +3112,9 @@ impl RhoApp {
             });
             return;
         };
-        let reading = SetupAgents::of(&machine, cx).and_then(|_| {
-            self.rho_settings
-                .update(cx, |settings, _| settings.reading(&machine))
-        });
+        let reading = self
+            .rho_settings
+            .update(cx, |settings, _| settings.reading(&machine));
         if let Some(read) = reading {
             let draft = draft.downgrade();
             cx.spawn_in(window, async move |this, cx| {
@@ -3129,7 +3137,7 @@ impl RhoApp {
         let draft = draft.downgrade();
         // Read before the request goes: a change on its way reads as
         // outdated, and the draft opens another.
-        let hook_trust = daemon.hook_trust();
+        let hook_trust = self.rho_settings.read(cx).hook_switch(&machine).trust();
         cx.spawn_in(window, async move |this, cx| {
             let opened = match opening.open(&daemon, &cwd.path).await {
                 Ok((setup, dir)) => {
@@ -4443,18 +4451,9 @@ impl RhoApp {
                     settings.apply(cx);
                 }
             }),
-            // Machines added, removed or changed in the settings, and trust
-            // in projects' hooks, which another app may have changed.
+            // Machines added, removed or changed in the settings.
             cx.observe_global_in::<Settings>(window, |this, window, cx| {
-                // First, as it lets go of the daemon of a machine that moved.
                 this.sync_machines(window, cx);
-                for connection in &this.connections {
-                    if let Some(daemon) = &connection.daemon {
-                        cx.global::<Settings>()
-                            .give_hook_trust(&connection.machine, daemon);
-                    }
-                }
-                this.configured.update(cx, Configured::follow_hook_trust);
                 this.tell_unsaved(window, cx);
             }),
             // The UI scale sets the top row's height, which the traffic

@@ -48,9 +48,9 @@ use rho_protocol::{
     SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
     SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
     SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
-    SessionPromptParams, SessionRenameParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    SessionPromptParams, SessionRenameParams, SessionStartedInheritParams, SessionSteerParams,
+    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel,
+    SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -380,6 +380,9 @@ impl From<ClientError> for DaemonError {
             ClientError::Rpc { error, .. } => match error.error_code() {
                 Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => Self::Busy(error.message),
                 Some(ErrorCode::LoginBusy) => Self::LoginBusy(error.message),
+                Some(ErrorCode::ProjectTrustMismatch) => {
+                    Self::Refused(hook_trust::OTHER_TRUST.to_owned())
+                }
                 Some(ErrorCode::ConfigConflict) => Self::Conflict(error.message),
                 Some(ErrorCode::DaemonStopping) => Self::Stopping(error.message),
                 Some(ErrorCode::HandoffFailed) => Self::HandoffFailed(error.message),
@@ -631,6 +634,13 @@ impl DaemonInfo {
     /// ([`Daemon::leads_run_on_claude_code`]).
     pub fn runs_agents_on_runtimes(&self) -> bool {
         self.features.contains(&DaemonFeature::AgentRuntimes)
+    }
+
+    /// Whether child sessions inherit the choice live and changes apply
+    /// even during a turn (`started_sessions_inherit`).
+    pub fn inherits_started_sessions(&self) -> bool {
+        self.features
+            .contains(&DaemonFeature::StartedSessionsInherit)
     }
 
     /// Whether it takes [`StartedSessionChange::Reasoning`]
@@ -1085,9 +1095,6 @@ pub struct Daemon {
     /// What every request that carries an environment sends, which rho
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
-    /// Whether the sessions it opens trust their projects' hooks, unless
-    /// `environment` says.
-    trusts_hooks: hook_trust::Choice,
     link: Option<Link>,
     /// The WebSocket under a daemon reached over its bridge.
     #[cfg(not(target_family = "wasm"))]
@@ -1315,6 +1322,7 @@ pub(crate) async fn handshake(
             MACHINE_DEADLINE,
         ),
     };
+    let options = options.with_hooks_setting();
     let (handshake, io) = Client::handshake_with_io_options(stream, hello, options);
     exec::spawn_io(io);
     match exec::within(deadline, handshake).await {
@@ -1406,7 +1414,6 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         client,
         info: Arc::new(info),
         environment,
-        trusts_hooks: hook_trust::Choice::default(),
         link: machine.link,
         #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
@@ -2124,7 +2131,7 @@ impl Daemon {
             session: id.to_wire(),
             content,
             timeout_ms: None,
-            environment: self.session_environment(),
+            environment: self.prompt_environment(),
             grant: None,
             idempotency_key: Some(key.0.clone()),
             author: rho_protocol::PromptAuthor::Person,
@@ -2156,7 +2163,11 @@ impl Daemon {
         key: &PromptKey,
     ) -> Result<TurnId, DaemonError> {
         let params = self.prompt_params(id, prompt.to_wire(), key);
-        let response = self.send_prompt(&params).await.map_err(message_error)?;
+        let response = self
+            .client
+            .request::<methods::SessionPrompt>(&params)
+            .await
+            .map_err(message_error)?;
         Ok(TurnId::from_wire(&response.turn))
     }
 
@@ -2381,9 +2392,8 @@ impl Daemon {
     /// session control open with, returning the session's own settings,
     /// which stay as they are. The session hears of the new choice as an
     /// event, which [`crate::Session::started_session_defaults`] follows.
-    /// While a turn runs, the daemon applies the change, and answers, once
-    /// the turn ends: the sessions that turn starts meanwhile open with the
-    /// choice as it was.
+    /// A daemon without [`DaemonInfo::inherits_started_sessions`] waits
+    /// until a running turn ends to apply the change and answer.
     ///
     /// # Errors
     ///
@@ -2396,6 +2406,22 @@ impl Daemon {
         change: StartedSessionChange,
     ) -> Result<SessionOptions, DaemonError> {
         self.configure(id, change.into_wire()).await
+    }
+
+    /// Removes the override of the choice for children of `id`. The
+    /// session reports the inherited choice and its source as events.
+    ///
+    /// # Errors
+    ///
+    /// Fails without a local starter, if the daemon can't resolve its
+    /// choice, doesn't support inheritance, or the connection is gone.
+    pub async fn inherit_started_sessions(&self, id: &SessionId) -> Result<(), DaemonError> {
+        self.client
+            .request::<methods::SessionStartedInherit>(&SessionStartedInheritParams {
+                session: id.to_wire(),
+            })
+            .await?;
+        Ok(())
     }
 
     /// Replaces the options session `id`'s agent opens it with, such as

@@ -18,7 +18,7 @@ enum Away {
     Asleep,
     Stopped,
     Unreachable,
-    /// Rho UI doesn't have its settings for another reason, given if known.
+    /// Its settings can't be read now for another reason, given if known.
     Unread(Option<SharedString>),
 }
 

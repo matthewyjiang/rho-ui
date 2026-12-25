@@ -9,23 +9,23 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    v_flex, ActiveTheme as _, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, Anchor, AnyElement, App, ClickEvent, Hsla, InteractiveElement as _, IntoElement,
+    div, Anchor, AnyElement, App, ClickEvent, Context, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
     WeakEntity, Window,
 };
 use rho_ui_core::{
-    ModelChoice, ModelRef, PermissionMode, ReasoningLevel, StartedMode, StartedReasoning,
-    StartedSessionChange, StartedSessionDefaults,
+    ModelChoice, ModelRef, PermissionMode, ReasoningLevel, SessionId, StartedMode,
+    StartedReasoning, StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
 
 use super::install_notice::InstallRow;
 use super::model_list::{lane, ROW_INSET};
 use super::panel::{reasoning_id, reasoning_row, LevelChoice, LevelRow, Panel};
-use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings};
+use super::{choice_menu, Availability, Change, MenuChoice, SessionSettings, SettingsEvent};
 use crate::design::{space, CHROME};
 
 /// The first entry of the mode menu, and the mode's name while none is
@@ -35,7 +35,9 @@ const DEFAULT: &str = "Default";
 /// When a change to the choice applies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Applies {
-    /// At once, or no change is on its way.
+    /// A daemon with live inheritance, including while a turn runs.
+    NewChildren,
+    /// No change is on its way or the turn has ended.
     Now,
     /// When the session's turn under way ends: the sessions the turn starts
     /// until then open with the choice as it was.
@@ -44,6 +46,8 @@ pub(super) enum Applies {
 
 /// What the sessions a session starts open with, as the panel names it.
 pub(super) struct Shown {
+    pub(super) source: Option<Source>,
+    pub(super) awaiting_override: bool,
     pub(super) defaults: StartedSessionDefaults,
     /// Why their runtime can't run on the session's machine, in the
     /// daemon's words: each of them fails to start.
@@ -58,6 +62,108 @@ pub(super) struct Shown {
     /// Auto is chosen, and rho has no classifier model to run it with: each
     /// of them fails to start.
     pub(super) needs_classifier: bool,
+}
+
+/// A source the sidebar can't name is not a link.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) enum Source {
+    Inherited {
+        session: SessionId,
+        title: Option<SharedString>,
+    },
+    Overridden,
+}
+
+impl SessionSettings {
+    pub(crate) fn sync_source(
+        &mut self,
+        source: Option<&StartedSessionsSource>,
+        title: Option<SharedString>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let source = source.map(|source| {
+            if source.overridden {
+                Source::Overridden
+            } else {
+                Source::Inherited {
+                    session: source.session.clone(),
+                    title,
+                }
+            }
+        });
+        if self.started_source != source {
+            self.started_source = source;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn shown_source(&self) -> Option<Source> {
+        if !self.daemon.info().inherits_started_sessions() {
+            return None;
+        }
+        let source = self.started_source.as_ref()?;
+        Some(if self.changes.overriding() {
+            Source::Overridden
+        } else {
+            source.clone()
+        })
+    }
+}
+
+/// The source governs the model list and both controls below it.
+pub(super) fn source_row(
+    shown: &Shown,
+    availability: Availability,
+    settings: &WeakEntity<SessionSettings>,
+    cx: &App,
+) -> Option<impl IntoElement> {
+    let muted = cx.theme().muted_foreground;
+    let label = |text: &'static str| Label::new(text).text_xs().text_color(muted);
+    let row = h_flex().h_6().gap(space::PART);
+    let settings = settings.clone();
+    let row = match shown.source.clone()? {
+        Source::Overridden => row.justify_between().child(label("Overridden")).child(
+            Button::new("config-started-inherit")
+                .ghost()
+                .xsmall()
+                .text_color(muted)
+                .flex_shrink_0()
+                .label("Remove override")
+                .disabled(availability == Availability::Disabled || shown.awaiting_override)
+                .on_click(move |_, window, cx| {
+                    let _ =
+                        settings.update(cx, |this, cx| this.request(Change::Inherit, window, cx));
+                }),
+        ),
+        Source::Inherited {
+            session,
+            title: Some(title),
+        } => row.child(label("Inherited from").flex_shrink_0()).child(
+            Button::new("config-started-source")
+                .link()
+                .small()
+                .flex_shrink_1()
+                .min_w_0()
+                .label(title)
+                .on_click(move |_, _, cx| {
+                    let _ = settings.update(cx, |this, cx| {
+                        this.close_panel(cx);
+                        cx.emit(SettingsEvent::OpenSource(session.clone()));
+                    });
+                }),
+        ),
+        Source::Inherited { title: None, .. } => {
+            row.child(label("Inherited from another session").truncate())
+        }
+    };
+    Some(
+        h_flex()
+            .pl(ROW_INSET)
+            .pr(space::PART)
+            .pt(space::SIBLING)
+            .pb(space::PART)
+            .child(lane(None, row)),
+    )
 }
 
 /// The scope switch's name for them.
@@ -139,6 +245,12 @@ pub(super) fn render_band(
                 .pb(space::SIBLING)
                 .child(row.render(Vec::new(), install, cx))
         }))
+        .when(applies == Applies::NewChildren, |this| {
+            let text = "Applies to new child sessions";
+            this.child(h_flex().px(ROW_INSET).pb(space::SIBLING)
+                .id("config-started-applies").test_support().aria_label(text)
+                .child(lane(None, Label::new(text).text_xs().text_color(theme.muted_foreground))))
+        })
         .when(applies == Applies::WhenTurnEnds, |this| {
             this.child(note(
                 "config-started-waiting",

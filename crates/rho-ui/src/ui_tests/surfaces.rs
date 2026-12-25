@@ -16,6 +16,10 @@ use serde_json::json;
 use super::*;
 use crate::surface_view::{element_id, Part};
 
+pub(super) const BASIC_CATALOG: &str =
+    "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json";
+pub(super) const RHO_CATALOG: &str = "https://matthewyjiang.github.io/rho/a2ui/v1/catalog.json";
+
 /// The ID of what draws the component `component` of `surface`.
 fn control(surface: &str, component: &str) -> SharedString {
     element_id(surface, Part::Control(&Target::new(component)))
@@ -32,6 +36,19 @@ fn is_enabled(window: &Window, id: &SharedString) -> bool {
     window
         .try_find(id.clone())
         .is_some_and(|button| button.disabled() != Some(true))
+}
+
+/// Presses Tab until `title`, a section's, has the keyboard.
+fn tab_to(ui: &mut Harness, title: &SharedString) {
+    ui.act(|window, cx| {
+        for _ in 0..200 {
+            if window.find(title.clone()).focused() == Some(true) {
+                return;
+            }
+            window.press("tab", cx);
+        }
+        panic!("Tab never reaches the title");
+    });
 }
 
 /// Scrolls the transcript to its first row, so the top of a surface taller
@@ -60,6 +77,204 @@ fn scroll(
     });
     ui.cx.update(|cx| scroller.update(cx, by));
     ui.frame();
+}
+
+/// Space and Enter act on the same title after the panel changes height.
+/// They disclose the body to the reader, not an answer to the session.
+#[test]
+fn a_section_opens_from_the_keyboard_without_answering() {
+    let mut ui = Harness::start("surface-sections", Script::default());
+    let title = control("details", "short");
+    new_session_with(&mut ui, "sections");
+    ui.wait_until("the title", |window, _, _| {
+        is_visible(window, title.clone())
+    });
+    ui.act(|window, _| {
+        assert_eq!(window.find(title.clone()).expanded(), Some(false));
+    });
+    tab_to(&mut ui, &title);
+    for (key, expanded) in [("space", true), ("enter", false)] {
+        ui.act(|window, cx| window.press(key, cx));
+        ui.wait_until("the section changed", |window, _, _| {
+            window.find(title.clone()).expanded() == Some(expanded)
+        });
+    }
+    let session = ui.session().id().clone();
+    let sent = ui.fake().surface_actions(&session);
+    assert!(sent.is_empty(), "opening sends nothing: {sent:?}");
+}
+
+/// The buttons of a board's rows share both edges, also past a heading, and
+/// go under the titles on a phone, where they would leave those too little.
+/// A row whose labels don't fit side by side is as tall on its first frame
+/// as it stays, or what the reader sees jumps as a surface appears.
+#[test]
+fn a_board_lays_out_its_buttons_as_it_appears() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-board", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    let (narrow, phone, wide) = ((340., 700.), (430., 700.), (1320., 700.));
+    scale_window(&mut ui, 100, narrow);
+    ui.fake().stream(&session, StreamPart::Surface("ask", "access", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"access",
+        "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Column","children":["access","merge","heading","docs"]},
+            {"id":"merge","component":"Collapsible","@catalogId":RHO_CATALOG,
+                "title":"Merge it?","actions":["yes","hold"],"content":"heading"},
+            {"id":"yes","component":"Button","child":"yes_label","action":{"event":{"name":"yes"}}},
+            {"id":"yes_label","component":"Text","text":"Merge"},
+            {"id":"hold","component":"Button","child":"hold_label","action":{"event":{"name":"hold"}}},
+            {"id":"hold_label","component":"Text","text":"Hold"},
+            {"id":"heading","component":"Text","text":"## Action items"},
+            {"id":"docs","component":"Collapsible","@catalogId":RHO_CATALOG,
+                "title":"Update the docs","actions":["ok"],"content":"heading"},
+            {"id":"ok","component":"Button","child":"ok_label","action":{"event":{"name":"ok"}}},
+            {"id":"ok_label","component":"Text","text":"OK"},
+            {"id":"access","component":"Collapsible","@catalogId":RHO_CATALOG,
+                "title":"Who can access the preview?","actions":["invited","everyone"],"content":"invited_label"},
+            {"id":"invited","component":"Button","child":"invited_label","action":{"event":{"name":"invited"}}},
+            {"id":"invited_label","component":"Text","text":"Only invited people"},
+            {"id":"everyone","component":"Button","child":"everyone_label","action":{"event":{"name":"everyone"}}},
+            {"id":"everyone_label","component":"Text","text":"Everyone"}
+        ]}}
+    )]));
+    let (first, second) = (control("access", "invited"), control("access", "everyone"));
+    let below =
+        |ui: &mut Harness| ui.bounds_of(second.clone()).top() - ui.bounds_of(first.clone()).top();
+    // `wait_until` and `act` draw one frame, then look.
+    ui.wait_until("the buttons", |window, _, _| is_drawn(window, &second));
+    let stacked = below(&mut ui);
+    assert!(stacked > px(0.), "each has a line as it appears");
+    for ((width, height), expected) in [(wide, px(0.)), (phone, px(0.)), (narrow, stacked)] {
+        ui.act(|window, cx| {
+            window.resize(size(px(width), px(height)));
+            window.bounds_changed(cx);
+        });
+        assert_eq!(below(&mut ui), expected, "at once at {width} px");
+        let title = ui.bounds_of(control("access", "merge"));
+        let [yes, hold, ok] = ["yes", "hold", "ok"].map(|id| ui.bounds_of(control("access", id)));
+        let is_under = yes.top() >= title.bottom();
+        assert_eq!(is_under, width < wide.0, "at {width} px");
+        assert!((ok.left() - yes.left()).abs() < px(0.5), "{ok:?} {yes:?}");
+        assert!(
+            (ok.right() - hold.right()).abs() < px(0.5),
+            "{ok:?} {hold:?}"
+        );
+    }
+    ui.settle();
+    assert_eq!(below(&mut ui), stacked, "and it stays");
+}
+
+/// An update to a nested question must not release the outer answer,
+/// even if the reader edited that answer's form in the meantime. Nor does an
+/// edit open what they shut, also not a section that is in two tabs.
+#[test]
+fn a_section_keeps_its_answer_until_its_own_update() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-answers", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    let update = |id: &str, text: &str| {
+        json!({"version":"1.0", "updateComponents": {
+        "surfaceId":"plan", "components":[{"id":id,"component":"Text","text":text}]}})
+    };
+    let accept = control("plan", "accept");
+    let reject = control("plan", "reject");
+    ui.fake().stream(&session, StreamPart::Surface("ask", "plan", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"plan", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"1. [Deploy?](https://example.org)","actions":["accept"],"content":"body","open":true},
+            {"id":"accept","component":"Button","child":"yes","action":{"event":{"name":"deploy"}}},
+            {"id":"yes","component":"Text","text":"Yes"},
+            {"id":"body","component":"Column","children":["notify","reject","tabs"]},
+            {"id":"notify","component":"CheckBox","label":"Notify","value":{"@path":"/notify"}},
+            {"id":"reject","component":"Button","child":"no","action":{"event":{"name":"cancel"}}},
+            {"id":"no","component":"Text","text":"No"},
+            {"id":"tabs","component":"Tabs","tabs":[{"title":"All","child":"more"},{"title":"New","child":"more"}]},
+            {"id":"more","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Logs","content":"log","open":true},
+            {"id":"log","component":"Text","text":"Initial"}
+        ]}}
+    )]));
+    ui.wait_until("the answer", |w, _, _| is_visible(w, reject.clone()));
+    ui.act(|w, cx| {
+        assert_eq!(w.find(control("plan", "root")).label(), Some("1. Deploy?"));
+        w.click(accept.clone(), cx);
+    });
+    ui.wait_for_daemon("the answer arrived", |fake| {
+        fake.surface_actions(&session).len() == 1
+    });
+    let more = control("plan", "more");
+    ui.act(|w, cx| w.click(more.clone(), cx));
+    ui.act(|w, cx| w.click(control("plan", "notify"), cx));
+    ui.act(|w, _| assert_eq!(w.find(more.clone()).expanded(), Some(false)));
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("logs", "plan", &[update("log", "Updated")]),
+    );
+    ui.wait_for_session("the nested update", |session| {
+        session
+            .entries()
+            .iter()
+            .any(|entry| matches!(entry,Entry::Surface(shown) if shown.call() == "logs"))
+    });
+    ui.act(|w, _| assert!(!is_enabled(w, &reject)));
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("choice", "plan", &[update("no", "Cancel instead")]),
+    );
+    ui.wait_until("the changed answer", |w, _, _| is_enabled(w, &reject));
+    assert_eq!(ui.fake().surface_actions(&session).len(), 1);
+}
+
+/// A template's rows are known only by their place. The row that moves up
+/// into an answered one's place starts shut and unanswered, also if only
+/// what its button sends tells the two apart.
+#[test]
+fn a_row_does_not_take_the_answer_of_the_one_it_replaces() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-rows", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    let first = |component: &str| {
+        SharedString::from(format!(
+            "surface \"plan\" control {component:?} at \"/prs/0\""
+        ))
+    };
+    let prs = |numbers: [u32; 2]| {
+        json!({"version":"1.0", "updateDataModel": {"surfaceId":"plan",
+            "value":{"prs": numbers.map(|number| json!({"number": number}))}}})
+    };
+    let rows = json!({"version":"1.0", "createSurface":{"surfaceId":"plan",
+        "catalogId":BASIC_CATALOG, "components":[
+        {"id":"root","component":"List","children":{"componentId":"pr","path":"/prs"}},
+        {"id":"pr","component":"Collapsible","title":"Ready?","actions":["merge"],"content":"checks",
+            "@catalogId":RHO_CATALOG},
+        {"id":"checks","component":"Text","text":"All checks passed."},
+        {"id":"merge","component":"Button","child":"yes",
+            "action":{"event":{"name":"merge","context":{"pr":{"@path":"number"}}}}},
+        {"id":"yes","component":"Text","text":"Merge"}
+    ]}});
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("ask", "plan", &[rows, prs([1, 2])]),
+    );
+    ui.wait_until("the rows", |w, _, _| is_visible(w, first("merge")));
+    ui.act(|w, cx| w.click(first("pr"), cx));
+    ui.act(|w, cx| w.click(first("merge"), cx));
+    ui.act(|w, _| {
+        assert_eq!(w.find(first("pr")).expanded(), Some(true));
+        assert!(!is_enabled(w, &first("merge")));
+    });
+    ui.fake().stream(
+        &session,
+        StreamPart::Surface("merged", "plan", &[prs([2, 3])]),
+    );
+    ui.wait_until("the next row", |w, _, _| {
+        is_enabled(w, &first("merge")) && w.find(first("pr")).expanded() == Some(false)
+    });
 }
 
 /// A waiting `ui` call's form draws under the call, its button disabled
@@ -124,6 +339,7 @@ fn a_form_sends_once_until_the_turn_ends_or_the_form_changes() {
         !is_drawn(window, &problem) && is_enabled(window, &deploy)
     });
     shots(&mut ui, "filled");
+    let size = ui.bounds_of(deploy.clone()).size;
 
     ui.act(|window, cx| window.click(deploy.clone(), cx));
     let session = ui.session().id().clone();
@@ -160,6 +376,7 @@ fn a_form_sends_once_until_the_turn_ends_or_the_form_changes() {
     ui.wait_until("the answer receipt", |window, _, _| {
         window.find(deploy.clone()).label() == Some("Deploy, sent")
     });
+    assert_eq!(ui.bounds_of(deploy.clone()).size, size, "the check fits");
     let cancel = control("deploy", "cancel");
     ui.act(|window, _| {
         assert!(!is_enabled(window, &deploy));
@@ -475,6 +692,54 @@ fn a_press_counts_on_a_button_the_wheel_brought() {
         wait_for_button_at(&mut ui, &plain, spot, run_on);
         press_counts(&mut ui, spot);
     }
+}
+
+/// A section's button too takes no press where a section opened above it
+/// pushed it, but one where the wheel brought it.
+#[test]
+fn a_press_misses_a_button_that_an_opened_section_pushed() {
+    use rho_ui_core::fake_daemon::StreamPart;
+    let mut ui = Harness::start("surface-pushed", Script::default());
+    new_session_with(&mut ui, "stream");
+    ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+    let session = ui.session().id().clone();
+    ui.fake().stream(&session, StreamPart::Surface("ask", "plan", &[json!({
+        "version":"1.0", "createSurface":{"surfaceId":"plan", "catalogId":BASIC_CATALOG, "components":[
+            {"id":"root","component":"Column","children":["above","logs","merge","below"]},
+            {"id":"above","component":"Text","text":"A result.\n\n".repeat(40)},
+            {"id":"below","component":"Text","text":"A result.\n\n".repeat(8)},
+            {"id":"logs","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Logs","content":"log"},
+            {"id":"log","component":"Text","text":"A line.\n\n".repeat(4)},
+            {"id":"merge","component":"Collapsible","@catalogId":RHO_CATALOG,"title":"Merge it?","actions":["yes"],"content":"log"},
+            {"id":"yes","component":"Button","child":"yes_label","action":{"event":{"name":"yes"}}},
+            {"id":"yes_label","component":"Text","text":"Merge"}
+        ]}}
+    )]));
+    let (logs, yes) = (control("plan", "logs"), control("plan", "yes"));
+    ui.wait_until("the button", |window, _, _| {
+        window.try_find(yes.clone()).is_some()
+    });
+    ui.settle();
+    scroll_to_end(&mut ui);
+    tab_to(&mut ui, &logs);
+    ui.act(|window, cx| window.press("space", cx));
+    ui.settle();
+    let spot = ui.bounds_of(yes.clone()).center();
+    ui.act(|window, cx| window.press("space", cx));
+    ui.settle();
+    rest_at(&mut ui, spot);
+    assert!(!ui.bounds_of(yes.clone()).contains(&spot));
+    next_frame(&mut ui, |window, cx| window.press("space", cx));
+    press_misses(&mut ui, &yes, spot);
+
+    scroll_to_end(&mut ui);
+    let spot = ui.bounds_of(yes.clone()).center();
+    scroll_to_top(&mut ui);
+    rest_at(&mut ui, spot);
+    let far = ScrollDelta::Pixels(point(px(0.), px(-5000.)));
+    wheel(&mut ui, spot, far);
+    wait_for_button_at(&mut ui, &yes, spot, None);
+    press_counts(&mut ui, spot);
 }
 
 /// So does one in a dialog that scrolls, but not one that Tab brings there, or

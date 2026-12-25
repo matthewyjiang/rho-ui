@@ -21,8 +21,9 @@ pub use field::{FieldKind, Moment, Problem};
 pub use store::{Acted, PlacedSurface, SurfaceAction, SurfaceRef, SurfaceStore};
 pub use tree::{
     Align, Axis, Button, ButtonVariant, Card, CheckBox, Child, ChoiceOption, ChoiceStyle, Choices,
-    Failure, Field, Icon, ImageFit, ImageSize, Input, Justify, Label, Media, MediaKind, Modal,
-    Node, Placeholder, Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs, Target, Text, TextStyle,
+    Collapsible, Failure, Field, Icon, ImageFit, ImageSize, Input, Justify, Label, Media,
+    MediaKind, Modal, Node, Placeholder, Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs,
+    Target, Text, TextStyle,
 };
 
 #[cfg(all(test, feature = "test-support"))]

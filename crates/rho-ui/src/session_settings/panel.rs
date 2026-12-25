@@ -56,6 +56,15 @@ const LIST_HEIGHT: Rems = Rems(22.);
 /// button rather than hide a bar.
 const LIST_LEAST: Rems = Rems(8.);
 
+/// The least it takes over the choice of a daemon with live inheritance,
+/// whose source and note take two rows more: its search field and one row.
+const LIVE_LIST_LEAST: Rems = Rems(4.);
+
+/// The least the panel takes with a source: the switch and the source
+/// (4½), [`LIVE_LIST_LEAST`], both controls and the note (6½), and room for
+/// rounding. At 175% in 720×480 it covers the panel's button.
+const SOURCE_PANEL_LEAST: Rems = Rems(16.);
+
 /// The gap Kit's popover leaves between its button and the panel, by
 /// default.
 const POPOVER_OFFSET: Rems = space::PART;
@@ -197,6 +206,24 @@ pub(super) fn render_panel(
         .started
         .as_ref()
         .map(|(_, picking)| scope_switch(*picking, panel.kind, settings, window, cx));
+    let source = match &panel.started {
+        Some((shown, Picking::Started)) => {
+            started::source_row(shown, panel.availability, settings, cx)
+        }
+        _ => None,
+    };
+    let live = matches!(panel.started, Some((_, Picking::Started)))
+        && panel.applies == Applies::NewChildren;
+    let mut height = panel.room.most_height(window);
+    if source.is_some() {
+        let clear = kept_clear(window);
+        let room = window.viewport_size().height
+            - clear.top
+            - clear.bottom
+            - (PANEL_INSET * 2.).to_pixels(window.rem_size());
+        let least = SOURCE_PANEL_LEAST.to_pixels(window.rem_size()).min(room);
+        height = height.map(|above| above.max(least));
+    }
     let band = match &panel.started {
         Some((started, Picking::Started)) => Some(
             started::render_band(started, panel, settings, width, window, cx).into_any_element(),
@@ -209,9 +236,7 @@ pub(super) fn render_panel(
         .id("config-panel-content")
         .test_support()
         .w(width)
-        .when_some(panel.room.most_height(window), |this, most| {
-            this.max_h(most)
-        })
+        .when_some(height, Styled::max_h)
         .track_focus(&panel.focus)
         // A drag of a model group that drops anywhere but on another
         // group's label ends there: the groups fold as they were.
@@ -230,11 +255,15 @@ pub(super) fn render_panel(
             let _ = word.update(cx, |this, cx| this.start_word(window, cx));
         })
         .children(scope)
+        .children(source)
         .child(
             // The one part that gives way to a short window.
-            div().h(LIST_HEIGHT).min_h(LIST_LEAST).child(
-                List::new(models).search_placeholder("Search models, providers or runtimes"),
-            ),
+            div()
+                .h(LIST_HEIGHT)
+                .min_h(if live { LIVE_LIST_LEAST } else { LIST_LEAST })
+                .child(
+                    List::new(models).search_placeholder("Search models, providers or runtimes"),
+                ),
         )
         .children(band)
 }

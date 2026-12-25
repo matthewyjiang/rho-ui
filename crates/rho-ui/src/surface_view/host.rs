@@ -13,17 +13,18 @@ use rho_ui_core::{
 };
 use serde_json::Value;
 
-use super::{pointer::PointerIntent, Carries, Receipts, SurfacePanel};
+use super::{collapsible::SectionsLeft, pointer::PointerIntent, Carries, Receipts, SurfacePanel};
 use crate::session_view::SessionView;
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
 /// view, which keeps it while the session is followed again, unless the
-/// daemon replays the whole conversation: the view then starts a new one,
-/// and the replay builds them again. A replay after a saved entry places
-/// again the surfaces after it, which this already draws.
+/// daemon replays the whole conversation: the view then starts a new store,
+/// keeping its panels until the replay catches up. A replay after a saved
+/// entry places again the surfaces after it, which this already draws.
 #[derive(Default)]
 pub(crate) struct Surfaces {
     store: SurfaceStore,
+    replaying: bool,
     pointer: Rc<PointerIntent>,
     /// The panel of each surface, by surface ID.
     panels: HashMap<String, Drawn>,
@@ -32,6 +33,15 @@ pub(crate) struct Surfaces {
     given: HashSet<String>,
     pending: usize,
     pub(crate) receipts: Receipts,
+    /// The sections the reader left open or shut in the view before this
+    /// one, of surfaces without a panel yet.
+    sections: HashMap<String, SectionsLeft>,
+}
+
+/// What a session view that goes leaves for the next one.
+pub(crate) struct Left {
+    receipts: Receipts,
+    sections: HashMap<String, SectionsLeft>,
 }
 
 struct Drawn {
@@ -40,12 +50,37 @@ struct Drawn {
 }
 
 impl Surfaces {
+    /// The session places surfaces again, after those the store keeps. A
+    /// panel changes only once they are all there, so that what a call took
+    /// away and a later one brought back stays as the reader left it.
     pub(crate) fn replay(&mut self) {
-        *self = Self {
+        self.replaying = true;
+    }
+
+    /// [`Self::replay`] of the whole conversation, for a new store.
+    pub(crate) fn replay_all(&mut self) {
+        self.store = SurfaceStore::default();
+        self.given.clear();
+        self.replay();
+    }
+
+    /// What the reader did in the surfaces, as the view goes.
+    pub(crate) fn leave(&mut self, cx: &App) -> Left {
+        let mut sections = std::mem::take(&mut self.sections);
+        let drawn = self.panels.iter();
+        sections.extend(
+            drawn.map(|(surface, drawn)| (surface.clone(), drawn.panel.read(cx).sections_left())),
+        );
+        Left {
             receipts: std::mem::take(&mut self.receipts),
-            pending: self.pending,
-            ..Self::default()
-        };
+            sections,
+        }
+    }
+
+    /// Goes on from what the view before this one left.
+    pub(crate) fn take_up(&mut self, left: Left) {
+        self.receipts = left.receipts;
+        self.sections = left.sections;
     }
 
     pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
@@ -139,10 +174,15 @@ impl Surfaces {
                 // call. Forget its focus and dialog at the first boundary.
                 let retained = self.panels.contains_key(placed.shown().surface());
                 self.store.show(placed);
-                if retained {
+                if retained && !self.replaying {
                     self.redraw(window, cx);
                 }
             }
+        }
+        // What a page of older history will place again isn't gone.
+        if std::mem::take(&mut self.replaying) && session.earlier().is_none() {
+            self.panels
+                .retain(|surface, _| self.store.drawn_under(surface).is_some());
         }
         self.release_answers(session, cx);
         self.redraw(window, cx);
@@ -156,14 +196,15 @@ impl Surfaces {
             if self.store.tree(&surface).is_none() {
                 self.given.remove(&surface);
             }
-            let drawn = self
-                .panels
-                .entry(surface)
-                .or_insert_with_key(|surface| draw(surface, &self.pointer, window, cx));
+            let drawn = self.panels.entry(surface).or_insert_with_key(|surface| {
+                let left = self.sections.remove(surface).unwrap_or_default();
+                draw(surface, &self.pointer, left, window, cx)
+            });
             let store = &self.store;
+            let receipts = &mut self.receipts;
             drawn.panel.update(cx, |panel, cx| {
-                panel.show(store, window, cx);
-                self.receipts.restore(panel);
+                let previous = panel.show(store, window, cx);
+                receipts.restore(panel, previous.as_ref());
             });
         }
     }
@@ -173,10 +214,11 @@ impl Surfaces {
 fn draw(
     surface: &str,
     pointer: &Rc<PointerIntent>,
+    left: SectionsLeft,
     window: &mut Window,
     cx: &mut Context<'_, SessionView>,
 ) -> Drawn {
-    let panel = cx.new(|cx| SurfacePanel::new(surface.to_owned(), Rc::clone(pointer), cx));
+    let panel = cx.new(|cx| SurfacePanel::new(surface.to_owned(), Rc::clone(pointer), left, cx));
     let changed = surface.to_owned();
     Drawn {
         _subscriptions: [

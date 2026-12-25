@@ -434,9 +434,18 @@ impl OptionChange {
     }
 }
 
-/// What a person chose for the sessions a session starts through session
-/// control (the `sessions` tool's `new`), as the daemon last reported it.
-/// The sessions those start take it on too. The session's own settings
+/// Where a session inherits its choice for child sessions from, or
+/// would inherit it from without its override.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartedSessionsSource {
+    /// The nearest session above with a choice of its own.
+    pub session: crate::SessionId,
+    /// Whether this session chose for itself instead.
+    pub overridden: bool,
+}
+
+/// What the sessions a session starts through session control open with,
+/// as the daemon last reported it. The session's own settings
 /// ([`SessionOptions`]) are apart from it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartedSessionDefaults {
