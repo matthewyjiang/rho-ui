@@ -19,6 +19,7 @@ mod unsent;
 
 pub use a2ui::{Action, Pointer, Severity};
 pub use field::{FieldKind, Moment, Problem};
+pub(crate) use store::Sent;
 pub use store::{Acted, PlacedSurface, SurfaceAction, SurfaceRef, SurfaceStore};
 pub use tree::{
     Align, Axis, Button, ButtonVariant, Card, CheckBox, Child, ChoiceOption, ChoiceStyle, Choices,

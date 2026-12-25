@@ -60,7 +60,7 @@ use crate::{
     prompt::{Attachment, Image, Prompt},
     runtime::Engine,
     streamed_reply::{MissingReply, StreamedReply},
-    surface::{PlacedSurface, SurfaceRef},
+    surface::{PlacedSurface, Sent, SurfaceRef},
     tool_card::ToolCard,
     tool_diff,
     turn_clock::TurnInstant,
@@ -3164,7 +3164,11 @@ impl Session {
         self.placed_surfaces.push(PlacedSurface {
             shown: shown.clone(),
             messages,
-            may_be_whole: first && matches!(self.sync, Sync::Live),
+            sent: if first && matches!(self.sync, Sync::Live) {
+                Sent::MaybeWhole
+            } else {
+                Sent::AsCalled
+            },
         });
         self.entries.push(Entry::Surface(shown));
     }

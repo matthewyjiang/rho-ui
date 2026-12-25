@@ -2,11 +2,10 @@ use serde_json::{json, Value};
 
 use super::*;
 
-/// The messages of a call that makes surface "s" of `components`, with
-/// `sendDataModel` if it `sends_data`.
-fn made(components: &Value, sends_data: bool) -> Vec<Value> {
+/// The messages of a call that makes surface "s" of `components`.
+fn made(components: &Value) -> Vec<Value> {
     let create = json!({"version": "1.0", "createSurface": {"surfaceId": "s",
-        "catalogId": a2ui::Catalog::basic().id(), "sendDataModel": sends_data}});
+        "catalogId": a2ui::Catalog::basic().id()}});
     let mut messages = vec![create];
     messages.extend(changed(components));
     messages
@@ -15,7 +14,7 @@ fn made(components: &Value, sends_data: bool) -> Vec<Value> {
 /// The messages of a call that makes surface "s" in place of the one there.
 fn made_again(components: &Value) -> Vec<Value> {
     let mut messages = vec![json!({"version": "1.0", "deleteSurface": {"surfaceId": "s"}})];
-    messages.extend(made(components, false));
+    messages.extend(made(components));
     messages
 }
 
@@ -83,7 +82,7 @@ impl Followed {
     }
 
     fn show(&mut self, at: usize) {
-        show(&mut self.store, at, self.calls[at].clone(), false);
+        show(&mut self.store, at, self.calls[at].clone(), Sent::AsCalled);
     }
 
     /// The agent calls the tool as the app follows.
@@ -127,14 +126,14 @@ impl Followed {
     }
 }
 
-fn show(store: &mut SurfaceStore, call: usize, messages: Vec<Value>, may_be_whole: bool) {
+fn show(store: &mut SurfaceStore, call: usize, messages: Vec<Value>, sent: Sent) {
     store.show(PlacedSurface {
         shown: SurfaceRef {
             call: format!("call-{call}"),
             surface: "s".to_owned(),
         },
         messages,
-        may_be_whole,
+        sent,
     });
 }
 
@@ -201,7 +200,7 @@ fn a_choice_goes_back_unless_it_is_out_of_date() {
         ),
     ];
     for (name, later, expected) in cases {
-        let mut followed = Followed::new(made(&board(), false));
+        let mut followed = Followed::new(made(&board()));
         followed.enter("/a/store", chosen.clone());
         // Made while no app followed.
         followed.calls.extend(later);
@@ -228,7 +227,7 @@ fn an_agents_write_ends_what_is_kept_there() {
         (made_again(&board()), &[]),
     ];
     for (later, expected) in cases {
-        let mut followed = Followed::new(made(&board(), false));
+        let mut followed = Followed::new(made(&board()));
         followed.enter("/a/store", json!(["file"]));
         followed.enter("/a/reason", json!("typed"));
         let name = format!("{later:?}");
@@ -242,7 +241,7 @@ fn an_agents_write_ends_what_is_kept_there() {
 /// values for later, also one that a call changes there.
 #[test]
 fn a_value_is_judged_once_the_replay_is_over() {
-    let mut followed = Followed::new(made(&json!([field("root", "/title")]), false));
+    let mut followed = Followed::new(made(&json!([field("root", "/title")])));
     followed.call(changed(&json!([
         column("root", &["title", "note"]),
         field("title", "/title"),
@@ -276,14 +275,11 @@ fn a_value_replaces_those_around_it_and_in_it() {
             "/a" => json!(["file"]),
             _ => json!("typed"),
         };
-        let mut followed = Followed::new(made(
-            &json!([
-                column("root", &["pick", "part"]),
-                picker("pick", "/a", STORES),
-                field("part", "/a/0"),
-            ]),
-            false,
-        ));
+        let mut followed = Followed::new(made(&json!([
+            column("root", &["pick", "part"]),
+            picker("pick", "/a", STORES),
+            field("part", "/a/0"),
+        ])));
         followed.enter(first, value(first));
         followed.close();
         followed.show(0);
@@ -299,19 +295,16 @@ fn a_value_replaces_those_around_it_and_in_it() {
 /// value brings up.
 #[test]
 fn a_value_that_another_brings_up_goes_back_too() {
-    let mut followed = Followed::new(made(
-        &json!([
-            column("root", &["kinds", "picked", "extras"]),
-            picker("kinds", "/kinds", &[("Extra", "x")]),
-            picker("picked", "/a/picked", &[("A", "a"), ("B", "b")]),
-            {"id": "extras", "component": "List",
-                "children": {"componentId": "extra", "path": "/kinds"}},
-            column("extra", &["more", "why"]),
-            picker("more", "/a/picked", &[("C", "c")]),
-            field("why", "/a/why"),
-        ]),
-        false,
-    ));
+    let mut followed = Followed::new(made(&json!([
+        column("root", &["kinds", "picked", "extras"]),
+        picker("kinds", "/kinds", &[("Extra", "x")]),
+        picker("picked", "/a/picked", &[("A", "a"), ("B", "b")]),
+        {"id": "extras", "component": "List",
+            "children": {"componentId": "extra", "path": "/kinds"}},
+        column("extra", &["more", "why"]),
+        picker("more", "/a/picked", &[("C", "c")]),
+        field("why", "/a/why"),
+    ])));
     followed.enter("/kinds", json!(["x"]));
     followed.enter("/a/picked", json!(["a", "b", "c"]));
     followed.enter("/a/why", json!("typed"));
@@ -372,7 +365,11 @@ fn a_sent_value_is_kept_no_longer() {
                 "action": {"event": &event}}),
             text("label", "Send"),
         ]);
-        let mut followed = Followed::new(made(&json!(parts), sends_data));
+        let mut followed = Followed::new({
+            let mut call = made(&json!(parts));
+            call[0]["createSurface"]["sendDataModel"] = json!(sends_data);
+            call
+        });
         followed.enter("/a/store", json!(["file"]));
         followed.enter("/a/reason", json!("typed"));
         followed.enter("/note", json!("typed"));
@@ -417,15 +414,12 @@ fn a_sent_value_is_kept_no_longer() {
 fn a_password_is_never_kept() {
     let obscured = json!({"id": "token", "component": "TextField", "label": "Token",
         "variant": "obscured", "value": {"@path": "/login/token"}});
-    let mut followed = Followed::new(made(
-        &json!([
-            column("root", &["token", "again", "whole"]),
-            obscured,
-            field("again", "/login/token"),
-            field("whole", "/login"),
-        ]),
-        false,
-    ));
+    let mut followed = Followed::new(made(&json!([
+        column("root", &["token", "again", "whole"]),
+        obscured,
+        field("again", "/login/token"),
+        field("whole", "/login"),
+    ])));
     for path in ["/login/token", "/login"] {
         followed.enter(path, json!("hunter2"));
         assert_eq!(followed.store.entered().count(), 0, "{path}");
@@ -455,15 +449,12 @@ fn a_password_is_never_kept() {
 /// field.
 #[test]
 fn a_surface_too_large_to_read_keeps_nothing() {
-    let mut followed = Followed::new(made(
-        &json!([
-            column("root", &["reason", "rows"]),
-            field("reason", "/reason"),
-            {"id": "rows", "component": "List", "children": {"componentId": "row", "path": "/rows"}},
-            text("row", "row"),
-        ]),
-        false,
-    ));
+    let mut followed = Followed::new(made(&json!([
+        column("root", &["reason", "rows"]),
+        field("reason", "/reason"),
+        {"id": "rows", "component": "List", "children": {"componentId": "row", "path": "/rows"}},
+        text("row", "row"),
+    ])));
     followed.enter("/reason", json!("typed"));
     assert_eq!(followed.kept(), ["/reason"]);
     followed.call(wrote("/rows", &json!(vec![0; 2_000])));
@@ -484,7 +475,7 @@ fn a_value_in_a_row_is_dropped_once_the_agent_changed_the_list() {
         (None, json!("typed")),
         (Some(people(["bob", "ann"])), Value::Null),
     ] {
-        let mut followed = Followed::new(made(&list, false));
+        let mut followed = Followed::new(made(&list));
         followed.call(people(["ann", "bob"]));
         followed.enter("/people/1/name", json!("typed"));
         let name = format!("{later:?}");
@@ -515,7 +506,7 @@ fn a_value_whose_call_is_not_loaded_goes_back_under_the_same_question_only() {
     let asked = || whole("Sign-in", "Which store?", "It holds the token.", STORES);
     let mut header_changed = asked();
     header_changed[1] = text("header", "1 left");
-    let mut agent_wrote = made(&asked(), false);
+    let mut agent_wrote = made(&asked());
     agent_wrote.extend(wrote("/a/q1", &json!(["keyring"])));
     let relabeled = [("File (my pick)", "file"), ("Keyring", "keyring")];
     let revalued = [("File", "file"), ("Keyring", "ring")];
@@ -524,53 +515,59 @@ fn a_value_whose_call_is_not_loaded_goes_back_under_the_same_question_only() {
     let body = whole("Sign-in", "Which store?", "It holds the cache.", STORES);
     let label = whole("Sign-in", "Which store?", "It holds the token.", &relabeled);
     let value = whole("Sign-in", "Which store?", "It holds the token.", &revalued);
-    // (what differs, the calls loaded, whether the first may bring it whole,
+    // (what differs, the calls loaded, what the first was sent as,
     // whether the choice goes back)
     let cases = [
-        ("nothing", vec![made(&asked(), false)], true, true),
+        ("nothing", vec![made(&asked())], Sent::MaybeWhole, true),
         (
             "another part of the board",
-            vec![made(&header_changed, false)],
-            true,
+            vec![made(&header_changed)],
+            Sent::MaybeWhole,
             true,
         ),
-        ("the title", vec![made(&title, false)], true, false),
-        ("the group's title", vec![made(&group, false)], true, false),
-        ("the details", vec![made(&body, false)], true, false),
-        ("a label", vec![made(&label, false)], true, false),
-        ("a value", vec![made(&value, false)], true, false),
-        ("the agent's own value", vec![agent_wrote], true, false),
+        ("the title", vec![made(&title)], Sent::MaybeWhole, false),
+        (
+            "the group's title",
+            vec![made(&group)],
+            Sent::MaybeWhole,
+            false,
+        ),
+        ("the details", vec![made(&body)], Sent::MaybeWhole, false),
+        ("a label", vec![made(&label)], Sent::MaybeWhole, false),
+        ("a value", vec![made(&value)], Sent::MaybeWhole, false),
+        (
+            "the agent's own value",
+            vec![agent_wrote],
+            Sent::MaybeWhole,
+            false,
+        ),
         (
             "made again since",
-            vec![made(&asked(), false), made_again(&asked())],
-            true,
+            vec![made(&asked()), made_again(&asked())],
+            Sent::MaybeWhole,
             false,
         ),
         // As brought live, where another client's view may have been.
         (
             "brought with a delete",
             vec![made_again(&asked())],
-            true,
+            Sent::MaybeWhole,
             true,
         ),
         (
             "made with a delete",
             vec![made_again(&asked())],
-            false,
+            Sent::AsCalled,
             false,
         ),
     ];
-    for (name, loaded, may_be_whole, goes_back) in cases {
-        let mut followed = Followed::new(made(&asked(), false));
+    for (name, loaded, sent, goes_back) in cases {
+        let mut followed = Followed::new(made(&asked()));
         followed.enter("/a/q1", json!(["file"]));
         followed.close();
         for (at, messages) in loaded.into_iter().enumerate() {
-            show(
-                &mut followed.store,
-                10 + at,
-                messages,
-                may_be_whole && at == 0,
-            );
+            let sent = if at == 0 { sent } else { Sent::AsCalled };
+            show(&mut followed.store, 10 + at, messages, sent);
         }
         followed.store.settle();
         let expected: &[&str] = if goes_back { &["/a/q1"] } else { &[] };
@@ -585,17 +582,17 @@ fn a_value_whose_call_is_not_loaded_goes_back_under_the_same_question_only() {
 /// put into it.
 #[test]
 fn surfaces_are_as_written_for_an_app_that_never_settles() {
-    let mut followed = Followed::new(made(&board(), false));
+    let mut followed = Followed::new(made(&board()));
     let mut store = SurfaceStore::default();
-    show(&mut store, 0, followed.calls.remove(0), false);
+    show(&mut store, 0, followed.calls.remove(0), Sent::AsCalled);
     store.write("s", &at("/a/store"), json!(["file"]));
     let gone = changed(&json!([column("root", &["reason"])]));
-    show(&mut store, 1, gone, false);
+    show(&mut store, 1, gone, Sent::AsCalled);
     store.write("s", &at("/a/reason"), json!("typed"));
     assert_eq!(
         data(&store),
         json!({"a": {"store": ["file"], "reason": "typed"}})
     );
-    show(&mut store, 2, made_again(&board()), false);
+    show(&mut store, 2, made_again(&board()), Sent::AsCalled);
     assert_eq!(data(&store), json!({}));
 }

@@ -24,7 +24,7 @@ fn placed(call: &str, surface: &str, messages: Vec<Value>) -> PlacedSurface {
             surface: surface.to_owned(),
         },
         messages,
-        may_be_whole: false,
+        sent: Sent::AsCalled,
     }
 }
 

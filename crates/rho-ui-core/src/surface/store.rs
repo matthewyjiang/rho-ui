@@ -65,9 +65,17 @@ impl SurfaceRef {
 pub struct PlacedSurface {
     pub(crate) shown: SurfaceRef,
     pub(crate) messages: Vec<Value>,
-    /// Whether the daemon may have sent these in place of the call's own, to
-    /// bring whole a surface that a replay cut short left out.
-    pub(crate) may_be_whole: bool,
+    pub(crate) sent: Sent,
+}
+
+/// What the messages of a [`PlacedSurface`] are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sent {
+    /// The call's own, as far as this client can tell.
+    AsCalled,
+    /// Maybe others, with which the daemon brings whole a surface that a
+    /// replay cut short left out.
+    MaybeWhole,
 }
 
 impl PlacedSurface {
@@ -166,10 +174,10 @@ impl SurfaceStore {
         let PlacedSurface {
             shown,
             messages,
-            may_be_whole,
+            sent,
         } = placed;
         self.unsent
-            .shown(&shown.surface, &shown.call, &messages, may_be_whole);
+            .shown(&shown.surface, &shown.call, &messages, sent);
         self.unsettled.insert(shown.surface.clone());
         let processors = self.processors.get_or_insert_with(Processors::new);
         let messages = Value::Array(messages);

@@ -31,6 +31,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{
     field::FieldKind,
+    store::Sent,
     tree::{overlap, Input, Node, Placeholder, SurfaceTree},
 };
 
@@ -151,15 +152,8 @@ impl Unsent {
         surface
     }
 
-    /// `call` showed `surface` with `messages`. `may_be_whole` says that the
-    /// daemon may have sent these to bring a surface that was there before.
-    pub(super) fn shown(
-        &mut self,
-        surface: &str,
-        call: &str,
-        messages: &[Value],
-        may_be_whole: bool,
-    ) {
+    /// `call` showed `surface` with `messages`.
+    pub(super) fn shown(&mut self, surface: &str, call: &str, messages: &[Value], sent: Sent) {
         let has = |kind: &str| messages.iter().any(|message| message.get(kind).is_some());
         let deletes = has("deleteSurface");
         let before = self.calls.get_mut(surface);
@@ -184,7 +178,7 @@ impl Unsent {
             }
             before => {
                 let calls = Calls {
-                    replaces: !may_be_whole && (deletes || before.is_some()),
+                    replaces: sent == Sent::AsCalled && (deletes || before.is_some()),
                     seen: vec![call.to_owned()],
                 };
                 self.calls.insert(surface.to_owned(), calls);

@@ -45,6 +45,13 @@ pub(crate) struct Surfaces {
     ended_turn: Option<TurnId>,
 }
 
+/// What an event took along of the input the store doesn't keep.
+#[derive(Clone, Copy)]
+pub(crate) enum Unkept {
+    Taken,
+    None,
+}
+
 /// What a session view that goes leaves for the next one.
 pub(crate) struct Left {
     receipts: Receipts,
@@ -133,10 +140,9 @@ impl Surfaces {
         self.store.taken(action);
     }
 
-    /// `action`, which took along what the store doesn't keep if `given`,
-    /// didn't get to the session.
-    pub(crate) fn failed(&mut self, action: &SurfaceAction, given: bool) {
-        if given {
+    /// `action`, which took `unkept` along, didn't get to the session.
+    pub(crate) fn failed(&mut self, action: &SurfaceAction, unkept: Unkept) {
+        if matches!(unkept, Unkept::Taken) {
             self.given.insert(action.surface().to_owned());
         }
     }
@@ -167,22 +173,26 @@ impl Surfaces {
 
     /// Runs `action` of `target`, which the user pressed in `surface`, and
     /// which `carries` what they gave or not. Call [`Self::redraw`] after,
-    /// and [`Self::finished`] once what it sends came back. Also says whether
-    /// it takes along what the store doesn't keep, for [`Self::failed`].
+    /// and [`Self::finished`] once what it sends came back. Also gives what
+    /// [`Self::failed`] needs.
     pub(crate) fn act(
         &mut self,
         surface: &str,
         target: &Target,
         action: &Action,
         carries: Carries,
-    ) -> (Acted, bool) {
+    ) -> (Acted, Unkept) {
         let acted = self.store.act(surface, target, action);
         let sends = acted.send.is_some();
         if sends {
             self.pending += 1;
         }
-        let given = sends && matches!(carries, Carries::Input) && self.given.remove(surface);
-        (acted, given)
+        let unkept = if sends && matches!(carries, Carries::Input) && self.given.remove(surface) {
+            Unkept::Taken
+        } else {
+            Unkept::None
+        };
+        (acted, unkept)
     }
 
     pub(crate) fn finished(&mut self, session: &Session, cx: &mut App) {
