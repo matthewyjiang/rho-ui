@@ -25,7 +25,7 @@ fn open_the_other(ui: &mut Harness) {
 fn the_other_works(ui: &mut Harness) {
     ui.fake().pose("old", Pose::Working);
     ui.wait_until("the other session's turn", |window, _, _| {
-        is_visible(window, "session-local-old-busy")
+        says(window, "session-local-old", "Working")
     });
 }
 
@@ -49,7 +49,7 @@ fn each_look_at_a_session_is_told_once() {
         the_other_works(&mut ui);
         ui.fake().finish("old");
         ui.wait_until("the other session's end", |window, _, _| {
-            !is_visible(window, "session-local-old-busy")
+            !says(window, "session-local-old", "Working")
         });
         assert_eq!(ui.fake().sights("s1"), 1, "after part {part}");
     }
@@ -59,7 +59,7 @@ fn each_look_at_a_session_is_told_once() {
     ui.blur();
     ui.fake().pose("s1", Pose::Working);
     ui.fake().finish("s1");
-    ui.wait_for_label("session-local-s1-done", "Done");
+    ui.wait_for_label("session-local-s1-status", "Done");
     heard(&mut ui, 2, "a turn ended with nobody there");
     come_back(&mut ui);
     heard(&mut ui, 3, "back to it Done");
@@ -121,7 +121,7 @@ fn a_look_at_an_older_replay_leaves_a_newer_turn_done() {
     remote.set_prompted_by("old", PromptedBy::Person);
     remote.pose("old", Pose::Question("Which one?"));
     ui.wait_until("its question", |window, _, _| {
-        is_visible(window, "session-box-old-busy")
+        says(window, "session-box-old", "Needs you")
     });
     come_back(&mut ui);
     sights += 1;
@@ -132,7 +132,7 @@ fn a_look_at_an_older_replay_leaves_a_newer_turn_done() {
     ui.blur();
     remote.pose("old", Pose::Working);
     remote.finish("old");
-    ui.wait_for_label("session-box-old-done", "Done");
+    ui.wait_for_label("session-box-old-status", "Done");
     come_back(&mut ui);
     ui.click("session-box-s1");
     ui.wait_until("the other session seen", |_, _, _| remote.sights("s1") > 0);

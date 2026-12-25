@@ -1,5 +1,7 @@
-//! The active inbox. Shelf actions share the title line on hover;
-//! activity sits beside the project.
+//! The active inbox. A row says only what the user may act on: where its
+//! session works, its state in a word or its age, a machine that isn't the
+//! usual one, and a pull request whose checks fail. Its card ([`super::card`])
+//! says the rest. Shelf actions share the title line on hover.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -10,41 +12,47 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, Context, Div, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled, WeakEntity,
+    MouseButton, ParentElement, Rems, SharedString, StatefulInteractiveElement, Styled,
 };
 
 use super::{
-    children::Under, rail, status, surface, title_line, Clock, SidebarEvent, SidebarView,
-    GUTTER_REMS, LINE_REMS, MACHINE_LABEL_REMS, TITLE_REMS,
+    keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
+    GUTTER_REMS, LINE_REMS, TITLE_REMS,
 };
-use crate::design::{space, TOOL};
-use crate::machines::{MachineId, MachineTag};
-use crate::pr_mark::{mark_label, pr_mark};
+use crate::design::space;
+use crate::machines::MachineId;
+use crate::pr_mark::{dot, mark_label, state_icon};
 use crate::project_stack::{self, Naming, ProjectStack};
-use crate::session_list::{DraftRow, Row};
+use crate::pull_requests::Mark as PrMark;
+use crate::session_list::{contains_ignore_case, Check, Headline, Row};
+use crate::time;
 use crate::workspaces::Workspace;
+use rho_ui_core::Kind;
 
+/// The lines of a row in the active list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Lines {
+    /// Its title alone, as a lead's in no project.
+    Title,
+    /// And where it works.
     Compact,
+    /// And one more, for what a line that narrow has no room for.
     Detail,
 }
 
 impl Lines {
     pub(super) fn height(self) -> Rems {
         let metadata = match self {
+            Self::Title => 0.,
             Self::Compact => 1.,
             Self::Detail => 2.,
         };
-        row_height(metadata)
+        rems(
+            TITLE_REMS
+                + metadata * (LINE_REMS + space::PART.0)
+                + 2. * (space::SIBLING.0 + GUTTER_REMS),
+        )
     }
-}
-
-/// How tall a row of a title over `metadata` lines stands.
-pub(super) fn row_height(metadata: f32) -> Rems {
-    rems(
-        TITLE_REMS + metadata * (LINE_REMS + space::PART.0) + 2. * (space::SIBLING.0 + GUTTER_REMS),
-    )
 }
 
 /// A line under a row's title.
@@ -57,29 +65,36 @@ pub(super) fn meta_line(theme: &Theme) -> Div {
         .text_color(theme.muted_foreground)
 }
 
-/// The branch a row's session is on.
-pub(super) fn branch_mark(name: SharedString) -> Div {
+/// `mark`'s pull request with its checks' dot, its icon under the row's
+/// first badge.
+fn pr_line(mark: &PrMark<'_>, theme: &Theme) -> Div {
     h_flex()
-        .min_w_0()
         .gap(space::SIBLING)
         .child(
             h_flex()
                 .w(rems(LINE_REMS))
                 .flex_shrink_0()
                 .justify_center()
-                .child(Icon::new(Lucide::GitBranch).xsmall()),
+                .child(state_icon(mark, theme)),
         )
-        .child(div().min_w_0().truncate().text_ellipsis_start().child(name))
+        .child(format!("#{}", mark.pr.id.number))
+        .children(Check::of(mark.pr).map(|check| dot(check, theme)))
+        .when(mark.more > 0, |this| this.child(format!("+{}", mark.more)))
 }
 
 /// The badges and names of `projects`, those of the row `element_id`, on a
 /// row of `surface`'s color.
-pub(super) fn project_names(element_id: &str, projects: &[&Workspace], surface: Hsla) -> Div {
+pub(super) fn project_names(
+    element_id: &str,
+    projects: &[&Workspace],
+    naming: Naming,
+    surface: Hsla,
+) -> Div {
     let stack = ProjectStack::new(format!("{element_id}-projects"), projects, rems(LINE_REMS));
     named(
         stack.on(surface),
         format!("{element_id}-project-names"),
-        project_stack::names(projects, Naming::Full),
+        project_stack::names(projects, naming),
     )
 }
 
@@ -104,165 +119,219 @@ fn named(icon: impl IntoElement, id: String, name: SharedString) -> Div {
 }
 
 impl SidebarView {
-    /// Shared by the virtual list and the row. Never depend on hover or job state.
+    /// Shared by the virtual list and the row. Never depend on hover or on
+    /// what the session does: a row's height follows its pull request's
+    /// checks alone.
     pub(super) fn inbox_layout(&self, row: &Row, cx: &App) -> Lines {
-        if self.prs.read(cx).mark(&row.id).is_some()
-            || self.list.origin(row).is_some() && row.parent.is_none()
-            || self.list.lead_left_out(&row.id).is_some()
-            || row.only_heard() && !row.id.machine.is_local()
-        {
+        if self.failing_pr(row, cx).is_some() || self.list.lead_left_out(&row.id).is_some() {
+            return Lines::Detail;
+        }
+        let named = self.names_machine(row, cx);
+        let nowhere = || {
+            let projects = self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
+            projects.is_empty() && self.found_client(row).is_none()
+        };
+        if named && self.is_tight(cx) {
             Lines::Detail
+        } else if row.kind == Kind::Lead && !named && nowhere() {
+            Lines::Title
         } else {
-            self.place_layout(Some(row.workspace), &row.id.machine, cx)
+            Lines::Compact
         }
     }
 
-    /// As [`Self::inbox_layout`], for a draft, which has only its place to
-    /// show.
-    pub(super) fn draft_layout(&self, draft: &DraftRow, cx: &App) -> Lines {
-        self.place_layout(draft.workspace, &draft.cwd.machine, cx)
-    }
-
-    /// The lines that a session's place needs: its branch but main, and its
-    /// machine beside a branch or in a narrow sidebar, take one of their own.
-    fn place_layout(&self, workspace: Option<usize>, machine: &MachineId, cx: &App) -> Lines {
-        let workspaces = self.workspaces.read(cx);
-        let branch = workspace.and_then(|ix| workspaces.get(ix).branch.as_deref());
-        let (open, _) = self.widths(cx);
-        if branch.is_some_and(|name| name != "main")
-            || !machine.is_local() && (branch.is_some() || open.0 < rail::DEFAULT_OPEN_REMS)
-        {
+    /// As [`Self::inbox_layout`], for a draft on `machine`.
+    pub(super) fn draft_layout(&self, machine: &MachineId, cx: &App) -> Lines {
+        if self.is_tight(cx) && self.named_tag(machine, cx).is_some() {
             Lines::Detail
         } else {
             Lines::Compact
         }
     }
 
-    pub(super) fn render_row(
-        &self,
-        row: &Row,
-        machine: Option<MachineTag>,
-        clock: Clock,
-        view: &WeakEntity<Self>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    /// Whether a machine a row names takes a line of its own: in a sidebar
+    /// narrower than its default.
+    fn is_tight(&self, cx: &App) -> bool {
+        let (open, _) = self.widths(cx);
+        open.0 < rail::DEFAULT_OPEN_REMS
+    }
+
+    /// `row`'s pull request, once its checks failed.
+    fn failing_pr<'a>(&self, row: &Row, cx: &'a App) -> Option<PrMark<'a>> {
+        let mark = self.prs.read(cx).mark(&row.id)?;
+        (Check::of(mark.pr) == Some(Check::Failing)).then_some(mark)
+    }
+
+    /// How a row names its project: with its owner only in a search, which
+    /// may have found it by that.
+    pub(super) fn naming(&self) -> Naming {
+        if self.list.query().is_empty() {
+            Naming::Short
+        } else {
+            Naming::Full
+        }
+    }
+
+    /// A session or a lead in the active list, and its accessible name from
+    /// the same parts: a screen reader reads a row by that alone.
+    pub(super) fn render_row(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let state = self.row_state(row, cx);
         let lines = self.inbox_layout(row, cx);
-        let workspace = self.workspaces.read(cx).get(row.workspace);
         let rename = self.rename_box(row, cx);
         let actions = state
             .hovered
             .then(|| self.render_actions(row, cx))
             .flatten();
-        let (title_actions, activity) = match actions {
+        let (title_actions, end) = match actions {
             Some(actions) if row.pinned.is_none() && rename.is_none() => (Some(actions), None),
             Some(actions) => (None, Some(actions)),
-            None => (None, Some(self.row_activity(row, clock, cx))),
+            None => (None, Some(self.state_mark(row, clock, cx))),
+        };
+        let small = |child| h_flex().flex_shrink_0().text_xs().child(child);
+        let (title_actions, end) = (title_actions.map(small), end.map(small));
+        let (beside_title, end) = match lines {
+            Lines::Title => (title_actions.or(end), None),
+            Lines::Compact | Lines::Detail => (title_actions, end),
         };
         let title = rename.unwrap_or_else(|| {
-            title_line(&row.element_id, row.title().into(), row.runtime, cx)
-                .when_some(title_actions, |line, actions| {
-                    line.child(div().flex_1())
-                        .child(h_flex().flex_shrink_0().text_xs().child(actions))
+            title_line(&row.element_id, row.title().into())
+                .when_some(beside_title, |line, beside| {
+                    line.child(div().flex_1()).child(beside)
                 })
                 .into_any_element()
         });
-        let mut inner = v_flex()
+        let line = || meta_line(theme);
+        let (place, place_words) = self.identity(row, state, cx);
+        let place = line().child(place);
+        let machine = self.row_machine(row, cx);
+        let machine_words = machine.as_ref().and_then(|_| self.machine_words(row, cx));
+        let pr = self.failing_pr(row, cx);
+        let lead = self.list.lead_left_out(&row.id);
+        let words = spoken([
+            Some(row.title().into()),
+            Some(place_words),
+            machine_words.map(|(_, words)| words),
+            state_words(self.list.headline(row), row, clock),
+            pr.as_ref().map(|mark| mark_label(mark).into()),
+            lead.map(|lead| format!("from {}", lead.display_title()).into()),
+        ]);
+        let inner = v_flex()
             .id(SharedString::from(&row.element_id))
             .test_support()
             .gap(space::PART)
             .py(space::SIBLING)
             .child(title);
-        let line = || meta_line(theme);
-        let identity = self.identity(row, state, cx);
-        let machine = self.inbox_machine(row, cx).or_else(|| {
-            machine.filter(|_| !row.id.machine.is_local()).map(|tag| {
-                tag.element(
-                    format!("{}-machine", row.element_id).into(),
-                    Some(rems(MACHINE_LABEL_REMS)),
-                    theme,
-                )
-                .into_any_element()
-            })
-        });
-        let branch = workspace.branch.clone().map(branch_mark);
-        let end = h_flex().flex_shrink_0().children(activity);
-        inner = match lines {
-            Lines::Compact => inner.child(
-                line()
-                    .child(identity)
-                    .children(branch)
-                    .children(machine)
-                    .child(div().flex_1())
-                    .child(end),
-            ),
+        let inner = match lines {
+            Lines::Title => inner,
+            Lines::Compact => {
+                inner.child(place.children(machine).child(div().flex_1()).children(end))
+            }
             Lines::Detail => {
-                let pr = self.prs.read(cx).mark(&row.id).map(|mark| {
-                    pr_mark(&mark, theme)
+                let pr = pr.map(|mark| {
+                    pr_line(&mark, theme)
                         .id(SharedString::from(format!("{}-pr", row.element_id)))
                         .test_support()
                         .aria_label(mark_label(&mark))
                         .flex_shrink_0()
                 });
-                let origin = self.row_origin_tag(row, cx);
                 inner
-                    .child(line().child(identity).child(div().flex_1()).child(end))
+                    .child(place.child(div().flex_1()).children(end))
                     .child(
                         line()
-                            .children(branch)
-                            .children(origin)
-                            .children(machine)
-                            .child(div().flex_1())
-                            .children(pr),
+                            .children(pr)
+                            .children(self.left_out_tag(row, cx))
+                            .children(machine),
                     )
             }
         };
-        self.row_frame(lines.height(), row, state, inner, view, cx)
-            .into_any_element()
+        self.row_frame(row, lines.height(), state, words, inner, cx)
     }
 
-    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> Div {
-        if let Some(name) = self.list.client(row) {
+    /// The client that started `row`, where a search found the row by it.
+    fn found_client<'a>(&'a self, row: &'a Row) -> Option<&'a str> {
+        let query = self.list.query();
+        (self.list.client(row))
+            .filter(|name| !query.is_empty() && contains_ignore_case(name, query))
+    }
+
+    /// Where `row`'s session works, or the client a search found it by, and
+    /// the same in words.
+    fn identity(&self, row: &Row, state: super::RowState, cx: &App) -> (Div, SharedString) {
+        if let Some(name) = self.found_client(row) {
+            let name = SharedString::from(name.to_owned());
             let icon = Icon::new(Lucide::Plug).xsmall().flex_shrink_0();
             let id = format!("{}-client", row.element_id);
-            return named(icon, id, SharedString::from(name));
+            return (named(icon, id, name.clone()), name);
         }
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
-        project_names(&row.element_id, projects, surface(state, cx.theme()))
+        let surface = surface(state, cx.theme());
+        let names = project_names(&row.element_id, projects, self.naming(), surface);
+        (names, project_stack::names(projects, self.naming()))
     }
 
-    fn row_activity(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
-        let agents = self.agent_button(row, cx);
-        let show_own = agents.is_none() || row.pinned.is_some() || row.status().is_some();
-        h_flex()
-            .children(show_own.then(|| status(row, self.asked(row), clock, cx.theme())))
-            .children(agents)
-            .into_any_element()
-    }
-
-    fn agent_button(&self, row: &Row, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let counts = self.list.counts_shown(row)?;
-        let under = Under::of(counts, row.status(), cx.theme())?;
-        let id = row.id.clone();
-        let button = Button::new(SharedString::from(format!("{}-agents", row.element_id)))
+    /// What `row` says of its state, and of those under it as one: a word
+    /// with its icon and color, else its age. No clock: only the age of a
+    /// row at rest counts on. Where others under it wait for the user, it
+    /// opens the one that does, or the Agents tab.
+    pub(super) fn state_mark(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
+        let theme = cx.theme();
+        let headline = self.list.headline(row);
+        let words = state_words(headline, row, clock);
+        let (Some(status), Some(words)) = (headline.status(), &words) else {
+            return div()
+                .flex_shrink_0()
+                .text_color(theme.muted_foreground)
+                .children(words)
+                .into_any_element();
+        };
+        let id = SharedString::from(format!("{}-status", row.element_id));
+        let mark = says_mark(status, words.clone(), theme);
+        if !matches!(headline, Headline::Asks(_)) {
+            return mark
+                .id(id)
+                .test_support()
+                .aria_label(words.clone())
+                .into_any_element();
+        }
+        let row = row.id.clone();
+        let one = headline == Headline::Asks(1);
+        Button::new(id)
             .ghost()
             .tab_stop(false)
-            .with_size(TOOL)
-            .accessibility_label(under.label.clone())
-            .tooltip(under.label.clone())
-            .child(under.mark())
+            .xsmall()
+            // Its padding hangs outside the line's own spacing.
+            .mx(-space::PART)
+            .accessibility_label(words.clone())
+            .child(mark.text_xs())
             // It does something else than its row.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
-                if let Some(child) = this.list.only_request(&id).cloned() {
-                    if this.open(&child, cx) {
-                        return;
-                    }
+                // As a click on a row does: its card would lie on what opens.
+                this.clicked = Some(RowId::Session(row.clone()));
+                let only = this.list.only_request(&row).filter(|_| one);
+                if !only.is_some_and(|only| this.open(&only, cx)) {
+                    cx.emit(SidebarEvent::Agents(row.clone()));
                 }
-                cx.emit(SidebarEvent::Agents(id.clone()));
-            }));
-        Some(button.into_any_element())
+            }))
+            .into_any_element()
     }
+}
+
+/// [`SidebarView::state_mark`] of `row` in words; `None` for a row at rest
+/// whose last activity isn't known.
+pub(super) fn state_words(headline: Headline, row: &Row, clock: Clock) -> Option<SharedString> {
+    match headline.word() {
+        Some(word) => Some(word.into()),
+        None => (row.updated > 0).then(|| time::relative_age(clock.now - row.updated).into()),
+    }
+}
+
+/// The parts of a row's accessible name as one.
+pub(super) fn spoken(parts: impl IntoIterator<Item = Option<SharedString>>) -> SharedString {
+    let parts: Vec<_> = (parts.into_iter().flatten())
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join(", ").into()
 }
