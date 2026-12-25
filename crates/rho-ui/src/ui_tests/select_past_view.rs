@@ -129,24 +129,29 @@ fn wheel_until(
     panic!("the wheel stopped before the other end");
 }
 
-/// The first letter below `at`, at `at` or right of it.
+/// The first letter below `at`, at `at` or right of it. The pointer ends
+/// there.
 pub(super) fn letter_below(ui: &mut Harness, at: Point<Pixels>) -> Point<Pixels> {
-    for down in 0..60u8 {
-        for right in 0..6u8 {
-            let at = at + point(px(60.) * f32::from(right), px(6.) * f32::from(down));
-            let mut is_letter = false;
-            ui.act(|window, cx| {
-                // Kit answers for where the pointer is.
-                window.pointer_move(at, None, cx);
-                is_letter = TextSelection::is_selectable_at(at, window, cx);
-            });
-            if is_letter {
-                return at;
-            }
-        }
-    }
-    ui.shot("no-letter");
-    panic!("there is no text below {at:?}")
+    let mut points = (0..60u8).flat_map(|down| {
+        (0..6u8).map(move |right| at + point(px(60.) * f32::from(right), px(6.) * f32::from(down)))
+    });
+    let mut letter = None;
+    ui.act(|window, cx| {
+        letter = points.find(|&position| {
+            // Kit answers for where the pointer is. Its `pointer_move` would
+            // draw a frame for each point.
+            let moved = MouseMoveEvent {
+                position,
+                ..MouseMoveEvent::default()
+            };
+            window.dispatch_event(moved.to_platform_input(), cx);
+            TextSelection::is_selectable_at(position, window, cx)
+        });
+    });
+    letter.unwrap_or_else(|| {
+        ui.shot("no-letter");
+        panic!("there is no text below {at:?}")
+    })
 }
 
 fn click_at(ui: &mut Harness, at: Point<Pixels>, modifiers: Modifiers) {
@@ -638,9 +643,8 @@ fn a_drag_from_a_side_chat_adds_no_message() {
     let starts = (0..8u8).map(|n| (400., -45. * f32::from(n), -200.));
     for (first, start, on) in starts.chain([(-400., 0., 200.)]) {
         for x in [40., 300.] {
-            for _ in 0..40 {
-                wheel(&mut ui, first);
-            }
+            // To the first message or the last.
+            wheel(&mut ui, first * 40.);
             wheel(&mut ui, start);
             let from = letter_below(&mut ui, point(px(380.), px(60.)));
             let line = letter_below(&mut ui, point(panel.left() + px(40.), px(330.)));
