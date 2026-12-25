@@ -1908,13 +1908,19 @@ impl SessionList {
 
     /// The title of the session that `control`, asked on `machine`, acts on,
     /// if one is listed with a title. One on another machine, whose name there
-    /// needn't be this app's, is found by its ID alone, which no two share.
+    /// needn't be this app's, is found by its ID alone, and only if no two
+    /// other machines list it: a copied rho home has the same sessions, and
+    /// the same daemon ID, so nothing tells which copy is meant.
     pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
         let (session, whereabouts) = control.acts_on()?;
-        let row = self.rows.iter().find(|row| {
+        let mut found = self.rows.iter().filter(|row| {
             let here = row.id.machine == *machine;
             row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
-        })?;
+        });
+        let row = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
         let title: &str = row.title.as_ref()?;
         Some(visible_line(&plain_title(title.to_owned())))
     }
@@ -2290,20 +2296,27 @@ mod tests {
     /// machine or, with an `@` folder, on another.
     #[test]
     fn a_request_names_the_session_it_acts_on() {
-        let far = MachineId::from("box");
         let mut list = SessionList::default();
         list.set_saved(
             &here(),
             vec![saved("near", Some("# Near"), 1), saved("new", None, 1)],
         );
-        let mut there = saved("far", Some("Far"), 1);
-        there.id = SessionKey::new(far.clone(), "far".into());
-        list.set_saved(&far, vec![there]);
+        // Both have the session "copied", as after copying a rho home.
+        for (name, ids) in [("box", &["far", "copied"][..]), ("attic", &["copied"])] {
+            let far = MachineId::from(name);
+            let there = ids.iter().map(|id| {
+                let mut row = saved(id, Some("Far"), 1);
+                row.id = SessionKey::new(far.clone(), (*id).into());
+                row
+            });
+            list.set_saved(&far, there.collect());
+        }
         rebuild(&mut list, 2);
         for (session, folder, title) in [
             ("near", "/w", Some("Near")),
             ("box:near", "@box:/w", None),
             ("box:far", "@box:/w", Some("Far")),
+            ("box:copied", "@box:/w", None),
             ("far", "/w", None),
             ("new", "/w", None),
         ] {
