@@ -658,12 +658,21 @@ impl Auths {
 
     /// Signs `machine` out of `auth`, deleting its saved credentials.
     pub(crate) fn logout(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
+        // Either of Bedrock's profiles signs both out, and takes away the
+        // region a sign-in under way goes by.
+        let setting = self.setting(machine, auth, None, cx);
         self.request(
             machine,
             auth,
             Request::Logout,
             cx,
-            async move |daemon, auth| daemon.logout(&auth).await.map(|()| None),
+            async move |daemon, auth| {
+                let logout = async || daemon.logout(&auth).await.map(|()| None);
+                match setting {
+                    Some(mut setting) => setting.around(logout).await,
+                    None => logout().await,
+                }
+            },
         );
     }
 

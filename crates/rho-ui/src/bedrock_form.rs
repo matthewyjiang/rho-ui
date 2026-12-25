@@ -6,13 +6,14 @@
 
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
+    form::{field, Field},
     h_flex,
     input::{Input, InputEvent, InputState},
-    v_flex, Disableable as _, Sizable as _, Size,
+    Disableable as _, Sizable as _, Size,
 };
 use gpui_kit::{
-    div, rems, App, AppContext as _, Context, Div, Entity, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, Styled as _, Subscription, Window,
+    rems, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, RenderOnce,
+    SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, BedrockEntry, BedrockSetup, BEDROCK};
 
@@ -130,11 +131,8 @@ fn text(input: &Entity<InputState>, cx: &App) -> String {
 }
 
 /// `input` under its `name`: filled in, it wouldn't say what it is.
-pub(crate) fn named(name: &'static str, input: Input) -> Div {
-    v_flex()
-        .gap(space::PART)
-        .child(div().text_sm().child(name))
-        .child(input)
+pub(crate) fn named(name: &'static str, input: Input) -> Field {
+    field().label(name).child(input)
 }
 
 /// What a [`BedrockForm`] keeps while it shows, its login's page included,

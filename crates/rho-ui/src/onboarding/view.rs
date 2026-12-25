@@ -11,6 +11,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
+    form::Field,
     h_flex,
     input::{Input, InputGroup, InputState},
     radio::Radio,
@@ -609,13 +610,7 @@ impl Ui {
 
     /// The boxes for Bedrock's region, and the profile of an AWS login, if
     /// `method` is one of its ways to sign in.
-    fn aws_boxes(
-        &self,
-        method: &Method,
-        kind: AuthKind,
-        form: Form<'_>,
-        cx: &App,
-    ) -> Vec<gpui_kit::Div> {
+    fn aws_boxes(&self, method: &Method, kind: AuthKind, form: Form<'_>, cx: &App) -> Vec<Field> {
         let aws = self.onboarding.read(cx).aws(&self.machine);
         let Some(aws) = aws.filter(|_| method.asks_region()) else {
             return Vec::new();

@@ -136,10 +136,11 @@ fn a_key_is_saved_with_its_region() {
     );
 }
 
-/// While a key's region waits on the key's check, the AWS login can't be
-/// made: its success would keep that region though the key is refused.
+/// While a key's region waits on the key's check, the AWS login can be
+/// neither made, as its success would keep that region though the key is
+/// refused, nor signed out of, which would take the region away.
 #[test]
-fn a_login_keeps_no_region_of_a_key_refused() {
+fn a_key_being_checked_keeps_its_region_to_itself() {
     let before = json!({ "region": "eu-west-1" });
     let daemon = with_bedrock(Script::default(), Some(before.clone()));
     let mut ui = open("bedrock-both", daemon);
@@ -156,6 +157,11 @@ fn a_login_keeps_no_region_of_a_key_refused() {
     ui.act(|window, cx| window.click(login("login"), cx));
     ui.wait_until("the login's end", |window, cx, app| {
         app.auths().read(cx).login(&MachineId::local()).is_none()
+            && is_visible(window, login("note"))
+    });
+    ui.act(|window, cx| window.click(login("logout"), cx));
+    ui.wait_until("the sign-out's end", |window, cx, app| {
+        !(app.auths().read(cx)).is_busy(&MachineId::local(), AWS_LOGIN)
             && is_visible(window, login("note"))
     });
     ui.fake().release(Answers::AuthKeys);

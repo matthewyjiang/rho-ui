@@ -23,8 +23,9 @@ use crate::machines::MachineId;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AwsSignIns(pub(super) usize);
 
-/// What one sign-in to Bedrock does to a machine's config. One runs at a
-/// time on a machine, so what is unsettled there is its own.
+/// What one sign-in to Bedrock does to a machine's config. One, or a
+/// sign-out, runs at a time on a machine, so what is unsettled there is its
+/// own.
 pub(super) struct Setting {
     auths: WeakEntity<Auths>,
     machine: MachineId,
