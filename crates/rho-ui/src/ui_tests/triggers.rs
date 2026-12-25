@@ -121,10 +121,6 @@ fn the_page_runs_triggers_and_opens_their_sessions() {
     open_page(&mut ui, "trigger-row-pr-watch");
     ui.act(|window, _| assert!(window.try_find("trigger-why-pr-watch").is_none()));
 
-    ui.click("trigger-run-runs-check");
-    ui.wait_until("it runs", |window, _, _| {
-        !is_usable(window, "trigger-run-runs-check") && is_usable(window, "trigger-on-runs-check")
-    });
     let ran = |fake: &FakeDaemon, name: &str| {
         let mut triggers = fake.triggers().into_iter();
         let listed = triggers.find(|listed| listed.trigger.name == name);
@@ -132,7 +128,14 @@ fn the_page_runs_triggers_and_opens_their_sessions() {
             .and_then(|listed| listed.last_run)
             .map(|run| run.state)
     };
-    assert_eq!(ran(ui.fake(), "runs-check"), Some(JobState::Running));
+    ui.click("trigger-run-runs-check");
+    // The button is off from the click on, before the daemon has the run.
+    ui.wait_for_daemon("the run", |fake| {
+        ran(fake, "runs-check") == Some(JobState::Running)
+    });
+    ui.wait_until("it runs", |window, _, _| {
+        !is_usable(window, "trigger-run-runs-check") && is_usable(window, "trigger-on-runs-check")
+    });
 
     ui.click("trigger-run-quiet");
     ui.wait_until("that nothing is new", |window, _, _| {
