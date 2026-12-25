@@ -16,7 +16,7 @@ use rho_protocol::{
     SessionSteerParams, SessionSteerQuery,
 };
 
-use super::{Daemon, DaemonInfo, PromptKey, SessionId};
+use super::{hook_trust::OTHER_TRUST, Daemon, DaemonInfo, PromptKey, SessionId};
 use crate::{AttachedFile, Attachment, Prompt, SteerId, TurnId};
 
 /// What the person chose to send, before transfer starts.
@@ -81,6 +81,9 @@ pub enum RemoteSendError {
     /// No dispatch followed a failed upload.
     #[error("the upload connection was interrupted")]
     Interrupted,
+    /// The session opened with other trust in its project than this client's.
+    #[error("{}", OTHER_TRUST)]
+    OtherTrust,
     /// A refusal, without echoing arbitrary daemon text.
     #[error("Rho couldn't accept the files or message")]
     Refused,
@@ -284,8 +287,6 @@ impl Daemon {
     /// After rechecking the outgoing ticket, send once on the original
     /// connection. The protocol checks the full serialized line, including
     /// links, environment and actual request ID, before writing any bytes.
-    /// A prompt refused only for the client's trust in the project's hooks
-    /// changed nothing, and goes once more with the session's.
     ///
     /// # Errors
     ///
@@ -300,7 +301,8 @@ impl Daemon {
         }
         match &prepared.request {
             Request::Prompt(params) => self
-                .send_prompt(params)
+                .client
+                .request::<methods::SessionPrompt>(params)
                 .await
                 .map(|r| UploadReceipt::Prompt(TurnId::from_wire(&r.turn))),
             Request::Steer(query) => self
@@ -393,6 +395,7 @@ fn dispatch_error(error: ClientError) -> RemoteSendError {
         },
         ClientError::Rpc { error, .. } => match error.error_code() {
             Some(ErrorCode::SessionBusy | ErrorCode::NotSteerable) => RemoteSendError::Busy,
+            Some(ErrorCode::ProjectTrustMismatch) => RemoteSendError::OtherTrust,
             Some(ErrorCode::MethodNotFound) => RemoteSendError::Unsupported,
             Some(ErrorCode::DaemonStopping | ErrorCode::InternalError) | None => {
                 RemoteSendError::Uncertain

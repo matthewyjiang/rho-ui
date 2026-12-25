@@ -1,4 +1,4 @@
-use super::*;
+use super::{agents_tab::tab_to, sidebar_keys::press, *};
 use crate::desktop::Handed;
 use rho_ui_core::fake_daemon::StreamPart;
 
@@ -481,4 +481,70 @@ fn video_on_a_bridge() {
     ui.click("session-local-motion");
     released(&mut ui);
     assert_eq!(bridge.asked("rho/fs/read"), read + 1);
+}
+
+/// Each button goes as it is pressed, and the next in its place has the
+/// keyboard, Play after Close too. The slider has Page Up from the
+/// transcript, which would scroll.
+#[test]
+fn a_video_plays_from_the_keyboard() {
+    let _turn = turn();
+    start_decoder();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    // Lasts 20 s.
+    let long = include_bytes!("../../../rho-ui-media/tests/long.mp4");
+    std::fs::write(folder.join("bars.mp4"), long).unwrap();
+    let reply = format!("{}{REPLY}", "Above the video.\n\n".repeat(100));
+    let mut ui = replied("video-keyboard", &folder, &reply);
+    let app = ui.app.clone();
+    tab_to(&mut ui, "video-play");
+    press(&mut ui, "space");
+    wait_playback(&mut ui);
+    if unavailable(&mut ui) {
+        return;
+    }
+    for next in ["video-resume", "video-pause", "video-resume"] {
+        press(&mut ui, "space");
+        wait_control(&mut ui, next);
+    }
+    press(&mut ui, "tab");
+    let bar = ui.bounds_of("video-bar");
+    for (key, at) in [
+        ("home", 0.),
+        ("right", 100.),
+        ("pageup", 1_100.),
+        ("end", 20_000.),
+        ("pagedown", 19_000.),
+    ] {
+        press(&mut ui, key);
+        ui.poll(
+            WAIT,
+            key,
+            |ui| {
+                let mut there = None;
+                ui.act(|w, _| {
+                    there = w.find_all_by_role(gpui_kit::Role::Slider)[0].numeric_value();
+                });
+                there == Some(at)
+            },
+            Harness::labels_seen,
+        );
+    }
+    ui.shot("sought");
+    assert_eq!(ui.bounds_of("video-bar"), bar, "nothing scrolls");
+    press(&mut ui, "tab");
+    press(&mut ui, "enter");
+    released(&mut ui);
+    press(&mut ui, "space");
+    wait_playback(&mut ui);
+
+    // A click on Close leaves the message the keyboard.
+    ui.act(|w, cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        w.focus(&view.read(cx).composer_focus_handle(cx), cx);
+    });
+    ui.click("video-close");
+    released(&mut ui);
+    assert!(panel_focus::composer_focused(&mut ui));
 }

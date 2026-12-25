@@ -18,10 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use rho_ui_core::server::{
-    settings::{trust_lines, turns_trust_off, with_changes, without_late_trust, without_trust},
-    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
-};
+use rho_ui_core::server::wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile};
 use rusqlite::Connection;
 use serde::Deserialize;
 
@@ -56,35 +53,6 @@ pub(super) struct Pages {
     /// The number the last page or connection got.
     last: u64,
     opened: HashMap<u64, Page>,
-    trust: Trust,
-}
-
-/// Trust in projects' hooks, as last seen in the settings file.
-#[derive(Default)]
-struct Trust {
-    /// The file's lines that say who trusts ([`trust_lines`]).
-    lines: String,
-    /// How often some of it was turned off. While a page is connected, the
-    /// file is looked at every second and as a page writes it, so on and off
-    /// by another app in between goes unseen. With none connected nobody
-    /// looks, but a page that comes back turns none on late (`Outbox::come_late`).
-    offs: u64,
-}
-
-impl Trust {
-    /// The file is now `text`. Returns whether some was turned off since.
-    fn see(&mut self, text: &str) -> bool {
-        let lines = trust_lines(text);
-        let off = turns_trust_off(&self.lines, &lines);
-        self.offs += u64::from(off);
-        self.lines = lines;
-        off
-    }
-
-    /// [`Self::offs`] but `page`'s own.
-    fn offs_by_others(&self, page: &Page) -> u64 {
-        self.offs - page.own_offs
-    }
 }
 
 #[derive(Default)]
@@ -94,8 +62,6 @@ struct Page {
     connection: u64,
     /// The number of its last change of the settings that was saved.
     saved: u64,
-    /// How many of [`Trust::offs`] were its own.
-    own_offs: u64,
 }
 
 impl Pages {
@@ -109,13 +75,11 @@ impl Pages {
         Joined { page, connection }
     }
 
-    /// The page connected as `joined`, unless it has connected again since,
-    /// and the trust there is.
-    fn current(&mut self, joined: Joined) -> Option<(&mut Page, &mut Trust)> {
+    /// The page connected as `joined`, unless it has connected again since.
+    fn current(&mut self, joined: Joined) -> Option<&mut Page> {
         self.opened
             .get_mut(&joined.page)
             .filter(|page| page.connection == joined.connection)
-            .map(|page| (page, &mut self.trust))
     }
 }
 
@@ -198,10 +162,6 @@ async fn share(shared: Arc<Shared>, resumed: Resumed, mut socket: WebSocket) {
 
 /// [`share`]s with the page connected as `joined`.
 async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &mut WebSocket) {
-    // Before the settings are read: one turned off in between counts as new.
-    let Some((_, trust_offs)) = trust_now(shared, joined) else {
-        return;
-    };
     let settings = settings_file(shared);
     let unreadable = match &settings {
         SettingsFile::Unreadable { why } => Some(why.clone()),
@@ -212,7 +172,6 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
         settings,
         themes,
         page: Some(joined.page),
-        trust_offs,
         themes_folder: themes::folder::path().map(|folder| folder.display().to_string()),
     })
     .expect("a StateSnapshot is plain JSON");
@@ -233,10 +192,10 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
         let message = tokio::select! {
             message = socket.next() => message,
             _ = look.tick() => {
-                let Some(trust) = trust_now(shared, joined) else {
+                if shared.pages.lock().expect("the pages' lock").current(joined).is_none() {
                     return;
-                };
-                if heard.tell_changes(shared, trust, socket).await.is_err() {
+                }
+                if heard.tell_changes(shared, socket).await.is_err() {
                     break;
                 }
                 continue;
@@ -256,12 +215,11 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
             }
             _ => continue,
         };
-        let (mut wrote_settings, mut adds_theme) = (false, false);
+        let mut adds_theme = false;
         let applied = match serde_json::from_str(&text) {
             Ok(write) => {
-                wrote_settings = matches!(write, StateWrite::Settings { .. });
                 adds_theme = matches!(write, StateWrite::Theme { .. });
-                if wrote_settings {
+                if matches!(write, StateWrite::Settings { .. }) {
                     // It ignores what it was sent while this was on its way.
                     heard.settings = None;
                 }
@@ -269,10 +227,10 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
                 // comes wholly before it or after, and so do the writes of
                 // other pages.
                 let mut pages = shared.pages.lock().expect("the pages' lock");
-                let Some((page, trust)) = pages.current(joined) else {
+                let Some(page) = pages.current(joined) else {
                     return;
                 };
-                apply(shared, page, trust, unreadable.as_deref(), write)
+                apply(shared, page, unreadable.as_deref(), write)
             }
             Err(error) => Err(format!("couldn't read a change from the page: {error}")),
         };
@@ -287,16 +245,6 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
         // After the answer, which the page waits only so long for.
         if adds_theme && heard.tell_themes(socket).await.is_err() {
             break;
-        }
-        if wrote_settings {
-            // Whatever it is: the page waits for what its change made of it.
-            heard.trust_offs = None;
-            let Some(trust) = trust_now(shared, joined) else {
-                return;
-            };
-            if heard.confirm_trust(trust, socket).await.is_err() {
-                break;
-            }
         }
     }
     // Everything the page sent before it closed is applied.
@@ -341,8 +289,6 @@ struct Heard {
     theme_on_the_way: bool,
     /// Whether some it has are gone or changed, and it wasn't told.
     themes_left: bool,
-    /// How often others turned trust off ([`trust_now`]).
-    trust_offs: Option<u64>,
 }
 
 impl Heard {
@@ -371,15 +317,12 @@ impl Heard {
         (heard, themes)
     }
 
-    /// Says what changed in the settings file and the themes folder, and
-    /// what of trust ([`Self::confirm_trust`]).
+    /// Says what changed in the settings file and the themes folder.
     async fn tell_changes(
         &mut self,
         shared: &Shared,
-        trust: (String, u64),
         socket: &mut WebSocket,
     ) -> Result<(), axum::Error> {
-        self.confirm_trust(trust, socket).await?;
         if let Some(text) = changed_settings(shared, self.settings.as_deref()) {
             self.settings = Some(text.clone());
             say(socket, &StateNews::Settings { text }).await?;
@@ -415,33 +358,6 @@ impl Heard {
         }
         Ok(())
     }
-
-    /// Says what [`trust_now`] found, if any machine's Rho trusts, or
-    /// someone else turned some off since.
-    async fn confirm_trust(
-        &mut self,
-        (lines, trust_offs): (String, u64),
-        socket: &mut WebSocket,
-    ) -> Result<(), axum::Error> {
-        if self.trust_offs.replace(trust_offs) != Some(trust_offs) || !lines.is_empty() {
-            say(socket, &StateNews::HookTrust { lines, trust_offs }).await?;
-        }
-        Ok(())
-    }
-}
-
-/// Looks at the settings file: which machines' Rho trusts projects' hooks
-/// ([`Trust::lines`]), and how often anyone but the page connected as
-/// `joined` turned some off. `None` once that page has connected again.
-fn trust_now(shared: &Shared, joined: Joined) -> Option<(String, u64)> {
-    let mut pages = shared.pages.lock().expect("the pages' lock");
-    let (page, trust) = pages.current(joined)?;
-    // One that is gone, empty or can't be read trusts none.
-    match shared.settings.as_deref().map(settings::read) {
-        Some(SettingsFile::Text { text }) => trust.see(&text),
-        _ => trust.see(""),
-    };
-    Some((trust.lines.clone(), trust.offs_by_others(page)))
 }
 
 async fn say(socket: &mut WebSocket, news: &StateNews) -> Result<(), axum::Error> {
@@ -470,7 +386,6 @@ fn changed_settings(shared: &Shared, known: Option<&str>) -> Option<String> {
 fn apply(
     shared: &Shared,
     page: &mut Page,
-    trust: &mut Trust,
     unreadable: Option<&str>,
     write: StateWrite,
 ) -> Result<(), String> {
@@ -491,26 +406,12 @@ fn apply(
                 was: Some(was),
                 text,
                 number,
-                trust_offs,
             },
             Some(path),
         ) => {
             if number > page.saved {
-                let mut now = String::new();
-                settings::change(path, |file| {
-                    trust.see(file);
-                    let was = if trust_offs == trust.offs_by_others(page) {
-                        was
-                    } else {
-                        without_late_trust(&was, &text)
-                    };
-                    now = with_changes(file, &was, &text);
-                    now.clone()
-                })?;
+                settings::write_changes(path, &was, &text)?;
                 page.saved = number;
-                // Only what was saved: else a failed on would count as an
-                // off by someone else at the next look.
-                page.own_offs += u64::from(trust.see(&now));
             }
             Ok(())
         }
@@ -523,7 +424,7 @@ fn apply(
             Some(path),
         ) => match unreadable {
             Some(why) => Err(why.to_owned()),
-            None => settings::write(path, &without_trust(&text)),
+            None => settings::write(path, &text),
         },
     }
 }

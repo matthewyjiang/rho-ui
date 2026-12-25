@@ -1975,6 +1975,24 @@ fn only_live_entries_know_when_they_arrived() {
     assert_eq!(arrived(&session), [false, false, true, false, false]);
 }
 
+/// A starter deleted while disconnected is absent from the new state
+/// prefix, even when the conversation resumes after a saved entry.
+#[test]
+fn a_resume_after_an_entry_forgets_a_deleted_starter() {
+    let mut session = session();
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e1")),
+        ..update(json!({"type": "started_sessions_source", "session": "lead", "overridden": false}))
+    });
+    assert!(session.started_sessions_source().is_some());
+    let mut resumed = attach_response(JobState::Idle, 0);
+    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.resumed_after = session.reattach().unwrap().entry;
+    assert!(resumed.answer.resumed_after.is_some());
+    session.attached(resumed);
+    assert!(session.started_sessions_source().is_none());
+}
+
 /// A resume after a saved entry takes the session back to the first event
 /// that marked it, which rho may mark again, and replays the rest once. A
 /// turn's end that rho marks shows its answer, which the chunks left

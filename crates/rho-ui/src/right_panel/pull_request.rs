@@ -212,9 +212,12 @@ impl PullRequestSurface {
         }
     }
 
-    /// Shows PR `id` of the session's: its branch's or a linked one.
+    /// Shows PR `id` of the session or one under it, as its row in the list
+    /// does.
     pub(super) fn pick(&mut self, id: &PullRequestId, cx: &mut Context<'_, Self>) {
-        self.pick_of(&self.session.clone(), id, cx);
+        let tree = self.tree(cx);
+        let owner = self.prs.read(cx).owner(&tree, id);
+        self.select(owner.and_then(|owner| self.target(owner, id, cx)), cx);
     }
 
     /// Shows PR `id` of `session`, the panel's or one under it.
@@ -429,11 +432,13 @@ impl PullRequestSurface {
     fn on_link(&self) -> LinkHandler {
         let links = self.links.clone();
         let prs = self.prs.clone();
-        let session = self.at().clone();
+        let sidebar = self.sidebar.clone();
+        let session = self.session.clone();
         let shown = self.selected.as_ref().map(|shown| shown.pr.id().clone());
         Arc::new(
             move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
-                let linked = prs.read(cx).at_url(&session, url);
+                let tree = sidebar.read(cx).list().pr_tree(&session);
+                let linked = prs.read(cx).at_url(&tree, url);
                 let on_screen = linked
                     .zip(shown.as_ref())
                     .is_some_and(|(linked, shown)| rho_ui_core::same_pr(&linked, shown));

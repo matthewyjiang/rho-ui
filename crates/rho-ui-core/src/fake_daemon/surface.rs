@@ -12,6 +12,23 @@ pub const FORM_SURFACE: &str = "deploy";
 /// The ID of the surface the prompt "gallery" shows.
 pub const GALLERY_SURFACE: &str = "gallery";
 
+pub(super) const DETAILS: &str = "details";
+
+/// A short section above one long enough for Kit to parse in the background.
+pub(super) fn sections() -> Vec<Value> {
+    let mut nodes = vec![json!({"id":"root", "component":"Column", "children":["short", "tall"]})];
+    for (id, title, count) in [("short", "Summary", 3), ("tall", "Full report", 300)] {
+        let body = format!("{id}_body");
+        let lines: Vec<_> = (1..=count).map(|i| format!("Result line {i}")).collect();
+        nodes.push(text(&body, &lines.join("\n\n")));
+        nodes.push(
+            json!({"id":id, "component":"Collapsible", "@catalogId":a2ui::Catalog::rho().id(),
+            "title":title, "content":body}),
+        );
+    }
+    vec![create(DETAILS), components(DETAILS, &Value::Array(nodes))]
+}
+
 /// The name of the event the fake daemon refuses, as a session does that
 /// no longer has the surface.
 pub const REFUSED_EVENT: &str = "refuse";

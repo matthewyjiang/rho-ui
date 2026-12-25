@@ -121,63 +121,41 @@ fn settings_changed_by_another_app_show() {
     );
 }
 
-/// How a session started now trusts its project's hooks.
-fn trust_of_a_new_session(ui: &mut Harness) -> Option<HookTrust> {
-    ui.open_draft();
-    ui.send("hello");
-    ui.wait_for_session("the session started", |session| {
+/// Another client stops trusting projects' hooks while the app reads the
+/// machine's settings for the first time: a draft opened meanwhile sends its
+/// message in a session that doesn't trust them.
+#[test]
+fn a_draft_opened_before_the_settings_are_read_trusts_as_they_say() {
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.trust_hooks(HookTrust::Trusted);
+    daemon.hold(Answers::ConfigReads);
+    let mut ui = Harness::open(
+        "trust-first-read",
+        daemon.target(),
+        Some(daemon),
+        Projects::default(),
+    );
+    ui.click("new-session");
+    ui.wait_for_daemon("the first read", |fake| {
+        fake.waiting(Answers::ConfigReads) == 1
+    });
+    ui.settle();
+    ui.fake().trust_hooks(HookTrust::Untrusted);
+    ui.fake().release(Answers::ConfigReads);
+    ui.wait_until("the draft's session", |_, cx, app| {
+        app.draft()
+            .is_some_and(|draft| draft.read(cx).session_key().is_some())
+    });
+    close_project_window(&mut ui);
+    ui.send("list files");
+    ui.wait_for_session("the message sent", |session| {
         session.state() == &RunState::NeedsAction
     });
-    let session = active_key(ui);
-    ui.fake().session_hook_trust(session.id.as_str())
-}
-
-/// Trust in projects' hooks taken back in one app stays so with another
-/// open, which still had it: for the sessions that one opens next, and in
-/// the file when it saves something else. There it can be given again.
-#[test]
-fn trust_taken_back_in_one_app_stays_so_in_another() {
-    const TRUSTING: &str = "ui_scale = 100\nlocal.trust_project_hooks = true\n\
-                            machine.box.ssh = box\nmachine.box.trust_project_hooks = true\n";
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let path = dir.path().join("settings");
-    std::fs::write(&path, TRUSTING).expect("a settings file");
-    let mut one = open_on_file("trust-taken-back-one", &path);
-    let mut other = open_on_file("trust-taken-back-other", &path);
-    assert_eq!(trust_of_a_new_session(&mut other), Some(HookTrust::Trusted));
-    let choose = |ui: &mut Harness, trust| {
-        ui.cx.update(|cx| {
-            crate::settings::update(cx, |settings| {
-                for machine in [MachineId::local(), MachineId::remote("box")] {
-                    settings.set_hook_trust(&machine, trust);
-                }
-            });
-        });
-        ui.settle();
-    };
-    choose(&mut one, HookTrust::Untrusted);
-    for ui in [&mut one, &mut other] {
-        assert_eq!(trust_of_a_new_session(ui), Some(HookTrust::Untrusted));
-    }
-    rescale(&mut other, 125);
-    let trusts = || {
-        let file = Settings::load_from(path.clone());
-        [MachineId::local(), MachineId::remote("box")].map(|machine| file.hook_trust(&machine))
-    };
-    assert_eq!(trusts(), [HookTrust::Untrusted; 2], "not saved back");
-    for ui in [&mut one, &mut other] {
-        assert_eq!(trust_of_a_new_session(ui), Some(HookTrust::Untrusted));
-    }
-
-    // From memory that still has it, too.
-    choose(&mut one, HookTrust::Trusted);
-    std::fs::write(&path, "ui_scale = 100\nmachine.box.ssh = box\n").expect("taken back");
-    choose(&mut one, HookTrust::Trusted);
-    assert_eq!(trusts(), [HookTrust::Trusted; 2], "given again");
-    assert_eq!(trust_of_a_new_session(&mut one), Some(HookTrust::Trusted));
-    std::fs::remove_file(&path).expect("the settings file");
-    std::fs::create_dir(&path).expect("a file that can't be read");
-    assert_eq!(trust_of_a_new_session(&mut one), Some(HookTrust::Untrusted));
+    let sent = active_key(&mut ui);
+    assert_eq!(
+        ui.fake().session_hook_trust(sent.id.as_str()),
+        Some(HookTrust::Untrusted)
+    );
 }
 
 /// A message sent after the trust in projects' hooks changed goes to a new
@@ -185,19 +163,14 @@ fn trust_taken_back_in_one_app_stays_so_in_another() {
 /// it stays in the composer.
 #[test]
 fn a_message_never_runs_in_a_mode_its_draft_did_not_show() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let mut ui = open_on_file("trust-other-mode", &dir.path().join("settings"));
+    let mut ui = Harness::start("trust-other-mode", Script::default());
     ui.open_draft();
     let before = draft_session(&mut ui).expect("the draft's session");
     let other = SettingValue::Text("supervised".to_owned());
     ui.fake()
         .edit_agent_setting("behavior.permission_mode", other);
     ui.fake().refuse_mode(rho_ui_core::PermissionMode::Auto);
-    ui.cx.update(|cx| {
-        crate::settings::update(cx, |settings| {
-            settings.set_hook_trust(&MachineId::local(), HookTrust::Trusted);
-        });
-    });
+    ui.fake().trust_hooks(HookTrust::Trusted);
     ui.settle();
     ui.send("hello");
     ui.poll(
@@ -216,52 +189,6 @@ fn a_message_never_runs_in_a_mode_its_draft_did_not_show() {
         assert!(!draft.read(cx).waits_to_send());
         assert_eq!(draft.read(cx).composer_prompt(cx), Prompt::from("hello"));
     });
-}
-
-/// Trust in projects' hooks turned off while the settings file can't be
-/// read is off at once, and in the file with the next change that saves.
-#[test]
-fn trust_turned_off_while_the_file_cannot_be_read_is_saved_later() {
-    let trusting = "ui_scale = 100\nlocal.trust_project_hooks = true\n";
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let path = dir.path().join("settings");
-    std::fs::write(&path, trusting).expect("a settings file");
-    let mut ui = open_on_file("trust-off-unreadable", &path);
-    std::fs::write(&path, b"\xff").expect("a file that can't be read");
-    ui.cx.update(|cx| {
-        crate::settings::update(cx, |settings| {
-            settings.set_hook_trust(&MachineId::local(), HookTrust::Untrusted);
-        });
-    });
-    ui.settle();
-    std::fs::write(&path, trusting).expect("readable again");
-    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
-    rescale(&mut ui, 125);
-    let saved = std::fs::read_to_string(&path).expect("the settings file");
-    assert!(saved.starts_with("ui_scale = 125\n"), "{saved}");
-    assert!(!saved.contains("trust_project_hooks"), "{saved}");
-}
-
-/// Trust in projects' hooks that couldn't be saved is none, for a session
-/// opened then as after the next change that saves.
-#[test]
-fn trust_that_did_not_save_is_none() {
-    let dir = tempfile::tempdir().expect("a temporary folder");
-    let path = dir.path().join("settings");
-    std::fs::write(&path, "ui_scale = 100\n").expect("a settings file");
-    let mut ui = open_on_file("trust-unsaved", &path);
-    let blocked = path.with_extension("tmp");
-    std::fs::create_dir(&blocked).expect("a folder in the way");
-    ui.cx.update(|cx| {
-        crate::settings::update(cx, |settings| {
-            settings.set_hook_trust(&MachineId::local(), HookTrust::Trusted);
-        });
-    });
-    ui.settle();
-    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
-    std::fs::remove_dir(&blocked).expect("nothing in the way");
-    rescale(&mut ui, 125);
-    assert_eq!(trust_of_a_new_session(&mut ui), Some(HookTrust::Untrusted));
 }
 
 /// A settings file that can't be read is said at start, and no change
@@ -395,6 +322,76 @@ fn boxed(ui: &mut Harness, label: &str) -> Option<String> {
                 .and_then(|input| input.value().map(str::to_owned))
         })
         .expect("window is open")
+}
+
+/// Presses step button `button` of the number box called `label`.
+fn press_step(ui: &mut Harness, label: &str, button: &'static str) {
+    ui.act(|window, cx| {
+        let at = window.find_by_label(label).bounds();
+        let center = window
+            .find_all(button)
+            .into_iter()
+            .map(|button| button.bounds().center())
+            .find(|center| at.contains(center))
+            .expect("the box has step buttons");
+        window.pointer_down(center, MouseButton::Left, cx);
+        window.pointer_up(center, MouseButton::Left, cx);
+    });
+}
+
+/// An empty number box, never set or emptied by hand, doesn't step: Kit
+/// would count it up from 1, which saves as the box loses the keyboard. One
+/// that holds a number does.
+#[test]
+fn an_empty_number_box_does_not_step() {
+    const KEY: &str = "compaction.compact_threshold_percent";
+    const LABEL: &str = "Compact at";
+    const OTHER: &str = "Concurrent agents";
+    let mut ui = Harness::start("settings-empty-number", Script::default());
+    // GPUI tells a field it lost the keyboard only in an active window.
+    ui.act(|window, _| window.activate_window());
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("agent", cx));
+    ui.wait_until("both number boxes", |window, _, _| {
+        [LABEL, OTHER].map(|label| window.try_find_by_label(label).is_some()) == [true, true]
+    });
+
+    // The other number saves after whatever leaving the empty box saves.
+    let step_empty = |ui: &mut Harness, other: u64| {
+        for _ in 0..2 {
+            press_step(ui, LABEL, "increment");
+            press_step(ui, LABEL, "decrement");
+            ui.act(|window, cx| window.press("up", cx));
+            ui.act(|window, cx| window.press("down", cx));
+        }
+        press_step(ui, LABEL, "increment");
+        assert_eq!(boxed(ui, LABEL).as_deref().unwrap_or_default(), "");
+        click_label(ui, OTHER);
+        retype(ui, &other.to_string());
+        ui.act(|window, cx| window.press("enter", cx));
+        ui.wait_for_daemon("the other number saved", |fake| {
+            fake.agent_setting("behavior.agent_concurrency") == Some(SettingValue::Integer(other))
+        });
+        assert_eq!(ui.fake().agent_setting(KEY), None);
+    };
+    step_empty(&mut ui, 20);
+    shots(&mut ui, "unset");
+
+    click_label(&mut ui, LABEL);
+    retype(&mut ui, "40");
+    press_step(&mut ui, LABEL, "increment");
+    ui.act(|window, cx| window.press("up", cx));
+    press_step(&mut ui, LABEL, "decrement");
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the stepped number saved", |fake| {
+        fake.agent_setting(KEY) == Some(SettingValue::Integer(41))
+    });
+
+    ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
+    ui.act(|window, cx| window.press("backspace", cx));
+    step_empty(&mut ui, 30);
 }
 
 const SHELL_PROBLEM: &str = "setting-tools.shell-problem";

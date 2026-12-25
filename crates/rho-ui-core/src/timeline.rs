@@ -234,23 +234,22 @@ impl Timeline {
     /// turn ends: it lies in the turn's [`Self::working`]. A
     /// compaction or a handoff stays out, as the model sees what came
     /// before it only as a summary, which matters after the turn too; so
-    /// does a child's card, as the child goes on after the turn, and a
-    /// surface, which stays usable.
+    /// does a child's card, as the child goes on after the turn, a
+    /// surface, which stays usable, and the card that the project's hooks
+    /// are off, which waits for the person.
     #[must_use]
     pub fn folds_in_working(&self, turn: usize, row: usize, entries: &[Entry]) -> bool {
-        let stays = matches!(
-            self.rows.get(row),
-            Some(Row::Message(entry))
-                if matches!(
-                    entries.get(*entry),
-                    Some(
-                        Entry::Compaction(_)
-                            | Entry::Handoff(_)
-                            | Entry::Child(_)
-                            | Entry::Surface(_)
-                    )
-                )
-        );
+        let entry = match self.rows.get(row) {
+            Some(Row::Message(entry)) => entries.get(*entry),
+            Some(Row::Work(_)) | None => None,
+        };
+        let stays = match entry {
+            Some(
+                Entry::Compaction(_) | Entry::Handoff(_) | Entry::Child(_) | Entry::Surface(_),
+            ) => true,
+            Some(Entry::Notice(notice)) => notice.says_hooks_are_off(),
+            _ => false,
+        };
         self.working(turn).is_some_and(|rows| rows.contains(&row)) && !stays
     }
 
@@ -484,6 +483,10 @@ pub fn thought_line(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use rho_protocol::display::{
+        NotificationId, NotificationInfo, NotificationSubject, NotificationUrgency,
+    };
+
     use super::*;
     use crate::{Session, SessionId, SessionUpdate};
 
@@ -491,7 +494,8 @@ mod tests {
     /// path)` for a read whose location is `path`,
     /// `("session", id)` for a finished call that names session `id`,
     /// `("thought", text)`, `("agent", text)`, `("notice", text)`,
-    /// `("card", title)` or `("user", text)`.
+    /// `("card", title)`, `("hooks off", title)` for the card that says so,
+    /// or `("user", text)`.
     fn entries(script: &[(&str, &str)]) -> Vec<Entry> {
         let timed: Vec<_> = script
             .iter()
@@ -519,7 +523,7 @@ mod tests {
                 "thought" => serde_json::json!({"type": "thought_chunk",
                     "message": format!("m{n}"), "text": text}),
                 "notice" => serde_json::json!({"type": "notice", "text": text}),
-                "card" => serde_json::json!({"type": "card", "title": text,
+                "card" | "hooks off" => serde_json::json!({"type": "card", "title": text,
                     "markdown": "", "plain": "", "tone": "neutral"}),
                 "agent" => serde_json::json!({"type": "agent_message_chunk",
                     "message": format!("m{n}"), "text": text}),
@@ -530,12 +534,38 @@ mod tests {
                 seq: rho_protocol::Seq(0),
                 event: serde_json::from_value(event).expect("the script is a valid event"),
                 at: at.and_then(|secs| chrono::DateTime::from_timestamp(secs, 0)),
-                notification: None,
+                notification: (*what == "hooks off").then(|| {
+                    Box::new(NotificationInfo::new(
+                        NotificationId::new("n"),
+                        NotificationUrgency::Notable,
+                        NotificationSubject::ProjectHooks,
+                        Vec::new(),
+                    ))
+                }),
                 after_entry: None,
                 origin: None,
             });
         }
         session.entries().to_vec()
+    }
+
+    /// The card that a session skipped its project's hooks comes as its
+    /// first turn starts, and still shows once that turn's work folds away.
+    #[test]
+    fn a_finished_turn_keeps_the_card_that_hooks_are_off() {
+        let entries = entries(&[
+            ("user", "go"),
+            ("hooks off", "Project hooks are off"),
+            ("card", "Merged"),
+            ("tool", "execute"),
+            ("agent", "Done."),
+        ]);
+        let mut timeline = Timeline::default();
+        timeline.sync(&entries);
+        let folded: Vec<usize> = (0..timeline.rows().len())
+            .filter(|&row| timeline.folds_in_working(0, row, &entries))
+            .collect();
+        assert_eq!(folded, [2, 3]);
     }
 
     /// A turn works from its prompt, or the result its wake delivered, to

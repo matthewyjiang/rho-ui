@@ -14,6 +14,7 @@ use rho_protocol::{
 use tokio::sync::watch;
 
 use super::ConversationModel;
+use crate::HookTrust;
 
 /// The setting that caps how many agents run at once.
 const AGENT_CAP: &str = "behavior.agent_concurrency";
@@ -93,6 +94,22 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
     )
 }
 
+/// A number without a default, as rho 3.34 picks it from the model.
+fn compact_threshold() -> SettingSpec {
+    spec(
+        "compaction.compact_threshold_percent",
+        SettingKind::Integer {
+            min: 1,
+            max: Some(100),
+            unit: Some(IntegerUnit::Percent),
+        },
+        None,
+        ("agent", None),
+        ("Compact at", "How full the context gets before compaction."),
+        Applies::NextTurn,
+    )
+}
+
 /// [`PERMISSION_CLASSIFIER`], a model of rho's own, unset at first.
 fn permission_classifier() -> SettingSpec {
     spec(
@@ -108,6 +125,23 @@ fn permission_classifier() -> SettingSpec {
         ),
         Applies::NextSession,
     )
+}
+
+/// [`HookTrust::SETTING`], unset until a client chooses.
+fn trust_project_hooks() -> SettingSpec {
+    let spec = spec(
+        HookTrust::SETTING,
+        SettingKind::Bool,
+        None,
+        ("agent", None),
+        ("Trust projects' hooks", ""),
+        Applies::NextSession,
+    );
+    SettingSpec {
+        per_machine: true,
+        read_only: true,
+        ..spec
+    }
 }
 
 /// rho's own settings as the fake describes them: three pages, with every
@@ -206,6 +240,8 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                 Applies::Restart,
             ),
             agent_cap(cap),
+            compact_threshold(),
+            trust_project_hooks(),
         ],
         file_only: Vec::new(),
     }
@@ -298,6 +334,11 @@ impl FakeConfig {
             .get(&SettingKey::new(key))?
             .value
             .clone()
+    }
+
+    /// Whether [`HookTrust::SETTING`] trusts projects' hooks.
+    pub(super) fn hook_trust(&self) -> HookTrust {
+        (self.value(HookTrust::SETTING) == Some(SettingValue::Bool(true))).into()
     }
 
     /// Answers `rho/config/set`: every change, or none.

@@ -112,6 +112,7 @@ use crate::{
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
+    rho_settings::RhoSettings,
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
@@ -670,6 +671,8 @@ pub(crate) struct RightPanel {
     /// What the Agents surface reads a session's children through, and
     /// opens them with.
     sidebar: Entity<SidebarView>,
+    /// Whether each machine trusts projects' hooks, for the Hooks surface.
+    rho_settings: Entity<RhoSettings>,
     /// The panel's, around every surface: whether it holds the keyboard
     /// says whether something in the panel does.
     focus: FocusHandle,
@@ -686,6 +689,7 @@ impl RightPanel {
         unsaved: Entity<UnsavedFiles>,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
+        rho_settings: Entity<RhoSettings>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let layout = cx.observe_global::<PanelLayout>(|this, cx| this.sync_shown(cx));
@@ -705,6 +709,7 @@ impl RightPanel {
             hovered: None,
             prs,
             sidebar,
+            rho_settings,
             focus: cx.focus_handle(),
             _layout: layout,
             _children: children,
@@ -1144,10 +1149,10 @@ impl RightPanel {
         Some(key)
     }
 
-    /// Shows PR `id` of the session on screen, as its title bar asks: its
-    /// Pull request tab opens if it wasn't, showing `id`. It picks `id`
-    /// before it shows, so the daemon is asked for `id` alone, not first
-    /// for the PR the tab showed.
+    /// Shows PR `id` of the session on screen or one under it, as its title
+    /// bar or a link asks: its Pull request tab opens if it wasn't, showing
+    /// `id`. It picks `id` before it shows, so the daemon is asked for `id`
+    /// alone, not first for the PR the tab showed.
     pub(crate) fn show_pull_request(
         &mut self,
         id: &PullRequestId,
@@ -1311,7 +1316,8 @@ impl RightPanel {
                 Tab::Context(context)
             }
             Surface::Hooks => {
-                let hooks = cx.new(|_| HooksSurface::new(place.machine.clone()));
+                let settings = self.rho_settings.clone();
+                let hooks = cx.new(|cx| HooksSurface::new(place.machine.clone(), settings, cx));
                 if let Some(set) = self.sets.get(session) {
                     read_hooks(&set.view, &hooks, Why::Again, cx);
                 }

@@ -154,7 +154,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
-    session_list::{Activity, LiveSession, Origin, NEW_SESSION, UNTITLED},
+    session_list::{Activity, LiveSession, Origin, PrTree, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
         Turn,
@@ -1028,6 +1028,7 @@ impl SessionView {
         let Some((sidebar, _)) = &self.session_list else {
             return;
         };
+        self.sync_started_source(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -1922,8 +1923,12 @@ impl SessionView {
                 // A replay of the whole conversation placed its surfaces
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
-                let from = if kept == 0 {
+                if kept == 0 {
+                    self.surfaces.replay_all();
+                } else {
                     self.surfaces.replay();
+                }
+                let from = if kept == 0 {
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1962,7 +1967,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay();
+                self.surfaces.replay_all();
                 Loading::Attaching
             }
         };
@@ -2375,8 +2380,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        // The user is on to something else.
-        self.transcript.call_off_jump();
+        self.transcript.moves_on();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -2951,6 +2955,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3009,6 +3014,11 @@ impl SessionView {
     ) {
         let surface = panel.read(cx).surface().to_owned();
         match event {
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.toggle(target, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
@@ -3064,6 +3074,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| {
@@ -3119,9 +3130,23 @@ impl SessionView {
         }
     }
 
+    /// Either a source event or a sidebar rename can change the link.
+    fn sync_started_source(&self, cx: &mut Context<'_, Self>) {
+        let source = self.session.started_sessions_source();
+        let inherited = source.filter(|source| !source.overridden);
+        let title = inherited.and_then(|source| {
+            let (sidebar, _) = self.session_list.as_ref()?;
+            let key = SessionKey::new(self.cwd.machine.clone(), source.session.clone());
+            sidebar.read(cx).session_title(&key)
+        });
+        self.settings
+            .update(cx, |settings, cx| settings.sync_source(source, title, cx));
+    }
+
     /// Shows the session's settings, changeable once the session is open,
     /// and offers its commands and skills in the composer.
     fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_started_source(cx);
         let allowed = self.settings_allowed();
         let turn = if self.session.state().is_busy() {
             Turn::UnderWay
@@ -3269,10 +3294,19 @@ impl SessionView {
         }
     }
 
-    /// The pull request at `url`, if the session links it.
-    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+    /// The pull requests, and the session with those under it, whose own its
+    /// panel shows. It walks the list: for a click or a menu, not a draw.
+    fn panel_pull_requests<'a>(&self, cx: &'a App) -> Option<(&'a PullRequests, PrTree)> {
         let (prs, _) = self.prs.as_ref()?;
-        prs.read(cx).at_url(&self.key(), url)
+        let (sidebar, _) = self.session_list.as_ref()?;
+        let tree = sidebar.read(cx).list().pr_tree(&self.key());
+        Some((prs.read(cx), tree))
+    }
+
+    /// The pull request at `url`, if the session or one under it has it.
+    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+        let (prs, tree) = self.panel_pull_requests(cx)?;
+        prs.at_url(&tree, url)
     }
 
     /// Shows `link`'s menu at `at`, the pointer.
@@ -3386,9 +3420,15 @@ impl SessionView {
             return;
         }
         match event {
+            SettingsEvent::OpenSource(id) => {
+                cx.emit(SessionEvent::GoToSession(id.clone()));
+                return;
+            }
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                self.session.set_options(options.clone());
+                if let Some(options) = options {
+                    self.session.set_options(options.clone());
+                }
             }
             SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();
@@ -3998,16 +4038,14 @@ impl SessionView {
 
     /// Opens what a card on the rail or a transcript step links: a session,
     /// a tab of the session's browser in the right panel, or a pull request
-    /// in the right panel while the session links it, else in the system's
-    /// browser, since the panel shows only the session's.
+    /// in the right panel while the session or one under it has it, else in
+    /// the system's browser, since the panel shows only theirs.
     fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
-                let key = self.key();
                 let linked = self
-                    .prs
-                    .as_ref()
-                    .is_some_and(|(prs, _)| prs.read(cx).target(&key, &id).is_some());
+                    .panel_pull_requests(cx)
+                    .is_some_and(|(prs, tree)| prs.owner(&tree, &id).is_some());
                 if !linked {
                     cx.open_url(&url);
                     return;

@@ -21,12 +21,12 @@ use gpui_kit::component::{
     tag::Tag, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, FontWeight, InteractiveElement as _, IntoElement,
+    div, rems, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
     presentation, Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus,
-    HookTools, HookTrust, HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
+    HookTools, HooksReloadOutcome, Report, ReportError, SessionHooksReport, SessionId,
 };
 
 use super::report_read::{Placeholder, ReportRead};
@@ -36,6 +36,7 @@ use crate::{
     configured::{event_name, warning_line},
     design::{Pill as _, TOOL},
     machines::MachineId,
+    rho_settings::RhoSettings,
     words::counted,
     workspaces::tilde,
 };
@@ -89,6 +90,8 @@ pub(super) struct HooksSurface {
     target: Option<(Daemon, SessionId)>,
     /// The session's machine, whose Rho may be too old for the report.
     machine: MachineId,
+    /// Whether its sessions trust their projects' hooks now.
+    rho_settings: Entity<RhoSettings>,
     /// The hooks shown open, by their id and status: rho lists an edited
     /// hook twice under its id.
     open: Vec<(String, HookStatus)>,
@@ -98,8 +101,14 @@ pub(super) struct HooksSurface {
 }
 
 impl HooksSurface {
-    pub(super) fn new(machine: MachineId) -> Self {
+    pub(super) fn new(
+        machine: MachineId,
+        rho_settings: Entity<RhoSettings>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        cx.observe(&rho_settings, |_, _, cx| cx.notify()).detach();
         Self {
+            rho_settings,
             reads: ReportRead::new(),
             target: None,
             machine,
@@ -312,7 +321,7 @@ impl HooksSurface {
     }
 
     /// A file rho skips or can't read, as alerts.
-    fn render_files(&self, read: &Read) -> impl Iterator<Item = AnyElement> {
+    fn render_files(&self, read: &Read, cx: &App) -> impl Iterator<Item = AnyElement> {
         let home = read.home.as_deref();
         let invalid = read.report.invalid.as_ref().map(|file| {
             tested(
@@ -333,10 +342,8 @@ impl HooksSurface {
                 .error
                 .as_ref()
                 .map_or_else(String::new, |error| format!(" It can't be loaded: {error}"));
-            let trusted = self
-                .target
-                .as_ref()
-                .is_some_and(|(daemon, _)| daemon.hook_trust() == HookTrust::Trusted);
+            let switch = self.rho_settings.read(cx).hook_switch(&self.machine);
+            let trusted = switch.is_trusted();
             let why = if trusted {
                 "The session opened without trusting its project's hooks. They load when it is \
                  opened again."
@@ -453,7 +460,7 @@ impl Render for HooksSurface {
             .gap_4()
             .text_sm()
             .child(self.render_summary(read, cx))
-            .children(self.render_files(read))
+            .children(self.render_files(read, cx))
             .child(self.render_hooks(read, cx))
             .children(runs);
         div()

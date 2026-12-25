@@ -21,7 +21,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity,
     HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point,
-    Rems, ScrollEvent, SharedString, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
+    Rems, ScrollEvent, SharedString, Size, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
@@ -142,6 +142,14 @@ pub(super) struct Scroll {
     reading: Rc<Cell<Option<Reading>>>,
     /// Whether the user scrolled since the list was laid out.
     scrolled: Rc<Cell<bool>>,
+    /// Whether the view stays where it is, as the reader opened or shut a
+    /// section, until they scroll.
+    held: Rc<Cell<bool>>,
+    /// Whether items came, went or may be another height since the list was
+    /// last laid out.
+    changed: Rc<Cell<bool>>,
+    /// How tall the list was last laid out.
+    height: Rc<Cell<Pixels>>,
     /// The texts being parsed in the background, empty until then.
     empty: Rc<RefCell<Vec<WeakEntity<TextViewState>>>>,
     wheel: Rc<Cell<Wheel>>,
@@ -171,6 +179,9 @@ impl Scroll {
             put: Rc::default(),
             reading: Rc::default(),
             scrolled: Rc::default(),
+            held: Rc::default(),
+            changed: Rc::default(),
+            height: Rc::default(),
             empty: Rc::default(),
             wheel: Rc::default(),
             axis: Rc::default(),
@@ -208,19 +219,24 @@ impl Scroll {
         }
     }
 
-    /// The list is about to be laid out `width` wide. At another width, in
+    /// The list is about to be laid out `size` large. At another width, in
     /// other fonts or in another room, its texts wrap elsewhere: the first
     /// item that starts in view keeps its place, or in one taller than the
     /// view, about the same text stays.
-    fn lays_out(&self, width: Pixels, window: &Window, cx: &mut App) {
+    fn lays_out(&self, size: Size<Pixels>, window: &Window, cx: &mut App) {
         let theme = cx.theme();
         let wrap = Wrap {
-            width,
+            width: size.width,
             rem: window.rem_size(),
             fonts: [&theme.font_family, &theme.mono_font_family].map(SharedString::clone),
             room: Room::of(window),
         };
-        if self.wrap.borrow().as_ref() == Some(&wrap) {
+        let rewraps = self.wrap.borrow().as_ref() != Some(&wrap);
+        let resized = self.height.replace(size.height) != size.height;
+        if self.changed.take() || resized || rewraps {
+            self.keep_held(cx);
+        }
+        if !rewraps {
             return;
         }
         if self.wrap.replace(Some(wrap)).is_none() {
@@ -228,7 +244,7 @@ impl Scroll {
         }
         self.busy.set(true);
         let all = 0..self.heights.borrow().len();
-        if self.is_scrolled_up(cx) && self.keep_first(cx) {
+        if self.is_read(cx) && self.keep_first(cx) {
             self.remeasure(all, cx);
         } else {
             self.heights.borrow_mut().remeasure(all);
@@ -315,7 +331,7 @@ impl Scroll {
         self.settle_wheel(cx);
         let top_grows = items.contains(&self.top(cx).item_ix);
         self.remeasure(items, cx);
-        if top_grows && self.is_scrolled_up(cx) {
+        if top_grows && self.is_read(cx) {
             self.keep_first(cx);
         }
     }
@@ -367,7 +383,7 @@ impl Scroll {
         }
     }
 
-    /// The user scrolls from the place that was held.
+    /// The list scrolls from the place that was held.
     fn leaves_place(&self) {
         self.scrolled.set(true);
         if matches!(self.reading.get(), Some(Reading::Place(_))) {
@@ -389,7 +405,7 @@ impl Scroll {
             Some(Reading::Item(kept)) => {
                 let down = self.down(kept, cx);
                 let in_view = down >= Pixels::ZERO && down < self.view().size.height;
-                let pushed = item < kept && in_view && self.is_scrolled_up(cx);
+                let pushed = item < kept && in_view && self.is_read(cx);
                 self.remeasure(item..item + 1, cx);
                 if pushed {
                     self.put(kept, down, cx);
@@ -478,6 +494,7 @@ impl Scroll {
     /// Scrolls to `place`, for the user to read what is there; whether there
     /// is such an item.
     pub(super) fn to(&self, place: ListOffset, cx: &mut App) -> bool {
+        self.held.set(false);
         self.reading.set(None);
         self.scrolled.set(false);
         self.list_at(place, cx)
@@ -494,6 +511,7 @@ impl Scroll {
 
     /// The list's items changed as `edit` says.
     pub(super) fn spliced(&self, edit: &Edit) {
+        self.changed.set(true);
         self.heights.borrow_mut().splice(edit);
         self.reading.set(self.reading.get().and_then(|reading| {
             match reading {
@@ -530,8 +548,23 @@ impl Scroll {
             .collect();
     }
 
+    /// Items grew, shrank, came or went, or the view is another size, right
+    /// before the list is laid out. One held where it is follows its end again
+    /// by itself once that is in view, as it is while a long text just opened
+    /// is still empty. It would then move the section's title. Any earlier,
+    /// the list is drawn as scrolled up for a frame.
+    fn keep_held(&self, cx: &mut App) {
+        if self.held.get() && self.follows(cx) {
+            // An item on its way to its place still goes there.
+            let at = self.listed(cx);
+            self.scroller
+                .update(cx, |scroller, cx| scroller.scroll_to_offset(at, cx));
+        }
+    }
+
     /// Measures `items` again.
     pub(super) fn remeasure(&self, items: Range<usize>, cx: &mut App) {
+        self.changed.set(true);
         self.heights.borrow_mut().remeasure(items.clone());
         self.scroller
             .update(cx, |scroller, cx| scroller.remeasure_items(items, cx));
@@ -569,12 +602,25 @@ impl Scroll {
         self.scroller.read(cx).is_scrolled_up()
     }
 
+    /// Whether the list is scrolled up, or may be once it is laid out: held at
+    /// its end as items changed. While it isn't on screen, it isn't laid out.
+    pub(super) fn is_leaving_end(&self, cx: &App) -> bool {
+        self.is_scrolled_up(cx) || self.held.get() && self.changed.get()
+    }
+
+    /// Whether the reader reads what is in view: scrolled up, or in a section
+    /// they opened, also with the transcript's end in view.
+    pub(super) fn is_read(&self, cx: &App) -> bool {
+        self.held.get() || self.is_scrolled_up(cx)
+    }
+
     /// Where the scroller shows the items.
     pub(super) fn view(&self) -> Bounds<Pixels> {
         self.view.get()
     }
 
     pub(super) fn to_end(&self, cx: &mut App) {
+        self.held.set(false);
         self.reading.set(None);
         self.put.set(None);
         self.scroller
@@ -610,6 +656,7 @@ impl Scroll {
         if self.view().size.height == Pixels::ZERO {
             return;
         }
+        self.held.set(false);
         let rest = self.rest();
         let turned = self.take_turned(cx).turned;
         self.put(rest.item, rest.down - distance + turned, cx);
@@ -627,6 +674,7 @@ impl Scroll {
         let ends = matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled);
         if ends || delta.y.abs() >= delta.x.abs() {
             if delta.y != Pixels::ZERO {
+                self.held.set(false);
                 self.leaves_place();
             }
             let mut wheel = self.wheel.get();
@@ -744,6 +792,30 @@ impl Transcript {
         self.scroll.to_end(cx);
     }
 
+    /// A section is about to open or shut: its title stays under the
+    /// pointer, whatever grows below it, until the reader scrolls.
+    pub(crate) fn hold_still(&self, cx: &mut App) {
+        self.scroll.settle_wheel(cx);
+        self.let_scroll();
+        if self.scroll.follows(cx) {
+            self.scroll.to(self.scroll.top(cx), cx);
+        }
+        self.scroll.held.set(true);
+    }
+
+    /// The reader is on to something else, such as a message they send: no
+    /// jump goes on, and nothing they opened is held.
+    pub(crate) fn moves_on(&self) {
+        self.call_off_jump();
+        self.let_go();
+    }
+
+    /// The reader is done with what they opened: at its end, the transcript
+    /// follows it again.
+    pub(super) fn let_go(&self) {
+        self.scroll.held.set(false);
+    }
+
     /// Scrolls as `key` says.
     pub(crate) fn scroll(&self, key: ScrollKey, window: &Window, cx: &mut App) {
         self.let_scroll();
@@ -835,7 +907,7 @@ impl Transcript {
             move |bounds, window, cx| {
                 // At another width the list is put where it was.
                 let scrolled = scroll.scrolled.get();
-                scroll.lays_out(bounds.size.width, window, cx);
+                scroll.lays_out(bounds.size, window, cx);
                 scroll.place(&build, window, cx);
                 // The user may scroll to the end, to follow it.
                 if !scrolled {

@@ -1,6 +1,6 @@
 """Fails if the desktop app draws a control the page of `rho-ui serve` lacks,
-or has disabled, in a view of views.json: compare_views.py DESKTOP PAGE, the
-folders the two halves write (docs/testing.md)."""
+or has disabled, in a view of views.json: compare_views.py DESKTOP PAGE..., the
+folders the two halves write, the page's one for each job (docs/testing.md)."""
 
 import json
 import re
@@ -23,9 +23,11 @@ def control(id, label):
     return (id, label) if id or label else None
 
 
-def controls(folder, view):
+def controls(folders, view):
     """How many of each control the view has enabled, and disabled."""
-    drawn = json.loads((folder / f"{view}.json").read_text())
+    written = [file for folder in folders if (file := folder / f"{view}.json").exists()]
+    assert written, f"{view} is in none of {', '.join(map(str, folders))}"
+    drawn = json.loads(written[0].read_text())
     enabled, disabled = Counter(), Counter()
     for c in drawn:
         if name := control(c["id"], c["label"]):
@@ -33,12 +35,12 @@ def controls(folder, view):
     return enabled, disabled
 
 
-def main(desktop, page):
+def main(desktop, *pages):
     problems = []
     left_out = set(json.loads((desktop / "left-out.json").read_text()))  # web_gaps.rs
     for view in json.loads(Path(__file__).with_name("views.json").read_text()):
-        wanted, resting = controls(desktop, view)
-        enabled, disabled = controls(page, view)
+        wanted, resting = controls([desktop], view)
+        enabled, disabled = controls(pages, view)
         # One the desktop has disabled, as an empty composer's Send, has to be there too.
         missing = (wanted + resting - enabled - disabled) | (wanted - enabled)
         for name in sorted(missing):

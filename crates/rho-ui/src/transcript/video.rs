@@ -23,10 +23,11 @@ use gpui_kit::component::{
     },
     v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, AppContext as _, Bounds, Context, Entity, EntityId, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, WeakEntity, Window,
+    div, rems, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::Host;
 use std::{collections::HashMap, path::PathBuf};
@@ -282,6 +283,10 @@ struct Viewer {
     state: State,
     binding: Binding,
     generation: u64,
+    /// The button that plays it, whichever it is now: Play, Pause, Resume or
+    /// Replay. In between, what stands in its place keeps the keyboard there.
+    toggle: FocusHandle,
+    close: FocusHandle,
     _binding: gpui_kit::Subscription,
 }
 
@@ -309,6 +314,8 @@ impl Viewer {
             state: State::Ready,
             _binding: subscription,
             generation: 0,
+            toggle: cx.focus_handle(),
+            close: cx.focus_handle(),
         }
     }
 
@@ -429,6 +436,21 @@ impl Viewer {
         player.control(command);
         cx.notify();
     }
+
+    /// The button that opens the clip, `name` with its machine.
+    fn play(&self, name: SharedString, cx: &Context<'_, Self>) -> impl IntoElement {
+        let file = self.path.rsplit('/').next().unwrap_or_default();
+        h_flex().w_full().child(
+            button("video-play", "Play", Lucide::Play)
+                .track_focus(&self.toggle)
+                .disabled(!self.connected(cx))
+                .max_w_full()
+                .label(format!("Play {file}"))
+                .accessibility_label(format!("Play {name}"))
+                .tooltip(name)
+                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx))),
+        )
+    }
 }
 
 fn button(id: &'static str, label: &'static str, icon: Lucide) -> Button {
@@ -449,32 +471,20 @@ impl Render for Viewer {
         }
         let machine = self.source.place.machine.as_str();
         let name = SharedString::from(format!("{} · {machine}", self.path));
-        let close = button("video-close", "Close", Lucide::Close).on_click(cx.listener(
-            |this, _, _, cx| {
+        let close = button("video-close", "Close", Lucide::Close)
+            .track_focus(&self.close)
+            .on_click(cx.listener(|this, _, w, cx| {
+                // It goes now, and Play comes. A click leaves the keyboard
+                // where it was.
+                if this.close.is_focused(w) {
+                    this.toggle.focus(w, cx);
+                }
                 this.retire(cx);
                 this.resize(cx);
-            },
-        ));
+            }));
         let stack = v_flex().w_full().gap(space::PART).my_1();
         let body = match &mut self.state {
-            State::Ready => {
-                return stack
-                    .child(
-                        h_flex().w_full().child(
-                            button("video-play", "Play", Lucide::Play)
-                                .disabled(!self.connected(cx))
-                                .max_w_full()
-                                .label(format!(
-                                    "Play {}",
-                                    self.path.rsplit('/').next().unwrap_or_default()
-                                ))
-                                .accessibility_label(format!("Play {name}"))
-                                .tooltip(name)
-                                .on_click(cx.listener(|this, _, w, cx| this.open(w, cx))),
-                        ),
-                    )
-                    .into_any_element()
-            }
+            State::Ready => return stack.child(self.play(name, cx)).into_any_element(),
             State::Opening(_) => h_flex()
                 .gap(space::SIBLING)
                 .child(Spinner::new().small())
@@ -519,7 +529,15 @@ impl Render for Viewer {
             State::Showing(player, track) => match player.show(self.generation, w, cx) {
                 Ok(now) => div()
                     .w_full()
-                    .child(bar::draw(now, track, close, self.generation, w, cx))
+                    .child(bar::draw(
+                        now,
+                        track,
+                        close,
+                        &self.toggle,
+                        self.generation,
+                        w,
+                        cx,
+                    ))
                     .on_prepaint(cx.processor(Self::pause_unseen))
                     .into_any_element(),
                 Err(why) => {
@@ -528,9 +546,17 @@ impl Render for Viewer {
                 }
             },
         };
+        let held =
+            matches!(self.state, State::Opening(_) | State::Failed(_)) && self.toggle.is_focused(w);
         stack
             .items_center()
-            .child(v_flex().w_full().max_w(rems(24.)).child(body))
+            .child(
+                v_flex()
+                    .when(held, |body| body.track_focus(&self.toggle))
+                    .w_full()
+                    .max_w(rems(24.))
+                    .child(body),
+            )
             .into_any_element()
     }
 }

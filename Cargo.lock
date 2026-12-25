@@ -7702,12 +7702,12 @@ dependencies = [
 
 [[package]]
 name = "rho-a2ui"
-version = "0.1.1"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0ae1065c10640e0ed550c5e51a8a65fab9ca9c4582464ad616b04393627ad214"
+checksum = "dc8594351f356148aff6f795afb3367c9006de5135261e4ad6c61ea7ea6993d3"
 dependencies = [
  "chrono",
- "fancy-regex 0.16.2",
+ "fancy-regex 0.20.2",
  "jsonschema",
  "serde_json",
  "thiserror 2.0.20",
@@ -7716,9 +7716,9 @@ dependencies = [
 
 [[package]]
 name = "rho-protocol"
-version = "1.32.0"
+version = "1.33.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "85d4fa588183b6e02c60636a7fc4085c5ce376bf36e742c1c118f4dabcf54515"
+checksum = "4db2b09882439d679ca42c6169c304f29d5be0c52535fc9ea92eeb7dfdc15727"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -7736,7 +7736,7 @@ dependencies = [
 
 [[package]]
 name = "rho-ui"
-version = "0.30.0"
+version = "0.31.0"
 dependencies = [
  "async-io",
  "async-process",
