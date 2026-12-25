@@ -599,18 +599,29 @@ impl InputCard {
         }
     }
 
-    /// Keeps the answer with the keyboard in view as the middle loses
-    /// height, as when a phone's own keyboard rises over the page.
+    /// Keeps the control with the keyboard in view as the middle loses
+    /// height, as when a phone's own keyboard rises over the page, or as the
+    /// card opens alone.
     fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
         let before = std::mem::replace(&mut self.middle_height, height);
-        let Body::Questions {
-            last_answer: Some((control, focus)),
-            ..
-        } = &self.body
-        else {
-            return;
+        let alone = matches!(self.shape, Shape::Alone);
+        let last = match &self.body {
+            Body::Questions { last_answer, .. } => last_answer.clone(),
+            Body::Choices {
+                text: Some((text, _)),
+                ..
+            }
+            | Body::Secret { value: text, .. }
+                if alone =>
+            {
+                Some((Control::Text, text.focus_handle(cx)))
+            }
+            Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
-        if height < before && focus.is_focused(window) && self.middle.reveal(control) {
+        let shown = last.is_some_and(|(control, focus)| {
+            (alone || height < before) && focus.is_focused(window) && self.middle.reveal(&control)
+        });
+        if shown {
             cx.notify();
         }
     }
@@ -1050,14 +1061,18 @@ impl InputCard {
             .gap(space::SIBLING)
             .children(self.buttons(choices, Emphasis::Default, cx))
             .when_some(text, |this, text| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .min_w(rems(TEXT_BOX_MIN_REMS))
-                        .child(Input::new(text).id("input-text").with_size(TOOL)),
-                )
+                this.child(self.text_box(Input::new(text).id("input-text")))
             })
             .into_any_element()
+    }
+
+    /// The box beside the buttons, noted for the middle to show it.
+    fn text_box(&self, input: Input) -> impl IntoElement + use<> {
+        let holder = div().id(Control::Text.element_id());
+        (self.middle.note(holder, Control::Text))
+            .flex_1()
+            .min_w(rems(TEXT_BOX_MIN_REMS))
+            .child(input.with_size(TOOL))
     }
 
     /// What the middle asks, with `questions` last.
@@ -1161,6 +1176,8 @@ enum Control {
     Choice(SharedString, SharedString),
     /// The box for the user's own answer to a question.
     Other(SharedString),
+    /// The box beside the buttons, in the middle in [`Shape::Alone`].
+    Text,
 }
 
 impl Control {
@@ -1170,6 +1187,7 @@ impl Control {
         match self {
             Self::Choice(question, value) => format!("question-{question}-{value}").into(),
             Self::Other(question) => format!("question-{question}-other").into(),
+            Self::Text => "input-answer".into(),
         }
     }
 }
@@ -1363,14 +1381,7 @@ impl Render for InputCard {
                 let row = h_flex()
                     .flex_wrap()
                     .gap(space::SIBLING)
-                    .child(
-                        div().flex_1().min_w(rems(TEXT_BOX_MIN_REMS)).child(
-                            Input::new(value)
-                                .id("secret-value")
-                                .with_size(TOOL)
-                                .mask_toggle(),
-                        ),
-                    )
+                    .child(self.text_box(Input::new(value).id("secret-value").mask_toggle()))
                     .child(save)
                     .children(decline);
                 let refusal = refused.map(|refusal| {
