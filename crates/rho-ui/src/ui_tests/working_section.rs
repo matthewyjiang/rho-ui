@@ -43,9 +43,7 @@ fn a_working_session_moves_but_not_from_under_its_reader() {
     for id in ["old", "later"] {
         reads.fake().pose(id, Pose::Working);
         for ui in [&mut reads, &mut other] {
-            ui.wait_until("its work", |window, _, _| {
-                says(window, &format!("session-local-{id}"), "Working")
-            });
+            wait_for_row_working(ui, id);
         }
     }
     reads.wait_for_label("toggle-working", "Working · 1");

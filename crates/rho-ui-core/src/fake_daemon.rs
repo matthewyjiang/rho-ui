@@ -1493,6 +1493,23 @@ impl FakeDaemon {
         self.service.lock().sessions_page = count;
     }
 
+    /// How many reads of the sessions' background work the daemon got
+    /// (`rho/session/background/list`), each refusal one.
+    pub fn background_lists(&self) -> usize {
+        self.service.lock().background_lists
+    }
+
+    /// How many `rho/daemon/status` requests the daemon got.
+    pub fn statuses(&self) -> usize {
+        self.service.lock().statuses
+    }
+
+    /// Refuses the next `count` reads of the sessions' background work, as
+    /// [`Script::failed_job_reads`] does the first ones.
+    pub fn fail_job_reads(&self, count: usize) {
+        self.service.lock().failed_job_reads = count;
+    }
+
     /// Refuses the next `count` lists of the saved sessions, as
     /// [`Script::failed_session_lists`] does the first ones.
     pub fn fail_session_lists(&self, count: usize) {
@@ -4585,6 +4602,10 @@ struct State {
     /// How many `rho/session/list_detailed` requests it got, each page and
     /// each refusal one.
     detailed_lists: usize,
+    /// How many `rho/session/background/list` requests it got.
+    background_lists: usize,
+    /// How many `rho/daemon/status` requests it got.
+    statuses: usize,
     /// How many `rho/session/processes` requests it got.
     process_reads: usize,
     /// Whether it follows its job list for a client that asks.
@@ -4866,6 +4887,8 @@ impl State {
             session_lists: script.session_lists,
             sessions_page: 1000,
             detailed_lists: 0,
+            background_lists: 0,
+            statuses: 0,
             process_reads: 0,
             job_pushes: script.jobs,
             job_lists: 0,

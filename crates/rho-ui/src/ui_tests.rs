@@ -57,7 +57,7 @@ use rho_ui_core::{
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 
 use crate::{
-    app::{LaunchConfig, LaunchDir, RhoApp},
+    app::{LaunchConfig, LaunchDir, RhoApp, COALESCE, GATHER},
     attention::Notifier,
     folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
@@ -3068,9 +3068,7 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     shots(&mut ui, "again");
     assert_eq!(ui.fake().title("old"), before);
     ui.fake().pose("old", Pose::Working);
-    ui.wait_until("its work on its row", |window, _, _| {
-        says(window, "session-local-old", "Working")
-    });
+    wait_for_row_working(&mut ui, "old");
 
     ui.click(BOX);
     ui.act(|window, cx| {
@@ -6280,8 +6278,11 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
     ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
     ui.wait_for_label("session-local-tui-1-status", "Done");
     ui.see_from_elsewhere(TUI_SESSION);
-    ui.wait_until("Done gone with the session unopened", |window, _, app| {
-        app.active_session().is_none() && !says(window, "session-local-tui-1", "Done")
+    wait_for_jobs(&mut ui, "Done gone", |window| {
+        !says(window, "session-local-tui-1", "Done")
+    });
+    ui.wait_until("the session unopened", |_, _, app| {
+        app.active_session().is_none()
     });
     assert!(!ended_unseen(&ui), "the daemon holds it seen");
 
@@ -6348,7 +6349,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
     ui.open_working();
     ui.wait_for_label("session-local-tui-1-status", "Waiting");
     // The burst's wait, on the test's clock.
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     ui.frame();
     let count = |ui: &mut Harness| ui.cx.update(|cx| ui.app.read(cx).attention_count());
     assert_eq!(count(&mut ui), 0, "the title counts nothing");
@@ -6368,7 +6369,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
     );
     ui.send_from_elsewhere(TUI_SESSION, "That's all.", Send::Steer);
     ui.wait_for_label("session-local-tui-1-status", "Done");
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     ui.wait_until("one notification", |_, _, _| posted.borrow().len() == 1);
 }
 
@@ -6460,7 +6461,7 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     let count = |ui: &mut Harness| ui.cx.update(|cx| ui.app.read(cx).attention_count());
     assert_eq!(count(&mut ui), 1, "the title counts the Done session");
     // The burst's wait, on the test's clock.
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     let posted = Rc::clone(&ui.notifications);
     ui.wait_until("one notification", |_, _, _| posted.borrow().len() == 1);
     let tag = posted.borrow()[0].tag.clone();
@@ -6486,7 +6487,7 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     ui.wait_until("the approval on screen", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     ui.frame();
     assert_eq!(
         posted.borrow().len(),
@@ -7723,6 +7724,22 @@ fn advance_until(
         },
         Harness::labels_seen,
     );
+}
+
+/// Waits until the window shows what the daemon's jobs say: a change soon
+/// after another waits [`GATHER`].
+fn wait_for_jobs(ui: &mut Harness, what: &str, ready: impl Fn(&Window) -> bool) {
+    advance_until(ui, GATHER, what, |ui| {
+        ui.cx
+            .update_window(ui.window, |_, window, _| ready(window))
+            .expect("window is open")
+    });
+}
+
+/// Waits until session `id`'s row says it works.
+fn wait_for_row_working(ui: &mut Harness, id: &str) {
+    let row = format!("session-local-{id}");
+    wait_for_jobs(ui, "the row's work", |window| says(window, &row, "Working"));
 }
 
 /// A new session on this machine, its first turn ended, whose branch the
@@ -9981,11 +9998,9 @@ fn a_workflows_agent_runs_nest_under_it_with_why_one_failed() {
     ui.wait_until("the workflow", |window, _, _| {
         is_visible(window, "background-0")
     });
-    // The next listing of the jobs, on the app's clock.
-    ui.cx.advance_clock(Duration::from_secs(1));
     ui.toggle_panel_key();
     open_from_menu(&mut ui, "Background work · 1 running");
-    ui.wait_until("the workflow's agent runs", |window, _, _| {
+    wait_for_jobs(&mut ui, "the workflow's agent runs", |window| {
         is_visible(window, "panel-background-0-run-0")
             && is_visible(window, "panel-background-0-run-1")
     });

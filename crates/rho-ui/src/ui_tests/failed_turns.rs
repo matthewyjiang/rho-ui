@@ -67,7 +67,7 @@ fn a_failed_turn_shows_until_it_is_dealt_with() {
     shots(&mut ui, "failed");
 
     // Only the main session calls, as failed.
-    ui.cx.advance_clock(Duration::from_secs(2));
+    ui.cx.advance_clock(COALESCE);
     ui.frame();
     let posted: Vec<_> = (ui.notifications.borrow().iter())
         .map(|posted| (posted.tag.to_string(), posted.body.to_string()))

@@ -12,13 +12,16 @@ use gpui_kit::{
 
 use rho_ui_core::{
     fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
-    JobFeed, NewSessionMark,
+    JobFeed, NewSessionMark, PromptedBy,
 };
 
 use super::{
     advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
 };
-use crate::{app::RELIST, machines::SessionKey};
+use crate::{
+    app::{GATHER, RELIST},
+    machines::SessionKey,
+};
 
 /// Whether element `id` is in sight.
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -305,6 +308,63 @@ fn a_connection_reads_the_list_once() {
         let one = ui.fake().detailed_lists() - connecting;
         assert_eq!(connecting, one, "{held:?} held: the pages of one read");
     }
+}
+
+/// Turns that start and end close together have the background work and
+/// Rho's status read once for all of them, no later than [`GATHER`] after
+/// the last read. A session that asks for something shows at once, with all
+/// that waited, and so does the end of a turn a person prompted.
+#[test]
+fn changes_close_together_are_read_once() {
+    let mut ui = at_rest("gathered");
+    let reads = |fake: &FakeDaemon| (fake.background_lists(), fake.statuses());
+    // Connecting asks for the status once more, for the credential store.
+    ui.wait_for_daemon("the first read of each", |fake| reads(fake) == (1, 2));
+    ui.cx.advance_clock(GATHER);
+    ui.fake().set_prompted_by("older", PromptedBy::Agent);
+    ui.fake().pose("oldest", Pose::Working);
+    // The clock stands still: the first change waits for nothing.
+    wait_for_work(&mut ui, "oldest");
+    ui.wait_for_daemon("its read of each", |fake| reads(fake) == (2, 3));
+
+    for _ in 0..3 {
+        ui.fake().pose("older", Pose::Working);
+        round_trip(&mut ui);
+        ui.fake().finish("older");
+        round_trip(&mut ui);
+    }
+    ui.fake().pose("older", Pose::Working);
+    ui.fake().pose("newest", Pose::Approval("cargo test"));
+    wait_for_work(&mut ui, "newest");
+    let older = SessionKey::local("older");
+    ui.wait_until("what waited with it", |_, cx, app| {
+        app.listed_busy(&older, cx)
+    });
+    ui.wait_for_daemon("one read of each for all", |fake| reads(fake) == (3, 4));
+
+    ui.fake().finish("older");
+    round_trip(&mut ui);
+    let app = ui.app.clone();
+    assert!(
+        ui.cx.update(|cx| app.read(cx).listed_busy(&older, cx)),
+        "it waits for others"
+    );
+    ui.cx.advance_clock(GATHER);
+    ui.wait_until("the turn's end", |_, cx, app| !app.listed_busy(&older, cx));
+
+    ui.fake().set_prompted_by("oldest", PromptedBy::Person);
+    ui.fake().finish("oldest");
+    let oldest = SessionKey::local("oldest");
+    ui.wait_until("the person's turn's end", |_, cx, app| {
+        !app.listed_busy(&oldest, cx)
+    });
+}
+
+/// Has the daemon answer a list, by when the app has the change it pushed
+/// before.
+fn round_trip(ui: &mut Harness) {
+    come_back(ui);
+    ui.wait_until("an answer", |_, _, app| !app.reads_sessions());
 }
 
 /// The first jobs have a refused list read again at once, though they name

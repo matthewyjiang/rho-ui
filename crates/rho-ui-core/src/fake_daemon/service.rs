@@ -1346,6 +1346,7 @@ impl Service for Fake {
     async fn status(&self) -> DaemonStatus {
         let (status, wait) = {
             let mut state = self.lock();
+            state.statuses += 1;
             let status = DaemonStatus {
                 pid: std::process::id(),
                 version: "9.9.9".to_owned(),
@@ -2181,6 +2182,7 @@ impl Service for Fake {
                 "this rho daemon does not serve rho/session/background/list",
             ));
         }
+        state.background_lists += 1;
         refuse(
             &mut state.failed_job_reads,
             "could not list background work: database is locked",

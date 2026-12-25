@@ -12,6 +12,12 @@ use web_time::Instant;
 use super::{RhoApp, UPGRADE_POLL};
 use crate::machines::MachineId;
 
+/// How long after the jobs changed, and with them the background work, the
+/// saved sessions and the daemon's status were read, the next change waits
+/// for others: they show together, with one read of each. One a person may
+/// wait on doesn't ([`JobFeed::gather`]).
+pub(crate) const GATHER: Duration = Duration::from_secs(2);
+
 impl RhoApp {
     /// Follows `daemon`'s jobs for `machine`'s sidebar until the connection
     /// ends or the task is dropped.
@@ -26,7 +32,9 @@ impl RhoApp {
                 return;
             };
             let mut asked_upgrade: Option<Instant> = None;
+            let mut read_at = cx.background_executor().now();
             loop {
+                let (reads, began) = (feed.is_due(), cx.background_executor().now());
                 let read = feed.refresh().await;
                 let changed = match read {
                     Ok(()) => {
@@ -54,6 +62,9 @@ impl RhoApp {
                         false
                     }
                 };
+                if reads || changed {
+                    read_at = began;
+                }
                 // What an upgrade waits on is the jobs, so it is asked
                 // after when they change, and now and then besides.
                 // On the executor's clock, which tests move.
@@ -92,7 +103,13 @@ impl RhoApp {
                 match woke {
                     // The event pump reports the connection's end.
                     Some(Err(_)) => return,
-                    Some(Ok(())) => {}
+                    Some(Ok(())) => {
+                        let since = cx.background_executor().now() - read_at;
+                        let left = GATHER.saturating_sub(since);
+                        if feed.gather(timer(left)).await.is_err() {
+                            return;
+                        }
+                    }
                     None => feed.elapsed(),
                 }
             }
