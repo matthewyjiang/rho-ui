@@ -35,7 +35,6 @@
 //! commits goes to the shell as typed, and what it composes shows at the
 //! cursor until then ([`EntityInputHandler`]).
 
-mod emoji;
 mod link;
 mod mouse;
 mod pane;
@@ -81,7 +80,6 @@ use libghostty_vt::{
 };
 use rho_ui_core::{HostShell, ShellControl, ShellInput, ShellOutput};
 
-use self::emoji::EmojiImages;
 use self::link::{underline, Link};
 use self::mouse::{Mouse, Pressed, RectangleKeys, Released};
 use self::pane::{ShellExited, TerminalPane};
@@ -94,6 +92,7 @@ pub(crate) use self::symbols::SYMBOLS_FONT;
 use self::symbols::{IconFont, Symbol};
 pub(super) use self::tab::{Closed, Closing, TerminalTab};
 pub(crate) use self::tab::{Direction, PaneCommand};
+use crate::emoji::{self, EmojiImages};
 use crate::keys::{browser_keeps, browser_types, couldnt_paste, in_page, Panel};
 
 /// Autoscroll ticks in a row with no frame drawn, after which the terminal

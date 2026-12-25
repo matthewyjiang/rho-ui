@@ -19,6 +19,7 @@ use rho_ui_core::{BackgroundStatus, Kind};
 use super::{SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
+    bot::{Bots, Details},
     design::{Touch as _, CHROME},
     menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
@@ -28,13 +29,14 @@ impl SessionView {
     /// The ⋯ button at the header's right, the menu it opens, and the
     /// added directories' list, which hangs from its corner.
     pub(super) fn render_header_menu(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
-        let surfaces = self.menu_surfaces();
+        let surfaces = self.menu_surfaces(cx);
         let dirs = self
             .added_dirs
             .read(cx)
             .menu_label()
             .map(|label| (label, self.added_dirs.downgrade()));
         let view = cx.entity().downgrade();
+        let details = self.bot_session().map(|bot| bot.details);
         let button = Button::new("session-menu")
             .ghost()
             .with_size(CHROME)
@@ -43,6 +45,9 @@ impl SessionView {
             .accessibility_label("More");
         let button = button.tooltip("More");
         let button = button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+            if let Some(details) = details {
+                return bot_items(menu, &view, &surfaces, details);
+            }
             let menu = menu_items(menu, &view, &surfaces, dirs.clone());
             let menu = crate::app::export::menu_item(menu, &view, cx);
             let view = view.clone();
@@ -69,9 +74,9 @@ impl SessionView {
 
     /// The menu's surfaces that the session's runtime serves, each with
     /// what its item says ([`Self::menu_label`]).
-    fn menu_surfaces(&self) -> Vec<(Surface, SharedString)> {
+    fn menu_surfaces(&self, cx: &App) -> Vec<(Surface, SharedString)> {
         let kind = self.own_kind().unwrap_or(Kind::Session);
-        Surface::in_menu(kind)
+        Surface::in_menu(self.owner(kind, cx))
             .filter(|&surface| self.lacks(surface).is_none())
             .filter_map(|surface| Some((surface, self.menu_label(surface)?)))
             .collect()
@@ -103,6 +108,40 @@ impl SessionView {
             _ => Some(surface.label().into()),
         }
     }
+}
+
+/// The menu of a bot's session: whether it shows `details`, the bot's page
+/// in Settings, and the `surfaces` it has something in.
+fn bot_items(
+    menu: PopupMenu,
+    view: &WeakEntity<SessionView>,
+    surfaces: &[(Surface, SharedString)],
+    details: Details,
+) -> PopupMenu {
+    let of = view.clone();
+    let menu = menu
+        .item(
+            PopupMenuItem::new("Show details")
+                .checked(details == Details::Shown)
+                .on_click(move |_, _, cx| {
+                    let _ = of.update(cx, |this, cx| {
+                        if let Some((bots, _)) = &this.bot.bots {
+                            bots.update(cx, Bots::toggle_details);
+                        }
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("Bot settings").on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(crate::OpenBotSettings), cx);
+            }),
+        );
+    let menu = if surfaces.is_empty() {
+        menu
+    } else {
+        menu.separator()
+    };
+    menu_items(menu, view, surfaces, None)
 }
 
 /// The menu's items: `surfaces`, each opening in the right panel, then

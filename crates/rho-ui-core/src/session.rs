@@ -449,6 +449,8 @@ pub struct ToolCall {
     browser: Option<Box<BrowserStep>>,
     /// What a call of the bot's `message_channel` posts, boxed as the above.
     post: Option<Box<Post>>,
+    /// The emoji a call of the bot's `react` names.
+    reaction: Option<Box<str>>,
     /// When the daemon last sent of it.
     updated: Option<DateTime<Utc>>,
     /// The content as the daemon sent it, while some of it is deferred and
@@ -557,10 +559,20 @@ impl ToolCall {
         }
     }
 
-    /// Takes what `update` says of the bot's `message_channel` call, whose
-    /// title is the bare tool name.
+    /// Takes what `update` says of the bot's `message_channel` or `react`
+    /// call, whose title is the bare tool name.
     fn read_post(&mut self, update: &ToolCallUpdate) {
-        if update.title.as_deref().unwrap_or(&self.title) != "message_channel" {
+        let title = update.title.as_deref().unwrap_or(&self.title);
+        // Another tool may have the name, but not the kind too.
+        let kind = update.kind.map_or(self.kind, ToolKind::from_wire);
+        let title = if kind == ToolKind::Other { title } else { "" };
+        if title == "react" {
+            let emoji = (update.raw_input.as_ref()).and_then(|input| input.get("emoji")?.as_str());
+            self.reaction = emoji.map(Box::from).or(self.reaction.take());
+        } else {
+            self.reaction = None;
+        }
+        if title != "message_channel" {
             self.post = None;
             return;
         }
@@ -577,6 +589,14 @@ impl ToolCall {
         post.mentions = names.join(" ");
         let text = input.get("text").and_then(serde_json::Value::as_str);
         text.unwrap_or_default().clone_into(&mut post.text);
+    }
+
+    /// The emoji the bot reacted with to the message that started its turn,
+    /// if the call did that and it was taken.
+    pub fn reaction(&self) -> Option<&str> {
+        self.reaction
+            .as_deref()
+            .filter(|_| self.status == ToolStatus::Done)
     }
 
     /// What the call posts in the channel the session answers in as the
@@ -1342,6 +1362,8 @@ pub struct Session {
     state: RunState,
     /// See [`Self::cut_short`].
     cut: Option<CutShort>,
+    /// See [`Self::never_began`].
+    never_began: bool,
     /// What the session saw of how the turn under way opened, or the next.
     start: ending::Start,
     last_turn: ending::LastTurn,
@@ -1526,6 +1548,7 @@ impl Session {
             reply: StreamedReply::default(),
             state: RunState::Idle,
             cut: None,
+            never_began: false,
             start: ending::Start::Unseen,
             last_turn: ending::LastTurn::Unknown,
             older_end: None,
@@ -1864,7 +1887,14 @@ impl Session {
             reason: Some(error.clone()),
         });
         self.state = RunState::Failed(error);
+        self.never_began = true;
         self.prompt_returned();
+    }
+
+    /// Whether the failure the session rests on is of a prompt that no turn
+    /// began for, so that no entry tells of it.
+    pub fn never_began(&self) -> bool {
+        self.never_began
     }
 
     /// Turn to bind a prepared steer to, when the daemon has identified it.
@@ -2993,6 +3023,7 @@ impl Session {
         let shown = self.answer(turn, missing, at);
         let end = ending::TurnEnd {
             cut: CutShort::from_outcome(&outcome),
+            answered: matches!(&outcome, TurnOutcome::Answered { stop, .. } if *stop != AnswerStop::Command),
             at,
         };
         self.cut.clone_from(&end.cut);
@@ -3007,6 +3038,7 @@ impl Session {
     /// Settles the session at rest, as a turn that ended with `outcome`
     /// leaves it.
     fn settle_outcome(&mut self, outcome: TurnOutcome) {
+        self.never_began = false;
         self.turn = LiveTurn::default();
         self.state = match outcome {
             TurnOutcome::Answered { stop, .. } => match stop {
@@ -3130,6 +3162,7 @@ impl Session {
                     moved_to: None,
                     browser: None,
                     post: None,
+                    reaction: None,
                     unfetched: None,
                     updated: None,
                 })

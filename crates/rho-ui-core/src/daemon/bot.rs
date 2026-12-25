@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use rho_protocol::{
     methods, Bot, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
     BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams, BotLevel,
-    BotRemoveParams, BotVisibleChannel, DaemonFeature, SecretValue,
+    BotOpenParams, BotRemoveParams, BotVisibleChannel, DaemonFeature, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -85,6 +85,20 @@ impl Daemon {
             .request::<methods::BotDiscordAdd>(&BotDiscordAddParams::new(token))
             .await?;
         Ok(())
+    }
+
+    /// The session of the bot's private chat, which the daemon starts if
+    /// there is none yet, and the folder it works in.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the machine has no bot, or the connection is gone.
+    pub async fn open_bot(&self) -> Result<(SessionId, PathBuf), DaemonError> {
+        let opened = self
+            .client
+            .request::<methods::BotOpen>(&BotOpenParams::default())
+            .await?;
+        Ok((opened.session.into(), opened.folder))
     }
 
     /// Removes the machine's bot, with its token and channels.

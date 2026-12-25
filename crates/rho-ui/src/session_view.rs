@@ -95,7 +95,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
+    empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Copy, InputEvent, TextareaState},
     menu::PopupMenu,
@@ -136,8 +136,9 @@ use crate::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
     },
-    bot::Bots,
-    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
+    bot::{BotSession, Bots, Seat},
+    bot_face::face,
+    composer::{self, Composer, ComposerMode, ComposerState, FooterFit, McpLink},
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
@@ -156,7 +157,7 @@ use crate::{
     pull_requests::{PrLink, PrPart, PullRequests},
     rail,
     rho_settings::RhoSettings,
-    right_panel::{PanelRequest, Surface, Visibility},
+    right_panel::{Owner, PanelRequest, Surface, Visibility},
     session_list::{Activity, LiveSession, Origin, PrTree, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
@@ -166,10 +167,11 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
-    title_bar::{TitleBar, TitleFit},
+    title_bar::{whole_on_hover, TitleBar, TitleFit},
     transcript::{
-        find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
-        Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
+        find::Direction, latest_handoff, ActionHandler, Chat, Feed, Handlers, HandoffRetry,
+        ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
+        Transcript, WheelTurn,
     },
     triggers::{self, Triggers},
     usage::UsageRing,
@@ -422,21 +424,13 @@ struct Listed {
     back: Option<Back>,
 }
 
-/// The machines' bots, one of which the session may answer as.
+/// The machines' bots, one of which may speak in the session.
 #[derive(Default)]
 struct BotLink {
     bots: Option<(Entity<Bots>, Subscription)>,
-    answers: Option<Answers>,
-}
-
-/// Where a session answers as its machine's bot; see
-/// [`SessionView::sync_answers`].
-#[derive(PartialEq)]
-struct Answers {
-    /// The bot's name and the channel's, `#agents`, while they are known.
-    names: Option<(SharedString, SharedString)>,
-    /// Another session answers there now, or none does.
-    over: bool,
+    session: Option<BotSession>,
+    /// Whether its machine has yet to say which sessions are its bot's.
+    unsaid: bool,
 }
 
 /// How well a view has kept up with its session.
@@ -1095,13 +1089,14 @@ impl SessionView {
     pub(crate) fn with_session_list(
         mut self,
         sidebar: Entity<SidebarView>,
+        window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let sync = cx.observe(&sidebar, |this, _, cx| {
+        let sync = cx.observe_in(&sidebar, window, |this, _, window, cx| {
             this.sync_sessions(cx);
             this.sync_runtime(cx);
             this.sync_listed(cx);
-            this.sync_answers(cx);
+            this.sync_bot(window, cx);
         });
         self.session_list = Some((sidebar, sync));
         self.sync_sessions(cx);
@@ -1110,38 +1105,60 @@ impl SessionView {
         self
     }
 
-    /// Says which bot's channel the session answers in, if it does, and takes
-    /// no messages once it no longer does.
-    pub(crate) fn with_bots(mut self, bots: Entity<Bots>, cx: &mut Context<'_, Self>) -> Self {
-        let sync = cx.observe(&bots, |this, _, cx| this.sync_answers(cx));
+    /// Shows the session as its machine's bot's, if it is one of those, and
+    /// takes no messages once its channel has another.
+    pub(crate) fn with_bots(
+        mut self,
+        bots: Entity<Bots>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let sync = cx.observe_in(&bots, window, |this, _, window, cx| {
+            this.sync_bot(window, cx);
+        });
         self.bot.bots = Some((bots, sync));
-        self.sync_answers(cx);
+        self.sync_bot(window, cx);
         self
     }
 
-    fn sync_answers(&mut self, cx: &mut Context<'_, Self>) {
+    fn sync_bot(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (Some((sidebar, _)), Some((bots, _))) = (&self.session_list, &self.bot.bots) else {
             return;
         };
         let key = self.key();
         let channel = sidebar.read(cx).list().bot_channel(&key);
-        let answers = channel.map(|channel| {
-            let bots = bots.read(cx);
-            let names = bots.bot(&key.machine).and_then(|bot| {
-                let channel = bots.channel(&key.machine, channel)?;
-                let name = format!("#{}", channel.name);
-                Some((bot.name.clone().into(), name.into()))
-            });
-            Answers {
-                names,
-                over: bots.is_over(&key),
+        let was = self.bot.session.as_ref();
+        let bots = bots.read(cx);
+        let session = bots.session(&key, channel, was);
+        let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
+        if session == self.bot.session {
+            if was_unsaid && self.has_tree() {
+                self.read_rail_tree(cx);
+                self.read_history(window, cx);
             }
-        });
-        if answers != self.bot.answers {
-            self.bot.answers = answers;
-            // One that is over takes no moves.
-            self.show_marks(cx);
+            return;
         }
+        let chat = session.as_ref().map(|session| Chat {
+            face: session.face,
+            private: session.seat == Seat::Private,
+            details: session.details,
+        });
+        self.bot.session = session;
+        let entries = self.loading.drawn(&self.session).unwrap_or_default();
+        self.transcript.set_chat(chat, entries, cx);
+        self.sync_kind(window, cx);
+        self.forget_tree(cx);
+        cx.notify();
+    }
+
+    /// Whether its folder is in a repository.
+    pub(crate) fn has_repository(&self, cx: &App) -> bool {
+        self.workspace.read(cx).branch.is_some()
+    }
+
+    /// What the session is of its machine's bot, if anything.
+    pub(crate) fn bot_session(&self) -> Option<&BotSession> {
+        self.bot.session.as_ref()
     }
 
     /// Reads what the sidebar's list says of the session, redrawing only when
@@ -1539,6 +1556,16 @@ impl SessionView {
         }
     }
 
+    /// Whose session it is, for what it offers: of `kind` unless the bot's.
+    pub(crate) fn owner(&self, kind: Kind, cx: &App) -> Owner {
+        if self.bot_session().is_some() {
+            let versioned = self.has_repository(cx);
+            Owner::Bot { versioned }
+        } else {
+            Owner::Session(kind)
+        }
+    }
+
     /// Why the session's runtime can't serve `surface`
     /// ([`Surface::needs`]); `None` when it can.
     pub(crate) fn lacks(&self, surface: Surface) -> Option<SharedString> {
@@ -1649,12 +1676,8 @@ impl SessionView {
     /// Why a session of a bot's takes no more messages, if it doesn't. A
     /// turn that still runs can be stopped first.
     fn over(&self) -> Option<&'static str> {
-        let over = self
-            .bot
-            .answers
-            .as_ref()
-            .is_some_and(|answers| answers.over)
-            && !self.is_busy();
+        let seat = self.bot.session.as_ref().map(|session| &session.seat);
+        let over = matches!(seat, Some(Seat::Channel { over: true, .. })) && !self.is_busy();
         over.then_some("This session is over")
     }
 
@@ -3389,6 +3412,10 @@ impl SessionView {
         }
         let hint = self
             .follow_up_hint()
+            .or_else(|| {
+                let name = self.bot.session.as_ref()?.name.as_ref()?;
+                Some(format!("Message {name}").into())
+            })
             .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()).into());
         self.composer
             .update(cx, |composer, cx| composer.set_hint(hint, window, cx));
@@ -3670,7 +3697,15 @@ impl SessionView {
                     .description(EmptyDescription::new().child("Loading session…")),
             ),
             Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
-            Loading::Ready => placeholder,
+            Loading::Ready => match &self.bot.session {
+                // Gives way to the message box in a low window.
+                Some(bot) => placeholder.min_h_0().overflow_hidden().header(
+                    EmptyHeader::new()
+                        .media(EmptyMedia::new().child(face(bot.face, rems(4.5))))
+                        .title(EmptyTitle::new().children(bot.name.clone())),
+                ),
+                None => placeholder,
+            },
         }
         .into_any_element()
     }
@@ -4004,16 +4039,37 @@ impl SessionView {
                         )
                         .suggestion(self.suggestion())
                         .on_machine(&self.cwd.machine)
-                        // What a bot may do goes by who asks, not by a mode.
-                        .when(self.bot.answers.is_none(), |composer| {
-                            let settings = self.settings.clone();
-                            composer.leading(move |fit, window, cx| {
-                                SessionSettings::render_mode(&settings, fit, window, cx)
-                            })
-                        }),
+                        .leading(self.leading()),
                     )
                 }),
         )
+    }
+
+    /// What the composer has before its other controls: the mode, or the
+    /// channel the bot answers in, where what it may do goes by who asks.
+    fn leading(&self) -> impl FnOnce(FooterFit, &Window, &App) -> AnyElement + 'static {
+        let settings = self.settings.clone();
+        let seat = self
+            .bot
+            .session
+            .as_ref()
+            .map(|session| session.seat.clone());
+        move |fit, window, cx| match seat {
+            Some(Seat::Channel { name, .. }) => h_flex()
+                .min_w_0()
+                .gap(space::PART)
+                .text_sm()
+                .child(Icon::new(Lucide::Hash).small().flex_shrink_0())
+                .child(whole_on_hover(
+                    div().id("composer-channel"),
+                    match name {
+                        Some(name) => format!("Answers in {name}").into(),
+                        None => "Answers on Discord".into(),
+                    },
+                ))
+                .into_any_element(),
+            _ => SessionSettings::render_mode(&settings, fit, window, cx).into_any_element(),
+        }
     }
 
     /// The failed request's error, if one failed outside a turn, which
@@ -4427,11 +4483,21 @@ impl SessionView {
             above.push(view);
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
-        let answers = self.bot.answers.as_ref();
-        let bar = match answers.map(|answers| answers.names.clone()) {
-            Some(Some((bot, channel))) => TitleBar::new(&[], channel, machine).bot(bot),
-            // A channel's folder is no project.
-            Some(None) => TitleBar::new(&[], self.title(), machine),
+        // A bot's folder is no project.
+        let bar = match &self.bot.session {
+            Some(BotSession {
+                name, face, seat, ..
+            }) => {
+                let named = |name: &Option<SharedString>| {
+                    name.clone().unwrap_or_else(|| self.title().into())
+                };
+                match seat {
+                    Seat::Private => TitleBar::new(&[], named(name), machine).bot(*face, None),
+                    Seat::Channel { name: channel, .. } => {
+                        TitleBar::new(&[], named(channel), machine).bot(*face, name.clone())
+                    }
+                }
+            }
             None => TitleBar::new(&self.projects(cx), self.title(), machine)
                 .holding(&self.held_repositories(cx)),
         };

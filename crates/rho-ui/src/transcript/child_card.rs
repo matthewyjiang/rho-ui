@@ -349,15 +349,17 @@ impl Transcript {
     }
 
     /// Whether `row` takes no room: it folded away with its finished
-    /// turn's working.
+    /// turn's working, or a chat leaves it out.
     pub(super) fn is_folded_away(&self, row: usize, entries: &[Entry]) -> bool {
-        self.timeline.turn_of(row).is_some_and(|turn| {
+        if self.is_plain_chat() {
+            return self.is_hidden(row, entries);
+        }
+        self.folds(row, entries).is_some_and(|turn| {
             self.clock.is_finished(turn)
                 && self
                     .worked
                     .get(turn)
                     .is_some_and(|worked| !worked.is_open())
-                && self.timeline.folds_in_working(turn, row, entries)
         })
     }
 

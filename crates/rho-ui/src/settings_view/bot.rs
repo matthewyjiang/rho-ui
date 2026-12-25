@@ -14,11 +14,11 @@ use std::{collections::HashSet, rc::Rc};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button,
+    button::{Button, ButtonVariants as _},
     h_flex,
     menu::PopupMenuItem,
     setting::{RenderOptions, SettingField, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -48,9 +48,9 @@ use channel::ChannelRow;
 use pick::Choice;
 use token::Token;
 
-/// Opens the session that answers in a machine's channel, by the channel's
-/// id.
-pub(crate) type OpenChannel = Rc<dyn Fn(&MachineId, &str, &mut Window, &mut App)>;
+/// Opens the private chat of a machine's bot, or the session that answers in
+/// a channel, by the channel's id.
+pub(crate) type OpenBot = Rc<dyn Fn(&MachineId, Option<&str>, &mut Window, &mut App)>;
 
 /// What the page reads.
 pub(super) struct BotFields {
@@ -60,7 +60,7 @@ pub(super) struct BotFields {
     /// The machines' home folders.
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
-    open: OpenChannel,
+    open: OpenBot,
     /// The channels unfolded, by machine and id.
     unfolded: HashSet<(MachineId, String)>,
     /// Whether the page has been listed: it stays then, as the machine's
@@ -70,12 +70,17 @@ pub(super) struct BotFields {
 }
 
 impl BotFields {
+    /// Lists the page whatever is connected, as settings open on it.
+    pub(super) fn list(&mut self) {
+        self.listed = true;
+    }
+
     pub(super) fn new(
         bots: Entity<Bots>,
         sidebar: &Entity<SidebarView>,
         projects: &Entity<Projects>,
         workspaces: &Entity<Workspaces>,
-        open: OpenChannel,
+        open: OpenBot,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
         let changes = cx.observe(&bots, |_, _, cx| cx.notify());
@@ -131,6 +136,7 @@ impl SettingsView {
                             bots: self.bot.bots.clone(),
                             machine: machine.clone(),
                             bot: bot.clone(),
+                            open: Rc::clone(&self.bot.open),
                         }
                         .item(),
                     )
@@ -230,6 +236,7 @@ struct BotRow {
     bots: Entity<Bots>,
     machine: MachineId,
     bot: Bot,
+    open: OpenBot,
 }
 
 impl BotRow {
@@ -261,11 +268,18 @@ impl BotRow {
             .h_6()
             .gap(space::SIBLING)
             .child(
-                div()
+                Button::new("bot-open")
+                    .text()
                     .min_w_0()
-                    .truncate()
-                    .font_semibold()
-                    .child(name.clone()),
+                    .accessibility_label(format!("Message {name}"))
+                    .child(div().truncate().font_semibold().child(name.clone()))
+                    .on_click({
+                        let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
+                        move |_, window, cx| {
+                            window.close_dialog(cx);
+                            open(&machine, None, window, cx);
+                        }
+                    }),
             )
             .child(
                 div()

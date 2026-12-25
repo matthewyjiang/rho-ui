@@ -107,9 +107,15 @@ impl Keys {
 }
 
 impl Transcript {
-    /// The lines that open or fold, in the order they show.
+    /// The lines that open or fold, in the order they show. A plain chat has
+    /// none, which isn't looked for anew in all of it at each frame.
     fn lines<'a>(&'a self, entries: &'a [Entry]) -> impl Iterator<Item = Action> + 'a {
-        (0..self.timeline.rows().len()).flat_map(|row| self.lines_at(row, entries))
+        let rows = if self.is_plain_chat() {
+            0..0
+        } else {
+            0..self.timeline.rows().len()
+        };
+        rows.flat_map(|row| self.lines_at(row, entries))
     }
 
     /// Those lines of row `row`, and of the turn's line under it.

@@ -1920,11 +1920,11 @@ impl RhoApp {
                     let _ = this.update(cx, |this, cx| this.go_to_session(id, window, cx));
                 })
             },
-            open_channel: {
+            open_bot: {
                 let this = cx.entity().downgrade();
                 Rc::new(move |machine, channel, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.open_bot_channel(machine, channel, window, cx);
+                        this.open_bot(machine, channel, window, cx);
                     });
                 })
             },
@@ -4068,7 +4068,7 @@ impl RhoApp {
             .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
             .with_triggers(triggers, cx)
-            .with_session_list(sidebar, cx)
+            .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id, view.clone(), window, cx);
         view.update(cx, |view, cx| view.submit(prompt, window, cx));
@@ -4090,13 +4090,13 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Join, window, cx);
     }
 
-    /// Opens the session that answers in `machine`'s bot's `channel`, which
-    /// the daemon starts if there is none yet, unless the user opens
-    /// something else meanwhile.
-    fn open_bot_channel(
+    /// Opens the private chat of `machine`'s bot, or the session that answers
+    /// in its `channel`, which the daemon starts if there is none yet,
+    /// unless the user opens something else meanwhile.
+    fn open_bot(
         &mut self,
         machine: &MachineId,
-        channel: &str,
+        channel: Option<&str>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -4106,18 +4106,27 @@ impl RhoApp {
             self.not_connected(machine, failed, window, cx);
             return;
         };
-        // Rho says so itself if the channel is gone.
-        let added = bots.channel(machine, channel);
-        let folder = added.map_or_default(|channel| channel.folder.clone());
-        let (machine, channel) = (machine.clone(), channel.to_owned());
+        let channel = channel.map(|id| {
+            // Rho says so itself if the channel is gone.
+            let folder = (bots.channel(machine, id)).map_or_default(|now| now.folder.clone());
+            (id.to_owned(), folder)
+        });
+        let machine = machine.clone();
         self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = daemon.open_bot_channel(&channel).await;
+            let opened = match &channel {
+                Some((id, folder)) => {
+                    (daemon.open_bot_channel(id).await).map(|session| (session, folder.clone()))
+                }
+                None => daemon.open_bot().await,
+            };
             let _ = this.update_in(cx, |this, window, cx| match opened {
-                Ok(id) => {
-                    this.sidebar.update(cx, |sidebar, cx| {
-                        let of = HashMap::from([(id.clone(), channel)]);
-                        sidebar.note_bot_channels(&machine, &of, cx);
-                    });
+                Ok((id, folder)) => {
+                    if let Some((channel, _)) = channel {
+                        this.sidebar.update(cx, |sidebar, cx| {
+                            let of = HashMap::from([(id.clone(), channel)]);
+                            sidebar.note_bot_channels(&machine, &of, cx);
+                        });
+                    }
                     let id = SessionKey::new(machine, id);
                     this.open_session(id, folder, None, Kind::Session, window, cx);
                 }
@@ -4218,8 +4227,8 @@ impl RhoApp {
             .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
             .with_triggers(triggers, cx)
-            .with_session_list(sidebar, cx)
-            .with_bots(bots, cx)
+            .with_session_list(sidebar, window, cx)
+            .with_bots(bots, window, cx)
         });
         let fresh = carried.is_none();
         let origin = if selection == Selection::Replay {
@@ -4388,7 +4397,7 @@ impl RhoApp {
         let sidebar = self.sidebar.clone();
         let view = cx.new(|cx| {
             SessionView::subagent(daemon.clone(), session, parent, window, cx)
-                .with_session_list(sidebar, cx)
+                .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
         self.put_back_unsent(&id, &view, window, cx);
@@ -5031,6 +5040,9 @@ impl RhoApp {
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {
                 this.open_settings_at(settings_view::Start::HookTrust, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::OpenBotSettings, window, cx| {
+                this.open_settings_at(settings_view::Start::Bot, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

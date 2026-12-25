@@ -24,7 +24,7 @@
 //! parts near the window.
 
 mod ahead;
-mod channel;
+mod chat;
 mod child_card;
 pub(crate) mod find;
 mod finished;
@@ -49,6 +49,7 @@ use streaming::Release;
 mod viewport;
 mod web_icons;
 
+pub(crate) use chat::Chat;
 use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
@@ -70,7 +71,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
 use gpui_kit::component::{
     attachment::Attachment,
-    bubble::{Bubble, BubbleVariant},
+    bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     clipboard::Clipboard,
     h_flex,
@@ -518,6 +519,8 @@ pub(crate) struct Transcript {
     /// The failed handoff that offers Retry, by its entry's index, and the
     /// model Retry hands off to.
     retry: Option<(usize, ModelRef)>,
+    /// How a bot's session looks; none for any other.
+    chat: Option<Chat>,
 }
 
 /// How a [`Transcript::sync`]'s entries come: in a replay of the session's
@@ -581,6 +584,7 @@ impl Transcript {
             providers: Rc::from([]),
             latest_handoff: None,
             retry: None,
+            chat: None,
         }
     }
 
@@ -1332,6 +1336,14 @@ impl Transcript {
         Some(&self.markdown.get(ix)?.get(part)?.text)
     }
 
+    /// Whether part `part` of entry `ix`, in `turn`, shows its videos.
+    fn shows_video(&self, turn: Option<usize>, ix: usize, part: usize) -> bool {
+        self.feed == Feed::Live
+            // A long running turn can start on a page we haven't loaded.
+            && (turn.is_some() || self.clock.running_turn().is_none())
+            && self.has_video(ix, part)
+    }
+
     /// Whether part `part` of entry `ix` may show a video. Kit parses a text
     /// again when its plugins change, which drops a selection in it, so only
     /// a part with a video gets the video plugin as its turn ends.
@@ -1623,18 +1635,24 @@ impl Transcript {
             part,
             ends_row,
         } = place;
+        let turn = self.timeline.turn_of(row);
+        let ending = turn
+            .filter(|&turn| ends_row && self.timeline.turn_rows(turn).end == row + 1)
+            .and_then(|turn| self.render_ending(turn, entries, cx))
+            .map(|ending| div().pb_3().child(ending));
         // A surface stays usable after its turn: its row lies within the
         // turn's working, and does not fold with it. A surface that moved
         // under a later call, or was deleted, takes no room here.
         if let Some(shown) = self.surface_row(row, entries) {
             let panel = surfaces.panel(shown).cloned();
             return measure
-                .when_some(panel, |this, panel| this.pb_3().child(panel))
+                .children(panel.map(|panel| div().pb_3().child(panel)))
+                .children(ending)
                 .into_any_element();
         }
-        let gap_below = ends_row && self.keeps_gap_below(row, entries);
-        let turn = self.timeline.turn_of(row);
-        let folds = turn.filter(|&turn| self.timeline.folds_in_working(turn, row, entries));
+        let hidden = self.is_hidden(row, entries);
+        let gap_below = ends_row && !hidden && self.keeps_gap_below(row, entries);
+        let folds = self.folds(row, entries);
         let shows = match folds {
             Some(turn) if self.clock.is_finished(turn) => self.worked[turn].disclosure(),
             _ => Disclosure::Open,
@@ -1642,12 +1660,20 @@ impl Transcript {
         // Every row is in a fold, also one that stays open: a turn's working
         // is known as that only once the page with its prompt lands, and what
         // its rows hold is kept under the fold ([`Ix`]).
-        let row_content = (!self.is_explained_wake(row, entries)).then(|| {
+        let set_back = self.is_set_back(row, entries);
+        let row_content = (!hidden && !self.is_explained_wake(row, entries)).then(|| {
             let content = Rc::clone(content);
             Folding::new(self.item_id(drawn, part), shows, move |window, cx| {
+                let content = content(place, window, cx);
                 div()
                     .when(gap_below && folds.is_some(), Styled::pb_3)
-                    .child(content(place, window, cx))
+                    .map(|row| {
+                        if set_back {
+                            row.child(chat::aside(content))
+                        } else {
+                            row.child(content)
+                        }
+                    })
                     .into_any_element()
             })
             // Growing, it is so short that the list takes a scroll to a
@@ -1664,7 +1690,14 @@ impl Transcript {
             .when(opened.is_some() && row_content.is_some(), Styled::pt_4)
             .when(gap_below && folds.is_none(), Styled::pb_3)
             .children(row_content)
-            .children(opened.map(|turn| self.render_finished(turn, entries, &handlers.act, cx)))
+            .children(opened.map(|turn| {
+                let line = self.render_finished(turn, entries, &handlers.act, cx);
+                match self.chat {
+                    Some(_) => chat::aside(line),
+                    None => div().child(line),
+                }
+            }))
+            .children(ending)
             .into_any_element()
     }
 
@@ -1731,6 +1764,9 @@ impl Transcript {
         let Some(drawn) = self.timeline.rows().get(row) else {
             return div().into_any_element();
         };
+        if let Some(said) = self.render_said(place, entries, &handlers.act, window, cx) {
+            return said;
+        }
         let room = Room::of(window);
         let turn = self.timeline.turn_of(row);
         let running = turn.is_some() && turn == self.clock.running_turn();
@@ -1752,10 +1788,6 @@ impl Transcript {
                 }
                 Entry::Handoff(handoff) => self.render_handoff(*entry, handoff, handlers, room, cx),
                 Entry::Child(call) => self.render_child(row, *entry, call, entries, handlers, cx),
-                Entry::User(message) if message.asked().is_some() => {
-                    self.render_asked(*entry, message, &handlers.act, cx)
-                }
-                Entry::Tool(tool) => self.render_post(*entry, tool, entries, cx),
                 Entry::Agent(message)
                     if Release::shown(self.release.as_ref(), *entry, message.text())
                         .trim_start()
@@ -1765,13 +1797,11 @@ impl Transcript {
                 }
                 message => {
                     let attachments = self.attachments.get(*entry).map_or(&[][..], Vec::as_slice);
+                    let offer = self.offer(*entry, entries, &handlers.moves);
                     let shown = Shown {
-                        // A long running turn can start on a page we haven't loaded.
-                        videos: (self.feed == Feed::Live
-                            && !running
-                            && (turn.is_some() || self.clock.running_turn().is_none())
-                            && self.has_video(*entry, part))
-                        .then_some(&self.videos),
+                        offer: offer.as_ref(),
+                        videos: (!running && self.shows_video(turn, *entry, part))
+                            .then_some(&self.videos),
                         text: self.text(*entry, part),
                         part,
                         ends_message: ends_row,
@@ -1782,10 +1812,10 @@ impl Transcript {
                         phase,
                         room,
                     };
-                    let offer = self.offer(*entry, entries, &handlers.moves);
                     let text = &handlers.reply_text;
-                    let row =
-                        render_message(message, self.ix(*entry), &shown, offer.as_ref(), text, cx);
+                    let reactions = self.render_reaction(*entry, entries, window, cx);
+                    let ix = self.ix(*entry);
+                    let row = render_message(message, ix, &shown, reactions, text, cx);
                     self.with_entrance(message, row, cx)
                 }
             },
@@ -2098,6 +2128,8 @@ fn attachment_cell(ix: Ix, n: usize, preview: &Preview, card: Attachment) -> Any
 
 /// What a message row draws besides its entry.
 struct Shown<'a> {
+    /// The moves it offers, if any.
+    offer: Option<&'a Offer<'a>>,
     videos: Option<&'a video::Source>,
     /// The message's text, if it has any: for a reply, its part `part`.
     text: Option<&'a Entity<TextViewState>>,
@@ -2247,11 +2279,11 @@ fn reply_part(
     ix: Ix,
     arrived: Option<chrono::DateTime<chrono::Utc>>,
     shown: &Shown<'_>,
-    offer: Option<&Offer<'_>>,
     reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
+        offer,
         text,
         part,
         ends_message,
@@ -2470,11 +2502,12 @@ fn render_message(
     entry: &Entry,
     ix: Ix,
     shown: &Shown<'_>,
-    offer: Option<&Offer<'_>>,
+    mut reactions: Option<BubbleReactions>,
     reply_text: &ReplyText,
     cx: &App,
 ) -> AnyElement {
     let Shown {
+        offer,
         text,
         part: _,
         ends_message: _,
@@ -2525,6 +2558,7 @@ fn render_message(
                     .map(|version| moves::switcher(ix, version, offer, cx))
             });
             let text = text.map(|bubble| {
+                let bubble = bubble.when_some(reactions.take(), Bubble::reactions);
                 let under = (room == Room::Page).then(|| switcher.take()).flatten();
                 user_bubble(ix, message, (bubble, under), offer, room, cx)
             });
@@ -2532,6 +2566,8 @@ fn render_message(
                 .children(images)
                 .children(files)
                 .children(text)
+                // On its files alone.
+                .children(reactions.map(|reactions| div().relative().h_3().child(reactions)))
                 .children(switcher);
             Message::new()
                 .id(key)
@@ -2539,7 +2575,7 @@ fn render_message(
                 .content(content)
                 .into_any_element()
         }
-        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, offer, reply_text, cx),
+        Entry::Agent(message) => reply_part(ix, message.arrived(), shown, reply_text, cx),
         Entry::Compaction(compaction) => compaction_divider(ix, *compaction, room, cx),
         // The timeline puts thoughts and tools in work rows, never message
         // rows, and the transcript draws a bot's posts, notices, handoffs,

@@ -2,9 +2,10 @@
 //! asked of it; and the session that answers in one of its channels.
 
 use rho_ui_core::{
-    fake_daemon::{BotMethods, Delivered, Pose, REFUSED_BOT_TOKEN},
+    fake_daemon::{BotMethods, Delivered, MeshMethods, Pose, StreamPart, REFUSED_BOT_TOKEN},
     Asked, Bot, BotAccount, BotDiscord, BotFace, BotFolder, BotLevel, DiscordMessage, Origin,
 };
+use serde_json::json;
 
 use super::*;
 
@@ -14,6 +15,8 @@ const TOKEN: &str = "a-token";
 fn open_page(name: &'static str) -> Harness {
     let script = Script {
         bot: BotMethods::Served,
+        // Names the daemon, so the app reopens its last session.
+        mesh: MeshMethods::Served,
         ..Script::default()
     };
     let mut ui = Harness::start(name, script);
@@ -69,6 +72,24 @@ fn pick(ui: &mut Harness, id: &str) {
         is_visible(window, row.clone())
     });
     ui.act(|window, cx| window.click(row.clone(), cx));
+}
+
+/// Its private chat, opened from Settings.
+fn open_chat(name: &'static str) -> (Harness, SessionId) {
+    let mut ui = open_page(name);
+    ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
+    ui.wait_until("the bot", |window, _, _| is_usable(window, "bot-open"));
+    ui.click("bot-open");
+    ui.settle();
+    ui.wait_for_session("the chat", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    (ui, id)
+}
+
+fn show_details(ui: &mut Harness) {
+    ui.click("session-menu");
+    click_menu_item(ui, "Show details");
+    ui.settle();
 }
 
 /// The bot on Discord.
@@ -305,6 +326,52 @@ fn a_late_channel_leaves_what_was_opened_since() {
     assert_eq!(ui.session().id().as_str(), "s1");
 }
 
+/// A channel's name gives way to the box's own controls, however long
+/// Discord lets it be.
+#[test]
+fn a_long_channel_name_leaves_send_in_the_box() {
+    let mut ui = open_bot("bot-long-channel", &["c-agents"]);
+    edit(ui.fake(), |bot| {
+        bot.channels[0].name = "retargeting-".repeat(8);
+    });
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the bot's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    let pages = [
+        ((390., 844.), "phone"),
+        // Its keyboard leaves the controls and the text one row.
+        ((410., 149.), "strip"),
+        ((1200., 800.), "desktop"),
+    ];
+    for (page, name) in pages {
+        scale_window(&mut ui, 100, page);
+        shots(&mut ui, name);
+        assert!(is_whole(&mut ui, "composer-send"), "{name}");
+    }
+}
+
+/// A channel's session stays the bot's while its machine is away.
+#[test]
+fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
+    let mut ui = open_bot("bot-lost", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the bot's session", |window, _, _| {
+        is_visible(window, "title-bot")
+    });
+    ui.wait_for_session("it", |session| !session.is_replaying());
+    let named = ui.label("composer-channel");
+    ui.fake().crash();
+    ui.wait_until("the crash", |window, _, _| {
+        is_visible(window, "retry-local")
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "title-bot")));
+    assert_eq!(ui.label("composer-channel"), named);
+}
+
 /// Every row of a list is one line and as tall, its control in its middle
 /// and inside it, whatever the row holds.
 #[test]
@@ -387,8 +454,8 @@ fn from_discord(name: &str, messages: &[(&str, &str, bool)]) -> Origin {
 
 /// A turn from Discord shows the last messages it read, as typed, a bot's
 /// told from a person's of its name, and never the text made for the model;
-/// find reaches into the ones that fold. What the bot posted stays after
-/// its turn, whom it @s as typed, and a refused post says why.
+/// find reaches into the ones that fold. What the bot sent stays after its
+/// turn, whom it @s as typed; one refused shows with details alone, with why.
 #[test]
 fn a_turn_from_discord_shows_what_was_read_and_posted() {
     const LIMIT: &str = "Limit reached: 5 messages in one turn.";
@@ -416,14 +483,9 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
         "Told John.",
     );
     ui.wait_until("the turn", |window, _, _| {
-        [
-            "john in #agents",
-            "Sent to #agents",
-            "Couldn't send to #agents",
-            LIMIT,
-        ]
-        .iter()
-        .all(|label| !window.find_all_by_label(label).is_empty())
+        !window
+            .find_all_by_label("@[matt](https://a.test)")
+            .is_empty()
     });
     ui.settle();
     let seen = ui.labels_seen();
@@ -434,11 +496,218 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     );
     assert!(!seen.contains("[Rho] Account"), "the model's text");
     assert!(!seen.contains("matt: it went missing"), "it folds");
+    assert!(!seen.contains(LIMIT), "it looks like nothing was sent");
+    show_details(&mut ui);
+    let refused = format!("Couldn't send: {LIMIT}");
+    assert!(ui.labels_seen().contains(&refused));
 
     ui.act(|window, cx| window.press("secondary-f", cx));
     ui.act(|window, cx| window.input("went missing", cx));
     ui.wait_until("the folded message", |window, _, _| {
         !window.find_all_by_label("matt: it went missing").is_empty()
+    });
+}
+
+/// The private chat shows what the person wrote and what the bot sent or
+/// reacted with. What it did and wrote for itself shows with details alone,
+/// but find finds none of that without them.
+#[test]
+fn the_private_chat_shows_only_what_was_said() {
+    let (mut ui, id) = open_chat("bot-chat");
+    ui.wait_until("whose chat it is", |window, _, _| {
+        !window.find_all_by_label("helper").is_empty()
+    });
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("What did John want?"),
+            Delivered::Post("", "He asked about the fix.", Ok(())),
+            // It joins the turn, which has its answer.
+            Delivered::Prompt("Thanks"),
+            Delivered::React("\u{1f44d}", Ok(())),
+        ],
+        "I told them about John.",
+    );
+    ui.wait_until("the reaction", |window, _, _| {
+        !window
+            .find_all_by_label("Reacted with \u{1f44d}")
+            .is_empty()
+    });
+    ui.settle();
+    let has_details = |window: &Window| {
+        let mut ids = (0..9).map(|ix| SharedString::from(format!("reply-{ix}")));
+        let wrote = ids.any(|id| window.try_find(id).is_some());
+        (wrote, window.try_find("worked-1").is_some())
+    };
+    ui.act(|window, _| assert_eq!(has_details(window), (false, false)));
+    ui.act(|window, _| {
+        assert!(window.try_find("post-1").is_some());
+        assert!(window
+            .find_all_by_label("Ended without an answer.")
+            .is_empty());
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("about", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        assert_eq!(label_of(window, "find-count").as_deref(), Some("1 of 1"));
+    });
+    show_details(&mut ui);
+    ui.act(|window, _| assert_eq!(has_details(window), (true, true)));
+    ui.toggle_pane("toggle-right-panel");
+    ui.act(|window, _| {
+        let offered = |id| is_visible(window, id);
+        assert!(offered("open-surface-context") && offered("open-surface-files"));
+        // It is the bot's only conversation, and its folder no repository.
+        assert!(!offered("open-surface-side-chat") && !offered("open-surface-diff"));
+    });
+}
+
+/// Its chats have no turn ticks, whatever Settings says, and ask for no tree
+/// to draw them from, nor does one the app starts with, before Rho has said
+/// whose it is; other sessions still do.
+#[test]
+fn a_bots_chats_have_no_turn_ticks_and_ask_for_no_tree() {
+    for (name, open) in [
+        ("bot-ticks-chat", "bot-open"),
+        ("bot-ticks-channel", "bot-channel-open-c-agents"),
+    ] {
+        let mut ui = open_bot(name, &["c-agents"]);
+        ui.fake().hold(Answers::Trees);
+        ui.click(open);
+        ui.settle();
+        ui.wait_for_session("the chat", |session| !session.is_replaying());
+        let id = ui.session().id().clone();
+        for _ in 0..4 {
+            ui.fake().deliver_messages(
+                &id,
+                &[
+                    Delivered::Prompt("And now?"),
+                    Delivered::Post("", "Now too.", Ok(())),
+                ],
+                "",
+            );
+        }
+        ui.wait_for_session("four turns", |session| {
+            let asked = |entry: &&Entry| matches!(entry, Entry::User(_));
+            session.entries().iter().filter(asked).count() == 4 && !session.state().is_busy()
+        });
+        ui.settle();
+        ui.act(|window, cx| {
+            assert!(cx.global::<Settings>().turn_ticks);
+            assert!(window.try_find("turn-rail").is_none());
+        });
+        assert_eq!(ui.fake().waiting(Answers::Trees), 0, "{open}");
+
+        if open == "bot-open" {
+            ui = start_on_unsaid(ui, name, &id);
+        }
+        ui.click("session-local-s1");
+        ui.wait_for_daemon("its tree", |fake| fake.waiting(Answers::Trees) == 1);
+    }
+}
+
+/// Starts the app again on `chat`, whose trees are held, and has Rho say
+/// only later that it is its bot's: no tree is asked for before or after.
+fn start_on_unsaid(ui: Harness, name: &'static str, chat: &SessionId) -> Harness {
+    ui.fake().hold(Answers::BotCalls);
+    let machines = Machines {
+        dir: Some(LaunchDir::Default(None)),
+        ..Machines::default()
+    };
+    let mut ui = ui.reopen_on(name, machines);
+    ui.wait_for_session("the chat again", |session| {
+        session.id() == chat && !session.entries().is_empty() && !session.is_replaying()
+    });
+    ui.settle();
+    assert_eq!(ui.fake().waiting(Answers::Trees), 0, "whose unsaid");
+    ui.fake().release(Answers::BotCalls);
+    ui.wait_until("whose it is", |window, _, _| is_visible(window, "post-1"));
+    ui.settle();
+    assert_eq!(ui.fake().waiting(Answers::Trees), 0, "reopened");
+    ui
+}
+
+/// A turn that sent nothing is never left unsaid: what the bot wrote shows,
+/// with details as not sent, or that it ended so. So does a failed turn, and
+/// what it asks of the person.
+#[test]
+fn a_turn_that_sends_nothing_says_so_without_details() {
+    let (mut ui, id) = open_chat("bot-silent");
+    let refused = Delivered::Post("", "Nobody got this.", Err("It is too long."));
+    let turn = |ui: &Harness, delivered: &[Delivered<'_>], reply| {
+        ui.fake().deliver_messages(&id, delivered, reply);
+    };
+    turn(
+        &ui,
+        &[Delivered::Prompt("And now?"), refused],
+        "I wrote this.",
+    );
+    ui.wait_until("what it wrote", |window, _, _| {
+        is_visible(window, "unsent-2")
+    });
+    assert!(!ui.labels_seen().contains("Not sent as a message"));
+    ui.act(|window, _| assert!(window.try_find("post-1").is_none()));
+    let react = Delivered::React(":custom:", Err("Unknown emoji."));
+    turn(&ui, &[Delivered::Prompt("Hello?"), react], "");
+    ui.wait_until("that it ended so", |window, _, _| {
+        !window
+            .find_all_by_label("Ended without an answer.")
+            .is_empty()
+    });
+    assert!(!ui.labels_seen().contains("Reacted with"));
+
+    // A card alone is an answer.
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    let card = json!({"version":"1.0", "createSurface":{"surfaceId":"plan",
+        "catalogId":surfaces::BASIC_CATALOG, "components":[
+            {"id":"root","component":"Text","text":"Merged on Monday"}]}});
+    ui.fake()
+        .stream(&id, StreamPart::Surface("show", "plan", &[card]));
+    ui.fake().stream(&id, StreamPart::Done(""));
+    ui.wait_for_session("its end", |session| !session.state().is_busy());
+    ui.wait_until("the card", |window, _, _| {
+        !window.find_all_by_label("plan").is_empty()
+    });
+    ui.settle();
+    ui.act(|window, _| {
+        let ended = window.find_all_by_label("Ended without an answer.");
+        assert_eq!(ended.len(), 1, "the turn before");
+    });
+
+    // Of a turn that a steer joined, too.
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.fake().stream(&id, StreamPart::Reply("I'll look."));
+    ui.send("keep going");
+    ui.wait_for_session("the steer", |session| {
+        matches!(session.entries().last(), Some(Entry::User(m)) if m.text() == "keep going")
+    });
+    ui.fake().stream(&id, StreamPart::Done(""));
+    show_details(&mut ui);
+    ui.wait_until("that neither was an answer", |window, _, _| {
+        let count = |label| window.find_all_by_label(label).len();
+        count("Not sent as a message") == 2 && count("Ended without an answer.") == 2
+    });
+    show_details(&mut ui);
+
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.fake()
+        .stream(&id, StreamPart::FailedWith("no route to host"));
+    ui.wait_until("that it failed", |window, _, _| {
+        let failed = window.find_all_by_label("Couldn't answer. no route to host");
+        failed.len() == 1 && window.try_find("turn-error").is_none()
+    });
+    // The old ending says nothing of a prompt refused since.
+    ui.send("fail");
+    ui.wait_until("why it was refused", |window, _, _| {
+        is_visible(window, "turn-error")
+    });
+    ui.fake().pose(id.as_str(), Pose::Approval("rm -r build"));
+    ui.wait_until("what it asks", |window, _, _| {
+        is_visible(window, "approval-allow-once")
     });
 }
 
@@ -451,5 +720,14 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
     ui.act(|window, _| {
         assert!(!window.find_all_by_label("Agents").is_empty());
         assert!(window.find_all_by_label("Bot").is_empty());
+    });
+    close_dialogs(&mut ui);
+    ui.click("session-local-s1");
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+    ui.click("session-menu");
+    ui.settle();
+    ui.act(|window, _| {
+        assert!(window.find_all_by_label("Show details").is_empty());
+        assert!(window.find_all_by_label("Bot settings").is_empty());
     });
 }

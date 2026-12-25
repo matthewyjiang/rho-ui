@@ -1809,13 +1809,11 @@ impl RenderOnce for Composer {
                 .size_full()
                 .gap(gap)
                 .child(attach)
-                // Never narrower than the leading controls: the trailing
-                // ones give way instead.
-                .child(
-                    h_flex()
-                        .when(inline.is_none(), Styled::flex_1)
-                        .children(leading.map(|draw| draw(fit, window, cx))),
-                )
+                .child(lead(
+                    leading.map(|draw| draw(fit, window, cx)),
+                    inline.as_ref(),
+                    size.width,
+                ))
                 .children(inline.map(|text| text.flex_1().min_w(LEAST_TEXT)))
                 .child(
                     // Clipped, so what has no room left never lies under
@@ -1876,6 +1874,17 @@ impl RenderOnce for Composer {
             .child(over_footer(text_box, footer, room));
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }
+}
+
+/// The footer's leading `controls`, which take the room left in its row of
+/// `width`, unless the text is `inline` there. Never narrower than they are, up
+/// to their share of the row, which only a channel's long name takes: the
+/// trailing ones give way instead.
+fn lead<E>(controls: Option<AnyElement>, inline: Option<&E>, width: Pixels) -> impl IntoElement {
+    let share = if inline.is_some() { 3. } else { 2. };
+    h_flex()
+        .when(inline.is_none(), Styled::flex_1)
+        .child(h_flex().max_w(width / share).children(controls))
 }
 
 /// The narrowest footer that names the mode, with `steer`, Send beside Stop,

@@ -198,33 +198,38 @@ impl Surface {
         Surface::Hooks,
     ];
 
-    /// Where a session of `kind` offers the surface: `None` where neither
-    /// the panel nor the ⋯ menu does, as Brief for any session but a lead,
-    /// and Context, which the composer's context ring opens.
-    fn home(self, kind: Kind) -> Option<Home> {
-        let lead = kind == Kind::Lead;
-        match self {
-            Surface::Agents if lead => Some(Home::Lead),
-            Surface::Brief => lead.then_some(Home::Lead),
-            Surface::Context => None,
-            Surface::Files
-            | Surface::Browser
-            | Surface::Diff
-            | Surface::PullRequest
-            | Surface::Terminal
-            | Surface::SideChat => Some(Home::Work),
-            Surface::Agents | Surface::Background | Surface::History | Surface::Hooks => {
+    /// Where a session of `owner`'s offers the surface: `None` where
+    /// neither the panel nor the ⋯ menu does, as Brief for any session but
+    /// a lead, and Context, which the composer's context ring opens. A bot's
+    /// session has few surfaces, and lists that one too.
+    fn home(self, owner: Owner) -> Option<Home> {
+        match (self, owner) {
+            (Surface::Agents | Surface::Brief, Owner::Session(Kind::Lead)) => Some(Home::Lead),
+            (Surface::Context, Owner::Bot { .. }) => Some(Home::Work),
+            (Surface::Diff | Surface::PullRequest, Owner::Bot { versioned: false })
+            | (Surface::SideChat | Surface::History | Surface::Hooks, Owner::Bot { .. })
+            | (Surface::Brief | Surface::Context, _) => None,
+            (
+                Surface::Files
+                | Surface::Browser
+                | Surface::Diff
+                | Surface::PullRequest
+                | Surface::Terminal
+                | Surface::SideChat,
+                _,
+            ) => Some(Home::Work),
+            (Surface::Agents | Surface::Background | Surface::History | Surface::Hooks, _) => {
                 Some(Home::Menu)
             }
         }
     }
 
     /// The surfaces the title bar's ⋯ menu may open for a session of
-    /// `kind` ([`Home::Menu`]), as far as the session has them.
-    pub(crate) fn in_menu(kind: Kind) -> impl Iterator<Item = Surface> {
+    /// `owner`'s ([`Home::Menu`]), as far as the session has them.
+    pub(crate) fn in_menu(owner: Owner) -> impl Iterator<Item = Surface> {
         Self::ALL
             .into_iter()
-            .filter(move |surface| surface.home(kind) == Some(Home::Menu))
+            .filter(move |surface| surface.home(owner) == Some(Home::Menu))
     }
 
     /// The surface's part of its elements' IDs.
@@ -306,6 +311,16 @@ impl Surface {
             | Surface::Brief => None,
         }
     }
+}
+
+/// Whose session it is, for what it offers ([`Surface::home`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owner {
+    /// The person's own, of this kind.
+    Session(Kind),
+    /// The machine's bot's: whether its folder is of a repository. No
+    /// surface opens there by itself.
+    Bot { versioned: bool },
 }
 
 /// Where a session offers a surface ([`Surface::home`]).
@@ -942,6 +957,7 @@ impl RightPanel {
             .filter(|(_, set)| !set.agents_offered)
             .map(|(key, set)| (key, set.kind.unwrap_or(Kind::Session)))
             .filter(|(key, kind)| *kind == Kind::Lead || sidebar.list().has_children(key))
+            .filter(|(key, _)| !self.sets[key].is_bots(cx))
             .map(|(key, kind)| (key.clone(), kind))
             .collect();
         if due.is_empty() {
@@ -970,7 +986,7 @@ impl RightPanel {
                 .browser()
                 .is_some_and(|browser| browser.state == BrowserState::Running)
         });
-        if set.browser_offered || !runs {
+        if set.browser_offered || !runs || set.is_bots(cx) {
             return;
         }
         let tab = browser_tab(&set.view, cx);
@@ -1794,10 +1810,10 @@ impl RightPanel {
         mut menu: PopupMenu,
         view: &WeakEntity<Self>,
         openable: &[(Surface, Option<SharedString>)],
-        kind: Kind,
+        owner: Owner,
     ) -> PopupMenu {
         for (ix, (surface, refused)) in openable.iter().enumerate() {
-            if starts_work(openable, ix, kind) {
+            if starts_work(openable, ix, owner) {
                 menu = menu.separator();
             }
             let (surface, view) = (*surface, view.clone());
@@ -1951,7 +1967,7 @@ impl RightPanel {
         }
         let cx = &*cx;
         let openable = set.map_or_default(|set| set.openable(self.workspaces.read(cx), cx));
-        let kind = set.map_or(Kind::Session, TabSet::panel_kind);
+        let owner = set.map_or(Owner::Session(Kind::Session), |set| set.owner(cx));
         let offers_more = set.is_some_and(|set| set.active.is_some()) && !openable.is_empty();
         // Greyed when it offers nothing it can open, as at the terminals'
         // limit with every other surface open, saying why.
@@ -1990,7 +2006,7 @@ impl RightPanel {
                             .disabled(refused.is_some())
                             .tooltip(refused.unwrap_or_else(|| "Open a surface".into()))
                             .dropdown_menu(move |menu, _, _| {
-                                Self::surface_menu(menu, &menu_view, &openable, kind)
+                                Self::surface_menu(menu, &menu_view, &openable, owner)
                             })
                     }))
                     .child(
@@ -2015,7 +2031,7 @@ impl RightPanel {
         let openable = set.openable(self.workspaces.read(cx), cx);
         let mut rows = Vec::new();
         for (ix, &(surface, ref refused)) in openable.iter().enumerate() {
-            if starts_work(&openable, ix, set.panel_kind()) {
+            if starts_work(&openable, ix, set.owner(cx)) {
                 rows.push(Separator::horizontal().my_1().into_any_element());
             }
             let label = surface.label();
@@ -2094,9 +2110,9 @@ impl RightPanel {
 }
 
 /// Whether the work surfaces start at `ix` of `openable`, a session of
-/// `kind`'s, after a lead's own, where a line parts the two.
-fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, kind: Kind) -> bool {
-    let lead = |ix: usize| openable[ix].0.home(kind) == Some(Home::Lead);
+/// `owner`'s, after a lead's own, where a line parts the two.
+fn starts_work(openable: &[(Surface, Option<SharedString>)], ix: usize, owner: Owner) -> bool {
+    let lead = |ix: usize| openable[ix].0.home(owner) == Some(Home::Lead);
     ix > 0 && lead(ix - 1) && !lead(ix)
 }
 

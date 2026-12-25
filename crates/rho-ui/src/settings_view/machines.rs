@@ -442,15 +442,20 @@ impl SettingsView {
 
     /// Opens Settings on the page to add a machine.
     pub(super) fn start_add_machine(&mut self, cx: &mut Context<'_, Self>) {
+        self.start_on(super::MACHINES_PAGE, cx);
+        self.add_machine(cx);
+    }
+
+    /// Opens Settings on page `page_ix`.
+    pub(super) fn start_on(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
         self.show_page();
         // Kit's reveal_item would tint the whole page.
         let page = SelectIndex {
-            page_ix: super::MACHINES_PAGE,
+            page_ix,
             group_ix: None,
         };
         self.panel
             .update(cx, |panel, cx| panel.set_selected_index(page, cx));
-        self.add_machine(cx);
     }
 
     /// Shows `inspected` in the inspector; `None` closes it. Below the

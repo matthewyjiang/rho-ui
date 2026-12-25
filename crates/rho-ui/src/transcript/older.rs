@@ -54,7 +54,7 @@ impl Transcript {
     }
 
     /// Shows `older` above the first row.
-    pub(crate) fn set_older(&mut self, older: Older, cx: &mut App) {
+    pub(crate) fn set_older(&mut self, older: Older, entries: &[Entry], cx: &mut App) {
         if self.older == older {
             return;
         }
@@ -65,6 +65,7 @@ impl Transcript {
         if lead > 0 {
             self.scroll.remeasure(0..lead, cx);
         }
+        self.ending_changed(0, entries, cx);
     }
 
     /// `added` entries of older history went before the first: what the
@@ -135,9 +136,7 @@ impl Transcript {
                 items.locate(item).is_some_and(|place| {
                     let row = place.row + front - replaced;
                     joined_turn.is_some_and(|turn| {
-                        self.timeline.turn_of(row) == Some(turn)
-                            && self.clock.is_finished(turn)
-                            && self.timeline.folds_in_working(turn, row, entries)
+                        self.clock.is_finished(turn) && self.folds(row, entries) == Some(turn)
                     })
                 })
             };
@@ -173,6 +172,7 @@ impl Transcript {
         let lead = self.lead();
         self.scroll.remeasure(0..lead, cx);
         self.find_prepended(added, entries, cx);
+        self.ending_changed(new_turns, entries, cx);
     }
 
     /// Takes `timeline`, built with older history; how many turns that added.

@@ -9,8 +9,8 @@ use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
     BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWritersResponse,
     BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams,
-    BotFolder, BotGetParams, BotLevel, BotRemoveParams, BotServer, BotService, BotState,
-    BotVisibleChannel, BotWatch, ErrorCode, RpcError, SessionId,
+    BotFolder, BotGetParams, BotLevel, BotOpenParams, BotOpenResponse, BotRemoveParams, BotServer,
+    BotService, BotState, BotVisibleChannel, BotWatch, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -132,6 +132,22 @@ impl State {
         session.bot_channel.is_some() && !channels.any(is_now)
     }
 
+    /// The session of the bot's private chat, saved now if there is none.
+    fn open_bot_chat(&mut self) -> Result<BotOpenResponse, RpcError> {
+        let mut bot = self.bot.bot()?;
+        let folder = self.host.rho_home.join("bot");
+        if let Some(chat) = bot.chat {
+            return Ok(BotOpenResponse::new(chat, folder));
+        }
+        let date = self.next_date();
+        let id = SessionId::new(format!("bot-{date}"));
+        let session = FakeSession::new(&folder.to_string_lossy(), Some(&bot.name), date);
+        self.sessions.insert(id.as_str().to_owned(), session);
+        bot.chat = Some(id.clone());
+        self.bot.set(Some(bot));
+        Ok(BotOpenResponse::new(id, folder))
+    }
+
     /// The session that answers in `channel`, saved now if there is none.
     fn open_bot_channel(&mut self, channel: &str) -> Result<SessionId, RpcError> {
         let date = self.next_date();
@@ -167,12 +183,9 @@ impl Fake {
     }
 }
 
-#[expect(
-    clippy::unused_async_trait_impl,
-    reason = "the trait's methods return futures; a read of the state has nothing to await"
-)]
 impl BotService for Fake {
     async fn get(&self, _: BotGetParams) -> Result<BotWatch, RpcError> {
+        self.bot_call().await?;
         let state = self.lock();
         match state.bot.methods {
             BotMethods::Served => Ok(BotWatch::new(state.bot.state.subscribe())),
@@ -192,6 +205,11 @@ impl BotService for Fake {
         let bot = Some(Bot::new(params.name, params.face, None, None));
         state.bot.set(bot.clone());
         Ok(BotState::new(bot, None))
+    }
+
+    async fn open(&self, _: BotOpenParams) -> Result<BotOpenResponse, RpcError> {
+        self.bot_call().await?;
+        self.lock().open_bot_chat()
     }
 
     async fn add_discord(&self, params: BotDiscordAddParams) -> Result<BotState, RpcError> {

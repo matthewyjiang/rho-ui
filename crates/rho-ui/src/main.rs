@@ -40,6 +40,7 @@ mod design;
 mod desktop;
 mod download;
 mod draft;
+mod emoji;
 mod experimental;
 mod failure;
 mod figures;
@@ -290,6 +291,8 @@ gpui_kit::actions!(
         /// Open settings at the switch that trusts the hooks of the
         /// projects on the machine of the session on screen.
         OpenHookTrust,
+        /// Open settings at the bot of the machine of the session on screen.
+        OpenBotSettings,
         /// Collapse the sidebar to its rail, or open it again.
         ToggleSidebar,
         /// Show the right panel, or hide it.
@@ -315,6 +318,8 @@ gpui_kit::assets::icon_assets!(
         Archive,
         SquarePen,
         CircleDashed,
+        // A reaction no font has.
+        FaceSlightlySmiling,
         // The onboarding's login page and machine chip.
         ArrowUpRight,
         Server,

@@ -21,9 +21,13 @@ pub enum Delivered<'a> {
     Card(&'a FakeCard),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
-    /// What the bot posts in the channel its session answers in, to an
-    /// account it @s by name: posted, or refused with why.
+    /// A user message with this text, which the person wrote.
+    Prompt(&'a str),
+    /// What the bot sends, to an account it @s by name, or to none: posted,
+    /// or refused with why.
     Post(&'a str, &'a str, Result<(), &'a str>),
+    /// The emoji the bot reacts with: taken, or refused with why.
+    React(&'a str, Result<(), &'a str>),
 }
 
 /// A lead's news of two sessions it started, "w1" and "w2": both turns
@@ -122,35 +126,57 @@ impl FakeSession {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
                 Delivered::Post(to, text, posted) => {
-                    let (status, said) = match posted {
-                        Ok(()) => (ToolStatus::Completed, "Posted."),
-                        Err(why) => (ToolStatus::Failed, *why),
+                    let input = if to.is_empty() {
+                        serde_json::json!({ "text": text })
+                    } else {
+                        serde_json::json!({ "text": text, "mention": [to] })
                     };
-                    let header = ToolHeader::call("message_channel", None);
-                    let card = super::card(status, ToolFamily::Default, header);
-                    self.publish(SessionEvent::tool_call(ToolCallUpdate {
-                        id: ToolCallId::new(format!("t-{id}-{n}")),
-                        title: Some("message_channel".to_owned()),
-                        kind: Some(ToolKind::Other),
-                        status: Some(status),
-                        raw_input: Some(serde_json::json!({ "text": text, "mention": [to] })),
-                        content: Some(vec![super::text(said)]),
-                        locations: None,
-                        display: Some(card.into()),
-                    }));
+                    self.bot_call(&format!("t-{id}-{n}"), "message_channel", input, *posted);
+                }
+                Delivered::React(emoji, taken) => {
+                    let input = serde_json::json!({ "emoji": emoji });
+                    self.bot_call(&format!("t-{id}-{n}"), "react", input, *taken);
+                }
+                Delivered::Prompt(text) => {
+                    let id = MessageId::new(format!("u-{id}-{n}"));
+                    self.publish_as(typed(id, text), Stamp::Timed(None), None);
                 }
                 Delivered::Message(origin, text) => {
-                    let message = SessionEvent::UserMessage {
-                        message: MessageId::new(format!("u-{id}-{n}")),
-                        content: vec![ContentBlock::Text {
-                            text: (*text).to_owned(),
-                        }],
-                        steer: None,
-                    };
-                    self.publish_as(message, Stamp::Timed(None), Some(wire(origin)));
+                    let id = MessageId::new(format!("u-{id}-{n}"));
+                    self.publish_as(typed(id, text), Stamp::Timed(None), Some(wire(origin)));
                 }
             }
         }
         self.answer(&format!("m-{id}"), reply);
+    }
+
+    /// Call `id` of a tool that only a bot has.
+    fn bot_call(&mut self, id: &str, tool: &str, input: serde_json::Value, done: Result<(), &str>) {
+        let (status, said) = match done {
+            Ok(()) => (ToolStatus::Completed, "Done."),
+            Err(why) => (ToolStatus::Failed, why),
+        };
+        let card = super::card(status, ToolFamily::Default, ToolHeader::call(tool, None));
+        self.publish(SessionEvent::tool_call(ToolCallUpdate {
+            id: ToolCallId::new(id),
+            title: Some(tool.to_owned()),
+            kind: Some(ToolKind::Other),
+            status: Some(status),
+            raw_input: Some(input),
+            content: Some(vec![super::text(said)]),
+            locations: None,
+            display: Some(card.into()),
+        }));
+    }
+}
+
+/// User message `id`, of `text`.
+fn typed(id: MessageId, text: &str) -> SessionEvent {
+    SessionEvent::UserMessage {
+        message: id,
+        content: vec![ContentBlock::Text {
+            text: text.to_owned(),
+        }],
+        steer: None,
     }
 }

@@ -52,7 +52,7 @@ use rho_ui_core::{
 };
 
 use super::rewind_dialog::{self, snippet, Asked};
-use super::{Loading, SessionView};
+use super::{turns::RailTree, Loading, SessionView};
 use crate::composer::Given;
 use crate::design::{space, TOOL};
 use crate::transcript::{Marks, Move, MoveKind, TreeRead, Viewport};
@@ -384,7 +384,7 @@ impl SessionView {
 
     /// Whether the tree as read takes moves, once the session rests.
     fn tree_moves(&self) -> bool {
-        !self.history.stale && matches!(self.history.phase, Phase::Idle) && self.over().is_none()
+        !self.history.stale && matches!(self.history.phase, Phase::Idle)
     }
 
     fn moves(&self) -> Moves {
@@ -420,6 +420,25 @@ impl SessionView {
                 moves: self.moves(),
             },
         }
+    }
+
+    /// Whether the view reads the session's tree at all. A bot's chats go on
+    /// for months and are never moved back, so theirs isn't, nor is one that
+    /// may yet turn out to be one of those.
+    pub(super) fn has_tree(&self) -> bool {
+        !self.is_subagent() && !self.bot.unsaid && self.bot_session().is_none()
+    }
+
+    /// Lets go of a tree read before the session was known as a bot's.
+    pub(super) fn forget_tree(&mut self, cx: &mut Context<'_, Self>) {
+        if self.has_tree() {
+            return;
+        }
+        self.rail = RailTree::default();
+        self.history.tree = Tree::Unread;
+        self.history.phase = Phase::Idle;
+        self.history.stale = true;
+        self.show_marks(cx);
     }
 
     /// A turn began: what the last move said is behind it, and no move may
@@ -465,7 +484,7 @@ impl SessionView {
         }
         let idle = matches!(self.history.phase, Phase::Idle);
         let unserved = matches!(self.history.tree, Tree::Unserved | Tree::Refused(_));
-        if self.is_subagent() || unserved {
+        if !self.has_tree() || unserved {
             return;
         }
         if !self.history.stale || !idle || !self.rests() {

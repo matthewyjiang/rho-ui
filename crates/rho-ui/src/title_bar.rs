@@ -28,7 +28,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, Icon, Sizable as _, Size, StyledExt as _,
+    ActiveTheme as _, Sizable as _, Size, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -37,9 +37,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled, Window,
 };
 
-use rho_ui_core::Runtime;
+use rho_ui_core::{BotFace, Runtime};
 
 use crate::{
+    bot_face::face,
     design::{self, space, touch_size, IconLine, OnIconLine as _, Touch as _, CHROME, PANE_INSET},
     logos,
     machines::MachineTag,
@@ -95,6 +96,9 @@ const STUB_CHARS: usize = 3;
 /// icon `size_3p5`, 0.875 rem), and the gap before it.
 const RUNTIME_REMS: f32 = space::SIBLING.0 + 0.875;
 
+/// A bot's face before the title.
+const FACE: Rems = rems(1.25);
+
 /// The runtime's mark: Kit's small icon, 14 px, a step under the title's
 /// 16 px text, as the row marks are under their titles.
 const RUNTIME_MARK: Size = Size::Small;
@@ -134,8 +138,9 @@ struct Path {
     /// What a click on the project does, and what it is called; without
     /// it, the project is text.
     on_project: Option<(ProjectClick, Go)>,
-    /// The bot the session answers as, in place of the projects.
-    bot: Option<SharedString>,
+    /// The face of the bot whose session it is, in place of the projects,
+    /// and its name where the title is another.
+    bot: Option<(BotFace, Option<SharedString>)>,
     /// The steps between the project and the title, each with what a click
     /// shows.
     parents: Vec<(SharedString, Go)>,
@@ -195,9 +200,10 @@ impl TitleBar {
         self
     }
 
-    /// Heads the bar with `bot`, the bot the session answers as.
-    pub(crate) fn bot(mut self, bot: SharedString) -> Self {
-        self.path.bot = Some(bot);
+    /// Heads the bar with the face of the bot whose session it is, and its
+    /// `name` where the title is another.
+    pub(crate) fn bot(mut self, face: BotFace, name: Option<SharedString>) -> Self {
+        self.path.bot = Some((face, name));
         self
     }
 
@@ -355,6 +361,11 @@ impl RenderOnce for TitleBar {
 }
 
 impl Path {
+    /// The name of the bot that heads the path, where the title is another.
+    fn bot_name(&self) -> Option<&SharedString> {
+        self.bot.as_ref()?.1.as_ref()
+    }
+
     /// What the names and the title keep at `step`: nothing once the path
     /// goes, though a phone's page still shows the title in what room is left.
     fn keeps(&self, step: Step, window: &Window) -> Keeps {
@@ -370,27 +381,29 @@ impl Path {
             names: self.project.as_ref().map_or(Pixels::ZERO, |project| {
                 keeps(&project.names, STUB_CHARS, FontWeight::NORMAL, window)
             }),
-            bot: self.bot.as_ref().map_or(Pixels::ZERO, |bot| {
-                keeps(bot, STUB_CHARS, FontWeight::NORMAL, window)
+            bot: self.bot_name().map_or(Pixels::ZERO, |name| {
+                keeps(name, STUB_CHARS, FontWeight::NORMAL, window)
             }),
             title: keeps(&self.title, title_chars, FontWeight::MEDIUM, window),
         }
     }
 
     /// The least the path takes at `step`: its projects' badges and the
-    /// stub of their names, the same of the bot, a slash after each step,
-    /// the title as `step` keeps it, and the runtime's mark.
+    /// stub of their names, a bot's face and the stub of its name, a slash
+    /// after each step, the title as `step` keeps it, and the runtime's mark.
     fn least(&self, step: Step, keeps: &Keeps, window: &Window) -> Pixels {
         if !step.shows_path() {
             return Pixels::ZERO;
         }
-        let (project, bot) = (self.project.as_ref(), self.bot.as_ref());
+        let (project, bot) = (self.project.as_ref(), self.bot_name());
         let slashes =
             self.parents.len() + usize::from(project.is_some()) + usize::from(bot.is_some());
-        let slash = design::text_width("/", rems(1.), window)
-            + space::GROUP.to_pixels(window.rem_size()) * 2.;
+        let gap = space::GROUP.to_pixels(window.rem_size());
+        let slash = design::text_width("/", rems(1.), window) + gap * 2.;
+        let face = FACE.to_pixels(window.rem_size()) + gap;
         project.map_or(Pixels::ZERO, |project| project.least(keeps, window))
-            + bot.map_or(Pixels::ZERO, |_| bot_least(keeps, window))
+            + self.bot.as_ref().map_or(Pixels::ZERO, |_| face)
+            + keeps.bot
             + slash * slashes
             + self.title_least(keeps, window)
     }
@@ -470,9 +483,11 @@ impl Path {
                 )
                 .child(slash())
             })
-            .when_some(bot.filter(|_| shown), |bar, bot| {
-                bar.child(bot_step(bot, keeps, line, window).text_color(muted))
-                    .child(slash())
+            .when_some(bot.filter(|_| shown), |bar, (of, name)| {
+                let step =
+                    name.map(|name| [bot_step(name, keeps, line).text_color(muted), slash()]);
+                bar.child(face(of, FACE))
+                    .children(step.into_iter().flatten())
             })
             .when(shown, |bar| bar.children(parents))
             // Takes the bar's room up to the controls, so all of it moves
@@ -523,21 +538,13 @@ fn parent_step(ix: usize, label: &SharedString, go: Go, line: IconLine) -> State
         .child(shorten(label))
 }
 
-/// The bot the session answers as.
-fn bot_step(bot: SharedString, keeps: &Keeps, line: IconLine, window: &Window) -> Div {
+/// The name of the bot that answers in the channel the title names.
+fn bot_step(bot: SharedString, keeps: &Keeps, line: IconLine) -> Div {
     let name = div().id("title-bot").on_icon_line(line);
-    let mark = Icon::new(Lucide::Bot).with_size(RUNTIME_MARK);
     h_flex()
         .flex_shrink(GIVES_WAY_HARDER)
-        .min_w(bot_least(keeps, window))
-        .gap(space::SIBLING)
-        .child(mark.flex_shrink_0())
+        .min_w(keeps.bot)
         .child(whole_on_hover(name, bot).min_w(keeps.bot).test_support())
-}
-
-/// The bot's mark, as large as the runtime's, and the stub of its name.
-fn bot_least(keeps: &Keeps, window: &Window) -> Pixels {
-    keeps.bot + rems(RUNTIME_REMS).to_pixels(window.rem_size())
 }
 
 /// What measures the bar into its [`TitleFit`] each frame, as it is laid

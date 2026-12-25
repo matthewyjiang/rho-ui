@@ -1,12 +1,14 @@
-//! Each connected machine's bot, the one people @ in a Discord channel,
-//! kept as its daemon pushes it, for Settings → Bot, the title bar of a
-//! session that answers in a channel, and whether that session is over.
+//! Each connected machine's bot, which its person chats with and people @ on
+//! Discord, kept as its daemon pushes it, for Settings → Bot and the look of
+//! its sessions: its private chat and those that answer in a channel.
 //!
 //! The bot's names are other people's text: drawn as one line, never as
 //! Markdown, and told apart by their ids.
 
 use gpui_kit::{Context, SharedString, Window};
-use rho_ui_core::{Bot, BotChannel, BotChannelChange, BotDiscord, BotLevel, Daemon, DaemonError};
+use rho_ui_core::{
+    Bot, BotChannel, BotChannelChange, BotDiscord, BotFace, BotLevel, Daemon, DaemonError,
+};
 
 use crate::{
     failure,
@@ -37,9 +39,97 @@ struct MachineBot {
 #[derive(Default)]
 pub(crate) struct Bots {
     machines: Vec<MachineBot>,
+    /// Whether the chats show what the bot did for its answers.
+    details: Details,
+}
+
+/// Whether a bot's session shows its steps, times and other output.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Details {
+    #[default]
+    Hidden,
+    Shown,
+}
+
+/// A session of a machine's bot: its private chat, or one that answers in a
+/// Discord channel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BotSession {
+    /// Its bot's, while that is known.
+    pub(crate) name: Option<SharedString>,
+    pub(crate) face: BotFace,
+    pub(crate) seat: Seat,
+    pub(crate) details: Details,
+}
+
+/// Where the bot speaks in a session.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Seat {
+    /// To its person alone.
+    Private,
+    Channel {
+        /// `#agents`, while it is known.
+        name: Option<SharedString>,
+        /// Another session answers there now, or none does.
+        over: bool,
+    },
 }
 
 impl Bots {
+    /// What `session` is of its machine's bot, if anything: it answers in
+    /// `channel`, by id, if the list says one. It stays what it `was` while
+    /// the bot isn't known, as its machine is away.
+    pub(crate) fn session(
+        &self,
+        session: &SessionKey,
+        channel: Option<&str>,
+        was: Option<&BotSession>,
+    ) -> Option<BotSession> {
+        let known = matches!(
+            self.listing(&session.machine),
+            Some(Listing::Read(_) | Listing::TooOld)
+        );
+        if let Some(was) = was.filter(|_| !known) {
+            return Some(BotSession {
+                details: self.details,
+                ..was.clone()
+            });
+        }
+        let bot = self.bot(&session.machine);
+        let chat = bot.and_then(|bot| bot.chat.as_ref());
+        let is_chat = chat.is_some_and(|chat| chat.as_str() == session.id.as_str());
+        let answers = |channel: &&BotChannel| {
+            let now = channel.session.as_ref();
+            now.is_some_and(|now| now.as_str() == session.id.as_str())
+        };
+        // The list may say so later than the bot does.
+        let discord = self.discord(&session.machine);
+        let now = discord.and_then(|discord| discord.channels.iter().find(answers));
+        let seat = match channel.or(now.map(|channel| channel.id.as_str())) {
+            Some(id) => Seat::Channel {
+                name: (self.channel(&session.machine, id))
+                    .map(|channel| format!("#{}", channel.name).into()),
+                over: self.is_over(session),
+            },
+            None if is_chat => Seat::Private,
+            None => return None,
+        };
+        Some(BotSession {
+            name: bot.map(|bot| bot.name.clone().into()),
+            face: bot.map_or_default(|bot| bot.face),
+            seat,
+            details: self.details,
+        })
+    }
+
+    pub(crate) fn toggle_details(&mut self, cx: &mut Context<'_, Self>) {
+        self.details = match self.details {
+            Details::Hidden => Details::Shown,
+            Details::Shown => Details::Hidden,
+        };
+        cx.notify();
+    }
+
     fn entry(&self, machine: &MachineId) -> Option<&MachineBot> {
         self.machines.iter().find(|entry| entry.id == *machine)
     }
@@ -51,6 +141,11 @@ impl Bots {
     /// What is known of `machine`'s bot, while it is connected.
     pub(crate) fn listing(&self, machine: &MachineId) -> Option<&Listing> {
         self.entry(machine).map(|entry| &entry.listing)
+    }
+
+    /// Whether `machine` said what bot it has, if any, or can't.
+    pub(crate) fn is_read(&self, machine: &MachineId) -> bool {
+        !matches!(self.listing(machine), Some(Listing::Reading) | None)
     }
 
     /// Whether any connected machine can keep one.

@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{BotAccount, BotChannel, BotChannelChange, BotFolder, BotLevel, Kind};
 
-use super::{super::controls::more_button, head, pick, BotFields, Choice, OpenChannel, View};
+use super::{super::controls::more_button, head, pick, BotFields, Choice, OpenBot, View};
 use crate::{
     bot::Bots,
     confirm::{Confirmation, Stakes},
@@ -70,7 +70,7 @@ pub(super) struct ChannelRow {
     sidebar: Entity<SidebarView>,
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
-    open: OpenChannel,
+    open: OpenBot,
     view: View,
     machine: MachineId,
     channel: BotChannel,
@@ -233,7 +233,7 @@ impl ChannelRow {
             )
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
-                open(&machine, &id, window, cx);
+                open(&machine, Some(&id), window, cx);
             })
     }
 

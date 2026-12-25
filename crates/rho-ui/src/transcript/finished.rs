@@ -60,7 +60,7 @@ impl Working {
 }
 
 /// How a turn was cut short, as its line says it.
-struct Cut<'a> {
+pub(super) struct Cut<'a> {
     word: &'static str,
     failed: bool,
     why: Option<Cow<'a, str>>,
@@ -68,7 +68,7 @@ struct Cut<'a> {
 
 impl<'a> Cut<'a> {
     /// `reason` is why it failed, where the line says so.
-    fn new(cut: &CutShort, reason: Option<&'a str>) -> Self {
+    pub(super) fn new(cut: &CutShort, reason: Option<&'a str>) -> Self {
         let stopped = |why: &'static str| Self {
             word: "Stopped",
             failed: false,
@@ -89,6 +89,14 @@ impl<'a> Cut<'a> {
                 failed: true,
                 why: reason.map(reason::in_short),
             },
+        }
+    }
+
+    /// All of it, as "Stopped: time limit".
+    pub(super) fn words(&self) -> String {
+        match &self.why {
+            Some(why) => format!("{}: {why}", self.word),
+            None => self.word.to_owned(),
         }
     }
 
@@ -148,15 +156,14 @@ impl Transcript {
                 Working::Folded
             } else if reads(prompt) && after.clone().any(reads) {
                 Working::Unsaid
-            } else if after
-                .any(|row| reads(row) && self.timeline.folds_in_working(turn, row, entries))
-            {
+            } else if after.any(|row| reads(row) && self.folds(row, entries).is_some()) {
                 Working::Kept
             } else {
                 Working::Past
             };
             self.worked[turn] = working;
         }
+        self.ending_changed(turn, entries, cx);
         self.remeasure(rows, cx);
     }
 
@@ -203,7 +210,8 @@ impl Transcript {
 
     /// Whether `turn` has a line that opens its working, or why it failed.
     pub(super) fn has_line(&self, turn: usize, entries: &[Entry]) -> bool {
-        self.clock.is_finished(turn)
+        !self.is_plain_chat()
+            && self.clock.is_finished(turn)
             && self.worked[turn].is_said()
             && (self.timeline.working(turn).is_some() || self.reason(turn, entries).is_some())
     }
@@ -246,7 +254,8 @@ impl Transcript {
         cx: &App,
     ) -> AnyElement {
         let cut = self.timeline.cut_short(turn, entries);
-        let shows = self.clock.is_finished(turn)
+        let shows = !self.is_plain_chat()
+            && self.clock.is_finished(turn)
             && self.worked[turn].is_said()
             && (cut.is_some() || self.timeline.working(turn).is_some());
         let line = if shows {
