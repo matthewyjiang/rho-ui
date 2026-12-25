@@ -3,7 +3,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::Button,
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     separator::Separator,
     tab::{Tab, TabBar},
@@ -17,6 +17,7 @@ use gpui_kit::{
 use rho_ui_core::usage::{Metric, Range, Report, Selection};
 
 use super::{chart, MachineId, RhoApp, Usage};
+use crate::menus::DropdownMenu as _;
 use crate::words::counted;
 
 const RANGES: [(Range, &str); 4] = [

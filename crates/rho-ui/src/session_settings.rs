@@ -62,7 +62,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{ListEvent, ListState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     popover::Popover,
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
 };
@@ -90,6 +90,7 @@ use crate::experimental;
 use crate::keys;
 use crate::logos;
 use crate::machines::MachineId;
+use crate::menus::{self, DropdownMenu as _};
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
@@ -2025,9 +2026,7 @@ fn choice_menu(
     button
         .disabled(availability == Availability::Disabled)
         .dropdown_menu_with_anchor(anchor, move |menu, window, _| {
-            let menu = menu
-                .scrollable(true)
-                .max_h(rems(18.).to_pixels(window.rem_size()));
+            let menu = menus::fit_within(menu, rems(18.), window);
             choices.iter().fold(menu, |menu, choice| {
                 let settings = settings.clone();
                 let change = choice.change.clone();

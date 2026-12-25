@@ -137,6 +137,7 @@ mod mcp;
 mod mcp_moves;
 mod mcp_sessions;
 mod mcp_sign_in;
+mod menu_room;
 mod message_enter;
 mod message_times;
 mod model_groups;
@@ -1426,6 +1427,37 @@ fn shots(ui: &mut Harness, step: &str) {
 
 fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
+}
+
+fn within(window: &Window, element: &gpui_kit::test::ElementSnapshot) -> bool {
+    let page = Bounds::new(gpui_kit::point(px(0.), px(0.)), window.viewport_size());
+    let at = element.bounds();
+    element.visible() && page.contains(&at.origin) && page.contains(&at.bottom_right())
+}
+
+/// Element `id` is drawn whole.
+fn is_whole(ui: &mut Harness, id: &'static str) -> bool {
+    let mut whole = false;
+    ui.act(|window, _| {
+        whole = window.try_find(id).is_some_and(|it| within(window, &it));
+    });
+    whole
+}
+
+/// The last row in `list` is drawn whole.
+fn last_is_whole(ui: &mut Harness, list: &'static str) -> bool {
+    let mut whole = false;
+    ui.act(|window, _| {
+        let elements = window.elements();
+        let inside = |row: &&gpui_kit::test::ElementSnapshot| {
+            row.path().contains(&list.into()) && row.path().last() != Some(&list.into())
+        };
+        let lowest = elements.iter().filter(inside).max_by(|a, b| {
+            f32::from(a.bounds().bottom()).total_cmp(&f32::from(b.bounds().bottom()))
+        });
+        whole = within(window, lowest.expect("the list has rows"));
+    });
+    whole
 }
 
 /// Sets Settings → UI scale to `percent`.
