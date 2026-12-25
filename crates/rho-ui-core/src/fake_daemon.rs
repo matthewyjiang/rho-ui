@@ -184,9 +184,9 @@
 //!   discards, and waits 30 s to retry, rate limited. The turn runs on
 //!   until [`FakeDaemon::finish_retry`], which retries: every step is done,
 //!   and the turn answers "The whole answer".
-//! - A session's first prompt "busy" is refused as busy: the daemon has
-//!   just started a turn of its own, which answers and ends at once. The
-//!   next "busy" is taken like any prompt. The prompt "deleting" is
+//! - A session's first prompt that ends in "busy" is refused as busy: the
+//!   daemon has just started a turn of its own, which answers and ends at
+//!   once. The next one is taken like any prompt. The prompt "deleting" is
 //!   refused as busy with no turn under way, as a session being deleted
 //!   refuses it.
 //! - The prompt "ui" calls the `ui` tool, which shows [`surface::form`] and
@@ -3025,7 +3025,7 @@ struct FakeSession {
     processes: FakeProcesses,
     /// Its background work that ended; see `ended.rs`.
     ended: ended::FakeEnded,
-    /// Whether a prompt "busy" was already refused.
+    /// Whether a prompt that ends in "busy" was already refused.
     refused_busy: bool,
     /// A subagent's session, which its run writes: observed, and attached
     /// to only once the run ended.

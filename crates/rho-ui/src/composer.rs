@@ -439,6 +439,13 @@ impl ComposerState {
         }
     }
 
+    /// Closes the menu until the user types on.
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
+        self.menu = None;
+        self.dismissed = self.typing.clone();
+        cx.notify();
+    }
+
     /// Takes `key` from the text box if the menu is open and has a use for
     /// it; says whether it did.
     fn menu_key(&mut self, key: MenuKey, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
@@ -460,11 +467,7 @@ impl ComposerState {
                 menu.scroll.scroll_to_item(menu.selected);
                 cx.notify();
             }
-            MenuKey::Escape => {
-                self.menu = None;
-                self.dismissed = self.typing.clone();
-                cx.notify();
-            }
+            MenuKey::Escape => self.close_menu(cx),
             MenuKey::Tab => self.complete(selected, window, cx),
             MenuKey::Enter => {
                 if !menu.enter_takes() {
@@ -1212,7 +1215,7 @@ pub(crate) struct Composer {
     /// Context use and cost, before the trailing settings.
     usage: Option<UsageRing>,
     /// Why the last send left the message here, while that holds.
-    refused: Option<&'static str>,
+    refused: Option<SharedString>,
     /// See [`Self::on_machine`].
     machine: Option<MachineId>,
     on_send: Handler,
@@ -1270,7 +1273,7 @@ impl Composer {
         self
     }
 
-    pub(crate) fn refused(mut self, why: Option<&'static str>) -> Self {
+    pub(crate) fn refused(mut self, why: Option<SharedString>) -> Self {
         self.refused = why;
         self
     }
@@ -1453,12 +1456,12 @@ impl Composer {
             .filter(|_| outdated.is_some())
             .map(|machine| UpdateRho::new("composer", machine));
         let delivery: Option<SharedString> = warning.or(outdated);
-        if let (None, Some(why)) = (&delivery, self.refused) {
-            let why = alert(why.into());
+        if let (None, Some(why)) = (&delivery, &self.refused) {
+            let why = alert(why.clone());
             return Some(div().id("composer-refusal").test_support().child(why));
         }
         // Closing it leaves a refusal beside a warning up.
-        let refusal = (self.refused.map(SharedString::from)).or_else(|| composer.refusal.clone());
+        let refusal = (self.refused.clone()).or_else(|| composer.refusal.clone());
         let why = match (delivery, refusal) {
             (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
             (warning, refusal) => warning.or(refusal)?,
