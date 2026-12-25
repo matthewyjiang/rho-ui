@@ -18,7 +18,7 @@ use super::ask_first::question;
 use super::configured::{scroll_page, End};
 use super::shared_setup::{all_read, machine, mode, open, PERMISSION_MODE};
 use super::*;
-use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS};
+use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS, shared_setup::ANSWER_LIMIT};
 
 const MODE: &str = "setting-behavior.permission_mode";
 /// Its menu, which only the page of all machines has.
@@ -348,6 +348,59 @@ fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
         node0.agent_setting(PERMISSION_MODE),
         Some(mode("supervised"))
     );
+}
+
+/// A machine that left a stop unanswered may sync though no other says so. A
+/// change there could be an override unawares, so its settings show only once
+/// it was read again.
+#[test]
+fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
+    let node0 = machine(SharedSettings::Served);
+    node0.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+    futures::executor::block_on(async {
+        let (daemon, _events) = Daemon::connect(node0.target()).await.expect("it connects");
+        daemon.start_sharing().await.expect("it starts");
+    });
+    let local = machine(SharedSettings::Served);
+    let mut ui = open("shared-unanswered", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    show_machine(&mut ui, "node0");
+    ui.wait_until("node0's settings", |window, _, _| is_usable(window, PLAN));
+
+    open_settings_page(&mut ui, "Experimental");
+    node0.hold(Answers::SharedStops);
+    node0.hold(Answers::SharedReads);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("node0 asked to stop", |_, _, _| {
+        node0.waiting(Answers::SharedStops) == 1
+    });
+    ui.settle();
+    ui.cx.advance_clock(ANSWER_LIMIT);
+    // Nothing else says that machines may sync.
+    ui.wait_until("the switch off", |window, _, _| {
+        is_visible(window, "sync-settings-left-node0")
+            && window
+                .try_find("experimental-sync")
+                .and_then(|switch| switch.checked())
+                == Some(false)
+    });
+
+    open_settings_page(&mut ui, "Rho");
+    show_machine(&mut ui, "node0");
+    ui.act(|window, _| {
+        let shown = label_of(window, "machine-picker-machine");
+        assert_eq!(shown.as_deref(), Some("Machine: node0"));
+        assert!(!is_visible(window, PLAN));
+    });
+    node0.release(Answers::SharedReads);
+    ui.wait_until("node0's settings again", |window, _, _| {
+        is_usable(window, PLAN)
+    });
+    ui.click(PLAN);
+    wait_for_mode(&mut ui, &node0, "plan");
 }
 
 /// Bypass for all says what it allows though the one machine that was read has
