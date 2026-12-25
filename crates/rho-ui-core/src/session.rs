@@ -1266,6 +1266,8 @@ pub struct Session {
     /// The session's browser, as its latest `browser` event said; `None`
     /// while its browser tools never ran.
     browser: Option<rho_protocol::SessionBrowser>,
+    /// See [`Self::suggestion`].
+    suggestion: Option<String>,
     /// Whether the session is settled, as its `activity` event last said;
     /// unknown until it says, as from a daemon that doesn't.
     activity: SessionActivity,
@@ -1430,6 +1432,7 @@ impl Session {
             steers: Vec::new(),
             background: Vec::new(),
             browser: None,
+            suggestion: None,
             activity: SessionActivity::Unknown,
             ended_background: Vec::new(),
             ended_background_dropped: 0,
@@ -1619,7 +1622,7 @@ impl Session {
     /// what came after it, and returns the entries it had; what only this
     /// client knows, such as a held message or work seen ending, stays.
     /// The replay starts with the state a replay starts with, such as the
-    /// questions open now and the browser.
+    /// questions open now, the browser and the suggested message.
     fn rewind_to(&mut self, mark: Mark) -> Vec<Entry> {
         let Mark {
             entries: kept,
@@ -1658,6 +1661,7 @@ impl Session {
             )
         });
         self.browser = None;
+        self.suggestion = None;
         // Both a reset and a resume after a saved entry omit a lost source.
         self.started_source = None;
         self.seq = Seq(0);
@@ -1966,6 +1970,12 @@ impl Session {
     /// whose browser tools never ran, or a daemon without a browser.
     pub fn browser(&self) -> Option<&rho_protocol::SessionBrowser> {
         self.browser.as_ref()
+    }
+
+    /// What rho guesses the person types next, until it withdraws it, as
+    /// when a turn starts: a line of plain text, only ever to offer.
+    pub fn suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref()
     }
 
     /// Where the session's newest browser call acted on its page, if rho
@@ -2423,6 +2433,7 @@ impl Session {
             | SessionEvent::Engine { .. }
             | SessionEvent::RuntimeOptions { .. }
             | SessionEvent::Browser { .. }
+            | SessionEvent::Suggestion { .. }
             | SessionEvent::Usage { .. }) => {
                 self.track_settings(event);
                 None
@@ -2452,8 +2463,8 @@ impl Session {
 
     /// Keeps what the session says of itself beside its transcript: its
     /// plan, options, title, agent, activity, the choice for the sessions
-    /// it starts, what runs it and its agent's options, its browser, and its
-    /// usage.
+    /// it starts, what runs it and its agent's options, its browser, the
+    /// message it suggests, and its usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -2463,6 +2474,7 @@ impl Session {
             SessionEvent::TitleChanged { title } => self.title = Some(title),
             SessionEvent::Agent { id } => self.agent = Some(id),
             SessionEvent::Activity { state } => self.activity = state,
+            SessionEvent::Suggestion { text } => self.suggestion = text,
             SessionEvent::StartedSessionsSource(source) => {
                 self.started_source = source.session.map(|session| StartedSessionsSource {
                     session: session.into(),
