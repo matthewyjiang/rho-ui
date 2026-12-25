@@ -52,8 +52,8 @@ impl Board {
             },
         );
         ui.click("session-studio-board");
-        ui.wait_until("the composer", |window, _, _| {
-            is_visible(window, "composer-send")
+        ui.wait_for_session("the saved conversation", |session| {
+            !session.is_replaying() && !session.entries().is_empty()
         });
         ui.send("stream");
         ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
@@ -67,12 +67,24 @@ impl Board {
         }
     }
 
-    /// Shows `components` as the surface "board", by a new `call`.
+    /// Shows the surface "board" with `components`, by `call`.
     fn show(&self, call: &str, components: &Value) {
-        let messages = [
-            json!({"version": "1.0", "createSurface": {"surfaceId": "board",
-            "catalogId": BASIC_CATALOG, "components": components}}),
-        ];
+        self.call(
+            call,
+            "createSurface",
+            &json!({"surfaceId": "board",
+            "catalogId": BASIC_CATALOG, "components": components}),
+        );
+    }
+
+    /// Shows the surface "board" again, with `components` changed.
+    fn update(&self, call: &str, components: &Value) {
+        let changed = json!({"surfaceId": "board", "components": components});
+        self.call(call, "updateComponents", &changed);
+    }
+
+    fn call(&self, call: &str, kind: &str, message: &Value) {
+        let messages = [json!({"version": "1.0", kind: message})];
         self.stream(StreamPart::Surface(call, "board", &messages));
     }
 
@@ -139,7 +151,7 @@ fn a_board_reads_the_picture_that_is_opened() {
 
     let blue = png(64, 32, BLUE);
     std::fs::write(board.folder.join("29.png"), &blue).expect("write it again");
-    board.show("again", &components);
+    board.update("again", &components);
     board.ui.poll(
         WAIT,
         "the new picture",
@@ -193,7 +205,7 @@ fn an_image_keeps_its_height_whatever_comes_of_its_file() {
         .ui
         .wait_for_session("the next turn", |session| session.state().is_busy());
     board.bridge.swallow(READ);
-    board.show("again", &components);
+    board.update("again", &components);
     board.ui.wait_until("it is read again", |window, _, _| {
         shows(window, "root", "picture-loading")
     });

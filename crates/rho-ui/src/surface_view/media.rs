@@ -99,7 +99,7 @@ impl SurfacePanel {
             };
             if let Some(preview) = self.embedded.get(&media.url) {
                 let image = decoded::playing(&preview.image(), look.style(cx));
-                return look.frame(look.read(preview, image));
+                return look.frame(look.read(preview, image, cx));
             }
             if pictures::file_path(&media.url).is_ok() {
                 let slot = Slot {
@@ -127,7 +127,7 @@ impl RenderOnce for FromFile {
         let shown = match slot.load(cx) {
             Load::Read(preview) => {
                 let image = slot.image(&preview, look.style(cx));
-                look.read(&preview, image)
+                look.read(&preview, image, cx)
             }
             Load::Reading | Load::Held(_) => look.reading(cx),
             Load::Failed(why) => look.failed(why, cx),
@@ -149,18 +149,17 @@ struct Look {
     in_dialog: bool,
 }
 
-/// The room an image takes.
+/// The room an image takes: at most this wide, in rems, and narrower where
+/// there is less, always this many times as wide as tall.
 #[derive(Clone, Copy)]
-enum Room {
-    /// At most this wide, in rems, and this many times as wide as tall.
-    Shaped { width: f32, aspect: f32 },
-    /// As wide as there is, and this tall, in rems.
-    Wide { height: f32 },
+struct Room {
+    width: f32,
+    aspect: f32,
 }
 
 impl Room {
     const fn new(width: f32, height: f32) -> Self {
-        Self::Shaped {
+        Self {
             width,
             aspect: width / height,
         }
@@ -168,20 +167,7 @@ impl Room {
 
     /// An element of the room's size, in one of its width.
     fn full(self) -> Div {
-        let full = div().w_full();
-        match self {
-            Self::Shaped { aspect, .. } => full.aspect_ratio(aspect),
-            Self::Wide { height } => full.h(rems(height)),
-        }
-    }
-
-    /// An element as wide as a picture `aspect` times as wide as tall is
-    /// once all of it shows in the room.
-    fn fitted(self, aspect: f32) -> Div {
-        match self {
-            Self::Shaped { aspect: room, .. } => div().w(relative((aspect / room).min(1.))),
-            Self::Wide { height } => div().w_full().max_w(rems(height * aspect)),
-        }
+        div().w_full().aspect_ratio(self.aspect)
     }
 }
 
@@ -192,7 +178,7 @@ impl Look {
             ImageSize::SmallFeature => Room::new(8., 5.),
             ImageSize::MediumFeature => Room::new(16., 10.),
             ImageSize::LargeFeature => Room::new(28., 16.),
-            ImageSize::Header => Room::Wide { height: 10. },
+            ImageSize::Header => Room::new(36., 10.),
         }
     }
 
@@ -205,6 +191,7 @@ impl Look {
     fn style(&self, cx: &App) -> impl FnOnce(Img) -> Img + 'static {
         let radius = cx.theme().radius;
         let fit = match self.fit {
+            // In room of its own shape.
             ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => ObjectFit::Contain,
             ImageFit::Cover => ObjectFit::Cover,
             ImageFit::None => ObjectFit::None,
@@ -219,10 +206,8 @@ impl Look {
             .test_support()
             .aria_label(self.name.clone())
             .flex_shrink_0()
-            .map(|frame| match self.room() {
-                _ if self.size == ImageSize::Avatar => frame,
-                Room::Shaped { width, .. } => frame.w(rems(width)).max_w_full(),
-                Room::Wide { .. } => frame.w_full(),
+            .when(self.size != ImageSize::Avatar, |frame| {
+                frame.w(rems(self.room().width)).max_w_full()
             })
             .child(shown)
             .into_any_element()
@@ -231,7 +216,7 @@ impl Look {
     /// The picture `preview`, which `image` draws over the room it is given.
     /// A click enlarges it, but in a dialog, over which the lightbox can't
     /// open.
-    fn read(&self, preview: &ImagePreview, image: impl IntoElement) -> AnyElement {
+    fn read(&self, preview: &ImagePreview, image: impl IntoElement, cx: &App) -> AnyElement {
         if self.size == ImageSize::Avatar {
             return Avatar::new()
                 .small()
@@ -243,37 +228,43 @@ impl Look {
         let (width, height) = pictures::sides(preview.pixels());
         let aspect = width / height;
         // A2UI's default is `fill`, which stretches a picture out of
-        // proportion: it shows as `contain`.
+        // proportion: it shows as `scaleDown`, and so does `contain`, which
+        // blurs a small one.
         let (place, shown) = match self.fit {
             ImageFit::Cover | ImageFit::None => (div(), room.full()),
             ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => {
-                (room.fitted(aspect), div().w_full().aspect_ratio(aspect))
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "a picture is sized from its own pixels"
+                )]
+                let own = px(width);
+                (
+                    div().w(relative((aspect / room.aspect).min(1.))).max_w(own),
+                    div().w_full().aspect_ratio(aspect),
+                )
             }
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "a picture is sized from its own pixels"
-        )]
-        let own = px(width);
-        let shown = shown.overflow_hidden().child(image);
-        let shown = if self.is_glyph() || self.in_dialog {
+        let shown = shown.relative().overflow_hidden().child(image);
+        let shown = if self.is_glyph() {
             shown.into_any_element()
         } else {
-            lightbox::opens("picture", preview, self.name.clone(), shown)
-                .labelled(self.name.clone())
-                .into_any_element()
+            // A white screenshot has no edge of its own on a white page.
+            let edge = div()
+                .absolute()
+                .inset_0()
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().border);
+            let shown = shown.child(edge);
+            if self.in_dialog {
+                shown.into_any_element()
+            } else {
+                lightbox::opens("picture", preview, self.name.clone(), shown)
+                    .labelled(self.name.clone())
+                    .into_any_element()
+            }
         };
-        room.full()
-            .child(
-                // Nested, as each holds the width to a limit of its own.
-                place.child(
-                    div()
-                        .w_full()
-                        .when(self.fit == ImageFit::ScaleDown, |place| place.max_w(own))
-                        .child(shown),
-                ),
-            )
-            .into_any_element()
+        room.full().child(place.child(shown)).into_any_element()
     }
 
     fn reading(&self, cx: &App) -> AnyElement {
@@ -297,7 +288,11 @@ impl Look {
         if self.is_glyph() {
             let label = SharedString::from(format!("{}: {why}", self.name));
             let glyph = if self.size == ImageSize::Avatar {
-                Avatar::new().small().placeholder(icon).into_any_element()
+                Avatar::new()
+                    .small()
+                    .placeholder(icon)
+                    .text_color(cx.theme().muted_foreground)
+                    .into_any_element()
             } else {
                 self.blank(cx).child(icon.xsmall()).into_any_element()
             };
