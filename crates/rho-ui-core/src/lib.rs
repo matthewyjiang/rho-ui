@@ -147,7 +147,7 @@ pub use oauth_redirect::RedirectListener;
 pub use options::{
     Choices, CommandInfo, CommandKind, Commands, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
-    StartedSessionChange, StartedSessionDefaults,
+    StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
 pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};

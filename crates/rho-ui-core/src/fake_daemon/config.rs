@@ -14,6 +14,7 @@ use rho_protocol::{
 use tokio::sync::watch;
 
 use super::{ConversationModel, Script, SharedSettings, COMPACT_TARGET, COMPACT_THRESHOLD};
+use crate::HookTrust;
 
 /// The setting that caps how many agents run at once.
 const AGENT_CAP: &str = "behavior.agent_concurrency";
@@ -167,6 +168,23 @@ fn shared_specs() -> [SettingSpec; 4] {
     ]
 }
 
+/// [`HookTrust::SETTING`], unset until a client chooses.
+fn trust_project_hooks() -> SettingSpec {
+    let spec = spec(
+        HookTrust::SETTING,
+        SettingKind::Bool,
+        None,
+        ("agent", None),
+        ("Trust projects' hooks", ""),
+        Applies::NextSession,
+    );
+    SettingSpec {
+        per_machine: true,
+        read_only: true,
+        ..spec
+    }
+}
+
 /// rho's own settings as the fake describes them: three pages, with every
 /// kind of setting a page shows.
 fn agent_schema(cap: AgentCap) -> ConfigSchema {
@@ -263,6 +281,7 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                 Applies::Restart,
             ),
             agent_cap(cap),
+            trust_project_hooks(),
         ],
         file_only: Vec::new(),
     }
@@ -367,6 +386,11 @@ impl FakeConfig {
             .get(&SettingKey::new(key))?
             .value
             .clone()
+    }
+
+    /// Whether [`HookTrust::SETTING`] trusts projects' hooks.
+    pub(super) fn hook_trust(&self) -> HookTrust {
+        (self.value(HookTrust::SETTING) == Some(SettingValue::Bool(true))).into()
     }
 
     /// Answers `rho/config/set`: every change, or none.

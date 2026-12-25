@@ -174,8 +174,7 @@ pub enum Ending {
 /// messages from the client are [`StateWrite`]s, which the server applies
 /// in order; it closes once the client has closed and it applied them all.
 /// The server's later messages are [`StateNews`] as JSON text: an answer to
-/// each write, the settings file and the custom themes when they change, and
-/// which machines' projects' hooks it trusts.
+/// each write, and the settings file and the custom themes when they change.
 ///
 /// A page whose connection went comes back with `?page=N`, the snapshot's
 /// [`StateSnapshot::page`]. The server then applies nothing more from the
@@ -194,9 +193,6 @@ pub struct StateSnapshot {
     /// The page's number, to come back with. A server from before that
     /// gives none, and answers no write.
     pub page: Option<u64>,
-    /// As in [`StateNews::HookTrust`].
-    #[serde(default)]
-    pub trust_offs: u64,
     /// The folder the custom themes are in, to show a person. A server from
     /// before [`StateWrite::Theme`] gives none, and takes no theme.
     #[serde(default)]
@@ -277,10 +273,6 @@ pub enum StateWrite {
         /// it again undoes nothing changed since.
         #[serde(default)]
         number: u64,
-        /// The `trust_offs` the page last heard when it made the change. If
-        /// the server's differs, it turns no trust on.
-        #[serde(default)]
-        trust_offs: u64,
     },
     /// Adds a custom theme file. The server checks it and names it; the
     /// answer says why it wasn't added.
@@ -303,19 +295,6 @@ pub enum StateNews {
     Settings {
         /// Its text now.
         text: String,
-    },
-    /// Which machines' Rho trusts projects' hooks by the settings file, on
-    /// each look at it while any does, once when some no longer does, and
-    /// after each write of the settings. A page that hears nothing for a
-    /// while trusts none, as someone may have turned it off.
-    HookTrust {
-        /// The file's lines that say so
-        /// ([`super::settings::trust_lines`]).
-        lines: String,
-        /// How often anyone but the page turned some of it off, as far as
-        /// the server saw.
-        #[serde(default)]
-        trust_offs: u64,
     },
     /// A custom theme file is new or changed. The next one follows once this
     /// one has arrived, so on a slow link other news waits for one at most.

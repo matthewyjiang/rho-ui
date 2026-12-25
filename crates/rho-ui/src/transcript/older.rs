@@ -129,7 +129,7 @@ impl Transcript {
         // place, rather than the one at the top: that may be the
         // older-history row, or the work row the page joined.
         let joined_turn = new_turns.checked_sub(1);
-        let read = self.scroll.is_scrolled_up(cx).then(|| {
+        let read = self.scroll.is_read(cx).then(|| {
             let items = self.items.borrow();
             let folds = |item: usize| {
                 items.locate(item).is_some_and(|place| {

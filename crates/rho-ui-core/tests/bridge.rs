@@ -110,42 +110,57 @@ fn provider_limits_on_a_bridge_are_anonymous_proxy_only() {
     });
 }
 
-/// A remote machine's sessions trust their projects' hooks as chosen for
-/// it, unless its login environment sets the variable, to either value.
+/// A session opens with its machine's setting for projects' hooks, unless the
+/// login environment there sets the variable, to either value. A prompt to
+/// one already open claims nothing, so it runs whatever trust that has.
 #[test]
-fn a_login_environment_decides_hook_trust_over_the_choice() {
+fn a_login_environment_decides_hook_trust_over_the_setting() {
     use rho_ui_core::HookTrust::{self, Trusted, Untrusted};
-    let cases: [(Option<&str>, HookTrust, HookTrust); 4] = [
+    let cases: [(Option<&str>, HookTrust, HookTrust); 5] = [
         (None, Untrusted, Untrusted),
         (None, Trusted, Trusted),
+        (Some(""), Trusted, Trusted),
         (Some("1"), Untrusted, Trusted),
         (Some("0"), Trusted, Untrusted),
     ];
-    for (variable, chosen, trust) in cases {
+    let open = async |daemon: &Daemon| {
+        daemon
+            .new_session(
+                std::path::Path::new("/w/a"),
+                &[],
+                rho_ui_core::Checkout::Local,
+                rho_ui_core::OpenWith::on(rho_ui_core::Runtime::Rho),
+            )
+            .await
+            .expect("the fake opens a session")
+    };
+    for (variable, setting, trust) in cases {
         let fake = FakeDaemon::start(Script::default());
-        let variable = variable.map(|it| ("RHO_TRUST_PROJECT_HOOKS".to_owned(), it.to_owned()));
-        fake.set_login_environment(variable.into_iter().collect());
         let bridge = FakeBridge::start(fake.socket(), TOKEN);
         block_on(async {
-            let (daemon, _events) = Daemon::connect(target(bridge.address()))
-                .await
-                .expect("the bridge relays");
-            daemon.set_hook_trust(move || chosen);
-            let opened = daemon
-                .new_session(
-                    std::path::Path::new("/w/a"),
-                    &[],
-                    rho_ui_core::Checkout::Local,
-                    rho_ui_core::OpenWith::on(rho_ui_core::Runtime::Rho),
+            let connect = async || Daemon::connect(target(bridge.address())).await;
+            fake.trust_hooks(match trust {
+                Trusted => Untrusted,
+                Untrusted => Trusted,
+            });
+            let (elsewhere, _events) = connect().await.expect("the bridge relays");
+            let other = open(&elsewhere).await;
+
+            fake.trust_hooks(setting);
+            let variable = variable.map(|it| ("RHO_TRUST_PROJECT_HOOKS".to_owned(), it.to_owned()));
+            fake.set_login_environment(variable.into_iter().collect());
+            let (daemon, _events) = connect().await.expect("the bridge relays");
+            let opened = open(&daemon).await;
+            assert_eq!(fake.session_hook_trust(opened.id().as_str()), Some(trust));
+            assert_ne!(fake.session_hook_trust(other.id().as_str()), Some(trust));
+            daemon
+                .prompt(
+                    other.id(),
+                    &"hello".into(),
+                    &rho_ui_core::PromptKey::generate(),
                 )
                 .await
-                .expect("the fake opens a session");
-            assert_eq!(fake.session_hook_trust(opened.id().as_str()), Some(trust));
-            assert_eq!(daemon.hook_trust(), trust);
-            assert!(
-                fake.new_session_var("RHO_TRUST_PROJECT_HOOKS").is_some(),
-                "unsaid, the bridge's own process's environment would decide"
-            );
+                .expect("a session of the other trust takes prompts");
         });
     }
 }

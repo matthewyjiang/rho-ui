@@ -785,8 +785,7 @@ impl FakeDaemon {
         started: Started,
     ) {
         let mut state = self.service.lock();
-        let session = state.start_session("s1", id, title, started);
-        session.parent = None;
+        let session = state.start_session(None, id, title, started);
         session.parent_address = Some(SessionAddress::new(machine.clone(), SessionId::new(parent)));
     }
 
@@ -819,8 +818,7 @@ impl FakeDaemon {
     /// machine as what started it.
     pub fn start_for(&self, machine: MachineStarter, id: &str, title: &str, started: Started) {
         let mut state = self.service.lock();
-        let session = state.start_session("s1", id, title, started);
-        session.parent = None;
+        let session = state.start_session(None, id, title, started);
         session.started_by_machine = Some(machine);
     }
 

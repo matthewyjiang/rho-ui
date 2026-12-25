@@ -123,6 +123,9 @@ impl Default for SurfaceStore {
         processor
             .add_catalog(Catalog::basic().clone(), Functions::basic())
             .expect("the basic catalog compiles");
+        processor
+            .add_catalog(Catalog::rho().clone(), Functions::new())
+            .expect("the Rho catalog compiles");
         Self {
             processor,
             drawn_under: HashMap::new(),

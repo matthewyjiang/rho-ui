@@ -105,6 +105,18 @@ fn a_rho_session_hands_off_to_claude_code() {
     );
     assert_eq!(ui.fake().engine(key.id.as_str()), Some(Runtime::Rho));
 
+    // Rho refuses a choice for child sessions meanwhile.
+    ui.click("config-panel");
+    ui.wait_until("the switch", |window, _, _| {
+        is_visible(window, "config-scope-started")
+    });
+    ui.click("config-scope-started");
+    ui.wait_until("the mode for child sessions", |window, _, _| {
+        is_visible(window, "config-started-mode")
+    });
+    ui.act(|window, _| assert!(!is_usable(window, "config-started-mode")));
+    ui.act(|window, cx| window.press("escape", cx));
+
     ui.fake().finish_handoff(&key.id);
     ui.wait_for_session("the session on Claude Code", |session| {
         session.engine().runtime() == Some(Runtime::ClaudeCode)

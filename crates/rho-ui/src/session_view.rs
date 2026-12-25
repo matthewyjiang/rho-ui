@@ -1028,6 +1028,7 @@ impl SessionView {
         let Some((sidebar, _)) = &self.session_list else {
             return;
         };
+        self.sync_started_source(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -1922,8 +1923,12 @@ impl SessionView {
                 // A replay of the whole conversation placed its surfaces
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
-                let from = if kept == 0 {
+                if kept == 0 {
+                    self.surfaces.replay_all();
+                } else {
                     self.surfaces.replay();
+                }
+                let from = if kept == 0 {
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1962,7 +1967,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay();
+                self.surfaces.replay_all();
                 Loading::Attaching
             }
         };
@@ -2375,8 +2380,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        // The user is on to something else.
-        self.transcript.call_off_jump();
+        self.transcript.moves_on();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -2951,6 +2955,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3009,6 +3014,11 @@ impl SessionView {
     ) {
         let surface = panel.read(cx).surface().to_owned();
         match event {
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.toggle(target, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
@@ -3064,6 +3074,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| {
@@ -3119,9 +3130,23 @@ impl SessionView {
         }
     }
 
+    /// Either a source event or a sidebar rename can change the link.
+    fn sync_started_source(&self, cx: &mut Context<'_, Self>) {
+        let source = self.session.started_sessions_source();
+        let inherited = source.filter(|source| !source.overridden);
+        let title = inherited.and_then(|source| {
+            let (sidebar, _) = self.session_list.as_ref()?;
+            let key = SessionKey::new(self.cwd.machine.clone(), source.session.clone());
+            sidebar.read(cx).session_title(&key)
+        });
+        self.settings
+            .update(cx, |settings, cx| settings.sync_source(source, title, cx));
+    }
+
     /// Shows the session's settings, changeable once the session is open,
     /// and offers its commands and skills in the composer.
     fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_started_source(cx);
         let allowed = self.settings_allowed();
         let turn = if self.session.state().is_busy() {
             Turn::UnderWay
@@ -3395,9 +3420,15 @@ impl SessionView {
             return;
         }
         match event {
+            SettingsEvent::OpenSource(id) => {
+                cx.emit(SessionEvent::GoToSession(id.clone()));
+                return;
+            }
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                self.session.set_options(options.clone());
+                if let Some(options) = options {
+                    self.session.set_options(options.clone());
+                }
             }
             SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();

@@ -1,6 +1,6 @@
 //! What a panel draws for each node of its tree.
 
-use std::rc::Rc;
+use std::{iter, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -15,25 +15,107 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _,
+    div, px, rems, AnyElement, App, Div, IntoElement, ParentElement as _, Pixels, Rems,
+    SharedString, Styled as _, Window,
 };
 use rho_ui_core::surface::{
-    Align, Axis, Button as SurfaceButton, ButtonVariant, Card, Child, Justify, Node, Placeholder,
-    Stack, Tabs, Text, TextStyle,
+    Align, Axis, Button as SurfaceButton, ButtonVariant, Card, Child, Justify, Label, Node,
+    Placeholder, Stack, Tabs, Text, TextStyle,
 };
 
 use super::{
-    answers::Status, emit, icons::lucide, Carries, Handle, Part, SurfaceEvent, SurfacePanel,
+    answers::Status, collapsible::Block, emit, icons::lucide, Carries, Handle, Part, SurfaceEvent,
+    SurfacePanel,
 };
 use crate::{
     design::{self, space},
-    status_mark::{Mark, StatusMark},
     transcript::{code_actions, message_style},
     web_link,
 };
 
+/// How a button takes the room it has.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Fit {
+    /// As wide as its label.
+    Label,
+    /// As wide as the room it is given, where a longer label wraps.
+    Share,
+}
+
+/// The check of a sent button.
+const CHECK: Rems = Rems(0.75);
+
+/// What the check takes before a label, with its gap. A label without an
+/// icon always has this much room beside it, so sending moves nothing.
+const CHECK_ROOM: Rems = Rems(CHECK.0 + space::PART.0);
+
+/// How wide a button draws `label` in Kit's medium size.
+pub(super) fn button_width(label: &Label, window: &Window) -> Pixels {
+    let beside = if label.icon.is_some() {
+        rems(1.5) // Kit's icon and the gap after it.
+    } else {
+        CHECK_ROOM
+    };
+    let around = (rems(1.25) + beside).to_pixels(window.rem_size()) + BORDERS;
+    design::text_width(&label.text, rems(0.875), window) + around.ceil()
+}
+
+/// A button's left and right border.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit draws a button's border 1 px wide"
+)]
+const BORDERS: Pixels = px(2.);
+
+fn check(cx: &App) -> Icon {
+    Icon::new(Lucide::Check).text_color(cx.theme().primary)
+}
+
+/// `button` as [`Fit::Share`] has it.
+pub(super) fn share_room(button: Button) -> Button {
+    button.w_full().h_auto().min_h_8().py_1()
+}
+
+/// What a button says, after its check once `status` is sent. One with an
+/// icon shows the check, and the spinner before it, in the icon's place.
+pub(super) fn button_label(label: &Label, fit: Fit, status: Option<Status>, cx: &App) -> Div {
+    let text = div()
+        .min_w_0()
+        .map(|text| match fit {
+            Fit::Label => text.text_ellipsis(),
+            Fit::Share => text.whitespace_normal(),
+        })
+        .child(label.text.clone());
+    let line = h_flex().min_w_0();
+    if label.icon.is_some() {
+        return line.child(text);
+    }
+    match status {
+        Some(Status::Sent) => line
+            .gap(space::PART)
+            .child(check(cx).size(CHECK).flex_shrink_0())
+            .child(text),
+        // Kit would make room for a spinner before the label. Over it, the
+        // button keeps its size.
+        Some(Status::Sending) => {
+            let spinner = h_flex()
+                .absolute()
+                .inset_0()
+                .justify_center()
+                .child(Spinner::new().small());
+            line.relative()
+                .px(rems(CHECK_ROOM.0 / 2.))
+                .child(text.opacity(0.))
+                .child(spinner)
+        }
+        Some(Status::Alternative) | None => line.px(rems(CHECK_ROOM.0 / 2.)).child(text),
+    }
+}
+
 pub(super) struct Canvas<'a> {
+    pub(super) window: &'a Window,
     pub(super) panel: &'a Handle,
+    pub(super) in_dialog: bool,
     pub(super) markdown: MarkdownExtensions,
 }
 
@@ -86,16 +168,7 @@ impl SurfacePanel {
                 .h_6()
                 .flex()
                 .items_center()
-                .child(
-                    Icon::new(icon.name.as_deref().map_or(Lucide::SquareDashed, lucide))
-                        .small()
-                        .text_color(match icon.name.as_deref() {
-                            Some("error") => cx.theme().danger,
-                            Some("warning") => cx.theme().warning,
-                            Some("check") => cx.theme().success,
-                            _ => cx.theme().muted_foreground,
-                        }),
-                )
+                .child(super::icons::status(icon.name.as_deref(), cx))
                 .into_any_element(),
             Node::Media(media) => self.render_media(media, panel, cx),
             Node::Divider(Axis::Vertical) => div()
@@ -107,8 +180,12 @@ impl SurfacePanel {
             Node::Stack(stack) => self.render_stack(stack, CardPlace::Standalone, canvas, cx),
             Node::Card(card) => self.render_card(card, CardPlace::Standalone, canvas, cx),
             Node::Tabs(tabs) => self.render_tabs(tabs, canvas, cx),
-            Node::Modal(modal) => self.render_modal(modal, panel),
-            Node::Button(button) => self.render_button(button, panel, cx),
+            Node::Modal(modal) => self.render_modal(modal, panel, Fit::Label, cx),
+            Node::Collapsible(section) => {
+                let block = Block::measure(iter::once(section), canvas.window, cx);
+                self.render_section(section, &block, canvas, cx)
+            }
+            Node::Button(button) => self.render_button(button, panel, Fit::Label, cx),
             Node::CheckBox(checkbox) => self.render_checkbox(checkbox, panel, cx),
             Node::Field(field) => self.render_field(field, cx),
             Node::Choices(choices) => self.render_choices(choices, panel, cx),
@@ -243,6 +320,11 @@ impl SurfacePanel {
             }
             Align::End | Align::Stretch => layout.items_end(),
         };
+        let sections = stack.children.iter().filter_map(|child| match &child.node {
+            Node::Collapsible(section) => Some(section),
+            _ => None,
+        });
+        let block = Block::measure(sections, canvas.window, cx);
         layout
             .children(stack.children.iter().enumerate().map(|(i, child)| {
                 if row {
@@ -253,10 +335,16 @@ impl SurfacePanel {
                     };
                     return self.row_child(child, position, canvas, cx);
                 }
-                let item = self.render_node(&child.node, canvas, cx);
+                let item = if let Node::Collapsible(section) = &child.node {
+                    self.render_section(section, &block, canvas, cx)
+                } else {
+                    self.render_node(&child.node, canvas, cx)
+                };
                 let previous = i.checked_sub(1).map(|prev| &stack.children[prev].node);
                 let gap = match (previous, &child.node) {
-                    (None, _) | (Some(Node::Text(_)), Node::Text(_)) => None,
+                    (None, _)
+                    | (Some(Node::Text(_)), Node::Text(_))
+                    | (Some(Node::Collapsible(_)), Node::Collapsible(_)) => None,
                     (Some(Node::Divider(_)), _) | (_, Node::Divider(_)) => Some(space::SIBLING),
                     _ => Some(space::GROUP),
                 };
@@ -271,6 +359,9 @@ impl SurfacePanel {
                     .min_w_0()
                     .when_some(gap, gpui_kit::Styled::pt)
                     .when(child.weight.is_some(), |slot| slot.flex_1().min_h_0())
+                    .when(matches!(child.node, Node::Collapsible(_)), |slot| {
+                        slot.w_full()
+                    })
                     .when(compact, gpui_kit::Styled::self_start)
                     .when(footer, gpui_kit::Styled::mt_auto)
                     .child(item)
@@ -353,43 +444,35 @@ impl SurfacePanel {
             .into_any_element()
     }
 
-    fn render_button(&self, button: &SurfaceButton, panel: &Handle, cx: &App) -> AnyElement {
+    pub(super) fn render_button(
+        &self,
+        button: &SurfaceButton,
+        panel: &Handle,
+        fit: Fit,
+        cx: &App,
+    ) -> AnyElement {
         let control = &self.buttons[&button.target];
         let status = control.status.get();
         let busy = status == Some(Status::Sending);
         let sent = status == Some(Status::Sent);
         let has_icon = button.label.icon.is_some();
+        let label = button_label(&button.label, fit, status, cx);
         let kit = Button::new(self.id(Part::Control(&button.target)))
             .with_size(design::FIELD)
+            .when(fit == Fit::Share, share_room)
             .track_focus(&control.focus)
             .accessibility_label(if sent {
                 format!("{}, sent", button.accessible_name)
             } else {
                 button.accessible_name.clone()
             })
-            .when(!button.label.text.is_empty(), |kit| {
-                // Kit adds a slot for the spinner if no icon preceded the label.
-                // Instead let the label keep the same space while we send.
-                if busy && !has_icon {
-                    kit.child(
-                        h_flex()
-                            .relative()
-                            .justify_center()
-                            .child(div().opacity(0.).child(button.label.text.clone()))
-                            .child(
-                                h_flex()
-                                    .absolute()
-                                    .inset_0()
-                                    .justify_center()
-                                    .child(Spinner::new().small()),
-                            ),
-                    )
-                } else {
-                    kit.label(button.label.text.clone())
-                }
-            })
+            .when(!button.label.text.is_empty(), |kit| kit.child(label))
             .when_some(button.label.icon.as_deref(), |kit, icon| {
-                kit.icon(Icon::new(lucide(icon)))
+                kit.icon(if sent {
+                    check(cx)
+                } else {
+                    Icon::new(lucide(icon))
+                })
             });
         let kit = match button.variant {
             ButtonVariant::Primary => kit.primary(),
@@ -421,7 +504,11 @@ impl SurfacePanel {
             .loading(busy && has_icon)
             .disabled(disabled)
             .when(disabled, |button| {
-                button.text_color(cx.theme().muted_foreground)
+                button.text_color(if sent {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
             })
             .when_some(pressed, |kit, (target, action)| {
                 let original = Rc::clone(control);
@@ -449,15 +536,6 @@ impl SurfacePanel {
                     emit(&panel, event, cx);
                 })
             });
-        let guarded = self.pointer.guard(kit, control);
-        if sent {
-            // Half the mark fits in Kit's 10 px beside a label, and half in
-            // the gap to the next button.
-            StatusMark::new(guarded, Mark::Icon(Lucide::Check, cx.theme().primary))
-                .overhang(space::SIBLING)
-                .into_any_element()
-        } else {
-            guarded.into_any_element()
-        }
+        self.pointer.guard(kit, control).into_any_element()
     }
 }

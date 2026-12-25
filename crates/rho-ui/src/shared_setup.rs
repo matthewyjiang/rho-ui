@@ -361,7 +361,7 @@ impl SharedSetup {
         }
         match machines.status(machine) {
             None | Some(MachineStatus::Ready { .. }) => Reach::Loading,
-            // One dialed again after an outage that is said is away.
+            // Once its outage is said, a machine being dialed again is away, below.
             Some(MachineStatus::Connecting) if machines.said_outage(machine).is_none() => {
                 Reach::Loading
             }
