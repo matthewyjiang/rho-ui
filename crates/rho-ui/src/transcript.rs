@@ -536,7 +536,7 @@ impl Transcript {
         let scroll = Scroll::new(scroller.clone());
         let links = cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone()));
         Self {
-            videos: video::Source::new(cwd, workspaces, &links, cx),
+            videos: video::Source::new(cwd, workspaces, &links, scroll.clone(), cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links,
             sessions: HashMap::new(),
