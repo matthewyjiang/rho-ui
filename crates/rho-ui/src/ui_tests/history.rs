@@ -7,8 +7,8 @@ use gpui_kit::{
     component::message_scroller::MessageScrollerState,
     px,
     test::{TestEventExt as _, TestWindowExt as _},
-    ClipboardEntry, ExternalPaths, InputEvent as _, ListOffset, SharedString, TouchEvent,
-    TouchPhase,
+    ClipboardEntry, ExternalPaths, InputEvent as _, ListOffset, Pixels, Point, SharedString,
+    TouchEvent, TouchPhase,
 };
 use rho_ui_core::{
     fake_daemon::{tree_start, tree_turn, Answers, Script, TreeChange},
@@ -88,9 +88,13 @@ fn id(kind: &str, ix: usize) -> SharedString {
 
 /// Taps the middle of element `id` with a finger.
 pub(super) fn tap(ui: &mut Harness, id: &SharedString) {
+    let center = ui.bounds_of(id.clone()).center();
+    tap_at(ui, center);
+}
+
+pub(super) fn tap_at(ui: &mut Harness, position: Point<Pixels>) {
     for phase in [TouchPhase::Started, TouchPhase::Ended] {
         ui.act(|window, cx| {
-            let position = window.find(id.clone()).bounds().center();
             let touch = TouchEvent {
                 phase,
                 position,
