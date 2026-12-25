@@ -40,7 +40,7 @@ use gpui_kit::{
 use rho_ui_core::Runtime;
 
 use crate::{
-    design::{self, space, IconLine, OnIconLine as _, CHROME, PANE_INSET},
+    design::{self, space, touch_size, IconLine, OnIconLine as _, Touch as _, CHROME, PANE_INSET},
     logos,
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
@@ -63,6 +63,12 @@ use project_card::{Body, Facts};
 /// sidebar's top row beside it, so the two line up and grow with the UI
 /// scale. 44px at the default scale.
 pub(crate) const TOP_ROW_REMS: f32 = 2.75;
+
+/// The top row's height in `window`: on a phone's page, what its buttons
+/// take at any UI scale.
+pub(crate) fn top_row_height(window: &Window) -> Pixels {
+    touch_size(rems(TOP_ROW_REMS), window)
+}
 
 /// The project badge's side, in rems: the height of a line of the bar's
 /// text, so the badge reads as part of the line, where the sidebar's is
@@ -299,7 +305,7 @@ impl RenderOnce for TitleBar {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(mark)
-            .children(tool_cluster(tools, stand_in, cx))
+            .children(tool_cluster(tools, stand_in, window, cx))
             .map(|right| caption_room(right, stand_in, window, cx))
             .children(right_probe);
         h_flex()
@@ -310,7 +316,7 @@ impl RenderOnce for TitleBar {
             // Its parts give way before they reach its edge, but never
             // draw into the right panel beside it, whatever their sizes.
             .overflow_hidden()
-            .h(rems(TOP_ROW_REMS))
+            .h(top_row_height(window))
             .gap(space::SIBLING)
             .map(|bar| match back {
                 Some((title, go)) => bar
@@ -320,7 +326,7 @@ impl RenderOnce for TitleBar {
                         None if closes_up => space::PART,
                         None => PANE_INSET,
                     })
-                    .child(back_button(&title, go)),
+                    .child(back_button(&title, go).touch_area(window)),
                 None => match start {
                     Some(start) => bar.pl(start + space::SIBLING),
                     None => bar.pl_4(),
@@ -340,7 +346,8 @@ impl RenderOnce for TitleBar {
 }
 
 impl Path {
-    /// What the names and the title keep at `step`.
+    /// What the names and the title keep at `step`: nothing once the path
+    /// goes, though a phone's page still shows the title in what room is left.
     fn keeps(&self, step: Step, window: &Window) -> Keeps {
         if !step.shows_path() {
             return Keeps::default();
@@ -381,9 +388,12 @@ impl Path {
     }
 
     /// The path, taking the bar's room up to the mark: only the room, to
-    /// move the window by, where `step` doesn't show it.
+    /// move the window by, where `step` doesn't show it. A phone's page has
+    /// no sidebar beside it to tell which session it is, so there the title
+    /// stays, in what room is left.
     fn render(self, step: Step, keeps: &Keeps, window: &mut Window, cx: &mut App) -> Div {
         let shown = step.shows_path();
+        let titled = shown || Room::of(window) == Room::Page;
         let (project_least, title_least) = (
             self.project
                 .as_ref()
@@ -426,8 +436,7 @@ impl Path {
                     .child(shorten(&label));
                 [step.into_any_element(), slash().into_any_element()]
             });
-        let project = project.filter(|_| shown);
-        let project = project.map(|mut project| {
+        let project = project.filter(|_| shown).map(|mut project| {
             project.facts.splice(1..1, project.held);
             let body = Body {
                 card: ProjectCard::on_bar(window, cx),
@@ -465,14 +474,14 @@ impl Path {
                     .test_support()
                     .aria_label(title.clone())
                     .flex_auto()
-                    .min_w(title_least)
+                    .min_w(if shown { title_least } else { Pixels::ZERO })
                     .h_full()
                     .flex()
                     .items_center()
                     .gap(space::SIBLING)
                     .font_medium()
                     .moves_window(DragArea::SessionTitle, window, cx)
-                    .when(shown, |row| {
+                    .when(titled, |row| {
                         let text = div().id("title-text").on_icon_line(line);
                         row.child(
                             whole_on_hover(text, title)
@@ -553,11 +562,16 @@ impl Probes {
 /// `design::CHROME`.
 const TOGGLE_REMS: f32 = 2.;
 
+/// The toggles' width in `window`.
+fn toggle_width(window: &Window) -> Rems {
+    rems(touch_size(rems(TOGGLE_REMS), window) / window.rem_size())
+}
+
 /// Where the top row of a phone's page starts, right of the button that
 /// opens the sidebar, which the app draws over each page
 /// (`app/over.rs`). `None` where the sidebar is beside the page.
 pub(crate) fn page_row_start(window: &Window) -> Option<Rems> {
-    (Room::of(window) == Room::Page).then(|| PANE_INSET + rems(TOGGLE_REMS))
+    (Room::of(window) == Room::Page).then(|| PANE_INSET + toggle_width(window))
 }
 
 /// How the bar's stand-ins for the hidden panel, its toggle and the window
@@ -588,7 +602,7 @@ impl StandIn {
         let shown = PanelLayout::shown(cx);
         Self {
             opacity: shown.stand_in(),
-            kept: shown.room_kept(lead + rems(TOGGLE_REMS) + caption),
+            kept: shown.room_kept(lead + toggle_width(window) + caption),
             lead,
         }
     }
@@ -598,7 +612,12 @@ impl StandIn {
 /// hidden, its toggle: one cluster, [`space::PART`] apart. `None` when it
 /// would be empty, so it takes no gap. As the panel shows or hides, the
 /// toggle fades and takes its room by degrees ([`StandIn`]).
-fn tool_cluster(tools: Vec<AnyElement>, stand_in: StandIn, cx: &App) -> Option<impl IntoElement> {
+fn tool_cluster(
+    tools: Vec<AnyElement>,
+    stand_in: StandIn,
+    window: &Window,
+    cx: &App,
+) -> Option<impl IntoElement> {
     let StandIn {
         opacity,
         kept,
@@ -609,14 +628,14 @@ fn tool_cluster(tools: Vec<AnyElement>, stand_in: StandIn, cx: &App) -> Option<i
     }
     let only_toggle = tools.is_empty();
     let toggle = (kept > 0.).then(|| {
-        let toggle = right_panel::toggle_button(cx);
+        let toggle = right_panel::toggle_button(window, cx);
         if kept >= 1. && opacity >= 1. {
             return toggle.into_any_element();
         }
         div()
             .flex_shrink_0()
             .overflow_hidden()
-            .w(rems(TOGGLE_REMS * kept))
+            .w(toggle_width(window) * kept)
             .when(!only_toggle, |room| room.ml(-lead * (1. - kept)))
             .opacity(opacity)
             .child(toggle)
@@ -710,6 +729,7 @@ fn project_step(
                 }
                 ProjectClick::Change => "Change project".to_owned(),
             })
+            .touch_area(window)
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
             // A finger can't hover: its tap opens the card, which offers

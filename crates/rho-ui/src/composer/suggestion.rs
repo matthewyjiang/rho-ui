@@ -13,23 +13,16 @@ use gpui_kit::component::{
     ActiveTheme as _, ElementExt as _, Sizable as _, Size,
 };
 use gpui_kit::{
-    div, px, rems, App, Context, Entity, InteractiveElement as _, IntoElement, KeyUpEvent,
-    MouseButton, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _,
-    Styled as _, TruncateFrom, Window,
+    div, rems, App, Context, Entity, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton,
+    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    TruncateFrom, Window,
 };
 
 use super::{Composer, ComposerMode, ComposerState};
 use crate::{
-    design::{ghost_on_secondary, space, TOOL},
+    design::{ghost_on_secondary, space, FINGER, TOOL},
     keys::{by_touch, raises_keyboard},
 };
-
-/// The side of what a finger hits without hitting its neighbour.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a finger's width doesn't follow the UI scale"
-)]
-const FINGER: Pixels = px(44.);
 
 /// What the empty box shows, and the Tab that took a suggestion.
 #[derive(Default)]

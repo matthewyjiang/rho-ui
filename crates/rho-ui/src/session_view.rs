@@ -173,7 +173,8 @@ use crate::{
     triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
-    web_link, window_fit,
+    web_link,
+    window_fit::{self, Room},
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
 };
@@ -3838,7 +3839,10 @@ impl SessionView {
                 .min_h_0()
                 .w_full()
                 .px_4()
-                .pb_3()
+                .map(|footer| match Room::of(window) {
+                    Room::Sides => footer.pb_3(),
+                    Room::Page => footer.pb_2(),
+                })
                 .child(content)
                 .into_any_element()
         };
@@ -3905,9 +3909,15 @@ impl SessionView {
                         )
                         .leading({
                             let settings = self.settings.clone();
-                            move |fit, cx| SessionSettings::render_mode(&settings, fit, cx)
+                            move |fit, window, cx| {
+                                SessionSettings::render_mode(&settings, fit, window, cx)
+                            }
                         })
-                        .trailing(SessionSettings::render_panel_button(&self.settings, cx))
+                        .trailing(SessionSettings::render_panel_button(
+                            &self.settings,
+                            window,
+                            cx,
+                        ))
                         .status(self.mcp.clone())
                         .usage(Some(self.usage_ring(cx)))
                         .refused(self.send_refusal(cx))
@@ -4278,7 +4288,7 @@ impl SessionView {
 
     /// The session's pull request, marked as its sidebar row marks it. A
     /// click shows it in the right panel.
-    fn render_pr_mark(&self, cx: &Context<'_, Self>) -> Option<Button> {
+    fn render_pr_mark(&self, window: &Window, cx: &Context<'_, Self>) -> Option<Button> {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
@@ -4288,7 +4298,7 @@ impl SessionView {
             Watched::Words
         };
         Some(
-            pr_pill("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
+            pr_pill("title-pr", &mark, watched, window, cx).on_click(cx.listener(
                 move |_, _, _, cx| {
                     cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(
                         id.clone().into(),
@@ -4301,7 +4311,7 @@ impl SessionView {
     /// The project, which starts a new session in it, the sessions above
     /// this one, each a link to it, and this one's title, with its pull
     /// request, ended background work, triggers and ⋯ menu at the right.
-    fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> TitleBar {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
         while let Some(view) = next {
@@ -4339,19 +4349,25 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         );
+        let step = self.title_fit.read(cx).step();
+        // A phone's fullest row has no room for it.
+        let gives_way = Room::of(window) == Room::Page && !step.shows_path();
         let mut tools: Vec<AnyElement> = ended
+            .filter(|_| !(gives_way && self.ended_shows_elsewhere()))
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
         tools.extend(self.title_bar.triggers.as_ref().and_then(|(triggers, _)| {
-            let step = self.title_fit.read(cx).step();
-            triggers::title_button(triggers, &self.key(), step, cx)
+            triggers::title_button(triggers, &self.key(), step, window, cx)
         }));
-        tools.push(self.render_header_menu(cx));
+        tools.push(self.render_header_menu(window, cx));
         let marks: Vec<AnyElement> = self
             .render_origin(cx)
             .into_iter()
-            .chain(self.render_pr_mark(cx).map(IntoElement::into_any_element))
+            .chain(
+                self.render_pr_mark(window, cx)
+                    .map(IntoElement::into_any_element),
+            )
             .collect();
         let mark = (!marks.is_empty()).then(|| {
             h_flex()
@@ -4532,6 +4548,11 @@ impl SessionView {
 
 #[cfg(test)]
 impl SessionView {
+    /// Its composer's settings, for UI tests.
+    pub(crate) fn settings(&self) -> &Entity<SessionSettings> {
+        &self.settings
+    }
+
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
@@ -4592,7 +4613,7 @@ impl Render for SessionView {
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
-                this.child(self.render_title_bar(cx))
+                this.child(self.render_title_bar(window, cx))
             })
             .children(self.find.as_ref().map(|bar| {
                 let progress = self.find_progress(cx);

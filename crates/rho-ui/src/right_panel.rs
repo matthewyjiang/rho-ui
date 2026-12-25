@@ -106,7 +106,7 @@ pub(crate) use self::terminal::{Direction, PaneCommand};
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::{space, CHROME, PANE_INSET, TOOL},
+    design::{space, Touch as _, CHROME, PANE_INSET, TOOL},
     failure,
     machines::{Place, SessionKey},
     menus::DropdownMenu as _,
@@ -119,7 +119,7 @@ use crate::{
     sidebar::SidebarView,
     status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
-    title_bar::TOP_ROW_REMS,
+    title_bar::top_row_height,
     unsaved_files::{Saved, UnsavedFiles},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Choice, Push, Room, Side, Squeeze},
@@ -626,7 +626,7 @@ impl Render for DragTab {
 /// click undoes the first. It sends `ToggleRightPanel` from what has the
 /// keyboard, so `RhoApp` can take the keyboard out of the panel first; with
 /// nothing focused, which only an open dialog leaves, it toggles itself.
-pub(crate) fn toggle_button(cx: &App) -> Button {
+pub(crate) fn toggle_button(window: &Window, cx: &App) -> Button {
     let (icon, label) = if PanelLayout::get(cx) {
         (IconName::PanelRightClose, "Hide panel")
     } else {
@@ -635,6 +635,7 @@ pub(crate) fn toggle_button(cx: &App) -> Button {
     Button::new("toggle-right-panel")
         .ghost()
         .with_size(CHROME)
+        .touch_area(window)
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleRightPanel, Some("RhoApp"))
@@ -1966,7 +1967,7 @@ impl RightPanel {
             .flatten();
         h_flex()
             .flex_shrink_0()
-            .h(rems(TOP_ROW_REMS))
+            .h(top_row_height(window))
             .gap(space::SIBLING)
             .pl_4()
             .border_b_1()
@@ -1999,7 +2000,7 @@ impl RightPanel {
                             .moves_window(DragArea::PanelHeader, window, cx),
                     ),
             )
-            .child(toggle_button(cx))
+            .child(toggle_button(window, cx))
             // The title bar's inset, so the toggle doesn't move.
             .map(|row| match window_chrome::caption_room(window, cx) {
                 Some(room) => row.child(room),

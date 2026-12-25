@@ -28,11 +28,11 @@ use std::collections::HashSet;
 
 use super::{Limits, MachineId, Pane, RhoApp, Source, State};
 use crate::{
-    design::{space, CONTENT_WIDTH},
+    design::{space, Touch as _, CONTENT_WIDTH},
     logos,
     machines::Machines,
     menus::DropdownMenu as _,
-    title_bar::{self, TOP_ROW_REMS},
+    title_bar,
     window_chrome::{self, DragArea, MovesWindow as _},
 };
 
@@ -54,13 +54,14 @@ impl RhoApp {
             .when_some(title_bar::page_row_start(window), |bar, start| {
                 bar.pl(start + space::PART)
             })
-            .h(rems(TOP_ROW_REMS))
+            .h(title_bar::top_row_height(window))
             .flex_shrink_0()
             .child(
                 Button::new("limits-back")
                     .ghost()
                     .icon(Lucide::ArrowLeft)
                     .label(back)
+                    .touch_area(window)
                     .on_click(cx.listener(|this, _, window, cx| this.close_limits(window, cx))),
             )
             .child(

@@ -85,7 +85,7 @@ use crate::agent_sign_in;
 use crate::auths::{Auths, Read};
 use crate::composer::FooterFit;
 use crate::confirm::{Confirmation, Stakes};
-use crate::design::{ghost_on_secondary, quiet, space, CHROME, TOOL};
+use crate::design::{ghost_on_secondary, quiet, space, Touch as _, CHROME, TOOL};
 use crate::experimental;
 use crate::keys;
 use crate::logos;
@@ -97,6 +97,7 @@ use crate::previews;
 use crate::rho_settings::{LeadsRunOn, Loaded, Model, RhoSettings};
 use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
+use crate::window_fit;
 pub(crate) use bypass::{Asker, NeedsBypass, BYPASS_ALLOWS};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Whose};
@@ -284,6 +285,8 @@ pub(crate) struct SessionSettings {
     room: Rc<Room>,
     /// Whether the panel's button cuts the model's name short.
     name_cut: Cut,
+    /// As [`Self::name_cut`], for the reasoning level beside the name.
+    level_cut: Cut,
     /// Whether the chip of a queued switch cuts its model's.
     queued_cut: Cut,
 }
@@ -424,6 +427,7 @@ impl SessionSettings {
             },
             room: Rc::default(),
             name_cut: Cut::default(),
+            level_cut: Cut::default(),
             queued_cut: Cut::default(),
         };
         settings.sync(options, window, cx);
@@ -1668,20 +1672,26 @@ impl SessionSettings {
     pub(crate) fn render_mode(
         this: &Entity<Self>,
         fit: FooterFit,
+        window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
-        Self::render_mode_as(this, ModeButton::Composer(fit), cx)
+        Self::render_mode_as(this, ModeButton::Composer(fit), window, cx)
     }
 
     /// The mode control for the quiet row under a new session's composer:
     /// muted, opening downwards.
-    pub(crate) fn render_quiet_mode(this: &Entity<Self>, cx: &App) -> impl IntoElement {
-        Self::render_mode_as(this, ModeButton::Quiet, cx)
+    pub(crate) fn render_quiet_mode(
+        this: &Entity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement {
+        Self::render_mode_as(this, ModeButton::Quiet, window, cx)
     }
 
     fn render_mode_as(
         this: &Entity<Self>,
         button: ModeButton,
+        window: &Window,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let settings = this.read(cx);
@@ -1696,14 +1706,32 @@ impl SessionSettings {
                 .shown
                 .as_ref()
                 .and_then(SessionOptions::permission_mode)
-                .map(|modes| mode_menu(modes, availability, fixed, &weak, button, cx)),
+                .map(|modes| mode_menu(modes, availability, fixed, &weak, button, window, cx)),
         )
+    }
+
+    /// What the panel button doesn't show in words: `whole` where a part of
+    /// it is cut short, and `fast`, which is an icon there.
+    pub(crate) fn panel_tooltip(
+        &self,
+        whole: &SharedString,
+        fast: Option<&'static str>,
+    ) -> Option<SharedString> {
+        match (self.name_cut.get() || self.level_cut.get(), fast) {
+            (true, Some(fast)) => Some(format!("{whole} · {fast}").into()),
+            (true, None) => Some(whole.clone()),
+            (false, fast) => fast.map(SharedString::from),
+        }
     }
 
     /// The button that names the model and opens the settings panel, for the
     /// right of the composer footer. Nothing until the session's options
     /// arrive.
-    pub(crate) fn render_panel_button(this: &Entity<Self>, cx: &App) -> Option<impl IntoElement> {
+    pub(crate) fn render_panel_button(
+        this: &Entity<Self>,
+        window: &Window,
+        cx: &App,
+    ) -> Option<impl IntoElement> {
         let settings = this.read(cx);
         let options = settings.shown.clone()?;
         // An open session's switch may hand off, which takes a while: the
@@ -1726,7 +1754,7 @@ impl SessionSettings {
                 Some((_, Some(level))) => format!("{name} · {}", level.label()),
                 _ => name,
             };
-            queued_chip(name, &settings.queued_cut, this, cx)
+            queued_chip(name, &settings.queued_cut, this, window, cx)
         });
         let whole: SharedString = match &reasoning {
             Some(reasoning) => format!("{name}{reasoning}").into(),
@@ -1748,14 +1776,10 @@ impl SessionSettings {
             room: Rc::clone(&settings.room),
             focus: settings.panel_focus.clone(),
         };
-        let fast = options.fast_mode() == Some(true);
-        let tooltip = match (settings.name_cut.get(), fast) {
-            (true, true) => Some(format!("{whole} · Fast mode").into()),
-            (true, false) => Some(whole.clone()),
-            (false, true) => Some("Fast mode".into()),
-            (false, false) => None,
-        };
+        let fast = (options.fast_mode() == Some(true)).then_some("Fast mode");
+        let tooltip = settings.panel_tooltip(&whole, fast);
         let name = settings.name_cut.watch(name);
+        let reasoning = reasoning.map(|level| settings.level_cut.watch(level));
         let mark = button_mark(named.model().current(), &settings.provider_entries(), cx);
         let room = Rc::clone(&settings.room);
         let list = settings.models.as_ref()?.list.clone();
@@ -1786,10 +1810,11 @@ impl SessionSettings {
                     .with_size(CHROME)
                     .flex_shrink_1()
                     .min_w_0()
-                    .when(fast, |this| this.icon(Lucide::Zap))
+                    .touch_area(window)
+                    .when(fast.is_some(), |this| this.icon(Lucide::Zap))
                     .when_some(tooltip, Button::tooltip)
                     .accessibility_label(whole)
-                    .child(panel_button_label(mark, name, reasoning, cx))
+                    .child(panel_button_label(mark, name, reasoning, window, cx))
                     .dropdown_caret(true)
                     .disabled(settings.allowed == Availability::Disabled),
             )
@@ -1846,35 +1871,38 @@ impl Cut {
     }
 }
 
-/// How much faster the model's name gives way than the reasoning level
-/// beside it: so much that the level's share rounds to nothing until the
-/// name is gone, as text a hair short of its room is cut.
-const NAME_SHRINK: f32 = 1e9;
+/// How much faster the model's name or its reasoning level gives way than
+/// the other: so much that the other's share rounds to nothing until the
+/// first is gone, as text a hair short of its room is cut.
+const GIVES_WAY_FIRST: f32 = 1e9;
 
 /// Keep the provider whole. The model's name gives way when space is tight,
-/// and only then the reasoning level. One child keeps the button's gap off
-/// the dot.
+/// and only then the reasoning level; on a phone's page, with room for one
+/// of them, the level goes first. One child keeps the button's gap off the
+/// dot.
 fn panel_button_label(
     mark: impl IntoElement,
     name: Div,
-    reasoning: Option<SharedString>,
+    reasoning: Option<Div>,
+    window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    let (name_shrinks, level_shrinks) = match window_fit::Room::of(window) {
+        window_fit::Room::Sides => (GIVES_WAY_FIRST, 1.),
+        window_fit::Room::Page => (1., GIVES_WAY_FIRST),
+    };
     h_flex()
         // The mark and its gap, so the caret never slides over the mark.
         .min_w(rems(1.))
         .child(mark)
         .child(
-            name.flex_shrink(NAME_SHRINK)
+            name.flex_shrink(name_shrinks)
                 .font_weight(gpui_kit::FontWeight::MEDIUM),
         )
         .children(reasoning.map(|level| {
-            div()
-                .flex_shrink_1()
-                .min_w_0()
-                .truncate()
+            level
+                .flex_shrink(level_shrinks)
                 .text_color(cx.theme().muted_foreground)
-                .child(level)
         }))
 }
 
@@ -1899,6 +1927,7 @@ fn queued_chip(
     name: String,
     cut: &Cut,
     settings: &Entity<SessionSettings>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let weak = settings.downgrade();
@@ -1908,6 +1937,7 @@ fn queued_chip(
         .flex_shrink_1()
         // Its name gives way, not its X.
         .min_w(rems(2.25))
+        .touch_area(window)
         .accessibility_label(format!("Cancel the switch to {name}"))
         .child(
             h_flex()
@@ -2056,7 +2086,13 @@ impl ModeButton {
     /// The button, naming `mode` where it has the room; as an icon alone, it
     /// names it in its tooltip. With `fixed`, why the session can't switch,
     /// it opens nothing and its tooltip says why.
-    fn button(self, mode: PermissionMode, fixed: Option<SharedString>, cx: &App) -> Button {
+    fn button(
+        self,
+        mode: PermissionMode,
+        fixed: Option<SharedString>,
+        window: &Window,
+        cx: &App,
+    ) -> Button {
         let (style, size) = match self {
             Self::Composer(_) => (ghost_on_secondary(cx), CHROME),
             Self::Quiet => (quiet(cx), TOOL),
@@ -2066,6 +2102,10 @@ impl ModeButton {
             .with_size(size)
             .icon(Lucide::Shield)
             .disabled(fixed.is_some());
+        let button = match self {
+            Self::Composer(_) => button.touch_area(window),
+            Self::Quiet => button,
+        };
         let name = mode.label();
         match self {
             Self::Composer(FooterFit::Compact) => button
@@ -2100,11 +2140,12 @@ fn mode_menu(
     fixed: Option<SharedString>,
     settings: &WeakEntity<SessionSettings>,
     button: ModeButton,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let current = modes.current();
     if fixed.is_some() {
-        return button.button(current, fixed, cx).into_any_element();
+        return button.button(current, fixed, window, cx).into_any_element();
     }
     let choices = modes
         .available()
@@ -2116,7 +2157,7 @@ fn mode_menu(
         })
         .collect();
     choice_menu(
-        button.button(current, None, cx),
+        button.button(current, None, window, cx),
         availability,
         button.anchor(),
         choices,

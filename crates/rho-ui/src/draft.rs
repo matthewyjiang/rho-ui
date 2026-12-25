@@ -1877,7 +1877,8 @@ impl Render for DraftView {
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
         let above: Vec<AnyElement> = error.into_iter().chain(sign_in).chain(missing).collect();
         if let Some(settings) = &settings {
-            composer = composer.trailing(SessionSettings::render_panel_button(settings, cx));
+            composer =
+                composer.trailing(SessionSettings::render_panel_button(settings, window, cx));
         }
         self.render_page(composer, settings.as_ref(), above, window, cx)
             .into_any_element()
@@ -1937,7 +1938,8 @@ impl DraftView {
         let controls = self
             .picker
             .update(cx, |picker, cx| picker.render_page_controls(cx));
-        let mode = settings.map(|settings| SessionSettings::render_quiet_mode(settings, cx));
+        let mode =
+            settings.map(|settings| SessionSettings::render_quiet_mode(settings, window, cx));
         let note = self.picker.read(cx).reach_note(cx).map(|note| {
             div()
                 .px_2()

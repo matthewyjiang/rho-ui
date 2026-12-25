@@ -23,12 +23,13 @@ use super::{
     elsewhere, new_session_button, settings_button, status_icon, SidebarEvent, SidebarView,
 };
 use crate::{
-    design::{CHROME, PANE_INSET},
+    design::{Touch as _, CHROME, PANE_INSET},
     machines::{unreachable_note, Connection, MachineStatus, Presence},
     motion::{Heading, Openness, Pace, Toward},
     rho_install::{Change, Offer},
     session_list::{Busy, Status},
     store::{Key, StateDb},
+    title_bar::top_row_height,
     window_chrome,
     window_fit::{Choice, Push, Room, Side, Squeeze},
 };
@@ -224,11 +225,11 @@ impl SidebarView {
     pub(super) fn render_rail(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let lights = window_chrome::traffic_light_room(window, cx);
         let under_lights = lights.is_some();
-        let top = h_flex().flex_shrink_0().h(super::top_row());
+        let top = h_flex().flex_shrink_0().h(top_row_height(window));
         let top = match lights {
             // The room starts at the window's edge, not at the inset.
             Some(room) => top.mx(-PANE_INSET).child(room),
-            None => top.child(toggle_button(Layout::Rail, cx)),
+            None => top.child(toggle_button(Layout::Rail, window, cx)),
         };
         v_flex()
             .id("sidebar-rail")
@@ -242,7 +243,7 @@ impl SidebarView {
                     .min_h_0()
                     .gap_1()
                     .when(under_lights, |column| {
-                        column.child(toggle_button(Layout::Rail, cx))
+                        column.child(toggle_button(Layout::Rail, window, cx))
                     })
                     .child(new_session_button(cx))
                     // Status, not actions: a group of its own.
@@ -380,7 +381,11 @@ impl SidebarView {
 
 /// Collapses the sidebar from `layout`, or opens it. Kit's
 /// `SidebarToggleButton` takes no tooltip, so this is a Button with its icons.
-pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Button {
+pub(super) fn toggle_button(
+    layout: Layout,
+    window: &Window,
+    cx: &Context<'_, SidebarView>,
+) -> Button {
     let (icon, label) = match layout {
         Layout::Open => (IconName::PanelLeftClose, "Collapse sidebar"),
         Layout::Rail => (IconName::PanelLeftOpen, "Expand sidebar"),
@@ -388,6 +393,7 @@ pub(super) fn toggle_button(layout: Layout, cx: &Context<'_, SidebarView>) -> Bu
     Button::new("toggle-sidebar")
         .ghost()
         .with_size(CHROME)
+        .touch_area(window)
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleSidebar, Some("RhoApp"))

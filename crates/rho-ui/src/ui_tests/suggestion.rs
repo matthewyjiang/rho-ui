@@ -129,7 +129,10 @@ fn use_takes_the_suggestion_on_a_phone() {
         suggest(&mut ui, text);
         assert_eq!(ui.bounds_of("composer").size.height, height, "{name}");
         shots(&mut ui, name);
-        let reach = ui.bounds_of("composer-suggestion-reach").size;
+        let reach = ui.bounds_of("composer-suggestion-reach");
+        let send = ui.bounds_of("composer-send");
+        assert!(reach.bottom() <= send.top(), "{reach:?} over {send:?}");
+        let reach = reach.size;
         assert!(
             reach.width >= px(44.) && reach.height >= px(44.),
             "{reach:?}"
