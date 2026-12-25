@@ -25,6 +25,7 @@ use gpui_kit::component::{
     setting::{SettingField, SettingItem},
     Disableable as _, IconName, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
     Window,
@@ -32,8 +33,8 @@ use gpui_kit::{
 use rho_ui_core::{ReportedWorktree, WorktreeContents, WorktreeFolder, WorktreeVerdict};
 
 use super::{
-    described, machine_picker, narrow::Front, status_field, unreachable_item, Mark, SettingsView,
-    WORKTREES_PAGE,
+    described, machine_picker, narrow::Front, status_field, unreachable_section, Mark,
+    SettingsView, WORKTREES_PAGE,
 };
 use crate::{
     confirm,
@@ -131,15 +132,17 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let mut page = Destination::new("Worktrees", Lucide::FolderGit2);
         let scope = machine_picker(machines, &machine, view.clone());
-        if let Some(status) = unreachable_item(machines, &machine) {
-            return page.tools(scope).group(Section::new().item(status));
+        if let Some(status) = unreachable_section(machines, &machine) {
+            return page.tools(scope).group(status);
         }
         let state = self.worktrees.worktrees.read(cx);
         let running = state.running(&machine);
         let refresh = refresh_button(&self.worktrees.worktrees, &machine, running);
         page = page.tools(move |window, cx| scope(window, cx).child(refresh(window, cx)));
         let mut sections = Vec::new();
-        let summary = match state.listing(&machine) {
+        let listing = state.listing(&machine);
+        let is_reading = matches!(listing, Some(Listing::Unchecked) | None);
+        let summary = match listing {
             Some(Listing::Unchecked) | None => Summary {
                 title: "Checking worktrees…".to_owned(),
                 error: None,
@@ -168,15 +171,17 @@ impl SettingsView {
             }
         };
         let ticked = self.ticked(state.folders(&machine));
-        let mut top = Section::new().item(summary_item(
-            summary,
-            ticked,
-            &self.worktrees.worktrees,
-            &machine,
-            running,
-            view,
-            cx,
-        ));
+        let mut top = Section::new()
+            .when(is_reading, Section::reading)
+            .item(summary_item(
+                summary,
+                ticked,
+                &self.worktrees.worktrees,
+                &machine,
+                running,
+                view,
+                cx,
+            ));
         let kept: Vec<String> = state.kept(&machine).map(words::kept).collect();
         if !kept.is_empty() {
             let kept = SharedString::from(kept.join("\n"));
