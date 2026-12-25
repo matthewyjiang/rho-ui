@@ -45,25 +45,12 @@ def open_view(page, daemon, name):
     if view["open"] or "menu" in view:
         assert not shows(), f"{view['shows']} shows before {name} opens, so it can't tell when it has loaded"
     for id in view["open"]:
-        scroll_to(page, id)
         page.click(id)
     if "menu" in view:
         page.click(view["menu"], button="right")
     page.tab.mouse.move(0, 0)  # Off what it clicked, whose hover may or may not outlast a menu.
     page.wait(f"{name} to show {view['shows']}", shows)
     page.wait_drawn(view["shows"])
-
-
-def scroll_to(page, id):
-    """Turns the wheel to `id` where it is drawn past the top or bottom of a
-    small window. A click still fails if that doesn't bring it into view."""
-    def boxes():
-        return [e["box"] for e in page.seen()["elements"] if id in (e["path"][-1], e["label"])]
-
-    width, height = page.tab.viewport_size.values()
-    drawn = page.wait_still(id, boxes)
-    if all(bottom <= 0 or top >= height for _, top, _, bottom in drawn):
-        page.scroll((0, 0, width, height), down=drawn[0][1] - height / 2)
 
 
 @pytest.mark.parametrize("end", sorted(ENDS))
