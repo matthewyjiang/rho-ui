@@ -10,7 +10,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     progress::Progress,
     scroll::ScrollableElement as _,
     separator::Separator,
@@ -31,6 +31,7 @@ use crate::{
     design::{space, CONTENT_WIDTH},
     logos,
     machines::Machines,
+    menus::DropdownMenu as _,
     title_bar::{self, TOP_ROW_REMS},
     window_chrome::{self, DragArea, MovesWindow as _},
 };

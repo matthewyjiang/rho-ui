@@ -17,7 +17,7 @@
 //! chose in a wider window, and never saved.
 
 use gpui_kit::component::{notification::NotificationSettings, ActiveTheme as _, Theme};
-use gpui_kit::{px, rems, App, Pixels, Rems, Window};
+use gpui_kit::{px, rems, size, App, Pixels, Rems, Size, Window};
 
 use crate::motion::{Pace, Toward};
 use crate::right_panel::MIN_PANE_REMS;
@@ -151,6 +151,19 @@ pub(crate) fn fit_notices(window: &Window, cx: &mut App) {
     if cx.theme().notification.width != width {
         Theme::update(cx, |theme| theme.notification.width = width);
     }
+}
+
+/// What Kit's popups keep clear at each edge of the window.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Kit's popup margin is a fixed 8 px"
+)]
+const POPUP_CLEAR: Pixels = px(8.);
+
+/// The most a popup may measure to show whole in `window`.
+pub(crate) fn popup_room(window: &Window) -> Size<Pixels> {
+    let clear = POPUP_CLEAR * 2.;
+    (window.viewport_size() - size(clear, clear)).max(&Size::default())
 }
 
 /// What the user chose of a side, as the window sees it.

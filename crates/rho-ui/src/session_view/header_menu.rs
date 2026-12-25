@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
@@ -20,6 +20,7 @@ use super::{listed_background, SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
     design::CHROME,
+    menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
 };
 

@@ -7,10 +7,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::Button,
-    h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    button::Button, h_flex, menu::PopupMenuItem, v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 use gpui_kit::{
     div, Anchor, AnyElement, App, Context, InteractiveElement as _, IntoElement as _,
@@ -25,6 +22,7 @@ use super::{confirm_unpair, daemon_label, DeviceFields, Doing, Unpair};
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::space;
 use crate::machines::{MachineId, Machines, Presence};
+use crate::menus::DropdownMenu as _;
 use crate::settings_view::machines::{list, SettingsView};
 use crate::words::{self, listed};
 

@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     setting::RenderOptions,
     Sizable as _,
 };
@@ -15,6 +15,7 @@ use rho_ui_core::{takes_adapter, ForgeDraft, ForgeSource, ListedForge, TableEntr
 
 use super::edit::{self, Where};
 use crate::failure;
+use crate::menus::DropdownMenu as _;
 use crate::settings_view::configured::form::confirm_removal;
 
 /// What a forge's row offers.

@@ -1,5 +1,6 @@
 //! The choice for the sessions a session starts, and where it comes from.
 
+use gpui_kit::{point, ScrollDelta};
 use rho_ui_core::{ReasoningLevel, StartedReasoning};
 
 use super::*;
@@ -37,6 +38,47 @@ fn release_with_worker(title: &str) -> (Harness, tempfile::TempDir) {
     };
     let ui = Harness::open_with("inherit", fake.target(), Some(fake), machines);
     (ui, home)
+}
+
+/// Above a phone's keyboard the source gives way with the other bars, and
+/// the list keeps a row to press.
+fn keeps_a_row_above_a_keyboard(ui: &mut Harness) {
+    scale_window(ui, 100, (700., 149.));
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "config-started-source"));
+        let panel = window.find("config-panel-content").bounds();
+        assert!(panel.top() >= px(0.) && panel.bottom() <= px(149.));
+        assert!(
+            window.elements().iter().any(|row| {
+                (row.path().last()).is_some_and(|id| id.to_string().starts_with("model-"))
+                    && row.visible()
+                    && panel.contains(&row.bounds().center())
+            }),
+            "no row in {panel:?}"
+        );
+    });
+    scale_window(ui, 175, (720., 480.));
+}
+
+/// On a phone held on its side at a large UI scale the bars take more than
+/// the page: the panel scrolls to the last of them, and keeps its switch.
+fn scrolls_to_the_mode_on_a_short_page(ui: &mut Harness) {
+    scale_window(ui, 150, (700., 320.));
+    shots(ui, "short-page");
+    ui.act(|window, cx| {
+        assert!(within(window, &window.find("config-panel-content")));
+        assert!(is_visible(window, "config-scope-own"));
+        let down = ScrollDelta::Pixels(point(px(0.), px(-1000.)));
+        window.scroll("config-scope-own", down, cx);
+    });
+    ui.settle();
+    shots(ui, "short-page-end");
+    let panel = ui.bounds_of("config-panel-content");
+    for id in ["config-started-mode", "config-started-applies"] {
+        let bar = ui.bounds_of(id);
+        assert!(bar.bottom() <= panel.bottom(), "{id} {bar:?} in {panel:?}");
+    }
+    scale_window(ui, 175, (720., 480.));
 }
 
 /// A child follows a live choice until it changes one part. A refusal
@@ -137,6 +179,8 @@ fn child_sessions_inherit_until_overridden() {
         note.bottom() <= panel.bottom() && panel.bottom() <= px(480.),
         "{note:?} in {panel:?}"
     );
+    keeps_a_row_above_a_keyboard(&mut ui);
+    scrolls_to_the_mode_on_a_short_page(&mut ui);
     ui.fake()
         .save_started_runtime(&SessionId::from("release"), rho_ui_core::Runtime::Rho);
     ui.wait_for_label(MODE, "Default");
