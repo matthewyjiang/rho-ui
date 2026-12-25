@@ -3039,6 +3039,10 @@ fn a_starters_activity_opens_its_agents() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("started", target, Some(fake), Projects::default());
+    // Its agents at rest come with the list, as "old" does.
+    ui.wait_until("the list", |window, _, _| {
+        is_visible(window, "session-local-old")
+    });
     ui.wait_for_label("session-local-s1-status", "Working");
     let card = session_card::facts(&mut ui, "session-local-s1");
     assert!(

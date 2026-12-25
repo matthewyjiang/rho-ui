@@ -174,9 +174,9 @@ pub struct LiveSession {
     pub runtime: Option<Runtime>,
 }
 
-/// A session with work under way in the daemon, whichever client started
-/// it. It gives a session that isn't open here its activity, and lists one
-/// the saved list doesn't have.
+/// A session with work under way in the daemon, or above one, whichever
+/// client started it. It gives a session that isn't open here its activity,
+/// and lists one the saved list doesn't have.
 #[derive(Clone, Debug)]
 pub struct JobSession {
     /// Which session, on which machine.
@@ -366,9 +366,9 @@ pub struct Row {
     /// of the family leaves its mark alone, and on the active shelf it is
     /// [away](Row::away). As of the last rebuild.
     apart: Option<Shelf>,
-    /// A lead, as its open view, its job or the saved list says. A job
-    /// names only a started session's agent; one none of them says is
-    /// taken for a plain session until one does.
+    /// A lead, as its open view, its job or the saved list says, in that
+    /// order. One none of them says is taken for a plain session until one
+    /// does.
     pub kind: Kind,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
@@ -796,7 +796,8 @@ pub struct SessionList {
     /// see [`Self::jobs_lost`].
     lost: HashSet<MachineId>,
     /// What each child session is to the session that started it, as the
-    /// daemon's jobs say, at work or at rest.
+    /// daemon's jobs say, at work or at rest, and what a session a client
+    /// started runs as.
     children: HashMap<SessionKey, Child>,
     /// Which sessions are Done, and which failed.
     seen: Seen,
@@ -896,7 +897,13 @@ impl SessionList {
     /// may land first, without the session: the next one brings it back.
     pub fn set_saved(&mut self, machine: &MachineId, saved: Vec<SavedSession>) {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
-        let has_job = |id: &SessionKey| self.jobs.contains_key(id);
+        // One at rest above others' work is only there until a list says
+        // whether it still exists: the daemon keeps a deleted session's job.
+        let has_job = |id: &SessionKey| {
+            self.jobs
+                .get(id)
+                .is_some_and(|job| job.activity != Activity::Idle)
+        };
         self.rows.retain(|row| {
             if row.id.machine != *machine {
                 return true;
@@ -961,8 +968,8 @@ impl SessionList {
         self.listed.insert(machine.clone());
     }
 
-    /// Whether `machine`'s jobs have a session at work that its saved list
-    /// lacks. That list never has a subagent's.
+    /// Whether `machine`'s jobs have a session at work, or above one, that
+    /// its saved list lacks. That list never has a subagent's.
     pub fn lacks_job(&self, machine: &MachineId) -> bool {
         self.rows.iter().any(|row| {
             row.id.machine == *machine
@@ -1099,7 +1106,9 @@ impl SessionList {
     }
 
     /// Whether session `id` is a lead: as its open view says, else as its
-    /// job does, else `listed`.
+    /// job does, else `listed`. The job goes before the list: the daemon
+    /// sends it again as the session's agent changes, while a list may land
+    /// long after it was read.
     fn kind(&self, id: &SessionKey, listed: Kind) -> Kind {
         let live = self.live.iter().find(|open| open.live.id == *id);
         live.and_then(|open| open.live.kind)
@@ -1216,6 +1225,7 @@ impl SessionList {
                 (JobActivity::Background, _) => Activity::Background,
                 (JobActivity::Queued(place), _) => Activity::Queued(place),
                 (JobActivity::Ended(end), _) => Activity::Ended(end),
+                (JobActivity::Resting, _) => Activity::Idle,
             }
         };
         self.jobs.extend(jobs.iter().map(|job| {
@@ -1240,6 +1250,10 @@ impl SessionList {
                 if !row.saved && job.title.is_some() && !is_open(&row.id) {
                     row.title = job.title;
                 }
+                continue;
+            }
+            // As in `set_saved`: the list lacks it, so it may be deleted.
+            if job.activity == JobActivity::Resting && self.listed.contains(machine) {
                 continue;
             }
             let parent = self.parent(&job.id, None, None, None);
@@ -1643,12 +1657,12 @@ impl SessionList {
     /// with the families they head: sessions only their jobs named, not
     /// open here nor heard of from another machine, started by a session
     /// no row holds, before their machine's first saved list landed. The
-    /// jobs name a session's starter but say nothing of a starter at rest,
-    /// such as a lead between turns: only the list has it, and a busy
-    /// daemon's list comes late. Shown, a lead's worker would stand on its
-    /// own among the plain sessions until the lead's row came. A family
-    /// that asks something of the user never waits: the title counts it,
-    /// so it needs a row.
+    /// jobs name a session's starter, but one at rest, such as a lead
+    /// between turns, has a row from them only if its job names its agent:
+    /// else only the list has it, and a busy daemon's list comes late.
+    /// Shown, a lead's worker would stand on its own among the plain
+    /// sessions until the lead's row came. A family that asks something of
+    /// the user never waits: the title counts it, so it needs a row.
     fn waiting_for_starters(&self, families: &Families) -> HashSet<usize> {
         let ids: HashSet<_> = self.rows.iter().map(|row| &row.id).collect();
         let asks = |ix: usize| {
@@ -2349,6 +2363,60 @@ mod tests {
         assert!(list.list_refused(&here()));
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["job late"]);
+    }
+
+    /// A session's job places it from the first draw: a lead at rest stands
+    /// among the leads with its worker under it, and the list that lands
+    /// later moves nothing. Its agent changes where it stands, and a list
+    /// read before that change doesn't put it back.
+    #[test]
+    fn a_session_stands_where_its_job_says_whenever_the_list_lands() {
+        let now = TurnInstant::now();
+        let runs_as = |list: &mut SessionList, agent: &str| {
+            let children = HashMap::from([
+                (id("lead"), Child::started(Some(agent))),
+                (id("worker"), Child::started(Some("worker"))),
+            ]);
+            let worker = JobSession {
+                parent: Some(id("lead")),
+                ..job("worker", JobActivity::Working, Some(1))
+            };
+            let jobs = vec![job("lead", JobActivity::Resting, None), worker];
+            list.set_children(&here(), children);
+            list.set_jobs(&here(), jobs, now, 10);
+            rebuild(list, 10);
+        };
+        let lands = |list: &mut SessionList| {
+            let lead = SavedSession {
+                kind: Kind::Lead,
+                agent: Some("lead".to_owned()),
+                ..saved("lead", Some("job lead"), 5)
+            };
+            let worker = SavedSession {
+                parent: Some(id("lead")),
+                ..saved("worker", Some("job worker"), 5)
+            };
+            list.set_saved(&here(), vec![lead, worker]);
+            rebuild(list, 10);
+        };
+        let mut list = SessionList::default();
+        runs_as(&mut list, "lead");
+        assert_eq!(shown(&list), ["[Leads]", "job lead"], "from the jobs alone");
+        lands(&mut list);
+        assert_eq!(shown(&list), ["[Leads]", "job lead"], "once listed");
+        runs_as(&mut list, "default");
+        assert_eq!(shown(&list), ["job lead"], "its agent changed");
+        lands(&mut list);
+        assert_eq!(shown(&list), ["job lead"], "an older list");
+
+        // Deleted while its worker works on: its job alone doesn't keep it.
+        let mut list = SessionList::default();
+        runs_as(&mut list, "lead");
+        list.set_saved(&here(), Vec::new());
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["job worker"], "no list has it");
+        runs_as(&mut list, "lead");
+        assert_eq!(shown(&list), ["job worker"], "nor do the next jobs");
     }
 
     /// A turn another client runs makes its long quiet session active, and

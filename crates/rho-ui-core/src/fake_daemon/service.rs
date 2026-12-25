@@ -2697,7 +2697,8 @@ impl Service for Fake {
 
 /// The job list `state` makes: a job for each session, then the runs no
 /// session writes. A child's job says what it is to its parent, with the
-/// agent it runs as, unless the daemon is from before 3.10.
+/// agent it runs as, and a session's what it runs as, unless the daemon is
+/// from before 3.10.
 pub(super) fn job_list(state: &State) -> JobListResponse {
     let child = |session: &FakeSession| {
         session.parent.as_ref()?;
@@ -2715,6 +2716,8 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             None => child,
         })
     };
+    let named =
+        |session: &FakeSession| !session.subagent && state.runtimes != RuntimeMethods::Absent;
     let listed = (state.sessions.iter()).filter(|(id, _)| !state.unlisted.contains(*id));
     let jobs = listed.map(|(id, session)| JobSummary {
         id: JobId::new(format!("job-{id}")),
@@ -2744,14 +2747,14 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
-        title: None,
-        agent: None,
-        engine: None,
         worktree: session.worktree.clone(),
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.subagent),
+        agent: named(session).then(|| session.agent.clone()),
+        engine: named(session).then(|| session.engine()),
+        title: session.title.clone().filter(|_| named(session)),
         // rho follows a subagent's run only while it is under way.
         live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),

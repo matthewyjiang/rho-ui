@@ -1296,13 +1296,24 @@ fn the_session_list_names_the_session_that_started_each() {
         );
         assert_eq!(sessions[0].agent(), Some("default"));
 
-        // The job list names it too, for a session that saved nothing yet.
+        // The job list names it too, for a session that saved nothing yet,
+        // and lists the one at rest above the work.
         let jobs = daemon.jobs().await.unwrap().active;
-        let [job] = jobs.as_slice() else {
-            panic!("one job runs: {jobs:?}")
-        };
-        assert_eq!(job.session().as_str(), "w2");
-        assert_eq!(job.parent().map(SessionId::as_str), Some("s1"));
+        let mut listed: Vec<_> = jobs
+            .iter()
+            .map(|job| {
+                let parent = job.parent().map(SessionId::as_str);
+                (job.session().as_str(), parent, job.activity())
+            })
+            .collect();
+        listed.sort_by_key(|&(session, ..)| session);
+        assert_eq!(
+            listed,
+            [
+                ("s1", None, JobActivity::Resting),
+                ("w2", Some("s1"), JobActivity::Working)
+            ]
+        );
     });
 
     let older = FakeDaemon::start(Script {

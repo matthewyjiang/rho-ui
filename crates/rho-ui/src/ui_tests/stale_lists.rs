@@ -256,9 +256,9 @@ fn the_first_jobs_have_a_refused_list_read_again() {
 }
 
 /// A lead begun once the list was asked for, which that list lacks, shows
-/// at once from its job. The first jobs have the list read again for it,
-/// whether they come before that list lands or after, and it goes among the
-/// leads.
+/// at once among the leads, where its job says it belongs. The first jobs
+/// have the list read again for it, whether they come before that list lands
+/// or after.
 #[test]
 fn a_lead_begun_while_the_list_is_read_is_listed_next() {
     for lands_first in [Answers::JobLists, Answers::SessionLists] {
@@ -286,7 +286,8 @@ fn a_lead_begun_while_the_list_is_read_is_listed_next() {
         if lands_first == Answers::JobLists {
             wait_for_work(&mut ui, "lead");
             ui.shot("job-alone");
-            assert!(shows(&mut ui, "session-local-lead"), "it waits for no list");
+            let placed = ["leads-header", "session-local-lead"].map(|id| shows(&mut ui, id));
+            assert_eq!(placed, [true; 2], "it waits for no list");
             ui.fake().release(Answers::SessionLists);
         } else {
             ui.wait_until("the list", |window, _, _| {
@@ -299,6 +300,20 @@ fn a_lead_begun_while_the_list_is_read_is_listed_next() {
         });
         ui.shot("listed");
     }
+}
+
+/// A session at rest whose agent changes moves at once, and has no list
+/// read: its job says all there is to know, and a busy daemon's list is
+/// slow.
+#[test]
+fn a_session_at_rest_moves_with_its_agent_without_a_read() {
+    let mut ui = at_rest("agent-changed");
+    ui.fake().hold(Answers::SessionLists);
+    ui.fake().set_agent("newest", "lead");
+    ui.wait_until("it among the leads", |window, _, _| {
+        is_visible(window, "leads-header")
+    });
+    ui.wait_until("no read", |_, _, app| !app.reads_sessions());
 }
 
 /// A rename, a pin and a delete made while the list is read leave the read

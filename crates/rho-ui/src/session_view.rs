@@ -2707,9 +2707,13 @@ impl SessionView {
                 let id = this.session.id();
                 // Only a turn under way or waiting for a person refuses one.
                 let listed = jobs.is_ok_and(|jobs| {
-                    jobs.active
-                        .iter()
-                        .any(|job| job.session() == id && job.activity() != JobActivity::Background)
+                    jobs.active.iter().any(|job| {
+                        job.session() == id
+                            && !matches!(
+                                job.activity(),
+                                JobActivity::Background | JobActivity::Resting
+                            )
+                    })
                 });
                 // The turn's events may have come in meanwhile.
                 if listed || this.session.has_turn_since(sent.after.as_ref()) {
