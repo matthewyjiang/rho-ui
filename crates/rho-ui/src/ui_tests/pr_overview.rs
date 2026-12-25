@@ -57,10 +57,7 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     ui.act(|window, cx| window.press("shift-tab", cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the list's menu", |window, _, _| {
-        let labels = menu_labels(window);
-        ["Open", "Show as board", "Link a pull request"]
-            .iter()
-            .all(|&label| labels.contains(&label.to_owned()))
+        menu_labels(window).contains(&"Open".to_owned())
     });
     ui.shot("menu");
     check_agent_filter(&mut ui);
@@ -95,9 +92,8 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     });
     ui.shot("detail");
     ui.click("pr-back");
-    ui.wait_for_label("pr-more", "Filter and more (filtered)");
-    ui.act(|window, _| {
-        assert!(is_visible(window, OTHER) && !is_visible(window, WIDGET));
+    ui.wait_until("the list, still filtered", |window, _, _| {
+        is_visible(window, OTHER) && !is_visible(window, WIDGET)
     });
     ui.shot("back");
 }

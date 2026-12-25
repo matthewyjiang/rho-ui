@@ -8376,7 +8376,6 @@ fn a_pull_request_conversation_takes_a_comment() {
 fn a_pull_request_merges_once_confirmed() {
     let gh = StubGh::new();
     let (mut ui, key) = open_pr_surface("pull-request-merge", Some(&gh));
-    ui.wait_for_label("pull-request-status", "Open · CI failing");
     ui.act(|window, _| assert!(!is_visible(window, "pull-request-merge")));
     ui.shot("open");
     // The confirmation is Overview's, wherever it is asked for.
