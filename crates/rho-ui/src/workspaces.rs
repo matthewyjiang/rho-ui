@@ -10,6 +10,13 @@
 //! picker. Each read also finds the project's own icon
 //! ([`crate::project_icon`]), whose bytes are read again only when it
 //! changed.
+//!
+//! The repositories that a folder in none holds are here too, for the title
+//! bar's card, which names them as it does projects, with the same reads.
+//! Only those of the session on screen are read ([`Workspaces::show`]), as
+//! it comes there and as its turn ends: each takes the daemon a `git` or
+//! two, and a folder may hold a hundred. So one that only its folder names
+//! ([`Workspace::only_held`]) is in no timed read.
 
 use std::{
     cmp::Reverse,
@@ -18,7 +25,7 @@ use std::{
 };
 
 use gpui_kit::{App, Context, Entity, EventEmitter, SharedString, Task};
-use rho_ui_core::{platform, Daemon, Host, Shells};
+use rho_ui_core::{platform, Daemon, GitFolderRepo, Host, Shells};
 
 use crate::{
     badge::Mark,
@@ -54,6 +61,11 @@ pub(crate) struct Workspace {
     scratch: bool,
     /// Whether it is in a linked git worktree; see [`Self::in_worktree`].
     worktree: bool,
+    /// The repositories its folder holds, by their index into the table, the
+    /// last used first, as last read; see [`Workspaces::held`].
+    held: Vec<usize>,
+    /// Whether it is here only as one of a folder's repositories.
+    only_held: bool,
 }
 
 impl Workspace {
@@ -78,6 +90,8 @@ impl Workspace {
             last_used: 0,
             scratch: false,
             worktree: false,
+            held: Vec::new(),
+            only_held: false,
         }
     }
 
@@ -266,6 +280,14 @@ struct Hosted {
     saves_files: Result<Host, NoHost>,
 }
 
+/// Whether a read of folders goes on to the repositories they hold.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    /// To those of the session on screen.
+    OnScreen,
+    Unread,
+}
+
 /// Every workspace seen so far. Only ever appended to, so callers hold
 /// indices instead of paths.
 pub(crate) struct Workspaces {
@@ -282,6 +304,8 @@ pub(crate) struct Workspaces {
     /// at its end: a session list names many at once, which one call to
     /// their machine's daemon reads.
     pending: Vec<usize>,
+    /// The folder of the session on screen, whose repositories are read.
+    shown: Option<usize>,
     _reread: Task<()>,
 }
 
@@ -295,7 +319,7 @@ impl Workspaces {
         let reread = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(REREAD).await;
             let all = this.update(cx, |this, cx| {
-                this.read(&(0..this.list.len()).collect::<Vec<_>>(), cx);
+                this.read_folders(&this.listed(), Held::Unread, cx);
             });
             if all.is_err() {
                 break;
@@ -308,6 +332,7 @@ impl Workspaces {
             repos_unread: Vec::new(),
             scratch_roots: Vec::new(),
             pending: Vec::new(),
+            shown: None,
             _reread: reread,
         }
     }
@@ -435,8 +460,9 @@ impl Workspaces {
         self.hosts.retain(|known| known.machine != *machine);
         self.hosts.push(hosted);
         cx.emit(HostConnected(machine.clone()));
-        let theirs = (0..self.list.len()).filter(|&ix| self.list[ix].machine() == machine);
-        self.read(&theirs.collect::<Vec<_>>(), cx);
+        let mut theirs = self.listed();
+        theirs.retain(|&ix| self.list[ix].machine() == machine);
+        self.read(&theirs, cx);
     }
 
     fn remote(&self, machine: &MachineId) -> Option<&Remote> {
@@ -504,18 +530,11 @@ impl Workspaces {
     /// repository has been read in the background, with the others new
     /// this effect cycle.
     pub(crate) fn index(&mut self, cwd: &Place, cx: &mut Context<'_, Self>) -> usize {
-        if let Some(ix) = self
-            .list
-            .iter()
-            .position(|workspace| workspace.place == *cwd)
-        {
+        if let Some(ix) = self.find(&[cwd]) {
+            self.list[ix].only_held = false;
             return ix;
         }
-        let home = self.home(&cwd.machine);
-        let mut workspace = Workspace::new(cwd.clone(), repo::folder(&cwd.path), home.as_deref());
-        workspace.scratch = self.under_scratch_root(cwd);
-        self.list.push(workspace);
-        let ix = self.list.len() - 1;
+        let ix = self.add(cwd);
         if self.pending.is_empty() {
             let this = cx.weak_entity();
             cx.defer(move |cx| {
@@ -527,6 +546,62 @@ impl Workspaces {
         }
         self.pending.push(ix);
         ix
+    }
+
+    /// Adds `cwd`, by its folder's name.
+    fn add(&mut self, cwd: &Place) -> usize {
+        let home = self.home(&cwd.machine);
+        let mut workspace = Workspace::new(cwd.clone(), repo::folder(&cwd.path), home.as_deref());
+        workspace.scratch = self.under_scratch_root(cwd);
+        self.list.push(workspace);
+        self.list.len() - 1
+    }
+
+    /// Those named for themselves, not only as a folder's repositories.
+    fn listed(&self) -> Vec<usize> {
+        let all = 0..self.list.len();
+        all.filter(|&ix| !self.list[ix].only_held).collect()
+    }
+
+    /// Reads the repositories in the folder at `ix`, that of the session
+    /// that came on screen, unless it is known to be in one itself, or is
+    /// about to be read; from then on [`Self::read`] reads them with it.
+    /// `None` once no session shows.
+    pub(crate) fn show(&mut self, ix: Option<usize>, cx: &mut Context<'_, Self>) {
+        self.shown = ix;
+        if let Some(ix) = ix {
+            if !self.list[ix].repo.is_repository() && !self.pending.contains(&ix) {
+                self.read(&[ix], cx);
+            }
+        }
+    }
+
+    /// The repositories that the folder at `ix`, which is in none, held as
+    /// last read for a session on screen, the last used first.
+    pub(crate) fn held(&self, ix: usize) -> Vec<&Workspace> {
+        let held = self.list[ix].held.iter();
+        held.map(|&ix| self.get(ix)).collect()
+    }
+
+    /// Takes the `repos` that the folder at `ix` holds, and reads each.
+    fn set_held(&mut self, ix: usize, repos: &[GitFolderRepo], cx: &mut Context<'_, Self>) {
+        let machine = self.list[ix].machine().clone();
+        let held: Vec<usize> = repos
+            .iter()
+            .map(|repo| {
+                let place = Place::new(machine.clone(), repo.folder.as_str());
+                self.find(&[&place]).unwrap_or_else(|| {
+                    let ix = self.add(&place);
+                    self.list[ix].only_held = true;
+                    ix
+                })
+            })
+            .collect();
+        self.read_folders(&held, Held::Unread, cx);
+        if self.list[ix].held != held {
+            self.list[ix].held = held;
+            cx.notify();
+        }
     }
 
     /// Takes `root` as its machine's scratch root, resolved, and marks the
@@ -650,8 +725,13 @@ impl Workspaces {
     /// Reads the repositories of `indices` in the background, with one
     /// call to each connected machine's daemon. A machine not connected
     /// waits for [`Self::set_host`]; one whose rho is too old keeps its
-    /// folder names.
+    /// folder names. With the folder of the session on screen, it reads the
+    /// repositories that holds.
     pub(crate) fn read(&self, indices: &[usize], cx: &mut Context<'_, Self>) {
+        self.read_folders(indices, Held::OnScreen, cx);
+    }
+
+    fn read_folders(&self, indices: &[usize], held: Held, cx: &mut Context<'_, Self>) {
         let by_machine = self
             .hosts
             .iter()
@@ -698,6 +778,16 @@ impl Workspaces {
                             .unzip();
                         this.set_repos(&indices, repos, cx);
                         this.spotted(&host, &indices, spotted, cx);
+                        let shown = this.shown.filter(|_| held == Held::OnScreen);
+                        let shown = indices
+                            .iter()
+                            .zip(&folders)
+                            .find(|(&ix, _)| Some(ix) == shown);
+                        // One it couldn't look at keeps those it had.
+                        let shown = shown.filter(|(_, folder)| folder.error.is_none());
+                        if let Some((&ix, folder)) = shown {
+                            this.set_held(ix, &folder.repos, cx);
+                        }
                     }
                     Err(why) => this.set_unread(&machine, Some(why.to_string()), cx),
                 });

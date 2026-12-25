@@ -157,7 +157,8 @@ struct Path {
 struct Project {
     stack: ProjectStack,
     names: SharedString,
-    /// What their card says of each; a new session starts in the first.
+    /// What their card says of each, and of the repositories the first one's
+    /// folder holds, after it; a new session starts in the first.
     facts: Vec<Facts>,
 }
 
@@ -188,6 +189,16 @@ impl TitleBar {
             tools: Vec::new(),
             fit: None,
         }
+    }
+
+    /// Names in the card, after the first project, the `repositories` its
+    /// folder holds. The bar itself goes on naming the projects alone.
+    pub(crate) fn holding(mut self, repositories: &[&Workspace]) -> Self {
+        if let Some(project) = &mut self.path.project {
+            let held = repositories.iter().copied().map(Facts::of);
+            project.facts.splice(1..1, held);
+        }
+        self
     }
 
     /// Says in the card that the session will start in a new worktree of

@@ -109,6 +109,7 @@ mod filter;
 mod find;
 mod first_letter;
 mod folder_chooser;
+mod folder_prs;
 #[cfg(target_os = "macos")]
 mod fonts;
 mod gif;

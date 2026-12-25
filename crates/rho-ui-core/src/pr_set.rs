@@ -1,6 +1,9 @@
 //! Telling pull requests apart, and walking a session's.
 
-use crate::{LinkedPullRequest, PullRequestId, PullRequestSummary, SessionPullRequests};
+use crate::{
+    BranchLookup, BranchPullRequest, HostPath, LinkedPullRequest, PullRequestId,
+    PullRequestSummary, SessionPullRequests,
+};
 
 /// Which pull request an id names, however its case is spelled, as a map's
 /// key: a branch's lookup and a link, or two sessions, may spell one two
@@ -32,6 +35,18 @@ pub fn same_pr(a: &PullRequestId, b: &PullRequestId) -> bool {
         && a.name.eq_ignore_ascii_case(&b.name)
 }
 
+/// What gives a session a pull request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PrFrom<'a> {
+    /// The branch it has checked out.
+    Branch,
+    /// A link.
+    Link,
+    /// The branch of the repository at this folder, one of those the
+    /// session's folder holds. It only shows there: it isn't the session's.
+    Repo(&'a HostPath),
+}
+
 /// A pull request of a session.
 #[derive(Clone, Copy, Debug)]
 pub struct SetPr<'a> {
@@ -39,14 +54,23 @@ pub struct SetPr<'a> {
     pub id: &'a PullRequestId,
     /// The last read of it; `None` before the first.
     pub summary: Option<&'a PullRequestSummary>,
-    /// The session's link to it; `None` for one only its branch finds.
+    /// The session's link to it; `None` for one only a branch finds.
     pub link: Option<&'a LinkedPullRequest>,
-    /// Whether it is the one its branch finds.
-    pub of_branch: bool,
+    /// What gives it to the session.
+    pub from: PrFrom<'a>,
+}
+
+/// The pull request the lookup of `branch` found, if it found one.
+pub fn found_pr(branch: &BranchPullRequest) -> Option<&PullRequestSummary> {
+    match &branch.lookup {
+        BranchLookup::Found { pull_request } => Some(pull_request),
+        _ => None,
+    }
 }
 
 /// Each pull request of `set` once: its branch's, then those linked, in the
-/// order linked, unread ones too.
+/// order linked, unread ones too, then those of the repositories its folder
+/// holds.
 pub fn set_prs(set: &SessionPullRequests) -> impl Iterator<Item = SetPr<'_>> {
     let branch = set.branch_pull_request();
     let linked = set
@@ -57,13 +81,29 @@ pub fn set_prs(set: &SessionPullRequests) -> impl Iterator<Item = SetPr<'_>> {
             id: &link.id,
             summary: link.summary.as_ref(),
             link: Some(link),
-            of_branch: false,
+            from: PrFrom::Link,
+        });
+    let in_repos = || (set.repos.iter()).filter_map(|repo| Some((repo, found_pr(&repo.branch)?)));
+    let repos = in_repos()
+        .enumerate()
+        .filter(move |(ix, (_, pr))| {
+            let is_same = |id: &PullRequestId| same_pr(id, &pr.id);
+            // Two clones may have one branch checked out.
+            !(branch.is_some_and(|pr| is_same(&pr.id))
+                || set.linked.iter().any(|link| is_same(&link.id))
+                || in_repos().take(*ix).any(|(_, pr)| is_same(&pr.id)))
+        })
+        .map(|(_, (repo, pr))| SetPr {
+            id: &pr.id,
+            summary: Some(pr),
+            link: None,
+            from: PrFrom::Repo(&repo.folder),
         });
     let branch = branch.map(|pr| SetPr {
         id: &pr.id,
         summary: Some(pr),
         link: set.linked.iter().find(|link| same_pr(&pr.id, &link.id)),
-        of_branch: true,
+        from: PrFrom::Branch,
     });
-    branch.into_iter().chain(linked)
+    branch.into_iter().chain(linked).chain(repos)
 }

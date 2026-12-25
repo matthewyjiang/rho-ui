@@ -20,14 +20,16 @@ use rho_protocol::{
     PullRequestId, PullRequestLinkOrigin, PullRequestMergeMethod, PullRequestMergeable,
     PullRequestPost, PullRequestRead, PullRequestReview, PullRequestRollup, PullRequestState,
     PullRequestSummary, PullRequestTarget, PullRequestThread, PullRequestThreadState,
-    PullRequestTrouble, PullRequestVerdict, RpcError, SessionEvent, SessionPullRequestLinkParams,
-    SessionPullRequestLinkResponse, SessionPullRequestListParams, SessionPullRequestListResponse,
-    SessionPullRequestShowParams, SessionPullRequestShowResponse, SessionPullRequestUnlinkParams,
-    SessionPullRequestUnlinkResponse, SessionPullRequests, SESSION_PULL_REQUEST_LINK,
-    SESSION_PULL_REQUEST_LIST, SESSION_PULL_REQUEST_SHOW, SESSION_PULL_REQUEST_UNLINK,
+    PullRequestTrouble, PullRequestVerdict, RepoPullRequest, RpcError, SessionEvent,
+    SessionPullRequestLinkParams, SessionPullRequestLinkResponse, SessionPullRequestListParams,
+    SessionPullRequestListResponse, SessionPullRequestShowParams, SessionPullRequestShowResponse,
+    SessionPullRequestUnlinkParams, SessionPullRequestUnlinkResponse, SessionPullRequests,
+    SESSION_PULL_REQUEST_LINK, SESSION_PULL_REQUEST_LIST, SESSION_PULL_REQUEST_SHOW,
+    SESSION_PULL_REQUEST_UNLINK,
 };
 
 use super::{host::HostMethods, FakeDaemon, State, UiSessionId};
+use crate::{found_pr, set_prs};
 
 /// Whether the fake daemon serves pull requests.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -215,8 +217,7 @@ impl State {
         );
         let mut set = self.pull_requests.set(session);
         edit(&mut set);
-        let linked = set.linked.iter().filter_map(|link| link.summary.as_ref());
-        for summary in set.branch_pull_request().into_iter().chain(linked) {
+        for summary in set_prs(&set).filter_map(|pr| pr.summary) {
             if let Some(detail) = self.pull_requests.details.get_mut(&summary.id) {
                 detail.summary = summary.clone();
             }
@@ -284,6 +285,14 @@ impl State {
                     ));
                 }
                 Some(id)
+            }
+            PullRequestTarget::Repo { folder } => {
+                let repo = set.repos.iter().find(|repo| repo.folder == *folder);
+                let repo = repo.ok_or_else(|| {
+                    let why = format!("{folder} is not a repository the session follows");
+                    RpcError::new(ErrorCode::InvalidParams, why)
+                })?;
+                found_pr(&repo.branch).map(|summary| summary.id.clone())
             }
             _ => {
                 return Err(RpcError::new(
@@ -436,6 +445,24 @@ impl FakeDaemon {
         self.service
             .lock()
             .edit_pull_requests(session.as_str(), edit);
+    }
+
+    /// Has `session`'s folder hold `repos`, and has a detail for each pull
+    /// request found on their branches, as [`Self::open_pull_request`]'s is
+    /// but for its summary. Tells the session's followers.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `session`: the test has a bug.
+    pub fn hold_repositories(&self, session: &UiSessionId, repos: Vec<RepoPullRequest>) {
+        let mut state = self.service.lock();
+        for summary in repos.iter().filter_map(|repo| found_pr(&repo.branch)) {
+            let mut detail = widgets("");
+            detail.summary = summary.clone();
+            let details = &mut state.pull_requests.details;
+            details.insert(summary.id.clone(), detail);
+        }
+        state.edit_pull_requests(session.as_str(), |set| set.repos = repos);
     }
 
     /// Edits what the forge says of every pull request opened so far.

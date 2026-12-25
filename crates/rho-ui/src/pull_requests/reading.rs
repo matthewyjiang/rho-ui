@@ -4,12 +4,16 @@
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest, PullRequestId,
-    PullRequestSummary, PullRequestTrouble,
+    found_pr, same_pr, BranchLookup, BranchPullRequest, DaemonInfo, LinkedPullRequest,
+    PullRequestId, PullRequestSummary, PullRequestTrouble,
 };
 
-use super::{not_connected, on, unserved, PullRequests, Serving, Shown, Which};
-use crate::{forge, machines::MachineId, time};
+use super::{is_looking, not_connected, on, unserved, PullRequests, Serving, Shown, Which};
+use crate::{
+    forge,
+    machines::{MachineId, SessionKey},
+    time,
+};
 
 /// What the daemon last said of the PR a surface shows.
 pub(crate) enum Seen<'a> {
@@ -106,6 +110,14 @@ impl PullRequests {
                     (None, trouble) => (Seen::Looking, trouble.as_ref(), Some(link)),
                 }
             }
+            which @ Which::Repo(_) => {
+                let Some(branch) = which.branch(set) else {
+                    return looking;
+                };
+                // With none on its branch any more, the surface moves on.
+                let seen = found_pr(branch).map_or(Seen::Looking, Seen::Pr);
+                (seen, branch.trouble.as_ref(), None)
+            }
         };
         Reading {
             seen,
@@ -113,6 +125,32 @@ impl PullRequests {
                 .map(|trouble| trouble_text(trouble, machine))
                 .or(refused),
             link,
+        }
+    }
+
+    /// What the list of `session`'s pull requests says where it has no rows,
+    /// and over them: of its branch, and of those of the repositories its
+    /// folder holds. Of these the first in trouble speaks for all: what
+    /// keeps one from being read, as a missing sign-in, mostly keeps the
+    /// others too.
+    pub(crate) fn listing(&self, session: &SessionKey) -> Reading<'_> {
+        let own = self.reading(&Shown {
+            session: session.clone(),
+            which: Which::Branch,
+        });
+        let repos = self.of(session).map_or(&[][..], |set| &set.repos);
+        let trouble = repos.iter().find_map(|repo| repo.branch.trouble.as_ref());
+        let seen = if repos.iter().any(|repo| is_looking(&repo.branch)) {
+            Seen::Looking
+        } else {
+            own.seen
+        };
+        Reading {
+            seen,
+            trouble: trouble
+                .map(|trouble| trouble_text(trouble, &session.machine))
+                .or(own.trouble),
+            link: own.link,
         }
     }
 }

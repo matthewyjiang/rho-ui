@@ -88,11 +88,17 @@ impl PullRequestSurface {
             .map(|member| &member.id)
             .collect();
         let mut found = prs.of_tree(tree);
+        let mut sets = tree.members.iter().filter_map(|member| prs.of(&member.id));
+        let naming = match Naming::of(&found) {
+            // Which of a folder's repositories it is of, a number doesn't say.
+            Naming::Number if sets.any(|set| !set.repos.is_empty()) => Naming::Repository,
+            naming => naming,
+        };
         let drawn = Drawn {
             tree,
             pr_list,
             finding: !query.is_empty() || pr_list.filters != Filters::default(),
-            naming: Naming::of(&found),
+            naming,
             lead: list
                 .row(&self.session)
                 .is_some_and(|row| row.kind == Kind::Lead),
@@ -260,6 +266,26 @@ impl PullRequestSurface {
             .into_any_element()
     }
 
+    /// How many repositories the daemons follow no branch of, in the folders
+    /// of `tree`'s sessions: once for those that work in the same one.
+    fn repos_left_out(&self, tree: &PrTree, cx: &App) -> u32 {
+        let prs = self.prs.read(cx);
+        let mut known = HashSet::new();
+        let mut count = 0;
+        for member in &tree.members {
+            let Some(set) = prs.of(&member.id) else {
+                continue;
+            };
+            let machine = &member.id.machine;
+            let folders = set.repos.iter().map(|repo| (machine, &repo.folder));
+            if !folders.clone().any(|folder| known.contains(&folder)) {
+                count += set.repos_left_out;
+            }
+            known.extend(folders);
+        }
+        count
+    }
+
     /// A line that says what of `tree` isn't listed, `gone` being its
     /// deleted sessions, over a way to update each Rho too old to list its
     /// own.
@@ -303,6 +329,11 @@ impl PullRequestSurface {
             parts.push(format!("{} deleted {}", gone.len(), sessions(gone.len())));
         }
         parts.extend(tree.leads.iter().map(|title| format!("the lead “{title}”")));
+        match self.repos_left_out(tree, cx) {
+            0 => {}
+            1 => parts.push("1 more repository".to_owned()),
+            count => parts.push(format!("{count} more repositories")),
+        }
         let last = parts.pop()?;
         let all = if parts.is_empty() {
             last
@@ -373,6 +404,7 @@ impl PullRequestSurface {
         let how = match shown.pr {
             Selection::Branch(_) => "On the branch of",
             Selection::Linked(_) => "Linked by",
+            Selection::Repo(..) => "In the folder of",
         };
         let name = if member.listed == Listing::Row {
             let session = member.id.clone();

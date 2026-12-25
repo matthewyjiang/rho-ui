@@ -332,12 +332,12 @@ impl PullRequestSurface {
         let top = pr_list.page.back_to_top(window, cx);
         let query = pr_list.query(cx);
         let prs = self.prs.read(cx);
-        let reading = prs.reading(&Shown {
-            session: self.session.clone(),
-            which: Which::Branch,
-        });
+        let reading = prs.listing(&self.session);
+        let holds_repos = (prs.of(&self.session)).is_some_and(|set| !set.repos.is_empty());
         let tree = self.tree(cx);
-        let found = if tree.is_lone() {
+        // A folder's pull requests are listed as a tree's: most pressing
+        // first, each naming its repository, with those that ended folded.
+        let found = if tree.is_lone() && !holds_repos {
             self.own_list(&pr_list, &query, window, cx)
         } else {
             self.tree_list(&pr_list, &tree, &query, window, cx)
@@ -365,6 +365,11 @@ impl PullRequestSurface {
                 .flex_1()
                 .child(empty(
                     why,
+                    if holds_repos {
+                        "No pull requests on the branches of this folder's repositories."
+                    } else {
+                        "No linked pull requests"
+                    },
                     &reading,
                     &self.session.machine,
                     (is_empty && links).then(|| link_button(cx)),
@@ -890,8 +895,10 @@ pub(super) fn board(
         .into_any_element()
 }
 
+/// What shows in place of rows, for `why`; `none` says that there is no PR.
 fn empty(
     why: Nothing,
+    none: &'static str,
     reading: &crate::pull_requests::Reading<'_>,
     machine: &MachineId,
     link: Option<AnyElement>,
@@ -907,7 +914,7 @@ fn empty(
                 ("pr-unavailable", "Pull requests unavailable".into())
             }
             Seen::Looking => ("pr-looking", "Looking for a pull request…".into()),
-            Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", "No linked pull requests".into()),
+            Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", none.into()),
         }
     } else {
         ("pr-no-match", "No matching pull requests".into())
@@ -922,6 +929,7 @@ fn empty(
         .gap_2()
         .px_3()
         .text_sm()
+        .text_center()
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)
