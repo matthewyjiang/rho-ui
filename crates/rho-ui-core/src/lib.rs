@@ -297,6 +297,12 @@ pub use rho_protocol::{
     ModelPromptsListResponse, PromptTemplate, PromptTemplateFile, PromptTemplateOverride,
     PromptTemplateSource, PromptTemplateStatus, PromptTemplatesListResponse,
 };
+/// The machine's triggers, as [`Daemon::triggers`] lists them and its
+/// sibling methods act on them, as rho-protocol has them.
+pub use rho_protocol::{
+    JobState, ListedTrigger, Trigger, TriggerHold, TriggerRun, TriggerRunAnswer, TriggerTarget,
+    TriggerTime,
+};
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
 pub use rho_protocol::{
     LimitsFailure, LimitsOrigin, LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow,

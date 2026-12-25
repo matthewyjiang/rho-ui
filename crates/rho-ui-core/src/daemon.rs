@@ -41,7 +41,7 @@ use rho_protocol::{
     ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
     ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
-    IdleWake, JobChangedParams, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
+    IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
     ModelListParams, Notifications, ParseError, RemoteSessionSummary, ReplayWindow, RestartParams,
     SessionAddress, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
     SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
@@ -127,6 +127,7 @@ mod skills;
 mod sync_secrets;
 mod tool_output;
 mod tree;
+mod triggers;
 pub(crate) mod uploads;
 mod usage;
 mod worktrees;
@@ -464,6 +465,14 @@ impl From<&str> for SessionId {
 impl From<rho_protocol::SessionId> for SessionId {
     fn from(id: rho_protocol::SessionId) -> Self {
         Self(id.as_str().into())
+    }
+}
+
+/// For a [`ListedTrigger`] a test makes.
+#[cfg(feature = "test-support")]
+impl From<SessionId> for rho_protocol::SessionId {
+    fn from(id: SessionId) -> Self {
+        id.to_wire()
     }
 }
 
@@ -942,6 +951,9 @@ pub enum DaemonEvent {
         /// Whether it succeeded, failed (and why) or was cancelled.
         outcome: LoginOutcome,
     },
+    /// The machine's triggers, by name, after any of them changed: sent
+    /// once [`Daemon::triggers`] has read them.
+    TriggersChanged(Vec<ListedTrigger>),
     /// The daemon closes the connection next, and what it does then: the
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
@@ -1065,6 +1077,9 @@ impl DaemonEvents {
                         login: finished.login,
                         outcome: finished.outcome,
                     });
+                }
+                DaemonNotification::TriggersChanged(list) => {
+                    return Some(DaemonEvent::TriggersChanged(list.triggers));
                 }
                 DaemonNotification::DaemonStopping(stopping) => {
                     return Some(DaemonEvent::Stopping(stopping.ending));

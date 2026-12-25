@@ -2,7 +2,7 @@
 //! or list takes the keys: a session's transcript, and a card's long command
 //! or plan.
 
-use gpui_kit::{rems, Action, App, KeyBinding, Pixels, Window};
+use gpui_kit::{rems, Action, App, KeyBinding, NoAction, Pixels, Window};
 
 /// A key that scrolls, and the action it is bound to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Action)]
@@ -18,6 +18,10 @@ pub(crate) enum ScrollKey {
 /// keyboard.
 pub(crate) const LINES_CONTEXT: &str = "ScrollLines";
 
+/// The key context around a slider. Kit's takes Page Up and Page Down itself,
+/// but only where no key binding above it does.
+pub(crate) const SLIDER_CONTEXT: &str = "Slider";
+
 /// How far an arrow scrolls, and how much of a screen stays as a page goes
 /// by, which clears the transcript's faded bottom.
 const LINES_REMS: f32 = 3.;
@@ -26,6 +30,8 @@ pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("pageup", ScrollKey::PageUp, Some("SessionView")),
         KeyBinding::new("pagedown", ScrollKey::PageDown, Some("SessionView")),
+        KeyBinding::new("pageup", NoAction, Some(SLIDER_CONTEXT)),
+        KeyBinding::new("pagedown", NoAction, Some(SLIDER_CONTEXT)),
         KeyBinding::new("up", ScrollKey::LineUp, Some(LINES_CONTEXT)),
         KeyBinding::new("down", ScrollKey::LineDown, Some(LINES_CONTEXT)),
     ]);
