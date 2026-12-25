@@ -11,8 +11,8 @@ use crate::{
 
 /// An approval to start, prompt, steer, stop or answer another session.
 ///
-/// rho also asks to pause or remove a trigger this way, as [`Self::text`]
-/// then says in rho's own words: nothing else in the request tells.
+/// A start, prompt, steer or answer without [`Self::text`] sends nothing: it
+/// may pause a trigger, for example. Only rho's own line says what it does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SessionControl {
     action: SessionControlAction,
@@ -22,7 +22,7 @@ pub struct SessionControl {
     pub folder: PathBuf,
     /// What it sends, whole, with each character that would hide or reorder
     /// others written as its code. An agent wrote it: it can say anything,
-    /// also what reads like rho's own words.
+    /// also what reads like rho's own words. `None` for what sends nothing.
     pub text: Option<String>,
 }
 
@@ -53,29 +53,8 @@ impl SessionControl {
             action: *action,
             session: session.clone().map(SessionId::from),
             folder,
-            text: text.as_deref().filter(|it| !it.is_empty()).map(visible),
+            text: text.as_deref().map(visible),
         })
-    }
-
-    /// rho's own line, `reason`, for a request that sends `sent`. A trigger's
-    /// quotes the whole prompt (`Every hour, as trigger ci: …`), which the
-    /// agent wrote: the line points to it instead, as it shows below.
-    pub(crate) fn own_line(reason: &str, sent: Option<&str>) -> String {
-        // Last, or before why rho asks, in parentheses.
-        let quoted = sent
-            .filter(|sent| !sent.trim().is_empty())
-            .and_then(|sent| {
-                let quote = format!(": {sent}");
-                let mut found = reason.rmatch_indices(&quote);
-                found.find_map(|(at, _)| {
-                    let (before, after) = (&reason[..at], &reason[at + quote.len()..]);
-                    (after.is_empty() || after.starts_with(" (")).then_some((before, after))
-                })
-            });
-        match quoted {
-            Some((before, after)) => visible_line(&format!("{before}: the text below{after}")),
-            None => visible_line(reason),
-        }
     }
 
     /// The ID its own machine knows the session by, and where that is. rho
@@ -90,9 +69,17 @@ impl SessionControl {
         }
     }
 
+    /// Whether its action should send text but has none, so that the action's
+    /// name would mislead.
+    fn lacks_text(&self) -> bool {
+        use SessionControlAction::{Answer, New, Prompt, Steer};
+        self.text.is_none() && matches!(self.action, New | Prompt | Steer | Answer)
+    }
+
     /// The question, for a card that shows the session and folder under it.
     pub fn question(&self) -> &'static str {
         match self.action {
+            _ if self.lacks_text() => "Allow this?",
             SessionControlAction::New => "Start a new session?",
             SessionControlAction::Prompt => "Prompt this session?",
             SessionControlAction::Steer => "Steer this session?",
@@ -108,6 +95,10 @@ impl SessionControl {
     pub fn title(&self, name: Option<&str>) -> String {
         let session = name.map_or_else(|| "a session".to_owned(), |name| format!("“{name}”"));
         let does = match self.action {
+            _ if self.lacks_text() => match self.session {
+                Some(_) => format!("Allow this for {session}"),
+                None => "Allow this".to_owned(),
+            },
             SessionControlAction::New => "Start a new session".to_owned(),
             SessionControlAction::Prompt => format!("Prompt {session}"),
             SessionControlAction::Steer => format!("Steer {session}"),

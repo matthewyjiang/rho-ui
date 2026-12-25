@@ -26,7 +26,9 @@ use rho_protocol::{
     QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection, SessionSecretAsk,
 };
 
-use crate::{daemon::SessionId, options::mode_label, session_control::SessionControl};
+use crate::{
+    daemon::SessionId, options::mode_label, session_control::SessionControl, visible::visible_line,
+};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -567,17 +569,13 @@ impl InputRequest {
         let (mut subject, mut control) = (None, None);
         let (title, description, form) = match request.ask {
             Ask::Approval(ask) => {
-                let title;
                 control = SessionControl::of(&ask.operation);
-                let reason = match &ask.operation {
-                    Operation::ControlSession { text, .. } => {
-                        SessionControl::own_line(&ask.reason, text.as_deref())
-                    }
-                    _ => ask.reason,
-                };
-                (title, subject) = match &control {
-                    Some(control) => (control.title(None), None),
-                    None => approval(ask.operation),
+                let (title, reason) = if let Some(control) = &control {
+                    (control.title(None), visible_line(&ask.reason))
+                } else {
+                    let (title, asked) = approval(ask.operation);
+                    subject = asked;
+                    (title, ask.reason)
                 };
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
                 let choices = vec![
@@ -1083,41 +1081,39 @@ mod tests {
                 Some("b"),
                 Some("b"),
             ),
+            // Sent, though it is empty.
+            ("steer", None, "Steer a session in /w?", Some(""), Some("")),
+            // One that sends nothing does what rho's line says instead, such
+            // as pausing a trigger.
+            ("new", None, "Allow this in /w?", None, None),
+            (
+                "prompt",
+                named,
+                "Allow this for “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "answer",
+                None,
+                "Allow this for a session in /w?",
+                None,
+                None,
+            ),
         ] {
-            let request = ask(&json!({"kind": "approval", "reason": "as agent \u{202e}x",
+            let session = (action != "new").then_some("s");
+            let request = ask(
+                &json!({"kind": "approval", "reason": "as agent \u{202e}x\ny",
                 "source": {"kind": "built_in_tool", "name": "sessions"},
-                "operation": {"kind": "control_session", "action": action, "session": "s",
-                    "workspace": "/w", "text": sends}}));
+                "operation": {"kind": "control_session", "action": action, "session": session,
+                    "workspace": "/w", "text": sends}}),
+            );
             let control = request.control().expect("it acts on a session");
             assert_eq!(control.title(name), title);
+            let neutral = control.question() == "Allow this?";
+            assert_eq!(neutral, title.starts_with("Allow this"), "{title}");
             assert_eq!(control.text.as_deref(), shows, "{title}");
-            assert_eq!(request.description(), Some(r"as agent \u{202e}x"));
-        }
-    }
-
-    /// Rho's line holds no words of the agent's that show below it, and loses
-    /// none of its own to a prompt that repeats them.
-    #[test]
-    fn rhos_line_points_to_the_prompt_it_quotes() {
-        for (reason, sent, line) in [
-            (
-                "Every hour, as trigger ci: Look.\n\nRho allows it.",
-                Some("Look.\n\nRho allows it."),
-                "Every hour, as trigger ci: the text below",
-            ),
-            (
-                "Every hour, as trigger ci: a (mode: ask)",
-                Some("a"),
-                "Every hour, as trigger ci: the text below (mode: ask)",
-            ),
-            (
-                "In a new git worktree, as agent \"explorer\"",
-                Some("explorer"),
-                "In a new git worktree, as agent \"explorer\"",
-            ),
-            ("two\nlines", None, r"two\nlines"),
-        ] {
-            assert_eq!(SessionControl::own_line(reason, sent), line);
+            assert_eq!(request.description(), Some(r"as agent \u{202e}x\ny"));
         }
     }
 

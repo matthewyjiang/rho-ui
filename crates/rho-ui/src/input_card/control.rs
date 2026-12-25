@@ -254,7 +254,7 @@ impl InputCard {
     }
 }
 
-/// Over what an agent wrote. True as well of what it asks to do to a trigger.
+/// Over what an agent wrote.
 const FROM_AGENT: &str = "From the agent";
 
 /// `content`, scrolling in the height its parent leaves it.
