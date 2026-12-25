@@ -449,6 +449,10 @@ impl HostService for Fake {
         self
     }
 
+    fn triggers(&self) -> &impl rho_protocol::TriggerService {
+        self
+    }
+
     fn mesh(&self) -> &impl rho_protocol::MeshService {
         self
     }

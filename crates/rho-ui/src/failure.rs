@@ -42,6 +42,13 @@ pub(crate) fn explain(why: impl Into<SharedString>, window: &mut Window, cx: &mu
     window.push_notification(notice, cx);
 }
 
+/// Says that what the user asked for is done, as `title` says it, where
+/// nothing else shows it. It goes by itself.
+pub(crate) fn tell_done(title: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let notice = closed_by_tap(NotificationType::Success, title, None, |_, _| None);
+    window.push_notification(notice, cx);
+}
+
 /// A notice of `tone` that says `title`, then `text`, then `more`, closed by
 /// a finger's tap anywhere on it. A button in `more` has to `occlude`, or a
 /// tap on it closes the notice too.
