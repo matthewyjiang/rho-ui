@@ -1,5 +1,5 @@
 //! The dialog that adds a machine's bot, which then lives in Rho alone: its
-//! name and its face.
+//! name and its face. The same asks for another name.
 
 use gpui_kit::base::{Radio, RadioGroup};
 use gpui_kit::component::{
@@ -10,9 +10,9 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _, Disableable as _, WindowExt as _,
 };
 use gpui_kit::{
-    rems, App, AppContext as _, Axis, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window,
+    rems, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window,
 };
 use rho_ui_core::BotFace;
 
@@ -29,34 +29,65 @@ use crate::{
 /// The dialog's width, in rems.
 const WIDTH_REMS: f32 = 28.;
 
+/// What the dialog asks for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Asks {
+    /// A new bot.
+    Add,
+    /// Another name for the one there is.
+    Rename,
+}
+
+impl Asks {
+    fn verb(self) -> &'static str {
+        match self {
+            Self::Add => "Add",
+            Self::Rename => "Rename",
+        }
+    }
+}
+
 /// The dialog's content.
 struct AddForm {
+    asks: Asks,
     bots: Entity<Bots>,
     machine: MachineId,
     name: Entity<InputState>,
     face: BotFace,
-    /// Why it wasn't added.
+    /// Why it wasn't done.
     problem: Option<String>,
     /// Whether Rho was asked, with no answer yet.
-    adding: bool,
+    asking: bool,
     dialog: Option<DialogId>,
     _enter: Subscription,
 }
 
 /// Asks for the name and the face of a new bot of `machine`.
 pub(super) fn open(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
-    let name = cx.new(|cx| InputState::new(window, cx));
+    ask(Asks::Add, bots, machine, window, cx);
+}
+
+/// Asks for another name for `machine`'s bot.
+pub(crate) fn rename(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
+    ask(Asks::Rename, bots, machine, window, cx);
+}
+
+fn ask(asks: Asks, bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
+    let bot = bots.read(cx).bot(machine).filter(|_| asks == Asks::Rename);
+    let now = bot.map_or_default(|bot| bot.name.clone());
+    let name = cx.new(|cx| InputState::new(window, cx).default_value(now));
     let view = cx.new(|cx| AddForm {
+        asks,
         bots: bots.clone(),
         machine: machine.clone(),
         name: name.clone(),
         face: BotFace::default(),
         problem: None,
-        adding: false,
+        asking: false,
         dialog: None,
         _enter: cx.subscribe_in(&name, window, |this: &mut AddForm, _, event, window, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
-                this.add(window, cx);
+                this.submit(window, cx);
             }
         }),
     });
@@ -64,18 +95,21 @@ pub(super) fn open(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window
     let id = open_dialog(window, cx, move |dialog, window, _| {
         dialog
             .entrance(DialogEntrance::Fade)
-            .title("Add bot")
+            .title(format!("{} bot", asks.verb()))
             .w(window.rem_size() * WIDTH_REMS)
             .child(content.clone())
     });
     view.update(cx, |this, _| this.dialog = Some(id));
-    name.focus_handle(cx).focus(window, cx);
+    name.update(cx, |name, cx| {
+        name.select_all(window, cx);
+        name.focus(window, cx);
+    });
 }
 
 impl AddForm {
-    /// Adds the bot, and closes once Rho has it.
-    fn add(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.adding {
+    /// Asks Rho, and closes once it is done.
+    fn submit(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.asking {
             return;
         }
         cx.notify();
@@ -89,12 +123,15 @@ impl AddForm {
             return;
         };
         self.problem = None;
-        self.adding = true;
-        let face = self.face;
+        self.asking = true;
+        let (asks, face) = (self.asks, self.face);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = daemon.add_bot(name, face).await;
+            let answer = match asks {
+                Asks::Add => daemon.add_bot(name, face).await,
+                Asks::Rename => daemon.rename_bot(name).await,
+            };
             let _ = this.update_in(cx, |this, window, cx| {
-                this.adding = false;
+                this.asking = false;
                 match answer {
                     Ok(()) => this.close(window, cx),
                     Err(error) => this.problem = Some(error.to_string()),
@@ -121,7 +158,7 @@ impl AddForm {
                 .checked(picked)
                 .set_position(ix + 1, FACES.len())
                 .accessibility_label(name)
-                .disabled(self.adding)
+                .disabled(self.asking)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -155,13 +192,13 @@ impl Render for AddForm {
             Input::new(&self.name)
                 .id("bot-name")
                 .aria_label("Name")
-                .disabled(self.adding),
+                .disabled(self.asking),
         );
         let name = lined(name, self.problem.clone(), "bot-name-line");
-        let face = field().label("Face").child(self.faces(cx));
+        let face = (self.asks == Asks::Add).then(|| field().label("Face").child(self.faces(cx)));
         v_flex()
             .gap_3()
-            .child(form(window).child(name).child(face))
+            .child(form(window).child(name).children(face))
             .child(
                 DialogFooter::new()
                     .child(
@@ -173,10 +210,10 @@ impl Render for AddForm {
                     .child(
                         Button::new("bot-add-ok")
                             .primary()
-                            .label("Add")
-                            .loading(self.adding)
-                            .disabled(self.adding)
-                            .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
+                            .label(self.asks.verb())
+                            .loading(self.asking)
+                            .disabled(self.asking)
+                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
                     ),
             )
     }

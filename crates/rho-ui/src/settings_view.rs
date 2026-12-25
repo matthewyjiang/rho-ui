@@ -47,6 +47,8 @@ mod theme_picker;
 mod triggers;
 mod worktrees;
 
+pub(crate) use bot::rename_bot;
+
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -150,8 +152,8 @@ pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
-    /// The machine's bot.
-    Bot,
+    /// The bot of this machine, or of the one Settings would show.
+    Bot(Option<MachineId>),
     /// The page to add a machine, on Machines.
     AddMachine,
     /// Add forge… on Source control, over the page.
@@ -168,15 +170,17 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         return;
     }
     app.installs.update(cx, Installs::check_bridges);
-    if let Start::AddForge(asked) = &start {
-        app.machine = Some(asked.machine.clone());
+    match &start {
+        Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
+        Start::Bot(Some(machine)) => app.machine = Some(machine.clone()),
+        Start::Bot(None) | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
         match start {
             Start::HookTrust => view.reveal_hook_trust(cx),
             Start::AddMachine => view.start_add_machine(cx),
-            Start::Bot => {
+            Start::Bot(_) => {
                 view.bot.list();
                 view.start_on(BOT_PAGE, cx);
             }

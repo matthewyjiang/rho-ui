@@ -78,6 +78,8 @@ struct Rows {
     in_progress: Vec<Item>,
     /// The leads a lead started, which are no agents of its own.
     leads: Vec<Item>,
+    /// A bot's channels, which are never finished.
+    channels: Vec<Item>,
     finished: Vec<Item>,
     /// How many agents and workstreams are finished, workers aside.
     finished_count: usize,
@@ -96,6 +98,7 @@ impl Rows {
             (Part::Workstreams, self.workstreams),
             (Part::InProgress, self.in_progress),
             (Part::Leads, self.leads),
+            (Part::Channels, self.channels),
             (Part::Finished, self.finished),
         ];
         for item in parts.iter_mut().flat_map(|(_, items)| items) {
@@ -334,7 +337,12 @@ impl AgentsSurface {
                 } else {
                     self.render_agent(&agent, cx)
                 };
-                rows.push(agent.stage(), item);
+                match agent.stage() {
+                    Stage::InProgress | Stage::Finished if row.is_channels() => {
+                        rows.channels.push(item);
+                    }
+                    stage => rows.push(stage, item),
+                }
             }
         }
         if lead && !self.board && !self.filters.active() {

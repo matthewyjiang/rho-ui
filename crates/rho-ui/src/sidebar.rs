@@ -75,6 +75,7 @@ use rho_ui_core::{
 use crate::confirm::{Confirmation, Stakes};
 use crate::{
     badge::{Badge, Mark},
+    bot::Bots,
     design::{space, CHROME, FIELD, PANE_INSET, TOOL},
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
@@ -89,8 +90,8 @@ use crate::{
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
-        DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, RemoteSession, Row,
-        SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
+        BotSeat, DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, RemoteSession,
+        Row, SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -236,7 +237,12 @@ impl ShelfAction {
     /// its family rests settled, as one busy session keeps it active: that
     /// settle would leave it where it is.
     fn for_row(row: &Row) -> &'static [ShelfAction] {
-        if row.pinned.is_some() || row.busy() || !row.movable() || row.left_channel() {
+        if row.bot.is_some()
+            || row.pinned.is_some()
+            || row.busy()
+            || !row.movable()
+            || row.left_channel()
+        {
             return &[];
         }
         match row.family {
@@ -305,6 +311,12 @@ pub(crate) enum SidebarEvent {
         parent: SessionKey,
         title: SharedString,
     },
+    /// Open the session in which a machine's bot speaks there.
+    OpenBot(MachineId, BotSeat),
+    /// Show a machine's bot in Settings.
+    BotSettings(MachineId),
+    /// Ask for another name for a machine's bot.
+    RenameBot(MachineId),
     /// Show the agents of the given session.
     Agents(SessionKey),
     /// Open a session with its pull request `pr` showing.
@@ -530,7 +542,7 @@ pub(crate) struct SidebarView {
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
     viewport: Pixels,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: [Subscription; 8],
     _tick: Task<()>,
     /// Rebuilds once the next turn has run long enough to move its row.
     moves: Option<Task<()>>,
@@ -553,6 +565,8 @@ pub(crate) struct SidebarModels {
     pub(crate) projects: Entity<Projects>,
     /// Each active row's PR.
     pub(crate) prs: Entity<PullRequests>,
+    /// Each machine's bot, which heads the list.
+    pub(crate) bots: Entity<Bots>,
     /// What a session's delete leaves in its folder.
     pub(crate) unsaved_files: Entity<UnsavedFiles>,
 }
@@ -589,6 +603,7 @@ impl SidebarView {
             updates,
             projects,
             prs,
+            bots,
             unsaved_files,
         } = models;
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter sessions"));
@@ -617,6 +632,7 @@ impl SidebarView {
             // A set of PRs answered or changed: the marks follow, and the
             // rows whose agents took up a watch or ended one move.
             cx.observe(&prs, |this, _, cx| this.rebuild(cx)),
+            cx.observe(&bots, |this, bots, cx| this.sync_bots(&bots, cx)),
         ];
         let tick = cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(TICK).await;
@@ -640,19 +656,7 @@ impl SidebarView {
                 break;
             }
         });
-        let mut list = SessionList::default();
-        list.set_filter(state.filter.filter().clone());
-        // Each machine's daemon as it last named itself, so a session
-        // another machine's sessions started folds under its starter
-        // before that machine connects this run.
-        for (machine, daemon) in KnownDaemons::all(cx) {
-            list.set_daemon(&machine, Some(&daemon));
-        }
-        for section in Section::ALL {
-            if state.folds.is_folded(section) {
-                list.toggle_section(section);
-            }
-        }
+        let list = first_list(&state, cx);
         Self {
             list,
             workspaces,
@@ -826,6 +830,19 @@ impl SidebarView {
         (self.renames).retain(|renaming| renaming.id.machine != *machine);
         self.prune_filter(|filter| filter.forget_machine(machine));
         self.rebuild(cx);
+    }
+
+    /// Shows each machine's bot, as far as it is known. One whose machine is
+    /// away stays.
+    fn sync_bots(&mut self, bots: &Entity<Bots>, cx: &mut Context<'_, Self>) {
+        let bots = bots.read(cx);
+        let mut changed = self.list.await_bots(bots.asked().cloned().collect());
+        for (machine, bot) in bots.known() {
+            changed |= self.list.set_bot(machine, bot);
+        }
+        if changed {
+            self.rebuild(cx);
+        }
     }
 
     /// Notes the Discord channel each of `machine`'s bot's sessions answers
@@ -1294,11 +1311,15 @@ impl SidebarView {
                 Item::Lead(ix) => (Some(ix), self.list.lead_streams(ix)),
                 _ => (None, &[][..]),
             };
-            ix.into_iter().map(|row| &self.list.row_at(row).id).chain(
-                streams
-                    .iter()
-                    .flat_map(|stream| self.list.stream_pr_sessions(stream)),
-            )
+            let row = ix.map(|ix| self.list.row_at(ix));
+            row.filter(|row| row.is_session())
+                .map(|row| &row.id)
+                .into_iter()
+                .chain(
+                    streams
+                        .iter()
+                        .flat_map(|stream| self.list.stream_pr_sessions(stream)),
+                )
         });
         let leads = self.list.leads().map(|row| &row.id);
         let closely: HashSet<&SessionKey> = self
@@ -1349,6 +1370,10 @@ impl SidebarView {
         let Some(row) = self.list.row(id).filter(|row| !row.only_heard()) else {
             return false;
         };
+        if let Some(seat) = row.opens_through_bot() {
+            cx.emit(SidebarEvent::OpenBot(row.id.machine.clone(), seat.clone()));
+            return true;
+        }
         if let Some(parent) = row.subagent_of() {
             // A subagent opens under its parent, which must be listed.
             if !self.list.row(parent).is_some_and(Row::listed) {
@@ -3177,7 +3202,26 @@ fn row_bg(state: RowState, theme: &Theme) -> Option<Hsla> {
     }
 }
 
-/// Marks row `element_id` as a bot's session, in place of its projects.
+/// The list before any machine connects, filtered and folded as `state` says.
+fn first_list(state: &SidebarState, cx: &App) -> SessionList {
+    let mut list = SessionList::default();
+    list.set_filter(state.filter.filter().clone());
+    // Each machine's daemon as it last named itself, so a session
+    // another machine's sessions started folds under its starter
+    // before that machine connects this run.
+    for (machine, daemon) in KnownDaemons::all(cx) {
+        list.set_daemon(&machine, Some(&daemon));
+    }
+    for section in Section::ALL {
+        if state.folds.is_folded(section) {
+            list.toggle_section(section);
+        }
+    }
+    list
+}
+
+/// Marks row `element_id` as of a session that a bot answers in on Discord,
+/// in place of its projects.
 fn bot_mark(element_id: &str) -> impl IntoElement {
     h_flex()
         .id(SharedString::from(format!("{element_id}-bot")))
@@ -3302,6 +3346,9 @@ fn row_menu(
     window: &mut Window,
     cx: &mut Context<'_, PopupMenu>,
 ) -> PopupMenu {
+    if row.is_bot || row.is_channels {
+        return bot_menu(menu, view, row, cx);
+    }
     let id = row.id.clone();
     // The menu takes the keyboard once it is built. It goes back to the
     // list from a rename's box in it, which goes away.
@@ -3331,20 +3378,7 @@ fn row_menu(
                 })),
         );
     }
-    if view.upgrade().is_some_and(|view| {
-        let list = &view.read(cx).list;
-        list.agent_counts(&row.id).is_some()
-            || list.row(&row.id).is_some_and(|row| row.kind == Kind::Lead)
-    }) {
-        let id = row.id.clone();
-        menu = menu.item(
-            PopupMenuItem::new("Open Agents")
-                .icon(Icon::new(Lucide::Network))
-                .on_click(on_view(view, move |_, _, cx| {
-                    cx.emit(SidebarEvent::Agents(id.clone()));
-                })),
-        );
-    }
+    menu = agents_item(menu, view, row, cx);
     menu = move_menu(menu, view, row, window, cx);
     if let Some(group) = view.upgrade().and_then(|view| {
         let list = &view.read(cx).list;
@@ -3364,6 +3398,52 @@ fn row_menu(
         );
     }
     copy_menu(menu, row, window, cx).separator().item(delete)
+}
+
+/// The menu of a bot's row, which never moves and is deleted in Settings, as
+/// are its channels: the session one has now takes that one's name.
+fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: &App) -> PopupMenu {
+    let machine = row.id.machine.clone();
+    let of = machine.clone();
+    let rename = row.is_bot.then(|| {
+        PopupMenuItem::new("Rename…")
+            .icon(Icon::new(Lucide::Pencil))
+            .on_click(on_view(view, move |_, _, cx| {
+                cx.emit(SidebarEvent::RenameBot(of.clone()));
+            }))
+    });
+    let menu = rename.into_iter().fold(menu, PopupMenu::item).item(
+        PopupMenuItem::new("Bot settings")
+            .icon(Icon::new(Lucide::Settings))
+            .on_click(on_view(view, move |_, _, cx| {
+                cx.emit(SidebarEvent::BotSettings(machine.clone()));
+            })),
+    );
+    agents_item(menu, view, row, cx)
+}
+
+/// Open Agents, for a session that has any.
+fn agents_item(
+    menu: PopupMenu,
+    view: &WeakEntity<SidebarView>,
+    row: &MenuRow,
+    cx: &App,
+) -> PopupMenu {
+    if view.upgrade().is_some_and(|view| {
+        let list = &view.read(cx).list;
+        list.agent_counts(&row.id).is_some()
+            || list.row(&row.id).is_some_and(|row| row.kind == Kind::Lead)
+    }) {
+        let id = row.id.clone();
+        return menu.item(
+            PopupMenuItem::new("Open Agents")
+                .icon(Icon::new(Lucide::Network))
+                .on_click(on_view(view, move |_, _, cx| {
+                    cx.emit(SidebarEvent::Agents(id.clone()));
+                })),
+        );
+    }
+    menu
 }
 
 /// Only the moves, shared with a holder's menu.
@@ -3525,6 +3605,8 @@ struct MenuRow {
     /// Busy sessions can't be deleted, nor a starter while any of its
     /// family is busy: as with moves, it waits for them.
     busy: bool,
+    is_bot: bool,
+    is_channels: bool,
 }
 
 impl MenuRow {
@@ -3538,12 +3620,11 @@ impl MenuRow {
             pin: match (row.family, row.pinned) {
                 (Family::Started { .. } | Family::Hidden, _) => None,
                 (Family::Top(_), Some(_)) => Some(Pin::Unpin),
-                // Rho lists the session a channel has now only once it is pinned.
-                (Family::Top(_), None) => {
-                    ((row.saved || row.in_channel) && !row.left_channel()).then_some(Pin::Pin)
-                }
+                (Family::Top(_), None) => (row.saved && !row.left_channel()).then_some(Pin::Pin),
             },
             busy: row.busy(),
+            is_bot: row.bot.is_some(),
+            is_channels: row.is_channels(),
         }
     }
 }
@@ -3596,7 +3677,6 @@ mod tests {
             ("busy", working),
             ("w1", working),
             ("fresh", Activity::Idle),
-            ("bot", Activity::Idle),
         ] {
             let live = LiveSession {
                 id: SessionKey::local(id),
@@ -3610,7 +3690,6 @@ mod tests {
             };
             list.set_live(live, 0, None, 1);
         }
-        list.note_bot_channels([(SessionKey::local("bot"), "c-1".to_owned())]);
         list.rebuild(
             1,
             TurnInstant::now(),
@@ -3623,7 +3702,6 @@ mod tests {
         }
         let menu = |id: &str| MenuRow::new(list.row(&SessionKey::local(id)).expect("listed"));
         assert_eq!(menu("fresh").pin, None);
-        assert_eq!(menu("bot").pin, Some(Pin::Pin));
         assert_eq!(
             (menu("idle").offered, menu("idle").pin),
             (&ShelfAction::ON_ACTIVE[..], Some(Pin::Pin)),

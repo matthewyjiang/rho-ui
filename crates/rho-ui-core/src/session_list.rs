@@ -1,10 +1,10 @@
 //! The sidebar's data: every listed session of every machine as a flat row,
 //! newest first, which shelf each is on, and the items the sidebar's one
-//! scrolling list shows: drafts of new sessions the user left unsent,
-//! active sessions, the leads ([`Kind::Lead`]) first, then the others, each
-//! part under a header that folds it ([`Section`]) when there are leads,
-//! and ranked as an inbox by what they want of the user (`Attention`), a
-//! gap, then the header of those at work without the user (`working`) and
+//! scrolling list shows: each machine's bot (`bot`), drafts of new sessions
+//! the user left unsent, active sessions, the leads ([`Kind::Lead`]) first,
+//! then the others, each part under a header that folds it ([`Section`])
+//! when there are leads, and ranked as an inbox by what they want of the
+//! user (`Attention`), a gap, then the header of those at work without the user (`working`) and
 //! each shelf's, and, when it's open, its newest
 //! [`SHELF_PAGE`] sessions, then a Show more that adds as many again. A
 //! session represents the sessions it started (`family`) until a search or
@@ -29,10 +29,13 @@ use std::{
 };
 
 use crate::{
-    Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place,
-    QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark, TurnInstant,
+    Bot, BotFace, Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId,
+    MachineStarter, Place, QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark,
+    TurnInstant,
 };
 
+mod bot;
+pub use bot::BotSeat;
 mod family;
 mod headline;
 mod lead_tree;
@@ -373,6 +376,10 @@ pub struct Row {
     /// It answers in a Discord channel as the machine's bot. As of the last
     /// rebuild.
     pub in_channel: bool,
+    /// The face of the machine's bot, on the row of its private chat, which
+    /// heads the list. As of the last rebuild.
+    pub bot: Option<BotFace>,
+    source: Source,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
     pub runtime: Option<Runtime>,
@@ -397,6 +404,16 @@ pub struct Row {
     /// MCP server token it called with. Such a row is no session: [`SessionList::rows`] and
     /// [`SessionList::row`] pass it by, and nothing of it reaches a daemon.
     holder: Option<Arc<str>>,
+}
+
+/// What a row was made of.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Source {
+    /// What a list, a job or a view told of its session.
+    Session,
+    /// What its machine says of the bot whose session it is, as nothing else
+    /// tells of that ([`bot`]): made anew by each rebuild.
+    Bot(BotSeat),
 }
 
 /// What the end of a row's last turn leaves to say.
@@ -434,19 +451,36 @@ impl Row {
     /// until [`SessionList::set_jobs`] reads its activity.
     fn of_job(job: JobSession, parent: Option<Parent>) -> Self {
         Self {
-            element_id: format!("session-{}", job.id).into(),
             parent_address: job.parent_address,
             started_by: job.started_by,
-            holder: None,
-            heard: None,
             asks: job.asks,
-            id: job.id,
             title: job.title,
-            placeholder: UNTITLED,
             cwd: job.cwd,
             workspace: job.workspace,
-            added: Vec::new(),
             updated: job.updated,
+            parent,
+            runtime: job.runtime,
+            ..Self::bare(job.id.clone(), format!("session-{}", job.id).into())
+        }
+    }
+
+    /// Row `id`, `element_id`, of which nothing is known: idle, unsaved,
+    /// untitled and under none.
+    fn bare(id: SessionKey, element_id: Arc<str>) -> Self {
+        Self {
+            element_id,
+            parent_address: None,
+            started_by: None,
+            holder: None,
+            heard: None,
+            asks: Vec::new(),
+            id,
+            title: None,
+            placeholder: UNTITLED,
+            cwd: PathBuf::new(),
+            workspace: 0,
+            added: Vec::new(),
+            updated: 0,
             activity: Activity::Idle,
             mark: None,
             shelf: Shelf::Active,
@@ -455,12 +489,14 @@ impl Row {
             ended: Ended::Nothing,
             last_turn: LastTurn::default(),
             watching: false,
-            parent,
+            parent: None,
             family: Family::Top(FamilyMarks::default()),
             apart: None,
             kind: Kind::Session,
             in_channel: false,
-            runtime: job.runtime,
+            bot: None,
+            source: Source::Session,
+            runtime: None,
         }
     }
 
@@ -562,9 +598,9 @@ impl Row {
     }
 
     /// Its own workspace's index, for its projects: none for a bot's
-    /// session, as a channel's folder is no project.
+    /// session, as its folder is no project.
     pub fn own_project(&self) -> Option<usize> {
-        (!self.in_channel).then_some(self.workspace)
+        (!self.in_channel && self.bot.is_none()).then_some(self.workspace)
     }
 
     /// Whether it answered in a channel that another session answers in
@@ -572,17 +608,6 @@ impl Row {
     /// It stays settled for good.
     pub fn left_channel(&self) -> bool {
         self.in_channel && self.saved && self.pinned.is_none()
-    }
-
-    /// Whether the list leaves it to Settings, as the session a channel has
-    /// now: that shows only while it, or one it started, needs the person,
-    /// or it is pinned. Rho saves it to no list otherwise.
-    fn keeps_to_settings(&self) -> bool {
-        let attention = match self.family {
-            Family::Top(marks) => marks.attention(),
-            Family::Started { .. } | Family::Hidden => self.attention(),
-        };
-        self.in_channel && !self.saved && self.pinned.is_none() && attention != Attention::Asks
     }
 
     fn attention(&self) -> Attention {
@@ -885,6 +910,11 @@ pub struct SessionList {
     names: HashMap<DaemonId, Arc<str>>,
     /// Logical groups for moves, never part of the session rows.
     holders: HashMap<SessionKey, Row>,
+    /// Each machine's bot, as its daemon last said ([`Self::set_bot`]).
+    bots: BTreeMap<MachineId, Bot>,
+    /// The machines that haven't said yet what bot they have
+    /// ([`Self::await_bots`]).
+    bots_awaited: HashSet<MachineId>,
     /// The machines whose daemons listed their saved sessions, or refused
     /// to ([`Self::list_refused`]): until then, a session only its job
     /// names may wait for its starter ([`Self::waiting_for_starters`]).
@@ -963,26 +993,17 @@ impl SessionList {
             );
             let asks = self.job_asks(&session.id);
             let kind = self.kind(&session.id, session.kind);
+            let element_id = format!("session-{}", session.id).into();
             self.rows.push(Row {
                 asks,
                 parent_address: session.parent_address,
                 started_by: session.started_by,
-                holder: None,
-                heard: None,
                 kind,
-                in_channel: false,
                 runtime: live.and_then(|live| live.runtime).or(session.runtime),
-                element_id: format!("session-{}", session.id).into(),
                 title: live.and_then(|live| live.title.clone()).or(session.title),
                 placeholder: live.map_or(UNTITLED, |live| live.placeholder),
                 activity: self.activity(&session.id),
-                ended: Ended::Nothing,
-                last_turn: LastTurn::default(),
-                watching: false,
                 parent,
-                family: Family::Top(FamilyMarks::default()),
-                apart: None,
-                id: session.id,
                 cwd: session.cwd,
                 workspace: session.workspace,
                 // An open session's own word is the newer.
@@ -991,9 +1012,8 @@ impl SessionList {
                     .unwrap_or(session.added),
                 updated: session.updated,
                 mark: session.mark,
-                shelf: Shelf::Active,
                 saved: true,
-                pinned: None,
+                ..Row::bare(session.id, element_id)
             });
         }
         // Break ties by machine, not by which daemon answered last.
@@ -1092,38 +1112,22 @@ impl SessionList {
         } else {
             let activity = self.activity(&live.id);
             let kind = self.kind(&live.id, Kind::Session);
-            self.rows.insert(
-                0,
-                Row {
-                    element_id: format!("session-{}", live.id).into(),
-                    parent: self.parent(&live.id, None, None, None),
-                    parent_address: None,
-                    started_by: None,
-                    holder: None,
-                    heard: None,
-                    asks: self.job_asks(&live.id),
-                    family: Family::Top(FamilyMarks::default()),
-                    apart: None,
-                    id: live.id,
-                    title: live.title,
-                    placeholder: live.placeholder,
-                    kind,
-                    in_channel: false,
-                    runtime: live.runtime,
-                    cwd: live.cwd,
-                    workspace,
-                    added: added.unwrap_or_default(),
-                    updated: now,
-                    activity,
-                    mark: None,
-                    shelf: Shelf::Active,
-                    saved: false,
-                    pinned: None,
-                    ended: Ended::Nothing,
-                    last_turn: LastTurn::default(),
-                    watching: false,
-                },
-            );
+            let element_id = format!("session-{}", live.id).into();
+            let row = Row {
+                parent: self.parent(&live.id, None, None, None),
+                asks: self.job_asks(&live.id),
+                title: live.title,
+                placeholder: live.placeholder,
+                kind,
+                runtime: live.runtime,
+                cwd: live.cwd,
+                workspace,
+                added: added.unwrap_or_default(),
+                updated: now,
+                activity,
+                ..Row::bare(live.id, element_id)
+            };
+            self.rows.insert(0, row);
         }
         true
     }
@@ -1479,6 +1483,7 @@ impl SessionList {
         self.daemons.retain(|_, known| known != machine);
         self.seen.remove_machine(machine);
         self.bot_channels.retain(|id, _| id.machine != *machine);
+        self.bots.remove(machine);
         self.rows.retain(|row| row.id.machine != *machine);
         self.listed.remove(machine);
     }
@@ -1570,10 +1575,10 @@ impl SessionList {
     /// project folders, for the filter: a session matches by any project
     /// it works in. `watching` holds the sessions whose agent watches a
     /// pull request. A busy session is always active.
-    /// The active leads come first, then the other active sessions; in
-    /// each, pinned sessions first, the latest pinned first, then the rest
-    /// by `Attention`, newest first within each; a lead by its own, and by
-    /// what under it wants the person ([`FamilyMarks`]). An open shelf
+    /// Each machine's bot comes first ([`bot`]), then the active leads, then
+    /// the other active sessions; in each, pinned sessions first, the latest
+    /// pinned first, then the rest by `Attention`, newest first within each;
+    /// a lead by its own, and by what under it wants the person ([`FamilyMarks`]). An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session stands for its family unless searching or filtering, when
     /// matching sessions appear separately. A session at work moves to its
@@ -1586,6 +1591,7 @@ impl SessionList {
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) {
         self.merge_remote();
+        self.merge_bots();
         self.index_unlisted_workers();
         let families = Families::of(&self.rows);
         self.shelve(&families, now, watching);
@@ -1593,6 +1599,15 @@ impl SessionList {
         let waiting = self.waiting_for_starters(&families);
         let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
+        // In the order of `bots`, as `merge_bots` found or made them.
+        let bots = self.bots.keys().filter_map(|machine| {
+            let of = |row: &Row| row.bot.is_some() && row.id.machine == *machine;
+            self.rows.iter().position(of)
+        });
+        items.extend(
+            bots.filter(|&ix| self.sift(&self.sifted(&self.rows[ix]), &named))
+                .map(Item::Session),
+        );
         items.extend(
             self.drafts
                 .iter()
@@ -1617,18 +1632,11 @@ impl SessionList {
                 .rows
                 .iter()
                 .enumerate()
+                .filter(|(_, row)| row.bot.is_none() && !self.awaits_bot(row))
                 .filter(|&(ix, _)| self.part_of(&families, ix) == part && !waits(ix))
                 .filter_map(|(ix, row)| {
                     let rank = self.rank(row)?;
-                    let sifted = Sifted {
-                        machine: &row.id.machine,
-                        kind: row.kind,
-                        title: row.title.as_deref(),
-                        client: self.client(row),
-                        own: row.own_project(),
-                        added: &row.added,
-                    };
-                    self.sift(&sifted, &named).then_some((ix, rank))
+                    self.sift(&self.sifted(row), &named).then_some((ix, rank))
                 })
                 .collect();
             // The active by pin, then by what presses most; each part's
@@ -1693,8 +1701,10 @@ impl SessionList {
     fn most_used(&self) -> Option<MachineId> {
         let mut counts: BTreeMap<&MachineId, usize> = BTreeMap::new();
         for row in &self.rows {
-            let shown = !row.keeps_to_settings();
-            if shown && row.shelf == Shelf::Active && matches!(row.family, Family::Top(_)) {
+            if row.bot.is_none()
+                && row.shelf == Shelf::Active
+                && matches!(row.family, Family::Top(_))
+            {
                 *counts.entry(&row.id.machine).or_default() += 1;
             }
         }
@@ -1828,7 +1838,6 @@ impl SessionList {
     /// snoozed apart from it ([`Row::apart`]).
     fn shelve(&mut self, families: &Families, now: i64, watching: &HashSet<SessionKey>) {
         for (ix, row) in self.rows.iter_mut().enumerate() {
-            row.in_channel = self.bot_channels.contains_key(&row.id);
             row.watching = watching.contains(&row.id);
             row.apart = None;
             if row.in_channel {
@@ -1872,7 +1881,10 @@ impl SessionList {
             let mut marks = families.marks(&self.rows, top, now);
             let row = &mut self.rows[top];
             row.pinned = shelf::pinned(row.mark);
-            if row.left_channel() {
+            if row.bot.is_some() {
+                marks.rest = Shelf::Active;
+                row.pinned = None;
+            } else if row.left_channel() {
                 marks.rest = Shelf::Settled;
             }
             row.family = Family::Top(marks);
@@ -1893,6 +1905,17 @@ impl SessionList {
         // Nothing keeps what a shelved session watches current.
         for row in &mut self.rows {
             row.watching &= row.shelf == Shelf::Active;
+        }
+    }
+
+    fn sifted<'a>(&'a self, row: &'a Row) -> Sifted<'a> {
+        Sifted {
+            machine: &row.id.machine,
+            kind: row.kind,
+            title: row.title.as_deref(),
+            client: self.client(row),
+            own: row.own_project(),
+            added: &row.added,
         }
     }
 
@@ -1967,31 +1990,34 @@ impl SessionList {
 
     /// Where session `id`'s own row is, which its daemon's listings, live
     /// session and job update: not a row only another machine's daemon
-    /// lists ([`Heard::only`]), which the next rebuild replaces.
+    /// lists ([`Heard::only`]), or one of what the machine says of its bot
+    /// ([`bot`]), which the next rebuild replaces.
     fn own_row(&self, id: &SessionKey) -> Option<usize> {
         self.rows
             .iter()
-            .position(|row| row.id == *id && !row.only_heard())
+            .position(|row| row.id == *id && !row.only_heard() && row.source == Source::Session)
     }
 
     /// Every listed session, whatever the search and the filter show: all
     /// but the subagents it hides ([`Family::Hidden`]), which nothing
     /// counts, notifies of or asks pull requests for, and the holders'
-    /// rows, which are no sessions ([`Row::holder`]).
+    /// rows and that of a bot whose chat was never opened, which are no
+    /// sessions ([`Row::holder`], [`Row::is_session`]).
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
-        self.rows.iter().filter(|row| row.listed())
+        (self.rows.iter()).filter(|row| row.listed() && row.is_session())
     }
 
     /// The filter's counts by project and machine, across all shelves.
-    /// Each session matches independently. `named` gives projects as in
+    /// Each session matches independently, but for the bot's channels, which
+    /// no filter lists. `named` gives projects as in
     /// [`Self::rebuild`].
     pub fn family_counts<'a>(
         &self,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> FamilyCounts {
         let mut counts = FamilyCounts::default();
-        let shown = |row: &&Row| row.lists_by_itself() && !row.keeps_to_settings();
-        for row in self.rows().filter(shown) {
+        let listed = |row: &&Row| row.lists_by_itself() && !row.is_channels();
+        for row in self.rows().filter(listed) {
             let machine = &row.id.machine;
             *counts.machines.entry(machine.clone()).or_default() += 1;
             let projects = named(row.kind, row.own_project(), &row.added);
@@ -2028,12 +2054,12 @@ impl SessionList {
         self.children_of(parent).next().is_some()
     }
 
-    /// How many sessions wait for a person, how many failed or are Done
-    /// since one last saw them, and how many are working, whatever the
-    /// search shows.
+    /// How many sessions wait for a person, how many but a bot's failed or
+    /// are Done since one last saw them, and how many are working, whatever
+    /// the search shows.
     pub fn busy(&self) -> Busy {
         let mut busy = Busy::default();
-        for row in self.rows().filter(|row| !row.keeps_to_settings()) {
+        for row in self.rows() {
             busy.add(row);
         }
         busy
@@ -2188,7 +2214,8 @@ pub struct Busy {
 impl Busy {
     /// Counts `row`'s session.
     fn add(&mut self, row: &Row) {
-        if row.shelf == Shelf::Active {
+        // Of a bot's conversations only what needs the person counts.
+        if row.shelf == Shelf::Active && row.bot.is_none() {
             let failed = row.attention() == Attention::Failed;
             self.failed += usize::from(failed && !row.away());
             let done = matches!(row.family, Family::Top(marks) if marks.done());
@@ -2280,6 +2307,16 @@ mod tests {
             kind: Some(Kind::Session),
             added_dirs: None,
             runtime: None,
+        }
+    }
+
+    impl SessionList {
+        /// The row of its first item, a session.
+        pub(super) fn row_at_first(&self) -> &Row {
+            match self.items()[0] {
+                Item::Session(ix) => self.row_at(ix),
+                other => panic!("{other:?} is first"),
+            }
         }
     }
 
@@ -2713,38 +2750,23 @@ mod tests {
         }
     }
 
-    /// The session a bot's channel has now, which Rho lists nowhere, shows
-    /// only while it, or one it started, needs the person. A turn of its
-    /// that ends is never Done, which would notify. One Rho lists is an old
-    /// one, on the Settled shelf, or pinned.
+    /// A turn of a bot's session in a channel that ends is never Done, which
+    /// would notify. One Rho lists is an old one, on the Settled shelf, or
+    /// pinned. See [`bot`] for the one that answers there now.
     #[test]
-    fn a_bots_session_is_listed_only_once_it_needs_the_person_or_is_old() {
+    fn a_bots_session_in_a_channel_is_never_done_and_settles_once_old() {
         let mut list = SessionList::default();
-        let work = SavedSession {
-            parent: Some(id("bot")),
-            ..saved("work", Some("work"), 1)
-        };
-        list.set_saved(&here(), vec![saved("a", Some("a"), 2), work]);
+        list.set_saved(&here(), vec![saved("a", Some("a"), 2)]);
         list.note_bot_channels([(id("bot"), "c-1".to_owned())]);
-        let working = || job("bot", JobActivity::Working, None);
-        let asks = |text| job(text, JobActivity::Waiting, None);
-        let mut shows = |jobs: Vec<JobSession>| {
-            list.set_jobs(&here(), jobs, TurnInstant::now(), 0);
-            rebuild(&mut list, 0);
-            assert!(!list.lacks_job(&here()), "no list has it");
-            shown(&list)
-        };
-        assert_eq!(shows(vec![working()]), ["a"]);
-        assert_eq!(shows(vec![asks("bot")])[0], "job bot");
-        assert_eq!(shows(vec![working(), asks("work")])[0], "job bot");
-
         let ended = LastTurn {
             seen: SessionSeen::new(Some(5), None),
             ..LastTurn::default()
         };
         list.set_last_turns(&here(), HashMap::from([(id("bot"), ended)]));
-        list.set_jobs(&here(), vec![working()], TurnInstant::now(), 0);
+        let working = job("bot", JobActivity::Working, None);
+        list.set_jobs(&here(), vec![working], TurnInstant::now(), 0);
         rebuild(&mut list, 0);
+        assert!(!list.lacks_job(&here()), "no list has it");
         assert_eq!(list.row(&id("bot")).expect("its row").ended, Ended::Nothing);
 
         list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 0);

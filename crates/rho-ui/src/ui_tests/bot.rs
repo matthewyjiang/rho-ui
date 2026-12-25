@@ -7,7 +7,7 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::*;
+use super::{main_sessions::told, *};
 
 const TOKEN: &str = "a-token";
 
@@ -171,7 +171,7 @@ fn a_bot_is_added_and_then_put_on_discord() {
 #[test]
 fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
     let mut ui = open_bot("bot-levels", &["c-agents"]);
-    ui.click("bot-channel-fold-c-agents");
+    // The channel was just added, so it is unfolded.
     ui.click("bot-channel-add-account-c-agents");
     pick(&mut ui, "u-alex-2");
     let level = "bot-level-c-agents-u-alex-2";
@@ -220,11 +220,11 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
     assert_eq!(levels(ui.fake()), [owner, other]);
 }
 
-/// A channel's name opens the session that answers there, which the sidebar
-/// lists only once it asks something or is pinned, and which names who wrote
-/// on Discord as another than the person. Once someone new gets access
-/// another session answers, and this one can only be read, or deleted from
-/// the Settled shelf.
+/// A channel's name opens the session that answers there, which has no row of
+/// its own but the bot's, and which names who wrote on Discord as another
+/// than the person. Back goes to the bot's chat, also before that was ever
+/// opened. Once someone new gets access another session answers, and this one
+/// can only be read, or deleted from the Settled shelf.
 #[test]
 fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     let mut ui = open_bot("bot-session", &["c-agents"]);
@@ -248,26 +248,35 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.wait_until("who wrote", |window, _, _| {
         !window.find_all_by_label("alex: is it merged?").is_empty()
     });
-    // Asking the person lists it, and a pin keeps it listed.
-    ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
-    ui.wait_until("its row", |window, _, _| is_visible(window, row.clone()));
-    ui.act(|window, cx| window.right_click(row.clone(), cx));
-    click_label(&mut ui, "Pin");
-    ui.wait_for_daemon("the pin", |fake| {
-        matches!(fake.mark(id.as_str()), Some(SessionMark::Pinned { .. }))
+    ui.click("title-back");
+    ui.wait_for_session("the chat", |session| {
+        *session.id() != id && !session.is_replaying()
     });
-    // The channel's folder, "agents", is no project.
-    let said = session_card::facts(&mut ui, &row);
-    assert!(said.contains(&"Pinned".to_owned()), "{said:?}");
-    assert!(!said.contains(&"agents".to_owned()), "{said:?}");
+    assert_eq!(
+        ui.fake().bot().and_then(|bot| bot.chat),
+        Some(ui.session().id().clone().into())
+    );
+    // Its Agents tab lists the channel, which is never finished.
+    ui.act(|window, cx| window.right_click("bot-local", cx));
+    click_menu_item(&mut ui, "Open Agents");
+    ui.settle();
+    let listed = SharedString::from(format!("agents-item-local-{id}"));
+    ui.wait_until("its channel", |window, _, _| {
+        is_visible(window, listed.clone()) && window.try_find("agents-finished").is_none()
+    });
+    // What it asks is reached from the bot's row.
+    ui.click("session-local-s1");
+    ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
+    ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
+    ui.wait_until("that the bot needs the person", |window, _, _| {
+        label_of(window, "bot-local-status").as_deref() == Some("1 needs you")
+    });
+    ui.act(|window, _| assert!(window.try_find(row.clone()).is_none()));
+    ui.click("bot-local-status");
+    ui.wait_for_session("the one that asks", |session| *session.id() == id);
     click_label(&mut ui, "Decline");
     ui.wait_until("it takes messages", |window, _, _| {
         is_usable(window, "composer-attach") && window.try_find("composer-stop").is_none()
-    });
-    ui.act(|window, cx| window.right_click(row.clone(), cx));
-    click_menu_item(&mut ui, "Unpin");
-    ui.wait_until("its row gone", |window, _, _| {
-        window.try_find(row.clone()).is_none()
     });
 
     edit(ui.fake(), |bot| bot.channels[0].session = None);
@@ -372,6 +381,39 @@ fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
     assert_eq!(ui.label("composer-channel"), named);
 }
 
+/// "2 need you" leads to the Agents tab of the bot's chat, which lists both,
+/// also when that chat was never opened.
+#[test]
+fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
+    let mut ui = open_bot("bot-asks", &["c-agents", "c-papers"]);
+    let mut asks = |open: &'static str| {
+        ui.click(open);
+        ui.settle();
+        ui.wait_until("the channel's session", |window, _, _| {
+            window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+        });
+        let id = ui.session().id().clone();
+        ui.click("session-local-s1");
+        ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
+        ui.fake().pose(id.as_str(), Pose::Question("Start work?"));
+        open_settings(&mut ui);
+        open_settings_page(&mut ui, "Bot");
+        id
+    };
+    let ids = ["bot-channel-open-c-agents", "bot-channel-open-c-papers"].map(&mut asks);
+    close_dialogs(&mut ui);
+    ui.wait_for_label("bot-local-status", "2 need you");
+    ui.click("bot-local-status");
+    ui.wait_for_session("the chat", |session| {
+        session.id().as_str() != "s1" && !ids.contains(session.id())
+    });
+    ui.settle();
+    ui.wait_until("both channels", |window, _, _| {
+        let row = |id| SharedString::from(format!("agents-item-local-{id}"));
+        ids.iter().all(|id| is_visible(window, row(id)))
+    });
+}
+
 /// Every row of a list is one line and as tall, its control in its middle
 /// and inside it, whatever the row holds.
 #[test]
@@ -398,7 +440,6 @@ fn the_rows_of_a_channels_lists_are_all_as_tall() {
             BotFolder::new("/leads/r".into(), Some("Release 2.4".into())),
         ];
     });
-    ui.click("bot-channel-fold-c-agents");
     ui.wait_until("the rows", |window, _, _| {
         window.try_find("bot-folder-/leads/r").is_some()
     });
@@ -508,6 +549,82 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     });
 }
 
+/// As the app starts, every session shows at once, but the private chat not
+/// before Rho said that it is the bot's, or can't: it would look like any
+/// other until then.
+#[test]
+fn only_the_private_chat_waits_for_the_bot() {
+    for (name, bot) in [
+        ("bot-start", BotMethods::Served),
+        ("bot-start-refused", BotMethods::Refused),
+        ("bot-start-older", BotMethods::Missing),
+    ] {
+        let daemon = FakeDaemon::start(Script {
+            bot,
+            ..Script::default()
+        });
+        keep(&daemon, &["s1"]);
+        daemon.save_session("chat", Path::new("/home/me/.rho/bot"), "Hi");
+        daemon.edit_bot(|bot| *bot = Some(bot_in_rho()));
+        daemon.set_bot_chat("chat");
+        daemon.hold(Answers::BotCalls);
+        let mut ui = Harness::open(name, daemon.target(), Some(daemon), Projects::default());
+        ui.wait_until("the other session", |window, _, _| {
+            is_visible(window, "session-local-s1")
+        });
+        let older = bot == BotMethods::Missing;
+        ui.act(|window, _| assert_eq!(is_visible(window, "session-local-chat"), older));
+
+        ui.fake().release(Answers::BotCalls);
+        let known = bot == BotMethods::Served;
+        ui.wait_until("the chat", |window, _, _| {
+            let rows = ["bot-local", "session-local-chat"].map(|row| is_visible(window, row));
+            rows == [known, !known]
+        });
+    }
+}
+
+/// The bot heads the sidebar before anyone wrote to it. Its row opens the
+/// private chat, which has no other, and offers no move, pin or delete; its
+/// new name shows wherever the bot does.
+#[test]
+fn the_bots_row_opens_its_chat_and_renames_it() {
+    let mut ui = open_page("bot-row");
+    ui.fake().edit_bot(|bot| *bot = Some(bot_in_rho()));
+    close_dialogs(&mut ui);
+    ui.wait_for_label("bot-local-title", "helper");
+    ui.click("bot-local");
+    ui.wait_for_session("its chat", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    ui.settle();
+    ui.act(|window, _| {
+        let own = SharedString::from(format!("session-local-{id}"));
+        assert!(window.try_find(own).is_none(), "one row alone");
+    });
+
+    ui.act(|window, cx| window.right_click("bot-local", cx));
+    ui.settle();
+    ui.act(|window, _| {
+        for offered in ["Pin", "Settle", "Snooze", "Delete…"] {
+            assert!(window.find_all_by_label(offered).is_empty(), "{offered}");
+        }
+    });
+    click_menu_item(&mut ui, "Rename…");
+    ui.settle();
+    ui.act(|window, cx| window.input("aide", cx));
+    ui.click("bot-add-ok");
+    ui.wait_for_label("bot-local-title", "aide");
+    ui.click("session-menu");
+    click_menu_item(&mut ui, "Rename…");
+    ui.settle();
+    ui.act(|window, cx| window.input("helper", cx));
+    ui.click("bot-add-ok");
+    ui.wait_for_label("bot-local-title", "helper");
+    ui.wait_until("the dialog gone", |window, _, _| {
+        window.try_find("bot-add-ok").is_none()
+    });
+}
+
 /// The private chat shows what the person wrote and what the bot sent or
 /// reacted with. What it did and wrote for itself shows with details alone,
 /// but find finds none of that without them.
@@ -561,6 +678,24 @@ fn the_private_chat_shows_only_what_was_said() {
         // It is the bot's only conversation, and its folder no repository.
         assert!(!offered("open-surface-side-chat") && !offered("open-surface-diff"));
     });
+}
+
+/// The end of a turn in its private chat is told while the person is away,
+/// but only what needs them is counted.
+#[test]
+fn a_turns_end_in_the_private_chat_is_told_but_not_counted() {
+    let (mut ui, id) = open_chat("bot-told");
+    let id = id.as_str();
+    ui.blur();
+    ui.fake().pose(id, Pose::Working);
+    ui.wait_for_label("bot-local-status", "Working");
+    ui.fake().finish(id);
+    ui.wait_for_label("bot-local-status", "Done");
+    let ended = ("helper".to_owned(), "bot-local".to_owned());
+    assert_eq!(told(&mut ui), (0, vec![ended.clone()]));
+    ui.fake().pose(id, Pose::Question("Which one?"));
+    ui.wait_for_label("bot-local-status", "Needs you");
+    assert_eq!(told(&mut ui), (1, vec![ended.clone(), ended]));
 }
 
 /// Its chats have no turn ticks, whatever Settings says, and ask for no tree
@@ -722,6 +857,7 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
         assert!(window.find_all_by_label("Bot").is_empty());
     });
     close_dialogs(&mut ui);
+    ui.act(|window, _| assert!(window.try_find("bot-local").is_none()));
     ui.click("session-local-s1");
     ui.wait_for_session("the session", |session| !session.is_replaying());
     ui.click("session-menu");

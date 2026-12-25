@@ -1362,7 +1362,7 @@ impl Service for Fake {
         if state.triggers.served() {
             features.insert(DaemonFeature::Triggers);
         }
-        if state.bot.methods == BotMethods::Served {
+        if state.bot.methods != BotMethods::Missing {
             features.insert(DaemonFeature::Bot);
         }
         if state.holders == Holders::Named {

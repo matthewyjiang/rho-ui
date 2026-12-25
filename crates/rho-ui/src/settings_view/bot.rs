@@ -9,6 +9,8 @@ mod channel;
 mod pick;
 mod token;
 
+pub(crate) use add::rename as rename_bot;
+
 use std::{collections::HashSet, rc::Rc};
 
 use gpui_kit::assets::IconName as Lucide;
@@ -83,7 +85,11 @@ impl BotFields {
         open: OpenBot,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
-        let changes = cx.observe(&bots, |_, _, cx| cx.notify());
+        let changes = cx.observe(&bots, |this, bots, cx| {
+            // One just added comes in unfolded: who may use it is next.
+            this.bot.unfolded.extend(bots.read(cx).channels_adding());
+            cx.notify();
+        });
         Self {
             bots,
             sidebar: sidebar.clone(),

@@ -512,10 +512,14 @@ impl SessionList {
     /// A search or filter lists each match with its own rank. Active
     /// leads always rank by what the whole family needs from the person.
     pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
-        if !row.lists_by_itself() || row.keeps_to_settings() {
+        if !row.lists_by_itself() {
             return None;
         }
         let grouped = self.is_grouped();
+        // It works in no project to filter by, and its bot always shows.
+        if row.is_channels() && self.query.is_empty() {
+            return None;
+        }
         match row.family {
             Family::Hidden => None,
             Family::Started { .. } if grouped => None,

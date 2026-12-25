@@ -72,7 +72,7 @@ fn works(ui: &mut Harness, id: &str) -> bool {
 
 /// How many sessions the title counts, and each notification so far: its
 /// title and the row a click on it opens. Once a burst's wait is over.
-fn told(ui: &mut Harness) -> (usize, Vec<(String, String)>) {
+pub(super) fn told(ui: &mut Harness) -> (usize, Vec<(String, String)>) {
     ui.cx.advance_clock(Duration::from_secs(2));
     ui.frame();
     let count = ui.cx.update(|cx| ui.app.read(cx).attention_count());

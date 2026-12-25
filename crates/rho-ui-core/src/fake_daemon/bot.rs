@@ -10,7 +10,8 @@ use rho_protocol::{
     BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWritersResponse,
     BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams,
     BotFolder, BotGetParams, BotLevel, BotOpenParams, BotOpenResponse, BotRemoveParams, BotServer,
-    BotService, BotState, BotVisibleChannel, BotWatch, ErrorCode, RpcError, SessionId,
+    BotService, BotSetParams, BotSetResponse, BotState, BotVisibleChannel, BotWatch, ErrorCode,
+    RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -40,6 +41,8 @@ pub enum BotMethods {
     Missing,
     /// It does, and has none until a client adds one or a test edits it.
     Served,
+    /// It does, but can't read it: `rho/bot/get` is refused.
+    Refused,
 }
 
 /// The machine's bot, and who writes in its channels.
@@ -189,6 +192,7 @@ impl BotService for Fake {
         let state = self.lock();
         match state.bot.methods {
             BotMethods::Served => Ok(BotWatch::new(state.bot.state.subscribe())),
+            BotMethods::Refused => Err(failed("The bot's file can't be read.")),
             BotMethods::Missing => Err(RpcError::new(
                 ErrorCode::MethodNotFound,
                 "this daemon keeps no bot",
@@ -205,6 +209,16 @@ impl BotService for Fake {
         let bot = Some(Bot::new(params.name, params.face, None, None));
         state.bot.set(bot.clone());
         Ok(BotState::new(bot, None))
+    }
+
+    async fn set(&self, params: BotSetParams) -> Result<BotSetResponse, RpcError> {
+        self.bot_call().await?;
+        let state = self.lock();
+        let mut bot = state.bot.bot()?;
+        bot.name = params.name.unwrap_or(bot.name);
+        bot.face = params.face.unwrap_or(bot.face);
+        state.bot.set(Some(bot));
+        Ok(BotSetResponse::default())
     }
 
     async fn open(&self, _: BotOpenParams) -> Result<BotOpenResponse, RpcError> {
@@ -358,6 +372,15 @@ impl FakeDaemon {
     /// The machine's bot, as it is now.
     pub fn bot(&self) -> Option<Bot> {
         self.service.lock().bot.now()
+    }
+
+    /// Has the bot's private chat be session `id`, as a test saved it.
+    pub fn set_bot_chat(&self, id: &str) {
+        self.edit_bot(|bot| {
+            if let Some(bot) = bot {
+                bot.chat = Some(SessionId::new(id));
+            }
+        });
     }
 
     /// Changes the bot, as Discord or another client does.

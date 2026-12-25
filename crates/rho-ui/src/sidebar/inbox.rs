@@ -19,6 +19,7 @@ use super::{
     bot_mark, keys::RowId, rail, says_mark, surface, title_line, Clock, SidebarEvent, SidebarView,
     GUTTER_REMS, LINE_REMS, TITLE_REMS,
 };
+use crate::bot_face::face;
 use crate::design::space;
 use crate::machines::MachineId;
 use crate::pr_mark::{dot, mark_label, state_icon};
@@ -263,6 +264,13 @@ impl SidebarView {
             let icon = Icon::new(Lucide::Plug).xsmall().flex_shrink_0();
             let id = format!("{}-client", row.element_id);
             return (named(icon, id, name.clone()), name);
+        }
+        if let Some(of) = row.bot {
+            let id = format!("{}-word", row.element_id);
+            return (
+                named(face(of, rems(LINE_REMS)), id, "Bot".into()),
+                "Bot".into(),
+            );
         }
         if row.in_channel {
             let id = format!("{}-bot-name", row.element_id);

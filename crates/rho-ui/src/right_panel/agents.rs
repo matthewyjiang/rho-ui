@@ -11,7 +11,8 @@
 //! then each workstream over its workers, then its subagents at work, then
 //! the finished workstreams and subagents folded. A lead it
 //! started is a main session with a family of its own: it has one plain
-//! row, which no count, filter or board takes in. A
+//! row, which no count, filter or board takes in. A bot's channels have a
+//! part of their own, which one leaves only while it needs the user. A
 //! row opens its session, as a sidebar row does, and the pull request
 //! number in it opens the session with that pull request showing. A lead
 //! can also filter individual agents or group them by stage on a board,
@@ -52,13 +53,14 @@ impl Stage {
 }
 
 /// A part of the surface, in the order they show: a [`Stage`]'s agents,
-/// a lead's workstreams, or the leads it started.
+/// a lead's workstreams, the leads it started, or a bot's channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
     NeedsYou,
     Workstreams,
     InProgress,
     Leads,
+    Channels,
     Finished,
 }
 
@@ -70,6 +72,7 @@ impl Part {
             Part::Workstreams => "agents-workstreams",
             Part::InProgress => "agents-in-progress",
             Part::Leads => "agents-leads",
+            Part::Channels => "agents-channels",
             Part::Finished => "agents-finished",
         }
     }
@@ -80,6 +83,7 @@ impl Part {
             Part::Workstreams => "Workstreams",
             Part::InProgress => "In progress",
             Part::Leads => "Leads",
+            Part::Channels => "Channels",
             Part::Finished => "Finished",
         }
     }

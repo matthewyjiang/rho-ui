@@ -125,7 +125,7 @@ use crate::{
         OpenSurface, PanelLayout, PanelRequest, ResizeRightPanel, RightPanel, Surface,
         TerminalShortcut, MIN_PANE_REMS,
     },
-    session_list::{DraftRow, LiveSession},
+    session_list::{BotSeat, DraftRow, LiveSession},
     session_search::{self, OpenHit},
     session_view::{under_live, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
@@ -776,6 +776,7 @@ impl RhoApp {
         let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
         let unsaved_files =
             cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
+        let bots = cx.new(|_| Bots::default());
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -784,6 +785,7 @@ impl RhoApp {
                 updates: updates.clone(),
                 projects: projects.clone(),
                 prs: prs.clone(),
+                bots: bots.clone(),
                 unsaved_files: unsaved_files.clone(),
             };
             SidebarView::new(models, sidebar, window, cx)
@@ -816,7 +818,7 @@ impl RhoApp {
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
             triggers: cx.new(|_| Triggers::default()),
-            bots: cx.new(|_| Bots::default()),
+            bots,
             opening_bot: None,
             configured: cx.new(|_| Configured::default()),
             installs,
@@ -1825,6 +1827,16 @@ impl RhoApp {
                     this.open_listed_subagent(id, parent, title.clone(), window, cx);
                 });
             }
+            SidebarEvent::OpenBot(machine, seat) => {
+                self.open_bot_seat(machine, seat, |_, _, _, _| {}, window, cx);
+            }
+            SidebarEvent::BotSettings(machine) => {
+                let start = settings_view::Start::Bot(Some(machine.clone()));
+                self.open_settings_at(start, window, cx);
+            }
+            SidebarEvent::RenameBot(machine) => {
+                settings_view::rename_bot(&self.bots, machine, window, cx);
+            }
             SidebarEvent::Agents(id) => {
                 let agents = PanelRequest::Surface(Surface::Agents);
                 self.open_listed_showing(id, &agents, window, cx);
@@ -1924,7 +1936,7 @@ impl RhoApp {
                 let this = cx.entity().downgrade();
                 Rc::new(move |machine, channel, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.open_bot(machine, channel, window, cx);
+                        this.open_bot(machine, channel, |_, _, _, _| {}, window, cx);
                     });
                 })
             },
@@ -4090,13 +4102,30 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Join, window, cx);
     }
 
+    fn open_bot_seat(
+        &mut self,
+        machine: &MachineId,
+        seat: &BotSeat,
+        then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let channel = match seat {
+            BotSeat::Chat => None,
+            BotSeat::Channel(id) => Some(id.as_str()),
+        };
+        self.open_bot(machine, channel, then, window, cx);
+    }
+
     /// Opens the private chat of `machine`'s bot, or the session that answers
-    /// in its `channel`, which the daemon starts if there is none yet,
-    /// unless the user opens something else meanwhile.
+    /// in its `channel`, which the daemon starts if there is none yet, and
+    /// does `then` with that session on screen, unless the user opens
+    /// something else meanwhile.
     fn open_bot(
         &mut self,
         machine: &MachineId,
         channel: Option<&str>,
+        then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -4128,7 +4157,11 @@ impl RhoApp {
                         });
                     }
                     let id = SessionKey::new(machine, id);
-                    this.open_session(id, folder, None, Kind::Session, window, cx);
+                    this.open_session(id.clone(), folder, None, Kind::Session, window, cx);
+                    // A connection lost since leaves another on screen.
+                    if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == id) {
+                        then(this, &id, window, cx);
+                    }
                 }
                 Err(error) => failure::tell(failed, error.to_string(), window, cx),
             });
@@ -4288,7 +4321,8 @@ impl RhoApp {
     }
 
     /// Opens `id` as its row would, synchronously switching the pane and panel
-    /// before a caller opens a tab or a subagent under it.
+    /// before a caller opens a tab or a subagent under it, unless it opens
+    /// through its machine's bot ([`Self::bot_seat`]).
     fn open_listed(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(row) = self
             .sidebar
@@ -4298,7 +4332,9 @@ impl RhoApp {
         else {
             return;
         };
-        if let Some(parent) = row.subagent_of() {
+        if let Some(seat) = row.opens_through_bot().cloned() {
+            self.open_bot_seat(&id.machine, &seat, |_, _, _, _| {}, window, cx);
+        } else if let Some(parent) = row.subagent_of() {
             let parent = parent.clone();
             let title = row.title().into();
             self.open_listed_subagent(id, &parent, title, window, cx);
@@ -4314,6 +4350,13 @@ impl RhoApp {
         }
     }
 
+    /// Where a bot speaks in listed session `id`, if it opens only through
+    /// that, which the daemon answers later.
+    fn bot_seat(&self, id: &SessionKey, cx: &App) -> Option<BotSeat> {
+        let row = self.sidebar.read(cx).row(id)?;
+        row.opens_through_bot().cloned()
+    }
+
     /// Opens listed session `id` from the one on screen, with `request`
     /// showing in its panel.
     fn open_listed_showing(
@@ -4323,6 +4366,16 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(seat) = self.bot_seat(id, cx) {
+            let request = request.clone();
+            return self.open_bot_seat(
+                &id.machine,
+                &seat,
+                move |this, _, window, cx| this.show_panel(&request, window, cx),
+                window,
+                cx,
+            );
+        }
         self.open_from_screen(id, window, cx, |this, window, cx| {
             this.open_listed(id, window, cx);
         });
@@ -4344,6 +4397,22 @@ impl RhoApp {
         cx: &mut Context<'_, Self>,
     ) {
         if self.opened(parent).is_none() {
+            if let Some(seat) = self.bot_seat(parent, cx) {
+                let (id, asked) = (id.id.clone(), parent.clone());
+                return self.open_bot_seat(
+                    &parent.machine,
+                    &seat,
+                    move |this, now, window, cx| {
+                        // Another session may answer there now.
+                        let open = this.opened(now).filter(|_| *now == asked);
+                        if let Some(view) = open.map(|open| open.view.clone()) {
+                            this.open_subagent(&view, id, title, window, cx);
+                        }
+                    },
+                    window,
+                    cx,
+                );
+            }
             self.open_listed(parent, window, cx);
         }
         let Some(view) = self.opened(parent).map(|open| open.view.clone()) else {
@@ -5042,7 +5111,7 @@ impl RhoApp {
                 this.open_settings_at(settings_view::Start::HookTrust, window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenBotSettings, window, cx| {
-                this.open_settings_at(settings_view::Start::Bot, window, cx);
+                this.open_settings_at(settings_view::Start::Bot(None), window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

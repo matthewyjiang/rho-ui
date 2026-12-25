@@ -20,8 +20,8 @@ use std::{
     sync::Arc,
 };
 
-use super::{Activity, Ended, Family, FamilyMarks, Parent, Row, SessionList, Shelf, UNTITLED};
-use crate::{Child, DaemonId, Kind, LastTurn, MachineId, SessionAddress, SessionKey};
+use super::{Parent, Row, SessionList, Shelf};
+use crate::{Child, DaemonId, MachineId, SessionAddress, SessionKey};
 
 /// A session of another machine that a session or an outside agent of the
 /// starting machine started, as that machine's daemon last heard of it
@@ -326,33 +326,10 @@ fn holder_row(key: SessionKey, name: &Arc<str>, newest: &RemoteSession) -> Row {
 /// `remote`: idle, unsaved, so it offers no move, untitled and under none.
 fn heard_row(id: SessionKey, element_id: Arc<str>, remote: &RemoteSession) -> Row {
     Row {
-        element_id,
-        parent: None,
-        parent_address: None,
-        started_by: None,
-        holder: None,
-        heard: None,
-        id,
-        title: None,
-        placeholder: UNTITLED,
         cwd: remote.cwd.clone(),
         workspace: remote.workspace,
-        added: Vec::new(),
         updated: remote.updated,
-        activity: Activity::Idle,
-        mark: None,
-        shelf: Shelf::Active,
-        saved: false,
-        pinned: None,
-        ended: Ended::Nothing,
-        last_turn: LastTurn::default(),
-        watching: false,
-        in_channel: false,
-        family: Family::Top(FamilyMarks::default()),
-        apart: None,
-        kind: Kind::Session,
-        runtime: None,
-        asks: Vec::new(),
+        ..Row::bare(id, element_id)
     }
 }
 
@@ -363,7 +340,7 @@ mod tests {
         tests::{rebuild, saved, shown},
         Filter, Part, SavedSession,
     };
-    use crate::MachineStarter;
+    use crate::{Kind, MachineStarter};
 
     /// The workstation, where the lead runs, and the mac, where it started
     /// a worker.

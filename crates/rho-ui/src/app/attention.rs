@@ -75,10 +75,13 @@ fn calls_as<'a>(sidebar: &'a SidebarView, id: &SessionKey, call: Call) -> Option
 }
 
 /// How many main sessions want the user, for themselves or for one under
-/// them.
+/// them. The end of a turn in a bot's private chat calls but doesn't count.
 fn count(sidebar: &SidebarView) -> usize {
-    let wants =
-        |row: &Row| row.shelf == Shelf::Active && !row.away() && Look::at(row).wants().is_some();
+    let wants = |row: &Row| {
+        let call = Look::at(row).wants();
+        let counts = call.is_some_and(|call| call == Call::NeedsYou || row.bot.is_none());
+        counts && row.shelf == Shelf::Active && !row.away()
+    };
     sidebar.list().main_sessions_of(wants).len()
 }
 

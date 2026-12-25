@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use rho_protocol::{
     methods, Bot, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
     BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams, BotLevel,
-    BotOpenParams, BotRemoveParams, BotVisibleChannel, DaemonFeature, SecretValue,
+    BotOpenParams, BotRemoveParams, BotSetParams, BotVisibleChannel, DaemonFeature, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -69,6 +69,18 @@ impl Daemon {
     pub async fn add_bot(&self, name: String, face: BotFace) -> Result<(), DaemonError> {
         self.client
             .request::<methods::BotAdd>(&BotAddParams::new(name, face))
+            .await?;
+        Ok(())
+    }
+
+    /// Names the machine's bot anew in Rho.
+    ///
+    /// # Errors
+    ///
+    /// Fails if it has none, or the connection is gone.
+    pub async fn rename_bot(&self, name: String) -> Result<(), DaemonError> {
+        self.client
+            .request::<methods::BotSet>(&BotSetParams::new(Some(name), None))
             .await?;
         Ok(())
     }

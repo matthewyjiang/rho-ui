@@ -155,6 +155,23 @@ impl Bots {
             .any(|entry| !matches!(entry.listing, Listing::TooOld))
     }
 
+    /// Each machine of which it is known whether it has a bot, and that.
+    pub(crate) fn known(&self) -> impl Iterator<Item = (&MachineId, Option<&Bot>)> {
+        self.machines
+            .iter()
+            .filter_map(|entry| match &entry.listing {
+                Listing::Read(bot) => Some((&entry.id, bot.as_ref())),
+                Listing::TooOld => Some((&entry.id, None)),
+                Listing::Reading | Listing::Failed(_) => None,
+            })
+    }
+
+    /// Each machine asked for its bot, with no answer yet.
+    pub(crate) fn asked(&self) -> impl Iterator<Item = &MachineId> {
+        let asked = (self.machines.iter()).filter(|it| matches!(it.listing, Listing::Reading));
+        asked.map(|entry| &entry.id)
+    }
+
     /// `machine`'s bot, where it is known to have one.
     pub(crate) fn bot(&self, machine: &MachineId) -> Option<&Bot> {
         match self.listing(machine) {
@@ -206,6 +223,14 @@ impl Bots {
                 BotChannelChange::Level { account: of, level } if of == account => Some(*level),
                 _ => None,
             })
+    }
+
+    /// The channels being added, by machine and id.
+    pub(crate) fn channels_adding(&self) -> impl Iterator<Item = (MachineId, String)> + '_ {
+        self.machines.iter().flat_map(|entry| {
+            let adding = (entry.asked.iter()).filter(|(_, asked)| *asked == BotChannelChange::Add);
+            adding.map(|(channel, _)| (entry.id.clone(), channel.clone()))
+        })
     }
 
     fn asked_of<'a>(

@@ -23,6 +23,7 @@ use crate::{
     design::{Touch as _, CHROME},
     menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
+    settings_view::rename_bot,
 };
 
 impl SessionView {
@@ -110,8 +111,8 @@ impl SessionView {
     }
 }
 
-/// The menu of a bot's session: whether it shows `details`, the bot's page
-/// in Settings, and the `surfaces` it has something in.
+/// The menu of a bot's session: whether it shows `details`, the bot's name
+/// and its page in Settings, and the `surfaces` it has something in.
 fn bot_items(
     menu: PopupMenu,
     view: &WeakEntity<SessionView>,
@@ -131,6 +132,18 @@ fn bot_items(
                     });
                 }),
         )
+        .item(PopupMenuItem::new("Rename…").on_click({
+            let of = view.clone();
+            move |_, window, cx| {
+                let asked = of.upgrade().and_then(|view| {
+                    let view = view.read(cx);
+                    Some((view.bot.bots.as_ref()?.0.clone(), view.key().machine))
+                });
+                if let Some((bots, machine)) = asked {
+                    rename_bot(&bots, &machine, window, cx);
+                }
+            }
+        }))
         .item(
             PopupMenuItem::new("Bot settings").on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(crate::OpenBotSettings), cx);
