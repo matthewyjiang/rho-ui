@@ -167,6 +167,37 @@ fn assert_opened(ui: &mut Harness, what: &str, field: Option<&'static str>) {
     });
 }
 
+/// The box the user types in shows as a keyboard leaves its request a strip:
+/// one that opens there, and one tapped before the keyboard rose.
+#[test]
+fn a_requests_box_is_in_view_while_typed_in() {
+    let mut ui = start("phone-low-secret");
+    scale_window(&mut ui, 100, STRIP);
+    ui.send("secret");
+    assert_in_view(&mut ui, "secret-value");
+
+    let mut ui = start("phone-low-reason");
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.send("list the files");
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-text")
+    });
+    tap(&mut ui, &"input-text".into());
+    scale_window(&mut ui, 100, STRIP);
+    assert_in_view(&mut ui, "input-text");
+}
+
+#[track_caller]
+fn assert_in_view(ui: &mut Harness, field: &'static str) {
+    ui.settle();
+    ui.shot("typing");
+    let (at, middle) = (ui.bounds_of(field), ui.bounds_of("input-card-body"));
+    assert!(
+        middle.top() <= at.top() && at.bottom() <= middle.bottom(),
+        "{field} at {at:?} is out of {middle:?}"
+    );
+}
+
 /// The composer keeps its room while one of its menus has the keyboard, also
 /// with find open, and its text keeps its own beside a long model name.
 #[test]
