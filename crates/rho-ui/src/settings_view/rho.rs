@@ -797,7 +797,7 @@ impl SettingsView {
         let takes_no_cap = settings.takes_no_cap(&spec.key);
         let can_be_automatic = settings.can_be_automatic(&spec.key);
         let view = self.rho.view.clone();
-        Some(Box::new(move |options, window, cx| {
+        Some(Box::new(move |options, _, cx| {
             let uncapped = setting.has_no_cap(cx);
             let input = NumberInput::new(&state)
                 .accessibility_label(label.clone())
@@ -831,29 +831,23 @@ impl SettingsView {
             });
             let reset = (can_be_automatic && setting.is_set(cx))
                 .then(|| reset_button(&label, view.clone(), setting.clone()));
-            let control = match column {
+            match column {
                 Some(width) => v_flex()
                     .w(rems(width))
                     .gap(space::PART)
                     .child(field.w_full())
-                    .children(no_cap),
+                    .children(no_cap)
+                    .children(reset)
+                    .into_any_element(),
                 None => h_flex()
                     .w(rems(CONTROL_REMS))
                     .max_w_full()
                     .gap(space::GROUP)
                     .child(field.flex_1().min_w_0())
-                    .children(no_cap),
-            };
-            // The box stays where it is as the button comes and goes.
-            h_flex()
-                .max_w_full()
-                .gap(space::SIBLING)
-                .when(Room::of(window) == Room::Sides, |row| {
-                    row.flex_row_reverse()
-                })
-                .child(control)
-                .children(reset)
-                .into_any_element()
+                    .children(no_cap)
+                    .children(reset)
+                    .into_any_element(),
+            }
         }))
     }
 
