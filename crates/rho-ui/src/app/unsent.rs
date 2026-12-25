@@ -79,7 +79,8 @@ impl RhoApp {
             if view.is_side() {
                 continue;
             }
-            match (view.unsent(cx), unsaved(open, cx)) {
+            let (message, inputs) = (view.unsent(cx), view.unsent_inputs());
+            match (message, unsaved(open, cx)) {
                 (Some(message), Some((id, draft))) => {
                     let whose = Whose::Draft {
                         id: id.clone(),
@@ -88,16 +89,19 @@ impl RhoApp {
                     };
                     kept.put(whose, message);
                 }
-                (Some(message), None) => {
+                (None, Some((id, _))) => kept.remove(&Owner::Draft(id.clone())),
+                (None, None) if inputs.is_empty() => {
+                    kept.remove(&Owner::Session(open.id.clone()));
+                }
+                (message, None) => {
                     let daemon = view.daemon().info().identity();
                     let whose = Whose::Session {
                         key: open.id.clone(),
                         daemon: daemon.map(|daemon| daemon.id.clone()),
+                        inputs,
                     };
-                    kept.put(whose, message);
+                    kept.put(whose, message.unwrap_or_default());
                 }
-                (None, Some((id, _))) => kept.remove(&Owner::Draft(id.clone())),
-                (None, None) => kept.remove(&Owner::Session(open.id.clone())),
             }
         }
         let (drafts, sessions) = (&self.drafts, &self.sessions);
@@ -200,8 +204,8 @@ impl RhoApp {
             .collect()
     }
 
-    /// Puts back in `view`, the session `id` opened anew, what was typed
-    /// there and not sent.
+    /// Puts back in `view`, the session `id` opened anew, what was typed and
+    /// entered there and not sent.
     pub(super) fn put_back_unsent(
         &mut self,
         id: &SessionKey,
@@ -209,13 +213,12 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(message) = self.unsent.kept.session(id) {
-            view.update(cx, |view, cx| view.put_back(message, window, cx));
+        if let Some(kept) = self.unsent.kept.session(id) {
+            view.update(cx, |view, cx| view.put_back(kept, window, cx));
         }
     }
 
-    /// Forgets what was typed in session `id`: it was deleted, or its
-    /// message moved to a draft.
+    /// Forgets what was typed and entered in session `id`, which was deleted.
     pub(super) fn forget_unsent(&mut self, id: &SessionKey) {
         self.unsent.kept.remove(&Owner::Session(id.clone()));
     }

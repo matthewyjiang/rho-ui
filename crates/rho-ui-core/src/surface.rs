@@ -15,6 +15,7 @@ mod build;
 mod field;
 mod store;
 mod tree;
+mod unsent;
 
 pub use a2ui::{Action, Pointer, Severity};
 pub use field::{FieldKind, Moment, Problem};
@@ -25,6 +26,9 @@ pub use tree::{
     MediaKind, Modal, Node, Placeholder, Slider, SliderRange, Stack, SurfaceTree, Tab, Tabs,
     Target, Text, TextStyle,
 };
+pub use unsent::Entered;
 
 #[cfg(all(test, feature = "test-support"))]
 mod tests;
+#[cfg(test)]
+mod unsent_tests;

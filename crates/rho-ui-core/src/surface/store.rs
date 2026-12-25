@@ -7,6 +7,9 @@
 //! followed again from its cursor or a saved entry keeps its store; one the
 //! daemon replays whole ([`crate::Continuity::Replaced`] keeping nothing)
 //! gets a new store, and the replay shows every call again, in order.
+//!
+//! It also keeps what the user entered and hasn't sent, for a view that gives
+//! it to the next store ([`SurfaceStore::put_back`]); see [`super::unsent`].
 
 use std::{
     collections::{BTreeSet, HashMap},
@@ -24,7 +27,8 @@ use serde_json::Value;
 
 use super::{
     build,
-    tree::{SurfaceTree, Target},
+    tree::{overlap, SurfaceTree, Target},
+    unsent::{Agent, Controls, Entered, Unsent},
 };
 
 /// Now, as the std `SystemTime` a2ui takes. std's own `now` panics in a
@@ -61,6 +65,9 @@ impl SurfaceRef {
 pub struct PlacedSurface {
     pub(crate) shown: SurfaceRef,
     pub(crate) messages: Vec<Value>,
+    /// Whether the daemon may have sent these in place of the call's own, to
+    /// bring whole a surface that a replay cut short left out.
+    pub(crate) may_be_whole: bool,
 }
 
 impl PlacedSurface {
@@ -78,6 +85,8 @@ pub struct SurfaceAction {
     pub(crate) shown: SurfaceRef,
     pub(crate) action: Value,
     pub(crate) data_model: Option<Value>,
+    /// What the user entered that it carries, by place.
+    pub(crate) carried: Vec<(Pointer, Value)>,
 }
 
 impl SurfaceAction {
@@ -105,7 +114,7 @@ pub struct Acted {
 pub struct SurfaceStore {
     /// Made for the first surface shown: most sessions show none, and the
     /// first one made compiles the catalogs' schemas on the UI's thread.
-    pub(super) processor: Option<MessageProcessor>,
+    pub(super) processors: Option<Processors>,
     /// The latest call that showed each surface: the one whose entry it is
     /// drawn under.
     drawn_under: HashMap<String, String>,
@@ -117,28 +126,55 @@ pub struct SurfaceStore {
     refused: HashMap<String, Vec<String>>,
     /// The surfaces that changed since [`Self::take_changed`].
     changed: BTreeSet<String>,
+    unsent: Unsent,
+    /// The surfaces shown or given values since [`Self::settle`].
+    unsettled: BTreeSet<String>,
+}
+
+/// The surfaces of the session's calls.
+#[derive(Debug)]
+pub(super) struct Processors {
+    /// As they are drawn, with what the user entered.
+    drawn: MessageProcessor,
+    /// As the agent alone made them.
+    agent: MessageProcessor,
+}
+
+impl Processors {
+    fn new() -> Self {
+        let processor = || {
+            let mut processor = MessageProcessor::new(Validation::Skip);
+            processor
+                .add_catalog(Catalog::basic().clone(), Functions::basic())
+                .expect("the basic catalog compiles");
+            processor
+                .add_catalog(Catalog::rho().clone(), Functions::new())
+                .expect("the Rho catalog compiles");
+            processor
+        };
+        Self {
+            drawn: processor(),
+            agent: processor(),
+        }
+    }
 }
 
 impl SurfaceStore {
-    fn new_processor() -> MessageProcessor {
-        let mut processor = MessageProcessor::new(Validation::Skip);
-        processor
-            .add_catalog(Catalog::basic().clone(), Functions::basic())
-            .expect("the basic catalog compiles");
-        processor
-            .add_catalog(Catalog::rho().clone(), Functions::new())
-            .expect("the Rho catalog compiles");
-        processor
-    }
-
     /// Applies the messages of `placed`, whose call draws the surface from
     /// now on, current again if it was stale.
     pub fn show(&mut self, placed: PlacedSurface) {
-        let PlacedSurface { shown, messages } = placed;
-        let processed = self
-            .processor
-            .get_or_insert_with(Self::new_processor)
-            .process(&Value::Array(messages));
+        let PlacedSurface {
+            shown,
+            messages,
+            may_be_whole,
+        } = placed;
+        self.unsent
+            .shown(&shown.surface, &shown.call, &messages, may_be_whole);
+        self.unsettled.insert(shown.surface.clone());
+        let processors = self.processors.get_or_insert_with(Processors::new);
+        let messages = Value::Array(messages);
+        let _ = processors.agent.process(&messages);
+        let processed = processors.drawn.process(&messages);
         for change in &processed.changes {
             let (Change::SurfaceCreated { surface }
             | Change::SurfaceDeleted { surface }
@@ -172,10 +208,8 @@ impl SurfaceStore {
     /// The call whose entry `surface` is drawn under, while it exists or
     /// says why it can't be shown.
     pub fn drawn_under(&self, surface: &str) -> Option<&str> {
-        let exists = self
-            .processor
-            .as_ref()
-            .is_some_and(|processor| processor.surface(surface).is_some());
+        let exists = (self.processors.as_ref())
+            .is_some_and(|processors| processors.drawn.surface(surface).is_some());
         let shows = exists || self.refused.contains_key(surface);
         self.drawn_under
             .get(surface)
@@ -191,7 +225,7 @@ impl SurfaceStore {
     /// `surface` as it stands, or `None` when there is no such surface or
     /// it has no `root` yet.
     pub fn tree(&self, surface: &str) -> Option<SurfaceTree> {
-        build::build(self.processor.as_ref()?, surface)
+        build::build(&self.processors.as_ref()?.drawn, surface)
     }
 
     /// What the daemon said when it refused an action on `surface`, which
@@ -212,15 +246,136 @@ impl SurfaceStore {
     }
 
     /// Writes what the user entered at `binding`, as a two-way binding
-    /// does. A write the data model refuses, as one through a value that
-    /// is not a container, changes nothing.
+    /// does, and keeps it as unsent, unless it is a password
+    /// ([`Self::keeps`]). A write the data model refuses, as one through a
+    /// value that is not a container, changes nothing.
     pub fn write(&mut self, surface: &str, binding: &Pointer, value: Value) {
-        let processor = self.processor.as_mut();
-        if let Some(model) = processor.and_then(|processor| processor.surface_mut(surface)) {
-            if model.set_data(binding, value).is_ok() {
-                self.changed.insert(surface.to_owned());
-            }
+        let Some(processors) = &mut self.processors else {
+            return;
+        };
+        let Some(model) = processors.drawn.surface_mut(surface) else {
+            return;
+        };
+        if model.set_data(binding, value.clone()).is_err() {
+            return;
         }
+        self.changed.insert(surface.to_owned());
+        let tree = build::build(&processors.drawn, surface);
+        let agents = build::build(&processors.agent, surface);
+        if let Some(agent) = Agent::of(&processors.agent, surface, agents.as_ref()) {
+            self.unsent
+                .enter(surface, binding, value, &agent, tree.as_ref());
+        }
+        // Amid a replay, the surface may lack what the other values need.
+        if !self.unsettled.contains(surface) {
+            self.settle_surface(surface, tree, agents.as_ref());
+        }
+    }
+
+    /// All of `surface`'s data.
+    #[cfg(test)]
+    pub(super) fn data(&self, surface: &str) -> Option<&Value> {
+        let drawn = &self.processors.as_ref()?.drawn;
+        drawn.surface(surface)?.data().get(&Pointer::root())
+    }
+
+    /// Whether what the user entered at `place` of `surface` is kept as
+    /// unsent.
+    pub fn keeps(&self, surface: &str, place: &Pointer) -> bool {
+        self.unsent.keeps(surface, place)
+    }
+
+    /// What the user entered and hasn't sent, for the app to save, and what
+    /// the session took ([`Entered::is_taken`]).
+    pub fn entered(&self) -> impl Iterator<Item = &Entered> {
+        self.unsent.all()
+    }
+
+    /// Takes what the store before this one kept, for [`Self::settle`] to
+    /// write into the surfaces once they are there. Anything entered here
+    /// since stands.
+    pub fn put_back(&mut self, entered: impl IntoIterator<Item = Entered>) {
+        for entered in entered {
+            self.unsettled.insert(self.unsent.put_back(entered));
+        }
+    }
+
+    /// The surfaces shown so far are complete: no replay is under way. Puts
+    /// back what the user entered before they were built, and drops what is
+    /// out of date. Call it once a replay, a page of older history or a live
+    /// call is in, not amid it. A surface that isn't shown yet keeps its
+    /// values for when it is.
+    ///
+    /// An app that never calls it gets no value back into a surface, and
+    /// [`Self::entered`] can hold values that are out of date. The surfaces
+    /// are the same as with no values kept.
+    pub fn settle(&mut self) {
+        for surface in std::mem::take(&mut self.unsettled) {
+            let Some(processors) =
+                (self.processors.as_ref()).filter(|_| self.unsent.can_settle(&surface))
+            else {
+                continue;
+            };
+            let tree = build::build(&processors.drawn, &surface);
+            let agents = build::build(&processors.agent, &surface);
+            self.settle_surface(&surface, tree, agents.as_ref());
+        }
+    }
+
+    /// `tree` is `surface` as it stands, `agents` as the agent alone made it.
+    fn settle_surface(
+        &mut self,
+        surface: &str,
+        mut tree: Option<SurfaceTree>,
+        agents: Option<&SurfaceTree>,
+    ) {
+        let Some(processors) =
+            (self.processors.as_mut()).filter(|_| self.unsent.can_settle(surface))
+        else {
+            return;
+        };
+        let (Some(shown), Some(agent)) = (
+            processors.drawn.surface(surface),
+            Agent::of(&processors.agent, surface, agents),
+        ) else {
+            self.unsent.forget_all(surface);
+            return;
+        };
+        self.unsent.forget_rewritten(surface, &agent, shown.data());
+        // One value can bring up the control of another, or more of its
+        // choices. Each round writes one. None undoes another's: no value is for
+        // a part of another's, and controls that share a place show the same.
+        let rounds = self.unsent.all().count();
+        for _ in 0..=rounds {
+            let controls = tree.as_ref().and_then(Controls::read);
+            let (Some(controls), Some(shown)) = (controls, processors.drawn.surface_mut(surface))
+            else {
+                self.unsent.forget_all(surface);
+                return;
+            };
+            let missing = (self.unsent).missing(surface, &controls, &agent, shown.data());
+            let written =
+                missing.is_some_and(|(place, value)| shown.set_data(&place, value).is_ok());
+            if !written {
+                self.unsent.settle(surface, &controls, &agent);
+                return;
+            }
+            self.changed.insert(surface.to_owned());
+            tree = build::build(&processors.drawn, surface);
+        }
+    }
+
+    /// The session took `action`, so what it carried isn't unsent any more,
+    /// unless the user entered something else there meanwhile.
+    pub fn taken(&mut self, action: &SurfaceAction) {
+        self.unsent.taken(action.surface(), &action.carried);
+    }
+
+    /// Forgets what the session took, but where `held` says that its control
+    /// still shows it as sent, by surface and place. The surfaces keep it
+    /// until they are built again.
+    pub fn forget_taken(&mut self, held: impl Fn(&str, &Pointer) -> bool) {
+        self.unsent.forget_taken(held);
     }
 
     /// Runs `action` of `target`, which the user just activated. An event
@@ -236,9 +391,9 @@ impl SurfaceStore {
             at: now(),
         };
         let Some(dispatched) = self
-            .processor
+            .processors
             .as_mut()
-            .and_then(|processor| processor.dispatch_action(&interaction, action))
+            .and_then(|processors| processors.drawn.dispatch_action(&interaction, action))
         else {
             return Acted::default();
         };
@@ -247,6 +402,9 @@ impl SurfaceStore {
             call: self.drawn_under(surface).unwrap_or_default().to_owned(),
             surface: surface.to_owned(),
         };
+        let whole = dispatched.data_model.is_some();
+        let mut sends = Vec::new();
+        build::sends(action, &target.scope, &mut sends);
         let mut acted = Acted::default();
         for message in &dispatched.outbound {
             match message {
@@ -255,6 +413,9 @@ impl SurfaceStore {
                         shown: shown.clone(),
                         action: message.to_json(),
                         data_model: dispatched.data_model.clone(),
+                        carried: self.unsent.carried(surface, |place| {
+                            whole || sends.iter().any(|sent| overlap(sent, place))
+                        }),
                     });
                 }
                 RendererMessage::Error(error) => acted.error = Some(error.message().to_owned()),

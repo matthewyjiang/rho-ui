@@ -69,11 +69,12 @@ impl RhoApp {
         }) else {
             return;
         };
-        let id = old.id.clone();
+        let (id, old) = (old.id.clone(), old.view.clone());
+        self.save_unsent(cx);
         let family: Vec<_> = self
             .sessions
             .iter()
-            .filter(|open| open.view == old.view || open.view.read(cx).descends_from(&old.view, cx))
+            .filter(|open| open.view == old || open.view.read(cx).descends_from(&old, cx))
             .map(|open| open.view.clone())
             .collect();
         // Return unsent side questions before taking their parent's composer.
@@ -101,7 +102,7 @@ impl RhoApp {
         self.forget_session(&id, window, cx);
         // Once dropped: a save while a session is open keeps its message.
         for typed_in in &moved {
-            self.forget_unsent(typed_in);
+            self.unsent.kept.remove_message(typed_in);
         }
         self.panel.update(cx, |panel, _| panel.retire(&family));
         self.sidebar
