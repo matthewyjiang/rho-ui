@@ -275,6 +275,12 @@ impl AgentSettings {
         })
     }
 
+    /// How setting `key` read when Rho had no value for it, whatever is set
+    /// now: Rho names a number once one that goes with it is set.
+    pub(crate) fn no_value_text(&self, key: &SettingKey) -> &'static str {
+        unset_text(key, &self.automatic, |_| false)
+    }
+
     /// Whether number setting `key` has no cap now, so no number either.
     pub fn has_no_cap(&self, key: &SettingKey) -> bool {
         self.takes_no_cap(key) && self.value(key) == Some(&no_cap())

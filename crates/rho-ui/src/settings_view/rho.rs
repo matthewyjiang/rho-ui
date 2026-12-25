@@ -805,7 +805,7 @@ impl SettingsView {
                 .disabled(uncapped)
                 .w_full();
             // A unit goes with a number, not with the word instead of one.
-            let says_word = state.read(cx).value().is_empty() && !setting.unset(cx).is_empty();
+            let says_word = can_be_automatic && state.read(cx).value().is_empty();
             let input = match unit.filter(|_| !says_word) {
                 Some(unit) => input.suffix(unit),
                 None => input,

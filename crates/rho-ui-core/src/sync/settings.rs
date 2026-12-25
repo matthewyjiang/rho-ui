@@ -147,11 +147,12 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     if from == to {
         return None;
     }
-    // Rho chose both, and copying one would pin it.
-    let sides = [&source.settings, &target.settings];
-    if sides.iter().any(|side| side.can_be_automatic(key))
-        && !sides.iter().any(|side| side.is_set(key))
-    {
+    // Nobody chose either, and copying Rho's own choice would pin it. A
+    // target that doesn't choose needs the number that goes with one set.
+    let nobody_set = !source.settings.is_set(key) && !target.settings.is_set(key);
+    let is_automatic = target.settings.can_be_automatic(key)
+        || source.settings.can_be_automatic(key) && from.is_none();
+    if nobody_set && is_automatic {
         return None;
     }
     let after = Held {
@@ -227,7 +228,7 @@ fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &Side) -> Resu
 /// it.
 fn shown(value: Option<&SettingValue>, spec: &SettingSpec, side: &Side) -> String {
     let Some(value) = value else {
-        return side.settings.unset_text(&spec.key).to_owned();
+        return side.settings.no_value_text(&spec.key).to_owned();
     };
     match (value, &spec.kind) {
         (SettingValue::Bool(on), _) => if *on { "On" } else { "Off" }.to_owned(),
@@ -293,6 +294,9 @@ pub(super) fn revert_row(
         return RevertRow::blocked(item, [not_set(), not_set()], not_set(), why);
     };
     let now = held(target, key);
+    // Rho's own number follows the settings that go with it: no one's edit.
+    let is_automatic = target.settings.can_be_automatic(key) && !after.set && !now.set;
+    let after = if is_automatic { &now } else { after };
     let values = [
         before.value.as_ref(),
         after.value.as_ref(),
