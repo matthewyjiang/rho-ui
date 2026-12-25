@@ -1882,7 +1882,16 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let trust = hook_trust::of(&params.environment, state.config.hook_trust());
+        let folderless = state.folderless.contains(params.session.as_str());
         let session = state.session(&params.session)?;
+        // As rho refuses to load it.
+        let loaded = session.publishers.iter().any(|client| !client.is_gone());
+        if folderless && !loaded {
+            return Err(RpcError::new(
+                ErrorCode::SessionOpenFailed,
+                "its workspace is no longer an accessible directory",
+            ));
+        }
         // As rho refuses it.
         if session.jobs.is_run() && session.turn.is_some() {
             return Err(RpcError::new(

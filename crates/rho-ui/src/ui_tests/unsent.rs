@@ -248,22 +248,7 @@ fn text_typed_in_a_session_deleted_elsewhere_is_forgotten() {
         is_visible(window, "session-local-old")
     });
     assert_eq!(kept(&ui, "old").as_deref(), Some("list files"));
-    let (target, deleted) = (ui.target.clone(), Rc::new(Cell::new(false)));
-    let done = Rc::clone(&deleted);
-    ui.cx.update(|cx| {
-        cx.spawn(async move |_| {
-            let (daemon, _events) = Daemon::connect(target)
-                .await
-                .expect("the other client connects");
-            daemon
-                .delete_session(&SessionId::from("old"))
-                .await
-                .expect("the other client deletes it");
-            done.set(true);
-        })
-        .detach();
-    });
-    ui.wait_until("the session deleted", |_, _, _| deleted.get());
+    delete_elsewhere(&mut ui, "old");
     ui.fake().take_folder("away");
     let mut ui = ui.reopen("unsent-deleted-back");
     wait_for_kept(&mut ui, "old", None);

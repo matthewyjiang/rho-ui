@@ -575,6 +575,9 @@ enum Standing {
 enum Selection {
     /// Takes part in it, which loads it in the daemon.
     Join,
+    /// Joins it unasked, as its page reloaded: see
+    /// [`RhoApp::reopen_unlisted`].
+    Rejoin,
     /// Shows its history, and starts nothing.
     Replay,
 }
@@ -607,6 +610,8 @@ struct OpenSession {
 struct FollowAttempt {
     id: SessionKey,
     epoch: u64,
+    /// The app opened it by itself ([`Selection::Rejoin`]).
+    unasked: bool,
     token: Rc<()>,
 }
 
@@ -1255,6 +1260,8 @@ impl RhoApp {
                 workspaces.connected(machine, daemon, cx);
             }
         });
+        // Early, as those above.
+        self.reopen_unlisted(machine, window, cx);
         self.find_projects(machine, cx);
         self.find_scratch_root(machine, cx);
         self.onboarding.update(cx, |onboarding, cx| {
@@ -2178,6 +2185,7 @@ impl RhoApp {
         let attempt = FollowAttempt {
             id: id.clone(),
             epoch,
+            unasked: false,
             token: Rc::clone(&open.follow),
         };
         let id = id.clone();
@@ -2240,6 +2248,12 @@ impl RhoApp {
             return;
         };
         let id = &attempt.id;
+        if let Err(error @ (DaemonError::SessionMissing(_) | DaemonError::Refused(_))) = &attached {
+            if attempt.unasked && open.view.read(cx).unsent(cx).is_none() {
+                self.reopen_refused(attempt, daemon, error, window, cx);
+                return;
+            }
+        }
         if attached.is_err()
             && open.view.read(cx).untouched_replay(cx)
             && !self
@@ -4099,7 +4113,7 @@ impl RhoApp {
                 workspace,
                 &machines,
                 match selection {
-                    Selection::Join => Initial::Attach,
+                    Selection::Join | Selection::Rejoin => Initial::Attach,
                     Selection::Replay => Initial::Replay,
                 },
                 window,
@@ -4126,6 +4140,7 @@ impl RhoApp {
         let attempt = FollowAttempt {
             id: id.clone(),
             epoch,
+            unasked: selection == Selection::Rejoin,
             token: Rc::clone(&open.follow),
         };
         if fresh {
@@ -4135,7 +4150,7 @@ impl RhoApp {
 
         cx.spawn_in(window, async move |this, cx| {
             let attached = match selection {
-                Selection::Join => daemon.attach(&id.id, None).await,
+                Selection::Join | Selection::Rejoin => daemon.attach(&id.id, None).await,
                 Selection::Replay => daemon.observe(&id.id, None).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
