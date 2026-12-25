@@ -79,5 +79,5 @@
   "phone-limits": { "from": "phone-sidebar", "open": ["open-limits"], "shows": "Limits not supported" },
   "phone-settings": { "from": "phone-sidebar", "open": ["open-settings"], "shows": "settings-view" },
   "phone-settings-page": { "from": "phone-settings", "open": ["Machines"], "shows": "machines-toolbar" },
-  "phone-settings-all-machines": { "from": "phone-sidebar", "syncs": true, "open": ["open-settings", "Rho"], "shows": "setting-behavior.permission_mode-menu" }
+  "phone-settings-all-machines": { "from": "phone-sidebar", "syncs": true, "open": ["open-settings", "Rho"], "shows": "setting-general.auto_compact-menu" }
 }
