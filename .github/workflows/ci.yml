@@ -186,6 +186,19 @@ jobs:
         run: |
           cargo clippy --locked --profile ci --all-targets || true
           if [ "$RUNNER_OS" = Linux ]; then cargo xtask clippy-web; fi
+      # Restoring a cache of another Cargo.lock, rust-cache deletes each
+      # package's folder in target that is dated over a week ago. Cargo
+      # leaves that date when it rebuilds inside, so packages in use went
+      # too: one new rho-protocol built 199 crates on Windows, not 6 (run
+      # 51753543620). Dating the folders as a cache is saved keeps them all
+      # for a week from then. Last in each job that saves one, as rust-cache
+      # saves after the steps. Old versions' builds stay too: bump the v
+      # above when they fill the 10 GB.
+      - &keep-packages
+        name: Keep the built packages in the cache
+        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+        shell: bash
+        run: find target -type d -path '*/build/*' -prune -exec touch {} +
 
   build-windows:
     name: windows-2025 build
@@ -472,6 +485,7 @@ jobs:
       # no keychain built, and `ws://` without LAN trust. The other jobs
       # test the defaults.
       - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
+      - *keep-packages
 
   # The web build, opened in Chromium in front of a fake daemon, which
   # fails on any panic or error in the console (tests/browser). The lint job
@@ -510,6 +524,7 @@ jobs:
           retention-days: 3
           compression-level: 0
           if-no-files-found: error
+      - *keep-packages
 
   browser:
     name: web page in Chromium (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -612,6 +627,7 @@ jobs:
           path: target/ui-shots/
           retention-days: 14
           if-no-files-found: ignore
+      - *keep-packages
 
   # Starts a dispatched run on main once EVERY merges have passed since the
   # last one that macOS ran in. It counts from GitHub's list of runs, not
