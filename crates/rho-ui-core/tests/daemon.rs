@@ -20,8 +20,8 @@ use rho_ui_core::{
     BackgroundStatus, BackgroundWork, BrowserFrameParams, BrowserState, BrowserWatch,
     BrowserWatched, Checkout, ChoiceKind, Choices, Continuity, Daemon, DaemonEnding, DaemonError,
     DaemonEvent, DaemonEvents, DaemonTarget, Detached, DeviceError, DevicePushRegisterParams,
-    Entry, Form, Grant, GrantChange, HandoffState, HookTrust, Image, ImageFormat, JobActivity,
-    LinkSide, LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange, Origin,
+    Entry, Form, Grant, GrantChange, HandoffState, Image, ImageFormat, JobActivity, LinkSide,
+    LoginOutcome, MeshError, ModelRef, NewSessionMark, OpenWith, OptionChange, Origin,
     PermissionMode, Prompt, PromptKey, PullRequestError, PullRequestId, PushEnvironment, PushError,
     ReasoningLevel, ReportError, RestartCost, RewoundConversation, RhoNotice, RunState, Runtime,
     Session, SessionCompactionReport, SessionContextReport, SessionHooksReport, SessionId,
@@ -2617,30 +2617,6 @@ fn a_new_hook_does_not_replace_one_of_its_name() {
         assert!(matches!(saved, Err(HookEditError::Taken(_))), "{saved:?}");
     });
     assert_eq!(fake.hooks_file(), before);
-}
-
-/// Trust in projects' hooks reaches the sessions opened after it changes.
-/// One already open keeps what it opened with, and still takes prompts
-/// from a client whose trust is now another, which rho refuses as sent.
-#[test]
-fn changing_hook_trust_leaves_open_sessions_working() {
-    let fake = FakeDaemon::start(Script::default());
-    block_on(async {
-        let (daemon, _events) = connect(&fake).await;
-        let mut trust = HookTrust::Untrusted;
-        for after in [HookTrust::Trusted, HookTrust::Untrusted] {
-            let open = new_session(&daemon).await;
-            daemon.set_hook_trust(move || after);
-            daemon
-                .prompt(open.id(), &"hello".into(), &PromptKey::generate())
-                .await
-                .expect("an open session takes prompts");
-            assert_eq!(fake.session_hook_trust(open.id().as_str()), Some(trust));
-            let opened = new_session(&daemon).await;
-            assert_eq!(fake.session_hook_trust(opened.id().as_str()), Some(after));
-            trust = after;
-        }
-    });
 }
 
 /// The user's hooks file after a hand edit of `notify`'s command.

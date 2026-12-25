@@ -3,7 +3,10 @@
 
 use std::path::Path;
 
-use rho_protocol::WorktreeVerdict;
+use rho_protocol::{
+    JobState, ListedTrigger, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime,
+    WorktreeVerdict,
+};
 
 use super::{export::Exports, git::git, FakeDaemon, McpConfigSeed, MeshMethods, Script};
 
@@ -38,9 +41,31 @@ impl FakeDaemon {
             ..Script::default()
         });
         fake.enable_uploads();
+        fake.save_session("checks", folder, "Run the checks");
+        fake.start_session(
+            "checks",
+            "counts",
+            "Check the counts",
+            super::Started::Working,
+        );
         fake.save_session("tally", folder, "Count the words");
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
+        fake.put_trigger(tally_trigger());
         fake
     }
+}
+
+/// A trigger that runs in "tally", for its title bar and Settings →
+/// Triggers. Its last run is at a fixed time, long past, so both apps say
+/// the same.
+fn tally_trigger() -> ListedTrigger {
+    let session = SessionId::new("tally");
+    let target = TriggerTarget::Session {
+        session: session.clone(),
+    };
+    let mut trigger = Trigger::new("count-words", "Count the new words", target);
+    trigger.when = Some(TriggerTime::Every { seconds: 3_600 });
+    let run = TriggerRun::new(1_790_000_000, None, session, JobState::Completed);
+    ListedTrigger::new(trigger, None, Some(run), None)
 }

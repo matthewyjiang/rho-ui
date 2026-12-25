@@ -32,6 +32,21 @@ pub(crate) fn day(at: DateTime<Utc>, now: DateTime<Local>) -> String {
     at.format(format).to_string()
 }
 
+/// The Unix second `at` as a wall-clock time here, with its day where that
+/// isn't the day of `beside`: "09:00", or "Nov 28 09:00".
+pub(crate) fn clock_beside(at: u64, beside: u64) -> String {
+    let local = |at: u64| {
+        let at = DateTime::from_timestamp(i64::try_from(at).ok()?, 0)?;
+        Some(at.with_timezone(&Local))
+    };
+    let Some(there) = local(at) else {
+        return String::new();
+    };
+    let same_day = local(beside).is_some_and(|beside| beside.date_naive() == there.date_naive());
+    let format = if same_day { "%H:%M" } else { "%b %-d %H:%M" };
+    there.format(format).to_string()
+}
+
 /// The day `at` was, here, as of now, as [`day`] says it.
 pub(crate) fn day_of(at: SystemTime) -> String {
     DateTime::from_timestamp(unix(at), 0).map_or_else(String::new, |at| day(at, Local::now()))

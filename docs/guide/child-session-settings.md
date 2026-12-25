@@ -4,11 +4,14 @@ title: Child session settings
 
 A session's child sessions open in the permission mode, on the runtime and model, and at the reasoning level you choose for them under **Child Sessions** in its settings, apart from its own. With none chosen, they open in the mode from Rho's config, on Rho's own loop, with the model and reasoning level from Rho's config.
 
+On the same machine, child sessions inherit that choice for their own children. If you change a lead's choice while an orchestrator is working, the next worker it starts takes the new choice, even during the same turn. **A looser permission mode, including Bypass, passes down too.** Sessions already open keep their own settings.
+
+Changing any one of the four settings overrides all four for that session's children. For example, if you change only the orchestrator's choice of model, its workers no longer follow changes to the lead's permission mode either. Removing the override restores the lead's current choice and follows later changes again. Choices saved before the update count as overrides.
+
 - **A start that names its own runtime, agent or model keeps it**, and an agent that names its own model keeps that model.
 - **A reasoning level runs at the nearest one their model takes.** Child sessions on Claude Code or Antigravity, an agent that names its own level, and one that runs on its starter's model reason as they would without it.
 - **A mode their runtime doesn't take makes each start fail.** Claude Code takes neither Auto nor Allow edits, and Supervised only for an agent that reports to its starter, such as an orchestrator. With one of these as the mode in Rho's config, choose another here for child sessions on Claude Code. On Rho's own loop, Auto needs a **Permission classifier model** in **Settings → Rho**, and isn't offered without one.
-- **A choice made while a turn runs applies once the turn ends.** Child sessions the turn starts meanwhile open with the choice as it was.
-- **The choice passes down.** Each child session passes it on to its own child sessions. It is saved with the session.
+- **A linked machine uses its own settings** for the sessions started there, in at most the permission mode chosen here.
 - **A runtime this machine can't run isn't offered.** A saved choice of one makes each start fail, and says why.
 
 ## The agent budget

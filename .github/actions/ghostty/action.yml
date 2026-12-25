@@ -42,7 +42,11 @@ runs:
         REV: ${{ steps.ghostty.outputs.rev }}
         DIR: ${{ steps.ghostty.outputs.dir }}
       run: |
-        build_rs=$(curl -fsSL "https://raw.githubusercontent.com/Uzaaft/libghostty-rs/$REV/crates/libghostty-vt-sys/build.rs")
+        # Asks again after 1, 2, 4, 8 and 16 s: one 503 failed a job (run
+        # 51682475656). Into a file, which a try starts over.
+        file="$RUNNER_TEMP/libghostty-vt-sys-build.rs"
+        curl -fsSL --retry 5 --retry-all-errors -o "$file" "https://raw.githubusercontent.com/Uzaaft/libghostty-rs/$REV/crates/libghostty-vt-sys/build.rs"
+        build_rs=$(cat "$file")
         repo=$(printf '%s\n' "$build_rs" | sed -n 's/^const GHOSTTY_REPO: &str = "\(.*\)";$/\1/p')
         commit=$(printf '%s\n' "$build_rs" | sed -n 's/^const GHOSTTY_COMMIT: &str = "\([0-9a-f]*\)";$/\1/p')
         if [ -z "$repo" ] || [ -z "$commit" ]; then

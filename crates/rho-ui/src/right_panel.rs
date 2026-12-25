@@ -15,7 +15,7 @@
 //! place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
-//! lead's alone ([`rho_ui_core::Kind`]): its `brief.md`. Context shows how full the session's
+//! lead's alone ([`rho_ui_core::Kind`]): its `BRIEF.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
@@ -64,7 +64,7 @@ use gpui_kit::component::{
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia},
     h_flex,
     list::ListItem,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
     separator::Separator,
     tooltip::Tooltip,
@@ -109,9 +109,11 @@ use crate::{
     design::{space, CHROME, PANE_INSET, TOOL},
     failure,
     machines::{Place, SessionKey},
+    menus::DropdownMenu as _,
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
     pull_requests::PullRequests,
+    rho_settings::RhoSettings,
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
@@ -167,7 +169,7 @@ pub(crate) enum Surface {
     /// The session's agents: the subagents it runs and the sessions it
     /// started, and a lead's PRs.
     Agents,
-    /// A lead's `brief.md`, which it keeps current and rereads after compaction.
+    /// A lead's `BRIEF.md`, which it keeps current and rereads after compaction.
     Brief,
     /// How full the session's context window is, and what fills it.
     Context,
@@ -670,6 +672,8 @@ pub(crate) struct RightPanel {
     /// What the Agents surface reads a session's children through, and
     /// opens them with.
     sidebar: Entity<SidebarView>,
+    /// Whether each machine trusts projects' hooks, for the Hooks surface.
+    rho_settings: Entity<RhoSettings>,
     /// The panel's, around every surface: whether it holds the keyboard
     /// says whether something in the panel does.
     focus: FocusHandle,
@@ -686,6 +690,7 @@ impl RightPanel {
         unsaved: Entity<UnsavedFiles>,
         prs: Entity<PullRequests>,
         sidebar: Entity<SidebarView>,
+        rho_settings: Entity<RhoSettings>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         let layout = cx.observe_global::<PanelLayout>(|this, cx| this.sync_shown(cx));
@@ -705,6 +710,7 @@ impl RightPanel {
             hovered: None,
             prs,
             sidebar,
+            rho_settings,
             focus: cx.focus_handle(),
             _layout: layout,
             _children: children,
@@ -1311,7 +1317,8 @@ impl RightPanel {
                 Tab::Context(context)
             }
             Surface::Hooks => {
-                let hooks = cx.new(|_| HooksSurface::new(place.machine.clone()));
+                let settings = self.rho_settings.clone();
+                let hooks = cx.new(|cx| HooksSurface::new(place.machine.clone(), settings, cx));
                 if let Some(set) = self.sets.get(session) {
                     read_hooks(&set.view, &hooks, Why::Again, cx);
                 }

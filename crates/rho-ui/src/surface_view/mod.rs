@@ -10,6 +10,7 @@
 //! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
 
 mod answers;
+mod collapsible;
 mod controls;
 mod fields;
 mod host;
@@ -19,6 +20,7 @@ mod media;
 mod modal;
 mod pointer;
 mod render;
+mod title;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -37,12 +39,14 @@ use serde_json::Value;
 
 pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
-pub(crate) use host::Surfaces;
+pub(crate) use host::{Left, Surfaces};
 use media::Pictures;
 
 /// What the user did on a surface.
 #[derive(Clone, Debug)]
 pub(crate) enum SurfaceEvent {
+    /// The reader opened or shut an inline section.
+    Toggle(Target),
     /// Entered `value` in a control bound to `binding`.
     Write { binding: Pointer, value: Value },
     /// Pressed the button `target`, which runs `action`.
@@ -134,6 +138,9 @@ pub(crate) struct SurfacePanel {
     sliders: HashMap<Target, SliderWidget>,
     /// The tab each `Tabs` shows; the first until the user picks another.
     tabs: HashMap<Target, usize>,
+    sections: HashMap<Target, collapsible::Section>,
+    /// Until the surface first shows.
+    sections_left: collapsible::SectionsLeft,
     pictures: Pictures,
     _released: Subscription,
 }
@@ -144,6 +151,7 @@ impl SurfacePanel {
     fn new(
         surface: String,
         pointer: Rc<pointer::PointerIntent>,
+        sections_left: collapsible::SectionsLeft,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
@@ -159,6 +167,8 @@ impl SurfacePanel {
             choices: HashMap::new(),
             sliders: HashMap::new(),
             tabs: HashMap::new(),
+            sections: HashMap::new(),
+            sections_left,
             pictures: Pictures::default(),
             _released: cx.on_release(|this, cx| this.pictures.release(cx)),
         }
@@ -169,20 +179,23 @@ impl SurfacePanel {
         &self.surface
     }
 
-    /// Takes the surface as `store` has it. Controls keep what the user is
-    /// doing in them unless the data model changed under them.
+    /// Takes the surface as `store` has it, and returns what it was.
+    /// Controls keep what the user is doing in them unless the data model
+    /// changed under them.
     pub(crate) fn show(
         &mut self,
         store: &SurfaceStore,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
-    ) {
+    ) -> Option<SurfaceTree> {
         let tree = store.tree(&self.surface);
         self.stale = store.stale(&self.surface).map(str::to_owned);
         self.refused = store.refused(&self.surface).to_vec();
         let (mut fields, mut sliders) = (HashSet::new(), HashSet::new());
         let mut choices = HashSet::new();
         let mut images = HashSet::new();
+        let call = store.drawn_under(&self.surface);
+        self.sync_sections(tree.as_ref(), call, window, cx);
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {
@@ -211,6 +224,7 @@ impl SurfacePanel {
                 | Node::Card(_)
                 | Node::Tabs(_)
                 | Node::Modal(_)
+                | Node::Collapsible(_)
                 | Node::Button(_)
                 | Node::CheckBox(_)
                 | Node::Placeholder(_) => {}
@@ -220,10 +234,11 @@ impl SurfacePanel {
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
         self.pictures.keep(&images, cx);
-        self.tree = tree;
-        self.sync_dialogs(store.drawn_under(&self.surface), window, cx);
-        self.sync_buttons(store.drawn_under(&self.surface), window, cx);
+        let previous = std::mem::replace(&mut self.tree, tree);
+        self.sync_dialogs(call, window, cx);
+        self.sync_buttons(call, window, cx);
         cx.notify();
+        previous
     }
 
     fn id(&self, part: Part<'_>) -> SharedString {
@@ -235,9 +250,11 @@ impl SurfacePanel {
 const SURFACE_WIDTH: Rems = Rems(36.);
 
 impl Render for SurfacePanel {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let canvas = render::Canvas {
+            window,
             panel: &cx.entity().downgrade(),
+            in_dialog: false,
             markdown: crate::figures::extensions(),
         };
         let root = self

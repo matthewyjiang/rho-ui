@@ -204,8 +204,8 @@ enum SessionState {
         daemon: Box<Daemon>,
         session: Box<Session>,
         /// Whether the session trusts its project's hooks, fixed as it
-        /// opened.
-        hook_trust: HookTrust,
+        /// opened; `None` if the machine's settings couldn't be read then.
+        hook_trust: Option<HookTrust>,
         settings: Entity<SessionSettings>,
         /// The sign-in its model's auth profile needs, while it is signed
         /// out.
@@ -353,6 +353,13 @@ impl DraftView {
         cx.observe(&rho_settings, |_, _, cx| cx.notify()).detach();
         self.rho_settings = Some(rho_settings);
         self
+    }
+
+    /// Whether a session opened now on its machine trusts its project's
+    /// hooks, once known.
+    fn hook_trust(&self, cx: &App) -> Option<HookTrust> {
+        let settings = self.rho_settings.as_ref()?.read(cx);
+        settings.hook_switch(&self.cwd.machine).trust()
     }
 
     fn with_picker(
@@ -1075,7 +1082,7 @@ impl DraftView {
     pub(crate) fn open(
         &mut self,
         daemon: Daemon,
-        (session, hook_trust): (Session, HookTrust),
+        (session, hook_trust): (Session, Option<HookTrust>),
         dir: PathBuf,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -1337,7 +1344,9 @@ impl DraftView {
         match event {
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                if let SessionState::Open { session, .. } = &mut self.state {
+                if let (SessionState::Open { session, .. }, Some(options)) =
+                    (&mut self.state, options)
+                {
                     session.set_options(options.clone());
                 }
                 self.resume_send(cx);
@@ -1363,7 +1372,7 @@ impl DraftView {
                 }
             }
             // A draft's session runs no turn, so holds no switch.
-            SettingsEvent::Settled => {}
+            SettingsEvent::Settled | SettingsEvent::OpenSource(_) => {}
         }
         cx.notify();
     }
@@ -1499,11 +1508,12 @@ impl DraftView {
         let destination = self.destination(cx);
         let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
-        // The user changed the trust in projects' hooks since the draft's
-        // session opened.
+        // The trust in projects' hooks changed since the draft's session
+        // opened, or wasn't known then.
         let outdated = matches!(
             &self.state,
-            SessionState::Open { daemon, hook_trust, .. } if daemon.hook_trust() != *hook_trust
+            SessionState::Open { hook_trust, .. }
+                if self.hook_trust(cx).is_some_and(|now| *hook_trust != Some(now))
         );
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including

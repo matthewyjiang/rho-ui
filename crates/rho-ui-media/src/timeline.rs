@@ -33,7 +33,7 @@ pub(super) struct Timeline {
     pub slots: Vec<usize>,
 }
 
-/// A picture that is only decoded, as others need it (`native/media.h`).
+/// A picture that is only decoded, as others need it.
 pub(super) const HIDDEN: usize = usize::MAX;
 
 impl Timeline {

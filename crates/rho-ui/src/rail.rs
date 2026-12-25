@@ -474,7 +474,7 @@ impl<'a> Card<'a> {
 
 /// The first eight characters of a session's id, which tell sessions
 /// apart as rho's own lists do.
-fn short_id(id: &str) -> &str {
+pub(crate) fn short_id(id: &str) -> &str {
     id.char_indices().nth(8).map_or(id, |(end, _)| &id[..end])
 }
 

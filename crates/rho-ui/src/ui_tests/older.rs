@@ -19,7 +19,7 @@ use super::{is_visible, keep, Harness, Projects, Settings, SmoothScroll};
 
 /// Opens the saved session "old", of 20 turns, which opens at its newest
 /// ones; the pages of older history wait for [`FakeDaemon::release`].
-fn open_long_session(name: &'static str) -> Harness {
+pub(super) fn open_long_session(name: &'static str) -> Harness {
     let mut ui = Harness::start(
         name,
         Script {

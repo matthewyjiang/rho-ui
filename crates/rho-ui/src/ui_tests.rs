@@ -113,6 +113,7 @@ mod handoff;
 mod handoff_confirm;
 mod header_menu;
 mod history;
+mod hooks_notice;
 mod install_notices;
 mod join;
 mod keep_place;
@@ -136,6 +137,7 @@ mod mcp;
 mod mcp_moves;
 mod mcp_sessions;
 mod mcp_sign_in;
+mod menu_room;
 mod message_enter;
 mod message_times;
 mod model_groups;
@@ -148,6 +150,7 @@ mod new_session;
 mod no_cap;
 mod older;
 mod onboarding;
+mod open_scroll;
 mod origins;
 mod outputs;
 mod page_update;
@@ -189,6 +192,7 @@ mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
 mod setup_install;
+mod several_repositories;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;
@@ -207,6 +211,7 @@ mod themes;
 mod title_bar;
 mod tool_steps;
 mod transcript_keys;
+mod triggers;
 mod turn_endings;
 mod turn_rail;
 mod unsent;
@@ -1424,6 +1429,37 @@ fn is_visible(window: &Window, id: impl Into<ElementId>) -> bool {
     window.try_find(id).is_some_and(|element| element.visible())
 }
 
+fn within(window: &Window, element: &gpui_kit::test::ElementSnapshot) -> bool {
+    let page = Bounds::new(gpui_kit::point(px(0.), px(0.)), window.viewport_size());
+    let at = element.bounds();
+    element.visible() && page.contains(&at.origin) && page.contains(&at.bottom_right())
+}
+
+/// Element `id` is drawn whole.
+fn is_whole(ui: &mut Harness, id: &'static str) -> bool {
+    let mut whole = false;
+    ui.act(|window, _| {
+        whole = window.try_find(id).is_some_and(|it| within(window, &it));
+    });
+    whole
+}
+
+/// The last row in `list` is drawn whole.
+fn last_is_whole(ui: &mut Harness, list: &'static str) -> bool {
+    let mut whole = false;
+    ui.act(|window, _| {
+        let elements = window.elements();
+        let inside = |row: &&gpui_kit::test::ElementSnapshot| {
+            row.path().contains(&list.into()) && row.path().last() != Some(&list.into())
+        };
+        let lowest = elements.iter().filter(inside).max_by(|a, b| {
+            f32::from(a.bounds().bottom()).total_cmp(&f32::from(b.bounds().bottom()))
+        });
+        whole = within(window, lowest.expect("the list has rows"));
+    });
+    whole
+}
+
 /// Sets Settings → UI scale to `percent`.
 fn set_ui_scale(ui: &mut Harness, percent: u16) {
     ui.cx.update(|cx| {
@@ -2426,7 +2462,13 @@ fn composer_settings_change_the_session() {
 /// as the turn ends. The panel opens on the session's own model again.
 #[test]
 fn the_settings_panel_chooses_for_the_sessions_it_starts() {
-    let mut ui = Harness::start("started-sessions", Script::default());
+    let mut ui = Harness::start(
+        "started-sessions",
+        Script {
+            started_inheritance: rho_ui_core::fake_daemon::StartedInheritance::Before,
+            ..Script::default()
+        },
+    );
     let old = SessionId::from("old");
     ui.fake().save_unreadable_started_choice(&old);
     ui.wait_until("saved sessions", |window, _, _| {
@@ -2514,6 +2556,7 @@ fn the_settings_panel_chooses_for_the_sessions_it_starts() {
         started(&ui.session()),
         Some(StartedSessionDefaults::new(plan, large.clone()))
     );
+    ui.act(|window, _| assert!(!is_visible(window, "config-started-applies")));
     shoot_settled(&mut ui, "waiting");
     ui.fake().finish_retry(&old);
     let supervised = StartedMode::Chosen(PermissionMode::Supervised);
@@ -3209,8 +3252,8 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
 /// folded under a header that counts them until it opens them; it lists
 /// no pull requests of its own. A session's row opens that session, whose
 /// panel offers Agents but not Brief. Coming back, the finished part is as
-/// the user left it. Brief reads the lead's `brief.md` again as its turn
-/// ends.
+/// the user left it. Brief reads the lead's brief again as its turn
+/// ends, here from `brief.md`, as an older lead has no `BRIEF.md`.
 #[test]
 fn a_leads_panel_shows_its_agents_and_brief() {
     let (mut ui, _rho_home) = start_lead("lead-view");
@@ -7460,6 +7503,7 @@ fn acted(action: ForgePullRequestAction) -> Acted {
     Acted {
         pull_request: PullRequestId::new("github.com", "acme", "widgets", 12),
         action,
+        seen: None,
     }
 }
 

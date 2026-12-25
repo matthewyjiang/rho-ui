@@ -30,7 +30,7 @@ use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
     kbd::Kbd,
     list::{List, ListEvent, ListItem, ListState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     scroll::ScrollableElement as _,
     tag::Tag,
     tooltip::Tooltip,
@@ -56,6 +56,7 @@ use crate::{
     machines::{
         self, Connection, DaemonAction, MachineId, MachineStatus, Machines, Place, Unreached,
     },
+    menus::DropdownMenu as _,
     repo,
     workspaces::{self, Workspaces},
 };

@@ -82,6 +82,17 @@ pub enum HostMethods {
 }
 
 impl HostMethods {
+    /// The version of rho the daemon says it is.
+    pub(super) fn version(self) -> &'static str {
+        match self {
+            Self::Served | Self::ShellAlone => "9.9.9",
+            Self::NoWrite => RHO_WITHOUT_WRITE,
+            Self::NoForges => RHO_WITHOUT_FORGES,
+            Self::NoShell => RHO_WITHOUT_SHELL,
+            Self::Missing => OLDER_RHO,
+        }
+    }
+
     /// Adds the features the daemon names for its host calls: those of each
     /// older rho, and its own.
     pub(super) fn add_features(self, features: &mut BTreeSet<DaemonFeature>) {
@@ -435,6 +446,10 @@ impl HostService for Fake {
     }
 
     fn devices(&self) -> &impl rho_protocol::DeviceService {
+        self
+    }
+
+    fn triggers(&self) -> &impl rho_protocol::TriggerService {
         self
     }
 

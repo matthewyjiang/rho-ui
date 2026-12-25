@@ -23,7 +23,7 @@ use gpui_kit::{AppContext as _, Task};
 use rho_ui_core::ServerTarget;
 use rho_ui_core::{
     presentation, BridgeAddress, BridgeRefusal, ConnectionFailure, DaemonIdentity, DaemonTarget,
-    HookTrust, LocalNetwork, RestartCost, RhoInstall,
+    LocalNetwork, RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
@@ -95,9 +95,6 @@ pub(crate) struct RemoteMachine {
     /// The icon chosen for it; `None` shows [`MachineIcon::default_for`]
     /// it.
     pub(crate) icon: Option<MachineIcon>,
-    /// Whether its sessions trust their projects' hooks. Changing its ssh
-    /// host or its bridge's address forgets it.
-    pub(crate) hook_trust: HookTrust,
 }
 
 /// How rho-ui reaches a remote machine's daemon.
@@ -165,7 +162,6 @@ impl RemoteMachine {
             label: String::new(),
             clone_folder: String::new(),
             icon: None,
-            hook_trust: HookTrust::default(),
         }
     }
 
@@ -190,21 +186,8 @@ impl RemoteMachine {
         }
     }
 
-    /// Reaches it over ssh at `host` from now on, which may be another
-    /// machine: a move forgets the trust in its projects' hooks.
-    pub(crate) fn set_host(&mut self, host: &str) {
-        if let Reach::Ssh { host: was, .. } = &mut self.reach {
-            if was != host {
-                self.hook_trust = HookTrust::Untrusted;
-            }
-            host.clone_into(was);
-        }
-    }
-
     /// Reaches it at bridge `address` from now on. Moving to another host
-    /// forgets the networks trusted to reach it. Another machine may answer
-    /// at any other address, as at another port of a tunnel, so any move
-    /// forgets the trust in its projects' hooks.
+    /// forgets the networks trusted to reach it.
     pub(crate) fn set_address(&mut self, address: BridgeAddress) {
         if let Reach::Bridge {
             address: was,
@@ -213,9 +196,6 @@ impl RemoteMachine {
         {
             if was.host() != address.host() {
                 trusted.clear();
-            }
-            if *was != address {
-                self.hook_trust = HookTrust::Untrusted;
             }
             *was = address;
         }
@@ -396,6 +376,15 @@ pub(crate) const THIS_MACHINE: &str = if cfg!(target_family = "wasm") {
 } else {
     "this machine"
 };
+
+/// `machine`, called `label`, as a sentence names it.
+pub(crate) fn place(machine: &MachineId, label: &str) -> String {
+    if crate::workspaces::reads_here(machine) {
+        "this machine".to_owned()
+    } else {
+        label.to_owned()
+    }
+}
 
 /// What tells that machine from the others in a list of them; `None` in a
 /// page, where none is this one.
@@ -1474,23 +1463,6 @@ mod tests {
         assert_eq!(machines.said_outage(&id), None, "another starts over");
         machines.link_down(&id, Down::Silent, now, Duration::ZERO);
         assert!(machines.said_outage(&id).is_some(), "nothing redials it");
-    }
-
-    /// Trust in a bridge machine's projects goes with its address, even to
-    /// another port, where a tunnel may lead to another machine.
-    #[test]
-    fn another_bridge_address_loses_the_trust_in_projects_hooks() {
-        let at = |address| BridgeAddress::parse(address).expect("an address");
-        let mut machine = RemoteMachine::bridge(
-            MachineId::remote("devbox"),
-            at("ws://127.0.0.1:8766"),
-            Vec::new(),
-        );
-        machine.hook_trust = HookTrust::Trusted;
-        machine.set_address(at("ws://127.0.0.1:8766"));
-        assert_eq!(machine.hook_trust, HookTrust::Trusted, "it didn't move");
-        machine.set_address(at("ws://127.0.0.1:9000"));
-        assert_eq!(machine.hook_trust, HookTrust::Untrusted);
     }
 
     /// The saved-session listing and the job listing each say why they were

@@ -95,7 +95,7 @@ impl Report for SessionCompactionReport {
 /// Whether rho `version` is `since`, as major and minor, or newer. A
 /// version that doesn't parse, as from a build of rho's own, is taken as
 /// new.
-fn at_least(version: &str, since: (u64, u64)) -> bool {
+pub(super) fn at_least(version: &str, since: (u64, u64)) -> bool {
     semver::Version::parse(version).map_or(true, |version| (version.major, version.minor) >= since)
 }
 

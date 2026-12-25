@@ -2,7 +2,7 @@
 //! it: its picture, and under that a bar to pause, seek and close it.
 
 use super::{button, Command, Viewer};
-use crate::design::space;
+use crate::{design::space, scroll_keys::SLIDER_CONTEXT};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -12,8 +12,8 @@ use gpui_kit::component::{
     v_flex, ActiveTheme as _,
 };
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Styled as _, Subscription, Window,
+    AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Styled as _, Subscription, Window,
 };
 use std::time::Duration;
 
@@ -34,6 +34,11 @@ pub(super) enum Stage {
     Ended,
 }
 
+/// How many steps the slider has. Kit's has one step for all: a drag lands on
+/// the nearest, an arrow key moves by one, and Page Up and Page Down by ten. So
+/// many that a drag lands within 2 of its 253 pixels, and an arrow still shows.
+const STEPS: f32 = 200.;
+
 /// The slider, and where the clip last moved it.
 pub(super) struct Track {
     slider: Entity<SliderState>,
@@ -44,7 +49,8 @@ pub(super) struct Track {
 impl Track {
     /// The track of a clip that lasts `length` milliseconds.
     pub(super) fn new(length: f32, w: &Window, cx: &mut Context<'_, Viewer>) -> Self {
-        let slider = cx.new(|_| SliderState::new().min(0.).max(length).step(1.));
+        let step = (length / STEPS).max(1.);
+        let slider = cx.new(|_| SliderState::new().min(0.).max(length).step(step));
         let events = cx.subscribe_in(&slider, w, |view, _, event, _, cx| {
             if let SliderEvent::Release(value) = event {
                 view.control(view.generation, Command::Seek(value.start()), cx);
@@ -79,6 +85,7 @@ pub(super) fn draw(
     now: Now,
     track: &mut Track,
     close: Button,
+    focus: &FocusHandle,
     generation: u64,
     w: &mut Window,
     cx: &mut Context<'_, Viewer>,
@@ -89,11 +96,14 @@ pub(super) fn draw(
         Stage::Paused => ("video-resume", "Resume", Lucide::Play, Command::Resume),
         Stage::Playing => ("video-pause", "Pause", Lucide::Pause, Command::Pause),
     };
-    let toggle = button(id, label, icon).on_click(cx.listener(move |view, _, _, cx| {
-        view.control(generation, command, cx);
-    }));
+    let toggle = button(id, label, icon)
+        .track_focus(focus)
+        .on_click(cx.listener(move |view, _, _, cx| {
+            view.control(generation, command, cx);
+        }));
     let track = gpui_kit::div()
         .id("video-track")
+        .key_context(SLIDER_CONTEXT)
         .test_support()
         .flex_1()
         .min_w_0()

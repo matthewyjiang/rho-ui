@@ -38,6 +38,7 @@ use crate::{
     design::{problem_line, space, TOOL},
     machine_icon::{MachineIcon, GROUPS},
     machines::{self, DaemonAction, KnownDaemons, MachineId, MachineStatus, Machines, Unreached},
+    menus::{fit_popover, scrolled},
     rho_install::{render_install, Offer},
     settings::{update, Settings},
     updates::UpdateRho,
@@ -74,7 +75,7 @@ impl SettingsView {
                 .find(|fields| fields.id == *id)
                 .map_or(Shown::Unknown, Shown::Remote)
         };
-        let field = |field, state| field_row(field, id, state, cx);
+        let field = |field, state| field_row(field, id, state, window, cx);
         let mut rows = match shown {
             Shown::Unknown => return vec![head],
             Shown::Local => vec![
@@ -130,7 +131,7 @@ impl SettingsView {
                 .into_any_element()
         });
         std::iter::once(head)
-            .chain(self.recovery(id, cx))
+            .chain(self.recovery(id, window, cx))
             .chain(self.unfinished_setup(id, window, cx))
             .chain(self.join_section(id, cx))
             .chain(self.removal_section(id, cx))
@@ -144,7 +145,12 @@ impl SettingsView {
 }
 
 impl SettingsView {
-    fn recovery(&self, id: &MachineId, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
+    fn recovery(
+        &self,
+        id: &MachineId,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
         let machines = self.machine_list.read(cx);
         let status = machines.status(id)?;
         if let MachineStatus::Offline(detail) = status {
@@ -152,7 +158,7 @@ impl SettingsView {
                 "Can't reach {}. Check that it's awake and online.",
                 machines.label(id)
             );
-            return Some(self.retry(id, title, detail.clone(), None, cx));
+            return Some(self.retry(id, title, detail.clone(), None, window, cx));
         }
         if id.is_local() || is_bridge(id, cx) {
             return unreached(id, &self.machine_list, cx);
@@ -187,6 +193,7 @@ impl SettingsView {
                     failure.to_string(),
                     detail.clone().into(),
                     key.map(IntoElement::into_any_element),
+                    window,
                     cx,
                 ))
             }
@@ -255,6 +262,7 @@ impl SettingsView {
         title: String,
         detail: SharedString,
         help: Option<AnyElement>,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let machines = self.machine_list.clone();
@@ -266,13 +274,15 @@ impl SettingsView {
             .accessibility_label(list::control_name("Retry", id, cx))
             .on_click(move |_, _, cx| machines::ask(&machines, action.clone(), cx));
         let details = (detail.as_ref() != title).then(|| {
-            Popover::new("machine-details")
+            fit_popover(Popover::new("machine-details"), window)
                 .trigger(Button::new("show-details").ghost().small().label("Details"))
                 .content(move |_, _, _| {
-                    div()
-                        .max_w(rems(CONTROL_REMS))
-                        .text_sm()
-                        .child(detail.clone())
+                    scrolled(
+                        div()
+                            .max_w(rems(CONTROL_REMS))
+                            .text_sm()
+                            .child(detail.clone()),
+                    )
                 })
         });
         let keys = matches!(
@@ -510,6 +520,7 @@ fn field_row(
     field: Field,
     machine: &MachineId,
     state: &Entity<InputState>,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let id = SharedString::from(format!("{}-{machine}", field.id()));
@@ -535,7 +546,7 @@ fn field_row(
                         // 4 px from the border, beside the 3 px above and
                         // below the button; Kit's own 6 px is twice that.
                         .pl(space::PART)
-                        .child(icon.render(cx)),
+                        .child(icon.render(window, cx)),
                 )
                 .input(input)
                 .into_any_element()
@@ -557,7 +568,7 @@ struct IconPicker {
 }
 
 impl IconPicker {
-    fn render(self, cx: &App) -> impl IntoElement {
+    fn render(self, window: &Window, cx: &App) -> impl IntoElement {
         let Self {
             machine,
             icon,
@@ -575,11 +586,12 @@ impl IconPicker {
         } else {
             button
         };
-        Popover::new(SharedString::from(format!("machine-icons-{machine}")))
+        let popover = Popover::new(SharedString::from(format!("machine-icons-{machine}")));
+        fit_popover(popover, window)
             // Opens leftward from the field, inside the dialog.
             .anchor(Anchor::TopRight)
             .trigger(button)
-            .content(move |_, _, cx| icon_grid(&machine, icon, cx))
+            .content(move |_, _, cx| scrolled(icon_grid(&machine, icon, cx)))
     }
 }
 

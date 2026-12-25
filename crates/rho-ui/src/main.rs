@@ -64,6 +64,7 @@ mod machines;
 mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
+mod menus;
 mod model_refresh;
 mod motion;
 mod no_project;
@@ -109,6 +110,7 @@ mod time;
 mod title_bar;
 mod tooltip;
 mod transcript;
+mod triggers;
 mod typed;
 #[cfg(test)]
 #[expect(
@@ -805,6 +807,7 @@ fn init(cx: &mut App, db: &StateDb) {
     #[cfg(not(target_family = "wasm"))]
     cx.set_global(machines::ClientId::load(db));
     cx.set_global(session_view::GuestOrigins(db.clone()));
+    cx.set_global(session_view::ClosedHooksNotices(db.clone()));
     cx.on_action(|_: &Quit, cx| cx.quit());
     bind_app_keys(cx);
     session_settings::bind_keys(cx);

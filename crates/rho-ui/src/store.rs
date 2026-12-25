@@ -116,6 +116,13 @@ const ADDED: &str = "
         text TEXT NOT NULL,
         UNIQUE (machine, path)
     ) STRICT;
+
+    -- The sessions whose notice that their project's hooks are off was
+    -- closed, in that order (rowid); see
+    -- crate::session_view::ClosedHooksNotices, which keeps the last few.
+    CREATE TABLE IF NOT EXISTS closed_hooks_notices (
+        session TEXT NOT NULL UNIQUE
+    ) STRICT;
 ";
 
 /// How the file is kept, set on every connection. Sizes measured with rows
@@ -530,6 +537,7 @@ const SHARED: &[&str] = &[
     "kv",
     "guest_origins",
     "graph_positions",
+    "closed_hooks_notices",
 ];
 
 /// The tables of what the user hasn't sent, whose rows an [`image`] has only
@@ -776,6 +784,7 @@ mod tests {
         INSERT INTO kv VALUES ('machines-view', 'graph'), ('checkout', 'local');
         INSERT INTO guest_origins VALUES ('b', 'd1', 'http://b'), ('a', 'd2', 'http://a');
         INSERT INTO graph_positions VALUES ('machine:b', -1, 2), ('machine:a', 3, 4);
+        INSERT INTO closed_hooks_notices VALUES ('b'), ('a');
         INSERT INTO unsent VALUES
             ('draft/2', 'local', NULL, NULL, '{}', 'secret text', 0),
             ('draft/1', 'local', NULL, NULL, '{}', '', 1);

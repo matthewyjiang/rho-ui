@@ -115,6 +115,9 @@ pub enum Answers {
     Trees,
     /// A command refresh before it reads newly installed templates.
     CommandReads,
+    /// `rho/triggers/run`, run and answered once released, as after a check
+    /// that takes its time.
+    TriggerRuns,
     /// A fork waiting to copy its parent.
     Forks,
     /// `rho/session/new`, opened or refused once released, as over a slow

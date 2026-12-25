@@ -20,7 +20,8 @@
 //! and tells its owner, a session or a new session's draft, what the daemon
 //! answered; options the daemon pushes come in through [`SessionSettings::sync`].
 //! The controls show the daemon's values with every change on its way on
-//! top, and take more changes meanwhile: they go one at a time, in order
+//! top, and take more changes meanwhile: the session's own go one at a
+//! time, in order, and so do those for the sessions it starts
 //! ([`changes`]), so nothing else on screen changes while the daemon
 //! answers. Only the reasoning and fast mode wait for a switch of the
 //! model, whose answer says what the new model offers. A session's next
@@ -35,10 +36,10 @@
 //! The reasoning and fast mode wait for it, as for any switch, dimmed and
 //! saying so. An open session's
 //! button names the model the daemon runs until it answers a switch,
-//! after any handoff the switch makes. The sessions it starts are the same, but
-//! their choice comes back as a session event, through
-//! [`SessionSettings::sync_started`], not in the answer, and the band says
-//! when a change to it waits for the turn.
+//! after any handoff the switch makes. Changes for child sessions apply
+//! immediately on daemons with live inheritance, and take none while the
+//! session switches to another runtime. Their choice comes back
+//! through [`SessionSettings::sync_started`], not in the answer.
 
 mod bypass;
 mod changes;
@@ -61,7 +62,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     list::{ListEvent, ListState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     popover::Popover,
     ActiveTheme as _, Disableable as _, ElementExt as _, Icon, Sizable as _, ThemeStyled as _,
 };
@@ -89,6 +90,7 @@ use crate::experimental;
 use crate::keys;
 use crate::logos;
 use crate::machines::MachineId;
+use crate::menus::{self, DropdownMenu as _};
 use crate::model_refresh::ModelRefresh;
 use crate::motion;
 use crate::previews;
@@ -97,7 +99,7 @@ use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
 pub(crate) use bypass::{Asker, NeedsBypass};
 use bypass::{ModelSwitch, Unswitched};
-use changes::{Answer, Changes, Push};
+use changes::{Answer, Changes, Whose};
 pub(crate) use groups::ModelGroups;
 #[cfg(test)]
 pub(crate) use install::Failure;
@@ -134,10 +136,9 @@ pub(crate) enum Turn {
 /// What became of a change: what the daemon answered, or that none waits;
 /// or what the owner is to do for one.
 pub(crate) enum SettingsEvent {
-    /// The daemon took it; these are all the options now. A change to the
-    /// sessions it starts leaves them as they were, and the session hears
-    /// of the choice as an event.
-    Changed(SessionOptions),
+    /// The daemon took it, with the session's options now. A change for the
+    /// sessions it starts brings none: their choice comes in a session event.
+    Changed(Option<SessionOptions>),
     /// The daemon refused it, in these words; the controls show the old
     /// values again. `switch` is a model switch it refused, where more
     /// than the message can say why, or go on from it.
@@ -159,6 +160,8 @@ pub(crate) enum SettingsEvent {
     /// what that takes ([`rho_ui_core::Session::switch_to`]) and hands
     /// the answer to [`SessionSettings::switch`].
     Switch(ModelRef),
+    /// Open the session this one inherits from.
+    OpenSource(SessionId),
 }
 
 /// A model switch the daemon refused.
@@ -229,6 +232,7 @@ pub(crate) struct SessionSettings {
     /// What the controls for the sessions this one starts show, likewise.
     /// `None` leaves them out until the daemon has said.
     started_shown: Option<StartedSessionDefaults>,
+    started_source: Option<started::Source>,
     /// The options of its agent the controls show, likewise.
     runtime_shown: Option<BTreeMap<String, String>>,
     /// The model picker list, kept so its search and scroll survive a value
@@ -389,6 +393,7 @@ impl SessionSettings {
             changes: Changes::default(),
             shown: None,
             started_shown: None,
+            started_source: None,
             runtime_shown: None,
             models: None,
             scope,
@@ -944,6 +949,9 @@ impl SessionSettings {
             }
         }
         started::Shown {
+            source: self.shown_source(),
+            awaiting_override: self.changes.changing_started()
+                || !matches!(self.started_source, Some(started::Source::Overridden)),
             defaults: started.clone(),
             unavailable: info
                 .and_then(RuntimeInfo::unavailable)
@@ -957,7 +965,7 @@ impl SessionSettings {
                         attempt: (self.installs.read(cx)).attempt(&self.daemon, info.runtime()),
                     },
                     machine: self.config.as_ref().map(|config| config.machine.clone()),
-                    availability: self.allowed,
+                    availability: self.panel_availability(),
                     focus: self.started_install.clone(),
                 })
             }),
@@ -1095,7 +1103,7 @@ impl SessionSettings {
             queued: self.changes.queued().cloned(),
             target,
             providers: ProviderNames(self.provider_entries().to_vec()),
-            availability: self.allowed,
+            availability: self.panel_availability(),
         })
     }
 
@@ -1381,9 +1389,26 @@ impl SessionSettings {
         Some((levels, self.changes.effort().or(carried)))
     }
 
-    /// When the change to the sessions it starts on its way applies: once
-    /// the turn under way ends, if there is one.
+    /// Until removal brings the inherited choice, a pick for child sessions
+    /// would edit settings other than those on screen, possibly even a
+    /// looser mode. While the session switches to another runtime, the
+    /// daemon refuses one.
+    fn panel_availability(&self) -> Availability {
+        let leaves_runtime = (self.changes.switching_to())
+            .is_some_and(|model| self.named(model).0 != self.runtime());
+        if self.picking == Picking::Started && (leaves_runtime || self.changes.removing_override())
+        {
+            Availability::Disabled
+        } else {
+            self.allowed
+        }
+    }
+
+    /// Only older daemons wait for the turn to end.
     fn started_applies(&self) -> Applies {
+        if self.daemon.info().inherits_started_sessions() {
+            return Applies::NewChildren;
+        }
         match (self.changes.changing_started(), self.turn) {
             (true, Turn::UnderWay) => Applies::WhenTurnEnds,
             _ => Applies::Now,
@@ -1464,19 +1489,26 @@ impl SessionSettings {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.changes.sync_started(defaults) {
+        if self
+            .changes
+            .sync_started(defaults, self.started_source.as_ref())
+        {
             self.reshow(window, cx);
         }
     }
 
-    /// Sends a change once those before it are answered, unless it shows
+    /// Sends a change once those it waits for are answered, unless it shows
     /// nothing new. Until the daemon answers, the controls show it.
     fn request(&mut self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
         debug_assert!(
             !matches!(change, Change::Own(OptionChange::Model(_))),
             "a model goes as Change::Model, which Session::switch_to cleared"
         );
-        if self.allowed == Availability::Disabled {
+        let allowed = match Whose::of(&change) {
+            Whose::Session => self.allowed,
+            Whose::Children => self.panel_availability(),
+        };
+        if allowed == Availability::Disabled {
             return;
         }
         // The daemon can't take back a switch it was sent: one picked
@@ -1502,58 +1534,76 @@ impl SessionSettings {
                 return;
             }
         }
-        match self.changes.push(change) {
-            Push::Nothing => {}
-            Push::Later => self.reshow(window, cx),
-            Push::Now => {
-                self.reshow(window, cx);
-                self.send_next(window, cx);
-            }
+        if self.changes.push(change) {
+            self.reshow(window, cx);
+            self.send_changes(window, cx);
         }
     }
 
-    /// Sends the change on its way, and the next once the daemon answers
-    /// it.
-    fn send_next(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let Some(change) = self.changes.on_way().cloned() else {
-            return;
-        };
+    /// Sends the changes that wait for no answer.
+    fn send_changes(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        while let Some(change) = self.changes.next() {
+            self.send(change, window, cx);
+            // A switch on its way can disable the list.
+            self.show_catalog(window, cx);
+        }
+    }
+
+    /// Sends `change`, and those that waited for it once the daemon answers.
+    fn send(&self, change: Change, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let whose = Whose::of(&change);
         let daemon = self.daemon.clone();
         let session = self.session.clone();
         let mode = self.changes.mode();
         let name = setting_name(&change).to_owned();
         let model = match &change {
             Change::Model(switch) => Some(switch.model().clone()),
-            Change::Own(_) | Change::Started(_) | Change::RuntimeOptions { .. } => None,
+            Change::Own(_)
+            | Change::Started(_)
+            | Change::Inherit
+            | Change::RuntimeOptions { .. } => None,
         };
         cx.spawn_in(window, async move |this, cx| {
             // A change to the sessions it starts is answered with the
-            // session's own options, unchanged; what the panel shows stays
-            // until the session's event brings the choice.
+            // session's own options, which a change of theirs may have
+            // moved on from by now. What the panel shows stays until the
+            // session's event brings the choice.
             let result = match change {
-                Change::Own(change) => {
-                    (daemon.set_option(&session, change).await).map_err(Unswitched::from)
-                }
-                Change::Model(switch) => switch.send(&daemon, &session, mode).await,
-                Change::Started(change) => {
-                    (daemon.set_started_session_default(&session, change).await)
-                        .map_err(Unswitched::from)
-                }
-                Change::RuntimeOptions { options, .. } => {
-                    (daemon.set_runtime_options(&session, options).await).map_err(Unswitched::from)
-                }
+                Change::Own(change) => daemon
+                    .set_option(&session, change)
+                    .await
+                    .map(Some)
+                    .map_err(Unswitched::from),
+                Change::Model(switch) => switch.send(&daemon, &session, mode).await.map(Some),
+                Change::Inherit => daemon
+                    .inherit_started_sessions(&session)
+                    .await
+                    .map(|()| None)
+                    .map_err(Unswitched::from),
+                Change::Started(change) => daemon
+                    .set_started_session_default(&session, change)
+                    .await
+                    .map(|_| None)
+                    .map_err(Unswitched::from),
+                Change::RuntimeOptions { options, .. } => daemon
+                    .set_runtime_options(&session, options)
+                    .await
+                    .map(Some)
+                    .map_err(Unswitched::from),
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(options) => {
-                        this.changes.answered(Answer::Took);
-                        this.changes.sync(Some(&options));
+                        this.changes.answered(whose, Answer::Took);
+                        if let Some(options) = &options {
+                            this.changes.sync(Some(options));
+                        }
                         this.reshow(window, cx);
                         cx.emit(SettingsEvent::Changed(options));
                     }
                     Err(Unswitched { error, left_in }) => {
                         // What the daemon still has shows again.
-                        this.changes.answered(Answer::Refused);
+                        this.changes.answered(whose, Answer::Refused);
                         this.reshow(window, cx);
                         let left = left_in.map_or_else(String::new, |mode| {
                             format!(". The session may still be in {}.", mode.label())
@@ -1566,7 +1616,7 @@ impl SessionSettings {
                         });
                     }
                 }
-                this.send_next(window, cx);
+                this.send_changes(window, cx);
             });
         })
         .detach();
@@ -1688,7 +1738,7 @@ impl SessionSettings {
                 .map(|started| (settings.started_view(started, cx), settings.picking)),
             kind: settings.kind,
             applies: settings.started_applies(),
-            availability: settings.allowed,
+            availability: settings.panel_availability(),
             band: settings.band(),
             sets_own_reasoning: settings
                 .engine
@@ -1741,7 +1791,7 @@ impl SessionSettings {
                     .accessibility_label(whole)
                     .child(panel_button_label(mark, name, reasoning, cx))
                     .dropdown_caret(true)
-                    .disabled(panel.availability == Availability::Disabled),
+                    .disabled(settings.allowed == Availability::Disabled),
             )
             .content(move |_, window, cx| {
                 let surface = div()
@@ -1925,6 +1975,7 @@ enum Change {
     Own(OptionChange),
     Model(ModelSwitch),
     Started(StartedSessionChange),
+    Inherit,
     /// Every option of the session's agent, the one changed, by the
     /// agent's `name`, among them: an option left out goes back to the
     /// agent's default.
@@ -1942,6 +1993,7 @@ fn setting_name(change: &Change) -> &str {
         Change::Own(OptionChange::Model(_)) | Change::Model(_) => "model",
         Change::Own(OptionChange::Reasoning(_)) => "reasoning",
         Change::Own(OptionChange::FastMode(_)) => "fast mode",
+        Change::Inherit => "the child sessions' override",
         Change::Started(StartedSessionChange::PermissionMode(_)) => "the child sessions' mode",
         Change::Started(StartedSessionChange::Model { .. }) => "the child sessions' model",
         Change::Started(StartedSessionChange::Reasoning(_)) => "the child sessions' reasoning",
@@ -1974,9 +2026,7 @@ fn choice_menu(
     button
         .disabled(availability == Availability::Disabled)
         .dropdown_menu_with_anchor(anchor, move |menu, window, _| {
-            let menu = menu
-                .scrollable(true)
-                .max_h(rems(18.).to_pixels(window.rem_size()));
+            let menu = menus::fit_within(menu, rems(18.), window);
             choices.iter().fold(menu, |menu, choice| {
                 let settings = settings.clone();
                 let change = choice.change.clone();

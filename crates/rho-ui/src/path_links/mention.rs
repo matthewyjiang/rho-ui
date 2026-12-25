@@ -154,19 +154,13 @@ impl FileUrl {
     /// heading of the text itself, or a file on another host.
     pub(crate) fn parse(url: &str) -> Option<Self> {
         let (path, fragment) = url.split_once('#').unwrap_or((url, ""));
-        let elsewhere = path
-            .strip_prefix("file://")
-            .is_some_and(|rest| !rest.starts_with('/') && !rest.starts_with("localhost/"));
         // A number after these isn't a line's.
         let no_file = |head: &str| ["tel", "sms", "localhost"].contains(&head);
-        if elsewhere || path.split_once(':').is_some_and(|(head, _)| no_file(head)) {
+        if path.split_once(':').is_some_and(|(head, _)| no_file(head)) {
             return None;
         }
         let (path, line, column) = split_position(path);
         let path = crate::pictures::file_path(path).ok()?;
-        if path.starts_with("//") || path.starts_with(r"\\") {
-            return None;
-        }
         let (line, column) = split_fragment(fragment).unwrap_or((line, column));
         Some(Self { path, line, column })
     }

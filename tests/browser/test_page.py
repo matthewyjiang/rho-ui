@@ -126,6 +126,24 @@ def test_a_video_in_a_reply_plays_seeks_and_pauses(page, machine, daemon):
     page.click("video-pause")
     page.wait("it to pause", lambda: page.find("video-resume"))
 
+    # The browser's keys reach the player too. Nothing says what has the
+    # focus, but Home moves only the slider, which is after the button.
+    def tab_and_home():
+        page.press("Tab")
+        page.press("Home")
+        page.frame()
+        return at(page) == 0
+
+    page.click("video-track")
+    page.wait("the middle", lambda: at(page) > 5)
+    page.wait("the slider", tab_and_home)
+    page.press("PageUp")
+    page.wait("ten steps, of 200", lambda: at(page) == 1)
+    page.press("Shift+Tab")
+    for then in ("video-pause", "video-resume"):
+        page.press("Space")
+        page.wait(then, lambda: page.find(then))
+
     # Out of view it goes, though it would never end. Not while the last click
     # was in its row, which is kept for that.
     page.click("video-resume")
@@ -152,6 +170,11 @@ def test_a_playlist_named_as_a_video_loads_nothing_and_a_cut_off_video_says_so(p
     page.click("video-close")
     page.click("video-play")
     page.wait("Download", lambda: page.find("video-open"))
+
+
+def at(page):
+    """Where the video stands, in seconds."""
+    return page.tab.locator("video").evaluate("video => video.currentTime")
 
 
 def bar(page):
@@ -218,6 +241,17 @@ def test_a_reload_keeps_the_session_and_what_is_typed(page, daemon):
     page.wait("the text again", lambda: page.value("composer") == "not sent yet")
     page.wait("the history again", lambda: page.says("Done."))
     assert daemon.prompts("tally") == 0
+
+
+def test_the_fonts_are_asked_for_at_once(page):
+    """Each would cost a round trip of its own, before anything shows."""
+    asked = []
+    page.context.route("**/fonts/*", asked.append)
+    page.tab.reload()
+    page.wait("all eight, with none answered", lambda: len(asked) == 8)
+    for font in asked:
+        font.continue_()
+    page.wait("the page to open", lambda: page.find("toggle-sidebar"))
 
 
 @on_each_computer

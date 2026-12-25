@@ -10,7 +10,7 @@ Run the proxy on the host: the machine running the session.
 
 Opening **Share session** downloads the page guests see to the host. A newer Rho UI replaces an older one. Active links keep their copy.
 
-If that fails, or you connect through a bridge, install the page yourself: on the machine running the session, as the user who runs Rho there.
+If that fails, or you connect through a bridge, install the page yourself: on the machine running the session, as the user who runs Rho there. With a custom `RHO_HOME`, first run `export RHO_HOME=/path` or `$env:RHO_HOME = "C:\path"`.
 
 Linux or macOS:
 
@@ -24,7 +24,7 @@ Windows, in PowerShell:
 irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex
 ```
 
-For an older [release](https://github.com/matthewyjiang/rho-ui/releases), from 0.25.0 on:
+For an older [release](https://github.com/matthewyjiang/rho-ui/releases) (0.25.0 on):
 
 ```sh
 curl -fsSL https://matthewyjiang.github.io/rho-ui/install-guest.sh | RHO_UI_VERSION=0.29.0 sh
@@ -34,13 +34,13 @@ curl -fsSL https://matthewyjiang.github.io/rho-ui/install-guest.sh | RHO_UI_VERS
 $env:RHO_UI_VERSION = "0.29.0"; irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex
 ```
 
-Set `RHO_HOME` if Rho has it set. Without internet, copy a release's `rho-ui-guest-v1.zip`, still zipped, into `guest` in the Rho home (`~/.rho`).
+Without internet, copy a release's `rho-ui-guest-v1.zip`, still zipped, into `guest` in the Rho home (`~/.rho`).
 
 ## Share a session
 
 Reserve a dedicated HTTPS origin without other apps or service workers. Restrict access with [Tailscale Serve](./guest-tailscale), [NetBird and Caddy](./guest-caddy) or [Cloudflare Access](./guest-cloudflare). Trust the proxy with text and keys. Preserve paths and `Origin`. Disable caching, body logging and POST retries.
 
-Choose **Share session**. Enter the host’s dedicated origin without a path. Rho UI remembers it per machine. Copy the link before you close the dialog or, in a browser, reload the page. Lost it? Revoke and recreate.
+Choose **Share session**. Enter that origin without a path. Copy the link before you close the dialog or, in a browser, reload the page. Lost it? Revoke and recreate.
 
 Forward the whole site to the host's `http://127.0.0.1:8788` only while sharing, from the same machine and network namespace. If another program has the port, free it before sharing. Another process could take the port afterward.
 

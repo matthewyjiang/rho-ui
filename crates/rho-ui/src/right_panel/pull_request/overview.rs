@@ -6,12 +6,12 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     Icon, IconName, Selectable as _,
 };
 use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
 use rho_ui_core::{
-    session_list::{Check, Naming, Note, TreePr, Urgency},
+    session_list::{Naming, TreePr, Urgency},
     set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
 };
 
@@ -19,7 +19,8 @@ use super::{header::full_name, rows::RowKeys, *};
 use crate::{
     design::{CHROME, TOOL},
     machines::MachineId,
-    pr_mark::state_shown,
+    menus::DropdownMenu as _,
+    pr_mark::{note_shown, state_shown},
     pull_requests::link_trouble,
     session_list::{Row, Status},
 };
@@ -479,20 +480,6 @@ fn title<'a>(pr: &TreePr<'a>) -> &'a str {
     }
 }
 
-/// How a PR's row says `note`, its checks in the Agents tab's words.
-fn note_shown(note: Note, cx: &App) -> (&'static str, Lucide, gpui_kit::Hsla) {
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
-    match note {
-        Note::Checks(Check::Failing) => ("CI failing", Lucide::CircleX, theme.danger),
-        Note::Checks(Check::Running) => ("CI running", Lucide::CircleDashed, muted),
-        Note::Checks(Check::Passed) => ("CI passed", Lucide::CircleCheck, theme.success),
-        Note::Checks(Check::Unknown) => ("CI unknown", Lucide::CircleQuestionMark, muted),
-        Note::Conflicts => ("Conflicts", Lucide::TriangleAlert, theme.warning),
-        Note::Ready => ("Ready to merge", Lucide::GitMerge, theme.success),
-    }
-}
-
 /// Whether reading a link again may end `trouble`: not a pause, which ends
 /// by itself, nor one a newer rho sends.
 fn retry_helps(trouble: &PullRequestTrouble) -> bool {
@@ -616,7 +603,7 @@ pub(super) fn card(
     let why = pr
         .link
         .and_then(|link| link_trouble(link, &session.machine));
-    let note = pr.standing.note.map(|note| note_shown(note, cx));
+    let note = pr.standing.note.map(|note| note_shown(note, theme));
     let mut label = format!("{}  {title} · {state}", full_name(&id));
     if let Some((words, ..)) = note {
         label.push_str(" · ");

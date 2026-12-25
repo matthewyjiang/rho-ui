@@ -17,6 +17,7 @@
 
 pub(super) mod form;
 mod hooks;
+pub(crate) use hooks::trust::ask as ask_to_trust_hooks;
 mod mcp;
 
 use std::path::{Path, PathBuf};
@@ -106,11 +107,7 @@ pub(super) struct Shown<'a> {
 impl Shown<'_> {
     /// The machine, as a sentence names it.
     pub(super) fn place(&self) -> String {
-        if crate::workspaces::reads_here(self.machine) {
-            "this machine".to_owned()
-        } else {
-            self.label.to_owned()
-        }
+        crate::machines::place(self.machine, self.label)
     }
 }
 
@@ -324,7 +321,7 @@ impl SettingsView {
                 label: &self.machine_list.read(cx).label(&machine),
                 home: None,
             };
-            hooks::trust::item(&machine, &shown.place(), &self.configured.configured, cx)
+            hooks::trust::item(&shown, &self.rho.settings, cx)
         };
         let head = match self.configured_head(page, view, cx) {
             Ok(head) => head,
@@ -340,8 +337,7 @@ impl SettingsView {
         } = reading
         {
             let status = too_old(&head.shown(), "its MCP servers and hooks");
-            let hooks = trust.map(|trust| Section::named("Hooks").item(trust));
-            return head.page(std::iter::once(Section::named("Status").item(status)).chain(hooks));
+            return head.page([Section::named("Status").item(status)]);
         }
         let fields = &self.configured;
         let machine = &head.spot.machine;

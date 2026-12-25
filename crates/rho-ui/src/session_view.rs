@@ -55,6 +55,7 @@ mod find_bar;
 mod header_menu;
 pub(crate) mod held_rows;
 mod history;
+mod hooks_notice;
 mod leaving;
 mod live;
 mod older;
@@ -63,6 +64,8 @@ mod paging;
 mod quote;
 mod recovery;
 pub(crate) use history::{HistoryShown, Moves};
+pub(crate) use hooks_notice::ClosedHooksNotices;
+use hooks_notice::Conversation;
 pub(crate) use leaving::LeftAt;
 pub(crate) use live::under_live;
 mod rewind_dialog;
@@ -168,6 +171,7 @@ use crate::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
         Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler, Transcript, WheelTurn,
     },
+    triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
@@ -585,6 +589,9 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
+    /// The notice that the project's hooks are off; none for a side chat's
+    /// or a subagent's session.
+    hooks_notice: Option<hooks_notice::HooksNotice>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
     /// A turn ended well out of the person's sight, below what they read, and
@@ -609,6 +616,9 @@ struct TitleBarSources {
     /// directories it names; see [`SessionView::with_projects`]. `None`
     /// for a subagent's view, which names its root session's.
     projects: Option<Entity<Projects>>,
+    /// The triggers, for those that run in the session; see
+    /// [`SessionView::with_triggers`].
+    triggers: Option<(Entity<Triggers>, Subscription)>,
     /// What redraws it: for a subagent's view, the sessions above it, as
     /// they are renamed, and its root's projects; else the projects.
     _redraws: Vec<Subscription>,
@@ -746,6 +756,7 @@ impl SessionView {
             title_bar: TitleBarSources::default(),
             title_fit,
             mcp: None,
+            hooks_notice: None,
             live: Live::of(cx),
             ended_above: false,
             _tick: Self::tick(cx),
@@ -852,6 +863,7 @@ impl SessionView {
             writer: Writer::Run,
             title_bar: TitleBarSources {
                 projects: None,
+                triggers: None,
                 _redraws: renamed,
             },
             ..view
@@ -914,6 +926,7 @@ impl SessionView {
             added_dirs,
             title_bar: TitleBarSources {
                 projects: Some(projects.clone()),
+                triggers: None,
                 _redraws: vec![cx.observe(projects, |_, _, cx| cx.notify())],
             },
             ..self
@@ -945,9 +958,10 @@ impl SessionView {
     }
 
     /// Names `Default` for the sessions it starts after the model rho's
-    /// config names on the session's machine, as `rho_settings` keeps it.
+    /// config names on the session's machine, as `rho_settings` keeps it, and
+    /// says whether the project's hooks are off, as it says too.
     pub(crate) fn with_rho_settings(
-        self,
+        mut self,
         rho_settings: &Entity<RhoSettings>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -956,6 +970,14 @@ impl SessionView {
         self.settings.update(cx, |settings, cx| {
             settings.follow_config(rho_settings, machine, window, cx);
         });
+        self.hooks_notice = Some(hooks_notice::HooksNotice::new(
+            rho_settings.clone(),
+            self.session.id(),
+            cx,
+        ));
+        if matches!(self.loading, Loading::Ready) {
+            self.read_skipped_hooks(cx);
+        }
         self
     }
 
@@ -974,6 +996,18 @@ impl SessionView {
         });
         self.prs = Some((prs, redraw));
         self.sync_sessions(cx);
+        self
+    }
+
+    /// Shows the triggers that run in the session in its title bar, as
+    /// `triggers` has them.
+    pub(crate) fn with_triggers(
+        mut self,
+        triggers: Entity<Triggers>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        let redraw = cx.observe(&triggers, |_, _, cx| cx.notify());
+        self.title_bar.triggers = Some((triggers, redraw));
         self
     }
 
@@ -1028,6 +1062,7 @@ impl SessionView {
         let Some((sidebar, _)) = &self.session_list else {
             return;
         };
+        self.sync_started_source(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -1673,6 +1708,7 @@ impl SessionView {
                 self.history_attached(cx);
                 self.transcript.reattached();
                 self.attachments += 1;
+                self.read_skipped_hooks(cx);
                 self.give_back_dropped_steers(window, cx);
             }
             // The connection ends next; the next one follows the session
@@ -1922,8 +1958,12 @@ impl SessionView {
                 // A replay of the whole conversation placed its surfaces
                 // again, for a store of their own; one after a saved entry
                 // places those after it in the store the rows kept.
-                let from = if kept == 0 {
+                if kept == 0 {
+                    self.surfaces.replay_all();
+                } else {
                     self.surfaces.replay();
+                }
+                let from = if kept == 0 {
                     first_change(&shown, differs)
                 } else {
                     differs
@@ -1962,7 +2002,7 @@ impl SessionView {
             },
             // Nothing was drawn.
             Loading::Attaching | Loading::Failed(_) => {
-                self.surfaces.replay();
+                self.surfaces.replay_all();
                 Loading::Attaching
             }
         };
@@ -2195,6 +2235,8 @@ impl SessionView {
                     && self.transcript.scroller().read(cx).is_scrolled_up()
                     && !self.live.read(cx).is_in_sight();
                 self.history_stale(cx);
+                // Rho refuses the read while a turn runs.
+                self.read_skipped_hooks(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
                 if matches!(
@@ -2375,8 +2417,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        // The user is on to something else.
-        self.transcript.call_off_jump();
+        self.transcript.moves_on();
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
@@ -2479,6 +2520,7 @@ impl SessionView {
         self.outgoing = Some(Outgoing::Sent(Rc::clone(&prompt)));
         self.error = None;
         self.expect_turn(cx);
+        self.settle_hooks_notice(Conversation::FollowsAMessage, window, cx);
         self.after_change(window, cx);
 
         let daemon = self.daemon.clone();
@@ -2951,6 +2993,7 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -3009,6 +3052,11 @@ impl SessionView {
     ) {
         let surface = panel.read(cx).surface().to_owned();
         match event {
+            SurfaceEvent::Toggle(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.toggle(target, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
@@ -3064,6 +3112,7 @@ impl SessionView {
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
         }
+        self.transcript.moves_on();
         let daemon = self.daemon.clone();
         let id = self.session.id().clone();
         let Ok(pending) = panel.update(cx, |panel, cx| {
@@ -3119,9 +3168,23 @@ impl SessionView {
         }
     }
 
+    /// Either a source event or a sidebar rename can change the link.
+    fn sync_started_source(&self, cx: &mut Context<'_, Self>) {
+        let source = self.session.started_sessions_source();
+        let inherited = source.filter(|source| !source.overridden);
+        let title = inherited.and_then(|source| {
+            let (sidebar, _) = self.session_list.as_ref()?;
+            let key = SessionKey::new(self.cwd.machine.clone(), source.session.clone());
+            sidebar.read(cx).session_title(&key)
+        });
+        self.settings
+            .update(cx, |settings, cx| settings.sync_source(source, title, cx));
+    }
+
     /// Shows the session's settings, changeable once the session is open,
     /// and offers its commands and skills in the composer.
     fn sync_settings(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.sync_started_source(cx);
         let allowed = self.settings_allowed();
         let turn = if self.session.state().is_busy() {
             Turn::UnderWay
@@ -3395,9 +3458,15 @@ impl SessionView {
             return;
         }
         match event {
+            SettingsEvent::OpenSource(id) => {
+                cx.emit(SessionEvent::GoToSession(id.clone()));
+                return;
+            }
             SettingsEvent::Changed(options) => {
                 self.error = None;
-                self.session.set_options(options.clone());
+                if let Some(options) = options {
+                    self.session.set_options(options.clone());
+                }
             }
             SettingsEvent::Failed { message, switch } => {
                 self.command_refresh.cancel_send();
@@ -3727,6 +3796,7 @@ impl SessionView {
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
+                .children(self.render_hooks_notice(cx))
                 .child(
                     Composer::new(
                         &self.composer,
@@ -4087,7 +4157,7 @@ impl SessionView {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
-        let watched = if self.title_fit.read(cx).step().compacts_pill() {
+        let watched = if self.title_fit.read(cx).step().is_compact() {
             Watched::Eye
         } else {
             Watched::Words
@@ -4103,7 +4173,7 @@ impl SessionView {
 
     /// The project, which starts a new session in it, the sessions above
     /// this one, each a link to it, and this one's title, with its pull
-    /// request, ended background work and ⋯ menu at the right.
+    /// request, ended background work, triggers and ⋯ menu at the right.
     fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
@@ -4145,6 +4215,10 @@ impl SessionView {
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
+        tools.extend(self.title_bar.triggers.as_ref().and_then(|(triggers, _)| {
+            let step = self.title_fit.read(cx).step();
+            triggers::title_button(triggers, &self.key(), step, cx)
+        }));
         tools.push(self.render_header_menu(cx));
         let marks: Vec<AnyElement> = self
             .render_origin(cx)
@@ -4381,6 +4455,7 @@ impl Render for SessionView {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.say_finished(cx);
         self.transcript.follow_keyboard(drawn, window, cx);
+        self.settle_hooks_notice(Conversation::Stays, window, cx);
         v_flex()
             .id("session-view")
             .test_support()

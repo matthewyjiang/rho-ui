@@ -621,20 +621,30 @@ fn web_address(src: &str) -> Result<String, String> {
 }
 
 /// The path of the file a link or a picture's `src` names: itself, or a `file://`
-/// URL's path, with `%` escapes decoded.
+/// URL's path, with `%` escapes decoded. It is on the session's machine: one
+/// that names another computer, as `//host/share` does with either slash, is
+/// refused whatever this platform, as the session's may be Windows.
 ///
 /// # Errors
 ///
-/// Says why when `src` is a link of another kind.
+/// Says why when `src` is a link of another kind or names another computer.
 pub(crate) fn file_path(src: &str) -> Result<String, String> {
+    let elsewhere =
+        || "Rho UI shows images from the session's machine, not another computer.".to_owned();
     let path = match src.strip_prefix("file://") {
         // `file://localhost/x` is `/x` on this host, as `file:///x` is,
         // and `file:///C:/x` is Windows' `C:/x`.
         Some(path) => {
-            let path = path.strip_prefix("localhost").unwrap_or(path);
+            let path = path
+                .strip_prefix("localhost")
+                .filter(|path| path.starts_with(['/', '\\']))
+                .unwrap_or(path);
             match path.as_bytes() {
                 [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &path[1..],
-                _ => path,
+                [] | [b'/' | b'\\', ..] => path,
+                [drive, b':', b'/' | b'\\', ..] if drive.is_ascii_alphabetic() => path,
+                // Its host.
+                _ => return Err(elsewhere()),
             }
         }
         None => match scheme(src) {
@@ -649,6 +659,13 @@ pub(crate) fn file_path(src: &str) -> Result<String, String> {
     let path = percent_decoded(path).ok_or_else(|| "Its path isn't text.".to_owned())?;
     if path.is_empty() {
         return Err("It names no file.".to_owned());
+    }
+    // Windows reads `\??\UNC\host` as it does `\\?\UNC\host`.
+    if matches!(
+        path.as_bytes(),
+        [b'/' | b'\\', b'/' | b'\\', ..] | [b'/' | b'\\', b'?', b'?', b'/' | b'\\', ..]
+    ) {
+        return Err(elsewhere());
     }
     Ok(path)
 }
@@ -1149,10 +1166,13 @@ mod tests {
     use super::*;
 
     /// A picture names a file by its path or a `file://` URL, with `%`
-    /// escapes; a link of another kind is refused with why.
+    /// escapes, on the session's machine; an address on another computer or
+    /// a link of another kind is refused with why.
     #[test]
     fn a_picture_names_a_file() {
-        let cases: [(&str, Result<&str, &str>); 10] = [
+        let elsewhere =
+            Err("Rho UI shows images from the session's machine, not another computer.");
+        let cases = [
             ("plot.png", Ok("plot.png")),
             ("out/my%20plot.png", Ok("out/my plot.png")),
             ("file:///tmp/a%25b.png", Ok("/tmp/a%b.png")),
@@ -1166,6 +1186,19 @@ mod tests {
                 Err("Rho UI shows images from files, not https: links."),
             ),
             ("file://", Err("It names no file.")),
+            ("file://C:/plots/a.png", Ok("C:/plots/a.png")),
+            (r"\plots\a.png", Ok(r"\plots\a.png")),
+            ("//server/share/a.png", elsewhere),
+            (r"\\server\share\a.png", elsewhere),
+            (r"/\server\share\a.png", elsewhere),
+            ("%5C%5Cserver/share/a.png", elsewhere),
+            (r"\\?\UNC\server\share\a.png", elsewhere),
+            (r"\??\UNC\server\share\a.png", elsewhere),
+            ("file://server/share/a.png", elsewhere),
+            ("file:////server/share/a.png", elsewhere),
+            ("file:///%5Cserver/share/a.png", elsewhere),
+            ("file://localhost//server/share/a.png", elsewhere),
+            ("file://localhosts/share/a.png", elsewhere),
         ];
         for (src, want) in cases {
             let want = want.map(str::to_owned).map_err(str::to_owned);

@@ -692,7 +692,6 @@ fn changes_made_while_the_connection_is_gone_are_saved() {
             was: Some(std::mem::replace(&mut was, text.clone())),
             text,
             number: 0,
-            trust_offs: 0,
         });
     }
     assert!(!shared.writer.saved_settings());
@@ -753,6 +752,36 @@ fn a_late_change_from_a_lost_connection_undoes_no_newer_one() {
         })
         .expect("the row reads");
     assert_eq!(size, "new");
+}
+
+/// A change of the settings whose answer went with the connection is sent
+/// again, and undoes nothing another app changed since the server saved it.
+#[test]
+fn a_change_sent_again_undoes_no_newer_one() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let file = home.join(".config/rho-ui/settings");
+    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
+    std::fs::write(&file, "ui_scale = 100\n").expect("settings");
+    let server = Server::start(&home);
+    let proxy = Proxy::start(server.address.clone());
+    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
+    let open = |target: ServerTarget| block_on(target.open_state()).expect("the state loads");
+    let (mut page, mut other) = (open(proxied), open(server.target()));
+
+    let lost = proxy.take().pop().expect("the page's connection");
+    lost.answers.close();
+    let larger = "ui_scale = 125\n";
+    page.writer.write(settings("ui_scale = 100\n", larger));
+    hears(&mut other, larger);
+    other.writer.write(settings(larger, "ui_scale = 90\n"));
+    hears(&mut other, "ui_scale = 90\n");
+    let _ = lost.page.shutdown(Shutdown::Both);
+    let _ = lost.server.shutdown(Shutdown::Both);
+    lost.answers.open();
+    let with_font = format!("{larger}ui_font = Inter\n");
+    page.writer.write(settings(larger, &with_font));
+    hears(&mut page, "ui_scale = 90\nui_font = Inter\n");
 }
 
 /// A browser that has the page asks about it on every load, and is sent it
@@ -1017,7 +1046,6 @@ fn a_settings_file_the_server_cant_read_is_never_written_over() {
             was,
             text: "appearance = dark\n".to_owned(),
             number: 0,
-            trust_offs: 0,
         });
     }
     drop(shared.writer);
@@ -1032,7 +1060,6 @@ fn settings(was: &str, text: &str) -> StateWrite {
         was: Some(was.to_owned()),
         text: text.to_owned(),
         number: 0,
-        trust_offs: 0,
     }
 }
 
@@ -1046,7 +1073,7 @@ async fn heard(page: &mut SharedState, text: &str) -> u64 {
     loop {
         match page.news.next().await.expect("news of the settings") {
             SharedNews::Settings { text: now, writes } if now == text => break writes,
-            SharedNews::Settings { .. } | SharedNews::HookTrust | SharedNews::Themes(_) => {}
+            SharedNews::Settings { .. } | SharedNews::Themes(_) => {}
             other => panic!("no other news: {other:?}"),
         }
     }
@@ -1184,109 +1211,6 @@ fn settings_go_between_themes_and_a_page_keeps_those_it_has() {
     assert_eq!(block_on(page.news.next()), themes(&[&later]));
 }
 
-/// Trust in projects' hooks that a person turned off stays off, though a
-/// page opened before that still has it on: when that page changes something
-/// else, also over a new connection, when it sends again a change whose
-/// answer it lost, and when a page of an older version writes the file.
-#[test]
-fn trust_once_turned_off_stays_off_whatever_an_older_page_changes() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = dir.path().join("home");
-    let file = home.join(".config/rho-ui/settings");
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
-    let on = |scale: u32| {
-        format!(
-            "ui_scale = {scale}\nlocal.trust_project_hooks = true\nmachine.box.ssh = box\n\
-             machine.box.trust_project_hooks = true\n"
-        )
-    };
-    let off = |scale: u32| format!("ui_scale = {scale}\nmachine.box.ssh = box\n");
-    std::fs::write(&file, on(100)).expect("settings");
-    let server = Server::start(&home);
-    let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
-    let open = |target: ServerTarget| block_on(target.open_state()).expect("the state loads");
-    let mut old = open(proxied);
-    let mut other = open(server.target());
-
-    other.writer.write(settings(&on(100), &off(100)));
-    hears(&mut other, &off(100));
-    old.writer.write(settings(&on(100), &on(110)));
-    hears(&mut old, &off(110));
-    proxy.cut();
-    old.writer.write(settings(&on(110), &on(125)));
-    hears(&mut old, &off(125));
-
-    // A person turns it on in the old page, whose connection goes before
-    // it hears that this was saved, and off again in the other.
-    let lost = proxy.take().pop().expect("the page's connection");
-    lost.answers.close();
-    old.writer.write(settings(&off(125), &on(125)));
-    hears(&mut other, "ui_scale = 125\nmachine.box.ssh = box\nmachine.box.trust_project_hooks = true\nlocal.trust_project_hooks = true\n");
-    other.writer.write(settings(&on(125), &off(125)));
-    hears(&mut other, &off(125));
-    let _ = lost.page.shutdown(Shutdown::Both);
-    let _ = lost.server.shutdown(Shutdown::Both);
-    lost.answers.open();
-    old.writer.write(settings(&on(125), &on(150)));
-    hears(&mut old, &off(150));
-
-    // One from before 0.27 doesn't know the setting, so a line of it can
-    // only come from a machine's name with a line break in it.
-    other.writer.write(StateWrite::Settings {
-        was: None,
-        text: "ui_scale = 90\nlocal.trust_project_hooks = true\n".to_owned(),
-        number: 0,
-        trust_offs: 0,
-    });
-    hears(&mut old, "ui_scale = 90\n");
-    let reloaded = open(server.target());
-    assert_eq!(
-        reloaded.settings,
-        SettingsFile::Text {
-            text: "ui_scale = 90\n".to_owned()
-        }
-    );
-}
-
-/// Trust in projects' hooks that a person turned on in a page whose network
-/// then stalled comes late, over the same connection: if it was turned off
-/// elsewhere since, it stays off, and the page hears so. Turned on again
-/// there, it is on. The page's own off and on, faster than the server
-/// answers, count in order.
-#[test]
-fn a_late_on_loses_to_a_newer_off() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = dir.path().join("home");
-    let file = home.join(".config/rho-ui/settings");
-    std::fs::create_dir_all(file.parent().expect("a folder")).expect("a config folder");
-    let on = |scale: u32| format!("ui_scale = {scale}\nlocal.trust_project_hooks = true\n");
-    let off = |scale: u32| format!("ui_scale = {scale}\n");
-    std::fs::write(&file, off(100)).expect("settings");
-    let server = Server::start(&home);
-    let proxy = Proxy::start(server.address.clone());
-    let proxied = ServerTarget::new(format!("http://{}", proxy.address), &server.token, VERSION);
-    let mut page = block_on(proxied.open_state()).expect("the state loads");
-    let mut other = block_on(server.target().open_state()).expect("the state loads");
-
-    let stalled = proxy.take().pop().expect("the page's connection");
-    stalled.gate.close();
-    stalled.answers.close();
-    page.writer.write(settings(&off(100), &on(110)));
-    other.writer.write(settings(&off(100), &on(100)));
-    other.writer.write(settings(&on(100), &off(100)));
-    hears(&mut other, &off(100));
-    stalled.gate.open();
-    stalled.answers.open();
-    hears(&mut page, &off(110));
-
-    page.writer.write(settings(&off(110), &on(110)));
-    hears(&mut page, &on(110));
-    page.writer.write(settings(&on(110), &off(110)));
-    page.writer.write(settings(&off(110), &on(125)));
-    hears(&mut page, &on(125));
-}
-
 /// Two pages open on the same settings each save only what changed in them,
 /// though neither had heard of the other's change, and then both hear of
 /// the file as it is.
@@ -1318,78 +1242,6 @@ fn two_pages_keep_each_others_settings_and_hear_of_them() {
         assert!(!page.writer.wrote_since(heard));
     }
     assert_eq!(std::fs::read_to_string(&file).expect("settings"), after);
-}
-
-/// Trust in projects' hooks that the desktop app turns off is gone in an
-/// open page too, though a change of its own that didn't save keeps other
-/// news from it; and so when the settings file is deleted or can't be read.
-#[test]
-fn a_page_trusts_projects_hooks_only_while_the_settings_file_does() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = dir.path().join("home");
-    let file = home.join(".config/rho-ui/settings");
-    let blocked = file.with_extension("tmp");
-    std::fs::create_dir_all(&blocked).expect("a folder in the way");
-    let trust = "local.trust_project_hooks = true\nmachine.box.ssh = box\n\
-                 machine.box.trust_project_hooks = true\n";
-    let trusting = format!("ui_scale = 100\n{trust}");
-    std::fs::write(&file, &trusting).expect("settings");
-    let server = Server::start(&home);
-    let mut page = block_on(server.target().open_state()).expect("the state loads");
-    assert_eq!(page.writer.hook_trust().as_deref(), Some(trust));
-
-    let larger = trusting.replace("100", "125");
-    page.writer.write(settings(&trusting, &larger));
-    assert_eq!(page.writer.settled_hook_trust(), None, "it may change it");
-    while !matches!(
-        block_on(page.news.next()).expect("news of the write"),
-        SharedNews::Unsaved(Some(_))
-    ) {}
-    let mut hears_trust = |lines: &str| {
-        while page.writer.settled_hook_trust().as_deref() != Some(lines) {
-            block_on(page.news.next()).expect("news of the trust");
-        }
-    };
-    std::fs::write(&file, "ui_scale = 100\nmachine.box.ssh = box\n").expect("turned off");
-    hears_trust("");
-    std::fs::write(&file, &trusting).expect("turned on");
-    hears_trust(trust);
-    std::fs::remove_file(&file).expect("the settings file");
-    hears_trust("");
-    std::fs::write(&file, &trusting).expect("turned on");
-    hears_trust(trust);
-    std::fs::write(&file, b"\xff").expect("a file that can't be read");
-    hears_trust("");
-}
-
-/// Trust in projects' hooks that a page turns on counts there only once
-/// the server saved it.
-#[test]
-fn a_page_trusts_projects_hooks_only_once_that_is_saved() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let home = dir.path().join("home");
-    let file = home.join(".config/rho-ui/settings");
-    let blocked = file.with_extension("tmp");
-    std::fs::create_dir_all(&blocked).expect("a folder in the way");
-    let off = "ui_scale = 100\n";
-    let trust = "local.trust_project_hooks = true\n";
-    let on = format!("{off}{trust}");
-    std::fs::write(&file, off).expect("settings");
-    let server = Server::start(&home);
-    let mut page = block_on(server.target().open_state()).expect("the state loads");
-    page.writer.write(settings(off, &on));
-    assert_eq!(page.writer.hook_trust().as_deref(), Some(""), "unanswered");
-    while !matches!(
-        block_on(page.news.next()).expect("news of the write"),
-        SharedNews::Unsaved(Some(_))
-    ) {}
-    assert_eq!(page.writer.hook_trust().as_deref(), Some(""), "not saved");
-    std::fs::remove_dir(&blocked).expect("nothing in the way");
-    page.writer.write(settings(off, &on));
-    while page.writer.hook_trust().as_deref() != Some(trust) {
-        block_on(page.news.next()).expect("news of the trust");
-    }
-    assert_eq!(std::fs::read_to_string(&file).expect("settings"), on);
 }
 
 /// A page is told why the server couldn't save its settings, and hears

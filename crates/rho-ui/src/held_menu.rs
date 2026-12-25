@@ -19,6 +19,8 @@ use gpui_kit::{
     Render, Styled, Subscription, Window,
 };
 
+use crate::menus;
+
 struct Open {
     menu: Entity<PopupMenu>,
     at: Point<Pixels>,
@@ -53,7 +55,7 @@ impl HeldMenu {
                 Some(before) => menu.action_context(before),
                 None => menu,
             };
-            build(menu, window, cx)
+            build(menus::fit(menu, window), window, cx)
         });
         if menu.read(cx).is_empty() {
             return;

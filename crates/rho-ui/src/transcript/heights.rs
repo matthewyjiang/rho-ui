@@ -105,6 +105,11 @@ impl Heights {
         self.of_all(0..item)
     }
 
+    /// Whether every item was laid out, as it is now or as it was.
+    pub(super) fn all_known(&self) -> bool {
+        self.items.iter().all(Option::is_some)
+    }
+
     /// How tall all the items are together.
     pub(super) fn total(&self) -> Pixels {
         self.before(self.items.len())

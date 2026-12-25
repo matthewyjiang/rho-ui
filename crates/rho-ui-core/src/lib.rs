@@ -146,7 +146,7 @@ pub use oauth_redirect::RedirectListener;
 pub use options::{
     Choices, CommandInfo, CommandKind, Commands, ModelChoice, ModelOptions, ModelRef, OptionChange,
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
-    StartedSessionChange, StartedSessionDefaults,
+    StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
 pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
@@ -273,8 +273,8 @@ pub use rho_protocol::{
 /// one, as [`Host::forges`] and [`Host::gh_status`] answer and
 /// [`Host::act_on_pull_request`] takes, as rho-protocol has them.
 pub use rho_protocol::{
-    ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth, GhFoundBy,
-    GhState, GhStatus, GhTokenSource, ListedForge,
+    ForgeActParams, ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth,
+    GhFoundBy, GhState, GhStatus, GhTokenSource, ListedForge,
 };
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.
@@ -295,6 +295,12 @@ pub use rho_protocol::{
     InstructionsFileGetResponse, ModelPrompt, ModelPromptFile, ModelPromptMode, ModelPromptStatus,
     ModelPromptsListResponse, PromptTemplate, PromptTemplateFile, PromptTemplateOverride,
     PromptTemplateSource, PromptTemplateStatus, PromptTemplatesListResponse,
+};
+/// The machine's triggers, as [`Daemon::triggers`] lists them and its
+/// sibling methods act on them, as rho-protocol has them.
+pub use rho_protocol::{
+    JobState, ListedTrigger, Trigger, TriggerHold, TriggerRun, TriggerRunAnswer, TriggerTarget,
+    TriggerTime,
 };
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
 pub use rho_protocol::{

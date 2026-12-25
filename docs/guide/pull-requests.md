@@ -15,7 +15,7 @@ The title bar’s PR, and links in the transcript or a lead’s brief to a PR th
 - **Over several sessions, what needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review holding it up), other open PRs, then running CI.
 - **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so they follow the session to any Rho UI. The PRs its agent links or watches are linked too, marked **watched** while the agent waits on them.
 - **Only Unlink unlinks a PR**, and it ends the agent's watch on it.
-- **Merging is guarded.** A merge fails if the head moved past the commit you were shown. It doesn't delete the branch.
+- **Merging is guarded.** A merge fails if any repository's head moved past the commit you were shown. It doesn't delete the branch.
 - **A watched PR wakes its session** when it changes. While watched, the session reads **Watching** where it would say Done, unless the turn that ended was one you prompted. See [Done, Waiting and Watching](./session-status).
 
 ## How fresh it is
