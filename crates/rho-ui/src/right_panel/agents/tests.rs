@@ -7,7 +7,7 @@ use gpui_kit::component::Theme;
 use rho_ui_core::{
     session_list::{Check, Note, Standing},
     Kind, LastTurn, MachineId, PullRequestId, PullRequestMergeable, PullRequestReview,
-    PullRequestRollup, PullRequestSummary, RunEnd, SessionSeen,
+    PullRequestRollup, PullRequestSummary, RunEnd, SessionSeen, TurnInstant,
 };
 
 use super::*;
@@ -173,7 +173,7 @@ fn family(statuses: &[(&str, Status)]) -> SessionList {
         watching.extend(watches.then_some(key));
     }
     list.set_last_turns(&here, turns);
-    list.rebuild(1, &watching, |_, _, _: &[usize]| {
+    list.rebuild(1, TurnInstant::now(), &watching, |_, _, _: &[usize]| {
         vec![("w", Path::new("/w"))]
     });
     list

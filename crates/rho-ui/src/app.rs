@@ -1361,9 +1361,8 @@ impl RhoApp {
             };
         }
         // Nothing says what runs there until it connects again.
-        self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_jobs(machine, &[], &HashMap::new(), cx);
-        });
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.jobs_lost(machine, cx));
         self.set_link(machine, &Link::Lost, window, cx);
         self.rho_settings
             .update(cx, |settings, cx| settings.disconnected(machine, cx));

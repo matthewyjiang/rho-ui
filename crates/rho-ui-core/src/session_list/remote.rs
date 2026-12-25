@@ -360,7 +360,7 @@ mod tests {
     use super::*;
     use crate::session_list::{
         tests::{rebuild, saved, shown},
-        Filter, SavedSession,
+        Filter, Part, SavedSession,
     };
     use crate::MachineStarter;
 
@@ -783,7 +783,6 @@ mod tests {
     /// one session changes both the shelf and which sessions move with it.
     #[test]
     fn a_holder_follows_its_sessions_as_they_wake() {
-        use crate::session_list::shelf::Shelf;
         use crate::SessionMark;
 
         let mut list = SessionList::default();
@@ -806,19 +805,19 @@ mod tests {
         list.set_mark(&first, SessionMark::Done { at: 21 });
         list.set_mark(&second, SessionMark::Snoozed { until: 40 });
         rebuild(&mut list, 38);
-        assert_eq!(list.count(Shelf::Snoozed), 1);
-        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.count(Part::Snoozed), 1);
+        assert_eq!(list.count(Part::Settled), 1);
         assert_eq!(list.family(&holder), std::slice::from_ref(&second));
         list.set_mark(&first, SessionMark::Snoozed { until: 50 });
         rebuild(&mut list, 39);
         assert_eq!(list.family(&holder), [first.clone(), second.clone()]);
         rebuild(&mut list, 40);
-        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.count(Part::Active), 1);
         assert_eq!(list.family(&holder), std::slice::from_ref(&second));
         list.set_mark(&first, SessionMark::Done { at: 21 });
         list.set_mark(&second, SessionMark::Done { at: 41 });
         rebuild(&mut list, 41);
-        assert_eq!(list.count(Shelf::Settled), 2);
+        assert_eq!(list.count(Part::Settled), 2);
         assert_eq!(list.family(&holder), [first.clone(), second.clone()]);
 
         let resumed = SavedSession {
@@ -831,8 +830,8 @@ mod tests {
         };
         list.set_saved(&mac(), vec![resumed, done]);
         rebuild(&mut list, 42);
-        assert_eq!(list.count(Shelf::Active), 1);
-        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.count(Part::Active), 1);
+        assert_eq!(list.count(Part::Settled), 1);
         assert_eq!(list.family(&holder), [first]);
         assert_eq!(list.family(&second), std::slice::from_ref(&second));
         list.set_remote(&workstation(), Vec::new());
@@ -847,7 +846,7 @@ mod tests {
     /// A finished subagent isn't a third session to settle.
     #[test]
     fn a_subagent_wakes_only_the_session_that_started_it() {
-        use crate::session_list::{shelf::Shelf, tests::job, JobSession};
+        use crate::session_list::{tests::job, JobSession};
         use crate::TurnInstant;
         use crate::{JobActivity, RunEnd, SessionMark};
 
@@ -886,8 +885,8 @@ mod tests {
             25,
         );
         rebuild(&mut list, 25);
-        assert_eq!(list.count(Shelf::Active), 1);
-        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.count(Part::Working), 1);
+        assert_eq!(list.count(Part::Settled), 1);
         assert!(list
             .shelf_row(&holder_key(&workstation(), "grok"))
             .expect("group")
@@ -905,7 +904,7 @@ mod tests {
         assert_eq!(list.family(&group), std::slice::from_ref(&first));
         list.set_mark(&first, SessionMark::Done { at: 27 });
         rebuild(&mut list, 27);
-        assert_eq!(list.count(Shelf::Settled), 2);
+        assert_eq!(list.count(Part::Settled), 2);
         assert_eq!(
             list.family(&holder_key(&workstation(), "grok")),
             [first, second]

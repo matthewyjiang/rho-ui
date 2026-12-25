@@ -24,8 +24,8 @@ use crate::SessionMark;
 /// long weekend.
 pub const QUIET_AFTER: i64 = 7 * 24 * 60 * 60;
 
-/// Which list a session shows in.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Which list a session shows in, the least put away first.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Shelf {
     /// The active list, which shows each session in full.
     #[default]
@@ -34,17 +34,6 @@ pub enum Shelf {
     Snoozed,
     /// Settled, by the user's mark or a long quiet.
     Settled,
-}
-
-impl Shelf {
-    /// Its name, as its header says it.
-    pub fn label(self) -> &'static str {
-        match self {
-            Shelf::Active => "Active",
-            Shelf::Snoozed => "Snoozed",
-            Shelf::Settled => "Settled",
-        }
-    }
 }
 
 /// Where a session with `mark` shows, given its last activity and the

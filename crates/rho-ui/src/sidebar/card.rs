@@ -217,7 +217,7 @@ impl SidebarView {
                 })?;
                 Some(self.draft_card(draft, cx))
             }
-            RowId::Section(_) | RowId::Shelf(_) | RowId::More(_) => None,
+            RowId::Section(_) | RowId::Part(_) | RowId::More(_) => None,
         }
     }
 
