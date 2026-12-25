@@ -735,7 +735,8 @@ fn label(row: &PrRow<'_>, state: &str, note: Option<&str>, why: Option<&str>) ->
 
 /// A PR's row, which opens it: its title, on two lines if it needs them, over
 /// its note and name. Checks that passed go unsaid. One whose summary couldn't
-/// be read says why, beside Retry where that may help.
+/// be read says why, over Retry where that may help: beside it, a narrow
+/// panel would leave the reason a word or two a line.
 pub(super) fn card(
     row: &PrRow<'_>,
     under_way: &HashMap<PrKey, PrState>,
@@ -807,7 +808,7 @@ pub(super) fn card(
     let open = Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
         .ghost()
         .h_auto()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .px_2()
         .py_2p5()
@@ -828,12 +829,16 @@ pub(super) fn card(
             let session = session.clone();
             move |this, _, _, cx| this.pick_of(&session, &id, cx)
         }));
-    h_flex()
+    // Under the text, past the icon a row has.
+    let before_text = match shape {
+        Shape::Row => rems(0.5 + rows::ICON.0 + rows::AFTER_ICON.0),
+        Shape::Card => rems(0.5),
+    };
+    v_flex()
         .w_full()
-        .gap(space::SIBLING)
         .rounded(theme.radius)
         .child(open)
-        .children(retry.map(|retry| div().flex_shrink_0().pr_2().child(retry)))
+        .children(retry.map(|retry| h_flex().pl(before_text).pb_2p5().child(retry)))
 }
 
 /// A board of `prs`, each drawn by `card`: a lane for each state one is
