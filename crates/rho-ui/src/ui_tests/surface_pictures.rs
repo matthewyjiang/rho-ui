@@ -215,6 +215,32 @@ fn an_image_keeps_its_height_whatever_comes_of_its_file() {
     assert_eq!(board.ui.bounds_of(control("root")).size, missing);
 }
 
+/// A file written while the answer that it isn't there is on its way shows
+/// too once the turn has ended, though the answer comes only then.
+#[test]
+fn a_late_answer_does_not_hide_a_file_written_since() {
+    let mut board = Board::open("surface-pictures-late");
+    board.remote.hold(Answers::FileReads);
+    board.show(
+        "ask",
+        &json!([{"id": "root", "component": "Image", "url": "shot.png"}]),
+    );
+    let remote = &board.remote;
+    board.ui.wait_until("the read", |_, _, _| {
+        remote.waiting(Answers::FileReads) == 1
+    });
+    std::fs::write(board.folder.join("shot.png"), png(64, 32, RED)).expect("write the picture");
+    board.stream(StreamPart::Done("Done."));
+    board
+        .ui
+        .wait_for_session("the turn's end", |session| !session.state().is_busy());
+    board.ui.settle();
+    board.remote.release(Answers::FileReads);
+    board.ui.wait_until("the picture", |window, _, _| {
+        shows(window, "root", "picture")
+    });
+}
+
 /// On a phone, an image in a centered column shrinks to it, with no gap
 /// below, as in a column that stretches what it holds. Its picture stands
 /// in the middle, and only a click on it enlarges it.

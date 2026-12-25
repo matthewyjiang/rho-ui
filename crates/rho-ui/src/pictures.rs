@@ -110,6 +110,9 @@ pub(crate) struct Pictures {
     /// Bumped by [`Self::clear`], so a read started before it lands
     /// nowhere.
     epoch: u64,
+    /// Bumped by [`Self::retry`], so a read started before it that couldn't
+    /// be done runs again: the file may have been written since.
+    retries: u64,
 }
 
 /// How [`Pictures::read_next`] reads the next picture.
@@ -216,6 +219,7 @@ impl Pictures {
             reading: false,
             expected: HashMap::new(),
             epoch: 0,
+            retries: 0,
         }
     }
 
@@ -313,6 +317,7 @@ impl Pictures {
     /// Reads again every picture that couldn't be read, as a turn that
     /// may have written them has ended.
     pub(crate) fn retry(&mut self, cx: &mut Context<'_, Self>) {
+        self.retries += 1;
         let unread: Vec<Key> = self
             .loads
             .iter()
@@ -440,7 +445,7 @@ impl Pictures {
             return;
         };
         self.reading = true;
-        let epoch = self.epoch;
+        let (epoch, retries) = (self.epoch, self.retries);
         let prepended = self.prepended;
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
@@ -455,7 +460,10 @@ impl Pictures {
                 this.reading = false;
                 let key = (key.0 + this.prepended - prepended, key.1);
                 // A picture forgotten while it was read: its text went.
-                if let Some(slot) = this.loads.get_mut(&key) {
+                let again = matches!(load.0, Load::Unread(_)) && this.retries != retries;
+                if again && this.loads.contains_key(&key) {
+                    this.queue.push_front((key, at));
+                } else if let Some(slot) = this.loads.get_mut(&key) {
                     let (load, decoded) = load;
                     if let Source::Web(web) = &mut this.source {
                         match decoded {
