@@ -412,7 +412,7 @@ impl Path {
                 machine,
                 click: on_project,
             };
-            project_step(project.stack, project.names, body, line, cx)
+            project_step(project.stack, project.names, body, line, window, cx)
         });
         h_flex()
             .relative()
@@ -646,6 +646,7 @@ fn project_step(
     names: SharedString,
     body: Body,
     line: IconLine,
+    window: &Window,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -690,7 +691,7 @@ fn project_step(
             .into_any_element(),
         None => step.into_any_element(),
     };
-    body.wrap(step, cx)
+    body.wrap(step, window, cx)
 }
 
 /// `text` in `line`, cut with an ellipsis where the bar has no room for

@@ -10,7 +10,7 @@ use crate::{Kind, PromptedBy, SessionKey};
 
 use super::{
     shelf::{self, Shelf},
-    Activity, Attention, Item, Row, SessionList,
+    Activity, Attention, Ended, Item, Row, SessionList,
 };
 
 /// Sort keys for a session, alone or representing its family.
@@ -94,12 +94,15 @@ pub struct Counts {
 pub(super) struct Agents {
     counts: Counts,
     only_request: Option<SessionKey>,
+    /// See [`Row::failed_for_user`].
+    pub(super) failed_for_user: usize,
     indirect: HashSet<SessionKey>,
 }
 
 impl Agents {
     fn add(&mut self, row: &Row) {
         self.counts.agents += 1;
+        self.failed_for_user += usize::from(row.failed_for_user());
         match row.attention() {
             Attention::Asks => {
                 self.counts.waiting += 1;
@@ -210,6 +213,16 @@ impl Row {
     /// but a subagent whose parent the list doesn't hold.
     pub fn listed(&self) -> bool {
         self.family != Family::Hidden
+    }
+
+    /// Whether its last turn failed on a prompt of the user, who hasn't seen
+    /// it. No agent handles that: rho tells a starter only of the turns it
+    /// prompted itself.
+    pub(super) fn failed_for_user(&self) -> bool {
+        self.ended == (Ended::Failed { unseen: true })
+            && self.activity.is_idle()
+            && !self.away()
+            && self.audience() == Audience::Person
     }
 
     /// What a lead's tree counts of a session. A lead reads its sessions'
@@ -472,9 +485,12 @@ impl SessionList {
         })
     }
 
-    /// The only agent that needs the user, if exactly one does.
-    pub fn only_request(&self, id: &SessionKey) -> Option<&SessionKey> {
-        self.agents.get(id)?.only_request.as_ref()
+    /// The only session under `id` that needs the user, if exactly one does.
+    pub fn only_request(&self, id: &SessionKey) -> Option<SessionKey> {
+        match self.lead_ix(id) {
+            Some(ix) => self.lead_summary(ix, |_| None).only_request,
+            None => self.agents.get(id)?.only_request.clone(),
+        }
     }
 
     /// Whether this row is on screen or represents a child without a row.
@@ -674,7 +690,7 @@ mod tests {
         let waiting = |text| job(text, JobActivity::Waiting, None);
         list.set_jobs(&here(), vec![waiting("leaf")], TurnInstant::now(), 6);
         rebuild(&mut list, 6);
-        assert_eq!(list.only_request(&root), Some(&id("leaf")));
+        assert_eq!(list.only_request(&root), Some(id("leaf")));
         list.set_jobs(
             &here(),
             vec![waiting("leaf"), waiting("w2")],
@@ -743,7 +759,7 @@ mod tests {
                 ..Counts::default()
             })
         );
-        assert_eq!(list.only_request(&id("lead")), Some(&id("w3")));
+        assert_eq!(list.only_request(&id("lead")), Some(id("w3")));
 
         // Write's turn ends off screen while Test works: the line counts
         // both, and Done ranks the family over Other at rest.
@@ -979,7 +995,7 @@ mod tests {
         for (session, top) in [("w1", "first"), ("w2", "second"), ("sub", "plain")] {
             assert_eq!(main(session), Some(id(top)), "{session}");
         }
-        assert_eq!(list.only_request(&id("plain")), Some(&id("sub")));
+        assert_eq!(list.only_request(&id("plain")), Some(id("sub")));
         let asks = |text: &str| list.lead_tree(&id(text)).expect("a lead").asks.len();
         let row = list.row(&id("first")).expect("listed");
         let asking = |row: &Row| row.attention() == Attention::Asks;
@@ -1231,7 +1247,7 @@ mod tests {
                 ..Counts::default()
             })
         );
-        assert_eq!(list.only_request(&id("lead")), Some(&id("a1")));
+        assert_eq!(list.only_request(&id("lead")), Some(id("a1")));
         let lead = id("lead");
         let mut children: Vec<&str> = list
             .children_of(&lead)

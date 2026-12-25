@@ -132,12 +132,9 @@ fn a_moments_drop_changes_nothing_on_screen() {
     });
     ui.wait_until("its pull request's marks", |window, _, _| {
         let labels = labels(window);
-        [
-            "#12, checks failing, watched by the agent",
-            "Watching a pull request",
-        ]
-        .iter()
-        .all(|mark| labels.iter().any(|label| label == mark))
+        ["#12, checks failing, watched by the agent", "Watching"]
+            .iter()
+            .all(|mark| labels.iter().any(|label| label == mark))
     });
     ui.settle();
     let before = on_screen(&mut ui);
@@ -472,7 +469,7 @@ fn a_fresh_link_follows_the_machines_jobs() {
     );
     let busy = |window: &Window| {
         window
-            .try_find("session-box-tui-1-busy")
+            .try_find("session-box-tui-1-status")
             .and_then(|status| status.label().map(|label| label.starts_with("Working")))
             .unwrap_or(false)
     };
@@ -575,7 +572,7 @@ fn drop_for_a_moment(sshd: &FakeSshd, ui: &mut Harness) {
 }
 
 /// Longer than an outage goes unsaid.
-const PAST_A_MOMENT: Duration = Duration::from_secs(12);
+pub(super) const PAST_A_MOMENT: Duration = Duration::from_secs(12);
 
 /// Whether box's link is down, whether or not the views say so yet.
 pub(super) fn is_down(app: &RhoApp, cx: &App) -> bool {
@@ -618,13 +615,21 @@ pub(super) fn open_box(
     name: &'static str,
     remote: FakeDaemon,
 ) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
+    open_box_beside(name, FakeDaemon::start(Script::default()), remote)
+}
+
+/// [`open_box`], where the app's own machine has `local`.
+pub(super) fn open_box_beside(
+    name: &'static str,
+    local: FakeDaemon,
+    remote: FakeDaemon,
+) -> (tempfile::TempDir, FakeDaemon, FakeSshd, Harness) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let home = dir.path().join("home");
     install_rho(&home, &remote);
     let sshd = FakeSshd::start(&home);
     let mut settings = Settings::default();
     settings.machines = vec![RemoteMachine::new("box")];
-    let local = FakeDaemon::start(Script::default());
     let ui = Harness::open_with(
         name,
         local.target(),

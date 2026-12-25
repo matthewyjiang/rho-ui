@@ -54,6 +54,7 @@ mod session;
 pub mod session_list;
 mod session_tree;
 mod setup;
+pub mod shared_setup;
 #[cfg(ssh)]
 mod ssh;
 mod streamed_reply;

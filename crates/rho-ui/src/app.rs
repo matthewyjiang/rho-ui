@@ -128,6 +128,7 @@ use crate::{
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
+    shared_setup::SharedSetup,
     sidebar::{
         ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
     },
@@ -1694,6 +1695,7 @@ impl RhoApp {
                         .update(cx, |configured, cx| configured.reread(machine, cx));
                 }
             }
+            DaemonEvent::SharedSetupChanged => SharedSetup::changed(machine, cx),
             DaemonEvent::LoginPrompt { login, prompt } => {
                 self.auths.update(cx, |auths, cx| {
                     auths.login_prompt(machine, login, prompt, cx);

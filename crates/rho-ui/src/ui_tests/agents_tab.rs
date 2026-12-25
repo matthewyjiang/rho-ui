@@ -349,8 +349,8 @@ fn a_queued_session_says_where_it_waits() {
     // In search its row still says its place in line.
     ui.search_sidebar(AGENTS_SESSION_TITLE);
     let row = format!("session-local-{AGENTS_SESSION}");
-    let queued: &'static str = Box::leak(format!("{row}-queued").into_boxed_str());
-    ui.wait_for_label(queued, "Queued · 1 ahead");
+    let status: &'static str = Box::leak(format!("{row}-status").into_boxed_str());
+    ui.wait_for_label(status, "Queued · 1 ahead");
     ui.shot("queued-session");
 
     // Its slot comes: it works, and its row says so.
@@ -359,10 +359,7 @@ fn a_queued_session_says_where_it_waits() {
         line(window).is_some_and(|label| label != "Waiting for a slot")
     });
     assert_eq!(ui.session().delay(), None);
-    let working = format!("{row}-busy");
-    ui.wait_until("its row working", |window, _, _| {
-        is_visible(window, working.clone()) && !is_visible(window, queued)
-    });
+    ui.wait_for_label(status, "Working");
 }
 
 /// Filtering a stream keeps just its matching workers, including when the

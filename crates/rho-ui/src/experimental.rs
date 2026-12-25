@@ -39,8 +39,17 @@ static DEVIN: Feature = Feature {
     guide: "https://matthewyjiang.github.io/rho-ui/guide/devin",
 };
 
+/// Settings kept the same on several machines ([`crate::shared_setup`]).
+/// Switched off while machines still sync, it says so until they stop.
+pub(crate) static SYNC_SETTINGS: Feature = Feature {
+    key: "sync",
+    name: "Sync settings",
+    about: "Keeps settings the same on all your machines.",
+    guide: "https://matthewyjiang.github.io/rho-ui/guide/sync-settings",
+};
+
 /// Every one, in the order the page lists them.
-pub(crate) static FEATURES: [&Feature; 2] = [&KIRO, &DEVIN];
+pub(crate) static FEATURES: [&Feature; 3] = [&KIRO, &DEVIN, &SYNC_SETTINGS];
 
 /// The feature that `runtime` is, while it is experimental.
 pub(crate) const fn covering(runtime: Runtime) -> Option<&'static Feature> {

@@ -38,6 +38,7 @@ use crate::{
     desktop::{self, Handed},
     hang_point::HangPoint,
     machines::MachineTag,
+    menus::fit_popover,
     repo::{self, Head},
     workspaces::Workspace,
 };
@@ -501,6 +502,7 @@ impl RenderOnce for Body {
         v_flex()
             .id("project-card")
             .test_support()
+            .min_h_0()
             .w(Rems(WIDTH.0.min(room.0)))
             .gap(space::GROUP)
             .text_sm()
@@ -522,7 +524,7 @@ impl RenderOnce for Body {
 
 impl Body {
     /// `projects`, as the bar draws them, showing the card.
-    pub(super) fn wrap(self, projects: AnyElement, cx: &App) -> AnyElement {
+    pub(super) fn wrap(self, projects: AnyElement, window: &Window, cx: &App) -> AnyElement {
         let shown = self.card.read(cx).shown;
         let card = self.card.clone();
         h_flex()
@@ -545,7 +547,7 @@ impl Body {
                     .left_0()
                     .bottom_0()
                     .child(self.hovered(shown, cx))
-                    .child(self.held(shown, cx)),
+                    .child(self.held(shown, window, cx)),
             )
             .into_any_element()
     }
@@ -586,11 +588,11 @@ impl Body {
     }
 
     /// The card held open, hung where the pointer's is.
-    fn held(&self, shown: Shown, cx: &App) -> impl IntoElement {
+    fn held(&self, shown: Shown, window: &Window, cx: &App) -> impl IntoElement {
         let has_button = self.facts.iter().any(|facts| facts.page.is_some());
         let first = has_button.then(|| self.card.read(cx).first.clone());
         let (card, body) = (self.card.clone(), self.clone());
-        Popover::new("project-card-held")
+        fit_popover(Popover::new("project-card-held"), window)
             .anchor(Anchor::TopLeft)
             .open(matches!(shown, Shown::Held(_)))
             .on_open_change(move |&open, window, cx| {

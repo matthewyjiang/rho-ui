@@ -57,6 +57,7 @@ use crate::{AgentSettings, Daemon, DaemonError, HooksFileRead, TableRead};
 use plugins::{Found, PluginCopy};
 use prompts::{PromptFile, Template};
 use settings::Held;
+pub(crate) use settings::{loosens, PERMISSION_MODE};
 
 pub use apply::{apply, retry, Failure, Machines, Written};
 pub use journal::{discard, journal, Journal};
@@ -255,7 +256,7 @@ impl Row {
         matches!(
             &self.copy,
             Copy::Write(Change::Setting { key, before, after })
-                if settings::loosens(key, before, after)
+                if loosens(key, before.value(), after.value())
         )
     }
 

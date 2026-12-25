@@ -17,8 +17,9 @@ use rho_protocol::{
         SessionRenameResponse, SessionReportParams, SessionReportResponse, SessionRewindParams,
         SessionRewindPreviewParams, SessionRewindPreviewResponse, SessionRewindResponse,
         SessionSummary, SessionToolOutputParams, SessionToolOutputResponse, SessionTreeParams,
-        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, StreamId,
-        ToolOutputItem,
+        SessionTreeResponse, SessionUnsteerParams, SessionUnsteerResponse, SharedFollowParams,
+        SharedGetParams, SharedItem, SharedOnlyHereParams, SharedSetParams, SharedSetup,
+        SharedStartParams, SharedStopParams, SharedStopResponse, StreamId, ToolOutputItem,
     },
     AgentRuntime, ApprovalAsk, ApprovalSource, Ask, AuthChooseStoreParams, AuthChooseStoreResponse,
     AuthKeyParams, AuthKeyResponse, AuthListParams, AuthListResponse, AuthLoginCancelParams,
@@ -1380,6 +1381,9 @@ impl Service for Fake {
         }
         if state.mesh.joins_once() {
             features.insert(DaemonFeature::JoinOnce);
+        }
+        if state.shared.methods == super::SharedSettings::Served {
+            features.insert(DaemonFeature::SharedSetup);
         }
         if state.mcp_serve.is_some() {
             features.insert(DaemonFeature::McpStatus);
@@ -2867,6 +2871,37 @@ impl SettingsService for Fake {
         };
         hold::released(wait).await?;
         answer
+    }
+
+    async fn shared_get(
+        &self,
+        _: SharedGetParams,
+    ) -> Result<(SharedSetup, tokio::sync::watch::Receiver<()>), RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedReads).arrive();
+        hold::released(wait).await?;
+        self.lock().shared_get()
+    }
+
+    async fn shared_start(&self, _: SharedStartParams) -> Result<SharedSetup, RpcError> {
+        self.lock().shared_start()
+    }
+
+    async fn shared_stop(&self, params: SharedStopParams) -> Result<SharedStopResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedStops).arrive();
+        hold::released(wait).await?;
+        self.lock().shared_stop(params)
+    }
+
+    async fn shared_set(&self, params: SharedSetParams) -> Result<SharedItem, RpcError> {
+        self.lock().shared_set(params)
+    }
+
+    async fn shared_follow(&self, params: SharedFollowParams) -> Result<SharedItem, RpcError> {
+        self.lock().shared_follow(params)
+    }
+
+    async fn shared_only_here(&self, params: SharedOnlyHereParams) -> Result<SharedItem, RpcError> {
+        self.lock().shared_only_here(params)
     }
 
     async fn answer_config_schema(&self) -> Result<ConfigSchemaAnswer, RpcError> {

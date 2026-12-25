@@ -17,7 +17,7 @@ A model setting lists the models that machine's Rho can run with its sign-ins, a
 
 ## Experimental
 
-**Settings → Experimental** switches on features still being tested: [Kiro](./kiro) and [Devin](./devin). Switching one off hides it from the model picker and first-run setup. Whatever already uses it stays.
+**Settings → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.
 
 ## More settings
 

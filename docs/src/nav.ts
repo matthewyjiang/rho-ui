@@ -84,6 +84,7 @@ export const sidebar = [
     collapsed: true,
     items: [
       { label: 'Remote machines', slug: 'guide/machines' },
+      { label: 'Sync settings', slug: 'guide/sync-settings' },
       topic('Linked machines', 'guide/linked-machines', [
         { label: 'Adding every linked machine', slug: 'guide/adding-linked-machines' },
         { label: 'Setting up a new machine', slug: 'guide/new-machine' },

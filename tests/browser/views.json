@@ -1,5 +1,5 @@
 {
-  "start": { "open": [], "shows": "session-local-checks-agents" },
+  "start": { "open": [], "shows": "session-local-checks-status" },
   "session": { "from": "start", "open": ["session-local-tally"], "shows": "reply-1" },
   "checks-menu": { "from": "start", "open": [], "menu": "session-local-checks", "shows": "popup-menu" },
   "checks-agents": { "from": "checks-menu", "open": ["Open Agents"], "shows": "agents-item-local-counts" },
@@ -39,6 +39,7 @@
   "settings-add-machine": { "from": "settings-machines", "open": ["machines-add"], "shows": "new-machine-host" },
   "settings-about": { "from": "settings-add-machine", "open": ["About"], "shows": "about-stop-local" },
   "settings-experimental": { "from": "settings-about", "open": ["Experimental"], "shows": "experimental-devin" },
+  "settings-sync-settings": { "from": "settings-experimental", "open": ["experimental-sync"], "shows": "sync-settings-add-machine" },
   "settings-rho": { "from": "settings-experimental", "open": ["Rho"], "shows": "setting-model" },
   "settings-providers": { "from": "settings-rho", "open": ["Providers"], "shows": "providers-store-file" },
   "settings-source-control": { "from": "settings-providers", "open": ["Source control"], "shows": "source-control-github.com" },

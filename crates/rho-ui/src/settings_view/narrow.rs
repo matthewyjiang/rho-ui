@@ -143,6 +143,12 @@ impl SettingsView {
         window.focus(&handle, cx);
     }
 
+    /// Keeps the keyboard in the dialog, in no field, as the control that had
+    /// it goes.
+    pub(super) fn focus_no_field(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.narrow.focus, cx);
+    }
+
     /// Puts the keyboard in the search box, on the list in a narrow window.
     pub(super) fn find(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.narrow.listed = true;
@@ -164,6 +170,7 @@ impl SettingsView {
 
     /// Shows the page picked from the list, once Kit's panel has changed.
     pub(super) fn panel_changed(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.leave_compare(cx);
         let pressed = std::mem::take(&mut self.narrow.pressed);
         let query = self.panel.read(cx).query(cx);
         if query != self.narrow.query {
@@ -200,7 +207,8 @@ impl SettingsView {
         if front == Front::Both {
             return view;
         }
-        let back = (front == Front::Page).then(|| {
+        // The comparison of Sync settings has its own way back.
+        let back = (front == Front::Page && !self.is_comparing()).then(|| {
             div().absolute().top_3p5().left_2().child(
                 Button::new("settings-back")
                     .ghost()
