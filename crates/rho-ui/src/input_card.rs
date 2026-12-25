@@ -21,6 +21,9 @@
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
 //! into view.
 //!
+//! Where a phone's keyboard leaves no room for both, the card and the message
+//! take turns ([`Shape`]).
+//!
 //! A request with a timeout shows its countdown to the agent carrying on
 //! with its own fallback answer, and what the agent assumes in it. One
 //! queued behind an older request shows the fallback without a countdown
@@ -63,8 +66,8 @@ use gpui_kit::{
     StyleRefinement, Styled as _, Subscription, Task, TextInputAction, Window,
 };
 use rho_ui_core::{
-    Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, Question, Questions,
-    SecretRefusal, SecretTarget, Suggestion, Timeout,
+    Answer, ChoiceKind, Form, InputChoice, InputId, InputRequest, PermissionMode, Question,
+    Questions, SecretRefusal, SecretTarget, Suggestion, Timeout,
 };
 
 use crate::{
@@ -75,6 +78,7 @@ use crate::{
     scroll_keys::{ScrollKey, LINES_CONTEXT},
     sign_in,
     typed::{waits_while, Waits},
+    window_fit,
     workspaces::tilde,
     StopTurn,
 };
@@ -88,6 +92,18 @@ const TICK: Duration = Duration::from_secs(1);
 /// transcript 30 px, cutting its last line; 55% keeps the prompt and the
 /// line under it there, and at 100% shows five of a question's choices.
 pub(crate) const CARD_MAX_SHARE: f32 = 0.55;
+
+/// How much of the card shows.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Shape {
+    #[default]
+    Whole,
+    /// Its header alone, while the user writes the message.
+    Folded,
+    /// In the composer's place: its answers scroll with what it asks, and its
+    /// header names the permission mode and has the way back to the message.
+    Alone,
+}
 
 /// The narrowest a card's text box gets beside its buttons, in rems: 192
 /// px at 100%, room for a short reason or a pasted key's first characters.
@@ -117,6 +133,8 @@ pub(crate) enum InputCardEvent {
     Answer(InputId, Answer),
     /// The user started on request `id`, which has a timeout: hold it.
     Hold(InputId),
+    /// The user goes back to the message.
+    WriteMessage,
 }
 
 /// How the card is answered: [`Form`], with what the user fills in.
@@ -199,6 +217,9 @@ pub(crate) struct InputCard {
     held: bool,
     /// For an answer half typed.
     _waits: Waits,
+    shape: Shape,
+    /// What the header of [`Shape::Alone`] names.
+    mode: Option<PermissionMode>,
     _subscriptions: Vec<Subscription>,
     /// Redraws the countdown.
     tick: Option<Task<()>>,
@@ -306,6 +327,8 @@ impl InputCard {
             sending: false,
             held: false,
             _waits: waits_while(cx, Self::is_typed_in),
+            shape: Shape::default(),
+            mode: None,
             _subscriptions: subscriptions,
             tick: None,
         };
@@ -358,6 +381,16 @@ impl InputCard {
         self.focus_handle.contains_focused(window, cx)
     }
 
+    pub(crate) fn shape(&self) -> Shape {
+        self.shape
+    }
+
+    /// Gives the card its shape and the session's mode, for the view that is
+    /// drawing it.
+    pub(crate) fn show_as(&mut self, shape: Shape, mode: Option<PermissionMode>) {
+        (self.shape, self.mode) = (shape, mode);
+    }
+
     /// A hold failed, so the next key tries again.
     pub(crate) fn hold_failed(&mut self) {
         self.held = false;
@@ -367,7 +400,12 @@ impl InputCard {
     /// choice the agent marked, or a secret's box, or else the card itself,
     /// from which Tab goes to the first answer, and which has it after a tap
     /// in a page ([`keys::raises_keyboard`]).
-    pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus(&mut self, window: &mut Window, cx: &mut App) {
+        // What takes the keyboard may not be drawn yet, and only a card that
+        // is open draws it.
+        if window_fit::is_low(window) {
+            self.shape = Shape::Alone;
+        }
         if keys::raises_keyboard(window, cx) {
             window.focus(&self.focus_handle, cx);
             return;
@@ -578,6 +616,11 @@ impl InputCard {
     }
 
     fn toggle_questions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        match self.shape {
+            Shape::Whole => {}
+            Shape::Folded => return self.focus(window, cx),
+            Shape::Alone => return cx.emit(InputCardEvent::WriteMessage),
+        }
         let Body::Questions {
             minimized,
             last_answer,
@@ -597,22 +640,22 @@ impl InputCard {
         cx.notify();
     }
 
+    /// Whether only the header shows.
     fn minimized(&self) -> bool {
-        matches!(
-            self.body,
-            Body::Questions {
-                minimized: true,
-                ..
-            }
-        )
+        match (self.shape, &self.body) {
+            (Shape::Folded, _) => true,
+            (Shape::Whole, Body::Questions { minimized, .. }) => *minimized,
+            (Shape::Whole | Shape::Alone, _) => false,
+        }
     }
 
     fn question_toggle(&self, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let minimized = self.minimized();
-        let (icon, label) = if minimized {
-            (Lucide::ChevronUp, "Restore questionnaire")
-        } else {
-            (Lucide::ChevronDown, "Minimize questionnaire")
+        let (icon, label) = match (self.shape, minimized) {
+            (Shape::Alone, _) => (Lucide::ChevronDown, "Back to message"),
+            (Shape::Folded, _) => (Lucide::ChevronUp, "Restore request"),
+            (Shape::Whole, true) => (Lucide::ChevronUp, "Restore questionnaire"),
+            (Shape::Whole, false) => (Lucide::ChevronDown, "Minimize questionnaire"),
         };
         let button = Button::new("questions-toggle")
             .ghost()
@@ -688,7 +731,19 @@ impl InputCard {
                 None,
             ),
         };
-        let toggle = questions.map(|_| self.question_toggle(cx));
+        let toggle = (questions.is_some() || !matches!(self.shape, Shape::Whole))
+            .then(|| self.question_toggle(cx));
+        let mode = (self.mode)
+            .filter(|_| matches!(self.shape, Shape::Alone))
+            .map(|mode| {
+                div()
+                    .id("input-mode")
+                    .test_support()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(mode.label())
+            });
         let words = match self.request.subject() {
             Some(subject) => subject.question,
             None => self.request.title(),
@@ -727,6 +782,7 @@ impl InputCard {
                 )
             })
             .children(queue)
+            .children(mode)
             .children(toggle)
     }
 
@@ -735,7 +791,7 @@ impl InputCard {
     /// fallback quietly, with no countdown: the daemon gives the whole
     /// timeout once the requests before it close.
     fn render_timeout(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let timeout = self.request.timeout()?;
+        let timeout = (self.request.timeout()).filter(|_| !matches!(self.shape, Shape::Folded))?;
         let fallback = timeout.fallback();
         let (line, label, color) = match timeout.remaining(SystemTime::now()) {
             None => (
@@ -979,6 +1035,43 @@ impl InputCard {
         } else if matches!(key, ScrollKey::PageUp | ScrollKey::PageDown) {
             cx.propagate();
         }
+    }
+
+    /// The buttons, and the text box that fills their row, so the card is no
+    /// taller for it.
+    fn render_choices(
+        &self,
+        choices: &[InputChoice],
+        text: Option<&Entity<InputState>>,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        h_flex()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .children(self.buttons(choices, Emphasis::Default, cx))
+            .when_some(text, |this, text| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .min_w(rems(TEXT_BOX_MIN_REMS))
+                        .child(Input::new(text).id("input-text").with_size(TOOL)),
+                )
+            })
+            .into_any_element()
+    }
+
+    /// What the middle asks, with `questions` last.
+    fn render_asked(
+        &self,
+        questions: Option<AnyElement>,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<AnyElement> {
+        (self.render_prose(window, cx).into_iter())
+            .chain(self.render_subject(cx))
+            .chain(self.render_description(cx))
+            .chain(questions)
+            .collect()
     }
 
     /// `parts` in the card's middle, which scrolls when the card has less
@@ -1235,32 +1328,17 @@ enum Emphasis {
 impl Render for InputCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let minimized = self.minimized();
-        let (questions, actions) = match &self.body {
-            Body::Questions {
-                minimized: true, ..
-            }
-            | Body::Unsupported => (None, None),
+        let (questions, mut actions) = match &self.body {
+            _ if minimized => (None, None),
+            Body::Unsupported => (None, None),
             Body::Questions { state, decline, .. } => (
                 self.render_questions(state, window, cx),
                 Some(self.render_question_actions(state, decline, cx)),
             ),
-            // The text box fills the buttons' row, so the card is no taller
-            // for it.
-            Body::Choices { choices, text } => {
-                let row = h_flex()
-                    .flex_wrap()
-                    .gap(space::SIBLING)
-                    .children(self.buttons(choices, Emphasis::Default, cx))
-                    .when_some(text.as_ref(), |this, (text, _)| {
-                        this.child(
-                            div()
-                                .flex_1()
-                                .min_w(rems(TEXT_BOX_MIN_REMS))
-                                .child(Input::new(text).id("input-text").with_size(TOOL)),
-                        )
-                    });
-                (None, Some(row.into_any_element()))
-            }
+            Body::Choices { choices, text } => (
+                None,
+                Some(self.render_choices(choices, text.as_ref().map(|(text, _)| text), cx)),
+            ),
             Body::Secret {
                 name,
                 target,
@@ -1302,14 +1380,15 @@ impl Render for InputCard {
                 (None, Some(answer.into_any_element()))
             }
         };
-        let parts = (!minimized)
-            .then(|| self.render_prose(window, cx))
-            .flatten()
-            .into_iter()
-            .chain(self.render_subject(cx))
-            .chain(self.render_description(cx))
-            .chain(questions)
-            .collect();
+        let mut timeout = self.render_timeout(cx);
+        let mut parts = if minimized {
+            Vec::new()
+        } else {
+            self.render_asked(questions, window, cx)
+        };
+        if matches!(self.shape, Shape::Alone) {
+            parts.extend(timeout.take().into_iter().chain(actions.take()));
+        }
         // The header, and the answers under the middle with the countdown
         // to the agent going on without them, stay put while the middle
         // scrolls.
@@ -1332,7 +1411,10 @@ impl Render for InputCard {
             // Shrinks below its content, which the middle then scrolls.
             .min_h_0()
             .gap(space::SIBLING)
-            .map(|this| if minimized { this.py_1() } else { this.py_3() })
+            .map(|this| match self.shape {
+                Shape::Whole if !minimized => this.py_3(),
+                Shape::Whole | Shape::Folded | Shape::Alone => this.py_1(),
+            })
             .rounded(cx.theme().radius_lg)
             .border_1()
             // The composer's frame, which the card sits on.
@@ -1346,7 +1428,7 @@ impl Render for InputCard {
             .capture_any_mouse_down(cx.listener(|this, _, _, cx| this.start(cx)))
             .child(pinned(self.render_header(cx).into_any_element()))
             .children(self.render_middle(parts, cx))
-            .children(self.render_timeout(cx).map(pinned))
+            .children(timeout.map(pinned))
             .children(actions.map(pinned))
     }
 }
