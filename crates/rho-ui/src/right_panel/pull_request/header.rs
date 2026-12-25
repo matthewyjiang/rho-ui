@@ -85,7 +85,7 @@ impl PullRequestSurface {
             Seen::Disconnected(_) | Seen::Unserved(_) | Seen::Looking | Seen::Nothing(_) => None,
         };
         let linked = match which {
-            Which::Branch => None,
+            Which::Branch | Which::Repo(_) => None,
             Which::Linked(id) => Some(id),
         };
         // A linked PR is named before it is found; a branch's once it is.

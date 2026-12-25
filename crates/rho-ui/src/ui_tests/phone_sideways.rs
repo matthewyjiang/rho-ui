@@ -72,3 +72,30 @@ fn turning_a_phone_keeps_its_page() {
         assert_eq!(ui.state.get(key), None, "saved for the desktop too");
     }
 }
+
+/// A new session's question isn't cut off by the title bar, and its composer
+/// is whole above the keyboard.
+#[test]
+fn a_new_session_fits_a_phone_on_its_side() {
+    let (mut ui, _phone) = start("phone-draft");
+    ui.act(|window, cx| window.dispatch_action(Box::new(crate::NewSession), cx));
+    ui.wait_until("the draft, open to change", |window, _, _| {
+        is_usable(window, "config-panel")
+    });
+    for (page, name) in [
+        (SIDEWAYS, "sideways"),
+        (SIDEWAYS_TYPING, "sideways-typing"),
+        (UPRIGHT_TYPING, "upright-typing"),
+    ] {
+        turn(&mut ui, page);
+        shots(&mut ui, name);
+        assert!(is_whole(&mut ui, "composer"), "{name}");
+        let bar = ui.bounds_of("title-bar").bottom();
+        ui.act(|window, _| {
+            if let Some(question) = window.try_find("draft-headline") {
+                assert!(question.bounds().top() >= bar, "{name}");
+            }
+            assert!(window.find("composer").bounds().top() >= bar, "{name}");
+        });
+    }
+}

@@ -151,7 +151,7 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
-pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
+pub use pr_set::{found_pr, same_pr, set_prs, PrFrom, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
@@ -234,7 +234,8 @@ pub use rho_protocol::{
     PullRequestMergeMethod, PullRequestMergeable, PullRequestPost, PullRequestRead,
     PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTarget,
     PullRequestThread, PullRequestThreadState, PullRequestTrouble, PullRequestVerdict,
-    SessionPullRequestLinkResponse, SessionPullRequestShowResponse, SessionPullRequests,
+    RepoPullRequest, SessionPullRequestLinkResponse, SessionPullRequestShowResponse,
+    SessionPullRequests,
 };
 /// A session's browser, as [`Session::browser`] keeps it, a watch's frames
 /// and cursors, as [`BrowserWatch`] hands them on, and the element a
@@ -284,7 +285,7 @@ pub use rho_protocol::{
 /// rho-protocol has it.
 pub use rho_protocol::{
     FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, FsWriteOver, GitFolder,
-    GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
+    GitFolderRepo, GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.

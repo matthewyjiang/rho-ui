@@ -48,7 +48,7 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{PrKey, PullRequestDetail, PullRequestId, PullRequestTrouble};
+use rho_ui_core::{BranchPullRequest, PrKey, PullRequestDetail, PullRequestId, PullRequestTrouble};
 
 use self::{
     actions::Acting,
@@ -462,11 +462,13 @@ impl PullRequestSurface {
         let Some(set) = self.prs.read(cx).of(&selected.session) else {
             return;
         };
-        if matches!(selected.pr, Selection::Branch(_))
-            && set
-                .branch
-                .as_ref()
-                .is_none_or(|branch| matches!(branch.lookup, rho_ui_core::BranchLookup::Looking))
+        let is_looked_up = |branch: &BranchPullRequest| {
+            matches!(branch.lookup, rho_ui_core::BranchLookup::Looking)
+        };
+        let which = selected.pr.which();
+        if !matches!(which, Which::Linked(_))
+            && (set.branch.as_ref().is_none_or(is_looked_up)
+                || which.branch(set).is_some_and(is_looked_up))
         {
             return;
         }
@@ -774,9 +776,9 @@ impl PullRequestSurface {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let said = match which {
-            Which::Branch => {
+            Which::Branch | Which::Repo(_) => {
                 let set = self.prs.read(cx).of(self.at());
-                set.and_then(|set| set.branch.as_ref()?.trouble.as_ref())
+                set.and_then(|set| which.branch(set)?.trouble.as_ref())
             }
             Which::Linked(_) => reading.link.and_then(|link| link.trouble.as_ref()),
         };

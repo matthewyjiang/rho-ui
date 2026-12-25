@@ -41,7 +41,7 @@ use gpui_kit::{
 
 use super::{
     detailed::DetailedRow, machine_picker, narrow::menu_width, outdated_item, status_mark,
-    unreachable_item, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     configured::{Answer, Configured, Reading},
@@ -229,7 +229,7 @@ impl SettingsView {
 
     /// Shows the switch again once the page's read is in, whose MCP servers
     /// push it down, unless the user went to a page other than `page_ix`,
-    /// this one, meanwhile.
+    /// this one, or typed a search meanwhile, which showing it would clear.
     pub(super) fn keep_hook_trust_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
         let Spot { machine, workspace } = self.configured_target(cx);
         let read = self.configured.configured.read(cx);
@@ -240,7 +240,8 @@ impl SettingsView {
             return;
         }
         self.configured.revealing_trust = false;
-        if self.panel.read(cx).selected_index().page_ix == page_ix {
+        let panel = self.panel.read(cx);
+        if panel.selected_index().page_ix == page_ix && panel.query(cx).is_empty() {
             self.panel
                 .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
         }
@@ -270,12 +271,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
 
         let scope = machine_picker(machines, &spot.machine, view.clone());
-        let mut items = Vec::new();
-        if let Some(status) = unreachable_item(machines, &spot.machine) {
-            items.push(status);
-            return Err(Box::new(
-                page.tools(scope).group(Section::new().items(items)),
-            ));
+        if let Some(status) = unreachable_section(machines, &spot.machine) {
+            return Err(Box::new(page.tools(scope).group(status)));
         }
         let fields = &self.configured;
         let home = fields.workspaces.read(cx).home(&spot.machine);
@@ -297,12 +294,12 @@ impl SettingsView {
         let configured = fields.configured.read(cx);
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
-            items.push(SettingItem::new("Status", value("Reading…", Tone::Muted)));
-            return Err(Box::new(page.group(Section::new().items(items))));
+            let status = SettingItem::new("Status", value("Reading…", Tone::Muted));
+            return Err(Box::new(page.group(Section::new().item(status).reading())));
         };
         Ok(Head {
             page,
-            items,
+            items: Vec::new(),
             label: machines.label(&spot.machine),
             home,
             spot,
@@ -359,6 +356,8 @@ impl SettingsView {
             },
             cx,
         );
+        // The switch that trusts projects' hooks comes with Rho's settings.
+        let is_reading = trust.is_none() && self.rho_settings(cx).is_reading(machine);
         let hooks = hooks::hooks_groups(
             &reading.hooks,
             &hooks::HooksPage {
@@ -371,7 +370,7 @@ impl SettingsView {
             trust,
             cx,
         );
-        head.page(std::iter::once(mcp).chain(hooks))
+        head.page(std::iter::once(mcp.when(is_reading, Section::reading)).chain(hooks))
     }
 }
 

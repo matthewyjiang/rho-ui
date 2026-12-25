@@ -132,7 +132,7 @@ fn refusal(why: Refusal) -> SharedString {
         Refusal::NoStart => "This video has no keyframe to start from.",
         Refusal::Cuts => "This video’s edits can’t be played here.",
         Refusal::NoPicture => "This file has no picture.",
-        Refusal::Tracks => "Video with extra or disabled tracks can’t be played here.",
+        Refusal::Tracks => "Video with disabled tracks or two picture tracks can’t be played here.",
         Refusal::Sound(Some(name)) => {
             return format!("{name} sound can’t be played here.").into();
         }
@@ -385,7 +385,6 @@ fn fit(length: usize, longest: usize, side: usize) -> Vec<(usize, usize)> {
 /// Has at most `side` pixels either way, as the screen has no more room: a
 /// whole 1080p picture takes longer than there is at 60 a second.
 ///
-/// Limited-range BT.601: the integer coefficients use eight fractional bits.
 /// A single interleaved UV pair colors a 2×2 block of luma samples.
 fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
     let (width, height) = clip.dimensions();
@@ -393,26 +392,23 @@ fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
     let fit = |length| fit(length, width.max(height), side);
     let (columns, rows) = (fit(width), fit(height));
     let count = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
+    let colors = clip.colors();
     let mut pixels = image::RgbaImage::new(count(&columns), count(&rows));
     let places = rows
         .iter()
         .flat_map(|row| columns.iter().map(move |column| (column, row)));
     for ((&(left, right), &(above, below)), pixel) in places.zip(pixels.pixels_mut()) {
         let (_, chroma) = clip.stored(right, below);
-        let luma = |x, y| i32::from(nv12[clip.stored(x, y).0]);
-        let sum = luma(left, above) + luma(right, above) + luma(left, below) + luma(right, below);
-        let c = 298 * (sum - 4 * 16) / 4;
-        let u = i32::from(nv12[chroma]) - 128;
-        let v = i32::from(nv12[chroma + 1]) - 128;
-        let channel = |offset: i32| {
-            u8::try_from(((c + offset + 128) >> 8).clamp(0, 255)).expect("clamped byte")
-        };
-        pixel.0 = [
-            channel(516 * u),
-            channel(-100 * u - 208 * v),
-            channel(409 * v),
-            255,
+        let luma = |x, y| nv12[clip.stored(x, y).0];
+        // Written out: `map` over the four places took a quarter longer.
+        let around = [
+            luma(left, above),
+            luma(right, above),
+            luma(left, below),
+            luma(right, below),
         ];
+        let [red, green, blue] = colors.rgb(around, [nv12[chroma], nv12[chroma + 1]]);
+        pixel.0 = [blue, green, red, 255];
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
 }

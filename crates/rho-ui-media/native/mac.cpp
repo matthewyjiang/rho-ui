@@ -23,6 +23,10 @@ struct Decoder {
     OSStatus status = 0; // Of the last packet. The session may be gone, as after a sleep.
 
     explicit Decoder(const Pictures &s) : stream(s) {}
+    // In the other range VideoToolbox would convert each value.
+    OSType nv12() const {
+        return stream.full_range ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+    }
     ~Decoder() {
         close();
         drop();
@@ -54,8 +58,8 @@ struct Decoder {
     }
     int start() {
         Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
-        int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-        Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
+        const OSType wanted = nv12();
+        Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberSInt32Type, &wanted)};
         Owned<CFMutableDictionaryRef> spec{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
         if (!output.value || !pixel.value || !spec.value) return failed;
         CFDictionarySetValue(output.value, kCVPixelBufferPixelFormatTypeKey, pixel.value);
@@ -86,7 +90,7 @@ struct Decoder {
     }
     int copy(uint8_t *dest) const {
         const size_t width = stream.width;
-        if (!image || CVPixelBufferGetPixelFormatType(image) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange ||
+        if (!image || CVPixelBufferGetPixelFormatType(image) != nv12() ||
             CVPixelBufferGetWidth(image) != width || CVPixelBufferGetHeight(image) != stream.height ||
             CVPixelBufferLockBaseAddress(image, kCVPixelBufferLock_ReadOnly)) return failed;
         bool valid = CVPixelBufferGetPlaneCount(image) == 2;

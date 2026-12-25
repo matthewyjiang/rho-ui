@@ -4,8 +4,8 @@
 //!
 //! `RHO_UI_SHOTS=1` saves the review gallery in `target/ui-shots/`.
 //! Pixel checks and timeout diagnostics always capture their screenshots.
-//! On Linux, rendering runs on Mesa lavapipe, Vulkan in software (see
-//! `SELECT_LAVAPIPE`); on macOS, on Metal.
+//! On Linux and Windows, rendering runs on Mesa lavapipe, Vulkan in software
+//! (see `SELECT_LAVAPIPE`); on macOS, on Metal.
 
 use std::{
     cell::{Cell, RefCell},
@@ -14,6 +14,11 @@ use std::{
     rc::Rc,
     sync::{Arc, LazyLock},
     time::Duration,
+};
+#[cfg(windows)]
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use web_time::Instant;
@@ -109,6 +114,7 @@ mod filter;
 mod find;
 mod first_letter;
 mod folder_chooser;
+mod folder_prs;
 #[cfg(target_os = "macos")]
 mod fonts;
 mod gif;
@@ -127,9 +133,11 @@ mod lead_order;
 mod limits;
 mod link_menu;
 mod list_keys;
+mod list_search;
 mod live;
 mod live_line;
 mod long_questions;
+mod low_page;
 mod machine_grants;
 mod machine_graph;
 mod machine_links;
@@ -248,9 +256,13 @@ mod worktrees;
 /// passed. Lavapipe has no such thread, and draws the same screenshots on any
 /// machine. The cost is speed: the suite took 4.9 to 7.7s here, against 2.2s
 /// on an RTX 3060.
-#[cfg(target_os = "linux")]
+///
+/// On Windows the Vulkan loader ignores the variable in a process run as
+/// administrator, as CI's are; there only `software_cards` keeps a real card out.
+#[cfg(any(target_os = "linux", windows))]
 #[used]
-#[link_section = ".init_array"]
+#[cfg_attr(target_os = "linux", link_section = ".init_array")]
+#[cfg_attr(windows, link_section = ".CRT$XCU")]
 static SELECT_LAVAPIPE: extern "C" fn() = {
     extern "C" fn select_lavapipe() {
         const VAR: &str = "VK_LOADER_DRIVERS_SELECT";
@@ -260,6 +272,67 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
     }
     select_lavapipe
 };
+
+/// Leaves the tests no OpenGL on Windows. GPUI's wgpu renderer always asks
+/// for it beside Vulkan and prefers a real card's to lavapipe, and no
+/// variable turns it off. wgpu asks Windows for a pixel format before the
+/// card's driver is loaded; the linker takes this for that import, and the
+/// answer is always "none".
+#[cfg(windows)]
+#[export_name = "__imp_ChoosePixelFormat"]
+static NO_OPENGL: extern "system" fn(*const c_void, *const c_void) -> i32 = {
+    extern "system" fn none(_dc: *const c_void, _wanted: *const c_void) -> i32 {
+        OPENGL_REFUSED.store(true, Ordering::Relaxed);
+        0
+    }
+    none
+};
+
+/// Whether wgpu asked `NO_OPENGL`, and not Windows.
+#[cfg(windows)]
+static OPENGL_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Names the graphics cards GPUI's renderer could take on Windows. Fails
+/// unless all are software, before the renderer takes one.
+#[cfg(windows)]
+fn software_cards() -> String {
+    use gpui_wgpu::{wgpu, WgpuContext};
+    static CARDS: LazyLock<Vec<wgpu::AdapterInfo>> = LazyLock::new(|| {
+        let instance = WgpuContext::instance(None);
+        gpui_kit::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+            .iter()
+            .map(wgpu::Adapter::get_info)
+            .collect()
+    });
+    let names = CARDS
+        .iter()
+        .map(|card| format!("{} ({:?}, {:?})", card.name, card.backend, card.device_type))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        !CARDS.is_empty()
+            && CARDS
+                .iter()
+                .all(|card| card.device_type == wgpu::DeviceType::Cpu),
+        "the UI tests draw only in software, on Mesa lavapipe; found: [{names}]. Install the \
+         Vulkan loader and lavapipe as .github/actions/setup/action.yml does. Then run the \
+         tests without administrator rights, with which the loader offers every card, and \
+         without a VK_LOADER_DRIVERS_SELECT of your own"
+    );
+    names
+}
+
+/// A wgpu or linker update that goes around `NO_OPENGL` fails here even on a
+/// machine without a real card, such as CI's, where no other test would.
+#[cfg(windows)]
+#[test]
+fn the_tests_draw_in_software() {
+    println!("the UI tests draw with {}", software_cards());
+    assert!(
+        OPENGL_REFUSED.load(Ordering::Relaxed),
+        "wgpu didn't ask NO_OPENGL for a pixel format, so it could take a real card's OpenGL"
+    );
+}
 
 /// The text system the app draws with on this platform. Any test that
 /// runs `gpui_kit::init` needs it: Kit lists the installed fonts once a
@@ -290,12 +363,14 @@ pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
 
 /// GPUI's offscreen renderer for this platform.
 #[cfg(not(windows))]
-use gpui_kit::platform::current_headless_renderer as headless_renderer;
+pub(crate) use gpui_kit::platform::current_headless_renderer as headless_renderer;
 
 /// GPUI has no offscreen renderer for Windows; its wgpu one draws there,
-/// on Vulkan, which CI gives with Mesa lavapipe.
+/// on Mesa lavapipe alone.
 #[cfg(windows)]
-fn headless_renderer() -> gpui_kit::Result<Option<Box<dyn gpui_kit::PlatformHeadlessRenderer>>> {
+pub(crate) fn headless_renderer(
+) -> gpui_kit::Result<Option<Box<dyn gpui_kit::PlatformHeadlessRenderer>>> {
+    software_cards();
     let renderer: Box<dyn gpui_kit::PlatformHeadlessRenderer> =
         Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?);
     Ok(Some(renderer))
@@ -3996,9 +4071,8 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
-/// Shows Settings → Rho and types `words` in the search. It waits for the
-/// machine's settings first: until they are read the page has nothing to
-/// find, so the search moves to a page that has, and stays there.
+/// Shows Settings → Rho and, once the machine's settings are there to find,
+/// types `words` in the search.
 fn search_rho_settings(ui: &mut Harness, words: &str) {
     open_settings_page(ui, "Rho");
     ui.wait_until("Rho's settings", |window, _, _| {

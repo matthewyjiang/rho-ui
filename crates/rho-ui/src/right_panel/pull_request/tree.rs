@@ -3,8 +3,9 @@
 //! ([`rho_ui_core::session_list::PrTree`]). Those that ask for something
 //! come first, each naming its workstream on a lead and its session
 //! elsewhere. The rest folds into lines: the quiet drafts, and the merged
-//! and closed ones, a line for each of a lead's workstreams. A last line
-//! says what of the tree isn't there.
+//! and closed ones, a line for each of a lead's workstreams and one for
+//! those that only a folder has. A last line says what of the tree isn't
+//! there.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -12,7 +13,9 @@ use gpui_kit::component::{
     Icon,
 };
 use rho_ui_core::{
-    session_list::{EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency},
+    session_list::{
+        EndedOf, EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency,
+    },
     Kind, PullRequestState,
 };
 
@@ -88,11 +91,17 @@ impl PullRequestSurface {
             .map(|member| &member.id)
             .collect();
         let mut found = prs.of_tree(tree);
+        let mut sets = tree.members.iter().filter_map(|member| prs.of(&member.id));
+        let naming = match Naming::of(&found) {
+            // Which of a folder's repositories it is of, a number doesn't say.
+            Naming::Number if sets.any(|set| !set.repos.is_empty()) => Naming::Repository,
+            naming => naming,
+        };
         let drawn = Drawn {
             tree,
             pr_list,
             finding: !query.is_empty() || pr_list.filters != Filters::default(),
-            naming: Naming::of(&found),
+            naming,
             lead: list
                 .row(&self.session)
                 .is_some_and(|row| row.kind == Kind::Lead),
@@ -194,14 +203,18 @@ impl PullRequestSurface {
         });
         let above = !list.open.is_empty() || drafts.is_some() || unread.is_some();
         let ended = list.ended.iter().map(|ended| {
-            let key = ListFold::Ended(drawn.tree.members[ended.stream].id.clone());
+            let key = match ended.of {
+                EndedOf::Tree | EndedOf::Own => ListFold::Ended(self.session.clone()),
+                EndedOf::Stream(ix) => ListFold::Ended(drawn.tree.members[ix].id.clone()),
+                EndedOf::Folder => ListFold::EndedInFolder,
+            };
             if !drawn.lead {
                 return fold(key, words_of(ended, cx), &ended.prs);
             }
             let open = drawn.is_open(&key);
             v_flex()
                 .child(stream_line(&key, ended, drawn, cx))
-                // Its line names the workstream for all.
+                // Its line says whose they are for all.
                 .when(open, |this| {
                     this.child(self.pr_rows(&ended.prs, |_| None, drawn, window, cx))
                 })
@@ -260,6 +273,26 @@ impl PullRequestSurface {
             .into_any_element()
     }
 
+    /// How many repositories the daemons follow no branch of, in the folders
+    /// of `tree`'s sessions: once for those that work in the same one.
+    fn repos_left_out(&self, tree: &PrTree, cx: &App) -> u32 {
+        let prs = self.prs.read(cx);
+        let mut known = HashSet::new();
+        let mut count = 0;
+        for member in &tree.members {
+            let Some(set) = prs.of(&member.id) else {
+                continue;
+            };
+            let machine = &member.id.machine;
+            let folders = set.repos.iter().map(|repo| (machine, &repo.folder));
+            if !folders.clone().any(|folder| known.contains(&folder)) {
+                count += set.repos_left_out;
+            }
+            known.extend(folders);
+        }
+        count
+    }
+
     /// A line that says what of `tree` isn't listed, `gone` being its
     /// deleted sessions, over a way to update each Rho too old to list its
     /// own.
@@ -303,6 +336,11 @@ impl PullRequestSurface {
             parts.push(format!("{} deleted {}", gone.len(), sessions(gone.len())));
         }
         parts.extend(tree.leads.iter().map(|title| format!("the lead “{title}”")));
+        match self.repos_left_out(tree, cx) {
+            0 => {}
+            1 => parts.push("1 more repository".to_owned()),
+            count => parts.push(format!("{count} more repositories")),
+        }
         let last = parts.pop()?;
         let all = if parts.is_empty() {
             last
@@ -373,6 +411,7 @@ impl PullRequestSurface {
         let how = match shown.pr {
             Selection::Branch(_) => "On the branch of",
             Selection::Linked(_) => "Linked by",
+            Selection::Repo(..) => "In the folder of",
         };
         let name = if member.listed == Listing::Row {
             let session = member.id.clone();
@@ -459,6 +498,7 @@ fn fold_button(fold: &ListFold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestS
         ListFold::Drafts => "pr-drafts".into(),
         ListFold::Unread => "pr-unread".into(),
         ListFold::Ended(session) => format!("pr-ended-{session}").into(),
+        ListFold::EndedInFolder => "pr-ended-in-folder".into(),
         ListFold::Lane(status) => format!("pr-lane-{}", look(*status, cx).0).into(),
     };
     let fold = fold.clone();
@@ -496,17 +536,18 @@ fn fold_line(
         )
 }
 
-/// A workstream's line, over its merged and closed PRs: its name, and how
-/// many there are.
+/// The line over a lead's merged and closed PRs of one kind: whose they
+/// are, and how many there are.
 fn stream_line(
     fold: &ListFold,
     ended: &EndedPrs<'_>,
     drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> AnyElement {
-    let name: SharedString = match ended.stream {
-        0 => "This lead".into(),
-        stream => drawn.tree.members[stream].title.to_string().into(),
+    let name: SharedString = match ended.of {
+        EndedOf::Tree | EndedOf::Own => "This lead".into(),
+        EndedOf::Stream(ix) => drawn.tree.members[ix].title.to_string().into(),
+        EndedOf::Folder => "This folder".into(),
     };
     let line = h_flex()
         .w_full()

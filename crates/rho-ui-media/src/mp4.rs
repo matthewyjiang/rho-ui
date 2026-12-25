@@ -84,31 +84,39 @@ struct Track<'a> {
     length: Option<usize>,
 }
 
-/// The four letters that name a track's codec.
-fn codec<'a>(track: &'a [u8], cancel: &AtomicBool) -> Result<&'a [u8]> {
+/// The four letters that name a track's codec, if it is picture or sound at
+/// all: others are a phone's own data, chapters or a time code.
+fn codec<'a>(track: &'a [u8], cancel: &AtomicBool) -> Result<Option<&'a [u8]>> {
     let media = child(cancel, track, b"mdia")?;
+    let handler = child(cancel, media, b"hdlr")?.get(8..12);
+    if !matches!(handler, Some(b"vide" | b"soun")) {
+        return Ok(None);
+    }
     let table = child(cancel, child(cancel, media, b"minf")?, b"stbl")?;
-    child(cancel, table, b"stsd")?.get(12..16).ok_or(Invalid)
+    let codec = child(cancel, table, b"stsd")?.get(12..16);
+    codec.ok_or(Invalid).map(Some)
 }
 
-/// Why not to play a track that is neither H.264 nor AAC.
+/// Whether a track is enabled and part of the movie.
+fn enabled(track: &[u8], cancel: &AtomicBool) -> Result<bool> {
+    Ok(word(child(cancel, track, b"tkhd")?, 0)? & 0x03 == 0x03)
+}
+
+/// Why not to play a picture or sound track that is neither H.264 nor AAC.
 fn foreign(track: &[u8], codec: &[u8], cancel: &AtomicBool) -> Result<Refusal> {
     let handler = child(cancel, child(cancel, track, b"mdia")?, b"hdlr")?;
     Ok(match (codec, handler.get(8..12)) {
         (b"hvc1" | b"hev1" | b"dvh1" | b"dvhe", _) => Refusal::Codec(Some("HEVC")),
         (b"av01", _) => Refusal::Codec(Some("AV1")),
         (b"vp09", _) => Refusal::Codec(Some("VP9")),
-        (_, Some(b"vide")) => Refusal::Codec(None),
         (_, Some(b"soun")) => Refusal::Sound(None),
-        _ => Refusal::Tracks,
+        _ => Refusal::Codec(None),
     })
 }
 
 impl<'a> Track<'a> {
     fn parse(bytes: &'a [u8], cancel: &AtomicBool) -> Result<Self> {
-        // Every track must be enabled and part of the movie.
-        let shown = child(cancel, bytes, b"tkhd")?;
-        if word(shown, 0)? & 0x03 != 0x03 {
+        if !enabled(bytes, cancel)? {
             return Err(Refusal::Tracks.into());
         }
         let (start, length) = if let Some(edit) = optional(cancel, bytes, b"edts")? {
@@ -145,7 +153,7 @@ impl<'a> Track<'a> {
             table,
             media,
             description: tail(description, 8)?,
-            turn: Turn::parse(shown),
+            turn: Turn::parse(child(cancel, bytes, b"tkhd")?),
             scale: word(header, 12)?,
             start,
             length,
@@ -353,7 +361,7 @@ impl<'a> Movie<'a> {
         let audio = if let Some(track) = audio_track {
             sound(&track, scale, data, base, cancel)?
         } else {
-            // The only track must describe video, not claim a sound handler.
+            // Without sound, the picture track mustn't claim to be it.
             let handler = child(cancel, video_track.media, b"hdlr")?;
             if handler.get(8..12) != Some(b"vide") {
                 return Err(Refusal::Tracks.into());
@@ -379,32 +387,35 @@ impl<'a> Movie<'a> {
     }
 }
 
-/// The movie's one picture track, and its sound track if it has one.
+/// The movie's one picture track, and the first of its sound tracks that is
+/// enabled, if it has any.
 fn tracks<'a>(mut movie: &'a [u8], cancel: &AtomicBool) -> Result<(Track<'a>, Option<Track<'a>>)> {
-    let (mut pictures, mut sounds) = (Vec::new(), Vec::new());
-    let mut other = None;
+    let (mut pictures, mut sound) = (Vec::new(), None);
+    let mut unplayable = None;
     // The codecs first: they say most about why a clip can't be played.
     while !movie.is_empty() {
         let (name, body) = next_box(cancel, &mut movie)?;
         if name != b"trak" {
             continue;
         }
-        match codec(body, cancel)? {
+        let Some(codec) = codec(body, cancel)? else {
+            continue;
+        };
+        match codec {
             b"avc1" => pictures.push(body),
-            b"mp4a" => sounds.push(body),
-            codec => match foreign(body, codec, cancel)? {
+            b"mp4a" if sound.is_some() => {}
+            b"mp4a" if enabled(body, cancel)? => sound = Some(body),
+            b"mp4a" => unplayable = unplayable.or(Some(Refusal::Tracks)),
+            _ => match foreign(body, codec, cancel)? {
                 why @ Refusal::Codec(_) => return Err(why.into()),
-                why => other = other.or(Some(why)),
+                why => unplayable = Some(why),
             },
         }
     }
-    if let Some(why) = other {
-        return Err(why.into());
-    }
-    let sound = match sounds[..] {
-        [] => None,
-        [sound] => Some(Track::parse(sound, cancel)?),
-        _ => return Err(Refusal::Tracks.into()),
+    let sound = match (sound, unplayable) {
+        (Some(sound), _) => Some(Track::parse(sound, cancel)?),
+        (None, Some(why)) => return Err(why.into()),
+        (None, None) => None,
     };
     match pictures[..] {
         [] => Err(Refusal::NoPicture.into()),
@@ -495,6 +506,52 @@ fn rejects_bad_audio_and_a_sound_handler_alone() {
         Movie::parse(&bytes, &cancel).err(),
         Some(Refusal::Tracks.into())
     );
+}
+
+/// Phones add tracks with their own data, and editors a second sound. Only
+/// another picture would leave open what to show.
+#[test]
+fn passes_over_tracks_it_does_not_play() {
+    let bars = crate::test_decoder::BARS;
+    let at = |bytes: &[u8], name: &[u8]| bytes.windows(4).position(|tag| tag == name).unwrap();
+    let movie = at(bars, b"moov") - 4;
+    let picture = at(bars, b"trak") - 4;
+    let sound = picture + word(bars, picture).unwrap();
+    let end = sound + word(bars, sound).unwrap();
+    let (picture, sound) = (&bars[picture..sound], &bars[sound..end]);
+    let with = |track: &[u8], name: &[u8], skip: usize, value: &[u8]| {
+        let mut track = track.to_vec();
+        let start = at(&track, name) + skip;
+        track[start..start + value.len()].copy_from_slice(value);
+        track
+    };
+    // Nor does it matter what such a track has inside.
+    let data = with(&with(sound, b"hdlr", 12, b"meta"), b"minf", 0, b"free");
+    // A quarter of the second, to tell it from the other.
+    let short = with(sound, b"elst", 12, &250_u32.to_be_bytes());
+    let disabled = with(sound, b"tkhd", 7, &[2]);
+    let foreign = with(sound, b"mp4a", 0, b"ac-3");
+    for (tracks, expected) in [
+        (vec![&data[..], picture, &data, sound], Ok(Some(48_000))),
+        (vec![picture, &data], Ok(None)),
+        (vec![picture, &short, sound], Ok(Some(12_000))),
+        (vec![picture, &disabled, &foreign, &short], Ok(Some(12_000))),
+        (vec![picture, &disabled], Err(Refusal::Tracks.into())),
+        (
+            vec![picture, &foreign, &disabled],
+            Err(Refusal::Sound(None).into()),
+        ),
+        (vec![picture, sound, picture], Err(Refusal::Tracks.into())),
+        (vec![&data], Err(Refusal::NoPicture.into())),
+    ] {
+        let mut bytes = bars[..movie + 8 + word(bars, movie + 8).unwrap()].to_vec();
+        bytes.extend(tracks.concat());
+        let size = u32::try_from(bytes.len() - movie).unwrap();
+        bytes[movie..movie + 4].copy_from_slice(&size.to_be_bytes());
+        let cancel = AtomicBool::new(false);
+        let parsed = Movie::parse(&bytes, &cancel);
+        assert_eq!(parsed.map(|m| m.audio.map(|a| a.playable)), expected);
+    }
 }
 
 /// Edits can trim sound, not extend it past the last packet. The longer

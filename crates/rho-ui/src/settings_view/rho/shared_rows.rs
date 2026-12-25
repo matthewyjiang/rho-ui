@@ -208,7 +208,11 @@ impl SettingsView {
             .filter_map(|machine| {
                 let away = shared_setup::away(list, &machine.id, cx);
                 let why = shared_setup::note(shared.overview(), machine, away)?;
-                Some(Note::Status(format!("{}: {why}", machine.name)))
+                let note = format!("{}: {why}", machine.name);
+                Some(match &machine.reach {
+                    Reach::Loading => Note::Reading(note),
+                    _ => Note::Status(note),
+                })
             })
             .collect();
         for name in shared.unlisted() {
@@ -219,12 +223,12 @@ impl SettingsView {
             for machine in shared.syncing() {
                 let is_fine = matches!(&machine.reach,
                     Reach::Read(reading) if reading.trouble().is_none());
-                let why = match self.rho_settings(cx).loaded(&machine.id) {
+                let name = &machine.name;
+                notes.push(match self.rho_settings(cx).loaded(&machine.id) {
                     _ if !is_fine => continue,
-                    Some(Loaded::Failed(why)) => plain(why),
-                    _ => "Reading…".to_owned(),
-                };
-                notes.push(Note::Status(format!("{}: {why}", machine.name)));
+                    Some(Loaded::Failed(why)) => Note::Status(format!("{name}: {}", plain(why))),
+                    _ => Note::Reading(format!("{name}: Reading…")),
+                });
             }
             return page.groups(header_group(notes));
         };
@@ -277,7 +281,13 @@ impl SettingsView {
             }
         };
         if !items.is_empty() {
-            groups.push(Section::named(PER_MACHINE).items(items));
+            // A machine still being read may have settings the others lack.
+            let is_reading = *scope == Scope::All
+                && shared.syncing().any(|machine| {
+                    shared.is_awake(&machine.id) && self.rho_settings(cx).is_reading(&machine.id)
+                });
+            let own = Section::named(PER_MACHINE).items(items);
+            groups.push(own.when(is_reading, Section::reading));
         }
         groups
     }

@@ -792,13 +792,17 @@ fn value(text: impl Into<SharedString>, tone: Tone) -> SettingField<SharedString
 
 /// Why `machine`'s daemon can't be asked yet ([`unreachable_note`]), with
 /// what updates its Rho where that is older than rho-ui; `None` once it is
-/// connected.
-fn unreachable_item(machines: &Machines, machine: &MachineId) -> Option<SettingItem> {
+/// connected. One still connecting has its settings yet to be read.
+fn unreachable_section(machines: &Machines, machine: &MachineId) -> Option<Section> {
     let why = unreachable_note(machines, machine)?;
-    if machines.status(machine) != Some(&MachineStatus::OlderRho) {
-        return Some(SettingItem::new("Status", value(why, Tone::Muted)));
-    }
-    Some(outdated_item("machine-too-old", why, machine))
+    let status = |why| SettingItem::new("Status", value(why, Tone::Muted));
+    Some(match machines.status(machine) {
+        None | Some(MachineStatus::Connecting) => Section::new().item(status(why)).reading(),
+        Some(MachineStatus::OlderRho) => {
+            Section::new().item(outdated_item("machine-too-old", why, machine))
+        }
+        Some(_) => Section::new().item(status(why)),
+    })
 }
 
 /// The quiet line `text`, element `id`, which says Rho on `machine` is too
@@ -1213,30 +1217,31 @@ impl Render for SettingsView {
         let prompts = self.prompts_page(cx);
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
-        let finish = |page: Destination| page.finish(front, &self.panel);
         let experimental = self.experimental_page(front, cx);
         let app: [_; APP_PAGES] = [
             appearance,
             notifications,
             machines,
-            finish(about),
+            about.finish(front, &self.panel, None),
             experimental,
         ];
-        let by_machine = [
-            finish(rho),
-            finish(providers),
-            finish(source_control),
-            finish(worktrees),
-        ];
-        let extensions = [
-            finish(configured),
-            finish(triggers),
-            finish(plugins),
-            finish(skills),
-            finish(prompts),
-            finish(agents),
-        ];
-        self.keep_hook_trust_revealed(app.len() + by_machine.len(), cx);
+        let by_machine = vec![rho, providers, source_control, worktrees];
+        let extensions = vec![configured, triggers, plugins, skills, prompts, agents];
+        let first_extension = app.len() + by_machine.len();
+        self.keep_hook_trust_revealed(first_extension, cx);
+        let panel = self.panel.read(cx);
+        let (selected, query) = (panel.selected_index().page_ix, panel.query(cx));
+        // `first` is where the first of `pages` is among all of them.
+        let finish = |first: usize, pages: Vec<Destination>| -> Vec<SettingPage> {
+            (first..)
+                .zip(pages)
+                .map(|(ix, page)| {
+                    page.finish(front, &self.panel, (ix == selected).then_some(&query))
+                })
+                .collect()
+        };
+        let by_machine = finish(app.len(), by_machine);
+        let extensions = finish(first_extension, extensions);
         let theme = cx.theme();
         // The page list is tinted, and rounded where it meets the dialog's
         // corners, since the dialog has no padding to keep it inside.

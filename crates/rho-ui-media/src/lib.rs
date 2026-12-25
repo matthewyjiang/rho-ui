@@ -11,6 +11,7 @@
 
 pub mod audio;
 mod avc;
+mod colors;
 mod mp4;
 mod native;
 mod progress;
@@ -25,6 +26,7 @@ mod turn;
 #[path = "../tests/decoder/mod.rs"]
 mod test_decoder;
 
+pub use colors::Colors;
 pub use progress::progress;
 pub use supervisor::{reserve, Decode, Permit};
 
@@ -92,7 +94,8 @@ pub enum Refusal {
     Cuts,
     /// No pictures at all.
     NoPicture,
-    /// Tracks that are extra, disabled or left out of the movie.
+    /// A second picture track, or only ones that are disabled or left out of the
+    /// movie.
     Tracks,
     /// Sound other than AAC-LC in mono or stereo at up to 48 kHz, by name
     /// where it has one.
@@ -226,6 +229,7 @@ pub struct Clip {
     width: u16,
     height: u16,
     turn: Turn,
+    colors: Colors,
     /// The sample each picture starts at: rising, from zero.
     starts: Vec<usize>,
 }
@@ -302,6 +306,7 @@ impl Request {
                 width: movie.width,
                 height: movie.height,
                 turn: movie.turn,
+                colors: movie.avcc.colors,
                 starts: movie.timeline.starts.clone(),
             });
         })
@@ -319,6 +324,7 @@ impl Clip {
             width: 2,
             height: 2,
             turn: Turn::default(),
+            colors: Colors::of(None, colors::Range::Limited, 2),
             starts: vec![0],
         }
     }
@@ -338,6 +344,11 @@ impl Clip {
         let (column, row) = self.turn.stored(x, y, width, height);
         let pair = (height + row / 2) * width + (column & !1);
         (row * width + column, pair)
+    }
+
+    /// What the values in [`Picture::nv12`] mean.
+    pub fn colors(&self) -> Colors {
+        self.colors
     }
 
     /// Its sound, zero wherever there is none: as long as the clip.
