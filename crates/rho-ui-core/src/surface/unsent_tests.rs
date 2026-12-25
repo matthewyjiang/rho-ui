@@ -305,11 +305,11 @@ fn a_value_replaces_those_around_it_and_in_it() {
 
 /// Of several choices those still offered go back, also when two pickers
 /// share them, and so does what was entered in controls that only another
-/// value brings up.
+/// value brings up. All of them then go with an event.
 #[test]
 fn a_value_that_another_brings_up_goes_back_too() {
-    let mut followed = Followed::new(made(&json!([
-        column("root", &["kinds", "picked", "extras"]),
+    let mut call = made(&json!([
+        column("root", &["kinds", "picked", "extras", "send"]),
         picker("kinds", "/kinds", &[("Extra", "x")]),
         picker("picked", "/a/picked", &[("A", "a"), ("B", "b")]),
         {"id": "extras", "component": "List",
@@ -317,7 +317,12 @@ fn a_value_that_another_brings_up_goes_back_too() {
         column("extra", &["more", "why"]),
         picker("more", "/a/picked", &[("C", "c")]),
         field("why", "/a/why"),
-    ])));
+        {"id": "send", "component": "Button", "child": "label",
+            "action": {"event": {"name": "answers"}}},
+        text("label", "Send"),
+    ]));
+    call[0]["createSurface"]["sendDataModel"] = json!(true);
+    let mut followed = Followed::new(call);
     followed.enter("/kinds", json!(["x"]));
     followed.enter("/a/picked", json!(["a", "b", "c"]));
     followed.enter("/a/why", json!("typed"));
@@ -329,6 +334,9 @@ fn a_value_that_another_brings_up_goes_back_too() {
         followed.data(),
         json!({"kinds": ["x"], "a": {"picked": ["a", "c"], "why": "typed"}})
     );
+    let sent = followed.press();
+    followed.store.taken(&sent);
+    assert_eq!(followed.kept(), Vec::<String>::new());
 }
 
 /// Once the session took an event, the values it carried are unsent no more,
@@ -544,6 +552,55 @@ fn a_value_in_a_row_is_dropped_once_the_agent_changed_the_list() {
         followed.reopen();
         assert_eq!(followed.data()["people"][1]["name"], expected, "{name}");
     }
+}
+
+/// Two stores may each have kept one of two values for the same data. Only
+/// one can be on the surface, and only that one is kept.
+#[test]
+fn of_values_that_undo_each_other_one_goes_back() {
+    let board = made(&json!([
+        column("root", &["store", "first"]),
+        picker("store", "/a", STORES),
+        field("first", "/a/0"),
+    ]));
+    let mut followed = Followed::new(board.clone());
+    followed.enter("/a", json!(["file"]));
+    let mut other = Followed::new(board);
+    other.enter("/a/0", json!("typed"));
+    followed.close();
+    followed.store.put_back(other.store.entered().cloned());
+    followed.show(0);
+    followed.store.settle();
+    assert_eq!(followed.kept(), ["/a/0"]);
+    assert_eq!(followed.data(), json!({"a": ["typed"]}));
+}
+
+/// The agent may put a text where a value's object was, while its field still
+/// shows. That value is lost and goes with no event. The others go back.
+#[test]
+fn a_value_the_data_refuses_is_dropped_alone() {
+    let mut call = made(&json!([
+        column("root", &["name", "reason", "send"]),
+        field("name", "/a/name"),
+        field("reason", "/reason"),
+        {"id": "send", "component": "Button", "child": "label",
+            "action": {"event": {"name": "answers"}}},
+        text("label", "Send"),
+    ]));
+    call[0]["createSurface"]["sendDataModel"] = json!(true);
+    let mut followed = Followed::new(call);
+    followed.enter("/a/name", json!("Ann"));
+    followed.enter("/reason", json!("typed"));
+    followed.calls.push(wrote("/a", &json!("text")));
+    followed.reopen();
+    assert_eq!(followed.data(), json!({"a": "text", "reason": "typed"}));
+    assert_eq!(followed.kept(), ["/reason"]);
+
+    let sent = followed.press();
+    assert_eq!(sent.carried, [(at("/reason"), json!("typed"))]);
+    followed.store.taken(&sent);
+    let taken: Vec<_> = followed.store.entered().map(Entered::is_taken).collect();
+    assert_eq!(taken, [true]);
 }
 
 /// A window of the session may not hold the call a value was last seen
