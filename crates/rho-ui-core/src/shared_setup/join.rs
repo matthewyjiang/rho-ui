@@ -9,13 +9,23 @@ use rho_protocol::{
 
 use super::{
     plain, settle::keep_separate, use_on, Answer, Comparison, Daemons, Left, Machine, Overview,
-    Reach, Wanted,
+    Reach, Stopped, Wanted,
 };
 use crate::{Daemon, DaemonError, MachineId};
 
-/// Why machines didn't start to sync. No setting has changed then.
+/// Machines didn't start to sync. No setting has changed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NotSynced {
+pub struct NotSynced {
+    /// Why.
+    pub why: WhyNot,
+    /// Those that may sync all the same: the answer was lost with which they
+    /// started, or stopped again.
+    pub unanswered: Vec<MachineId>,
+}
+
+/// Why machines didn't start to sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyNot {
     /// What the person agreed to isn't what holds now: compare again.
     Changed,
     /// This machine couldn't be asked.
@@ -55,14 +65,18 @@ pub async fn sync(
     daemons: &Daemons,
     agreed: &Comparison,
 ) -> Result<Vec<Unfinished>, NotSynced> {
-    let before = read(machines, daemons, agreed).await?;
+    let before = read(machines, daemons, agreed).await;
+    let before = before.map_err(|why| NotSynced {
+        why,
+        unanswered: Vec::new(),
+    })?;
     let started = start(&before, daemons).await?;
     // With the names they sync under, which every change needs.
     match read(machines, daemons, agreed).await {
         Ok(now) => Ok(settle_all(&now, daemons, agreed).await),
         Err(why) => {
-            stop(started).await;
-            Err(why)
+            let unanswered = stop(started).await;
+            Err(NotSynced { why, unanswered })
         }
     }
 }
@@ -72,16 +86,16 @@ async fn read(
     machines: &[(MachineId, String)],
     daemons: &Daemons,
     agreed: &Comparison,
-) -> Result<Overview, NotSynced> {
+) -> Result<Overview, WhyNot> {
     let read = machines.iter().map(|(id, name)| async move {
-        let failed = |error| NotSynced::Failed {
+        let failed = |error| WhyNot::Failed {
             machine: id.clone(),
             error,
         };
         let daemon = daemons.get(id).ok_or_else(|| failed(DaemonError::Closed))?;
         let reading = daemon.shared_setup().await.map_err(failed)?;
         if reading.trouble().is_some() {
-            return Err(NotSynced::Changed);
+            return Err(WhyNot::Changed);
         }
         Ok(Machine {
             id: id.clone(),
@@ -97,16 +111,19 @@ async fn read(
     if comparison == *agreed {
         Ok(overview)
     } else {
-        Err(NotSynced::Changed)
+        Err(WhyNot::Changed)
     }
 }
 
+/// A machine that [`start`] started, with the name it syncs under.
+type Started<'a> = (&'a MachineId, &'a Daemon, SharedWriter);
+
 /// Starts each machine that doesn't sync yet, all of them or none, and
-/// returns those it started, with the name each syncs under.
+/// returns those it started.
 async fn start<'a>(
-    overview: &Overview,
+    overview: &'a Overview,
     daemons: &'a Daemons,
-) -> Result<Vec<(&'a Daemon, SharedWriter)>, NotSynced> {
+) -> Result<Vec<Started<'a>>, NotSynced> {
     let joining = overview.machines().iter().filter_map(|machine| {
         let syncs = machine.reach.reading()?.is_syncing();
         let daemon = daemons.get(&machine.id)?;
@@ -117,12 +134,16 @@ async fn start<'a>(
         (id, daemon, writer)
     });
     let mut started = Vec::new();
+    let mut unanswered = Vec::new();
     let mut failed = None;
     for (machine, daemon, writer) in join_all(answers).await {
         match writer {
-            Ok(writer) => started.push((daemon, writer)),
+            Ok(writer) => started.push((machine, daemon, writer)),
             Err(error) => {
-                failed.get_or_insert_with(|| NotSynced::Failed {
+                if error.lost_answer() {
+                    unanswered.push(machine.clone());
+                }
+                failed.get_or_insert_with(|| WhyNot::Failed {
                     machine: machine.clone(),
                     error,
                 });
@@ -132,20 +153,24 @@ async fn start<'a>(
     match failed {
         None => Ok(started),
         Some(why) => {
-            stop(started).await;
-            Err(why)
+            unanswered.extend(stop(started).await);
+            Err(NotSynced { why, unanswered })
         }
     }
 }
 
-/// Has the machines that [`start`] started stop again. One that can't be
-/// asked shares nothing, and shows as syncing.
-async fn stop(started: Vec<(&Daemon, SharedWriter)>) {
-    let stops = started.into_iter().map(|(daemon, writer)| async move {
+/// Has the machines that [`start`] started stop again, and returns those
+/// that didn't answer. They share nothing, and may show as syncing.
+async fn stop(started: Vec<Started<'_>>) -> Vec<MachineId> {
+    let stops = started.into_iter().map(|(id, daemon, writer)| async move {
         let params = SharedStopParams::new(writer);
-        daemon.stop_sharing(&params).await
+        let is_unanswered = match daemon.stop_sharing(&params).await {
+            Ok(stopped) => stopped == Stopped::Unknown,
+            Err(error) => error.lost_answer(),
+        };
+        is_unanswered.then(|| id.clone())
     });
-    join_all(stops).await;
+    join_all(stops).await.into_iter().flatten().collect()
 }
 
 /// Carries out `agreed`, all settings at once. Rare is one whose value hangs

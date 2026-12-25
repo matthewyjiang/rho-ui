@@ -329,6 +329,10 @@ pub enum DaemonError {
     /// The connection is gone.
     #[error("Rho closed the connection")]
     Closed,
+    /// No answer came within the caller's own limit
+    /// ([`Daemon::answering_within`]). It may still do what it was asked.
+    #[error("Rho didn't answer")]
+    NoAnswer,
     /// The daemon refused the handshake: it speaks another protocol
     /// version. Which side must change, and with
     /// [`VersionFix::RestartDaemon`] what restarting the daemon would cost;
@@ -351,10 +355,10 @@ pub(crate) const UNREADABLE: &str =
                           Update Rho UI.";
 
 impl DaemonError {
-    /// Whether the connection went before the daemon answered, so it may
-    /// have done what it was asked.
+    /// Whether the connection went, or the caller gave up, before the daemon
+    /// answered, so it may have done what it was asked.
     pub fn lost_answer(&self) -> bool {
-        matches!(self, Self::Closed | Self::Stopping(_))
+        matches!(self, Self::Closed | Self::Stopping(_) | Self::NoAnswer)
     }
 }
 
@@ -1132,6 +1136,9 @@ pub struct Daemon {
     /// Why the machine's last guest pack download failed, if it did; held
     /// while one runs (`guest_pack.rs`).
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
+    /// How long this clone waits for an answer about shared settings
+    /// ([`Self::answering_within`]).
+    answer_limit: Option<shared_setup::AnswerLimit>,
 }
 
 /// Which connection something was asked on, kept without holding the
@@ -1501,6 +1508,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
         guest_install: Arc::default(),
+        answer_limit: None,
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {

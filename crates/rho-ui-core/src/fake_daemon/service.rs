@@ -2921,10 +2921,18 @@ impl SettingsService for Fake {
     ) -> Result<(SharedSetup, tokio::sync::watch::Receiver<()>), RpcError> {
         let wait = self.lock().answer_holds.of(Answers::SharedReads).arrive();
         hold::released(wait).await?;
-        self.lock().shared_get()
+        let read = self.lock().shared_get();
+        let wait = {
+            let mut service = self.lock();
+            service.answer_holds.of(Answers::SharedReadAnswers).arrive()
+        };
+        hold::released(wait).await?;
+        read
     }
 
     async fn shared_start(&self, _: SharedStartParams) -> Result<SharedSetup, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedStarts).arrive();
+        hold::released(wait).await?;
         self.lock().shared_start()
     }
 

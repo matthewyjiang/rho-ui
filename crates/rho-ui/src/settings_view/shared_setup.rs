@@ -49,7 +49,7 @@ use crate::{
     rho_settings::RhoSettings,
     session_settings::BYPASS_ALLOWS,
     settings::update,
-    shared_setup::{Leftover, RestoreQuestion, SharedSetup},
+    shared_setup::{Late, Leftover, RestoreQuestion, Run, SharedSetup},
     updates::UpdateRho,
     window_fit,
     words::{counted, listed},
@@ -156,6 +156,20 @@ pub(super) fn away(machines: &Machines, machine: &MachineId, cx: &App) -> &'stat
         Presence::NoRho => "Rho isn't running",
         Presence::Online | Presence::UnreachableSince(_) | Presence::Down(_) => "Unreachable",
     }
+}
+
+/// The names of the machines of `overview` that are connected but unread, and
+/// `among` those asked about.
+fn names_unread(
+    setup: &SharedSetup,
+    overview: &Overview,
+    among: impl Fn(&MachineId) -> bool,
+) -> Vec<SharedString> {
+    let machines = overview.machines().iter();
+    machines
+        .filter(|machine| setup.is_unread(&machine.id) && among(&machine.id))
+        .map(|machine| SharedString::from(&machine.name))
+        .collect()
 }
 
 /// Whether `machine` syncs already, so its tick stays.
@@ -278,11 +292,14 @@ impl SettingsView {
     fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
         let overview = self.overview(cx);
         let setup = self.shared_setup.setup.read(cx);
-        let busy = setup.is_busy();
-        let on = SharedSetup::shows_on(&overview, cx);
+        let running = setup.running();
+        let busy = running.is_some();
+        let on = setup.shows_on(&overview, cx);
         let syncing = overview.syncing();
-        let none_answers = NoneAnswers::of(&syncing, &overview, self.machine_list.read(cx), cx);
+        let none_answers =
+            NoneAnswers::of(&syncing, &overview, setup, self.machine_list.read(cx), cx);
         let several = overview.machines().len() > 1;
+        let any_unread = !names_unread(setup, &overview, |_| true).is_empty();
         let view = cx.weak_entity();
         let entry = {
             let view = view.clone();
@@ -292,7 +309,18 @@ impl SettingsView {
                 (true, false) => Some("Edit…"),
             };
             let stops = !syncing.is_empty();
-            let why_none_stops = none_answers.as_ref().map(NoneAnswers::why);
+            // Until one has answered, nothing says that none syncs, nor
+            // until those that were just made to sync have.
+            let is_read = |machine: &Machine| matches!(machine.reach, Reach::Read(_));
+            let none_read = !overview.machines().iter().any(is_read);
+            let why_none_stops = match &none_answers {
+                Some(none) => Some(none.why()),
+                None if stops => None,
+                None => {
+                    let may_sync = |id: &MachineId| none_read || setup.is_joining(id);
+                    none_answers::unread(&names_unread(setup, &overview, may_sync))
+                }
+            };
             let name = SYNC_SETTINGS.name;
             SettingField::<SharedString>::render(move |options, _, _| {
                 let why_none_stops = why_none_stops.clone();
@@ -343,7 +371,7 @@ impl SettingsView {
             .keywords(["preview", "share", "all machines"])
             .layout(axis(front));
         let mut items = vec![entry];
-        if !syncing.is_empty() {
+        if busy || !syncing.is_empty() || (on && any_unread) {
             items.push(self.syncing_item(&overview, &syncing, none_answers.as_ref(), cx));
         } else if on && !several {
             items.push(alone_item(view));
@@ -360,7 +388,8 @@ impl SettingsView {
         items
     }
 
-    /// Which machines sync, and what gives them back what they had.
+    /// What machines are being made to do, or else which sync or are still to
+    /// say so; and what gives them back what they had.
     fn syncing_item(
         &self,
         overview: &Overview,
@@ -368,13 +397,21 @@ impl SettingsView {
         none_answers: Option<&NoneAnswers>,
         cx: &Context<'_, Self>,
     ) -> SettingItem {
-        let busy = self.shared_setup.setup.read(cx).is_busy();
+        let shared = self.shared_setup.setup.read(cx);
+        let running = shared.running();
+        let busy = running.is_some();
+        // One that syncs would be missing from those named.
+        let unread = names_unread(shared, overview, |id| !syncs(overview, id));
         let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
-        let is_synced = none_answers.is_none();
-        let text = none_answers.map_or_else(
-            || format!("Synced: {}", names.join(", ")),
-            NoneAnswers::status,
-        );
+        let is_synced = !busy && none_answers.is_none() && unread.is_empty();
+        let text = match (running, none_answers) {
+            (Some(Run::Sync), _) => "Syncing…".to_owned(),
+            (Some(Run::Stop), _) => "Stopping…".to_owned(),
+            (Some(Run::Restore), _) => "Restoring…".to_owned(),
+            (None, Some(none)) => none.status(),
+            (None, None) if !unread.is_empty() => format!("{}: Reading…", listed(&unread)),
+            (None, None) => format!("Synced: {}", names.join(", ")),
+        };
         let restorable = !overview.restorable().is_empty();
         let setup = self.shared_setup.setup.clone();
         SettingItem::render(move |options, _, cx| {
@@ -774,6 +811,23 @@ fn leftover_item(left: &Leftover, overview: &Overview) -> SettingItem {
             let text = "Nothing synced. Settings changed. Check them again.";
             (None, text.to_owned())
         }
+        Leftover::SyncUnfinished { silent, .. } => {
+            let names: Vec<SharedString> = silent.iter().map(|id| name(id).into()).collect();
+            let text = format!(
+                "{} didn't answer. The sync isn't finished. Check the settings again.",
+                listed(&names)
+            );
+            (None, text)
+        }
+        Leftover::NoAnswer { machine, may_still } => {
+            let may_still = match may_still {
+                Some(Late::Restore) => " It may still restore its previous settings.",
+                Some(Late::Stop) => " It may still stop syncing.",
+                None => "",
+            };
+            let text = format!("{} didn't answer.{may_still}", name(machine));
+            (Some(machine), text)
+        }
         Leftover::Failed { machine, why } => {
             let text = format!("Nothing synced. {}: {why}", name(machine));
             (Some(machine), text)
@@ -853,13 +907,18 @@ fn ask_to_stop(view: WeakEntity<SettingsView>, window: &mut Window, cx: &mut App
 
 /// Asks before machines stop syncing and get back what they had, and names
 /// those that can't. The question comes again if it isn't true any more once
-/// it is confirmed.
+/// it is confirmed. Until every machine was read it isn't asked: nobody can
+/// say before whether one can restore, and what that allows there. Nor does a
+/// yes count while one that woke since is unread.
 fn ask_to_restore(
     setup: Entity<SharedSetup>,
     question: RestoreQuestion,
     window: &mut Window,
     cx: &mut App,
 ) {
+    if tells_of_unread(&setup, window, cx) {
+        return;
+    }
     let names = question.restores.iter().map(|(_, name)| name.clone());
     let names: Vec<SharedString> = names.collect();
     let kept = match question.keeps.as_slice() {
@@ -886,11 +945,27 @@ fn ask_to_restore(
         window,
         cx,
         move |window, cx| {
+            if tells_of_unread(&setup, window, cx) {
+                return;
+            }
             if let Some(now) = setup.update(cx, |setup, cx| setup.restore(&question, cx)) {
                 ask_to_restore(setup, now, window, cx);
             }
         },
     );
+}
+
+/// Says which machines are unread, if any is, as nothing is restored then.
+fn tells_of_unread(setup: &Entity<SharedSetup>, window: &mut Window, cx: &mut App) -> bool {
+    let unread = {
+        let setup = setup.read(cx);
+        names_unread(setup, &setup.overview(cx), |_| true)
+    };
+    let why = none_answers::unread(&unread);
+    if let Some(why) = &why {
+        none_answers::tell(why, window, cx);
+    }
+    why.is_some()
 }
 
 /// Asks before `ticked` sync, with everything that changes on each.

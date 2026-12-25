@@ -180,6 +180,11 @@ pub enum Answers {
     /// `rho/shared/get`, read and answered once released, as over a slow
     /// link: whether the machine syncs isn't known meanwhile.
     SharedReads,
+    /// The answers to `rho/shared/get`, read as it is asked: late, they are
+    /// from before what changed meanwhile.
+    SharedReadAnswers,
+    /// `rho/shared/start`, carried out and answered once released.
+    SharedStarts,
     /// `rho/shared/set`, carried out and answered once released, as by a
     /// daemon slow to get to it.
     SharedWrites,
