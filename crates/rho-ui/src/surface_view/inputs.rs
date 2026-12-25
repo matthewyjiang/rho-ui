@@ -22,7 +22,10 @@ use rho_ui_core::surface::{
 use serde_json::Value;
 
 use super::{controls::number_value, emit, Handle, Part, SurfaceEvent, SurfacePanel};
-use crate::design::{self, space};
+use crate::{
+    design::{self, space},
+    scroll_keys::SLIDER_CONTEXT,
+};
 
 /// Focus belongs to individual options. Moving between them isn't leaving
 /// the picker, so watch the group's focus path, not one radio or chip.
@@ -215,6 +218,7 @@ impl SurfacePanel {
                     .test_support()
                     .w_full()
                     .when(disabled, |track| track.opacity(design::DISABLED_OPACITY))
+                    .when(!disabled, |track| track.key_context(SLIDER_CONTEXT))
                     .child(
                         KitSlider::new(&control.state)
                             .bg(color)
