@@ -455,8 +455,7 @@ impl SettingsView {
             .map(|category| {
                 let shown: Vec<&SettingSpec> = settings
                     .settings(&category.id)
-                    // One changed another way has its place elsewhere.
-                    .filter(|spec| has_control(&spec.kind) && !spec.read_only)
+                    .filter(|spec| has_control(spec))
                     .collect();
                 (category, shown)
             })
@@ -964,16 +963,18 @@ fn rho_page() -> Destination {
     Destination::new("Rho", brand::mark())
 }
 
-/// Whether this app has a control for settings of `kind`.
-fn has_control(kind: &SettingKind) -> bool {
-    matches!(
-        kind,
+/// Whether the Rho page has a control for `spec`. One changed another way
+/// has its place elsewhere.
+fn has_control(spec: &SettingSpec) -> bool {
+    let is_known = matches!(
+        spec.kind,
         SettingKind::Bool
             | SettingKind::Choice { .. }
             | SettingKind::Integer { .. }
             | SettingKind::Text
             | SettingKind::Model { .. }
-    )
+    );
+    is_known && !spec.read_only
 }
 
 /// Notices above the machine’s settings, when present.

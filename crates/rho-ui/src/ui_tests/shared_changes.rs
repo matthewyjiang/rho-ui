@@ -407,7 +407,7 @@ fn a_shared_mode_the_settings_do_not_list_is_shown() {
 }
 
 /// A setting that belongs to one machine changes on the one it is changed
-/// for alone.
+/// for alone. One that another page changes isn't listed with them.
 #[test]
 fn a_machine_keeps_a_setting_of_its_own() {
     const SHELL: &str = "tools.shell";
@@ -415,6 +415,8 @@ fn a_machine_keeps_a_setting_of_its_own() {
     let mut ui = open("shared-own", local, &[("node0", Some(&node0))]);
     open_all(&mut ui);
     scroll_page(&mut ui, End::Bottom);
+    let seen = ui.labels_seen();
+    assert!(!seen.contains("Trust projects' hooks"), "{seen}");
     let before = ui.fake().agent_setting(SHELL);
     click_label(&mut ui, "Shell on node0");
     ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));

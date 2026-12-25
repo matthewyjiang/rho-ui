@@ -248,14 +248,14 @@ impl SettingsView {
         for category in settings.categories() {
             let shown: Vec<&SettingSpec> = settings
                 .settings(&category.id)
-                .filter(|spec| has_control(&spec.kind) && syncs(spec))
+                .filter(|spec| has_control(spec) && syncs(spec))
                 .collect();
             groups.extend(category_sections(category, shown, |spec, heading| {
                 let setting = self.setting(scope, &spec.key);
                 self.shared_item((spec, heading), settings, &setting, window, cx)
             }));
         }
-        let own = specs(settings).filter(|spec| has_control(&spec.kind) && !syncs(spec));
+        let own = specs(settings).filter(|spec| has_control(spec) && !syncs(spec));
         let items: Vec<SettingItem> = match scope {
             Scope::One(_) => own
                 .filter_map(|spec| {
