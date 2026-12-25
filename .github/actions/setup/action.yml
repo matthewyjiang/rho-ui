@@ -132,13 +132,15 @@ runs:
         LAVAPIPE_SHA256: 41abababf99235a47828e54af6d86f47cbea9c5b5baafecc4f20120dc969b6bd
       run: |
         $ErrorActionPreference = 'Stop'
-        $ProgressPreference = 'SilentlyContinue'
         $dir = Join-Path $env:RUNNER_TEMP vulkan
         # Downloads the zip at $url into the folder $to, checked against $sha.
         function Get-Pinned($url, $sha, $to) {
           New-Item -ItemType Directory -Path $to -Force | Out-Null
           $zip = "$to.zip"
-          Invoke-WebRequest -Uri $url -OutFile $zip
+          # Windows' own curl, which asks again after a failure of any kind;
+          # Invoke-WebRequest can only after an HTTP error.
+          & "$env:SystemRoot\System32\curl.exe" -fsSL --retry 5 --retry-all-errors -o $zip $url
+          if ($LASTEXITCODE) { throw "couldn't download $url" }
           $got = (Get-FileHash -Algorithm SHA256 $zip).Hash
           if ($got -ne $sha) { throw "$url has SHA-256 $got, not the pinned $sha" }
           # Windows' own tar (bsdtar) unpacks zips; Git's, also on PATH, doesn't.
