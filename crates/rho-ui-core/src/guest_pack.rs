@@ -1,13 +1,15 @@
 //! The guest pack: the page a guest link opens, which the daemon of the
-//! machine running the session serves from `guest` in its rho home. rho
-//! only reads it, so rho-ui downloads it there from its own releases, when
-//! a person opens Share ([`Daemon::prepare_guest`]): with `install.sh` on a
+//! machine running the session serves from `guest` in its rho home. It
+//! comes from rho-ui's releases when a person opens Share
+//! ([`Daemon::prepare_guest`]). rho downloads it itself from 3.35 on
+//! (`rho/host/guest/install`), however rho-ui reaches it. An earlier rho
+//! only reads it, so there rho-ui downloads it: with `install.sh` on a
 //! machine it reaches through a [`crate::Link`], and with `here.rs` on this
 //! one. A bridge runs no scripts, so there a person runs `install.sh`, or
 //! `install.ps1` on Windows, which the docs site serves (`docs/public/`).
 //!
-//! Only a connection that may run scripts gets this far: this machine's
-//! own, ssh, or a page of `rho-ui serve` with its token. A guest's page
+//! Only a person who may share gets this far: at this machine, over ssh or
+//! a bridge, or in a page of `rho-ui serve` with its token. A guest's page
 //! has no [`Daemon`].
 
 #[cfg(local)]
@@ -25,6 +27,10 @@ const PACK: &str = "rho-ui-guest-v1.zip";
 /// The file beside the pack that names the release rho-ui took it from.
 const RECORD: &str = "rho-ui-guest-v1.release";
 const INSTALL: &str = include_str!("guest_pack/install.sh");
+/// What a person runs where rho-ui can't: `install.sh` and `install.ps1`, as
+/// the guide has them (`docs/guide/guest-links.md`).
+const RUN_SH: &str = "curl -fsSL https://matthewyjiang.github.io/rho-ui/install-guest.sh | sh";
+const RUN_PS1: &str = "irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex";
 /// Printed before how [`INSTALL`] went, after what a login file printed.
 const OUTCOME: &str = "\nrho-ui-guest-pack\n";
 
@@ -55,10 +61,22 @@ pub enum GuestPackError {
     /// The daemon couldn't be asked.
     #[error(transparent)]
     Daemon(#[from] DaemonError),
-    /// rho-ui runs nothing on a machine it reaches over a bridge. Why the
-    /// daemon can't share, which says where it looks for the pack.
-    #[error("Rho UI can’t download the guest page to a machine it reaches through a bridge. {0}")]
-    Bridge(String),
+    /// rho-ui runs nothing on a machine it reaches over a bridge, and rho
+    /// there downloads no pack itself.
+    #[error(
+        "Rho UI can’t download the guest page to a machine it reaches through a bridge. {why}"
+    )]
+    Bridge {
+        /// Why the daemon can't share, which says where it looks for the
+        /// pack.
+        why: String,
+        /// What a person runs there to install the pack, where there is a
+        /// script for its system.
+        command: Option<&'static str>,
+    },
+    /// rho couldn't download the pack itself; why, in its words.
+    #[error("{0}")]
+    Rho(String),
     /// There is no `curl` there.
     #[error(
         "Downloading the guest page needs curl, which the machine running this session lacks."
@@ -96,6 +114,8 @@ struct Place<'a> {
 
 /// What runs the install there.
 enum Via<'a> {
+    /// The daemon itself.
+    Rho(&'a Daemon),
     /// This process, on this machine.
     #[cfg(local)]
     Here,
@@ -121,7 +141,10 @@ impl Daemon {
         let status = self.guest_status().await?;
         let Some(place) = self.guest_pack_place() else {
             return match (&status.active, &status.pack_error) {
-                (None, Some(error)) => Err(GuestPackError::Bridge(error.clone())),
+                (None, Some(error)) => Err(GuestPackError::Bridge {
+                    why: error.clone(),
+                    command: self.by_hand().await,
+                }),
                 _ => Ok(status),
             };
         };
@@ -150,8 +173,20 @@ impl Daemon {
         }
     }
 
+    /// What a person runs on the daemon's machine to install the pack, if
+    /// its system is known to have a script.
+    async fn by_hand(&self) -> Option<&'static str> {
+        let info = self.host()?.info().await.ok()?;
+        match info.os.as_str() {
+            "linux" | "macos" => Some(RUN_SH),
+            "windows" => Some(RUN_PS1),
+            _ => None,
+        }
+    }
+
     fn guest_pack_place(&self) -> Option<Place<'_>> {
         let via = match self.link() {
+            _ if self.info().installs_guest_pack() => Via::Rho(self),
             Some(link) => Via::Link(link),
             #[cfg(local)]
             None if self.is_direct() => Via::Here,
@@ -181,18 +216,25 @@ impl Place<'_> {
     }
 
     async fn install(&self, source: &GuestPackSource) -> Result<(), GuestPackError> {
-        // The daemon's own word: a script's environment may lack the
-        // `RHO_HOME` it runs with.
-        let info = self.host.info().await?;
-        let home = info.rho_home.as_str();
         let version = match source {
             GuestPackSource::Release(own) => Some(own.to_string()),
             GuestPackSource::Newest => None,
         };
         match self.via {
+            Via::Rho(daemon) => daemon.install_guest_pack(version).await.map_err(|error| {
+                match error {
+                    // Its first line says why, for a person.
+                    DaemonError::Refused(why) => {
+                        GuestPackError::Rho(why.lines().next().unwrap_or_default().to_owned())
+                    }
+                    // rho goes on with it if only the connection went.
+                    other => GuestPackError::Interrupted(other),
+                }
+            }),
             Via::Link(link) => {
+                let home = self.rho_home().await?;
                 let version = version.as_deref().unwrap_or_default();
-                let args = [home, version, CONNECT_SECS, STALL_SECS];
+                let args = [home.as_str(), version, CONNECT_SECS, STALL_SECS];
                 let printed = link
                     .run_long_script(INSTALL, &args)
                     .await
@@ -201,13 +243,19 @@ impl Place<'_> {
             }
             #[cfg(local)]
             Via::Here => {
-                let home = home.to_owned();
+                let home = self.rho_home().await?;
                 on_own_thread(move || {
                     here::Releases::github().install(Path::new(&home), version.as_deref())
                 })
                 .await?
             }
         }
+    }
+
+    /// The rho home in the daemon's own word: a script's environment may
+    /// lack the `RHO_HOME` it runs with.
+    async fn rho_home(&self) -> Result<String, HostError> {
+        Ok(self.host.info().await?.rho_home.as_str().to_owned())
     }
 }
 

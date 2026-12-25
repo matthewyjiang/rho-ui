@@ -18,6 +18,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
 };
 use gpui_kit::{
@@ -214,6 +215,33 @@ pub(crate) fn problem_line(
                 .mt_0p5(),
         )
         .child(div().min_w_0().child(text))
+}
+
+/// The line `text`, which a person runs in a terminal, with the button `id`
+/// that copies it. A long one wraps.
+pub(crate) fn command_line(
+    id: &'static str,
+    text: impl Into<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
+    let text = text.into();
+    let theme = cx.theme();
+    h_flex()
+        .gap_1()
+        .px_2()
+        .py_1()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_xs()
+                .font_family(theme.mono_font_family.clone())
+                .child(text.clone()),
+        )
+        .child(Clipboard::new(id).label("Copy").value(text))
 }
 
 /// Digits of one width, so a time that ticks doesn't twitch.

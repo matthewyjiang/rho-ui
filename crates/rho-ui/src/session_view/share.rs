@@ -64,6 +64,8 @@ enum Panel {
     Active(GuestGrant, LinkCopy),
     /// The machine downloads the page guests open.
     Downloading,
+    /// A person installs the page there, with this command.
+    ByHand(&'static str),
     /// It has no page to share with; why.
     NoPack(String),
 }
@@ -293,6 +295,10 @@ impl Form {
                         (None, None) => Panel::Setup,
                     },
                     Err(GuestPackError::Daemon(error)) => Panel::Error(error.to_string()),
+                    Err(GuestPackError::Bridge {
+                        command: Some(command),
+                        ..
+                    }) => Panel::ByHand(command),
                     Err(error) => Panel::NoPack(error.to_string()),
                 };
                 cx.notify();
@@ -463,6 +469,7 @@ impl Render for Form {
                     div().child("Contacting host…").into_any_element()
                 }
                 Panel::Downloading => pack::downloading(),
+                Panel::ByHand(command) => pack::by_hand(command, cx),
                 Panel::NoPack(why) => pack::failed(why, cx),
                 Panel::Error(error) => v_flex()
                     .gap(space::GROUP)

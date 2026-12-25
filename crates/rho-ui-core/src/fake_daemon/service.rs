@@ -1323,9 +1323,7 @@ impl Service for Fake {
     fn features(&self) -> BTreeSet<DaemonFeature> {
         let state = self.lock();
         let mut features = BTreeSet::new();
-        if state.guest.is_some() {
-            features.insert(DaemonFeature::GuestHost);
-        }
+        features.extend(state.guest_features());
         if matches!(state.exports, super::export::Exports::Held) {
             features.insert(DaemonFeature::SessionExport);
         }

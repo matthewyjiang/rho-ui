@@ -158,6 +158,9 @@ pub enum Answers {
     /// `rho/runtime/install`, over once released, as npm's is on a slow
     /// link.
     RuntimeInstalls,
+    /// `rho/host/guest/install`, over once released, as a download on a
+    /// slow link is.
+    GuestInstalls,
     /// `rho/forge/list`, read as it is asked but answered once released, as
     /// one that waits on a slow forge is: it says what was so when it was
     /// asked.

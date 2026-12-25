@@ -1,11 +1,16 @@
 use gpui_kit::{test::TestWindowExt as _, ClipboardItem};
 use rho_ui_core::{
-    fake_daemon::{MeshMethods, Script},
+    fake_bridge::FakeBridge,
+    fake_daemon::{Answers, FakeDaemon, GuestInstalls, MeshMethods, Script},
     GuestAccess,
 };
 
-use super::{is_visible, open_from_menu, Harness};
-use crate::keys::AsPage;
+use super::{is_visible, open_from_menu, Harness, Machines, TestKeychain};
+use crate::{
+    keys::AsPage,
+    machines::{MachineId, RemoteMachine},
+    settings::Settings,
+};
 
 const ORIGIN: &str = "https://guests.example.com";
 
@@ -274,6 +279,101 @@ cp "$HOME/release/${last##*/}" "$out" || { printf 404; exit 22; }
     ui.click("share-retry");
     wait(&mut ui, "share-downloading");
     answer();
+    wait(&mut ui, "share-create");
+}
+
+/// The app on session "old" of box, reached over a bridge, whose rho has no
+/// pack and does `installs`, on a machine of system `os`: its rho home and
+/// the bridge must outlast the test.
+fn open_over_bridge(
+    name: &'static str,
+    installs: GuestInstalls,
+    os: &str,
+) -> (tempfile::TempDir, FakeDaemon, FakeBridge, Harness) {
+    const TOKEN: &str =
+        "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let home = tempfile::tempdir().unwrap();
+    let remote = FakeDaemon::start(Script {
+        guest: Some(Err("no pack")),
+        guest_installs: installs,
+        ..Script::default()
+    });
+    remote.set_rho_home(home.path());
+    // The app learns it as it connects.
+    remote.set_os(os);
+    let bridge = FakeBridge::start(remote.socket(), TOKEN);
+    let id = MachineId::remote("box");
+    let keychain = TestKeychain::default();
+    let account = id.token_account(&bridge.address());
+    keychain.0.keep_token(&account, TOKEN).unwrap();
+    let mut settings = Settings::default();
+    settings.machines = vec![RemoteMachine {
+        label: "box".to_owned(),
+        ..RemoteMachine::bridge(id, bridge.address(), Vec::new())
+    }];
+    let local = FakeDaemon::start(Script::default());
+    let mut ui = Harness::open_with(
+        name,
+        local.target(),
+        Some(local),
+        Machines {
+            settings,
+            keychain,
+            ..Machines::default()
+        },
+    );
+    wait(&mut ui, "toggle-settled");
+    ui.click("toggle-settled");
+    wait(&mut ui, "session-box-old");
+    ui.click("session-box-old");
+    ui.wait_for_session("the replayed history", |session| !session.is_replaying());
+    (home, remote, bridge, ui)
+}
+
+/// Over a bridge, rho downloads the missing page itself, and sharing goes
+/// on with no click. A failed download says so, and Retry gets there.
+#[test]
+fn guest_setup_downloads_the_missing_page_over_a_bridge() {
+    const OFFLINE: GuestInstalls = GuestInstalls::Fails(
+        "could not install the guest page: could not reach github.com: connection timed out",
+    );
+    let (_home, remote, _bridge, mut ui) = open_over_bridge("guest-pack-bridge", OFFLINE, "linux");
+    remote.hold(Answers::GuestInstalls);
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    wait(&mut ui, "share-downloading");
+    super::shots(&mut ui, "downloading");
+    remote.release(Answers::GuestInstalls);
+    wait(&mut ui, "share-retry");
+    super::shots(&mut ui, "failed");
+    remote.set_guest_installs(GuestInstalls::Works);
+    ui.click("share-retry");
+    wait(&mut ui, "share-create");
+}
+
+/// Where nothing can download the page, the dialog has the line to run
+/// there, and Retry goes on once it was run.
+#[test]
+fn guest_setup_over_a_bridge_to_an_older_rho_gives_the_line_to_run() {
+    let (home, _remote, _bridge, mut ui) =
+        open_over_bridge("guest-pack-by-hand", GuestInstalls::Missing, "windows");
+    open_from_menu(&mut ui, "Share session…");
+    ui.settle();
+    wait(&mut ui, "share-copy-command");
+    super::shots(&mut ui, "windows");
+    super::scale_window(&mut ui, 100, (390., 844.));
+    super::shots(&mut ui, "windows-narrow");
+    ui.click("share-copy-command");
+    let copied = ui
+        .cx
+        .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(
+        copied.as_deref(),
+        Some("irm https://matthewyjiang.github.io/rho-ui/install-guest.ps1 | iex")
+    );
+    std::fs::create_dir(home.path().join("guest")).unwrap();
+    std::fs::write(home.path().join("guest/rho-ui-guest-v1.zip"), "pack").unwrap();
+    ui.click("share-retry");
     wait(&mut ui, "share-create");
 }
 

@@ -10,7 +10,7 @@ Run the proxy on the host: the machine running the session.
 
 Opening **Share session** downloads the page guests see to the host. A newer Rho UI replaces an older one. Active links keep their copy.
 
-If that fails, or you connect through a bridge, install the page yourself: on the machine running the session, as the user who runs Rho there. With a custom `RHO_HOME`, first run `export RHO_HOME=/path` or `$env:RHO_HOME = "C:\path"`.
+If that fails, or you connect through a bridge to an [older Rho](./versions), install the page yourself: on the host, as the user who runs Rho. With a custom `RHO_HOME`, first run `export RHO_HOME=/path` or `$env:RHO_HOME = "C:\path"`.
 
 Linux or macOS:
 

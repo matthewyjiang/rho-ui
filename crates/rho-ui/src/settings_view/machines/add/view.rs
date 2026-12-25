@@ -5,7 +5,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
-    clipboard::Clipboard,
     h_flex,
     input::Input,
     stepper::{Stepper, StepperItem},
@@ -25,7 +24,9 @@ use super::super::{
     rows::section,
 };
 use super::{read_paste, Action, AddFields, Adding, Extra, Note, Problem, SettingsView};
-use crate::{code_spans, keys::in_page, machines, segmented, settings::Settings};
+use crate::{
+    code_spans, design::command_line, keys::in_page, machines, segmented, settings::Settings,
+};
 
 /// The machine a pairing string names, once read: its name, then its
 /// bridge's address.
@@ -182,7 +183,7 @@ impl SettingsView {
         if matches!(fields.problem, Some(Problem::Ssh(SshProblem::Rejected))) {
             body = body
                 .child(format!("Copy your key to {host}"))
-                .child(command("copy-key", format!("ssh-copy-id {host}"), cx));
+                .child(command_line("copy-key", format!("ssh-copy-id {host}"), cx));
         }
         let action = fields.action(note.as_ref(), cx);
         v_flex()
@@ -411,19 +412,19 @@ fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl Int
     );
     if fields.extra == Some(Extra::Install) {
         body.child("macOS and Linux")
-            .child(command(
+            .child(command_line(
                 "copy-unix",
                 "curl -fsSL https://matthewyjiang.github.io/rho/install.sh | sh",
                 cx,
             ))
             .child("Windows")
-            .child(command(
+            .child(command_line(
                 "copy-windows",
                 "irm https://matthewyjiang.github.io/rho/install.ps1 | iex",
                 cx,
             ))
     } else {
-        body.child(command("copy-pair", "rho machines pair", cx))
+        body.child(command_line("copy-pair", "rho machines pair", cx))
             .child(
                 div()
                     .text_xs()
@@ -431,25 +432,4 @@ fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl Int
                     .child("Requires Tailscale or NetBird on both machines."),
             )
     }
-}
-
-fn command(id: &'static str, text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
-    let text = text.into();
-    let theme = cx.theme();
-    h_flex()
-        .gap_1()
-        .px_2()
-        .py_1()
-        .rounded(theme.radius)
-        .border_1()
-        .border_color(theme.border)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_xs()
-                .font_family(theme.mono_font_family.clone())
-                .child(text.clone()),
-        )
-        .child(Clipboard::new(id).label("Copy").value(text))
 }
