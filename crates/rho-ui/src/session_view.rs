@@ -114,11 +114,11 @@ use gpui_kit::{
 };
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
-    Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundWork, BrowserDriver,
-    BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, HandoffState,
-    InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt,
-    PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate, SteerId,
-    SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
+    Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
+    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry,
+    HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode,
+    Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate,
+    SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::back::Back;
@@ -410,9 +410,9 @@ struct PendingFind {
 /// [`SessionView::sync_listed`].
 #[derive(Default, PartialEq)]
 struct Listed {
-    /// Whether it lists a child of the session, which the ⋯ menu offers
-    /// Agents for.
-    has_children: bool,
+    /// The session's children it lists, which Agents shows: the ⋯ menu
+    /// offers it while there are any.
+    children: HashSet<SessionKey>,
     /// The linked machine that started the session for an outside agent
     /// there, with the MCP server token it called with, as the sidebar's
     /// row says.
@@ -1091,7 +1091,7 @@ impl SessionView {
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
-            has_children: list.has_children(&key),
+            children: list.children_of(&key).map(|row| row.id.clone()).collect(),
             origin: list.row(&key).and_then(|row| list.origin(row)),
             back: Back::from_list(list, &key, self.opened_from.as_ref()),
         };
@@ -4066,17 +4066,17 @@ impl SessionView {
 
     /// The session's background work, running and ended, for the right
     /// panel's Background surface, which may show a process's output in
-    /// its place: its processes and workflows, as its subagents show in
-    /// the panel's Agents. A subagent's session can't stop its own.
+    /// its place ([`Self::listed_background`]). A subagent's session can't
+    /// stop its own.
     pub(crate) fn background_surface(view: &Entity<Self>, cx: &App) -> BackgroundSurface {
         let this = view.read(cx);
         let back = view.downgrade();
-        let no_subagents = |work: &[BackgroundWork]| -> Vec<BackgroundWork> {
-            listed_background(work).cloned().collect()
+        let listed = |work: &[BackgroundWork]| -> Vec<BackgroundWork> {
+            this.listed_background(work).cloned().collect()
         };
         let surface = BackgroundSurface::new(
-            &no_subagents(this.session.background()),
-            &no_subagents(this.session.ended_background()),
+            &listed(this.session.background()),
+            &listed(this.session.ended_background()),
             this.session.ended_background_dropped(),
             &this.sources(cx),
             &this.processes,
@@ -4089,6 +4089,26 @@ impl SessionView {
             return surface;
         }
         surface.stoppable(&this.stopping, Self::stop_handler(view.downgrade()))
+    }
+
+    /// The work of `work` that Background work lists, in the ⋯ menu and the
+    /// panel: processes, workflows, and the ended subagents Agents doesn't
+    /// show, as rho stops listing a run some time after it ended. One that
+    /// runs shows above the composer.
+    fn listed_background<'a>(
+        &'a self,
+        work: &'a [BackgroundWork],
+    ) -> impl Iterator<Item = &'a BackgroundWork> {
+        let machine = self.key().machine;
+        work.iter().filter(move |work| {
+            let in_agents = || {
+                let id = work.session()?;
+                let key = SessionKey::new(machine.clone(), id);
+                self.listed.children.get(&key)
+            };
+            work.kind() != BackgroundKind::Subagent
+                || work.status() != BackgroundStatus::Running && in_agents().is_none()
+        })
     }
 
     /// Stops a piece of the background work, from its row.
@@ -4349,10 +4369,11 @@ impl SessionView {
             Self::open_handler(cx.entity().downgrade()),
         );
         let step = self.title_fit.read(cx).step();
-        // A phone's fullest row has no room for it.
+        // A phone's fullest row has no room for it. The ⋯ menu's Agents and
+        // Background work show all it lists.
         let gives_way = Room::of(window) == Room::Page && !step.shows_path();
         let mut tools: Vec<AnyElement> = ended
-            .filter(|_| !(gives_way && self.ended_shows_elsewhere()))
+            .filter(|_| !gives_way)
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
@@ -4649,13 +4670,6 @@ fn first_change(shown: &[Entry], differs: usize) -> usize {
         .iter()
         .position(|entry| matches!(entry, Entry::Surface(_)))
         .unwrap_or(differs)
-}
-
-/// The work of `work` that the panel's Background surface lists: the
-/// session's processes and workflows. Its subagents show in Agents.
-fn listed_background(work: &[BackgroundWork]) -> impl Iterator<Item = &BackgroundWork> {
-    work.iter()
-        .filter(|work| work.kind() != BackgroundKind::Subagent)
 }
 
 /// A held or steered message on one line: its text, and what is attached
