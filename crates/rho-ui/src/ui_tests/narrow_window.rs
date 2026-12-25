@@ -3,6 +3,7 @@
 //! list, then a page.
 
 use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
+use rho_ui_core::fake_daemon::Pose;
 
 use super::*;
 use crate::keys::AsPage;
@@ -229,6 +230,36 @@ fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
     ui.wait_for_daemon("the row back", |fake| {
         matches!(fake.mark("s1"), Some(SessionMark::Kept { .. }))
     });
+}
+
+/// Where the panel would cover the page, a tap on how many sessions need
+/// the user opens their starter, as the rest of its row does, and not the
+/// panel over it. The row's menu still opens Agents.
+#[test]
+fn a_narrow_rows_requests_open_its_session_without_the_panel() {
+    let daemon = FakeDaemon::start(Script::default());
+    for id in ["w1", "w2"] {
+        daemon.start_session("s1", id, id, Started::Idle);
+        daemon.pose(id, Pose::Approval("cargo test"));
+    }
+    keep(&daemon, &["s1"]);
+    let target = daemon.target();
+    let mut ui = Harness::open("narrow-requests", target, Some(daemon), Projects::default());
+    ui.wait_for_label("session-local-s1-status", "2 need you");
+    scale_window(&mut ui, 100, PHONE);
+    ui.toggle_pane("toggle-sidebar");
+    ui.shot("list");
+    finger(&mut ui, "session-local-s1-status", TAP);
+    ui.wait_for_session("the starter", |session| session.id().as_str() == "s1");
+    ui.settle();
+    ui.shot("tapped");
+    assert!(!shows(&mut ui, "right-panel"), "the panel covers it");
+
+    ui.toggle_pane("toggle-sidebar");
+    ui.act(|window, cx| window.right_click(ROW, cx));
+    click_menu_item(&mut ui, "Open Agents");
+    ui.wait_for_panel();
+    assert!(shows(&mut ui, "agents-item-local-w1"));
 }
 
 /// One side at a time lies over the page and keeps the keyboard. Its own

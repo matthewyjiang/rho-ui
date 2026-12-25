@@ -9,7 +9,7 @@ A session can start two kinds of children:
 
 **Agents** lists both kinds. The top session includes its whole family; a child session lists its own children. A lead's lists its whole tree, its orchestrators' workers too. Background processes and workflow runs are listed under Background work instead.
 
-If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
+If exactly one child needs you, the starter’s activity opens that child directly. Otherwise it opens **Agents**, or on a phone and in a window narrower than 720 px, the starter itself. A question directed to the starter does not count as a request for you. When the starter’s own status takes precedence, right-click the session and choose **Open Agents**.
 
 **Back**, at the left of a child's title bar, returns to the session above it that was on screen when you opened it, which can skip a level. If none was, as when you open a notification from an unrelated session, it goes to the starter.
 

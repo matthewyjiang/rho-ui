@@ -26,6 +26,7 @@ use crate::project_stack::{self, Naming, ProjectStack};
 use crate::pull_requests::Mark as PrMark;
 use crate::session_list::{contains_ignore_case, Check, Headline, Row};
 use crate::time;
+use crate::window_fit::Room;
 use crate::workspaces::Workspace;
 use rho_ui_core::Kind;
 
@@ -273,7 +274,8 @@ impl SidebarView {
     /// What `row` says of its state, and of those under it as one: a word
     /// with its icon and color, else its age. No clock: only the age of a
     /// row at rest counts on. Where others under it wait for the user, it
-    /// opens the one that does, or the Agents tab.
+    /// opens the one that does. For several it opens the Agents tab, or on
+    /// a page that the tab would cover, the row's own session.
     pub(super) fn state_mark(&self, row: &Row, clock: Clock, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         let headline = self.list.headline(row);
@@ -306,13 +308,19 @@ impl SidebarView {
             .child(mark.text_xs())
             // It does something else than its row.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 // As a click on a row does: its card would lie on what opens.
                 this.clicked = Some(RowId::Session(row.clone()));
                 let only = this.list.only_request(&row).filter(|_| one);
-                if !only.is_some_and(|only| this.open(&only, cx)) {
-                    cx.emit(SidebarEvent::Agents(row.clone()));
+                if only.is_some_and(|only| this.open(&only, cx)) {
+                    return;
+                }
+                match Room::of(window) {
+                    Room::Sides => cx.emit(SidebarEvent::Agents(row.clone())),
+                    Room::Page => {
+                        this.open(&row, cx);
+                    }
                 }
             }))
             .into_any_element()
