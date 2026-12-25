@@ -446,6 +446,7 @@ fn a_question_for_its_starter_does_not_need_the_user() {
         is_visible(window, "session-local-s1")
     });
     ui.fake().prompt_from_starter("w1", "questions");
+    ui.open_working();
     ui.wait_for_label(summary, "Working");
     ui.search_sidebar("parser");
     ui.wait_for_label("session-local-w1-status", "Asking");

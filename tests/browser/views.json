@@ -1,7 +1,7 @@
 {
-  "start": { "open": [], "shows": "session-local-checks-status" },
+  "start": { "open": [], "shows": "toggle-working" },
   "session": { "from": "start", "open": ["session-local-tally"], "shows": "reply-1" },
-  "checks-menu": { "from": "start", "open": [], "menu": "session-local-checks", "shows": "popup-menu" },
+  "checks-menu": { "from": "start", "open": ["toggle-working"], "menu": "session-local-checks", "shows": "popup-menu" },
   "checks-agents": { "from": "checks-menu", "open": ["Open Agents"], "shows": "agents-item-local-counts" },
   "child-sessions": { "from": "checks-agents", "open": ["agents-item-local-counts", "config-panel", "config-scope-started"], "shows": "config-started-source" },
   "child-override": { "from": "child-sessions", "open": ["config-started-reasoning-high"], "shows": "config-started-inherit" },
@@ -72,7 +72,7 @@
   "phone-child-modes": { "from": "phone-child-sessions", "open": ["config-started-mode"], "shows": "popup-menu" },
   "phone-panel": { "from": "phone-child-modes", "open": ["config-scope-own", "toggle-right-panel"], "shows": "open-surface-terminal" },
   "phone-file": { "from": "phone-panel", "open": ["open-surface-files", "files-entry-tally.py"], "shows": "files-text" },
-  "phone-limits": { "from": "phone-sidebar", "open": ["open-limits"], "shows": "Limits not supported" },
+  "phone-limits": { "from": "phone-sidebar", "open": ["open-limits"], "shows": "Expand sidebar: 1 session working" },
   "phone-settings": { "from": "phone-sidebar", "open": ["open-settings"], "shows": "settings-view" },
   "phone-settings-page": { "from": "phone-settings", "open": ["Machines"], "shows": "machines-toolbar" }
 }

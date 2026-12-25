@@ -731,6 +731,8 @@ fn unsaved_text_outlives_the_app() {
     };
     let row: &'static str = format!("session-local-{}", ui.session().id()).leak();
     let mut ui = ui.reopen_on("edit-kept-again", machines);
+    // Its background work goes on.
+    ui.open_working();
     wait_shown(&mut ui, row);
     ui.click(row);
     ui.wait_for_session("the session", |session| session.state() == &RunState::Idle);

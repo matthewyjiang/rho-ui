@@ -2864,13 +2864,15 @@ struct Turn {
     /// withdrawn.
     delivered: Vec<SteerId>,
     began: Instant,
+    /// How long it had run by then: [`FakeDaemon::ran_for`].
+    ran: Duration,
 }
 
 impl Turn {
     /// How long the turn has run, as the daemon reports it: it grows from
     /// one answer to the next.
     fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from((self.ran + self.began.elapsed()).as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -4764,13 +4766,7 @@ impl State {
     /// Adds the session a TUI has open, with its turn under way.
     fn run_tui_turn(&mut self) {
         let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);
-        let mut turn = self.next_turn();
-        // Under way for a minute and a half when the test starts.
-        turn.began = turn
-            .began
-            .checked_sub(Duration::from_secs(90))
-            .expect("the machine has been up for 90 s");
-        session.turn = Some(turn);
+        session.turn = Some(self.next_turn());
         session.state(JobState::Running);
         session.publish(user_message("tui-u1", "refactor the parser"));
         session.say("tui-m1", "Reading the parser.");
@@ -4852,6 +4848,7 @@ impl State {
             queued: Vec::new(),
             delivered: Vec::new(),
             began: Instant::now(),
+            ran: Duration::ZERO,
         }
     }
 
