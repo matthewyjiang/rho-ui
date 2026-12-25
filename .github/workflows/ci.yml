@@ -123,10 +123,31 @@ jobs:
       # and browser jobs restore the one cache its build job saves.
       - &build-cache
         uses: Swatinem/rust-cache@v2
+        id: cargo-cache
         with:
           cache-on-failure: true
           shared-key: ${{ steps.caches.outputs.check }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Right after rust-cache in each job that saves a cache, unless it was
+      # a full match, which isn't saved again.
+      #
+      # On a near match rust-cache deletes each package's folder in target
+      # dated over a week ago. Cargo leaves that date when it rebuilds
+      # inside, so packages in use went too: one new rho-protocol built 199
+      # crates on Windows, not 6 (run 51753543620). Dated here, they stay
+      # for a week from now.
+      #
+      # Old versions' builds stay too. rho-protocol has a new one most days,
+      # 257 MB on Windows, so rho's crates go. Only our own crates use them,
+      # so this job builds just those two again.
+      - &keep-packages
+        name: Keep the packages in use in the cache
+        if: ${{ github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: |
+          [ -d target ] || exit 0
+          find target -type d -path '*/build/rho-*' -prune -exec rm -r {} +
+          find target -type d -path '*/build/*' -prune -exec touch {} +
 
       # Only a macOS run restores macOS's cache, about every 8th merge, so
       # past 10 GB GitHub evicts it early, as the least recently used: 14 of
@@ -186,19 +207,6 @@ jobs:
         run: |
           cargo clippy --locked --profile ci --all-targets || true
           if [ "$RUNNER_OS" = Linux ]; then cargo xtask clippy-web; fi
-      # Restoring a cache of another Cargo.lock, rust-cache deletes each
-      # package's folder in target that is dated over a week ago. Cargo
-      # leaves that date when it rebuilds inside, so packages in use went
-      # too: one new rho-protocol built 199 crates on Windows, not 6 (run
-      # 51753543620). Dating the folders as a cache is saved keeps them all
-      # for a week from then. Last in each job that saves one, as rust-cache
-      # saves after the steps. Old versions' builds stay too: bump the v
-      # above when they fill the 10 GB.
-      - &keep-packages
-        name: Keep the built packages in the cache
-        if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
-        shell: bash
-        run: find target -type d -path '*/build/*' -prune -exec touch {} +
 
   build-windows:
     name: windows-2025 build
@@ -461,9 +469,11 @@ jobs:
             esac
           done
       - uses: Swatinem/rust-cache@v2
+        id: cargo-cache
         with:
           shared-key: v1-core-bridge-only
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - *keep-packages
       # The library, then its tests too, which build with `test-support`.
       # That turns `local` back on, for the fake daemon, so only the first
       # checks the build without `local`.
@@ -485,7 +495,6 @@ jobs:
       # no keychain built, and `ws://` without LAN trust. The other jobs
       # test the defaults.
       - run: cargo test --locked -p rho-ui-core --no-default-features --features test-support --lib --test bridge
-      - *keep-packages
 
   # The web build, opened in Chromium in front of a fake daemon, which
   # fails on any panic or error in the console (tests/browser). The lint job
@@ -507,11 +516,13 @@ jobs:
           save-if: false
       # The page's own, which shares nothing with the other web builds.
       - uses: Swatinem/rust-cache@v2
+        id: cargo-cache
         with:
           shared-key: ${{ steps.caches.outputs.browser }}
           workspaces: . -> target/wasm-test
           cache-directories: target/web-fonts
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - *keep-packages
       - run: cargo xtask web --test
       - run: cargo build --locked --profile ci --bin rho-ui --example browser-test-daemon
       # As a tar, since an artifact keeps no program's permission to run.
@@ -524,7 +535,6 @@ jobs:
           retention-days: 3
           compression-level: 0
           if-no-files-found: error
-      - *keep-packages
 
   browser:
     name: web page in Chromium (${{ matrix.shard }}/${{ strategy.job-total }})
@@ -597,9 +607,12 @@ jobs:
       - *cache-names
       - *one-toolchain
       - *build-cache
+      - *keep-packages
       - *fmt
       - *clippy
+      # Even if a lint failed: the cache saved then needs its builds too.
       - name: Test
+        if: ${{ !cancelled() }}
         env:
           RHO_UI_REQUIRE_MEDIA: 1
         run: cargo test --locked --profile ci --no-fail-fast
@@ -627,7 +640,6 @@ jobs:
           path: target/ui-shots/
           retention-days: 14
           if-no-files-found: ignore
-      - *keep-packages
 
   # Starts a dispatched run on main once EVERY merges have passed since the
   # last one that macOS ran in. It counts from GitHub's list of runs, not
