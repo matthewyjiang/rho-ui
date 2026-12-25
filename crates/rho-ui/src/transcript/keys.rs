@@ -332,6 +332,7 @@ impl Transcript {
     /// The user scrolls: nothing scrolls back, or on to a turn.
     pub(crate) fn let_scroll(&self) {
         self.keys.reveal.set(Reveal::No);
+        self.videos.stay();
         self.forget_jump();
     }
 
@@ -339,7 +340,7 @@ impl Transcript {
     /// isn't drawn.
     fn reveal_line(&self, reveal: Reveal, entries: &[Entry], cx: &mut App) {
         if self.keys.cursor.at().is_some() {
-            self.forget_jump();
+            self.let_scroll();
             self.keys.reveal.set(reveal);
             self.bring_item(entries, cx);
         }
