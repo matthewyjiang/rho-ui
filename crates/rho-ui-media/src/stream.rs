@@ -9,18 +9,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Shown pictures to have ready beyond the one that is due.
+/// Shown pictures to have ready beyond the one that is due. At 60 a second in
+/// 1080p, a macOS runner came down to 7 of 16, and ran out with 8.
 const AHEAD: usize = 16;
 
 /// The most pictures to hold: the one shown, the one that is due, those ahead
-/// and those that wait for an earlier one. With more, that one isn't coming.
+/// and those that wait for an earlier one. If there were more, that one isn't
+/// coming.
 const HELD: usize = 2 + AHEAD + REORDERED;
 
 /// On a machine that can't keep up, how often a late picture is shown.
 const LATE: Duration = Duration::from_millis(250);
 
-/// What a decoder that gave wrong or too few pictures is reported as.
-const WRONG: Error = Error::Decode(6);
+const MISSING: Error = Error::Pictures("a picture is missing");
+const UNEXPECTED: Error = Error::Pictures("an unexpected picture");
 
 pub(crate) enum Next {
     /// By its place in the order of all pictures' times.
@@ -93,6 +95,7 @@ impl Stream {
 
     /// The clip stops with `error`. Returns once it is closed.
     fn fail(&self, error: Error) {
+        crate::progress::enter("clip", "stopped");
         let mut state = self.lock();
         state.fault = Some(error);
         while !self.closed.load(Ordering::Relaxed) {
@@ -115,9 +118,9 @@ impl Stream {
         Ok(newest.map(|(_, picture)| Arc::clone(picture)))
     }
 
-    /// Rests while enough is ready. The picture that is due and whether it is
-    /// there, or `None` once the clip is closed.
-    fn wanted(&self, count: usize) -> Option<(usize, bool)> {
+    /// Rests while enough is ready. The first picture that isn't, or `None`
+    /// once the clip is closed.
+    fn wanted(&self, count: usize) -> Option<usize> {
         let mut state = self.lock();
         loop {
             if self.closed.load(Ordering::Relaxed) {
@@ -125,9 +128,9 @@ impl Stream {
             }
             let due = state.due;
             let last = (due + AHEAD).min(count - 1);
-            if !(due..=last).all(|index| state.ring.contains_key(&index)) {
-                let ready = state.ring.contains_key(&due);
-                return Some((due, ready));
+            let missing = (due..=last).find(|index| !state.ring.contains_key(index));
+            if missing.is_some() {
+                return missing;
             }
             crate::progress::enter("clip", "rest");
             state = self.changed.wait(state).expect("stream lock");
@@ -135,8 +138,8 @@ impl Stream {
     }
 
     /// Decodes until the clip is closed, also after a fault: until then its
-    /// memory is in use. `ready` is told of the first picture. An error came
-    /// before that.
+    /// memory is in use. `ready` is told of the first picture. Only an error
+    /// before that is returned.
     pub(crate) fn serve<D: Decoder>(
         &self,
         plan: &Plan<'_>,
@@ -161,22 +164,39 @@ impl Stream {
         index >= state.due || index >= state.from && copied.is_none_or(|at| at.elapsed() >= LATE)
     }
 
-    /// How many there are then.
-    fn keep(&self, picture: Picture) -> usize {
+    fn keep(&self, picture: Picture) -> Result<(), Error> {
         let mut state = self.lock();
         state.ring.insert(picture.index, Arc::new(picture));
-        let due = state.due;
-        let first = state
-            .ring
-            .range(..=due)
-            .next_back()
-            .map_or(0, |(&index, _)| index);
-        let kept = state.ring.split_off(&first);
-        let old = std::mem::replace(&mut state.ring, kept);
+        let old = state.passed();
         let count = state.ring.len();
         drop(state);
         drop(old);
-        count
+        if count > HELD {
+            return Err(MISSING);
+        }
+        Ok(())
+    }
+
+    /// The decoder starts again. What is wanted and ready stays: it may be in
+    /// another keyframe's group. The rest comes once more.
+    fn trim(&self) {
+        let mut state = self.lock();
+        let end = state.due + AHEAD + 1;
+        let later = state.ring.split_off(&end);
+        let old = state.passed();
+        drop(state);
+        drop((old, later));
+    }
+}
+
+impl State {
+    /// Takes out the pictures before the newest one that may be shown. To be
+    /// dropped without the lock.
+    fn passed(&mut self) -> BTreeMap<usize, Arc<Picture>> {
+        let newest = self.ring.range(..=self.due).next_back();
+        let first = newest.map_or(0, |(&index, _)| index);
+        let kept = self.ring.split_off(&first);
+        std::mem::replace(&mut self.ring, kept)
     }
 }
 
@@ -197,10 +217,10 @@ struct Run<'a, D> {
     excused: usize,
     /// The decoder ended or failed: it has to start again.
     over: bool,
-    /// One past the last packet whose picture came back, and what it was at
-    /// the last failure.
+    /// One past the last packet whose picture came back, since it started.
     reached: usize,
-    failed: usize,
+    /// What that was at the last failure, until a later one comes.
+    failed: Option<usize>,
     /// When a picture was last copied.
     copied: Option<Instant>,
 }
@@ -224,25 +244,29 @@ impl<'a, D: Decoder> Run<'a, D> {
             excused: 0,
             over: false,
             reached: 0,
-            failed: 0,
+            failed: None,
             copied: None,
         }
     }
 
     fn run(mut self, ready: &mut Option<impl FnOnce()>) -> Result<(), Error> {
-        while let Some((due, there)) = self.stream.wanted(self.shown.len()) {
-            let place = self.shown[due];
+        while let Some(missing) = self.stream.wanted(self.shown.len()) {
+            let place = self.shown[missing];
             let packet = self.packets[place];
             let key = self.plan.keys.partition_point(|&key| key <= packet) - 1;
             let key = self.plan.keys[key];
             let gone = packet < self.next && !self.inside[place];
-            if self.over || !there && (gone || key > self.next) {
+            // One that falls behind goes on at a later keyframe, but not before
+            // it has shown something, or it never would.
+            let behind = self.reached > 0 && key > self.next;
+            if self.over || gone || behind {
                 self.decoder.restart()?;
-                self.stream.lock().ring.clear();
+                self.stream.trim();
                 self.inside.fill(false);
                 self.next = key;
                 self.excused = 0;
                 self.over = false;
+                self.reached = 0;
                 self.copied = None;
             }
             match self.step() {
@@ -254,8 +278,8 @@ impl<'a, D: Decoder> Run<'a, D> {
                 Ok(_) => {}
                 // A system can take a decoder away, as while it sleeps. A
                 // fault in the file comes again at the same place.
-                Err(_) if self.reached > self.failed => {
-                    self.failed = self.reached;
+                Err(_) if self.failed.is_none() => {
+                    self.failed = Some(self.reached);
                     self.over = true;
                 }
                 Err(error) => return Err(error),
@@ -270,7 +294,7 @@ impl<'a, D: Decoder> Run<'a, D> {
             Ok(Next::Hungry) => self.feed(),
             Ok(Next::Picture(place)) => return self.picture(place),
             Ok(Next::Ended) if self.shown.iter().any(|&place| self.inside[place]) => {
-                return Err(WRONG)
+                return Err(MISSING)
             }
             Ok(Next::Ended) => {
                 self.over = true;
@@ -305,18 +329,17 @@ impl<'a, D: Decoder> Run<'a, D> {
     fn picture(&mut self, place: usize) -> Result<Option<usize>, Error> {
         // Neither one that wasn't fed nor the same one twice.
         if !self.inside.get_mut(place).is_some_and(std::mem::take) {
-            return Err(WRONG);
+            return Err(UNEXPECTED);
         }
         self.reached = self.reached.max(self.packets[place] + 1);
+        self.failed = self.failed.filter(|&failed| failed >= self.reached);
         let index = self.plan.timeline.slots[place];
         if index == HIDDEN || !self.stream.wants(index, self.copied) {
             return Ok(None);
         }
         let nv12 = self.decoder.copy()?;
         self.copied = Some(Instant::now());
-        if self.stream.keep(Picture { index, nv12 }) > HELD {
-            return Err(WRONG);
-        }
+        self.stream.keep(Picture { index, nv12 })?;
         Ok(Some(index))
     }
 }

@@ -3,7 +3,17 @@
 #include <VideoToolbox/VideoToolbox.h>
 #include <memory>
 
+extern "C" void *objc_autoreleasePoolPush();
+extern "C" void objc_autoreleasePoolPop(void *);
+
 namespace {
+// Without one, what the system releases later stays until the thread ends,
+// which is when the clip is closed.
+struct Pool {
+    void *const start = objc_autoreleasePoolPush();
+    ~Pool() { objc_autoreleasePoolPop(start); }
+};
+
 template <typename T> struct Owned {
     T value = nullptr;
     ~Owned() { if (value) CFRelease(value); }
@@ -20,7 +30,7 @@ struct Decoder {
     size_t place = 0;
     bool given = false; // `next` has said that `image` is there.
     bool finished = false;
-    bool broken = false; // The session may be gone, as after a sleep.
+    OSStatus status = 0; // Of the last packet. The session may be gone, as after a sleep.
 
     explicit Decoder(const Pictures &s) : stream(s) {}
     ~Decoder() {
@@ -40,6 +50,7 @@ struct Decoder {
     static void receive(void *context, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime) {
         auto &decoder = *static_cast<Decoder *>(context);
         decoder.drop();
+        decoder.status = status;
         if (!status && image) decoder.image = CVBufferRetain(image);
     }
     int open() {
@@ -64,6 +75,7 @@ struct Decoder {
         return VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session);
     }
     int feed(Packet packet, size_t at) {
+        const Pool pool;
         drop();
         if (!packet.data) {
             finished = true;
@@ -78,9 +90,10 @@ struct Decoder {
         if (rc) return rc;
         place = at;
         given = false;
+        status = 0;
         rc = VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
-        broken = rc;
-        return rc;
+        if (rc) status = rc;
+        return status;
     }
     int copy(uint8_t *dest) const {
         const size_t width = stream.width;
@@ -179,9 +192,9 @@ int rho_pictures_restart(void *handle, OutputError *) {
     auto &decoder = *static_cast<Decoder *>(handle);
     decoder.drop();
     decoder.finished = false;
-    if (!decoder.broken) return ok; // Its next packet is a keyframe.
+    if (!decoder.status) return ok; // Its next packet is a keyframe.
     decoder.close();
-    decoder.broken = false;
+    decoder.status = 0;
     return decoder.start();
 }
 

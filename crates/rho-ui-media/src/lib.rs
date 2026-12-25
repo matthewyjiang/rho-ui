@@ -38,9 +38,9 @@ use std::sync::Arc;
 /// A 30 s high-motion synthetic clip at 12 Mbit/s took 45.2 MB.
 pub const INPUT_LIMIT: usize = 48 * 1024 * 1024;
 
-// With the file limit these bound our own memory below 160 MiB: 48 of file, 9
-// of sound and, at 1080p, 101 of pictures (`stream::HELD`). The system's
-// decoder has its own on top.
+// With the file limit these bound our own memory to about 160 MiB: 48 of file,
+// 9 of sound and, at 1080p, 101 of pictures (`stream::HELD`). Ordinary files
+// have half as many. The system's decoder has its own memory on top.
 const SECONDS: usize = 30;
 /// Every clip's clock and sound, in samples per second.
 const RATE: u16 = 48_000;
@@ -114,7 +114,7 @@ pub enum Payload {
     Length,
 }
 
-/// Why a clip could not be decoded. No partial output is returned.
+/// Why a clip could not be decoded, or stops while it plays.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     /// Another read, decode or retained clip already holds the slot.
@@ -167,6 +167,8 @@ pub enum Error {
     },
     /// A native decoder failed or returned unexpected output.
     Decode(i32),
+    /// A native decoder gave other pictures than the file has, and how so.
+    Pictures(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -186,6 +188,7 @@ impl fmt::Display for Error {
             Self::Unavailable(component) => write!(f, "{component:?} unavailable"),
             Self::Output { stage, stream, .. } => write!(f, "{stream} decoder failed at {stage}"),
             Self::Decode(code) => write!(f, "system decoder failed ({code})"),
+            Self::Pictures(why) => write!(f, "system decoder failed ({why})"),
         }
     }
 }

@@ -73,7 +73,9 @@ pub struct Decode {
 
 impl Decode {
     pub(crate) fn start(
-        work: impl FnOnce(&Arc<AtomicBool>, &mut dyn FnMut(Clip)) -> Result<(), Error> + Send + 'static,
+        work: impl FnOnce(&Arc<AtomicBool>, Box<dyn FnOnce(Clip) + '_>) -> Result<(), Error>
+            + Send
+            + 'static,
     ) -> Result<Self, Error> {
         let job = Self {
             cancel: Arc::default(),
@@ -100,7 +102,7 @@ impl Decode {
                     }
                 };
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    work(&cancel, &mut |clip| complete(Ok(Arc::new(clip))))
+                    work(&cancel, Box::new(|clip| complete(Ok(Arc::new(clip)))))
                 }))
                 .unwrap_or(Err(Error::Worker));
                 if let Err(error) = result {
@@ -113,7 +115,9 @@ impl Decode {
 
     /// Discard even an already completed result if it hasn't been taken yet.
     pub fn cancel(&self) {
-        self.cancel.store(true, Ordering::Relaxed);
+        if !self.taken {
+            self.cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -141,9 +145,7 @@ impl Future for Decode {
 
 impl Drop for Decode {
     fn drop(&mut self) {
-        if !self.taken {
-            self.cancel();
-        }
+        self.cancel();
     }
 }
 

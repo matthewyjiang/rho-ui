@@ -46,4 +46,4 @@ One clip plays at a time, pausing out of view. [A browser](./browser) plays the 
 
 The desktop app uses system codecs and mono sound. Linux needs x86-64, your distribution's FFmpeg 4 to 9 and, for sound, libpulse; Fedora's and openSUSE's FFmpeg needs OpenH264.
 
-There, use self-contained MP4: progressive 8-bit H.264, and mono or stereo AAC-LC up to 48 kHz. Limits: 48 MiB, 30 seconds, 60 pictures a second on average and 1920×1080 either way.
+There, use self-contained MP4: progressive 8-bit H.264, and mono or stereo AAC-LC up to 48 kHz. Limits: 48 MiB, 30 seconds, 1,800 pictures and 1920×1080 either way.

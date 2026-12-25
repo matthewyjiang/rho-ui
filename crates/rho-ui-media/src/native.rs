@@ -154,18 +154,28 @@ impl<'a> Decoder<'a> {
             borrowed: PhantomData,
         })
     }
+    /// Each error has its own details: decoding can go on after one.
+    fn check(&mut self, result: i32) -> Result<(), Error> {
+        let result = self.output.check(result, "NV12");
+        if result.is_err() {
+            self.output = OutputError::default();
+        }
+        result
+    }
 }
 
 impl stream::Decoder for Decoder<'_> {
     fn feed(&mut self, packet: Option<(&[u8], usize)>) -> Result<(), Error> {
+        progress::enter("video", "feed");
         let (packet, place) = packet.map_or_default(|(bytes, place)| (Packet::new(bytes), place));
         // SAFETY: the handle is open, and the packet is only read in the call.
         let result =
             unsafe { rho_pictures_feed(self.handle.as_ptr(), packet, place, &raw mut self.output) };
-        self.output.check(result, "NV12")
+        self.check(result)
     }
 
     fn next(&mut self) -> Result<Next, Error> {
+        progress::enter("video", "next");
         let mut place = 0;
         // SAFETY: the handle is open.
         let result = unsafe {
@@ -174,14 +184,12 @@ impl stream::Decoder for Decoder<'_> {
         match result {
             HUNGRY => Ok(Next::Hungry),
             ENDED => Ok(Next::Ended),
-            _ => self
-                .output
-                .check(result, "NV12")
-                .map(|()| Next::Picture(place)),
+            _ => self.check(result).map(|()| Next::Picture(place)),
         }
     }
 
     fn copy(&mut self) -> Result<Vec<u8>, Error> {
+        progress::enter("video", "copy");
         let mut frame = Vec::new();
         frame
             .try_reserve_exact(self.bytes)
@@ -194,16 +202,17 @@ impl stream::Decoder for Decoder<'_> {
                 &raw mut self.output,
             )
         };
-        self.output.check(result, "NV12")?;
+        self.check(result)?;
         // SAFETY: the adapter filled it.
         unsafe { frame.set_len(self.bytes) };
         Ok(frame)
     }
 
     fn restart(&mut self) -> Result<(), Error> {
+        progress::enter("video", "restart");
         // SAFETY: the handle is open.
         let result = unsafe { rho_pictures_restart(self.handle.as_ptr(), &raw mut self.output) };
-        self.output.check(result, "NV12")
+        self.check(result)
     }
 }
 

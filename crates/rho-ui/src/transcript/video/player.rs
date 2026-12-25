@@ -18,8 +18,16 @@ use rho_ui_media::{
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A clip, and its first picture for that many pixels either way.
-type Loaded = (Arc<Clip>, Arc<RenderImage>, usize);
+/// A clip, and its first picture.
+type Loaded = (Arc<Clip>, Shown);
+
+struct Shown {
+    image: Arc<RenderImage>,
+    index: usize,
+    /// How many pixels either way it was made for. They change with the screen
+    /// and the text size.
+    side: usize,
+}
 
 /// Reserves the one presentation slot, before anything is read.
 pub(super) fn claim() -> Result<Permit, Failure> {
@@ -56,9 +64,9 @@ pub(super) async fn load(
         .await
         .map_err(message)?;
     let first = clip.at(0, 0).map_err(message)?;
-    let first = first.expect("a clip comes with its first picture");
+    let first = first.expect("the first picture stays until the clip moves");
     let first = frame(&clip, first, side, executor).await;
-    Ok((clip, first, side))
+    Ok((clip, first))
 }
 
 /// What to install, where that helps. The next Play finds it.
@@ -100,6 +108,7 @@ fn message(error: Error) -> Failure {
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
+        Error::Pictures(why) => decode_failure(why),
         Error::Worker => decode_failure(&error.to_string()),
         Error::Allocation => error.to_string().into(),
     })
@@ -154,10 +163,7 @@ fn over(payload: Payload, requested: usize, limit: usize) -> String {
 pub(super) struct Player {
     clip: Arc<Clip>,
     output: Playback,
-    image: Arc<RenderImage>,
-    /// Which picture `image` is, and for how many pixels either way: they
-    /// change with the screen and the text size.
-    shown: (usize, usize),
+    shown: Shown,
     /// Where the clip last jumped to, in samples. The picture stands until
     /// there is one from there on.
     from: usize,
@@ -170,7 +176,7 @@ pub(super) struct Player {
 
 impl Player {
     pub(super) fn new(
-        (clip, image, side): Loaded,
+        (clip, shown): Loaded,
         _: &Window,
         _: &mut Context<'_, Viewer>,
     ) -> Result<Self, Failure> {
@@ -182,8 +188,7 @@ impl Player {
         Ok(Self {
             clip,
             output,
-            image,
-            shown: (0, side),
+            shown,
             from: 0,
             sought: false,
             pending: false,
@@ -220,7 +225,7 @@ impl Player {
 
     pub(super) fn close(self, cx: &mut App) {
         self.output.close();
-        cx.drop_image(self.image, None);
+        cx.drop_image(self.shown.image, None);
         let output = self.output;
         cx.spawn(async move |cx| {
             while !matches!(output.snapshot().state, State::Closed | State::Failed(_)) {
@@ -257,7 +262,7 @@ impl Player {
         };
         let index = picture.index;
         let side = bar::side(w);
-        if (index, side) == self.shown {
+        if (index, side) == (self.shown.index, self.shown.side) {
             return Ok(index == self.clip.index(sample));
         }
         if !self.pending {
@@ -265,7 +270,7 @@ impl Player {
             self.pending = true;
             let seek = self.seek;
             cx.spawn_in(w, async move |view, cx| {
-                let image = render.await;
+                let shown = render.await;
                 let _ = view.update_in(cx, |view, w, cx| {
                     if !view.valid(generation, cx) {
                         return;
@@ -277,10 +282,9 @@ impl Player {
                     // A slow conversion still advances a playing movie. A seek
                     // retires work for the previous position, even on replay.
                     if player.seek == seek {
-                        player.shown = (index, side);
-                        let old = std::mem::replace(&mut player.image, image);
+                        let old = std::mem::replace(&mut player.shown, shown);
                         w.on_next_frame(move |w, _| {
-                            let _ = w.drop_image(old);
+                            let _ = w.drop_image(old.image);
                         });
                     }
                     cx.notify();
@@ -317,7 +321,7 @@ impl Player {
         }
         let (width, height) = self.clip.dimensions();
         // Kit has no video element. Keep only the current decoded texture.
-        let picture = img(Arc::clone(&self.image))
+        let picture = img(Arc::clone(&self.shown.image))
             .size_full()
             .object_fit(gpui_kit::ObjectFit::Contain);
         Ok(Now {
@@ -350,14 +354,20 @@ fn sample_at(ms: f32) -> usize {
     (ms * 48.).round() as usize
 }
 
-pub(super) fn frame(
+fn frame(
     clip: &Arc<Clip>,
     picture: Arc<Picture>,
     side: usize,
     executor: &gpui_kit::BackgroundExecutor,
-) -> gpui_kit::Task<Arc<RenderImage>> {
+) -> gpui_kit::Task<Shown> {
     let clip = Arc::clone(clip);
-    executor.spawn(async move { convert(&clip, &picture.nv12, side) })
+    executor.spawn(async move {
+        Shown {
+            image: convert(&clip, &picture.nv12, side),
+            index: picture.index,
+            side,
+        }
+    })
 }
 
 /// For each pixel shown along a `length` when the `longest` one gets at most
