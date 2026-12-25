@@ -1902,6 +1902,17 @@ impl Session {
         self.commands.lists(name)
     }
 
+    /// The slash command prompt `text` runs, named as the session lists it.
+    pub fn command_of(&self, text: &str) -> Option<&str> {
+        self.commands.command_of(text)
+    }
+
+    /// Takes the session's commands as a read of them answered, ahead of
+    /// the options event that tells of the change.
+    pub fn set_commands(&mut self, commands: Commands) {
+        self.commands = commands;
+    }
+
     /// The directories the session's tools reach besides its workspace:
     /// those [`crate::Daemon::new_lead`] opened it with, and those
     /// [`crate::Daemon::add_directory`] added.

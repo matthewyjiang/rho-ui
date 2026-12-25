@@ -337,7 +337,7 @@ pub(super) fn start_prompt(
     }
     session.saved = true;
     session.updated_at = date;
-    if prompt == "busy" && !session.refused_busy {
+    if prompt.ends_with("busy") && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
         return Err(busy());

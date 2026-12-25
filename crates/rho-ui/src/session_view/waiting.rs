@@ -15,14 +15,17 @@ use gpui_kit::{
 use rho_ui_core::Prompt;
 
 use super::{message_summary, subagent::Writer, Link, Outgoing, SessionView, TICK};
-use crate::design::{space, TOOL};
+use crate::{
+    composer::ComposerState,
+    design::{space, TOOL},
+};
 
 /// What a message waits for that may have gone before its connection was
 /// lost: it goes again under its key, and the daemon says whether it had it.
 const CONFIRMS: &str = "Confirms once reconnected";
 
 /// Why a send left its message in the composer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum SendRefusal {
     /// Another message waits to go.
     OneWaits,
@@ -30,16 +33,28 @@ pub(super) enum SendRefusal {
     NeedsConnection,
     /// It can't wait for the daemon to answer the prompt before it.
     Unanswered,
+    /// It runs this command, which a running turn can't take: steered, it
+    /// would reach the agent as text.
+    MidTurn(String),
 }
 
 impl SendRefusal {
-    fn text(self) -> &'static str {
+    fn text(&self) -> SharedString {
         match self {
-            Self::OneWaits => "Only one message can wait. Send this one after it goes.",
+            Self::OneWaits => "Only one message can wait. Send this one after it goes.".into(),
             Self::NeedsConnection => {
-                "This can't be sent while reconnecting. Send it once reconnected."
+                "This can't be sent while reconnecting. Send it once reconnected.".into()
             }
-            Self::Unanswered => "This can't wait for the last message. Send it after that goes.",
+            Self::Unanswered => {
+                "This can't wait for the last message. Send it after that goes.".into()
+            }
+            // Rho binds only a session with no turns to an agent.
+            Self::MidTurn(command) if command.starts_with("agent:") => {
+                format!("/{command} only works as a new session's first message.").into()
+            }
+            Self::MidTurn(command) => {
+                format!("Wait for the agent to finish, then send /{command}.").into()
+            }
         }
     }
 }
@@ -141,21 +156,31 @@ impl SessionView {
         }
     }
 
-    /// Keeps the composer's message there, for `why`.
+    /// Keeps the composer's message there, for `why`, which the menu of a
+    /// command's name would cover.
     pub(super) fn refuse_send(&mut self, why: SendRefusal, cx: &mut Context<'_, Self>) {
-        self.refused = Some(why);
+        self.refused = Some((why, self.composer.read(cx).prompt(cx)));
+        self.composer.update(cx, ComposerState::close_menu);
+        cx.notify();
+    }
+
+    /// The composer's text moved: once it holds another message than the
+    /// last send refused, nothing says why that one stayed.
+    pub(super) fn message_changed(&mut self, cx: &mut Context<'_, Self>) {
+        (self.refused).take_if(|(_, message)| *message != self.composer.read(cx).prompt(cx));
         cx.notify();
     }
 
     /// Why the composer's message can't go, if that still holds.
-    pub(super) fn send_refusal(&self, cx: &App) -> Option<&'static str> {
-        let why = self.refused?;
+    pub(super) fn send_refusal(&self, cx: &App) -> Option<SharedString> {
+        let (why, _) = self.refused.as_ref()?;
         let holds = match why {
             SendRefusal::OneWaits => self.waiting(cx).is_some(),
             SendRefusal::NeedsConnection => {
                 matches!(self.link, Link::Reconnecting | Link::Waiting(_))
             }
             SendRefusal::Unanswered => matches!(self.outgoing, Some(Outgoing::Sent(_))),
+            SendRefusal::MidTurn(_) => self.is_busy(),
         };
         (holds && self.composer.read(cx).can_send(cx)).then(|| why.text())
     }
