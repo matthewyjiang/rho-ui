@@ -18,7 +18,8 @@ const AHEAD: usize = 16;
 /// coming.
 const HELD: usize = 2 + AHEAD + REORDERED;
 
-/// On a machine that can't keep up, how often a late picture is shown.
+/// On a machine that can't keep up, how often a late picture is shown: chosen
+/// so that it still moves. Each costs a copy.
 const LATE: Duration = Duration::from_millis(250);
 
 const MISSING: Error = Error::Pictures("a picture is missing");

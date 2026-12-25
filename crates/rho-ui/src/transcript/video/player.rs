@@ -21,7 +21,7 @@ use std::time::Duration;
 /// A clip, and its first picture.
 type Loaded = (Arc<Clip>, Shown);
 
-struct Shown {
+pub(super) struct Shown {
     image: Arc<RenderImage>,
     index: usize,
     /// How many pixels either way it was made for. They change with the screen

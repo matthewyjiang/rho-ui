@@ -154,6 +154,7 @@ impl<'a> Decoder<'a> {
             borrowed: PhantomData,
         })
     }
+
     /// Each error has its own details: decoding can go on after one.
     fn check(&mut self, result: i32) -> Result<(), Error> {
         let result = self.output.check(result, "NV12");
@@ -218,6 +219,7 @@ impl stream::Decoder for Decoder<'_> {
 
 impl Drop for Decoder<'_> {
     fn drop(&mut self) {
+        progress::enter("video", "close");
         // SAFETY: the handle is open, and nothing uses it after this.
         unsafe { rho_pictures_close(self.handle.as_ptr()) };
     }
