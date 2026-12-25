@@ -117,6 +117,30 @@ impl LastTurn {
     }
 }
 
+/// The job that says what each subagent's session does. It has one for each
+/// run and one of its own, which keeps its place in `jobs` through later
+/// turns: the one under way tells, else the one that changed last. Its own
+/// tells nothing while idle, as before its first turn and after a rewind.
+fn telling_jobs(jobs: &[JobSummary]) -> HashMap<&WireSessionId, &JobSummary> {
+    let rank = |job: &JobSummary| {
+        let idle = job.kind == JobKind::Session && job.state == JobState::Idle;
+        (Listed::is_subagent_at_work(job), !idle, job.updated_at)
+    };
+    let mut telling: HashMap<&WireSessionId, &JobSummary> = HashMap::new();
+    for job in jobs.iter().filter(|job| Listed::is_subagents(job)) {
+        let Some(session) = &job.session else {
+            continue;
+        };
+        if telling
+            .get(session)
+            .is_none_or(|told| rank(told) <= rank(job))
+        {
+            telling.insert(session, job);
+        }
+    }
+    telling
+}
+
 /// Each session's [`LastTurn`] in `jobs`, a whole listing, from the
 /// latest job of its turns, as the daemon orders them.
 fn last_turns(jobs: &[JobSummary]) -> HashMap<SessionId, LastTurn> {
@@ -354,7 +378,15 @@ impl Job {
             )
             .collect();
         let by_id: HashMap<&JobId, &JobSummary> = jobs.iter().map(|job| (&job.id, job)).collect();
+        let telling = telling_jobs(jobs);
         jobs.iter()
+            .filter(|job| {
+                let told = job.session.as_ref().and_then(|id| telling.get(id));
+                told.is_none_or(|told| {
+                    told.id == job.id
+                        || !Listed::is_subagents(job) && !Listed::is_subagent_at_work(told)
+                })
+            })
             .filter_map(|job| Self::from_wire(job, &started, &by_id, children))
             .collect()
     }
@@ -381,8 +413,9 @@ impl Job {
         }
         // A subagent shows only under its parent: one whose parent the
         // listing lacks is left out, as the daemon keeps ended runs long
-        // after their sessions go.
-        if delegated && parent.is_none() {
+        // after their sessions go. A turn of its own shows without one.
+        let own_turn = Listed::is_own_turn(job);
+        if delegated && parent.is_none() && !own_turn {
             return None;
         }
         let live = job.live.as_ref();
@@ -394,6 +427,8 @@ impl Job {
             JobState::Running => JobActivity::Working,
             JobState::Queued => JobActivity::Queued(job.queue.map(QueuePlace::from_wire)),
             _ if started.contains(&job.id) => JobActivity::Background,
+            // A subagent's session its user moved back, not a run in line.
+            JobState::Idle if job.kind == JobKind::Session => return None,
             _ if delegated => match RunStatus::of(job) {
                 RunStatus::Completed => JobActivity::Ended(RunEnd::Done),
                 RunStatus::Failed { .. } => JobActivity::Ended(RunEnd::Failed),
@@ -408,8 +443,9 @@ impl Job {
         // that are open together. A subagent's doesn't, and may have waited
         // longer. Nor does a question passing to the person from the
         // session that started this one, which held it first: how long ago
-        // that was, nothing says. An approval is never held.
-        let started = job.parent.is_some() || job.parent_address.is_some();
+        // that was, nothing says. An approval is never held, nor anything a
+        // subagent's own turn asks.
+        let started = (job.parent.is_some() || job.parent_address.is_some()) && !own_turn;
         let dated = job.state == JobState::WaitingForInput
             && inputs.iter().all(|request| {
                 request.for_person()
@@ -814,6 +850,75 @@ mod tests {
                 .map(Job::activity)
                 .collect();
             assert_eq!(activities, Vec::from_iter(want), "a {state} {kind}");
+        }
+    }
+
+    /// A subagent's session a client prompted has a job of its own beside
+    /// its run's, which rho reuses, so either may come last. The one under
+    /// way says what the session does: its own, known parent or not, or
+    /// the run once the parent follows the subagent up. It stays a subagent
+    /// throughout. An older daemon's own job names no parent or role, and
+    /// stands by itself.
+    #[test]
+    fn a_subagents_job_under_way_tells_what_its_session_does() {
+        let delegated = json!({"role": "delegated", "agent": "explorer"});
+        let question = json!([{"id": 1, "ask": {"kind": "question", "title": "Which?",
+            "questions": []}}]);
+        let (idle, waits, none) = (live(5, &json!([])), live(5, &question), json!(null));
+        let under = Some("j1");
+        let (working, waiting) = (JobActivity::Working, JobActivity::Waiting);
+        let failed = JobActivity::Ended(RunEnd::Failed);
+        let done = JobActivity::Ended(RunEnd::Done);
+        // The run's state and when it changed, its own job changing at 1,
+        // then that job's state and the rest, then what the session does,
+        // and whether in a turn of its own.
+        let cases = [
+            (("failed", 0), ("running", under, &idle), working, true),
+            (
+                ("failed", 0),
+                ("waiting_for_input", under, &waits),
+                waiting,
+                true,
+            ),
+            // A subagent it started itself asks, its own turn over.
+            (("failed", 0), ("completed", under, &waits), waiting, true),
+            (("failed", 0), ("running", None, &idle), working, true),
+            // Both at rest, the later tells.
+            (("failed", 0), ("completed", under, &none), done, false),
+            (("failed", 2), ("completed", under, &none), failed, false),
+            // Rewound, its own job is idle again: the run's says how it ended.
+            (("failed", 0), ("idle", under, &none), failed, false),
+            (("running", 0), ("completed", under, &idle), working, false),
+        ];
+        for ((ran, changed), (state, parent, live), activity, own_turn) in cases {
+            let mut run = summary("sub", "subagent", ran, under, &none);
+            run.child = serde_json::from_value(delegated.clone()).expect("a valid child");
+            let mut own = summary("own", "session", state, parent, live);
+            (run.updated_at, own.updated_at) = (changed, 1);
+            own.session.clone_from(&run.session);
+            own.child.clone_from(&run.child);
+            let top = summary("j1", "session", "completed", None, &none);
+            for listing in [[&top, &run, &own], [&top, &own, &run]] {
+                let last = &listing[2].id;
+                let case =
+                    format!("run {ran} at {changed}, own {state} under {parent:?}, {last} last");
+                let jobs = Jobs::from_list(listing.map(Clone::clone).to_vec(), &[]);
+                let session = SessionId::from("s-sub");
+                let told = jobs.active.iter().rfind(|job| job.session == session);
+                let told = told.expect(&case);
+                assert_eq!(told.activity(), activity, "{case}");
+                let parent = parent.map(|_| SessionId::from("s-j1"));
+                assert_eq!(told.parent().cloned(), parent, "{case}");
+                let child = &jobs.children[&session];
+                assert!(child.is_delegated(), "{case}");
+                assert_eq!(child.runs_own_turn(), own_turn, "{case}");
+                if state == "waiting_for_input" {
+                    assert_eq!(told.waits_since(), Some(1), "{case}: nobody held it");
+                }
+            }
+            own.child = None;
+            let jobs = Jobs::from_list(vec![top, run, own], &[]);
+            assert!(!jobs.children[&SessionId::from("s-sub")].runs_own_turn());
         }
     }
 

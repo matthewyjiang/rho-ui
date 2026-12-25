@@ -1451,9 +1451,22 @@ impl RhoApp {
         let first = connection.jobs.is_none();
         connection.jobs = Some(active.to_vec());
         connection.children.clone_from(&jobs.children);
+        let shown = match &self.pane {
+            Pane::Session(view) if !self.runs_own_turn(view, cx) => Some(view.clone()),
+            _ => None,
+        };
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.set_jobs(machine, active, &jobs.children, cx);
         });
+        // Only as the turn begins: the list may change many times during
+        // it, and a refused attach would be sent again each time.
+        if let Some(view) = shown.filter(|view| self.runs_own_turn(view, cx)) {
+            view.update(cx, |view, cx| {
+                if view.join() {
+                    cx.emit(SessionEvent::FollowAgain);
+                }
+            });
+        }
         self.prs.update(cx, |prs, cx| prs.work_changed(machine, cx));
         if first {
             self.first_jobs(machine, cx);
@@ -3683,8 +3696,14 @@ impl RhoApp {
 
     /// Shows `pane` in the main area and puts the keyboard in it. Gone to
     /// from a side over the page, that shuts, and the keyboard goes to no
-    /// field, as [`Self::uncover`] says.
+    /// field, as [`Self::uncover`] says. A subagent's session whose own turn
+    /// is under way attaches, however the user came to it.
     fn show(&mut self, pane: Pane, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let Pane::Session(view) = &pane {
+            if self.runs_own_turn(view, cx) {
+                self.join(view, window, cx);
+            }
+        }
         let covered = self.is_covered(cx);
         self.uncover(window, cx);
         self.limits = None;
@@ -4036,11 +4055,8 @@ impl RhoApp {
             }
             Some(open) => {
                 let view = open.view.clone();
-                // A released view already follows again when shown, after
-                // its detach. Only a still-followed observer needs a request.
-                let joining = view.update(cx, |view, _| view.join_restored());
-                if joining && open.let_go.is_none() {
-                    self.reattach(&id, window, cx);
+                if view.read(cx).is_listed() {
+                    self.join(&view, window, cx);
                 }
                 self.show(Pane::Session(view), window, cx);
                 return;
@@ -4116,6 +4132,29 @@ impl RhoApp {
         .detach();
     }
 
+    /// Attaches open session `view`, unless it is attached.
+    fn join(
+        &mut self,
+        view: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = view.read(cx).key();
+        // A released view already follows again when shown, after its
+        // detach. Only a still-followed observer needs a request.
+        let released = self.opened(&id).is_some_and(|open| open.let_go.is_some());
+        if view.update(cx, |view, _| view.join()) && !released {
+            self.reattach(&id, window, cx);
+        }
+    }
+
+    /// Whether `view` is a subagent's whose session runs a turn of its own:
+    /// what that turn asks can be answered only in a view that is attached.
+    fn runs_own_turn(&self, view: &Entity<SessionView>, cx: &App) -> bool {
+        let view = view.read(cx);
+        view.is_subagent() && self.sidebar.read(cx).list().runs_own_turn(&view.key())
+    }
+
     /// Opens `id` as its row would, synchronously switching the pane and panel
     /// before a caller opens a tab or a subagent under it.
     fn open_listed(&mut self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -4186,7 +4225,8 @@ impl RhoApp {
     /// is the subagent's task, shown until the daemon answers. The view
     /// observes its session, so the parent can still follow it up, and
     /// attaches only once the user writes to it
-    /// ([`SessionEvent::FollowAgain`]).
+    /// ([`SessionEvent::FollowAgain`]) or while a turn of its own is under
+    /// way, which only an attached view can answer ([`Self::show`]).
     fn open_subagent(
         &mut self,
         parent: &Entity<SessionView>,
@@ -4204,6 +4244,7 @@ impl RhoApp {
                 self.forget_session(&id, window, cx);
             }
             Some(view) => {
+                self.nest(&view, parent, window, cx);
                 self.show(Pane::Session(view), window, cx);
                 return;
             }
@@ -4237,6 +4278,28 @@ impl RhoApp {
             });
         })
         .detach();
+    }
+
+    /// Puts `view` under `parent`, if it was opened by itself and the list
+    /// has it as a subagent now.
+    fn nest(
+        &self,
+        view: &Entity<SessionView>,
+        parent: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = view.read(cx).key();
+        let sidebar = self.sidebar.read(cx);
+        let subagent = sidebar
+            .row(&id)
+            .is_some_and(|row| row.subagent_of().is_some());
+        if !subagent || !view.read(cx).is_listed() {
+            return;
+        }
+        view.update(cx, |view, cx| view.nest_under(parent, window, cx));
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
     }
 
     /// Opens session `id` as its row in the sidebar does, or says why not.

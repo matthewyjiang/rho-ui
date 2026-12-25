@@ -830,8 +830,47 @@ impl SessionView {
             let parent = parent.read(cx);
             (parent.workspace.clone(), parent.machines.clone())
         };
-        // The title bar names every session above this one, and the
-        // projects of the one at the top.
+        let view = Self::new(
+            daemon,
+            session,
+            workspace,
+            &machines,
+            Initial::Attach,
+            window,
+            cx,
+        );
+        Self {
+            role: Role::Subagent(parent.downgrade(), Subagent::default()),
+            writer: Writer::Run,
+            title_bar: Self::titled_under(parent, cx),
+            ..view
+        }
+    }
+
+    /// Turns the view of a session opened by itself into the one of a
+    /// subagent of `parent`, as [`Self::subagent`] makes it: the list had
+    /// no parent for it then.
+    pub(crate) fn nest_under(
+        &mut self,
+        parent: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.title_bar = Self::titled_under(parent, cx);
+        self.added_dirs =
+            Self::listed_dirs(&self.daemon, &self.session, &self.workspace, window, cx);
+        self.prs = None;
+        self.role = Role::Subagent(parent.downgrade(), Subagent::default());
+        self.sync_runtime(cx);
+        if self.pace == Pace::LetGo {
+            self.let_go(cx);
+        }
+        cx.notify();
+    }
+
+    /// What the title bar of a session under `parent` shows: every session
+    /// above it, and the projects of the one at the top.
+    fn titled_under(parent: &Entity<SessionView>, cx: &mut Context<'_, Self>) -> TitleBarSources {
         let mut renamed = Vec::new();
         let mut above = Some(parent.clone());
         while let Some(session) = above {
@@ -849,24 +888,10 @@ impl SessionView {
             }
             above = parent;
         }
-        let view = Self::new(
-            daemon,
-            session,
-            workspace,
-            &machines,
-            Initial::Attach,
-            window,
-            cx,
-        );
-        Self {
-            role: Role::Subagent(parent.downgrade(), Subagent::default()),
-            writer: Writer::Run,
-            title_bar: TitleBarSources {
-                projects: None,
-                triggers: None,
-                _redraws: renamed,
-            },
-            ..view
+        TitleBarSources {
+            projects: None,
+            triggers: None,
+            _redraws: renamed,
         }
     }
 
@@ -1176,8 +1201,7 @@ impl SessionView {
     }
 
     pub(crate) fn joining_live_observer(&self) -> bool {
-        self.is_listed()
-            && matches!(self.writer, Writer::Joining { .. })
+        matches!(self.writer, Writer::Joining { .. })
             && !self.unloaded
             && self.attachments != 0
             && self.link == Link::Following
@@ -1672,7 +1696,7 @@ impl SessionView {
         if matches!(self.writer, Writer::Observing { .. }) {
             self.writer = Writer::Observer;
         }
-        if join && result.is_err() && self.join_restored() {
+        if join && result.is_err() && self.join() {
             cx.emit(SessionEvent::FollowAgain);
             return;
         }
@@ -1723,7 +1747,7 @@ impl SessionView {
         self.check_receipt(window, cx);
         if answered {
             self.send_waiting(window, cx);
-            if join && self.join_restored() {
+            if join && self.join() {
                 cx.emit(SessionEvent::FollowAgain);
             }
         }
@@ -1890,10 +1914,11 @@ impl SessionView {
     }
 
     /// Whether the app should follow the session again once its machine
-    /// connects: unless its first attach failed, or it is an observed
-    /// session whose events ended for good.
+    /// connects: unless its first attach failed, or it is a subagent's
+    /// whose events ended for good, which nothing here attaches to.
     pub(crate) fn follows_again(&self) -> bool {
-        (!self.unloaded || self.is_listed()) && !self.failed_to_attach()
+        let joining = matches!(self.writer, Writer::Joining { .. });
+        (!self.unloaded || self.is_listed() || joining) && !self.failed_to_attach()
     }
 
     /// Whether the app may stop following the session while it is off

@@ -501,15 +501,27 @@ impl Row {
         self.folds_under().is_some() && self.activity.is_idle()
     }
 
-    /// The session it runs a subagent for, whose Agents tab alone lists it.
+    /// The session it runs a subagent for, under which it opens: none for
+    /// one that stands by itself ([`Self::lists_by_itself`]).
     pub fn subagent_of(&self) -> Option<&SessionKey> {
-        let parent = self.parent.as_ref()?;
+        let alone = self.lists_by_itself() && matches!(self.family, Family::Top(_));
+        let parent = self.parent.as_ref().filter(|_| !alone)?;
         parent.child.is_delegated().then_some(&parent.id)
     }
 
     /// Whether it is a subagent.
     pub fn is_delegated(&self) -> bool {
-        self.subagent_of().is_some()
+        let parent = self.parent.as_ref();
+        parent.is_some_and(|parent| parent.child.is_delegated())
+    }
+
+    /// Whether the list may give it a row of its own: anything but a
+    /// subagent, and a subagent while a turn of its own runs
+    /// ([`Child::runs_own_turn`]), so that what it asks stays in reach
+    /// without its parent.
+    fn lists_by_itself(&self) -> bool {
+        let own_turn = |parent: &Parent| parent.child.runs_own_turn();
+        !self.is_delegated() || self.parent.as_ref().is_some_and(own_turn)
     }
 
     /// Its title, else what shows until it has one.
@@ -962,14 +974,21 @@ impl SessionList {
     }
 
     /// Whether `machine`'s jobs have a session at work that its saved list
-    /// lacks. That list never has a subagent's.
+    /// lacks. That list never has a subagent's, whatever runs in it.
     pub fn lacks_job(&self, machine: &MachineId) -> bool {
         self.rows.iter().any(|row| {
             row.id.machine == *machine
                 && !row.saved
                 && !row.is_delegated()
+                && !self.runs_own_turn(&row.id)
                 && self.jobs.contains_key(&row.id)
         })
+    }
+
+    /// Whether session `id` is a subagent's with a turn of its own under
+    /// way ([`Child::runs_own_turn`]), whether or not its parent is known.
+    pub fn runs_own_turn(&self, id: &SessionKey) -> bool {
+        self.children.get(id).is_some_and(Child::runs_own_turn)
     }
 
     /// Has `saved`, a list its daemon may have made before the user renamed
@@ -1783,7 +1802,7 @@ impl SessionList {
             }
             // A subagent is its parent's: one whose parent the list doesn't
             // hold hides with all under it.
-            if self.rows[top].is_delegated() {
+            if !self.rows[top].lists_by_itself() {
                 for ix in iter::once(top).chain(families.members(top).iter().copied()) {
                     let row = &mut self.rows[ix];
                     row.family = Family::Hidden;
@@ -1911,7 +1930,7 @@ impl SessionList {
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) -> FamilyCounts {
         let mut counts = FamilyCounts::default();
-        for row in self.rows().filter(|row| !row.is_delegated()) {
+        for row in self.rows().filter(|row| row.lists_by_itself()) {
             let machine = &row.id.machine;
             *counts.machines.entry(machine.clone()).or_default() += 1;
             let projects = named(row.kind, Some(row.workspace), &row.added);
@@ -3072,6 +3091,48 @@ mod tests {
         list.set_filter(filter);
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["away"]);
+    }
+
+    /// A subagent's session a client prompted is under the session that ran
+    /// it, and a search finds it. It stands by itself without that session,
+    /// where one at rest hides, and opens so. The saved list never has it,
+    /// so it is no reason to read that again.
+    #[test]
+    fn a_subagents_own_turn_is_never_out_of_reach() {
+        let at_rest = Child::subagent("explorer");
+        let mut own_turn = at_rest.clone();
+        own_turn.own_turn = true;
+        let cases = [
+            // Whether its parent is known, and listed; then what shows
+            // first, what a search finds, and what it opens under.
+            (&own_turn, true, true, "top", "job sub", Some("top")),
+            (&own_turn, true, false, "job sub", "job sub", None),
+            (&own_turn, false, true, "job sub", "job sub", None),
+            (&at_rest, true, true, "top", "", Some("top")),
+            (&at_rest, true, false, "", "", Some("top")),
+        ];
+        for (child, known, listed, first, found, under) in cases {
+            let own = child.runs_own_turn();
+            let case = format!("own turn {own}, parent known {known}, listed {listed}");
+            let mut list = SessionList::default();
+            let top = listed.then(|| saved("top", Some("top"), 5));
+            list.set_saved(&here(), top.into_iter().collect());
+            list.set_children(&here(), HashMap::from([(id("sub"), child.clone())]));
+            let asks = JobSession {
+                parent: known.then(|| id("top")),
+                ..job("sub", JobActivity::Waiting, None)
+            };
+            list.set_jobs(&here(), vec![asks], TurnInstant::now(), 10);
+            rebuild(&mut list, 10);
+            assert_eq!(shown(&list).first().map_or("", |row| row), first, "{case}");
+            assert!(!list.lacks_job(&here()), "{case}");
+            let row = list.row(&id("sub")).expect(&case);
+            assert_eq!(row.is_delegated(), known, "{case}");
+            assert_eq!(row.subagent_of(), under.map(id).as_ref(), "{case}");
+            list.set_query("job sub");
+            rebuild(&mut list, 10);
+            assert_eq!(shown(&list).join(" "), found, "{case}");
+        }
     }
 
     /// Two machines' sessions list together, newest first, whatever order

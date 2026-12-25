@@ -10,7 +10,7 @@ use std::{
 
 use rho_protocol::{
     methods::{
-        JobId, JobKind, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
+        JobId, JobListResponse, JobLive, JobState, JobSummary, MessageId, Resolution,
         SessionConfigureParams, SessionConfigureResponse, SessionDeleteParams,
         SessionDeleteResponse, SessionHistoryParams, SessionHistoryResponse, SessionId,
         SessionListParams, SessionListResponse, SessionObserveQuery, SessionRenameParams,
@@ -220,13 +220,14 @@ struct SavedPage<'state> {
 
 impl State {
     /// The saved sessions that `rho/session/list` and `rho/session/search`
-    /// cover, newest first, leaving out forks and those whose folder is
-    /// missing.
+    /// cover, newest first, leaving out forks, subagents' and those whose
+    /// folder is missing.
     pub(super) fn saved(&self) -> Vec<(&str, &FakeSession)> {
         let mut saved: Vec<(&str, &FakeSession)> = self
             .sessions
             .iter()
             .filter(|(_, session)| session.saved && session.fork_of.is_none())
+            .filter(|(_, session)| !session.subagent)
             .filter(|(id, _)| !self.unlisted.contains(*id) && !self.folderless.contains(*id))
             .map(|(id, session)| (id.as_str(), session))
             .collect();
@@ -335,8 +336,7 @@ pub(super) fn start_prompt(
     if prompt == "/handoff" && !session.replied() {
         return Err(RpcError::new(ErrorCode::InvalidParams, NOTHING_TO_HAND_OFF));
     }
-    session.saved = true;
-    session.updated_at = date;
+    session.prompted(date);
     if prompt.ends_with("busy") && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
@@ -1884,10 +1884,17 @@ impl Service for Fake {
         let trust = hook_trust::of(&params.environment, state.config.hook_trust());
         let session = state.session(&params.session)?;
         // As rho refuses it.
-        if session.subagent && session.turn.is_some() {
+        if session.jobs.is_run() && session.turn.is_some() {
             return Err(RpcError::new(
                 ErrorCode::SessionBusy,
                 format!("job job-{0} is writing session {0}", params.session),
+            ));
+        }
+        if let Some(refused) = &mut session.refused_attaches {
+            *refused += 1;
+            return Err(RpcError::new(
+                ErrorCode::SessionBusy,
+                format!("session {} is busy", params.session),
             ));
         }
         session.attaches += 1;
@@ -1904,8 +1911,8 @@ impl Service for Fake {
     }
 
     /// Follows a session while a turn of it runs, a subagent's run
-    /// included; any other counts as unloaded: it replays, then the observe
-    /// ends.
+    /// included, or a subagent's stays loaded after a turn of its own; any
+    /// other counts as unloaded: it replays, then the observe ends.
     async fn observe_session_query(
         &self,
         query: SessionObserveQuery,
@@ -1914,7 +1921,7 @@ impl Service for Fake {
         let mut state = self.lock();
         let runtimes = state.runtimes;
         let session = state.session(&params.session)?;
-        let loaded = session.turn.is_some();
+        let loaded = session.turn.is_some() || session.jobs.is_loaded();
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
@@ -2695,6 +2702,20 @@ impl Service for Fake {
     }
 }
 
+/// The ID of session `session`'s job at `place` among its jobs.
+fn job_id(session: &str, place: usize) -> JobId {
+    JobId::new(match place {
+        0 => format!("job-{session}"),
+        later => format!("job-{session}-{later}"),
+    })
+}
+
+/// When a session's job at `place` was made: a client lists the oldest
+/// first.
+fn created_at(place: usize) -> u64 {
+    u64::try_from(place).unwrap_or(u64::MAX)
+}
+
 /// The job list `state` makes: a job for each session, then the runs no
 /// session writes. A child's job says what it is to its parent, with the
 /// agent it runs as, unless the daemon is from before 3.10.
@@ -2716,31 +2737,24 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         })
     };
     let listed = (state.sessions.iter()).filter(|(id, _)| !state.unlisted.contains(*id));
-    let jobs = listed.map(|(id, session)| JobSummary {
-        id: JobId::new(format!("job-{id}")),
-        kind: if session.subagent {
-            JobKind::Subagent
-        } else {
-            JobKind::Session
-        },
+    let last = |id: &str, session: &FakeSession| JobSummary {
+        id: job_id(id, session.jobs.place()),
+        kind: session.jobs.kind(),
         state: session.state,
         workspace: session.cwd.clone(),
         // A session another started runs under that session's job.
-        parent: session
-            .parent
-            .as_ref()
-            .map(|p| JobId::new(format!("job-{p}"))),
+        parent: session.parent.as_ref().map(|p| job_id(p, 0)),
         parent_address: session.parent_address.clone(),
         started_by_machine: (!state.mesh.before_machine_starters)
             .then(|| session.started_by_machine.clone())
             .flatten(),
         grant: None,
         grant_limit: None,
-        session: Some(SessionId::new(id.as_str())),
+        session: Some(SessionId::new(id)),
         run: None,
         workflow_run: None,
         result_pending: false,
-        created_at: 0,
+        created_at: created_at(session.jobs.place()),
         updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
@@ -2748,9 +2762,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         worktree_stale: false,
         child: child(session),
         seen: session.seen,
-        prompted_by: session.prompted_by.filter(|_| !session.subagent),
+        prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
         // rho follows a subagent's run only while it is under way.
-        live: (!session.subagent || session.state.in_progress()).then(|| JobLive {
+        live: (!session.jobs.is_run() || session.state.in_progress()).then(|| JobLive {
             title: session.title.clone(),
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
@@ -2761,10 +2775,25 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
                 .filter_map(|turn| turn.input.clone())
                 .collect(),
         }),
-    });
-    JobListResponse {
-        jobs: jobs.chain(state.extra_jobs.iter().cloned()).collect(),
+    };
+    let mut jobs = Vec::new();
+    for (id, session) in listed {
+        let last = last(id, session);
+        jobs.extend(session.jobs.resting().iter().map(|job| JobSummary {
+            id: job_id(id, job.place),
+            kind: job.kind,
+            state: job.state,
+            created_at: created_at(job.place),
+            updated_at: job.changed,
+            live: None,
+            prompted_by: None,
+            seen: rho_protocol::SessionSeen::default(),
+            ..last.clone()
+        }));
+        jobs.push(last);
     }
+    jobs.extend(state.extra_jobs.iter().cloned());
+    JobListResponse { jobs }
 }
 
 /// The fake daemon's state, locked. Unlocking it publishes the job list

@@ -155,7 +155,7 @@ impl SessionView {
         let Some(name) = named_command(message.text()) else {
             return false;
         };
-        if self.is_listed() && self.follows_up() && self.join_restored() {
+        if self.is_listed() && self.follows_up() && self.join() {
             self.command_refresh.joining = Some(self.pending_send(message, cx));
             cx.emit(super::SessionEvent::FollowAgain);
             cx.notify();
