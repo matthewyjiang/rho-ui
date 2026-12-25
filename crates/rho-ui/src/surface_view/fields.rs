@@ -46,7 +46,7 @@ impl SurfacePanel {
         } else {
             Checks::Hint
         };
-        let state = if !widget.is_bound() || self.stale.is_some() {
+        let state = if self.is_closed(input) {
             FieldState::Disabled
         } else if checks == Checks::Show && input.failures.iter().any(Failure::blocks) {
             FieldState::Invalid

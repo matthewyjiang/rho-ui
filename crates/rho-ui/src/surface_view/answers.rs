@@ -1,14 +1,15 @@
-//! An answer belongs to the buttons of one item, in one showing of a surface.
+//! An answer belongs to the buttons of one item, in one showing of a surface,
+//! or to the controls beside its title that a button elsewhere sent.
 
 use std::{cell::Cell, collections::HashMap, rc::Rc};
 
-use gpui_kit::{Context, FocusHandle, Window};
+use gpui_kit::{App, Context, Window};
 use rho_ui_core::{
-    surface::{Collapsible, Node, SurfaceTree, Target},
+    surface::{Collapsible, Input, Node, SurfaceTree, Target},
     Session, TurnId,
 };
 
-use super::{collapsible::sections, pointer::Position, SurfacePanel};
+use super::{collapsible::sections, pointer::Press, Handle, SurfacePanel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Status {
@@ -17,11 +18,57 @@ pub(super) enum Status {
     Alternative,
 }
 
-pub(super) struct Button {
-    pub focus: FocusHandle,
-    pub position: Position,
+/// A button or an input: what can answer.
+pub(super) struct Control {
     pub status: Receipt,
-    pub down: Cell<bool>,
+    /// A button's or a check box's one, or one for each option of a picker.
+    pub presses: Vec<Rc<Press>>,
+}
+
+impl Control {
+    /// Whether it can still be pressed as `target` of `panel`. A second
+    /// event can arrive before the locked control paints.
+    pub(super) fn is_open(self: &Rc<Self>, panel: &Handle, target: &Target, cx: &App) -> bool {
+        self.status.get().is_none()
+            && panel.upgrade().is_some_and(|panel| {
+                (panel.read(cx).controls.get(target))
+                    .is_some_and(|current| Rc::ptr_eq(current, self))
+            })
+    }
+}
+
+/// The control that `node` is, and how many presses it has.
+fn control(node: &Node) -> Option<(&Target, usize)> {
+    match node {
+        Node::Button(button) => Some((&button.target, 1)),
+        Node::CheckBox(checkbox) => Some((&checkbox.input.target, 1)),
+        Node::Choices(choices) => Some((&choices.input.target, choices.options.len())),
+        Node::Field(field) => Some((&field.input.target, 0)),
+        Node::Slider(slider) => Some((&slider.input.target, 0)),
+        Node::Text(_)
+        | Node::Icon(_)
+        | Node::Media(_)
+        | Node::Divider(_)
+        | Node::Stack(_)
+        | Node::Card(_)
+        | Node::Tabs(_)
+        | Node::Modal(_)
+        | Node::Collapsible(_)
+        | Node::Placeholder(_) => None,
+    }
+}
+
+/// The input that `node` is, unless nothing is chosen or entered in it.
+fn filled(node: &Node) -> Option<&Input> {
+    match node {
+        Node::CheckBox(checkbox) => checkbox.checked.then_some(&checkbox.input),
+        Node::Choices(choices) => (choices.options.iter())
+            .any(|option| option.selected)
+            .then_some(&choices.input),
+        Node::Field(field) => (!field.value.is_empty()).then_some(&field.input),
+        Node::Slider(slider) => slider.is_set.then_some(&slider.input),
+        _ => None,
+    }
 }
 
 type Receipt = Rc<Cell<Option<Status>>>;
@@ -34,10 +81,11 @@ struct Answer {
     surface: String,
     call: Option<String>,
     section: Option<Target>,
-    buttons: HashMap<Target, Receipt>,
+    controls: HashMap<Target, Receipt>,
     turn: Turn,
 }
 
+#[derive(Clone)]
 enum Turn {
     WaitingAfter(Option<TurnId>),
     Running,
@@ -59,19 +107,19 @@ impl Answer {
         // A turn can end before the reply reaches us. Keep the whole
         // group locked until both have arrived, in either order.
         let sending = self
-            .buttons
+            .controls
             .values()
             .any(|status| status.get() == Some(Status::Sending));
         if sending {
             return true;
         }
         if matches!(self.turn, Turn::Ended) {
-            for status in self.buttons.values() {
+            for status in self.controls.values() {
                 status.set(None);
             }
             return false;
         }
-        self.buttons
+        self.controls
             .values()
             .any(|status| status.get() == Some(Status::Sent))
     }
@@ -107,9 +155,9 @@ impl Receipts {
                 }
                 answer.call.clone_from(&panel.call);
             }
-            for (target, status) in &answer.buttons {
-                if let Some(button) = panel.buttons.get_mut(target).and_then(Rc::get_mut) {
-                    button.status = Rc::clone(status);
+            for (target, status) in &answer.controls {
+                if let Some(control) = panel.controls.get_mut(target).and_then(Rc::get_mut) {
+                    control.status = Rc::clone(status);
                 }
             }
             true
@@ -133,15 +181,21 @@ impl Pending {
     }
 }
 
-/// The parts of a section that can carry an answer. A nested one has its
-/// own question and its own buttons.
+/// The parts of a section that can carry an answer.
 fn parts(section: &Collapsible) -> impl Iterator<Item = &Node> {
-    let mut stack: Vec<_> = section
-        .actions
-        .iter()
-        .map(|action| &action.node)
-        .chain(section.content.as_deref())
-        .collect();
+    let content = section.content.as_deref();
+    leaves(beside_title(section).chain(content))
+}
+
+/// The nodes beside a section's title.
+fn beside_title(section: &Collapsible) -> impl Iterator<Item = &Node> {
+    section.actions.iter().map(|action| &action.node)
+}
+
+/// What `nodes` hold that holds nothing itself, but for what is in a
+/// section: a nested one has its own question and its own answer.
+fn leaves<'a>(nodes: impl Iterator<Item = &'a Node>) -> impl Iterator<Item = &'a Node> {
+    let mut stack: Vec<_> = nodes.collect();
     std::iter::from_fn(move || loop {
         let node = stack.pop()?;
         if matches!(node, Node::Collapsible(_)) {
@@ -183,7 +237,29 @@ fn alternatives<'a>(
     (None, vec![target])
 }
 
+/// The controls beside each section's title that the event of the button
+/// `target` carries, by section. One left empty isn't answered.
+fn carried<'a>(
+    tree: &'a SurfaceTree,
+    target: &Target,
+) -> impl Iterator<Item = (&'a Target, impl Iterator<Item = &'a Target>)> {
+    let button = tree.root.descendants().find_map(|node| match node {
+        Node::Button(button) if button.target == *target => Some(button),
+        _ => None,
+    });
+    button.into_iter().flat_map(move |button| {
+        sections(Some(tree)).map(move |section| {
+            let inputs = leaves(beside_title(section))
+                .filter_map(filled)
+                .filter(|input| button.carries(input));
+            (&section.target, inputs.map(|input| &input.target))
+        })
+    })
+}
+
 impl SurfacePanel {
+    /// Locks what the pressed button `target` answers: its alternatives, and
+    /// the choices beside other titles that it sends.
     pub(crate) fn sending(
         &self,
         target: &Target,
@@ -191,39 +267,72 @@ impl SurfacePanel {
         session: &Session,
         cx: &mut Context<'_, Self>,
     ) -> Pending {
-        let mut buttons = HashMap::new();
-        let mut section = None;
-        if let Some(tree) = &self.tree {
-            let (owner, members) = alternatives(&tree.root, target);
-            section = owner.map(|item| item.target.clone());
-            for member in members {
-                let button = &self.buttons[member];
-                button.status.set(Some(if member == target {
-                    Status::Sending
-                } else {
-                    Status::Alternative
-                }));
-                buttons.insert(member.clone(), Rc::clone(&button.status));
-            }
-        }
-        cx.notify();
-        let pending = Pending(buttons.values().map(Rc::clone).collect());
         let turn = if session.state().is_busy() {
             Turn::Running
         } else {
             Turn::WaitingAfter(session.ended_turn().cloned())
         };
-        receipts.0.push(Answer {
-            surface: self.surface.clone(),
-            call: self.call.clone(),
-            section,
-            buttons,
-            turn,
-        });
+        let mut sent = Vec::new();
+        if let Some(tree) = &self.tree {
+            let (section, buttons) = alternatives(&tree.root, target);
+            let buttons = buttons.into_iter().map(|button| {
+                if button == target {
+                    (button, Status::Sending)
+                } else {
+                    (button, Status::Alternative)
+                }
+            });
+            sent.push((section.map(|section| &section.target), self.lock(buttons)));
+            for (section, inputs) in carried(tree, target) {
+                let inputs = inputs.map(|input| (input, Status::Sending));
+                let locked = self.lock(inputs);
+                if !locked.is_empty() {
+                    sent.push((Some(section), locked));
+                }
+            }
+        }
+        cx.notify();
+        let pending = sent.iter().flat_map(|(_, controls)| controls.values());
+        let pending = Pending(pending.map(Rc::clone).collect());
+        receipts
+            .0
+            .extend(sent.into_iter().map(|(section, controls)| Answer {
+                surface: self.surface.clone(),
+                call: self.call.clone(),
+                section: section.cloned(),
+                controls,
+                turn: turn.clone(),
+            }));
         pending
     }
 
-    pub(super) fn sync_buttons(
+    /// Gives each of `controls` its status, but one an earlier answer locked:
+    /// that one opens with the earlier answer.
+    fn lock<'a>(
+        &self,
+        controls: impl Iterator<Item = (&'a Target, Status)>,
+    ) -> HashMap<Target, Receipt> {
+        controls
+            .filter_map(|(target, status)| {
+                let receipt = &self.controls[target].status;
+                receipt.get().is_none().then(|| {
+                    receipt.set(Some(status));
+                    (target.clone(), Rc::clone(receipt))
+                })
+            })
+            .collect()
+    }
+
+    /// Whether `input` takes nothing now: nothing would keep it, the surface
+    /// is out of date, or it is sent.
+    pub(super) fn is_closed(&self, input: &Input) -> bool {
+        input.binding.is_none()
+            || self.stale.is_some()
+            || (self.controls.get(&input.target))
+                .is_some_and(|control| control.status.get().is_some())
+    }
+
+    pub(super) fn sync_controls(
         &mut self,
         call: Option<&str>,
         window: &mut Window,
@@ -231,33 +340,44 @@ impl SurfacePanel {
     ) {
         let changed = self.call.as_deref() != call;
         self.call = call.map(str::to_owned);
-        let mut buttons = HashMap::new();
+        let (mut controls, mut loses_focus) = (HashMap::new(), false);
         for node in self.tree.iter().flat_map(|tree| tree.root.descendants()) {
-            let Node::Button(button) = node else { continue };
+            let Some((target, presses)) = control(node) else {
+                continue;
+            };
+            // One control can be in several places, such as in two tabs.
+            if controls.contains_key(target) {
+                continue;
+            }
             // A template's scope identifies a slot, not the item in it.
-            let previous = if changed && button.target.item().is_some() {
+            let previous = if changed && target.item().is_some() {
                 None
             } else {
-                self.buttons.remove(&button.target)
+                self.controls.remove(target)
             };
             let control = match previous {
-                Some(control) if !changed => control,
-                old => Rc::new(Button {
-                    focus: old.map_or_else(|| cx.focus_handle(), |button| button.focus.clone()),
-                    position: Position::default(),
-                    status: Receipt::default(),
-                    down: Cell::new(false),
-                }),
+                Some(control) if !changed && control.presses.len() == presses => control,
+                old => {
+                    let mut old = old.iter().flat_map(|old| &old.presses);
+                    let focus = std::iter::repeat_with(|| {
+                        old.next()
+                            .map_or_else(|| cx.focus_handle(), |press| press.focus.clone())
+                    });
+                    let presses = focus.map(Press::new).map(Rc::new).take(presses).collect();
+                    // A picker can have fewer options than before.
+                    loses_focus |= old.any(|press| press.focus.is_focused(window));
+                    Rc::new(Control {
+                        status: Receipt::default(),
+                        presses,
+                    })
+                }
             };
-            buttons.insert(button.target.clone(), control);
+            controls.insert(target.clone(), control);
         }
-        if self
-            .buttons
-            .values()
-            .any(|button| button.focus.is_focused(window))
-        {
+        let mut gone = self.controls.values().flat_map(|old| &old.presses);
+        if loses_focus || gone.any(|press| press.focus.is_focused(window)) {
             window.blur(cx);
         }
-        self.buttons = buttons;
+        self.controls = controls;
     }
 }

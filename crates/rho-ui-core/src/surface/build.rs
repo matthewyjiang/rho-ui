@@ -1,11 +1,11 @@
 //! Reads a surface out of the A2UI processor into a [`SurfaceTree`]. A
 //! component this module does not know reads as a placeholder.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, iter, sync::Arc};
 
 use a2ui::{
-    resolve_path, Action, ChildRef, Expr, MessageProcessor, Pointer, Property, Resolved,
-    ResolvedComponent, Scope,
+    parse_template, resolve_path, Action, ChildRef, Expr, MessageProcessor, Pointer, Property,
+    Resolved, ResolvedComponent, Scope,
 };
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
@@ -323,10 +323,17 @@ impl Builder<'_> {
             }
             _ => None,
         };
+        let mut sends = Vec::new();
+        if let Some(Action::Event(event)) = &action {
+            for expr in iter::once(&event.context).chain(&event.user_message) {
+                bindings(expr, &target.scope, &mut sends);
+            }
+        }
         Node::Button(Button {
             accessible_name: accessible_name(resolved, &label),
             target,
             label,
+            sends,
             variant: properties.choice_or_default("variant"),
             sends_input: action
                 .as_ref()
@@ -474,6 +481,7 @@ impl Builder<'_> {
         Node::Slider(Slider {
             input: self.input(target, resolved, properties),
             value: properties.number("value").unwrap_or(min).clamp(min, max),
+            is_set: (properties.value("value")).is_some_and(|value| !value.is_null()),
             range: SliderRange { min, max, step },
         })
     }
@@ -492,8 +500,44 @@ impl Builder<'_> {
         let Property::Value(Expr::Path(path)) = component.properties().get(property)? else {
             return None;
         };
-        Pointer::parse(&resolve_path(path, Some(target.scope.path()))).ok()
+        place(path, &target.scope)
     }
+}
+
+/// Adds to `found` the places `expr` is bound to in `scope`, at any depth.
+fn bindings(expr: &Expr, scope: &Scope, found: &mut Vec<Pointer>) {
+    match expr {
+        Expr::Literal(_) => {}
+        Expr::Path(path) => found.extend(place(path, scope)),
+        Expr::Call(call) => {
+            // `formatString` reads its `${...}` only as it is evaluated.
+            if let ("formatString", Some(Expr::Literal(Value::String(template)))) =
+                (call.name.as_str(), call.args.get("value"))
+            {
+                for part in parse_template(template).unwrap_or_default() {
+                    bindings(&part, scope, found);
+                }
+            }
+            for argument in call.args.values() {
+                bindings(argument, scope, found);
+            }
+        }
+        Expr::List(items) => {
+            for item in items {
+                bindings(item, scope, found);
+            }
+        }
+        Expr::Object(members) => {
+            for member in members.values() {
+                bindings(member, scope, found);
+            }
+        }
+    }
+}
+
+/// The place in the data model that `path` names in `scope`.
+fn place(path: &str, scope: &Scope) -> Option<Pointer> {
+    Pointer::parse(&resolve_path(path, Some(scope.path()))).ok()
 }
 
 /// A `TextField`'s `variant`.
