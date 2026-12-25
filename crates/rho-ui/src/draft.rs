@@ -70,6 +70,7 @@ use gpui_kit::component::{
     input::InputEvent,
     v_flex, ActiveTheme as _, Icon, Sizable as _, WindowExt as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
@@ -103,6 +104,7 @@ use crate::{
     title_bar::TitleBar,
     unsent::Message,
     view_focus::ViewFocus,
+    window_fit,
     workspaces::{reads_here, WorkspaceRef, Workspaces},
 };
 
@@ -112,9 +114,9 @@ use crate::{
 const HEADLINE_REMS: f32 = 1.625;
 
 /// How far up from the middle the page's question and composer sit, in
-/// rems: the approved mock's 6 rem of padding under them, a little above
-/// center, where the eye starts.
-const PAGE_LIFT_REMS: f32 = 6.;
+/// rems: with the page's padding, the approved mock's 6 rem under them, a
+/// little above center, where the eye starts. It gives way in a short page.
+const PAGE_LIFT_REMS: f32 = 5.;
 
 /// What the draft asks of the app.
 pub(crate) enum DraftEvent {
@@ -1806,7 +1808,7 @@ impl DraftView {
 }
 
 impl Render for DraftView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let view = cx.entity().downgrade();
         let mode = if self.has_prompt() {
             ComposerMode::Send
@@ -1819,7 +1821,10 @@ impl Render for DraftView {
                 sign_in,
                 session,
                 ..
-            } => (Some(settings.clone()), sign_in.card(session.auth(), cx)),
+            } => (
+                Some(settings.clone()),
+                sign_in.card(session.auth(), None, cx),
+            ),
             SessionState::Asleep(_)
             | SessionState::Opening
             | SessionState::Failed
@@ -1875,9 +1880,10 @@ impl Render for DraftView {
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
         let above: Vec<AnyElement> = error.into_iter().chain(sign_in).chain(missing).collect();
         if let Some(settings) = &settings {
-            composer = composer.trailing(SessionSettings::render_panel_button(settings, cx));
+            composer =
+                composer.trailing(SessionSettings::render_panel_button(settings, window, cx));
         }
-        self.render_page(composer, settings.as_ref(), above, cx)
+        self.render_page(composer, settings.as_ref(), above, window, cx)
             .into_any_element()
     }
 }
@@ -1891,8 +1897,10 @@ impl DraftView {
         composer: Composer,
         settings: Option<&Entity<SessionSettings>>,
         above: Vec<AnyElement>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> impl IntoElement {
+        let is_strip = window_fit::is_strip(window);
         let own = self.workspace.as_ref().map(|workspace| workspace.read(cx));
         let added = self.added_indices(cx);
         let workspaces = self.workspaces.read(cx);
@@ -1933,7 +1941,8 @@ impl DraftView {
         let controls = self
             .picker
             .update(cx, |picker, cx| picker.render_page_controls(cx));
-        let mode = settings.map(|settings| SessionSettings::render_quiet_mode(settings, cx));
+        let mode =
+            settings.map(|settings| SessionSettings::render_quiet_mode(settings, window, cx));
         let note = self.picker.read(cx).reach_note(cx).map(|note| {
             div()
                 .px_2()
@@ -1949,12 +1958,15 @@ impl DraftView {
             .child(title_bar)
             .child(
                 v_flex()
+                    .id("draft-page")
                     .flex_1()
                     .min_h_0()
-                    .justify_center()
                     .w_full()
                     .p_4()
-                    .pb(rems(PAGE_LIFT_REMS))
+                    // Above the keyboard of a phone held on its side there is
+                    // room for the composer alone.
+                    .when(is_strip, gpui_kit::Styled::py_1)
+                    .overflow_y_scroll()
                     .child(crate::brand::landscape(cx))
                     .child(
                         v_flex()
@@ -1962,7 +1974,9 @@ impl DraftView {
                             .max_w(CONTENT_WIDTH)
                             .mx_auto()
                             .gap(space::SIBLING)
-                            .child(Self::question(headline, way_out))
+                            .when(!is_strip, |this| {
+                                this.child(Self::question(headline, way_out))
+                            })
                             .children(above)
                             .child(composer)
                             .child(
@@ -1975,7 +1989,8 @@ impl DraftView {
                             )
                             .children(note),
                     )
-                    .child(div().flex_1().min_h_0()),
+                    .child(div().flex_1().min_h_0())
+                    .child(div().h(rems(PAGE_LIFT_REMS)).min_h_0()),
             )
     }
 

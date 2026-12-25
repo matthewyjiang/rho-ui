@@ -1,6 +1,7 @@
 //! What an H.264 stream says of itself. Checked here, the same on every
 //! system, before a decoder allocates for it.
-use crate::{Error, Refusal};
+use crate::colors::Range;
+use crate::{Colors, Error, Refusal};
 use Error::Invalid;
 type Result<T> = std::result::Result<T, Error>;
 
@@ -12,6 +13,7 @@ pub(super) struct Avc<'a> {
     pub record: &'a [u8],
     pub sps: &'a [u8],
     pub pps: &'a [u8],
+    pub colors: Colors,
 }
 
 /// A NAL unit's type. H.264 allows no start code in one, nor its top bit set.
@@ -51,10 +53,17 @@ impl<'a> Avc<'a> {
             return Err(Refusal::Layout.into());
         }
         let (pps, _) = parameter(&rest[1..], 8)?;
-        if Bits::of(sps).visible_size()? != (width.into(), height.into()) {
+        let mut bits = Bits::of(sps);
+        if bits.visible_size()? != (width.into(), height.into()) {
             return Err(Invalid);
         }
-        Ok(Self { record, sps, pps })
+        let colors = bits.colors(height.into())?;
+        Ok(Self {
+            record,
+            sps,
+            pps,
+            colors,
+        })
     }
 
     /// Refuses a `packet` with another parameter set than the one checked above,
@@ -145,7 +154,7 @@ impl Bits {
 
     /// The size left after cropping, if the pictures are 8-bit 4:2:0 frames
     /// within our limits as they are stored too.
-    fn visible_size(mut self) -> Result<(u32, u32)> {
+    fn visible_size(&mut self) -> Result<(u32, u32)> {
         let profile = self.bits(8)?;
         self.bits(16)?; // Constraints and level.
         self.number()?;
@@ -212,6 +221,34 @@ impl Bits {
             pixels.and_then(|n| side.checked_sub(n)).ok_or(Invalid)
         };
         Ok((cropped(width)?, cropped(height)?))
+    }
+
+    /// What comes behind the size: the start of the usability information
+    /// (E.1.1), if there is any. Like Chromium this goes by the stream alone:
+    /// two of five phone clips had a `colr` box that said otherwise.
+    fn colors(&mut self, height: u32) -> Result<Colors> {
+        let (mut matrix, mut range) = (None, Range::Limited);
+        if self.flag()? {
+            // The shape of a pixel, by number or else as a ratio.
+            if self.flag()? && self.bits(8)? == 255 {
+                self.bits(32)?;
+            }
+            // Whether overscan is fine.
+            if self.flag()? {
+                self.flag()?;
+            }
+            if self.flag()? {
+                self.bits(3)?;
+                if self.flag()? {
+                    range = Range::Full;
+                }
+                if self.flag()? {
+                    self.bits(16)?; // Primaries and transfer.
+                    matrix = Some(self.bits(8)?);
+                }
+            }
+        }
+        Ok(Colors::of(matrix, range, height))
     }
 }
 
@@ -311,5 +348,42 @@ fn refuses_a_stream_beyond_what_it_may_be() {
         ] {
             assert_eq!(avc.check(&packet), expected, "{packet:x?}");
         }
+    }
+}
+
+/// Streams needn't say how their colors are stored, as x264's don't by default.
+#[test]
+fn guesses_colors_that_a_stream_leaves_out() {
+    let sd = Colors::of(Some(6), Range::Limited, 0);
+    let sd_full = Colors::of(Some(6), Range::Full, 0);
+    let hd = Colors::of(Some(1), Range::Limited, 0);
+    // Usability information, the shape of a pixel, overscan and colors, each
+    // behind a flag. Colors are a format, the range and, behind another flag,
+    // primaries, transfer and matrix.
+    for (written, height, expected) in [
+        ("0", 718, sd),
+        ("0", 720, hd),
+        ("1 0 0 0", 720, hd),
+        ("1 0 0 1 101 1 0", 720, sd_full),
+        (
+            "1 1 00000001 1 1 1 101 0 1 00000010 00000010 00000010",
+            720,
+            hd,
+        ),
+        // Another shape, 2:1, is written out.
+        (
+            "1 1 11111111 0000000000000010 0000000000000001 0 1 101 0 1 00000110 00000110 00000110",
+            720,
+            sd,
+        ),
+    ] {
+        let digits: Vec<_> = written.bytes().filter(|&digit| digit != b' ').collect();
+        let byte = |digits: &[u8]| {
+            let set = |(i, &digit)| u8::from(digit == b'1') << (7 - i);
+            digits.iter().enumerate().map(set).sum()
+        };
+        let bytes = digits.chunks(8).map(byte).collect();
+        let mut bits = Bits { bytes, next: 0 };
+        assert_eq!(bits.colors(height), Ok(expected), "{written} at {height}");
     }
 }

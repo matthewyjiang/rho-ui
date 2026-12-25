@@ -197,6 +197,8 @@ pub enum Axis {
 /// `List`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
+    /// Which component this is, for a `List`.
+    pub list: Option<Target>,
     /// Which way it runs.
     pub axis: Axis,
     /// The children, in order.
@@ -363,10 +365,14 @@ impl Button {
     /// the data model, to one that holds it, or to a part of its value, as
     /// `/store/0` is of a picker's.
     pub fn carries(&self, input: &Input) -> bool {
-        (input.binding.as_ref()).is_some_and(|place| {
-            (self.sends.iter()).any(|sent| sent.is_prefix_of(place) || place.is_prefix_of(sent))
-        })
+        (input.binding.as_ref())
+            .is_some_and(|place| self.sends.iter().any(|sent| overlap(sent, place)))
     }
+}
+
+/// Whether one of two places in a data model holds the other, or is it.
+pub(super) fn overlap(a: &Pointer, b: &Pointer) -> bool {
+    a.is_prefix_of(b) || b.is_prefix_of(a)
 }
 
 /// How a button looks.

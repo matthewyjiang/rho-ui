@@ -2,30 +2,30 @@
 title: Pull requests
 ---
 
-**Pull requests** covers the session’s branch and links, and those of every session under it but another lead’s. Working status reflects a session only for PRs its agent linked or watches. Back preserves filters, search, position and a comment you haven’t posted until the tab closes.
+**Pull requests** covers the session’s branch and links, and those of every session under it but another lead’s. In a folder that only holds repositories, it also lists their branches’ PRs, which aren’t the session’s until linked. Working status reflects a session only for PRs its agent linked or watches. Filters, search, position and unposted comments last until the panel’s tab closes.
 
 ![PR board](/shots/pr-overview.webp)
 
-The title bar’s PR, and links in the transcript or a lead’s brief to a PR the panel lists, open detail directly. Other PR links open in your browser.
+The title bar’s PR, and links in the transcript or a lead’s brief to a PR the panel lists, open there, at the part linked. Links to its files, and other PRs, open in your browser.
 
 ![A pull request beside its session](/shots/pull-request-pr.webp)
 
 - **The session machine's Rho reads it** and acts on it, through its forge for the PR's host, such as a signed-in `gh` for GitHub. See [Source control](./source-control).
-- **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until that host is in [`[forges]`](./source-control#github-enterprise). Or link one by its URL.
+- **Other hosts than github.com need an entry.** A session whose `origin` is on another host, GitHub Enterprise included, shows no PR for its branch until that host is in [`[forges]`](./source-control#github-enterprise).
 - **Over several sessions, what needs you comes first**: failing CI, **Conflicts**, drafts with either, **Ready to merge** (checks passed, no conflicts, no review holding it up), other open PRs, then running CI.
-- **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so they follow the session to any Rho UI. The PRs its agent links or watches are linked too, marked **watched** while the agent waits on them.
-- **Only Unlink unlinks a PR**, and it ends the agent's watch on it.
-- **Merging is guarded.** A merge fails if any repository's head moved past the commit you were shown. It doesn't delete the branch.
+- **Linking** takes a URL, `owner/name#N`, or a number in the session's repository. Rho keeps links, so they follow the session to any Rho UI. The PRs its agent links or watches are linked too.
+- **Only Unlink unlinks a PR**, ending the agent's watch.
+- **Merge shows once nothing holds the PR up**; until then it is in the **…** menu. A merge fails if any repository's head moved past the commit you were shown. It doesn't delete the branch.
 - **A watched PR wakes its session** when it changes. While watched, the session reads **Watching** where it would say Done, unless the turn that ended was one you prompted. See [Done, Waiting and Watching](./session-status).
 
 ## How fresh it is
 
-- **An open PR detail refreshes every 30 seconds**, only while the window has focus. When the account's API limit has 50 points or fewer left, Rho waits for the reset.
+- **An open PR detail refreshes every 30 seconds**, only while the window has focus. With 50 or fewer points of the account's API limit left, Rho waits for the reset.
 - **Marks elsewhere can lag.** Outside a PR's detail, Rho reads it every 5 minutes.
 - **Finished sessions lag more.** Once an idle child session's PRs have all merged or closed, one linked from elsewhere takes up to 6 minutes to show, and a reopened one 11.
 
 ## Pictures
 
-- **Profile pictures and images come from the session's machine.** Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`. For a profile picture that needs a sign-in, initials show.
-- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link to open in the browser, and `data:` images as a note.
+- **Profile pictures and images come from the session's machine.** Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`.
+- **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link, and `data:` images as a note.
 - **Refresh**, or a click on one, asks again for the ones that didn't load.

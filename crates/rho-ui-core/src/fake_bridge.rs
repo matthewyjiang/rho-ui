@@ -61,9 +61,22 @@ pub(crate) use tokens::SharedTokens;
 use tokens::{Tokens, Unredeemed};
 
 use crate::{
-    bridge::BridgeAddress, fake_daemon::FakeDaemon, platform, DaemonId, DeviceClientId,
-    HeartbeatClock,
+    bridge::{BridgeAddress, LocalNetwork},
+    fake_daemon::FakeDaemon,
+    platform, DaemonId, DeviceClientId, HeartbeatClock,
 };
+
+/// The private networks that fake bridges are said to be on
+/// ([`FakeBridge::stand_on`]).
+static NETWORKS: Mutex<Vec<(SocketAddr, LocalNetwork)>> = Mutex::new(Vec::new());
+
+/// The private network the bridge at `addrs` is said to be on.
+#[cfg(lan_trust)]
+pub(crate) fn network_of(addrs: &[SocketAddr]) -> Option<LocalNetwork> {
+    let networks = lock(&NETWORKS);
+    let on = networks.iter().find(|(addr, _)| addrs == [*addr]);
+    on.map(|(_, network)| network.clone())
+}
 
 /// The name of the token [`FakeBridge::start`] takes, as `rho daemon
 /// bridge setup` names the one it makes.
@@ -83,6 +96,13 @@ pub struct FakeBridge {
     tokens: SharedTokens,
     clock: HeartbeatClock,
     _runtime: Runtime,
+}
+
+impl Drop for FakeBridge {
+    fn drop(&mut self) {
+        // Its port may be another bridge's next.
+        lock(&NETWORKS).retain(|(addr, _)| *addr != self.addr);
+    }
 }
 
 impl FakeBridge {
@@ -213,6 +233,20 @@ impl FakeBridge {
             .expect("a bridge address")
     }
 
+    /// How many connections reached it, whatever for.
+    pub fn connections(&self) -> usize {
+        lock(&self.links).len()
+    }
+
+    /// Has this process take it for one on `network`, a private one that
+    /// `ws://` crosses only once the user trusts it, though it is on
+    /// 127.0.0.1.
+    pub fn stand_on(&self, network: LocalNetwork) {
+        let mut networks = lock(&NETWORKS);
+        networks.retain(|(addr, _)| *addr != self.addr);
+        networks.push((self.addr, network));
+    }
+
     /// The pairing string of the bridge at `address`, which takes `token`,
     /// on the machine `name`, as `rho daemon bridge setup` prints it.
     ///
@@ -278,6 +312,13 @@ impl FakeBridge {
     /// gave.
     pub fn paired(&self) -> Vec<(String, Option<String>)> {
         lock(&self.tokens).redeemed()
+    }
+
+    /// The device of every token it takes, by name.
+    pub fn devices(&self) -> Vec<String> {
+        let tokens = lock(&self.tokens);
+        let devices = tokens.devices();
+        devices.iter().map(|token| token.name.clone()).collect()
     }
 
     /// What the heartbeats of its clients run on, given it

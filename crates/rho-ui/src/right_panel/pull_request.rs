@@ -1,13 +1,15 @@
-//! A session's PR overview, with the PRs of every session under it
+//! A session's PR list, with the PRs of every session under it
 //! ([`tree`]), and the selected PR's detail. Only the latter watches a PR.
-//! It shows what the PR is ([`header`]), its checks ([`checks`]), its
-//! description, and its threads on the code and conversation, with a box
-//! to comment in ([`conversation`]); the images in its text show as a
-//! message's do ([`pictures`]), fetched from the web on the session's
-//! machine. It asks the daemon to keep reading the PR only while it shows;
-//! the session's turn ending reads it again, and so does Refresh. What it
-//! shows is [`PullRequests::reading`]'s to say; the surface draws it. It
-//! scrolls under Kit's scrollbar, with a way back to its top ([`scroll`]).
+//! Over two tabs it says what the PR is and what stops it ([`header`]).
+//! Overview has what to do next ([`actions`]), its checks ([`checks`]) and
+//! its description; Conversation has its threads on the code and what was
+//! said, with a box to comment in ([`conversation`]). The images in its
+//! text show as a message's do ([`pictures`]), fetched from the web on the
+//! session's machine. It asks the daemon to keep reading the PR only while
+//! it shows; the session's turn ending reads it again, and so does Refresh.
+//! What it shows is [`PullRequests::reading`]'s to say; the surface draws
+//! it. Each tab scrolls under Kit's scrollbar, with a way back to its top
+//! ([`scroll`]).
 
 mod actions;
 mod checks;
@@ -15,7 +17,8 @@ mod conversation;
 mod diagrams;
 mod header;
 mod link;
-mod overview;
+mod list;
+mod parts;
 mod rows;
 mod scroll;
 mod tree;
@@ -27,38 +30,36 @@ use std::{
     sync::Arc,
 };
 
-use gpui_kit::base::{ObservedElement, TestSupportExt as _};
+use gpui_kit::assets::IconName as Lucide;
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
-    button::Button,
+    button::{Button, ButtonVariants as _},
     h_flex,
     input::TextareaState,
     skeleton::Skeleton,
     spinner::Spinner,
     text::{TextViewState, TextViewStyle},
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Stateful,
+    div, relative, rems, AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, Window,
 };
-use rho_ui_core::{
-    PrKey, PullRequestDetail, PullRequestId, PullRequestSummary, PullRequestTrouble,
-};
+use rho_ui_core::{BranchPullRequest, PrKey, PullRequestDetail, PullRequestId, PullRequestTrouble};
 
 use self::{
     actions::Acting,
-    checks::{check_counts, checks},
-    conversation::{open_threads, Posting},
+    conversation::Posting,
     diagrams::DiagramState,
-    header::{identity, link_another, toolbar, unlink_button},
     link::{link_button, LinkForm, Unlinking},
-    scroll::PageScroll,
+    parts::{line, prose, quiet, section},
+    scroll::{Extent, PageScroll},
 };
-use super::{links::TabLinks, message_with_action, Visibility};
-use crate::design::space;
+use super::{links::TabLinks, message_with_action, PanelLayout, Visibility};
+use crate::design::{space, PROSE_WIDTH, TOOL};
 use crate::failure;
 use crate::typed::{waits_while, Waits};
 use crate::{
@@ -66,7 +67,8 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, PullRequests, Seen, Selection, SessionDeleted, Shown, Which,
+        self, every_post, PrLink, PrPart, PullRequests, Reading, Seen, Selection, SessionDeleted,
+        Shown, Which,
     },
     settings_view::AddForge,
     time,
@@ -83,7 +85,7 @@ pub(super) struct PullRequestSurface {
     session: SessionKey,
     links: TabLinks,
     sidebar: Entity<super::SidebarView>,
-    overview: Option<overview::Overview>,
+    pr_list: Option<list::ListPage>,
     selected: Option<Picked>,
     /// Whether it is on screen: the tab shown in a panel that shows.
     visibility: Visibility,
@@ -101,7 +103,10 @@ pub(super) struct PullRequestSurface {
     under_way: HashMap<PrKey, PrState>,
     /// The form to link a PR by hand, while it is open.
     link_form: Option<LinkForm>,
+    /// The scroll of the tab on screen.
     page: PageScroll,
+    /// Whether it is narrower than [`ROOMY`].
+    is_narrow: bool,
     /// For the comments not posted.
     waits: Waits,
     _subscriptions: [Subscription; 5],
@@ -120,18 +125,75 @@ struct Picked {
 /// What the user has under way on one PR.
 #[derive(Default)]
 struct PrState {
-    /// The comment threads on the code the user opened or closed, by id:
-    /// those resolved start closed, the rest open.
-    flipped: HashSet<String>,
+    tab: PrTab,
+    /// How far down the user left each tab.
+    overview_at: Pixels,
+    conversation_at: Pixels,
+    /// The post a link leads to, until it is read.
+    sought: Option<Sought>,
+    /// What the user opened.
+    opened: HashSet<Fold>,
     /// The box to write a comment in, and its events. It is made on the
     /// first render, which has the window it needs.
     comment_box: Option<(Entity<TextareaState>, Subscription)>,
     posting: Posting,
     unlinking: Unlinking,
     acting: Acting,
-    /// Whether Retry in the overview reads its summary again.
+    /// Whether Retry in the list reads its summary again.
     retrying: bool,
 }
+
+/// A post to go to, by its address's fragment.
+#[derive(Clone, Debug)]
+struct Sought {
+    fragment: String,
+    /// Whether the PR was read afresh for it: it may be newer than what
+    /// shows.
+    asked: bool,
+}
+
+/// The parts a PR shows in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum PrTab {
+    #[default]
+    Overview,
+    Conversation,
+}
+
+/// What of a PR shows as a line, or its first words, until it is opened.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Fold {
+    /// The checks that run or wait to.
+    Running,
+    /// Those that ended and have no row of their own.
+    Ended,
+    /// The resolved threads on the code.
+    Resolved,
+    /// A thread's comments, by its id.
+    Thread(String),
+    /// What a long post says, by its address.
+    Post(String),
+}
+
+impl PrState {
+    /// How far down the user left `tab`.
+    fn at(&mut self, tab: PrTab) -> &mut Pixels {
+        match tab {
+            PrTab::Overview => &mut self.overview_at,
+            PrTab::Conversation => &mut self.conversation_at,
+        }
+    }
+}
+
+/// The narrowest panel whose parts keep 24 px at their sides. With them the
+/// longest name of rho's checks needs 325 px, and from 336 px on titles wrap
+/// no more than they do with 16.
+const ROOMY: Rems = rems(21.);
+
+/// The window height under which what the PR is scrolls with its page. Over
+/// the page, with the panel's tabs, it takes about 16 rem: all there is on a
+/// phone on its side, and all its keyboard leaves of a small one.
+const SHORT: Rems = rems(30.);
 
 impl PullRequestSurface {
     pub(super) fn new(
@@ -182,7 +244,7 @@ impl PullRequestSurface {
             session,
             links,
             sidebar,
-            overview: None,
+            pr_list: None,
             selected: None,
             visibility: Visibility::Hidden,
             texts: HashMap::new(),
@@ -192,6 +254,7 @@ impl PullRequestSurface {
             under_way: HashMap::new(),
             link_form: None,
             page: PageScroll::new(cx.entity_id(), cx),
+            is_narrow: false,
             waits: waits_while(cx, Self::has_comment),
             _subscriptions: subscriptions,
         }
@@ -212,17 +275,167 @@ impl PullRequestSurface {
         }
     }
 
-    /// Shows PR `id` of the session or one under it, as its row in the list
-    /// does.
-    pub(super) fn pick(&mut self, id: &PullRequestId, cx: &mut Context<'_, Self>) {
+    /// Shows PR `link` of the session or one under it, as its row in the
+    /// list does, at the part it leads to.
+    pub(super) fn pick(&mut self, link: &PrLink, cx: &mut Context<'_, Self>) {
         let tree = self.tree(cx);
-        let owner = self.prs.read(cx).owner(&tree, id);
-        self.select(owner.and_then(|owner| self.target(owner, id, cx)), cx);
+        let owner = self.prs.read(cx).owner(&tree, &link.id);
+        let target = owner.and_then(|owner| self.target(owner, &link.id, cx));
+        let sought = match &link.part {
+            Some(PrPart::Post(fragment)) => Some(Sought {
+                fragment: fragment.clone(),
+                asked: false,
+            }),
+            Some(PrPart::Checks) | None => None,
+        };
+        self.open(target, sought, cx);
+        if link.part == Some(PrPart::Checks) {
+            self.turn_to_top(PrTab::Overview, cx);
+        }
+    }
+
+    /// Shows `target` as the user asked for it, to go to `sought` once that
+    /// is read. What an earlier link to the PR sought is forgotten.
+    fn open(&mut self, target: Option<Picked>, sought: Option<Sought>, cx: &mut Context<'_, Self>) {
+        self.select(target, cx);
+        if let Some(pr) = self.shown_mut() {
+            pr.sought = sought;
+        }
+        cx.notify();
+    }
+
+    /// What is under way on the PR on screen, to change it.
+    fn shown_mut(&mut self) -> Option<&mut PrState> {
+        let id = self.selected.as_ref()?.pr.id().clone();
+        Some(self.pr_mut(&id))
+    }
+
+    /// Notes how far down the tab on screen is, for when it shows again.
+    fn keep_place(&mut self) {
+        let offset = self.page.offset();
+        if let Some(pr) = self.shown_mut() {
+            *pr.at(pr.tab) = offset;
+        }
+    }
+
+    /// Shows `tab` of the PR on screen where the user left it, and no longer
+    /// goes where a link leads.
+    fn turn_to(&mut self, tab: PrTab, cx: &mut Context<'_, Self>) {
+        self.keep_place();
+        let Some(pr) = self.shown_mut() else {
+            return;
+        };
+        pr.tab = tab;
+        pr.sought = None;
+        let offset = *pr.at(tab);
+        self.page = PageScroll::at(offset, cx.entity_id(), cx);
+        cx.notify();
+    }
+
+    /// Shows `tab` of the PR on screen from its top.
+    fn turn_to_top(&mut self, tab: PrTab, cx: &mut Context<'_, Self>) {
+        self.turn_to(tab, cx);
+        self.page = PageScroll::new(cx.entity_id(), cx);
+    }
+
+    /// Whether `fold` of the PR on screen is open.
+    fn is_open(&self, fold: &Fold) -> bool {
+        self.pr().is_some_and(|pr| pr.opened.contains(fold))
+    }
+
+    /// Points down while `fold` of the PR on screen is open.
+    fn chevron(&self, fold: &Fold) -> Lucide {
+        if self.is_open(fold) {
+            Lucide::ChevronDown
+        } else {
+            Lucide::ChevronRight
+        }
+    }
+
+    /// Opens or closes `fold` of the PR on screen.
+    fn toggle(&mut self, fold: &Fold, cx: &mut Context<'_, Self>) {
+        let Some(pr) = self.shown_mut() else {
+            return;
+        };
+        if !pr.opened.remove(fold) {
+            pr.opened.insert(fold.clone());
+        }
+        cx.notify();
+    }
+
+    /// Turns to the post a link leads to, and opens what holds it, once the
+    /// PR is read with it. One that a fresh read doesn't have either is
+    /// forgotten, which leaves the page as it is.
+    fn find_sought(&mut self, cx: &mut Context<'_, Self>) {
+        let Some(sought) = self.pr().and_then(|pr| pr.sought.clone()) else {
+            return;
+        };
+        let Some(detail) = self.shown_detail(cx) else {
+            return;
+        };
+        if let Some((url, folds)) = conversation::post_at(detail, &sought.fragment) {
+            self.turn_to(PrTab::Conversation, cx);
+            if let Some(pr) = self.shown_mut() {
+                pr.opened.extend(folds);
+            }
+            self.page.seek(url);
+            return;
+        }
+        if self.prs.read(cx).is_showing() {
+            return;
+        }
+        if let Some(pr) = self.shown_mut() {
+            pr.sought = (!sought.asked).then_some(Sought {
+                asked: true,
+                ..sought
+            });
+        }
+        if !sought.asked {
+            self.prs.update(cx, PullRequests::show_fresh);
+        }
+    }
+
+    /// Whether all the PR on screen shows is as tall as it will be: its
+    /// detail is read, and its text parsed.
+    fn extent(&self, cx: &App) -> Extent {
+        let mut texts = self.texts.values();
+        if self.shown_detail(cx).is_some() && !texts.any(|(_, text)| text.read(cx).is_parsing()) {
+            Extent::Whole
+        } else {
+            Extent::Partial
+        }
+    }
+
+    /// The space at the sides of all it shows: that of the transcript where
+    /// the panel is narrow or lies over the page.
+    fn inset(&self, cx: &App) -> Rems {
+        if self.is_narrow || PanelLayout::is_over(cx) {
+            rems(1.)
+        } else {
+            rems(1.5)
+        }
+    }
+
+    /// `this`, as wide as the panel, whose width [`Self::inset`] goes by.
+    fn measured(&self, this: Div, cx: &Context<'_, Self>) -> Div {
+        let view = cx.weak_entity();
+        let was_narrow = self.is_narrow;
+        this.on_prepaint(move |bounds, window, _| {
+            let is_narrow = bounds.size.width < ROOMY.to_pixels(window.rem_size());
+            if is_narrow != was_narrow {
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.is_narrow = is_narrow;
+                        cx.notify();
+                    });
+                });
+            }
+        })
     }
 
     /// Shows PR `id` of `session`, the panel's or one under it.
     fn pick_of(&mut self, session: &SessionKey, id: &PullRequestId, cx: &mut Context<'_, Self>) {
-        self.select(self.target(session, id, cx), cx);
+        self.open(self.target(session, id, cx), None, cx);
     }
 
     fn target(&self, session: &SessionKey, id: &PullRequestId, cx: &App) -> Option<Picked> {
@@ -249,11 +462,13 @@ impl PullRequestSurface {
         let Some(set) = self.prs.read(cx).of(&selected.session) else {
             return;
         };
-        if matches!(selected.pr, Selection::Branch(_))
-            && set
-                .branch
-                .as_ref()
-                .is_none_or(|branch| matches!(branch.lookup, rho_ui_core::BranchLookup::Looking))
+        let is_looked_up = |branch: &BranchPullRequest| {
+            matches!(branch.lookup, rho_ui_core::BranchLookup::Looking)
+        };
+        let which = selected.pr.which();
+        if !matches!(which, Which::Linked(_))
+            && (set.branch.as_ref().is_none_or(is_looked_up)
+                || which.branch(set).is_some_and(is_looked_up))
         {
             return;
         }
@@ -264,11 +479,15 @@ impl PullRequestSurface {
         if target == self.selected {
             return;
         }
-        if !matches!((&self.selected, &target), (Some(old), Some(new)) if old.pr.same_pr(&new.pr)) {
+        if matches!((&self.selected, &target), (Some(old), Some(new)) if old.pr.same_pr(&new.pr)) {
+            self.selected = target;
+        } else {
             self.link_form = None;
-            self.page = PageScroll::new(cx.entity_id(), cx);
+            self.keep_place();
+            self.selected = target;
+            let offset = self.shown_mut().map_or_default(|pr| *pr.at(pr.tab));
+            self.page = PageScroll::at(offset, cx.entity_id(), cx);
         }
-        self.selected = target;
         self.watch(cx);
     }
 
@@ -285,10 +504,11 @@ impl PullRequestSurface {
 
     /// Follows what was asked of PR `id` until it is `done`, even once the
     /// user left the PR or closed the tab. `land` puts the result in the
-    /// PR's state; a failure that isn't on screen there is a notification
-    /// too, titled `failed`.
+    /// PR's state; a failure that isn't on screen there, in `tab` if only
+    /// that one shows it, is a notification too, titled `failed`.
     fn follow(
         id: PullRequestId,
+        tab: Option<PrTab>,
         failed: String,
         done: Task<Result<(), SharedString>>,
         land: impl FnOnce(&mut Self, Result<(), SharedString>, &mut Window, &mut Context<'_, Self>)
@@ -304,6 +524,7 @@ impl PullRequestSurface {
                 cx.notify();
                 // Not while its machine is away, which hides the PR.
                 this.visibility == Visibility::Shown
+                    && tab.is_none_or(|tab| this.pr().is_some_and(|pr| pr.tab == tab))
                     && this
                         .shown_pr(cx)
                         .is_some_and(|shown| rho_ui_core::same_pr(&shown, &id))
@@ -427,21 +648,30 @@ impl PullRequestSurface {
     }
 
     /// Opens a link in the PR's text as one in the session's messages does,
-    /// but one to the PR on screen, as to a comment of it, in the browser:
-    /// the panel shows that PR already.
+    /// but one to the PR on screen that leads to no part of it that shows
+    /// here in the browser: the panel shows that PR already.
     fn on_link(&self) -> LinkHandler {
         let links = self.links.clone();
         let prs = self.prs.clone();
         let sidebar = self.sidebar.clone();
         let session = self.session.clone();
         let shown = self.selected.as_ref().map(|shown| shown.pr.id().clone());
+        let machine = self.at().machine.clone();
         Arc::new(
             move |url: &SharedString, event: &ClickEvent, window: &mut Window, cx: &mut App| {
                 let tree = sidebar.read(cx).list().pr_tree(&session);
                 let linked = prs.read(cx).at_url(&tree, url);
-                let on_screen = linked
-                    .zip(shown.as_ref())
-                    .is_some_and(|(linked, shown)| rho_ui_core::same_pr(&linked, shown));
+                let has = |part: &PrPart| match part {
+                    PrPart::Checks => true,
+                    PrPart::Post(fragment) => shown
+                        .as_ref()
+                        .and_then(|shown| prs.read(cx).detail(&machine, shown))
+                        .is_some_and(|pr| conversation::post_at(pr, fragment).is_some()),
+                };
+                let on_screen = linked.zip(shown.as_ref()).is_some_and(|(linked, shown)| {
+                    rho_ui_core::same_pr(&linked.id, shown)
+                        && !linked.part.as_ref().is_some_and(has)
+                });
                 if on_screen && web_link::opens(event) {
                     web_link::open(url, event, window, cx);
                 } else {
@@ -488,95 +718,112 @@ impl PullRequestSurface {
         Some(div().text_sm().child(view).into_any_element())
     }
 
-    /// The PR: what it is and whose, then once its detail is read, its
-    /// checks and description, each under a rule. With `trouble` shown
-    /// above, no detail is on its way.
-    fn render_pr(
+    /// What the tab on screen shows of the PR. With `trouble` shown above, no
+    /// detail is on its way.
+    fn content(
         &self,
-        summary: &PullRequestSummary,
         detail: Option<&PullRequestDetail>,
-        owner: Option<AnyElement>,
         trouble: Option<&SharedString>,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
-        let content = v_flex().gap_4().child(
-            v_flex()
-                .gap_2()
-                .child(identity(summary, detail, cx))
-                .children(owner),
-        );
+    ) -> Option<AnyElement> {
         let Some(detail) = detail else {
-            if trouble.is_some() {
-                return content.into_any_element();
-            }
-            // Where the checks and description go, while they are read.
-            return content
-                .child(
-                    v_flex()
-                        .gap(space::SIBLING)
-                        .child(Skeleton::new().h_4().w(relative(0.35)))
-                        .child(Skeleton::new().h_4().w(relative(0.8)))
-                        .child(Skeleton::new().h_4().w(relative(0.6))),
-                )
-                .into_any_element();
+            return trouble.is_none().then(|| {
+                v_flex()
+                    .gap(space::SIBLING)
+                    .child(Skeleton::new().h_4().w(relative(0.35)))
+                    .child(Skeleton::new().h_4().w(relative(0.8)))
+                    .child(Skeleton::new().h_4().w(relative(0.6)))
+                    .into_any_element()
+            });
         };
-        let description = self
-            .text(DESCRIPTION)
-            .unwrap_or_else(|| quiet("No description.", cx));
-        let now = time::now_unix();
-        content
-            .child(section(
-                "Checks",
-                (!detail.checks.is_empty()).then(|| check_counts(&detail.checks, cx)),
-                checks(detail, cx),
-                cx,
-            ))
-            .children(self.actions(detail, cx))
-            .child(section("Description", None, description, cx))
-            .when(!detail.threads.is_empty(), |this| {
-                this.child(section(
-                    "On the code",
-                    Some(quiet(open_threads(detail), cx)),
-                    self.threads(detail, now, cx),
-                    cx,
-                ))
+        let content = v_flex().gap_8();
+        Some(match self.pr()?.tab {
+            PrTab::Overview => {
+                let description = self
+                    .text(DESCRIPTION)
+                    .map_or_else(|| quiet("No description.", cx), prose);
+                let now = v_flex()
+                    .gap_4()
+                    .children(self.next_step(detail, cx))
+                    .children(self.facts(detail, cx));
+                content
+                    .child(now)
+                    .child(section("Description", None, description, cx))
+                    .into_any_element()
+            }
+            PrTab::Conversation => {
+                let now = time::now_unix();
+                content
+                    .children(self.threads(detail, now, cx))
+                    // Last, as it ends in the box to comment in.
+                    .child(section(
+                        "Conversation",
+                        None,
+                        self.conversation(detail, now, cx),
+                        cx,
+                    ))
+                    .into_any_element()
+            }
+        })
+    }
+
+    /// Why what shows may be out of date, over what may help.
+    fn trouble(
+        &self,
+        reading: &Reading<'_>,
+        which: &Which,
+        why: SharedString,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        let said = match which {
+            Which::Branch | Which::Repo(_) => {
+                let set = self.prs.read(cx).of(self.at());
+                set.and_then(|set| which.branch(set)?.trouble.as_ref())
+            }
+            Which::Linked(_) => reading.link.and_then(|link| link.trouble.as_ref()),
+        };
+        let host = match said {
+            Some(PullRequestTrouble::NoForge { host }) => Some(host),
+            _ => None,
+        };
+        // A refused unlink is asked again from the menu.
+        let was_read = reading.trouble.as_ref() == Some(&why);
+        let retry = (was_read && said.is_none_or(list::retry_helps)).then(|| {
+            Button::new("pull-request-retry")
+                .outline()
+                .with_size(TOOL)
+                .label("Retry")
+                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+        });
+        let can_help = retry.is_some() || host.is_some();
+        v_flex()
+            .id("pull-request-trouble")
+            .test_support()
+            .gap(space::SIBLING)
+            .child(Alert::warning("trouble", why).small())
+            .when(can_help, |this| {
+                this.child(
+                    h_flex()
+                        .gap(space::SIBLING)
+                        .children(retry)
+                        .children(host.map(|host| add_forge_button(&self.at().machine, host))),
+                )
             })
-            // Last, as it ends in the box to comment in.
-            .child(section(
-                "Conversation",
-                None,
-                self.conversation(detail, now, cx),
-                cx,
-            ))
             .into_any_element()
+    }
+
+    /// Has the daemon read the PR again, its detail too.
+    fn refresh(&mut self, cx: &mut Context<'_, Self>) {
+        self.prs.update(cx, PullRequests::refresh);
+        // Before the retry, so it asks with the sign-in now being checked
+        // rather than the last answer.
+        self.sync_pictures(cx);
+        self.pictures.update(cx, Pictures::retry);
     }
 }
 
 /// The key of a PR's description in [`PullRequestSurface::texts`].
 const DESCRIPTION: &str = "description";
-
-/// A row in a list that a click acts on: its fill on hover reaches past
-/// the list's edges, so what it starts with lines up with the heading.
-fn row(id: impl Into<SharedString>, cx: &App) -> ObservedElement<Stateful<Div>> {
-    let theme = cx.theme();
-    h_flex()
-        .id(id.into())
-        .test_support()
-        .h_7()
-        .mx_neg_2()
-        .px_2()
-        .gap(space::SIBLING)
-        .rounded(theme.radius)
-}
-
-/// Small muted text, for what isn't there and for counts.
-fn quiet(text: impl Into<SharedString>, cx: &App) -> AnyElement {
-    div()
-        .text_xs()
-        .text_color(cx.theme().muted_foreground)
-        .child(text.into())
-        .into_any_element()
-}
 
 /// Opens Settings to add a forge for `host`, which nothing on `machine`
 /// serves.
@@ -585,55 +832,27 @@ fn add_forge_button(machine: &MachineId, host: &str) -> impl IntoElement {
         machine: machine.clone(),
         host: host.to_owned(),
     };
-    // A row of its own, so the column doesn't stretch the button.
-    h_flex().child(
-        Button::new("pull-request-add-forge")
-            .outline()
-            .small()
-            .label("Add forge…")
-            .on_click(move |_, window, cx| window.dispatch_action(Box::new(add.clone()), cx)),
-    )
-}
-
-/// A part of the PR: its heading, with `aside` to the right, over `body`.
-fn section(
-    title: &'static str,
-    aside: Option<AnyElement>,
-    body: AnyElement,
-    cx: &Context<'_, PullRequestSurface>,
-) -> impl IntoElement {
-    let theme = cx.theme();
-    v_flex()
-        .gap(space::SIBLING)
-        .child(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .gap(space::SIBLING)
-                .text_xs()
-                .child(
-                    div()
-                        .font_semibold()
-                        .text_color(theme.muted_foreground)
-                        .child(title),
-                )
-                .children(aside),
-        )
-        .child(body)
+    Button::new("pull-request-add-forge")
+        .outline()
+        .with_size(TOOL)
+        .label("Add forge…")
+        .on_click(move |_, window, cx| window.dispatch_action(Box::new(add.clone()), cx))
 }
 
 impl Render for PullRequestSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(shown) = self.shown() else {
-            return self.overview(window, cx);
+            return self.list_page(window, cx);
         };
         self.ensure_comment_box(window, cx);
+        self.find_sought(cx);
+        self.page.follow(self.extent(cx));
         let back_to_top = self.page.back_to_top(window, cx);
+        let line = IconLine::of(rems(0.75), window, cx);
         let cx = &*cx;
         // A PR is linked by hand to the panel's own session alone.
         let own = shown.session == self.session;
         let tree = self.tree(cx);
-        let linkers = self.linkers(&tree, cx);
         let prs = self.prs.read(cx);
         let reading = prs.reading(&shown);
         // Why what shows may be stale: what this surface was just refused
@@ -646,10 +865,7 @@ impl Render for PullRequestSurface {
                 .cloned()
                 .or_else(|| reading.trouble.clone()),
         };
-        let unserved = match reading.link.and_then(|link| link.trouble.as_ref()) {
-            Some(PullRequestTrouble::NoForge { host }) => Some(host),
-            _ => None,
-        };
+        let mut head = None;
         let content = match &reading.seen {
             Seen::Disconnected(text) => Some(message_with_action(text.clone(), None, None)),
             Seen::Unserved(text) => Some(
@@ -679,43 +895,35 @@ impl Render for PullRequestSurface {
             )),
             Seen::Pr(summary) => {
                 let detail = prs.detail(&self.at().machine, &summary.id);
-                let owner = self.owner_line(&tree, cx);
-                Some(self.render_pr(summary, detail, owner, reading.trouble.as_ref(), cx))
+                head = Some(self.head(summary, detail, &tree, cx));
+                self.content(detail, reading.trouble.as_ref(), cx)
             }
         };
-        v_flex()
+        let trouble = trouble.map(|why| self.trouble(&reading, &shown.which, why, cx));
+        let is_short = window.viewport_size().height < SHORT.to_pixels(window.rem_size());
+        let (scrolled, pinned) = if is_short { (head, None) } else { (None, head) };
+        self.measured(v_flex(), cx)
             .id("pull-request")
             .test_support()
             .size_full()
-            .child(toolbar(
-                &reading,
-                &shown.which,
-                own.then(|| link_another(cx)),
-                unlink_button(&linkers, self.pr().map(|pr| &pr.unlinking), cx),
-                IconLine::of(rems(0.75), window, cx),
-                cx,
-            ))
+            .child(self.toolbar(&reading, &shown.which, &tree, line, cx))
             .children(self.link_form(cx))
+            .children(pinned)
             .child(
                 v_flex()
                     .id("pull-request-body")
                     .test_support()
-                    .gap_4()
-                    .px_4()
-                    .py_3()
-                    .when_some(trouble, |this, why| {
-                        this.child(
-                            v_flex()
-                                .id("pull-request-trouble")
-                                .test_support()
-                                .gap(space::SIBLING)
-                                .child(Alert::warning("trouble", why).small())
-                                .children(
-                                    unserved.map(|host| add_forge_button(&self.at().machine, host)),
-                                ),
-                        )
-                    })
-                    .children(content)
+                    .children(scrolled)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .gap_4()
+                            .px(self.inset(cx))
+                            .pt_4()
+                            .pb_6()
+                            .children(trouble)
+                            .children(content),
+                    )
                     .map(|body| self.page.page(body, back_to_top)),
             )
             .into_any_element()

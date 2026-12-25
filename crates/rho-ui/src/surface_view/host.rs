@@ -8,7 +8,7 @@ use std::{
 
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{
-    surface::{Acted, Action, Pointer, SurfaceAction, SurfaceRef, SurfaceStore, Target},
+    surface::{Acted, Action, Entered, Pointer, SurfaceAction, SurfaceRef, SurfaceStore, Target},
     Session, TurnId,
 };
 use serde_json::Value;
@@ -32,8 +32,8 @@ pub(crate) struct Surfaces {
     pointer: Rc<PointerIntent>,
     /// The panel of each surface, by surface ID.
     panels: HashMap<String, Drawn>,
-    /// The surfaces, by ID, the user gave something the session hasn't
-    /// taken.
+    /// The surfaces, by ID, the user gave something that the session hasn't
+    /// taken and the store doesn't keep, such as a password.
     given: HashSet<String>,
     pending: usize,
     pub(crate) receipts: Receipts,
@@ -45,10 +45,19 @@ pub(crate) struct Surfaces {
     ended_turn: Option<TurnId>,
 }
 
+/// What an event took along of the input the store doesn't keep.
+#[derive(Clone, Copy)]
+pub(crate) enum Unkept {
+    Taken,
+    None,
+}
+
 /// What a session view that goes leaves for the next one.
 pub(crate) struct Left {
     receipts: Receipts,
     sections: HashMap<String, SectionsLeft>,
+    /// What the locked controls show as sent.
+    entered: Vec<Entered>,
 }
 
 struct Drawn {
@@ -81,9 +90,11 @@ impl Surfaces {
         self.replaying = true;
     }
 
-    /// [`Self::replay`] of the whole conversation, for a new store.
+    /// [`Self::replay`] of the whole conversation, for a new store, which
+    /// takes what the user entered from the old one.
     pub(crate) fn replay_all(&mut self) {
-        self.store = SurfaceStore::default();
+        let replaced = std::mem::take(&mut self.store);
+        self.store.put_back(replaced.entered().cloned());
         self.given.clear();
         self.replay();
     }
@@ -98,6 +109,7 @@ impl Surfaces {
         Left {
             receipts: std::mem::take(&mut self.receipts),
             sections,
+            entered: self.store.entered().cloned().collect(),
         }
     }
 
@@ -105,6 +117,34 @@ impl Surfaces {
     pub(crate) fn take_up(&mut self, left: Left) {
         self.receipts = left.receipts;
         self.sections = left.sections;
+        self.store.put_back(left.entered);
+    }
+
+    /// Takes what the user entered before the surfaces were built, for when
+    /// they are.
+    pub(crate) fn put_back(&mut self, entered: Vec<Entered>) {
+        self.store.put_back(entered);
+    }
+
+    /// What the user entered and hasn't sent.
+    pub(crate) fn unsent(&self) -> Vec<Entered> {
+        let entered = self.store.entered();
+        entered
+            .filter(|entered| !entered.is_taken())
+            .cloned()
+            .collect()
+    }
+
+    /// The session took `action`.
+    pub(crate) fn taken(&mut self, action: &SurfaceAction) {
+        self.store.taken(action);
+    }
+
+    /// `action`, which took `unkept` along, didn't get to the session.
+    pub(crate) fn failed(&mut self, action: &SurfaceAction, unkept: Unkept) {
+        if matches!(unkept, Unkept::Taken) {
+            self.given.insert(action.surface().to_owned());
+        }
     }
 
     pub(crate) fn watch_pointer(&self) -> impl gpui_kit::IntoElement + use<> {
@@ -126,27 +166,33 @@ impl Surfaces {
     /// [`Self::redraw`] after.
     pub(crate) fn fill_in(&mut self, surface: &str, binding: &Pointer, value: Value) {
         self.store.write(surface, binding, value);
-        self.given.insert(surface.to_owned());
+        if !self.store.keeps(surface, binding) {
+            self.given.insert(surface.to_owned());
+        }
     }
 
     /// Runs `action` of `target`, which the user pressed in `surface`, and
     /// which `carries` what they gave or not. Call [`Self::redraw`] after,
-    /// and [`Self::finished`] once what it sends came back.
+    /// and [`Self::finished`] once what it sends came back. Also gives what
+    /// [`Self::failed`] needs.
     pub(crate) fn act(
         &mut self,
         surface: &str,
         target: &Target,
         action: &Action,
         carries: Carries,
-    ) -> Acted {
+    ) -> (Acted, Unkept) {
         let acted = self.store.act(surface, target, action);
-        if acted.send.is_some() {
+        let sends = acted.send.is_some();
+        if sends {
             self.pending += 1;
-            if matches!(carries, Carries::Input) {
-                self.given.remove(surface);
-            }
         }
-        acted
+        let unkept = if sends && matches!(carries, Carries::Input) && self.given.remove(surface) {
+            Unkept::Taken
+        } else {
+            Unkept::None
+        };
+        (acted, unkept)
     }
 
     pub(crate) fn finished(&mut self, session: &Session, cx: &mut App) {
@@ -164,16 +210,15 @@ impl Surfaces {
         }
     }
 
-    /// `action` didn't get to the session.
-    pub(crate) fn unsent(&mut self, action: &SurfaceAction) {
-        self.given.insert(action.surface().to_owned());
-    }
-
     /// Whether the user gave a surface something the session hasn't taken,
     /// or that its input refuses.
     pub(crate) fn is_filled_in(&self, cx: &App) -> bool {
         self.pending != 0
             || !self.given.is_empty()
+            || (self.store.entered()).any(|entered| {
+                // Out of date, it takes nothing: neither Send nor a change.
+                !entered.is_taken() && self.store.stale(entered.surface()).is_none()
+            })
             || (self.panels.values()).any(|drawn| drawn.panel.read(cx).has_problem())
     }
 
@@ -185,7 +230,8 @@ impl Surfaces {
     }
 
     /// Shows the store the surfaces `session` placed, but those a call it
-    /// already draws placed, then redraws.
+    /// already draws placed, and once no replay is under way, what the user
+    /// entered on them before. Then redraws.
     pub(crate) fn sync(
         &mut self,
         session: &mut Session,
@@ -209,6 +255,12 @@ impl Surfaces {
                 .retain(|surface, _| self.store.drawn_under(surface).is_some());
         }
         self.release_answers(session, cx);
+        if !session.is_replaying() {
+            let receipts = &self.receipts;
+            self.store
+                .forget_taken(|surface, place| receipts.hold(surface, place));
+            self.store.settle();
+        }
         self.redraw(window, cx);
         if self.ended_turn.as_ref() != session.ended_turn() {
             self.ended_turn = session.ended_turn().cloned();

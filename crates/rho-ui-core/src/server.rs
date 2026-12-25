@@ -8,6 +8,7 @@
 //! runs as `sh -s` there.
 
 mod heartbeat;
+mod linked;
 pub mod settings;
 mod state;
 mod stream;
@@ -15,12 +16,13 @@ mod update;
 pub mod wire;
 mod ws;
 
-use std::{pin::pin, sync::Arc, time::Duration};
+use std::{future::Future, pin::pin, sync::Arc, time::Duration};
 
 use futures::future::{pending, select, Either};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 use tokio::sync::watch;
 
+pub use self::linked::{LinkedError, LinkedTarget};
 pub use self::state::{SharedNews, SharedState, StateDone, StateWriter, NO_SERVER};
 pub(crate) use self::stream::WsStream;
 pub use self::update::{NoUpdate, ServerUpdate};
@@ -235,6 +237,21 @@ impl ServerLink {
         (self.pulse.as_ref()).is_some_and(|pulse| pulse.is_cut() || pulse.is_stalled())
     }
 
+    /// Resolves once its heartbeat stalls or ends; never for a link with
+    /// none.
+    fn lost(&self) -> impl Future<Output = ()> + 'static {
+        let watched = self.pulse.clone().map(|pulse| (pulse.watch(), pulse));
+        async move {
+            let Some((mut stalls, pulse)) = watched else {
+                return pending().await;
+            };
+            // Any change: a stall may end before this is polled.
+            if stalls.borrow().is_none() {
+                select(pin!(stalls.changed()), pin!(pulse.lost())).await;
+            }
+        }
+    }
+
     pub(crate) fn over_ssh(&self) -> bool {
         self.target.machine.is_some()
     }
@@ -342,16 +359,7 @@ impl ServerLink {
             }
             Err(gone())
         };
-        let watched = self.pulse.clone().map(|pulse| (pulse.watch(), pulse));
-        let lost = async move {
-            let Some((mut stalls, pulse)) = watched else {
-                return pending().await;
-            };
-            // Any change: a stall may end before this is polled.
-            if stalls.borrow().is_none() {
-                select(pin!(stalls.changed()), pin!(pulse.lost())).await;
-            }
-        };
+        let lost = self.lost();
         let ran = async move {
             match deadline {
                 Some(deadline) => Box::pin(within(deadline, ran))
@@ -464,7 +472,6 @@ pub(crate) async fn connect(
             .host_info()
             .map_or(crate::HostPathStyle::Unix, |info| info.paths),
         link: Some(link),
-        #[cfg(not(target_family = "wasm"))]
         wire: None,
     };
     Ok((client, notifications, hello, machine))

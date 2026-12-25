@@ -329,9 +329,15 @@ impl SurfacePanel {
             Node::Collapsible(section) => Some(section),
             _ => None,
         });
+        // Over all rows, so that a search doesn't change it.
         let block = Block::measure(sections, canvas.window, cx);
-        layout
-            .children(stack.children.iter().enumerate().map(|(i, child)| {
+        let found = self.find_rows(stack);
+        let shown = match &found {
+            Some(found) => found.children.clone(),
+            None => stack.children.iter().collect(),
+        };
+        let drawn = layout
+            .children(shown.iter().enumerate().map(|(i, &child)| {
                 if row {
                     let position = if cards && stack.align == Align::Stretch {
                         CardPlace::Stretched
@@ -345,7 +351,7 @@ impl SurfacePanel {
                     Node::Media(media) => self.render_media(media, stack.align, canvas, cx),
                     node => self.render_node(node, canvas, cx),
                 };
-                let previous = i.checked_sub(1).map(|prev| &stack.children[prev].node);
+                let previous = i.checked_sub(1).map(|prev| &shown[prev].node);
                 let gap = match (previous, &child.node) {
                     (None, _)
                     | (Some(Node::Text(_)), Node::Text(_))
@@ -357,7 +363,7 @@ impl SurfacePanel {
                     && stack.align == Align::Stretch
                     && matches!(child.node, Node::Button(_) | Node::Modal(_));
                 let footer = place == CardPlace::Stretched
-                    && i + 1 == stack.children.len()
+                    && i + 1 == shown.len()
                     && matches!(stack.justify, Justify::Start | Justify::Stretch)
                     && is_action(&child.node);
                 div()
@@ -374,7 +380,11 @@ impl SurfacePanel {
                     .child(item)
                     .into_any_element()
             }))
-            .into_any_element()
+            .into_any_element();
+        match &found {
+            Some(found) => self.render_search(found, drawn, canvas, cx),
+            None => drawn,
+        }
     }
 
     fn row_child(

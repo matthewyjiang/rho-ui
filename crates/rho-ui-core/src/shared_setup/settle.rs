@@ -16,7 +16,7 @@ use super::{
     allows, current, pending, rules::Specs, seen, Allows, Difference, Effect, Moved, Overview,
     Pending, Reach, Refusal, Shared, SharedValue, Side, Standing,
 };
-use crate::{Daemon, MachineId};
+use crate::{Daemon, DaemonError, MachineId};
 
 /// The machines' connections, by the client's name for each.
 pub type Daemons = BTreeMap<MachineId, Daemon>;
@@ -111,14 +111,20 @@ pub async fn use_on(overview: &Overview, daemons: &Daemons, wanted: &Wanted) -> 
         match publish(&mut parties, &shared, wanted).await {
             Ok(record) => vec![record],
             Err(why) => {
+                let is_unanswered = why == Refusal::Failed(DaemonError::NoAnswer);
                 return parties
                     .into_iter()
                     .map(|party| Settled {
                         machine: party.machine.clone(),
+                        left: Some(if is_unanswered && !party.daemon.missed_answer() {
+                            // It only lacks what another was to pass on.
+                            Left::Pending(Pending::NotThere)
+                        } else {
+                            Left::Refused(why.clone())
+                        }),
                         item: Some(party.item),
-                        left: Some(Left::Refused(why.clone())),
                     })
-                    .collect()
+                    .collect();
             }
         }
     };

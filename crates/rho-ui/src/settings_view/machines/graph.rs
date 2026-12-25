@@ -294,8 +294,8 @@ impl Rules {
                     Linkable::Ready
                 } else {
                     match list::state(machines, id, cx) {
-                        list::State::Is(Presence::Online) => Linkable::TooOld,
-                        list::State::Is(Presence::Asleep(_)) => Linkable::Asleep,
+                        list::State(Presence::Online) => Linkable::TooOld,
+                        list::State(Presence::Asleep(_)) => Linkable::Asleep,
                         _ => Linkable::Unreached,
                     }
                 };
@@ -877,7 +877,7 @@ impl Card<'_> {
         let theme = cx.theme();
         let state = list::state(machines, id, cx);
         let this = Item::Machine(id.clone());
-        let asleep = matches!(state, State::Is(Presence::Asleep(_)));
+        let asleep = matches!(state, State(Presence::Asleep(_)));
         let linkable = rules.linkable.get(&this).map(|(linkable, _)| linkable);
         let refused = matches!(item.connect, Some(ConnectRole::Target(Verdict::Refuse(_))));
         let too_old = state.online() && matches!(linkable, Some(Linkable::TooOld)) && any_mesh;

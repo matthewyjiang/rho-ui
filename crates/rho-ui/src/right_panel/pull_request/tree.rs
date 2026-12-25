@@ -1,10 +1,11 @@
-//! The overview of a session with others under it: the pull requests of
+//! The list of a session with others under it: the pull requests of
 //! its whole tree, as rho-ui-core orders and folds them
 //! ([`rho_ui_core::session_list::PrTree`]). Those that ask for something
 //! come first, each naming its workstream on a lead and its session
 //! elsewhere. The rest folds into lines: the quiet drafts, and the merged
-//! and closed ones, a line for each of a lead's workstreams. A last line
-//! says what of the tree isn't there.
+//! and closed ones, a line for each of a lead's workstreams and one for
+//! those that only a folder has. A last line says what of the tree isn't
+//! there.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -12,15 +13,17 @@ use gpui_kit::component::{
     Icon,
 };
 use rho_ui_core::{
-    session_list::{EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency},
+    session_list::{
+        EndedOf, EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency,
+    },
     Kind, PullRequestState,
 };
 
 use super::{
     header::Linker,
-    overview::{
-        board, card, look, AgentLinks, Filters, Fold, Listed, Nothing, Overview, PrRow, Shape,
-        StatusGroup, Work,
+    list::{
+        board, card, look, row_inset, Filters, Found, ListFold, ListPage, Listed, Nothing, PrRow,
+        Shape, StatusGroup, Work,
     },
     *,
 };
@@ -29,7 +32,7 @@ use crate::pull_requests::Serving;
 /// What a fold's lines and a tree's rows are drawn from.
 struct Drawn<'a> {
     tree: &'a PrTree,
-    overview: &'a Overview,
+    pr_list: &'a ListPage,
     /// Whether the search or a filter is on, which opens every fold.
     finding: bool,
     naming: Naming,
@@ -39,11 +42,11 @@ struct Drawn<'a> {
 }
 
 impl Drawn<'_> {
-    fn is_open(&self, fold: &Fold) -> bool {
-        self.finding || self.overview.is_open(fold)
+    fn is_open(&self, fold: &ListFold) -> bool {
+        self.finding || self.pr_list.is_open(fold)
     }
 
-    fn chevron(&self, fold: &Fold) -> Icon {
+    fn chevron(&self, fold: &ListFold) -> Icon {
         let icon = if self.is_open(fold) {
             Lucide::ChevronDown
         } else {
@@ -73,11 +76,12 @@ impl PullRequestSurface {
     /// The PRs of `tree` that `query` and the filters show.
     pub(super) fn tree_list(
         &self,
-        overview: &Overview,
+        pr_list: &ListPage,
         tree: &PrTree,
         query: &str,
+        window: &Window,
         cx: &Context<'_, Self>,
-    ) -> (AgentLinks, Listed) {
+    ) -> Found {
         let prs = self.prs.read(cx);
         let list = self.sidebar.read(cx).list();
         let gone: HashSet<&SessionKey> = tree
@@ -87,17 +91,22 @@ impl PullRequestSurface {
             .map(|member| &member.id)
             .collect();
         let mut found = prs.of_tree(tree);
-        let agent = AgentLinks::of(found.iter().filter_map(|pr| pr.link));
+        let mut sets = tree.members.iter().filter_map(|member| prs.of(&member.id));
+        let naming = match Naming::of(&found) {
+            // Which of a folder's repositories it is of, a number doesn't say.
+            Naming::Number if sets.any(|set| !set.repos.is_empty()) => Naming::Repository,
+            naming => naming,
+        };
         let drawn = Drawn {
             tree,
-            overview,
-            finding: !query.is_empty() || overview.filters != Filters::default(),
-            naming: Naming::of(&found),
+            pr_list,
+            finding: !query.is_empty() || pr_list.filters != Filters::default(),
+            naming,
             lead: list
                 .row(&self.session)
                 .is_some_and(|row| row.kind == Kind::Lead),
         };
-        let count = found.len();
+        let all = found.clone();
         found.retain(|pr| {
             let work = || {
                 let row = list.row(&tree.members[pr.owner].id);
@@ -105,7 +114,7 @@ impl PullRequestSurface {
                 Some(row.map_or(Work::Finished, Work::of))
             };
             // One on its way isn't known not to match.
-            pr.standing.urgency == Urgency::Loading || overview.shows(pr, query, work)
+            pr.standing.urgency == Urgency::Loading || pr_list.shows(pr, query, work)
         });
         let missing = if drawn.finding {
             None
@@ -113,15 +122,15 @@ impl PullRequestSurface {
             self.missing(tree, &gone, cx)
         };
         if found.is_empty() {
-            return (agent, Listed::Nothing(Nothing::of(count), missing));
+            return Found::new(&all, Listed::Nothing(Nothing::of(all.len()), missing));
         }
-        let rows = if overview.board {
+        let rows = if pr_list.board {
             self.tree_board(&found, &drawn, cx)
         } else {
-            self.tree_rows(found, &drawn, cx)
+            self.tree_rows(found, &drawn, window, cx)
         };
         let content = v_flex().child(rows).children(missing);
-        (agent, Listed::Rows(content.into_any_element()))
+        Found::new(&all, Listed::Rows(content.into_any_element()))
     }
 
     /// `pr` as a card of the board.
@@ -132,7 +141,7 @@ impl PullRequestSurface {
             naming: drawn.naming,
             whose: drawn.whose(pr),
             shape: Shape::Card,
-            focus: None,
+            focus: drawn.pr_list.keys.of(PrKey::of(pr.id), cx),
         };
         card(&row, &self.under_way, cx)
     }
@@ -143,36 +152,25 @@ impl PullRequestSurface {
         prs: &[TreePr<'_>],
         whose: impl Fn(&TreePr<'_>) -> Option<SharedString>,
         drawn: &Drawn<'_>,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let keys = &drawn.overview.keys;
-        let rows = prs.iter().map(|pr| {
-            let focus = keys.of(PrKey::of(pr.id), cx);
-            let row = PrRow {
-                pr: *pr,
-                session: &drawn.tree.members[pr.owner].id,
-                naming: drawn.naming,
-                whose: whose(pr),
-                shape: Shape::Row,
-                focus: Some(focus.clone()),
-            };
-            let row = card(&row, &self.under_way, cx);
-            (focus, row.into_any_element())
+        let rows = prs.iter().map(|pr| PrRow {
+            pr: *pr,
+            session: &drawn.tree.members[pr.owner].id,
+            naming: drawn.naming,
+            whose: whose(pr),
+            shape: Shape::Row,
+            focus: drawn.pr_list.keys.of(PrKey::of(pr.id), cx),
         });
-        if prs.iter().all(|pr| pr.summary.is_some()) {
-            let scroll = &drawn.overview.page.scroll;
-            return keys.rows(rows.collect(), scroll).into_any_element();
-        }
-        // Those that say why they couldn't be read are of any height.
-        v_flex()
-            .children(rows.map(|(_, row)| row))
-            .into_any_element()
+        self.rows(rows.collect(), drawn.pr_list, window, cx)
     }
 
     fn tree_rows(
         &self,
         found: Vec<TreePr<'_>>,
         drawn: &Drawn<'_>,
+        window: &Window,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let ended = if drawn.lead {
@@ -181,14 +179,14 @@ impl PullRequestSurface {
             FoldEnded::Together
         };
         let list = PrList::of(found, drawn.tree, ended);
-        let fold = |fold: Fold, words: SharedString, prs: &[TreePr<'_>]| {
+        let fold = |fold: ListFold, words: SharedString, prs: &[TreePr<'_>]| {
             let open = drawn.is_open(&fold);
             v_flex()
                 .when(!drawn.finding, |this| {
                     this.child(fold_line(&fold, words, drawn, cx))
                 })
                 .when(open, |this| {
-                    this.child(self.pr_rows(prs, |pr| drawn.whose(pr), drawn, cx))
+                    this.child(self.pr_rows(prs, |pr| drawn.whose(pr), drawn, window, cx))
                 })
         };
         let drafts = (!list.drafts.is_empty()).then(|| {
@@ -197,31 +195,35 @@ impl PullRequestSurface {
                 1 => "1 draft".into(),
                 count => format!("{count} drafts").into(),
             };
-            fold(Fold::Drafts, words, &list.drafts)
+            fold(ListFold::Drafts, words, &list.drafts)
         });
         let unread = (!list.unread.is_empty()).then(|| {
             let words = format!("{} couldn't be read", list.unread.len());
-            fold(Fold::Unread, words.into(), &list.unread)
+            fold(ListFold::Unread, words.into(), &list.unread)
         });
         let above = !list.open.is_empty() || drafts.is_some() || unread.is_some();
         let ended = list.ended.iter().map(|ended| {
-            let key = Fold::Ended(drawn.tree.members[ended.stream].id.clone());
+            let key = match ended.of {
+                EndedOf::Tree | EndedOf::Own => ListFold::Ended(self.session.clone()),
+                EndedOf::Stream(ix) => ListFold::Ended(drawn.tree.members[ix].id.clone()),
+                EndedOf::Folder => ListFold::EndedInFolder,
+            };
             if !drawn.lead {
                 return fold(key, words_of(ended, cx), &ended.prs);
             }
             let open = drawn.is_open(&key);
             v_flex()
                 .child(stream_line(&key, ended, drawn, cx))
-                // Its line names the workstream for all.
+                // Its line says whose they are for all.
                 .when(open, |this| {
-                    this.child(self.pr_rows(&ended.prs, |_| None, drawn, cx))
+                    this.child(self.pr_rows(&ended.prs, |_| None, drawn, window, cx))
                 })
         });
         v_flex()
-            .px_2()
+            .px(row_inset(self.inset(cx)))
             .pb_3()
             .when(!list.open.is_empty(), |this| {
-                this.child(self.pr_rows(&list.open, |pr| drawn.whose(pr), drawn, cx))
+                this.child(self.pr_rows(&list.open, |pr| drawn.whose(pr), drawn, window, cx))
             })
             .children(drafts)
             .children(unread)
@@ -251,7 +253,7 @@ impl PullRequestSurface {
             if drawn.finding || asks {
                 return (line.px_1().into_any_element(), true);
             }
-            let fold = Fold::Lane(status);
+            let fold = ListFold::Lane(status);
             let button = fold_button(&fold, drawn, cx)
                 .h_6()
                 .px_1()
@@ -260,9 +262,35 @@ impl PullRequestSurface {
             (button.into_any_element(), drawn.is_open(&fold))
         };
         v_flex()
-            .child(board(&read, |pr| self.tree_card(pr, drawn, cx), header, cx))
+            .child(board(
+                &read,
+                |pr| self.tree_card(pr, drawn, cx),
+                header,
+                self.inset(cx),
+                cx,
+            ))
             .when(read.len() < found.len(), |this| this.child(loading(cx)))
             .into_any_element()
+    }
+
+    /// How many repositories the daemons follow no branch of, in the folders
+    /// of `tree`'s sessions: once for those that work in the same one.
+    fn repos_left_out(&self, tree: &PrTree, cx: &App) -> u32 {
+        let prs = self.prs.read(cx);
+        let mut known = HashSet::new();
+        let mut count = 0;
+        for member in &tree.members {
+            let Some(set) = prs.of(&member.id) else {
+                continue;
+            };
+            let machine = &member.id.machine;
+            let folders = set.repos.iter().map(|repo| (machine, &repo.folder));
+            if !folders.clone().any(|folder| known.contains(&folder)) {
+                count += set.repos_left_out;
+            }
+            known.extend(folders);
+        }
+        count
     }
 
     /// A line that says what of `tree` isn't listed, `gone` being its
@@ -308,6 +336,11 @@ impl PullRequestSurface {
             parts.push(format!("{} deleted {}", gone.len(), sessions(gone.len())));
         }
         parts.extend(tree.leads.iter().map(|title| format!("the lead “{title}”")));
+        match self.repos_left_out(tree, cx) {
+            0 => {}
+            1 => parts.push("1 more repository".to_owned()),
+            count => parts.push(format!("{count} more repositories")),
+        }
         let last = parts.pop()?;
         let all = if parts.is_empty() {
             last
@@ -326,7 +359,7 @@ impl PullRequestSurface {
         });
         Some(
             v_flex()
-                .px_4()
+                .px(self.inset(cx))
                 .pb_3()
                 .gap(space::SIBLING)
                 .child(line)
@@ -378,6 +411,7 @@ impl PullRequestSurface {
         let how = match shown.pr {
             Selection::Branch(_) => "On the branch of",
             Selection::Linked(_) => "Linked by",
+            Selection::Repo(..) => "In the folder of",
         };
         let name = if member.listed == Listing::Row {
             let session = member.id.clone();
@@ -459,12 +493,13 @@ fn loading(cx: &App) -> AnyElement {
 }
 
 /// The button of a line that opens and closes `fold`.
-fn fold_button(fold: &Fold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestSurface>) -> Button {
+fn fold_button(fold: &ListFold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestSurface>) -> Button {
     let id: SharedString = match fold {
-        Fold::Drafts => "pr-drafts".into(),
-        Fold::Unread => "pr-unread".into(),
-        Fold::Ended(session) => format!("pr-ended-{session}").into(),
-        Fold::Lane(status) => format!("pr-lane-{}", look(*status, cx).0).into(),
+        ListFold::Drafts => "pr-drafts".into(),
+        ListFold::Unread => "pr-unread".into(),
+        ListFold::Ended(session) => format!("pr-ended-{session}").into(),
+        ListFold::EndedInFolder => "pr-ended-in-folder".into(),
+        ListFold::Lane(status) => format!("pr-lane-{}", look(*status, cx).0).into(),
     };
     let fold = fold.clone();
     Button::new(id)
@@ -472,8 +507,8 @@ fn fold_button(fold: &Fold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestSurfa
         .w_full()
         .aria_expanded(drawn.is_open(&fold))
         .on_click(cx.listener(move |this, _, _, cx| {
-            if let Some(overview) = &mut this.overview {
-                overview.toggle(&fold);
+            if let Some(pr_list) = &mut this.pr_list {
+                pr_list.toggle(&fold);
                 cx.notify();
             }
         }))
@@ -481,7 +516,7 @@ fn fold_button(fold: &Fold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestSurfa
 
 /// "› 39 drafts".
 fn fold_line(
-    fold: &Fold,
+    fold: &ListFold,
     words: SharedString,
     drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
@@ -501,17 +536,18 @@ fn fold_line(
         )
 }
 
-/// A workstream's line, over its merged and closed PRs: its name, and how
-/// many there are.
+/// The line over a lead's merged and closed PRs of one kind: whose they
+/// are, and how many there are.
 fn stream_line(
-    fold: &Fold,
+    fold: &ListFold,
     ended: &EndedPrs<'_>,
     drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> AnyElement {
-    let name: SharedString = match ended.stream {
-        0 => "This lead".into(),
-        stream => drawn.tree.members[stream].title.to_string().into(),
+    let name: SharedString = match ended.of {
+        EndedOf::Tree | EndedOf::Own => "This lead".into(),
+        EndedOf::Stream(ix) => drawn.tree.members[ix].title.to_string().into(),
+        EndedOf::Folder => "This folder".into(),
     };
     let line = h_flex()
         .w_full()

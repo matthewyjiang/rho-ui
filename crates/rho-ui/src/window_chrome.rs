@@ -27,13 +27,13 @@ use std::collections::HashMap;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 use gpui_kit::{
-    canvas, deferred, div, point, px, rems, App, Div, Global, Hitbox, HitboxBehavior, Hsla,
+    canvas, deferred, div, point, px, App, Div, Global, Hitbox, HitboxBehavior, Hsla,
     InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels, Point, RenderOnce,
     SharedString, StatefulInteractiveElement as _, Styled as _, TitlebarOptions, Window,
     WindowControlArea,
 };
 
-use crate::title_bar::TOP_ROW_REMS;
+use crate::title_bar::{top_row_height, TOP_ROW_REMS};
 
 /// Who draws the window's title bar. [`install`] picks this platform's;
 /// UI tests set another to lay the app out as that platform does.
@@ -221,7 +221,7 @@ pub(crate) fn top_strip(window: &Window, cx: &App) -> Option<Div> {
             .top_0()
             .left_0()
             .right_0()
-            .h(rems(TOP_ROW_REMS))
+            .h(top_row_height(window))
             .moves_window(DragArea::TopStrip, window, cx)
     })
 }
@@ -454,7 +454,7 @@ impl RenderOnce for CaptionButtons {
             .top_0()
             .right_0()
             // Above the row's bottom border.
-            .h(window.rem_size() * TOP_ROW_REMS - px(1.))
+            .h(top_row_height(window) - px(1.))
             // Hides the row under the buttons from hit tests, so Windows
             // finds the button's area there, not the row's.
             .occlude()

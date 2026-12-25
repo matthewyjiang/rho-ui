@@ -18,8 +18,6 @@
 
 #[cfg(local)]
 use std::path::Path;
-#[cfg(not(target_family = "wasm"))]
-use std::sync::Arc;
 use std::{
     future::{pending, Future},
     io,
@@ -47,11 +45,11 @@ use super::{CheckJson, DaemonUpdate, RhoCheck, Update, UpdateProgress};
 use crate::{bridge, BridgeTarget};
 use crate::{
     connection::RESTART_DEADLINE,
-    daemon::{self, DaemonStream, Start},
+    daemon::{self, DaemonStream, Start, Wire},
     exec,
     host::{self, HostError, READ_BYTES},
     link::Link,
-    setup, DaemonError,
+    setup, DaemonError, LinkedTarget,
 };
 #[cfg(local)]
 use crate::{platform, DaemonTarget};
@@ -144,16 +142,15 @@ async fn check_over(
 /// update failed; [`DaemonError::Unreachable`] for a daemon that can't
 /// update rho, as before 3.11; [`DaemonError::Offline`] once the bridge's
 /// link went quiet; else why the bridge couldn't be reached.
-#[cfg(not(target_family = "wasm"))]
 pub async fn update_through_bridge(
-    target: BridgeTarget,
+    target: impl Into<Unscripted>,
     progress: UnboundedSender<UpdateProgress>,
 ) -> Result<DaemonUpdate, DaemonError> {
+    let target = target.into();
     exec::on_io(async move {
-        let (stream, wire) = bridge::open(&target).await?;
-        let (where_, stalls) = (behind(&target), Some(wire.stalls()));
-        let opened = hello_behind(stream, &wire, &where_);
-        update_over(opened, stalls, &where_, &progress)
+        let where_ = target.where_();
+        let (opened, wire) = target.hello(&where_).await?;
+        update_over(opened, wire.stalls(), &where_, &progress)
             .await?
             .ok_or_else(|| {
                 DaemonError::Unreachable("Rho there is too old to update from here".into())
@@ -215,12 +212,14 @@ pub(super) async fn update_through_local(
 /// Why a lookup on a refused connection failed; [`DaemonError::Offline`]
 /// once the bridge's link went quiet; [`DaemonError::Incompatible`] for a
 /// daemon newer than rho-ui; else why the bridge couldn't be reached.
-#[cfg(not(target_family = "wasm"))]
-pub async fn check_through_bridge(target: BridgeTarget) -> Result<Option<RhoCheck>, DaemonError> {
+pub async fn check_through_bridge(
+    target: impl Into<Unscripted>,
+) -> Result<Option<RhoCheck>, DaemonError> {
+    let target = target.into();
     exec::on_io(async move {
-        let (stream, wire) = bridge::open(&target).await?;
-        let (where_, stalls) = (behind(&target), Some(wire.stalls()));
-        check_over(hello_behind(stream, &wire, &where_), stalls, &where_).await
+        let where_ = target.where_();
+        let (opened, wire) = target.hello(&where_).await?;
+        check_over(opened, wire.stalls(), &where_).await
     })
     .await?
 }
@@ -314,10 +313,70 @@ fn went_quiet(where_: &str, what: &str) -> DaemonError {
     ))
 }
 
-/// Where the daemon behind `target`'s bridge is, in words for an error.
+/// A daemon behind a bridge, where rho-ui runs no script, so only the
+/// daemon can check for and install a newer rho.
+#[derive(Clone, Debug)]
+pub enum Unscripted {
+    /// This app reaches the bridge itself.
+    #[cfg(not(target_family = "wasm"))]
+    Bridge(BridgeTarget),
+    /// A `rho-ui serve` reaches it.
+    Linked(LinkedTarget),
+}
+
 #[cfg(not(target_family = "wasm"))]
-fn behind(target: &BridgeTarget) -> String {
-    format!("behind the bridge at {}", target.address())
+impl From<BridgeTarget> for Unscripted {
+    fn from(target: BridgeTarget) -> Self {
+        Self::Bridge(target)
+    }
+}
+
+impl From<LinkedTarget> for Unscripted {
+    fn from(target: LinkedTarget) -> Self {
+        Self::Linked(target)
+    }
+}
+
+impl Unscripted {
+    /// Where the daemon is, in words for an error.
+    fn where_(&self) -> String {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Bridge(target) => format!("behind the bridge at {}", target.address()),
+            Self::Linked(target) => target.where_(),
+        }
+    }
+
+    /// Opens a connection of its own to the daemon, `where_`, which `Wire`
+    /// carries, and says hello on it once polled.
+    ///
+    /// # Errors
+    ///
+    /// Why the bridge couldn't be reached.
+    async fn hello<'a>(
+        &self,
+        where_: &'a str,
+    ) -> Result<
+        (
+            impl Future<Output = Result<Opened, DaemonError>> + use<'a>,
+            Wire,
+        ),
+        DaemonError,
+    > {
+        let (stream, wire): (Box<dyn DaemonStream + Unpin>, Wire) = match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Bridge(target) => {
+                let (stream, wire) = bridge::open(target).await?;
+                (Box::new(stream), Wire::Bridge(wire))
+            }
+            Self::Linked(target) => {
+                let (stream, link) = target.open().await?;
+                (Box::new(stream), Wire::Server(link))
+            }
+        };
+        let opened = async move { hello_over(stream, where_).await.map(Some) };
+        Ok((opened, wire))
+    }
 }
 
 /// Resolves once a connection to the daemon has closed.
@@ -370,23 +429,6 @@ async fn hello_here(daemon: &DaemonTarget) -> Result<Opened, DaemonError> {
         Err(LocalDaemonError::Handshake(error)) => read_hello(Err(error)).map(|_| None),
         Err(error) => Err(unreachable(&error)),
     }
-}
-
-/// Says hello to the daemon behind a bridge over `stream`, the connection
-/// `wire` watches.
-///
-/// # Errors
-///
-/// As [`handshake`]'s.
-#[cfg(not(target_family = "wasm"))]
-async fn hello_behind(
-    stream: impl DaemonStream,
-    wire: &Arc<bridge::Wire>,
-    where_: &str,
-) -> Result<Opened, DaemonError> {
-    let hello = handshake(stream, where_).await?;
-    let wire = Arc::clone(wire);
-    Ok(Some((hello, async move { wire.ended().await }.boxed())))
 }
 
 /// Says hello to the daemon of the rho `rho` names on the machine `link`

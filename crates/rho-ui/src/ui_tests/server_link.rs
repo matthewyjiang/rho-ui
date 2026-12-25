@@ -50,7 +50,8 @@ esac
     }
 
     fn target(&self) -> DaemonTarget {
-        DaemonTarget::Server(self.server.target(&self.dir.path().join("rho")))
+        let rho = self.dir.path().join("rho").display().to_string();
+        DaemonTarget::Server(self.server.target.clone().with_rho(rho))
     }
 
     /// Has its `rho` find no daemon, until it starts one.
@@ -312,4 +313,46 @@ fn coming_back_to_the_page_tries_at_once() {
     ui.frame();
     assert_eq!(status(&mut ui), Some(MachineStatus::Stopped));
     assert_eq!(ui.fake().hellos(), hellos, "it stays stopped");
+}
+
+/// A code's key that stays on a machine is said on the page, though what was
+/// pasted it in has closed before the server answers.
+#[test]
+fn a_page_says_that_a_key_stays_though_its_form_closed() {
+    use crate::machines::PageServer;
+    use rho_ui_core::{fake_bridge::FakeBridge, fake_daemon::MeshMethods, server::wire::LinkedAsk};
+
+    const TOKEN: &str =
+        "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
+    let server = InProcess::start();
+    let devbox = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    // Its Rho can't say whose a key is.
+    let other = FakeDaemon::start(Script::default());
+    let devbox = FakeBridge::set_up(&devbox, TOKEN);
+    let other = FakeBridge::start(other.socket(), TOKEN);
+    let code = |bridge: &FakeBridge, name| bridge.pairing_code(bridge.address().as_str(), name);
+    let add = LinkedAsk::Add {
+        pairing: code(&devbox, "devbox"),
+        trust: None,
+    };
+    let added = gpui_kit::block_on(server.target.ask_linked(add)).expect("the code adds it");
+
+    let mut ui = Harness::start("page-key-stays", Script::default());
+    ui.cx.update(|cx| {
+        PageServer::note(&DaemonTarget::Server(server.target.clone()), cx);
+        let renew = LinkedAsk::Renew {
+            id: added.id,
+            pairing: code(&other, "other"),
+            trust: None,
+        };
+        drop(PageServer::ask(renew, cx).expect("a page's server"));
+    });
+    ui.wait_until("that the key stays", |window, _, _| {
+        window
+            .try_find("notice-words")
+            .is_some_and(|words| words.label() == Some("other still accepts its token"))
+    });
 }

@@ -10,11 +10,11 @@ use gpui_kit::component::{
     h_flex,
     input::{InputEvent, TextareaState},
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, AppContext as _, Autocapitalize, Context, InteractiveElement as _,
+    div, rems, AnyElement, App, AppContext as _, Autocapitalize, Context, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
     Window,
 };
@@ -24,8 +24,8 @@ use rho_ui_core::{
     PullRequestThreadState, PullRequestVerdict,
 };
 
-use super::{header::web_url, quiet, row, PullRequestSurface};
-use crate::design::{space, TOOL};
+use super::{header::web_url, line, prose, quiet, section, Fold, PullRequestSurface};
+use crate::design::{space, PROSE_WIDTH, TOOL};
 use crate::keys::mac_keys;
 use crate::typed::{textarea, OnRestart};
 use rho_ui_core::{ForgeActParams, ForgePullRequestAction};
@@ -132,6 +132,9 @@ impl PullRequestSurface {
         let empty = input.read(cx).value().trim().is_empty();
         let (note, color) = if let Posting::Failed(why) = &pr.posting {
             (why.clone(), theme.danger)
+        } else if empty {
+            // Who posts it matters once there is something to post.
+            (SharedString::default(), theme.muted_foreground)
         } else {
             let machine = &self.at().machine;
             let from = pull_requests::on(machine);
@@ -193,23 +196,16 @@ impl PullRequestSurface {
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let site = site_name(&detail.summary.id.host);
+        let posts: Vec<_> = detail.posts.iter().filter(|post| says(post)).collect();
         v_flex()
-            .gap_4()
-            .when(detail.posts.is_empty() && detail.older_posts == 0, |this| {
+            .gap_6()
+            .when(posts.is_empty() && detail.older_posts == 0, |this| {
                 this.child(quiet("No comments yet.", cx))
             })
             .when(detail.older_posts > 0, |this| {
                 this.child(quiet(format!("{} older on {site}", detail.older_posts), cx))
             })
-            .children(detail.posts.iter().enumerate().map(|(ix, post)| {
-                self.post(
-                    format!("pull-request-post-{ix}").into(),
-                    post,
-                    site,
-                    now,
-                    cx,
-                )
-            }))
+            .children(posts.into_iter().map(|post| self.post(post, site, now, cx)))
             .children(self.comment_form(detail, cx))
             .into_any_element()
     }
@@ -217,7 +213,6 @@ impl PullRequestSurface {
     /// Who said it, when, and what a review decided, over what they said.
     fn post(
         &self,
-        id: SharedString,
         post: &PullRequestPost,
         site: &str,
         now: i64,
@@ -225,18 +220,10 @@ impl PullRequestSurface {
     ) -> impl IntoElement {
         let theme = cx.theme();
         let verdict = post.verdict.and_then(|verdict| match verdict {
-            PullRequestVerdict::Approved => Some(("approved", Lucide::CircleCheck, theme.success)),
-            PullRequestVerdict::ChangesRequested => {
-                Some(("requested changes", Lucide::CircleX, theme.danger))
-            }
-            PullRequestVerdict::Commented => {
-                Some(("reviewed", Lucide::Eye, theme.muted_foreground))
-            }
-            PullRequestVerdict::Dismissed => Some((
-                "review dismissed",
-                Lucide::CircleSlash,
-                theme.muted_foreground,
-            )),
+            PullRequestVerdict::Approved => Some(("approved", theme.success)),
+            PullRequestVerdict::ChangesRequested => Some(("requested changes", theme.danger)),
+            PullRequestVerdict::Commented => Some(("reviewed", theme.muted_foreground)),
+            PullRequestVerdict::Dismissed => Some(("review dismissed", theme.muted_foreground)),
             // A verdict a newer rho sends goes unsaid.
             _ => None,
         });
@@ -246,15 +233,18 @@ impl PullRequestSurface {
         let foreground = theme.foreground;
         // The author's picture once it is fetched, their initials until
         // then.
-        let mut avatar = Avatar::new().name(post.author.clone()).small();
+        let mut avatar = Avatar::new().name(post.author.clone()).xsmall();
         let picture = post.avatar_url.as_ref();
         if let Some(picture) = picture.and_then(|at| self.prs.read(cx).avatar(at)) {
             avatar = avatar.src(crate::decoded::source(&picture));
         }
-        v_flex()
-            .id(id)
+        // Not by its place, which a newer post or a deleted one changes, and
+        // the keyboard would move to another.
+        let id = fragment(&post.url).unwrap_or_else(|| post.url.clone());
+        let said = v_flex()
+            .id(SharedString::from(format!("pull-request-post-{id}")))
             .test_support()
-            .gap_1()
+            .gap_2()
             .child(
                 h_flex()
                     .gap_2()
@@ -264,21 +254,12 @@ impl PullRequestSurface {
                         div()
                             .min_w_0()
                             .truncate()
-                            .font_medium()
                             .text_color(foreground)
                             .child(post.author.clone()),
                     )
-                    .when_some(verdict, |this, (verdict, icon, color)| {
-                        this.child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap_1()
-                                .text_color(color)
-                                .child(Icon::new(icon).xsmall())
-                                .child(verdict),
-                        )
-                    })
-                    .child(div().flex_1())
+                    .children(verdict.map(|(verdict, color)| {
+                        div().flex_shrink_0().text_color(color).child(verdict)
+                    }))
                     .child(
                         div()
                             .id("age")
@@ -295,175 +276,307 @@ impl PullRequestSurface {
                             }),
                     ),
             )
-            // Under the name, past the avatar.
-            .when_some(self.text(&post.url), |this, text| {
-                this.child(div().pl_8().child(text))
-            })
+            .children(self.post_text(post, cx));
+        self.page.part(said, &post.url)
     }
 
-    /// The comment threads on the code, each under the place it is on.
-    /// See [`open_threads`] for the heading's count.
+    /// What `post` says: its first words if it is long, as those of bots are,
+    /// until all of it is asked for.
+    fn post_text(&self, post: &PullRequestPost, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let (_, state) = self.texts.get(post.url.as_str())?;
+        let rendered = state.read(cx).rendered_text();
+        let words = rendered.as_str();
+        // One too long to be parsed at once has no words yet.
+        if !state.read(cx).is_parsing() && words.chars().count() <= LONG {
+            return self.text(&post.url).map(prose);
+        }
+        let fold = Fold::Post(post.url.clone());
+        let is_open = self.is_open(&fold);
+        let text = if is_open {
+            prose(self.text(&post.url)?)
+        } else {
+            div()
+                .w_full()
+                .max_w(PROSE_WIDTH)
+                .text_sm()
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(first_words(words))
+                .into_any_element()
+        };
+        let more = Button::new(SharedString::from(format!("show-all-{}", post.url)))
+            .text()
+            .xsmall()
+            .label(if is_open { "Show less" } else { "Show all" })
+            .aria_expanded(is_open)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(&fold, cx)));
+        Some(
+            v_flex()
+                .gap(space::SIBLING)
+                .child(text)
+                // A row of its own, so the column doesn't stretch it.
+                .child(h_flex().child(more))
+                .into_any_element(),
+        )
+    }
+
+    /// The comment threads on the code: those open, a line each, over one
+    /// line for the resolved ones. `None` if there are none.
     pub(super) fn threads(
         &self,
         detail: &PullRequestDetail,
         now: i64,
         cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
+        if detail.threads.is_empty() && detail.older_threads == 0 {
+            return None;
+        }
         let site = site_name(&detail.summary.id.host);
-        v_flex()
-            .gap_1()
+        let shows_resolved = self.is_open(&Fold::Resolved);
+        // One resolved while the user reads it stays among the open ones.
+        let is_read = |thread: &PullRequestThread| self.is_open(&Fold::Thread(thread.id.clone()));
+        let (listed, resolved): (Vec<_>, Vec<_>) = detail
+            .threads
+            .iter()
+            .partition(|thread| is_open(thread) || (!shows_resolved && is_read(thread)));
+        let count = listed.iter().filter(|thread| is_open(thread)).count();
+        let folds: Vec<Fold> = (resolved.iter())
+            .map(|thread| Fold::Thread(thread.id.clone()))
+            .collect();
+        let rows = |threads: Vec<&PullRequestThread>| {
+            let rows = threads.into_iter();
+            v_flex().children(rows.map(|thread| self.thread(thread, site, now, cx)))
+        };
+        let resolved_line = (!resolved.is_empty()).then(|| {
+            line(
+                "pull-request-resolved",
+                Lucide::CircleCheck,
+                format!("{} resolved", resolved.len()),
+                cx.theme().muted_foreground,
+                self.chevron(&Fold::Resolved),
+                cx,
+            )
+            .aria_expanded(shows_resolved)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.toggle(&Fold::Resolved, cx);
+                if !this.is_open(&Fold::Resolved) {
+                    // They close with it, or they would count as being read.
+                    if let Some(pr) = this.shown_mut() {
+                        pr.opened.retain(|fold| !folds.contains(fold));
+                    }
+                }
+            }))
+        });
+        let body = v_flex()
             .when(detail.older_threads > 0, |this| {
                 this.child(quiet(
                     format!("{} older on {site}", detail.older_threads),
                     cx,
                 ))
             })
-            .children(
-                detail
-                    .threads
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, thread)| self.thread(ix, thread, site, now, cx)),
-            )
-            .into_any_element()
+            .child(rows(listed))
+            .children(resolved_line)
+            .when(shows_resolved, |this| this.child(rows(resolved)));
+        let aside = (count > 0).then(|| quiet(format!("{count} open"), cx));
+        Some(section("On the code", aside, body.into_any_element(), cx).into_any_element())
     }
 
-    /// Whether the user opened or closed `thread` of the PR on screen.
-    fn is_flipped(&self, thread: &str) -> bool {
-        self.pr().is_some_and(|pr| pr.flipped.contains(thread))
-    }
-
-    /// Opens or closes `thread` of the PR on screen.
-    fn flip(&mut self, thread: &str) {
-        let Some(id) = self.selected.as_ref().map(|shown| shown.pr.id().clone()) else {
-            return;
-        };
-        let flipped = &mut self.pr_mut(&id).flipped;
-        if !flipped.remove(thread) {
-            flipped.insert(thread.to_owned());
-        }
-    }
-
-    /// A thread: a row naming its file and line, which opens and closes
-    /// it, over its comments. One in a state a newer rho sends draws as
-    /// open.
+    /// A thread: what it is about over the place it is on, which opens to its
+    /// comments.
     fn thread(
         &self,
-        ix: usize,
         thread: &PullRequestThread,
         site: &str,
         now: i64,
         cx: &Context<'_, Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let resolved = thread.state == PullRequestThreadState::Resolved;
-        let open = resolved == self.is_flipped(&thread.id);
-        let (dir, file) = match thread.path.rsplit_once('/') {
-            Some((dir, file)) => (Some(dir.to_owned()), file.to_owned()),
-            None => (None, thread.path.clone()),
-        };
-        let place = match thread.line {
-            Some(line) => format!("{file}:{line}"),
-            None => file,
-        };
-        let state = match thread.state {
-            PullRequestThreadState::Outdated => Some("Outdated"),
-            PullRequestThreadState::Resolved => Some("Resolved"),
-            // Open, or a state a newer rho sends.
-            _ => None,
-        };
-        let count = u32::try_from(thread.comments.len())
-            .unwrap_or(u32::MAX)
-            .saturating_add(thread.more_comments);
-        let id = thread.id.clone();
-        let muted = theme.muted_foreground;
-        v_flex()
-            .child(
-                row(format!("pull-request-thread-{ix}"), cx)
-                    .text_xs()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.flip(&id);
-                        cx.notify();
-                    }))
-                    .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .xsmall()
+        let fold = Fold::Thread(thread.id.clone());
+        let is_open = self.is_open(&fold);
+        let chevron = self.chevron(&fold);
+        let first = thread.comments.first();
+        let about: SharedString = first
+            .and_then(|post| self.texts.get(post.url.as_str()))
+            .and_then(|(_, text)| {
+                let text = text.read(cx).rendered_text();
+                let first = lines(text.as_str()).next().map(str::to_owned);
+                first
+            })
+            .unwrap_or_else(|| "A comment".to_owned())
+            .into();
+        let place = place(thread);
+        let label = format!("{about} · {}", place.join(" · "));
+        let head = Button::new(SharedString::from(format!(
+            "pull-request-thread-{}",
+            thread.id
+        )))
+        .ghost()
+        .h_auto()
+        .mx_neg_2()
+        .px_2()
+        .py_1p5()
+        .rounded(theme.radius)
+        .accessibility_label(label)
+        .aria_expanded(is_open)
+        .on_click(cx.listener(move |this, _, _, cx| this.toggle(&fold, cx)))
+        .child(
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .items_start()
+                .gap(space::SIBLING)
+                .child(
+                    // As wide as the icons of the lines, and beside the
+                    // first line.
+                    div()
                         .flex_shrink_0()
-                        .text_color(muted),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(if resolved { muted } else { theme.foreground })
-                            .child(place),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(muted)
-                            .children(dir),
-                    )
-                    .children(
-                        state.map(|state| div().flex_shrink_0().text_color(muted).child(state)),
-                    )
-                    // Closed, how many comments it hides.
-                    .when(!open, |this| {
-                        this.child(
-                            h_flex()
-                                .flex_shrink_0()
-                                .gap(space::PART)
-                                .text_color(muted)
-                                .child(Icon::new(Lucide::MessageSquare).xsmall().flex_shrink_0())
-                                .child(count.to_string()),
+                        .w_3p5()
+                        .h_5()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Icon::new(chevron)
+                                .xsmall()
+                                .text_color(theme.muted_foreground),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .text_left()
+                        .child(
+                            div()
+                                .w_full()
+                                .text_sm()
+                                .whitespace_normal()
+                                .line_clamp(2)
+                                .text_ellipsis()
+                                .child(about),
                         )
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_x_2()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .children(place),
+                        ),
+                ),
+        );
+        v_flex().child(head).when(is_open, |this| {
+            this.child(
+                v_flex()
+                    // Under what it is about.
+                    .pl(rems(1.375))
+                    .pt_2()
+                    .pb_4()
+                    .gap_4()
+                    .children((thread.comments.iter()).map(|post| self.post(post, site, now, cx)))
+                    .when(thread.more_comments > 0, |this| {
+                        this.child(quiet(
+                            format!("{} more on {site}", thread.more_comments),
+                            cx,
+                        ))
                     }),
             )
-            .when(open, |this| {
-                this.child(
-                    v_flex()
-                        .pl_5()
-                        .pt_2()
-                        .pb_3()
-                        .gap_3()
-                        .children(thread.comments.iter().enumerate().map(|(jx, post)| {
-                            self.post(
-                                format!("pull-request-thread-{ix}-{jx}").into(),
-                                post,
-                                site,
-                                now,
-                                cx,
-                            )
-                        }))
-                        .when(thread.more_comments > 0, |this| {
-                            this.child(quiet(
-                                format!("{} more on {site}", thread.more_comments),
-                                cx,
-                            ))
-                        }),
-                )
-            })
+        })
     }
 }
 
-/// How many of the PR's threads are open: "2 open", or "All resolved".
-pub(super) fn open_threads(detail: &PullRequestDetail) -> String {
-    let open = detail
-        .threads
-        .iter()
-        .filter(|thread| thread.state != PullRequestThreadState::Resolved)
-        .count();
-    match open {
-        0 => "All resolved".to_owned(),
-        open => format!("{open} open"),
+/// Where `thread` is, who started it, and what else to know of it.
+fn place(thread: &PullRequestThread) -> Vec<String> {
+    let file = thread.path.rsplit('/').next().unwrap_or(&thread.path);
+    let mut place = vec![match thread.line {
+        Some(line) => format!("{file}:{line}"),
+        None => file.to_owned(),
+    }];
+    place.extend(thread.comments.first().map(|post| post.author.clone()));
+    let count = u32::try_from(thread.comments.len())
+        .unwrap_or(u32::MAX)
+        .saturating_add(thread.more_comments);
+    if count > 1 {
+        place.push(format!("{count} comments"));
     }
+    match thread.state {
+        PullRequestThreadState::Outdated => place.push("Outdated".to_owned()),
+        PullRequestThreadState::Resolved => place.push("Resolved".to_owned()),
+        _ => {}
+    }
+    place
+}
+
+/// How many characters a post says whole.
+const LONG: usize = 600;
+
+/// Whether `post` shows: an approval says something without any text; a
+/// review that only holds comments on the code doesn't.
+fn says(post: &PullRequestPost) -> bool {
+    !post.body.trim().is_empty()
+        || matches!(
+            post.verdict,
+            Some(PullRequestVerdict::Approved | PullRequestVerdict::ChangesRequested)
+        )
+}
+
+/// Whether `thread` waits for something: one in a state a newer rho sends
+/// may.
+pub(super) fn is_open(thread: &PullRequestThread) -> bool {
+    thread.state != PullRequestThreadState::Resolved
+}
+
+/// The part of the address `url` that names a post on its page.
+pub(super) fn fragment(url: &str) -> Option<String> {
+    url.split_once('#').map(|(_, fragment)| fragment.to_owned())
+}
+
+/// The address of `detail`'s post that `sought` names on its page, and what
+/// hides it.
+pub(super) fn post_at(
+    detail: &PullRequestDetail,
+    sought: &str,
+) -> Option<(SharedString, Vec<Fold>)> {
+    let is_it = |post: &&PullRequestPost| fragment(&post.url).as_deref() == Some(sought);
+    let found = |post: &PullRequestPost, mut folds: Vec<Fold>| {
+        folds.push(Fold::Post(post.url.clone()));
+        (post.url.clone().into(), folds)
+    };
+    if let Some(post) = detail.posts.iter().filter(|post| says(post)).find(is_it) {
+        return Some(found(post, Vec::new()));
+    }
+    detail.threads.iter().find_map(|thread| {
+        let post = thread.comments.iter().find(is_it)?;
+        let mut folds = vec![Fold::Thread(thread.id.clone())];
+        if !is_open(thread) {
+            folds.push(Fold::Resolved);
+        }
+        Some(found(post, folds))
+    })
+}
+
+/// The lines of a post that say something, without the badges bots start
+/// theirs with.
+fn lines(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with("[!"))
+}
+
+/// The first words of a long post, its headings and lists in one line.
+fn first_words(text: &str) -> String {
+    let mut words = String::new();
+    for line in lines(text) {
+        if words.len() >= LONG {
+            break;
+        }
+        words.push_str(line);
+        words.push_str(if line.ends_with(['.', ':', '!', '?', ',']) {
+            " "
+        } else {
+            " · "
+        });
+    }
+    words
 }

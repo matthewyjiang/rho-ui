@@ -26,6 +26,10 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window,
 };
 
+mod touch;
+
+pub(crate) use touch::{touch_pad, touch_size, Touch, FINGER};
+
 /// Space by the relationship it expresses.
 pub(crate) mod space {
     use gpui_kit::Rems;

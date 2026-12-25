@@ -4,9 +4,7 @@
 //! doing, with the devices paired with it under it ([`devices::nested`]);
 //! picking it shows the machine in the inspector.
 //!
-//! The rows come from the settings, not [`Machines`]: in a browser, the app
-//! reaches no bridge machine, so [`Machines`] leaves it out, and the page
-//! still edits it. [`Machines`] says how each is doing.
+//! The rows come from the settings; [`Machines`] says how each is doing.
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -257,35 +255,25 @@ pub(super) fn state_line(
 /// How a machine is doing, in the words the Machines page says it in: its
 /// presence, as the sidebar, the picker and the footer say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum State {
-    Is(Presence),
-    /// The app doesn't reach it, as a browser reaches no bridge machine.
-    NotReached,
-}
+pub(super) struct State(pub(super) Presence);
 
 /// How machine `id` is doing, as `machines` knows it.
 pub(super) fn state(machines: &Machines, id: &MachineId, cx: &App) -> State {
-    if machines.get(id).is_none() {
-        return State::NotReached;
-    }
-    State::Is(machines.presence(id, KnownDaemons::of(id, cx).as_ref()))
+    State(machines.presence(id, KnownDaemons::of(id, cx).as_ref()))
 }
 
 impl State {
     /// Whether Rho UI reaches it.
     pub(super) fn online(self) -> bool {
-        self == Self::Is(Presence::Online)
+        self.0 == Presence::Online
     }
 
     /// What the page says of it, if anything.
     pub(super) fn words(self) -> Option<String> {
-        let Self::Is(presence) = self else {
-            return Some("Only in the desktop app".to_owned());
-        };
-        Some(match presence {
+        Some(match self.0 {
             Presence::Online | Presence::Down(Connection::Connected) => "Online".to_owned(),
             Presence::Asleep(_) | Presence::UnreachableSince(_) | Presence::NoRho => {
-                presence.words()?
+                self.0.words()?
             }
             Presence::Down(Connection::Connecting) => "Connecting".to_owned(),
             Presence::Down(Connection::Stopped) => "Stopped".to_owned(),
@@ -296,21 +284,16 @@ impl State {
 
     /// The colour of the dot on the machine's icon.
     pub(super) fn color(self, cx: &App) -> Hsla {
-        match self {
-            Self::Is(presence) => presence.color(cx),
-            Self::NotReached => cx.theme().muted_foreground,
-        }
+        self.0.color(cx)
     }
 
     /// Whether something is wrong with it, which its words' colour says.
     pub(super) fn wrong(self) -> bool {
         matches!(
-            self,
-            Self::Is(
-                Presence::UnreachableSince(_)
-                    | Presence::NoRho
-                    | Presence::Down(Connection::Outdated | Connection::Unreachable),
-            )
+            self.0,
+            Presence::UnreachableSince(_)
+                | Presence::NoRho
+                | Presence::Down(Connection::Outdated | Connection::Unreachable)
         )
     }
 

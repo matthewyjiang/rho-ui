@@ -24,6 +24,7 @@ fn placed(call: &str, surface: &str, messages: Vec<Value>) -> PlacedSurface {
             surface: surface.to_owned(),
         },
         messages,
+        sent: Sent::AsCalled,
     }
 }
 
@@ -32,6 +33,19 @@ fn store_of(messages: Vec<Value>) -> SurfaceStore {
     let mut store = SurfaceStore::default();
     store.show(placed("call", "s", messages));
     store
+}
+
+/// Opening a session makes a store on the UI's thread, where compiling the
+/// catalogs would hold the session back: a store shown no surface has no
+/// processor, and asking it about one makes none.
+#[test]
+fn a_session_without_a_surface_compiles_no_catalog() {
+    let mut store = SurfaceStore::default();
+    assert_eq!(store.drawn_under("s"), None);
+    assert_eq!(store.tree("s"), None);
+    store.write("s", &Pointer::parse("/name").unwrap(), json!("api"));
+    assert_eq!(store.take_changed(), Vec::<String>::new());
+    assert!(store.processors.is_none());
 }
 
 /// A surface is drawn under the latest call that showed it, and not at
@@ -97,6 +111,7 @@ fn a_surface_is_drawn_under_the_latest_call_that_showed_it() {
                 },
                 action: json!({}),
                 data_model: None,
+                carried: Vec::new(),
             };
             store.mark_stale(&action, "no such surface".to_owned());
         }

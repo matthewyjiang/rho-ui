@@ -5,7 +5,7 @@ use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 use gpui_kit::{App, Context, Window};
 use rho_ui_core::{
-    surface::{Collapsible, Input, Node, SurfaceTree, Target},
+    surface::{Collapsible, Input, Node, Pointer, SurfaceTree, Target},
     Session, TurnId,
 };
 
@@ -82,6 +82,8 @@ struct Answer {
     call: Option<String>,
     section: Option<Target>,
     controls: HashMap<Target, Receipt>,
+    /// Where the inputs among them keep their values.
+    places: Vec<Pointer>,
     turn: Turn,
 }
 
@@ -126,6 +128,11 @@ impl Answer {
 }
 
 impl Receipts {
+    /// Whether an input at `place` of `surface` is locked, as sent.
+    pub(super) fn hold(&self, surface: &str, place: &Pointer) -> bool {
+        (self.0.iter()).any(|answer| answer.surface == surface && answer.places.contains(place))
+    }
+
     pub(super) fn release(&mut self, session: &Session, mut changed: impl FnMut(&str)) {
         self.0.retain_mut(|answer| {
             let keep = answer.keep(session);
@@ -242,7 +249,7 @@ fn alternatives<'a>(
 fn carried<'a>(
     tree: &'a SurfaceTree,
     target: &Target,
-) -> impl Iterator<Item = (&'a Target, impl Iterator<Item = &'a Target>)> {
+) -> impl Iterator<Item = (&'a Target, impl Iterator<Item = &'a Input>)> {
     let button = tree.root.descendants().find_map(|node| match node {
         Node::Button(button) if button.target == *target => Some(button),
         _ => None,
@@ -252,7 +259,7 @@ fn carried<'a>(
             let inputs = leaves(beside_title(section))
                 .filter_map(filled)
                 .filter(|input| button.carries(input));
-            (&section.target, inputs.map(|input| &input.target))
+            (&section.target, inputs)
         })
     })
 }
@@ -282,25 +289,32 @@ impl SurfacePanel {
                     (button, Status::Alternative)
                 }
             });
-            sent.push((section.map(|section| &section.target), self.lock(buttons)));
+            let section = section.map(|section| &section.target);
+            sent.push((section, self.lock(buttons), Vec::new()));
             for (section, inputs) in carried(tree, target) {
-                let inputs = inputs.map(|input| (input, Status::Sending));
-                let locked = self.lock(inputs);
+                let inputs: Vec<_> = inputs.collect();
+                let targets = inputs.iter().map(|input| &input.target);
+                let locked = self.lock(targets.map(|target| (target, Status::Sending)));
                 if !locked.is_empty() {
-                    sent.push((Some(section), locked));
+                    let places = (inputs.into_iter())
+                        .filter(|input| locked.contains_key(&input.target))
+                        .filter_map(|input| input.binding.clone());
+                    let places = places.collect();
+                    sent.push((Some(section), locked, places));
                 }
             }
         }
         cx.notify();
-        let pending = sent.iter().flat_map(|(_, controls)| controls.values());
+        let pending = sent.iter().flat_map(|(_, controls, _)| controls.values());
         let pending = Pending(pending.map(Rc::clone).collect());
         receipts
             .0
-            .extend(sent.into_iter().map(|(section, controls)| Answer {
+            .extend(sent.into_iter().map(|(section, controls, places)| Answer {
                 surface: self.surface.clone(),
                 call: self.call.clone(),
                 section: section.cloned(),
                 controls,
+                places,
                 turn: turn.clone(),
             }));
         pending

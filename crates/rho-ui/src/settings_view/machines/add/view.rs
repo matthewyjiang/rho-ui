@@ -15,11 +15,17 @@ use gpui_kit::{
     div, rems, AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
-use rho_ui_core::{server::wire::SshProblem, BridgeAddress, BridgePaste};
+use rho_ui_core::{
+    server::wire::{LinkedProblem, SshProblem},
+    BridgeAddress, BridgePaste,
+};
 
-use super::super::{bridge::note_trust, rows::section};
+use super::super::{
+    bridge::{note_trust, problem_note},
+    rows::section,
+};
 use super::{read_paste, Action, AddFields, Adding, Extra, Note, Problem, SettingsView};
-use crate::{machines, segmented, settings::Settings};
+use crate::{code_spans, keys::in_page, machines, segmented, settings::Settings};
 
 /// The machine a pairing string names, once read: its name, then its
 /// bridge's address.
@@ -108,11 +114,6 @@ impl SettingsView {
             .label("Add machine")
             .disabled(busy)
             .on_click(cx.listener(|this, _, _, cx| this.inspect(None, cx)));
-        let steps = Stepper::new("add-steps")
-            .small()
-            .text_center(true)
-            .selected_index(0)
-            .items(["Connect", "Set up", "Done"].map(|title| StepperItem::new().child(title)));
         let choices = [
             (Adding::Ssh, "SSH", "add-machine-ssh"),
             (Adding::Pair, "Pairing code", "add-machine-bridge"),
@@ -121,7 +122,7 @@ impl SettingsView {
             "add-machine-reach",
             "Connect",
             choices.map(|(kind, label, id)| {
-                let pick = cx.listener(move |this, _, window, cx| this.add_over(kind, window, cx));
+                let pick = cx.listener(move |this, _, _, cx| this.add_over(kind, cx));
                 segmented::item(
                     id,
                     label,
@@ -146,15 +147,14 @@ impl SettingsView {
             .outline()
             .label("Add by address…")
             .disabled(busy)
-            .on_click(
-                cx.listener(|this, _, window, cx| this.add_over(Adding::Address, window, cx)),
-            );
+            .on_click(cx.listener(|this, _, _, cx| this.add_over(Adding::Address, cx)));
         let choices = h_flex()
             .flex_wrap()
             .gap_2()
             .justify_between()
             .child(reach)
-            .children((fields.adding != Adding::Address).then_some(advanced));
+            // A page's server takes no address but a code's.
+            .children((fields.adding != Adding::Address && !in_page(cx)).then_some(advanced));
         let host = fields.host.read(cx).value().trim().to_owned();
         let (mut body, note) = fields.form(&host, cx);
         if let Some(note) = &note {
@@ -168,9 +168,9 @@ impl SettingsView {
                     div()
                         .id("new-machine-note")
                         .test_support()
-                        .aria_label(note.text.clone())
+                        .aria_label(code_spans::parse(&note.text).0)
                         .text_color(color)
-                        .child(note.text.clone()),
+                        .child(code_spans::line(&note.text, cx)),
                 )
                 .children(note_trust(
                     "new-machine-trust".into(),
@@ -189,7 +189,7 @@ impl SettingsView {
             .gap_3()
             .w_full()
             .child(h_flex().child(back))
-            .child(steps)
+            .child(steps())
             .children(self.linked_sections(None, cx))
             .child(choices)
             .children(
@@ -206,6 +206,8 @@ impl AddFields {
         let fields = self;
         let view = cx.entity().downgrade();
         let busy = self.connecting.is_some();
+        // Its server adds one machine at a time, by a code of its own.
+        let on_server = in_page(cx);
         let mut body = v_flex().gap_2().text_sm();
         let mut note = fields.problem.as_ref().map(|problem| problem.note(host));
         if fields.adding == Adding::Ssh {
@@ -215,7 +217,7 @@ impl AddFields {
                     .aria_label("Host")
                     .disabled(busy),
             );
-            if crate::keys::in_page(cx) {
+            if in_page(cx) {
                 body = body.child(
                     div()
                         .text_xs()
@@ -263,6 +265,9 @@ impl AddFields {
                     .disabled(busy),
             );
             match read_paste(&fields.paste, cx) {
+                Some(Ok(BridgePaste::Pairing { .. } | BridgePaste::Token(_))) if on_server => {
+                    note = Some(problem_note(&LinkedProblem::NotACode, None));
+                }
                 Some(Ok(BridgePaste::Token(_))) | None
                     if fields.adding == Adding::Address || fields.token_alone =>
                 {
@@ -282,7 +287,7 @@ impl AddFields {
                             cx.theme().foreground,
                             cx.theme().muted_foreground,
                         ));
-                        if matches!(paste, BridgePaste::Code { .. }) {
+                        if matches!(paste, BridgePaste::Code { .. }) && !on_server {
                             body = body.child(also_add(fields, name, &view, cx));
                         }
                     }
@@ -304,9 +309,7 @@ impl AddFields {
                 Button::new("use-pairing-code")
                     .outline()
                     .label("Use pairing code")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.pair_bridge_machine(window, cx)),
-                    ),
+                    .on_click(cx.listener(|this, _, _, cx| this.pair_bridge_machine(cx))),
             );
         }
         if note.is_some_and(|n| n.new_code) {
@@ -374,6 +377,15 @@ impl AddFields {
                 })),
         )
     }
+}
+
+/// Where adding a machine stands: at its first step here.
+fn steps() -> Stepper {
+    Stepper::new("add-steps")
+        .small()
+        .text_center(true)
+        .selected_index(0)
+        .items(["Connect", "Set up", "Done"].map(|title| StepperItem::new().child(title)))
 }
 
 fn pair_commands(fields: &AddFields, cx: &Context<'_, SettingsView>) -> impl IntoElement {

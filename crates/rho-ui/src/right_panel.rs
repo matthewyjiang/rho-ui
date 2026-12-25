@@ -77,7 +77,7 @@ use gpui_kit::{
     FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
+use rho_ui_core::{BrowserState, Capability, Daemon, Kind, SessionId};
 
 use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
@@ -106,20 +106,20 @@ pub(crate) use self::terminal::{Direction, PaneCommand};
 pub(crate) use self::terminal::{TerminalView, SYMBOLS_FONT};
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::{space, CHROME, PANE_INSET, TOOL},
+    design::{space, Touch as _, CHROME, PANE_INSET, TOOL},
     failure,
     machines::{Place, SessionKey},
     menus::DropdownMenu as _,
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
-    pull_requests::PullRequests,
+    pull_requests::{PrLink, PullRequests},
     rho_settings::RhoSettings,
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
     sidebar::SidebarView,
     status_mark::{Mark, StatusMark},
     store::{Key, StateDb},
-    title_bar::TOP_ROW_REMS,
+    title_bar::top_row_height,
     unsaved_files::{Saved, UnsavedFiles},
     window_chrome::{self, DragArea, MovesWindow as _},
     window_fit::{Choice, Push, Room, Side, Squeeze},
@@ -346,7 +346,7 @@ pub(crate) struct OpenSurface(pub(crate) Surface);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelRequest {
     /// A pull request, from the title bar or a link.
-    PullRequest(PullRequestId),
+    PullRequest(PrLink),
     /// A tab of the session's browser, as a browser call's Show asks.
     BrowserTab(String),
     /// A page, in a new tab of the session's browser, from a link.
@@ -626,7 +626,7 @@ impl Render for DragTab {
 /// click undoes the first. It sends `ToggleRightPanel` from what has the
 /// keyboard, so `RhoApp` can take the keyboard out of the panel first; with
 /// nothing focused, which only an open dialog leaves, it toggles itself.
-pub(crate) fn toggle_button(cx: &App) -> Button {
+pub(crate) fn toggle_button(window: &Window, cx: &App) -> Button {
     let (icon, label) = if PanelLayout::get(cx) {
         (IconName::PanelRightClose, "Hide panel")
     } else {
@@ -635,6 +635,7 @@ pub(crate) fn toggle_button(cx: &App) -> Button {
     Button::new("toggle-right-panel")
         .ghost()
         .with_size(CHROME)
+        .touch_area(window)
         .icon(icon)
         .accessibility_label(label)
         .tooltip_with_action(label, &crate::ToggleRightPanel, Some("RhoApp"))
@@ -1150,13 +1151,13 @@ impl RightPanel {
         Some(key)
     }
 
-    /// Shows PR `id` of the session on screen or one under it, as its title
-    /// bar or a link asks: its Pull request tab opens if it wasn't, showing
-    /// `id`. It picks `id` before it shows, so the daemon is asked for `id`
+    /// Shows PR `link` of the session on screen or one under it, as its
+    /// title bar or a link asks: its Pull request tab opens if it wasn't,
+    /// showing it. It picks it before it shows, so the daemon is asked for it
     /// alone, not first for the PR the tab showed.
     pub(crate) fn show_pull_request(
         &mut self,
-        id: &PullRequestId,
+        link: &PrLink,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1164,7 +1165,7 @@ impl RightPanel {
             return;
         };
         if let Some(Tab::PullRequest { view, .. }) = self.tab(key) {
-            view.clone().update(cx, |view, cx| view.pick(id, cx));
+            view.clone().update(cx, |view, cx| view.pick(link, cx));
         }
         self.show(key, cx);
     }
@@ -1178,7 +1179,7 @@ impl RightPanel {
         cx: &mut Context<'_, Self>,
     ) {
         match request {
-            PanelRequest::PullRequest(id) => self.show_pull_request(id, window, cx),
+            PanelRequest::PullRequest(link) => self.show_pull_request(link, window, cx),
             PanelRequest::BrowserTab(tab) => {
                 let tab = tab.clone();
                 // Until the agent moves to another tab.
@@ -1966,7 +1967,7 @@ impl RightPanel {
             .flatten();
         h_flex()
             .flex_shrink_0()
-            .h(rems(TOP_ROW_REMS))
+            .h(top_row_height(window))
             .gap(space::SIBLING)
             .pl_4()
             .border_b_1()
@@ -1999,7 +2000,7 @@ impl RightPanel {
                             .moves_window(DragArea::PanelHeader, window, cx),
                     ),
             )
-            .child(toggle_button(cx))
+            .child(toggle_button(window, cx))
             // The title bar's inset, so the toggle doesn't move.
             .map(|row| match window_chrome::caption_room(window, cx) {
                 Some(room) => row.child(room),

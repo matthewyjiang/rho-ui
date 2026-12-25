@@ -53,6 +53,14 @@ impl Table {
     }
 }
 
+/// Sets `key` of `entries` to `value`.
+fn put(entries: &mut Vec<TableEntry>, key: String, value: Value) {
+    match entries.iter_mut().find(|entry| entry.key == key) {
+        Some(entry) => entry.value = value,
+        None => entries.push(TableEntry::new(key, value)),
+    }
+}
+
 /// The fake's tables.
 #[derive(Debug, Default)]
 pub(super) struct FakeConfigFiles {
@@ -75,8 +83,9 @@ impl FakeConfigFiles {
     }
 
     /// Answers `rho/config/table/set`: every change, or none. A favorite
-    /// that isn't `provider/model` is refused, as rho refuses it, and so is
-    /// a forge whose program is no path or name of a Unix machine's.
+    /// that isn't `provider/model` is refused, as rho refuses it, and so are
+    /// a forge whose program is no path or name of a Unix machine's, and
+    /// Bedrock's entry with no region or profile rho takes.
     pub(super) fn set_table(
         &mut self,
         params: ConfigTableSetParams,
@@ -112,12 +121,15 @@ impl FakeConfigFiles {
                         ),
                     ));
                 }
-                TableChange::Put { key, value } => {
-                    match entries.iter_mut().find(|entry| entry.key == key) {
-                        Some(entry) => entry.value = value,
-                        None => entries.push(TableEntry::new(key, value)),
+                TableChange::Put { key, value }
+                    if table == ConfigTable::Providers && key == crate::BEDROCK =>
+                {
+                    if let Some(refusal) = super::bedrock::refuses(&value) {
+                        return Err(refusal);
                     }
+                    put(&mut entries, key, value);
                 }
+                TableChange::Put { key, value } => put(&mut entries, key, value),
                 TableChange::Remove { key } => {
                     let before = entries.len();
                     entries.retain(|entry| entry.key != key);

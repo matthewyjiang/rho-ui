@@ -41,7 +41,7 @@ pub use compare::{
     Answer, Change, Choice, Comparison, Difference, Later, LaterChanges, MachineChanges,
     MachineValue, NewValue,
 };
-pub use join::{sync, NotSynced, Unfinished};
+pub use join::{sync, NotSynced, Unfinished, WhyNot};
 pub use rho_protocol::methods::{
     SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedMoved as Moved,
     SharedValue,

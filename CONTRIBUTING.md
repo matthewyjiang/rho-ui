@@ -13,7 +13,7 @@ cargo run -p rho-ui
 cargo test
 ```
 
-Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rho). The tests don't: they use a fake daemon. On Linux the UI tests draw with Mesa's lavapipe, whatever your GPU (`mesa-vulkan-drivers` on Ubuntu and Debian). On Windows they need a Vulkan driver.
+Running sessions in the app also needs [Rho](https://github.com/matthewyjiang/rho). The tests don't: they use a fake daemon. On Linux the UI tests draw with Mesa's lavapipe, whatever your GPU (`mesa-vulkan-drivers` on Ubuntu and Debian). One server test there starts a bus of its own with `dbus-daemon`. On Windows they draw with lavapipe too, and fail without it: CI installs it in [`.github/actions/setup/action.yml`](.github/actions/setup/action.yml).
 
 [docs/architecture.md](docs/architecture.md) explains the crates and how the app talks to Rho's daemon. [docs/testing.md](docs/testing.md) explains the tests.
 

@@ -49,8 +49,8 @@ pub use lead_tree::{
     AskLine, LeadSummary, LeadTree, PrState, Progress, Rollup, Says, Stream, StreamKind,
 };
 pub use pr_tree::{
-    Check, EndedPrs, FoldEnded, Listing, Naming, Note, PrList, PrMember, PrTree, Standing, TreePr,
-    Urgency,
+    Check, EndedOf, EndedPrs, FoldEnded, Listing, Naming, Note, PrList, PrMember, PrTree, Standing,
+    TreePr, Urgency,
 };
 pub use remote::{Heard, Origin, RemoteSession, StartedBy};
 use seen::Seen;

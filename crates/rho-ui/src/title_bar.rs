@@ -32,15 +32,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, AnyElement, App, Bounds, Div, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Rems, RenderOnce, SharedString, Stateful,
+    canvas, div, rems, AnyElement, App, Bounds, Div, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Rems, RenderOnce, SharedString, Stateful,
     StatefulInteractiveElement as _, Styled, Window,
 };
 
 use rho_ui_core::Runtime;
 
 use crate::{
-    design::{space, IconLine, OnIconLine as _, CHROME, PANE_INSET},
+    design::{self, space, touch_size, IconLine, OnIconLine as _, Touch as _, CHROME, PANE_INSET},
     logos,
     machines::MachineTag,
     project_stack::{self, Naming, ProjectStack},
@@ -64,6 +64,12 @@ use project_card::{Body, Facts};
 /// scale. 44px at the default scale.
 pub(crate) const TOP_ROW_REMS: f32 = 2.75;
 
+/// The top row's height in `window`: on a phone's page, what its buttons
+/// take at any UI scale.
+pub(crate) fn top_row_height(window: &Window) -> Pixels {
+    touch_size(rems(TOP_ROW_REMS), window)
+}
+
 /// The project badge's side, in rems: the height of a line of the bar's
 /// text, so the badge reads as part of the line, where the sidebar's is
 /// sized to its smaller text.
@@ -81,29 +87,13 @@ const PARENT_CHARS: usize = 32;
 const TITLE_LEAST_CHARS: usize = 20;
 
 /// The characters of a stub: the least of the project names, and what is
-/// left of the title just before the path goes.
-const STUB_CHARS: usize = 4;
-
-/// A character of the bar's text, on average: the title's averages 7.65
-/// px (measured: "Deploy the KUKA policy through the XR trajectory
-/// pipeline", 57 characters in 436 px at a 16 px rem), the names' 7.3
-/// (50 characters in 365 px). So [`TITLE_LEAST_CHARS`] and the ellipsis
-/// keep 170 px.
-const CHAR_REMS: f32 = 0.48;
-
-/// The ellipsis after a cut text, and the slack GPUI's cut keeps: it
-/// sums the characters' advances, which runs wider than the shaped text.
-/// Measured: a 38.7 px box kept only "ku…" of the names; 16 px keeps
-/// [`STUB_CHARS`] of them.
-const ELLIPSIS_REMS: f32 = 1.;
-
-/// A slash between two steps of the path, with the gaps either side
-/// (`gap_3`): 31 px measured, rounded up to 32.
-const SLASH_REMS: f32 = 2.;
+/// left of the title just before the path goes. Three, as four take the
+/// path from a phone 330 px wide, which has room for it.
+const STUB_CHARS: usize = 3;
 
 /// The runtime's mark after the title, [`RUNTIME_MARK`] (Kit draws a small
-/// icon `size_3p5`, 0.875 rem), and the gap before it (`gap_2`).
-const RUNTIME_REMS: f32 = 0.5 + 0.875;
+/// icon `size_3p5`, 0.875 rem), and the gap before it.
+const RUNTIME_REMS: f32 = space::SIBLING.0 + 0.875;
 
 /// The runtime's mark: Kit's small icon, 14 px, a step under the title's
 /// 16 px text, as the row marks are under their titles.
@@ -159,6 +149,8 @@ struct Project {
     names: SharedString,
     /// What their card says of each; a new session starts in the first.
     facts: Vec<Facts>,
+    /// What it says, after the first, of the repositories in its folder.
+    held: Vec<Facts>,
 }
 
 impl TitleBar {
@@ -177,6 +169,7 @@ impl TitleBar {
                         .untipped(),
                     names: project_stack::names(projects, Naming::Short),
                     facts: projects.iter().copied().map(Facts::of).collect(),
+                    held: Vec::new(),
                 }),
                 machine,
                 on_project: None,
@@ -188,6 +181,15 @@ impl TitleBar {
             tools: Vec::new(),
             fit: None,
         }
+    }
+
+    /// Names in the card, after the first project, the `repositories` its
+    /// folder holds. The bar itself goes on naming the projects alone.
+    pub(crate) fn holding(mut self, repositories: &[&Workspace]) -> Self {
+        if let Some(project) = &mut self.path.project {
+            project.held = repositories.iter().copied().map(Facts::of).collect();
+        }
+        self
     }
 
     /// Says in the card that the session will start in a new worktree of
@@ -276,8 +278,14 @@ impl RenderOnce for TitleBar {
             tools,
             fit,
         } = self;
+        if let Some(fit) = &fit {
+            let leasts = [Step::Whole, Step::Tight]
+                .map(|step| path.least(step, &path.keeps(step, window), window));
+            fit.update(cx, |fit, _| fit.follow(leasts));
+        }
         let step = fit.as_ref().map_or(Step::Whole, |fit| fit.read(cx).step());
-        let least = path.least(step);
+        let keeps = path.keeps(step, window);
+        let least = path.least(step, &keeps, window);
         let (path_probe, right_probe, bar_probe) = match fit {
             Some(fit) => {
                 let (path, right, bar) = Probes::new(fit, least, window).canvases();
@@ -297,7 +305,7 @@ impl RenderOnce for TitleBar {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(mark)
-            .children(tool_cluster(tools, stand_in, cx))
+            .children(tool_cluster(tools, stand_in, window, cx))
             .map(|right| caption_room(right, stand_in, window, cx))
             .children(right_probe);
         h_flex()
@@ -308,7 +316,7 @@ impl RenderOnce for TitleBar {
             // Its parts give way before they reach its edge, but never
             // draw into the right panel beside it, whatever their sizes.
             .overflow_hidden()
-            .h(rems(TOP_ROW_REMS))
+            .h(top_row_height(window))
             .gap(space::SIBLING)
             .map(|bar| match back {
                 Some((title, go)) => bar
@@ -318,7 +326,7 @@ impl RenderOnce for TitleBar {
                         None if closes_up => space::PART,
                         None => PANE_INSET,
                     })
-                    .child(back_button(&title, go)),
+                    .child(back_button(&title, go).touch_area(window)),
                 None => match start {
                     Some(start) => bar.pl(start + space::SIBLING),
                     None => bar.pl_4(),
@@ -327,7 +335,7 @@ impl RenderOnce for TitleBar {
             .border_b_1()
             .border_color(cx.theme().title_bar_border)
             .child(
-                path.render(step, window, cx)
+                path.render(step, &keeps, window, cx)
                     .when(closes_up, |path| path.ml(-space::SIBLING))
                     .children(path_probe),
             )
@@ -338,36 +346,60 @@ impl RenderOnce for TitleBar {
 }
 
 impl Path {
+    /// What the names and the title keep at `step`: nothing once the path
+    /// goes, though a phone's page still shows the title in what room is left.
+    fn keeps(&self, step: Step, window: &Window) -> Keeps {
+        if !step.shows_path() {
+            return Keeps::default();
+        }
+        let title_chars = if step.holds_title() {
+            TITLE_LEAST_CHARS
+        } else {
+            STUB_CHARS
+        };
+        Keeps {
+            names: self.project.as_ref().map_or(Pixels::ZERO, |project| {
+                keeps(&project.names, STUB_CHARS, FontWeight::NORMAL, window)
+            }),
+            title: keeps(&self.title, title_chars, FontWeight::MEDIUM, window),
+        }
+    }
+
     /// The least the path takes at `step`: its projects' badges and the
     /// stub of their names, a slash after each step, the title as `step`
     /// keeps it, and the runtime's mark.
-    fn least(&self, step: Step) -> Rems {
+    fn least(&self, step: Step, keeps: &Keeps, window: &Window) -> Pixels {
         if !step.shows_path() {
-            return Rems(0.);
+            return Pixels::ZERO;
         }
-        let project = self
-            .project
-            .as_ref()
-            .map_or(0., |project| project.least().0 + SLASH_REMS);
-        let parents: f32 = self.parents.iter().map(|_| SLASH_REMS).sum();
-        Rems(project + parents + self.title_least(step).0)
+        let project = self.project.as_ref();
+        let slashes = self.parents.len() + usize::from(project.is_some());
+        let slash = design::text_width("/", rems(1.), window)
+            + space::GROUP.to_pixels(window.rem_size()) * 2.;
+        project.map_or(Pixels::ZERO, |project| project.least(keeps, window))
+            + slash * slashes
+            + self.title_least(keeps, window)
     }
 
-    /// The least of the title and the runtime's mark after it, at `step`.
-    fn title_least(&self, step: Step) -> Rems {
+    /// The least of the title and the runtime's mark after it.
+    fn title_least(&self, keeps: &Keeps, window: &Window) -> Pixels {
         let runtime = self.runtime.map_or(0., |_| RUNTIME_REMS);
-        Rems(title_keeps(&self.title, step).width().0 + runtime)
+        keeps.title + rems(runtime).to_pixels(window.rem_size())
     }
 
     /// The path, taking the bar's room up to the mark: only the room, to
-    /// move the window by, where `step` doesn't show it.
-    fn render(self, step: Step, window: &mut Window, cx: &mut App) -> Div {
+    /// move the window by, where `step` doesn't show it. A phone's page has
+    /// no sidebar beside it to tell which session it is, so there the title
+    /// stays, in what room is left.
+    fn render(self, step: Step, keeps: &Keeps, window: &mut Window, cx: &mut App) -> Div {
         let shown = step.shows_path();
+        let titled = shown || Room::of(window) == Room::Page;
         let (project_least, title_least) = (
-            self.project.as_ref().map(Project::least),
-            self.title_least(step),
+            self.project
+                .as_ref()
+                .map(|project| project.least(keeps, window)),
+            self.title_least(keeps, window),
         );
-        let keeps = title_keeps(&self.title, step);
         let Self {
             project,
             machine,
@@ -404,15 +436,15 @@ impl Path {
                     .child(shorten(&label));
                 [step.into_any_element(), slash().into_any_element()]
             });
-        let project = project.filter(|_| shown);
-        let project = project.map(|project| {
+        let project = project.filter(|_| shown).map(|mut project| {
+            project.facts.splice(1..1, project.held);
             let body = Body {
                 card: ProjectCard::on_bar(window, cx),
                 facts: project.facts,
                 machine,
                 click: on_project,
             };
-            project_step(project.stack, project.names, body, line, window, cx)
+            project_step(project.stack, project.names, keeps, body, line, window, cx)
         });
         h_flex()
             .relative()
@@ -420,7 +452,7 @@ impl Path {
             .min_w_0()
             .overflow_hidden()
             .h_full()
-            .gap_3()
+            .gap(space::GROUP)
             .when_some(project, |bar, project| {
                 bar.child(
                     h_flex()
@@ -442,17 +474,26 @@ impl Path {
                     .test_support()
                     .aria_label(title.clone())
                     .flex_auto()
-                    .min_w(title_least)
+                    .min_w(if shown { title_least } else { Pixels::ZERO })
                     .h_full()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(space::SIBLING)
                     .font_medium()
                     .moves_window(DragArea::SessionTitle, window, cx)
-                    .when(shown, |row| {
+                    .when(titled, |row| {
                         let text = div().id("title-text").on_icon_line(line);
-                        row.child(keeps.apply(whole_on_hover(text, title)).test_support())
-                            .children(logos::runtime_mark("title", runtime, RUNTIME_MARK, cx))
+                        row.child(
+                            whole_on_hover(text, title)
+                                .min_w(keeps.title)
+                                .test_support(),
+                        )
+                        .children(logos::runtime_mark(
+                            "title",
+                            runtime,
+                            RUNTIME_MARK,
+                            cx,
+                        ))
                     }),
             )
     }
@@ -470,11 +511,11 @@ struct Probes {
 }
 
 impl Probes {
-    fn new(fit: Entity<TitleFit>, least: Rems, window: &Window) -> Self {
+    fn new(fit: Entity<TitleFit>, least: Pixels, window: &Window) -> Self {
         let rem = window.rem_size();
         Self {
             fit,
-            least: least.to_pixels(rem) + space::SIBLING.to_pixels(rem),
+            least: least + space::SIBLING.to_pixels(rem),
             path_left: Rc::default(),
             right_width: Rc::default(),
         }
@@ -495,7 +536,7 @@ impl Probes {
             let cell = Rc::clone(cell);
             canvas(move |bounds, _, _| cell.set(read(bounds)), |_, (), _, _| {})
                 .absolute()
-                .size_full()
+                .inset_0()
         };
         let path = note(&path_left, |bounds| bounds.left());
         let right = note(&right_width, |bounds| bounds.size.width);
@@ -510,7 +551,8 @@ impl Probes {
             |_, (), _, _| {},
         )
         .absolute()
-        .size_full();
+        // From the bar's edge, as `need` counts its left padding.
+        .inset_0();
         (path, right, bar)
     }
 }
@@ -520,11 +562,16 @@ impl Probes {
 /// `design::CHROME`.
 const TOGGLE_REMS: f32 = 2.;
 
+/// The toggles' width in `window`.
+fn toggle_width(window: &Window) -> Rems {
+    rems(touch_size(rems(TOGGLE_REMS), window) / window.rem_size())
+}
+
 /// Where the top row of a phone's page starts, right of the button that
 /// opens the sidebar, which the app draws over each page
 /// (`app/over.rs`). `None` where the sidebar is beside the page.
 pub(crate) fn page_row_start(window: &Window) -> Option<Rems> {
-    (Room::of(window) == Room::Page).then(|| PANE_INSET + rems(TOGGLE_REMS))
+    (Room::of(window) == Room::Page).then(|| PANE_INSET + toggle_width(window))
 }
 
 /// How the bar's stand-ins for the hidden panel, its toggle and the window
@@ -555,7 +602,7 @@ impl StandIn {
         let shown = PanelLayout::shown(cx);
         Self {
             opacity: shown.stand_in(),
-            kept: shown.room_kept(lead + rems(TOGGLE_REMS) + caption),
+            kept: shown.room_kept(lead + toggle_width(window) + caption),
             lead,
         }
     }
@@ -565,7 +612,12 @@ impl StandIn {
 /// hidden, its toggle: one cluster, [`space::PART`] apart. `None` when it
 /// would be empty, so it takes no gap. As the panel shows or hides, the
 /// toggle fades and takes its room by degrees ([`StandIn`]).
-fn tool_cluster(tools: Vec<AnyElement>, stand_in: StandIn, cx: &App) -> Option<impl IntoElement> {
+fn tool_cluster(
+    tools: Vec<AnyElement>,
+    stand_in: StandIn,
+    window: &Window,
+    cx: &App,
+) -> Option<impl IntoElement> {
     let StandIn {
         opacity,
         kept,
@@ -576,14 +628,14 @@ fn tool_cluster(tools: Vec<AnyElement>, stand_in: StandIn, cx: &App) -> Option<i
     }
     let only_toggle = tools.is_empty();
     let toggle = (kept > 0.).then(|| {
-        let toggle = right_panel::toggle_button(cx);
+        let toggle = right_panel::toggle_button(window, cx);
         if kept >= 1. && opacity >= 1. {
             return toggle.into_any_element();
         }
         div()
             .flex_shrink_0()
             .overflow_hidden()
-            .w(rems(TOGGLE_REMS * kept))
+            .w(toggle_width(window) * kept)
             .when(!only_toggle, |room| room.ml(-lead * (1. - kept)))
             .opacity(opacity)
             .child(toggle)
@@ -644,6 +696,7 @@ enum ProjectClick {
 fn project_step(
     stack: ProjectStack,
     names: SharedString,
+    keeps: &Keeps,
     body: Body,
     line: IconLine,
     window: &Window,
@@ -653,19 +706,16 @@ fn project_step(
     let (muted, foreground) = (theme.muted_foreground, theme.foreground);
     let step = h_flex()
         .min_w_0()
-        .gap_2()
+        .gap(space::SIBLING)
         .text_color(muted)
         .child(stack)
         .child(
-            Keeps::of(&names, STUB_CHARS)
-                .apply(
-                    div()
-                        .id("title-project-names")
-                        .on_icon_line(line)
-                        .min_w_0()
-                        .truncate()
-                        .child(names.clone()),
-                )
+            div()
+                .id("title-project-names")
+                .on_icon_line(line)
+                .min_w(keeps.names)
+                .truncate()
+                .child(names.clone())
                 .test_support()
                 .aria_label(names),
         );
@@ -679,6 +729,7 @@ fn project_step(
                 }
                 ProjectClick::Change => "Change project".to_owned(),
             })
+            .touch_area(window)
             .cursor_pointer()
             .hover(move |style| style.text_color(foreground))
             // A finger can't hover: its tap opens the card, which offers
@@ -705,58 +756,36 @@ fn whole_on_hover(line: Stateful<Div>, text: SharedString) -> Stateful<Div> {
 }
 
 impl Project {
-    /// Its badges overlapped, and the stub of its names after them
-    /// (`gap_2`).
-    fn least(&self) -> Rems {
+    /// Its badges overlapped, and the stub of its names after them.
+    fn least(&self, keeps: &Keeps, window: &Window) -> Pixels {
         let badges = project_stack::stacked_width(self.facts.len(), rems(BADGE_REMS));
-        Rems(badges.0 + 0.5 + Keeps::of(&self.names, STUB_CHARS).width().0)
+        (badges + space::SIBLING).to_pixels(window.rem_size()) + keeps.names
     }
 }
 
-/// What a line of the bar's text keeps when it gives way.
-#[derive(Clone, Copy)]
-enum Keeps {
-    /// All of it, as it is no longer than what it would keep; about this
-    /// wide.
-    Whole(Rems),
-    /// Its first characters and an ellipsis, this wide.
-    Cut(Rems),
+/// How wide the project names and the title stay when they give way.
+#[derive(Default)]
+struct Keeps {
+    names: Pixels,
+    title: Pixels,
 }
 
-impl Keeps {
-    /// What `text` keeps of itself: `chars` characters.
-    fn of(text: &str, chars: usize) -> Self {
-        let width = |chars: usize| CHAR_REMS * f32::from(u16::try_from(chars).unwrap_or(u16::MAX));
-        match text.chars().count() {
-            count if count <= chars => Self::Whole(Rems(width(count))),
-            _ => Self::Cut(Rems(width(chars) + ELLIPSIS_REMS)),
-        }
-    }
-
-    fn width(self) -> Rems {
-        match self {
-            Self::Whole(width) | Self::Cut(width) => width,
-        }
-    }
-
-    /// Holds `line` to what it keeps.
-    fn apply<E: Styled>(self, line: E) -> E {
-        match self {
-            Self::Whole(_) => line.flex_shrink_0(),
-            Self::Cut(width) => line.min_w(width),
-        }
-    }
-}
-
-/// What the title keeps at `step`: about [`TITLE_LEAST_CHARS`] characters
-/// while the step holds it, then a stub.
-fn title_keeps(title: &str, step: Step) -> Keeps {
-    let chars = if step.holds_title() {
-        TITLE_LEAST_CHARS
-    } else {
-        STUB_CHARS
+/// How wide a line of the bar's text in `weight` stays when it gives way:
+/// about its first `chars` characters and an ellipsis (GPUI's cut ignores
+/// kerning, so it may show one fewer), or all of it where that is no wider.
+/// Measured, as the font is the user's choice; GPUI keeps the last frame's
+/// lines, so one like it shapes nothing anew.
+fn keeps(text: &str, chars: usize, weight: FontWeight, window: &Window) -> Pixels {
+    let width = |text: &str| {
+        let mut style = window.text_style();
+        style.font_weight = weight;
+        design::runs_width(text, &[style.to_run(text.len())], rems(1.), window)
     };
-    Keeps::of(title, chars)
+    let whole = width(text);
+    match text.char_indices().nth(chars) {
+        Some((end, _)) => whole.min(width(&format!("{}…", &text[..end]))),
+        None => whole,
+    }
 }
 
 /// `label` cut to [`PARENT_CHARS`] characters, the last an ellipsis, at a

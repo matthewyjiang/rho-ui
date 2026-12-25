@@ -22,6 +22,9 @@ pub enum Answers {
     /// `rho/auth/list`, read as it is asked but answered once released, as
     /// an answer comes late over a stalled link.
     AuthLists,
+    /// `rho/auth/key`, checked and saved once released, as by a provider
+    /// slow to check it.
+    AuthKeys,
     /// `rho/session/attach`, followed once released, as on a slow link:
     /// its replay holds what the session published meanwhile.
     Attaches,
@@ -180,6 +183,11 @@ pub enum Answers {
     /// `rho/shared/get`, read and answered once released, as over a slow
     /// link: whether the machine syncs isn't known meanwhile.
     SharedReads,
+    /// The answers to `rho/shared/get`, read as it is asked: late, they are
+    /// from before what changed meanwhile.
+    SharedReadAnswers,
+    /// `rho/shared/start`, carried out and answered once released.
+    SharedStarts,
     /// `rho/shared/set`, carried out and answered once released, as by a
     /// daemon slow to get to it.
     SharedWrites,

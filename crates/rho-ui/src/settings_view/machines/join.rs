@@ -213,8 +213,8 @@ pub(super) fn machine_row(
             .outline()
             .small()
             .label("Use pairing code")
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, SettingsView::pair_bridge_machine);
             })
             .into_any_element(),
     });

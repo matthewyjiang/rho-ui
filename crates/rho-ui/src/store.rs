@@ -103,6 +103,11 @@ const ADDED: &str = "
         data BLOB NOT NULL,
         UNIQUE (owner, place)
     ) STRICT;
+    -- What was entered on the surfaces of each session and not sent, as JSON.
+    CREATE TABLE IF NOT EXISTS unsent_inputs (
+        owner TEXT NOT NULL UNIQUE,
+        inputs TEXT NOT NULL
+    ) STRICT;
 
     -- What was typed in each file and not saved, over which version of it,
     -- and how that ends its lines; see crate::unsaved_files.
@@ -461,6 +466,32 @@ impl StateDb {
         .pop()
     }
 
+    /// The value `connection`'s database keeps at `key`, for `rho-ui serve`.
+    #[cfg(unix)]
+    pub(crate) fn kept(connection: &Connection, key: Key) -> rusqlite::Result<Option<String>> {
+        use rusqlite::OptionalExtension as _;
+
+        let sql = "SELECT value FROM kv WHERE key = ?1";
+        let row = connection.query_row(sql, [key.name()], |row| row.get(0));
+        row.optional()
+    }
+
+    /// Keeps `value` at `key` in `connection`'s database unless it has one,
+    /// and returns the one it has: for `rho-ui serve`, beside a desktop app.
+    #[cfg(unix)]
+    pub(crate) fn keep_first(
+        connection: &Connection,
+        key: Key,
+        value: &str,
+    ) -> rusqlite::Result<String> {
+        connection.execute(
+            "INSERT OR IGNORE INTO kv (key, value) VALUES (?1, ?2)",
+            (key.name(), value),
+        )?;
+        let kept = Self::kept(connection, key)?;
+        Ok(kept.unwrap_or_else(|| value.to_owned()))
+    }
+
     pub(crate) fn set(&self, key: Key, value: &str) {
         self.execute(
             "INSERT OR REPLACE INTO kv (key, value) VALUES (?1, ?2)",
@@ -543,16 +574,21 @@ const SHARED: &[&str] = &[
 /// The tables of what the user hasn't sent, whose rows an [`image`] has only
 /// if asked for: a tab's own, never `rho-ui serve`'s.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const UNSENT: &[&str] = &["unsent", "unsent_attachments", "unsaved_files"];
+pub(crate) const UNSENT: &[&str] = &[
+    "unsent",
+    "unsent_attachments",
+    "unsent_inputs",
+    "unsaved_files",
+];
 
 /// [`UNSENT`] but for what is attached to messages, which can come to
 /// megabytes, and so the messages that are nothing else.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const UNSENT_TEXT: &[&str] = &["unsent", "unsaved_files"];
+pub(crate) const UNSENT_TEXT: &[&str] = &["unsent", "unsent_inputs", "unsaved_files"];
 
 /// [`UNSENT_TEXT`] but for the text typed in files.
 #[cfg(any(target_family = "wasm", test))]
-pub(crate) const UNSENT_MESSAGES: &[&str] = &["unsent"];
+pub(crate) const UNSENT_MESSAGES: &[&str] = &["unsent", "unsent_inputs"];
 
 /// `connection`'s database as one image, as SQLite serializes it, for
 /// [`StateDb::from_image`] to load: what `rho-ui serve` sends a browser, or
@@ -605,7 +641,7 @@ fn fill_image(connection: &mut Connection, unsent: &[&str]) -> rusqlite::Result<
             "INSERT INTO image.\"{name}\" SELECT * FROM main.\"{name}\""
         );
         if name == "unsent" && !unsent.contains(&"unsent_attachments") {
-            batch.push_str(" WHERE text <> ''");
+            batch.push_str(" WHERE text <> '' OR owner IN (SELECT owner FROM main.unsent_inputs)");
         }
         // Some tables are in the order their rows were added.
         if !without_rowid {
@@ -791,6 +827,8 @@ mod tests {
         INSERT INTO unsent_attachments VALUES
             ('draft/2', 0, 'text', 'secret name', x'00'),
             ('draft/1', 0, 'text', 'secret name', x'01');
+        INSERT INTO unsent_inputs VALUES
+            ('session/b', 'secret choice'), ('session/a', 'secret choice');
         INSERT INTO unsaved_files VALUES
             ('local', '/b', '/', 'v1', 0, 'lf', 'secret file'),
             ('local', '/a', '/', 'v1', 0, 'lf', 'secret file');

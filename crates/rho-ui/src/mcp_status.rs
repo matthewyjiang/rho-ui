@@ -45,8 +45,7 @@ use rho_ui_core::{
 
 use crate::auths::Auths;
 use crate::code_spans;
-use crate::design::ghost_on_secondary;
-use crate::design::{space, TOOL};
+use crate::design::{ghost_on_secondary, space, Touch as _, TOOL};
 use crate::machines::MachineId;
 use crate::mcp_sign_in;
 use crate::menus::fit_popover;
@@ -665,6 +664,7 @@ impl Render for McpStatus {
                 Button::new("mcp-status-button")
                     .custom(ghost_on_secondary(cx))
                     .xsmall()
+                    .touch_area(window)
                     .icon(Icon::new(Lucide::Plug).text_color(color))
                     .accessibility_label(summary.clone())
                     .tooltip(summary),

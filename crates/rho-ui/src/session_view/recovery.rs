@@ -8,15 +8,17 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{alert::Alert, button::Button, v_flex, Sizable as _};
 use gpui_kit::{
-    div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    div, AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{CutShort, Prompt, Recovery, RunState, Runtime, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
+use crate::auths::AwsSignIns;
 use crate::design::{space, TOOL};
 use crate::session_settings::{way_on, Availability, InstallNotice};
+use crate::sign_in::SignInSlot;
 
 /// What Continue sends.
 const CONTINUE: &str = "Continue";
@@ -30,6 +32,15 @@ enum SignIn {
     Done,
     /// It was signed in, perhaps before a turn that failed elsewhere.
     Unclear,
+}
+
+/// The last turn, which failed for want of a sign-in.
+pub(super) struct Unauthenticated {
+    turn: Option<TurnId>,
+    /// The auth profile it ran on, which the session may switch from.
+    auth: Option<String>,
+    /// The AWS sign-ins there had been when it was first heard of.
+    aws_sign_ins: AwsSignIns,
 }
 
 /// The failed turn whose runtime was checked for an install that helps.
@@ -47,6 +58,7 @@ impl SessionView {
         if let Some((_, SignIn::Needed)) = self.failed_agent(cx) {
             self.signed_out_turn = self.session.ended_turn().cloned();
         }
+        self.note_unauthenticated(cx);
         let runtime = self.settings.read(cx).runtime();
         if !matches!(self.session.state(), RunState::Failed(_)) || runtime.external().is_none() {
             self.failed_turn = None;
@@ -68,6 +80,36 @@ impl SessionView {
             _redraw: cx.observe(&notice, |_, _, cx| cx.notify()),
             notice,
         });
+    }
+
+    /// Notes the AWS sign-ins of when the last turn is first seen to have
+    /// failed for want of a sign-in, however it was heard of.
+    fn note_unauthenticated(&mut self, cx: &App) {
+        if !matches!(self.session.state(), RunState::Unauthenticated(_)) {
+            self.unauthenticated = None;
+            return;
+        }
+        let turn = self.session.ended_turn();
+        let noted = self.unauthenticated.as_ref();
+        if noted.is_some_and(|noted| noted.turn.as_ref() == turn) {
+            return;
+        }
+        if let Some((auths, machine)) = self.sign_in.as_ref().map(SignInSlot::auths) {
+            self.unauthenticated = Some(Unauthenticated {
+                turn: turn.cloned(),
+                auth: self.session.auth().map(str::to_owned),
+                aws_sign_ins: auths.read(cx).aws_sign_ins(machine),
+            });
+        }
+    }
+
+    /// The sign-in the session's model needs, while it needs one.
+    pub(super) fn sign_in_card(&self, cx: &App) -> Option<AnyElement> {
+        let auth = self.session.auth();
+        let failed = self.unauthenticated.as_ref();
+        let failed = failed.filter(|failed| failed.auth.as_deref() == auth);
+        let sign_ins = failed.map(|failed| failed.aws_sign_ins);
+        self.sign_in.as_ref()?.card(auth, sign_ins, cx)
     }
 
     /// Why the last turn failed, if it did, with the button to go on.

@@ -9,15 +9,19 @@ use gpui_kit::component::{
     menu::{PopupMenu, PopupMenuItem},
     Icon, IconName, Selectable as _,
 };
-use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
+use gpui_kit::{Anchor, FocusHandle, WeakEntity};
 use rho_ui_core::{
-    session_list::{Naming, TreePr, Urgency},
+    session_list::{Check, Naming, Note, TreePr, Urgency},
     set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+    SessionPullRequests,
 };
 
-use super::{header::full_name, rows::RowKeys, *};
+use super::{
+    header::full_name,
+    rows::{self, Row as ListRow, RowKeys},
+    *,
+};
 use crate::{
-    design::{CHROME, TOOL},
     machines::MachineId,
     menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
@@ -25,7 +29,7 @@ use crate::{
     session_list::{Row, Status},
 };
 
-pub(super) struct Overview {
+pub(super) struct ListPage {
     search: Entity<InputState>,
     _events: Subscription,
     pub(super) filters: Filters,
@@ -33,12 +37,17 @@ pub(super) struct Overview {
     pub(super) page: PageScroll,
     pub(super) keys: RowKeys,
     /// The folds the user opened.
-    open: HashSet<Fold>,
+    open: HashSet<ListFold>,
+    /// Whether the search shows: once the list was longer than the panel, and
+    /// from then on, so it doesn't go while the user types in it.
+    has_search: bool,
+    /// The PR Back came from, whose row the keyboard goes to.
+    came_from: Option<PrKey>,
 }
 
 /// What a list or board over several sessions folds into a line.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Fold {
+pub(super) enum ListFold {
     /// The drafts that nothing blocks.
     Drafts,
     /// Those whose summary couldn't be read.
@@ -46,6 +55,8 @@ pub(super) enum Fold {
     /// The merged and closed ones of a workstream, by the session that
     /// heads it, or of all.
     Ended(SessionKey),
+    /// Those of a lead's list that only folders have.
+    EndedInFolder,
     /// A board's lane.
     Lane(StatusGroup),
 }
@@ -114,8 +125,8 @@ impl Filters {
             let view = view.clone();
             PopupMenuItem::new(label).on_click(move |_, _, cx| {
                 let _ = view.update(cx, |this, cx| {
-                    if let Some(overview) = &mut this.overview {
-                        overview.filters = next;
+                    if let Some(pr_list) = &mut this.pr_list {
+                        pr_list.filters = next;
                         cx.notify();
                     }
                 });
@@ -161,13 +172,25 @@ impl Filters {
     }
 }
 
-impl Overview {
-    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
-        window.focus(&self.search.focus_handle(cx), cx);
+impl ListPage {
+    /// Gives the keyboard to `pr`'s row, once the list shows, or to the page
+    /// if it has none.
+    pub(super) fn return_from(&mut self, pr: &PullRequestId) {
+        self.came_from = Some(PrKey::of(pr));
+    }
+
+    /// Follows [`Self::return_from`], once the rows are made.
+    fn return_keyboard(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(pr) = self.came_from.take() {
+            match self.keys.listed(&pr) {
+                Some(row) => window.focus(&row, cx),
+                None => self.page.focus(window, cx),
+            }
+        }
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, PullRequestSurface>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a linked PR"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a PR"));
         let events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -181,6 +204,8 @@ impl Overview {
             page: PageScroll::new(cx.entity_id(), cx),
             keys: RowKeys::default(),
             open: HashSet::new(),
+            has_search: false,
+            came_from: None,
         }
     }
 
@@ -189,139 +214,187 @@ impl Overview {
         self.search.read(cx).value().trim().to_lowercase()
     }
 
-    pub(super) fn is_open(&self, fold: &Fold) -> bool {
+    pub(super) fn is_open(&self, fold: &ListFold) -> bool {
         self.open.contains(fold)
     }
 
-    pub(super) fn toggle(&mut self, fold: &Fold) {
+    pub(super) fn toggle(&mut self, fold: &ListFold) {
         if !self.open.remove(fold) {
             self.open.insert(fold.clone());
         }
     }
 
+    /// How many of `found` are open, over the search, and one button for the
+    /// rest: the filters, the board and linking, if `reading` allows it.
     fn controls(
         &self,
-        agent: AgentLinks,
+        found: &Found,
+        reading: &Reading<'_>,
+        inset: Rems,
         cx: &Context<'_, PullRequestSurface>,
     ) -> impl IntoElement {
-        let filters = self.filters;
+        let (filters, board, agent) = (self.filters, self.board, found.agent);
         let view = cx.weak_entity();
+        let links = reading.seen.asks();
         let active = filters != Filters::default();
         let label = if active {
-            "Filter pull requests (active)"
+            "Filter and more (filtered)"
         } else {
-            "Filter pull requests"
+            "Filter and more"
         };
-        let (icon, switch) = if self.board {
-            (Lucide::LayoutList, "Switch to list view")
-        } else {
-            (Lucide::Columns2, "Switch to board view")
-        };
-        h_flex()
-            .px_3()
-            .py_2()
-            .gap_1()
+        let more = Button::new("pr-more")
+            .ghost()
+            .with_size(TOOL)
+            .icon(Lucide::ListFilter)
+            .selected(active)
+            .accessibility_label(label)
+            .tooltip(label)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                let switched = view.clone();
+                let layout = if board {
+                    "Show as list"
+                } else {
+                    "Show as board"
+                };
+                let menu = filters.menu(menu, &view, agent, cx).separator().item(
+                    PopupMenuItem::new(layout).on_click(move |_, _, cx| {
+                        let _ = switched.update(cx, |this, cx| {
+                            if let Some(pr_list) = &mut this.pr_list {
+                                pr_list.board = !board;
+                                cx.notify();
+                            }
+                        });
+                    }),
+                );
+                if !links {
+                    return menu;
+                }
+                let linked = view.clone();
+                menu.item(PopupMenuItem::new("Link a pull request").on_click(
+                    move |_, window, cx| {
+                        let _ = linked.update(cx, |this, cx| this.start_linking(window, cx));
+                    },
+                ))
+            });
+        v_flex()
             .flex_shrink_0()
             .child(
-                div()
-                    .id("pr-search")
-                    .test_support()
-                    .flex_1()
-                    .min_w_0()
-                    .mr_1()
-                    .child(
+                h_flex()
+                    .h_10()
+                    .pl(inset)
+                    // Its icon ends 5 px before the button does.
+                    .pr(rems(inset.0 - 0.3125))
+                    .child(div().flex_1().children(
+                        (found.open > 0).then(|| quiet(format!("{} open", found.open), cx)),
+                    ))
+                    .child(more),
+            )
+            .when(self.has_search, |this| {
+                this.child(
+                    div().id("pr-search").test_support().px(inset).pb_2().child(
                         Input::new(&self.search)
-                            .aria_label("Find a linked PR")
+                            .aria_label("Find a PR")
                             .small()
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
                     ),
-            )
-            .child(
-                Button::new("pr-filter")
-                    .ghost()
-                    .with_size(CHROME)
-                    .icon(Lucide::ListFilter)
-                    .selected(active)
-                    .accessibility_label(label)
-                    .tooltip(label)
-                    .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
-                        filters.menu(menu, &view, agent, cx)
-                    }),
-            )
-            .child(
-                Button::new("pr-layout")
-                    .ghost()
-                    .with_size(CHROME)
-                    .icon(icon)
-                    .accessibility_label(switch)
-                    .tooltip(switch)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(overview) = &mut this.overview {
-                            overview.board = !overview.board;
+                )
+            })
+    }
+
+    /// `list`, which has the search show once it is longer than its page.
+    fn finds_when_long(&self, list: Div, cx: &Context<'_, PullRequestSurface>) -> Div {
+        let (scroll, view) = (self.page.scroll.clone(), cx.weak_entity());
+        // After the page, whose layout tells.
+        list.on_prepaint(move |_, window, _| {
+            if scroll.max_offset().y > Pixels::ZERO {
+                window.on_next_frame(move |_, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        if let Some(pr_list) = &mut this.pr_list {
+                            pr_list.has_search = true;
                             cx.notify();
                         }
-                    })),
-            )
+                    });
+                });
+            }
+        })
     }
 }
 
 impl PullRequestSurface {
-    pub(super) fn overview(
+    pub(super) fn list_page(
         &mut self,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        let mut overview = self
-            .overview
+        let mut pr_list = self
+            .pr_list
             .take()
-            .unwrap_or_else(|| Overview::new(window, cx));
-        overview.keys.follow(window);
-        let top = overview.page.back_to_top(window, cx);
-        let query = overview.query(cx);
+            .unwrap_or_else(|| ListPage::new(window, cx));
+        pr_list.keys.follow(window);
+        let top = pr_list.page.back_to_top(window, cx);
+        let query = pr_list.query(cx);
         let prs = self.prs.read(cx);
-        let reading = prs.reading(&Shown {
-            session: self.session.clone(),
-            which: Which::Branch,
-        });
+        let reading = prs.listing(&self.session);
+        let set = prs.of(&self.session);
         let tree = self.tree(cx);
-        let (agent, list) = if tree.is_lone() {
-            self.own_list(&overview, &query, cx)
+        // A folder's pull requests are listed as a tree's: most pressing
+        // first, each naming its repository, with those that ended folded.
+        let found = if tree.is_lone() && !holds_repos(set) {
+            self.own_list(&pr_list, &query, window, cx)
         } else {
-            self.tree_list(&overview, &tree, &query, cx)
+            self.tree_list(&pr_list, &tree, &query, window, cx)
         };
-        let content = match list {
-            Listed::Rows(list) => overview
-                .page
-                .page(div().id("pr-results").test_support().child(list), top)
-                .into_any_element(),
+        let inset = self.inset(cx);
+        let links = reading.seen.asks();
+        let is_empty = matches!(found.list, Listed::Nothing(Nothing::Unlinked, _));
+        let controls = (!is_empty).then(|| {
+            pr_list
+                .controls(&found, &reading, inset, cx)
+                .into_any_element()
+        });
+        let decides = !pr_list.has_search && !found.is_loading;
+        let content = match found.list {
+            Listed::Rows(list) => {
+                let results = div().id("pr-results").test_support().child(list);
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(pr_list.page.page(results, top))
+                    .when(decides, |this| pr_list.finds_when_long(this, cx))
+                    .into_any_element()
+            }
             Listed::Nothing(why, missing) => v_flex()
                 .flex_1()
-                .child(empty(why, &reading, &self.session.machine, cx))
+                .child(empty(
+                    why,
+                    set,
+                    &reading,
+                    &self.session.machine,
+                    (is_empty && links).then(|| link_button(cx)),
+                    cx,
+                ))
                 .children(missing)
                 .into_any_element(),
         };
-        let view = v_flex()
+        let trouble = reading.trouble.map(|why| {
+            div()
+                .px(inset)
+                .pt_2()
+                .child(Alert::warning("trouble", why).small())
+        });
+        let view = self
+            .measured(v_flex(), cx)
             .id("pr-overview")
             .test_support()
             .size_full()
-            .child(overview.controls(agent, cx))
+            .children(controls)
             .children(self.link_form(cx))
-            .when_some(reading.trouble, |this, why| {
-                this.child(Alert::warning("trouble", why).small())
-            })
+            .children(trouble)
             .child(content)
-            .when(reading.seen.asks(), |this| {
-                this.child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .px_3()
-                        .py_2()
-                        .child(link_button(cx)),
-                )
-            })
             .into_any_element();
-        self.overview = Some(overview);
+        pr_list.return_keyboard(window, cx);
+        self.pr_list = Some(pr_list);
         view
     }
 
@@ -329,10 +402,11 @@ impl PullRequestSurface {
     /// them.
     fn own_list(
         &self,
-        overview: &Overview,
+        pr_list: &ListPage,
         query: &str,
+        window: &Window,
         cx: &Context<'_, Self>,
-    ) -> (AgentLinks, Listed) {
+    ) -> Found {
         let set = self.prs.read(cx).of(&self.session);
         let mut prs: Vec<_> = set
             .into_iter()
@@ -341,34 +415,75 @@ impl PullRequestSurface {
             .collect();
         let list = self.sidebar.read(cx).list();
         let work = list.row(&self.session).map(Work::of);
-        let agent = AgentLinks::of(prs.iter().filter_map(|pr| pr.link));
-        let count = prs.len();
-        prs.retain(|pr| overview.shows(pr, query, || work));
-        let row = |pr: &TreePr<'_>| {
-            let row = PrRow {
-                pr: *pr,
-                session: &self.session,
-                naming: Naming::Full,
-                whose: None,
-                shape: Shape::Row,
-                focus: None,
-            };
-            card(&row, &self.under_way, cx)
-        };
+        let all = prs.clone();
+        prs.retain(|pr| pr_list.shows(pr, query, || work));
         let list = if prs.is_empty() {
-            Listed::Nothing(Nothing::of(count), None)
-        } else if overview.board {
+            Listed::Nothing(Nothing::of(all.len()), None)
+        } else if pr_list.board {
             let header = |_, _, line: Div| (line.px_1().into_any_element(), true);
-            Listed::Rows(board(&prs, row, header, cx))
+            let card = |pr: &TreePr<'_>| {
+                let row = self.own_row(*pr, Shape::Card, pr_list, cx);
+                card(&row, &self.under_way, cx)
+            };
+            Listed::Rows(board(&prs, card, header, self.inset(cx), cx))
         } else {
+            let rows = prs
+                .iter()
+                .map(|pr| self.own_row(*pr, Shape::Row, pr_list, cx))
+                .collect();
             Listed::Rows(
-                v_flex()
-                    .px_2()
-                    .children(prs.iter().map(row))
+                div()
+                    .px(row_inset(self.inset(cx)))
+                    .pb_3()
+                    .child(self.rows(rows, pr_list, window, cx))
                     .into_any_element(),
             )
         };
-        (agent, list)
+        Found::new(&all, list)
+    }
+
+    /// `pr`, one of the panel's session's.
+    fn own_row<'a>(
+        &'a self,
+        pr: TreePr<'a>,
+        shape: Shape,
+        pr_list: &ListPage,
+        cx: &App,
+    ) -> PrRow<'a> {
+        PrRow {
+            pr,
+            session: &self.session,
+            naming: Naming::Full,
+            whose: None,
+            shape,
+            focus: pr_list.keys.of(PrKey::of(pr.id), cx),
+        }
+    }
+
+    /// `rows` of the list, of which only those in view are laid out where
+    /// their heights are known without.
+    pub(super) fn rows(
+        &self,
+        rows: Vec<PrRow<'_>>,
+        pr_list: &ListPage,
+        window: &Window,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        // Those that say why they couldn't be read are of any height.
+        let is_even = rows.iter().all(|row| row.pr.summary.is_some());
+        let drawn = rows.into_iter().map(|row| ListRow {
+            title: title(&row.pr).to_owned().into(),
+            element: card(&row, &self.under_way, cx).into_any_element(),
+            focus: row.focus,
+        });
+        if is_even {
+            let scroll = &pr_list.page.scroll;
+            let rows = pr_list.keys.rows(drawn.collect(), scroll, window);
+            return rows.into_any_element();
+        }
+        v_flex()
+            .children(drawn.map(|row| row.element))
+            .into_any_element()
     }
 
     /// Has the daemon of `session` read its linked PR `id`, whose summary
@@ -391,12 +506,46 @@ impl PullRequestSurface {
         let land = move |this: &mut Self, _, _: &mut Window, _: &mut Context<'_, Self>| {
             this.pr_mut(&of).retrying = false;
         };
-        Self::follow(id, failed, read, land, window, cx);
+        Self::follow(id, None, failed, read, land, window, cx);
         cx.notify();
     }
 }
 
-/// What the overview lists, under its search.
+/// The space at the sides of the rows, which pad themselves by 8 px for
+/// their fill on hover, where the rest has `inset`.
+pub(super) fn row_inset(inset: Rems) -> Rems {
+    rems(inset.0 - 0.5)
+}
+
+/// The PRs a list is of, and those it lists.
+pub(super) struct Found {
+    agent: AgentLinks,
+    /// How many are open, drafts too, whether they are listed or not.
+    open: usize,
+    /// Whether the summaries of some are on their way.
+    is_loading: bool,
+    list: Listed,
+}
+
+impl Found {
+    /// `list`, of `all`.
+    pub(super) fn new(all: &[TreePr<'_>], list: Listed) -> Self {
+        let is_open = |pr: &&TreePr<'_>| {
+            matches!(
+                group(pr),
+                Some(PullRequestState::Open | PullRequestState::Draft)
+            )
+        };
+        Self {
+            agent: AgentLinks::of(all.iter().filter_map(|pr| pr.link)),
+            open: all.iter().filter(is_open).count(),
+            is_loading: (all.iter()).any(|pr| pr.standing.urgency == Urgency::Loading),
+            list,
+        }
+    }
+}
+
+/// What the list lists, under its controls.
 pub(super) enum Listed {
     Rows(AnyElement),
     /// Nothing, and the line that says what isn't listed.
@@ -423,7 +572,7 @@ impl Nothing {
     }
 }
 
-impl Overview {
+impl ListPage {
     /// Whether `pr` matches the search for `query` and the filters, where
     /// its session's work stands at `work`.
     pub(super) fn shows(
@@ -447,13 +596,13 @@ impl Overview {
 /// Whether an agent links any of the PRs, for which there is a working
 /// status to filter by.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum AgentLinks {
+enum AgentLinks {
     Any,
     Absent,
 }
 
 impl AgentLinks {
-    pub(super) fn of<'a>(mut links: impl Iterator<Item = &'a LinkedPullRequest>) -> Self {
+    fn of<'a>(mut links: impl Iterator<Item = &'a LinkedPullRequest>) -> Self {
         if links.any(agent_link) {
             Self::Any
         } else {
@@ -482,7 +631,7 @@ fn title<'a>(pr: &TreePr<'a>) -> &'a str {
 
 /// Whether reading a link again may end `trouble`: not a pause, which ends
 /// by itself, nor one a newer rho sends.
-fn retry_helps(trouble: &PullRequestTrouble) -> bool {
+pub(super) fn retry_helps(trouble: &PullRequestTrouble) -> bool {
     matches!(
         trouble,
         PullRequestTrouble::NotInstalled
@@ -496,10 +645,10 @@ fn retry_helps(trouble: &PullRequestTrouble) -> bool {
 /// How a PR's row is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Shape {
-    /// Its state, name, note and session on one line.
+    /// Beside its state's icon, with its note, name and session on one line.
     Row,
     /// In a lane that says its state, too narrow for all that: its session
-    /// has a line of its own, and its note wraps.
+    /// has a line of its own.
     Card,
 }
 
@@ -512,8 +661,7 @@ pub(super) struct PrRow<'a> {
     /// The session or workstream it is of, where that isn't clear.
     pub(super) whose: Option<SharedString>,
     pub(super) shape: Shape,
-    /// Its keyboard focus, where the list keeps it.
-    pub(super) focus: Option<FocusHandle>,
+    pub(super) focus: FocusHandle,
 }
 
 /// Has a row's PR read again.
@@ -535,14 +683,15 @@ fn retry_button(
         }))
 }
 
-/// A row's state, name and `note`.
-fn state_line(
+/// What a row says under its title: its `note`, its name and, where there is
+/// room, whose it is.
+fn under_title(
     row: &PrRow<'_>,
-    note: Option<(&'static str, Lucide, gpui_kit::Hsla)>,
+    note: Option<(&'static str, Lucide, Hsla)>,
+    whose: Option<SharedString>,
     cx: &App,
 ) -> Div {
-    let PrRow { pr, shape, .. } = *row;
-    let (_, icon, color) = look(group(&pr), cx);
+    let pr = row.pr;
     let is_stale = pr.summary.is_some() && pr.link.is_some_and(|link| link.trouble.is_some());
     let name = match row.naming {
         Naming::Number => format!("#{}", pr.id.number),
@@ -550,42 +699,48 @@ fn state_line(
         Naming::Full => full_name(pr.id),
     };
     h_flex()
-        .gap_1()
+        .w_full()
+        .min_w_0()
+        .gap_x_3()
         .text_xs()
         .text_color(cx.theme().muted_foreground)
-        .map(|this| match shape {
-            Shape::Row => {
-                this.child(Icon::new(icon).small().text_color(color).flex_shrink_0())
-                    .child(
-                        div()
-                            .min_w_0()
-                            // Beside a session's name, that one gives way.
-                            .when(row.naming != Naming::Full, gpui_kit::Styled::flex_shrink_0)
-                            .truncate()
-                            .child(name),
-                    )
-            }
-            Shape::Card => this
-                .flex_wrap()
-                .gap_x_2()
-                .child(div().min_w_0().truncate().child(name)),
+        .when(row.shape == Shape::Card, gpui_kit::Styled::flex_wrap)
+        .children(
+            note.map(|(words, _, color)| div().flex_shrink_0().text_color(color).child(words)),
+        )
+        .child(
+            div()
+                .min_w_0()
+                // Beside a session's name, that one gives way.
+                .when(row.naming != Naming::Full, gpui_kit::Styled::flex_shrink_0)
+                .truncate()
+                .child(name),
+        )
+        .when(is_stale, |this| {
+            this.child(div().flex_shrink_0().child("Stale"))
         })
-        .when_some(note, |this, (words, icon, color)| {
-            this.when(shape == Shape::Row, |this| this.child("·"))
-                .child(
-                    h_flex()
-                        .flex_shrink_0()
-                        .gap_1()
-                        .text_color(color)
-                        .child(Icon::new(icon).xsmall())
-                        .child(words),
-                )
-        })
-        .when(is_stale, |this| this.child("· Stale"))
+        .children(whose.map(|whose| div().min_w_0().truncate().child(whose)))
 }
 
-/// A PR's row, which opens it: its title, state, name and note. One whose
-/// summary couldn't be read says why, beside Retry where that may help.
+/// What a PR's row says in full, with whose it is on a line of its own.
+fn label(row: &PrRow<'_>, state: &str, note: Option<&str>, why: Option<&str>) -> String {
+    let pr = &row.pr;
+    let mut label = format!("{}  {} · {state}", full_name(pr.id), title(pr));
+    for words in note.into_iter().chain(why) {
+        label.push_str(" · ");
+        label.push_str(words);
+    }
+    if let Some(whose) = &row.whose {
+        label.push('\n');
+        label.push_str(whose);
+    }
+    label
+}
+
+/// A PR's row, which opens it: its title, on two lines if it needs them, over
+/// its note and name. Checks that passed go unsaid. One whose summary couldn't
+/// be read says why, over Retry where that may help: beside it, a narrow
+/// panel would leave the reason a word or two a line.
 pub(super) fn card(
     row: &PrRow<'_>,
     under_way: &HashMap<PrKey, PrState>,
@@ -597,26 +752,16 @@ pub(super) fn card(
         pr, session, shape, ..
     } = *row;
     let id = pr.id.clone();
-    let (state, ..) = look(group(&pr), cx);
+    let (state, icon, color) = look(group(&pr), cx);
     let title = title(&pr);
     let trouble = pr.link.and_then(|link| link.trouble.as_ref());
     let why = pr
         .link
         .and_then(|link| link_trouble(link, &session.machine));
-    let note = pr.standing.note.map(|note| note_shown(note, theme));
-    let mut label = format!("{}  {title} · {state}", full_name(&id));
-    if let Some((words, ..)) = note {
-        label.push_str(" · ");
-        label.push_str(words);
-    }
-    if let Some(why) = &why {
-        label.push_str(" · ");
-        label.push_str(why);
-    }
-    if let Some(whose) = &row.whose {
-        label.push('\n');
-        label.push_str(whose);
-    }
+    let note = (pr.standing.note)
+        .filter(|note| *note != Note::Checks(Check::Passed))
+        .map(|note| note_shown(note, theme));
+    let label = label(row, state, note.map(|(words, ..)| words), why.as_deref());
     let unread = why.filter(|_| pr.summary.is_none());
     let retry = trouble
         .filter(|_| unread.is_some())
@@ -627,54 +772,77 @@ pub(super) fn card(
         Shape::Row => (whose, None),
         Shape::Card => (None, whose),
     };
-    let line = state_line(row, note, cx).when_some(beside, |this, whose| {
-        this.w_full()
-            .min_w_0()
-            .child("·")
-            .child(div().min_w_0().truncate().child(whose))
-    });
     let under = under.map(|whose| div().truncate().text_xs().text_color(muted).child(whose));
+    let text = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            // Cut at one line, titles lose what they are about.
+            div()
+                .w_full()
+                .text_size(rows::TITLE_SIZE)
+                .line_height(rows::TITLE_LINE)
+                .text_left()
+                .whitespace_normal()
+                .line_clamp(2)
+                .text_ellipsis()
+                .child(title.to_owned()),
+        )
+        .children(under)
+        .child(under_title(row, note, beside, cx))
+        .when_some(unread, |this, why| {
+            this.child(
+                div()
+                    .w_full()
+                    .whitespace_normal()
+                    .text_left()
+                    .text_xs()
+                    .text_color(muted)
+                    .child(why),
+            )
+        });
+    let icon = (shape == Shape::Row).then(|| {
+        h_flex()
+            .flex_shrink_0()
+            .w(rows::ICON)
+            .h(rows::TITLE_LINE)
+            .child(Icon::new(icon).small().text_color(color))
+    });
     let open = Button::new(SharedString::from(format!("pr-{}/{id}", id.host)))
         .ghost()
         .h_auto()
-        .flex_1()
+        .w_full()
         .min_w_0()
         .px_2()
-        .py_2()
+        .py_2p5()
         .rounded(theme.radius)
-        .when_some(row.focus.as_ref(), Button::track_focus)
+        .track_focus(&row.focus)
         .accessibility_label(label.replace('\n', " · "))
         .tooltip(label)
         .child(
-            v_flex()
+            h_flex()
                 .w_full()
                 .min_w_0()
-                .gap_1()
-                .child(div().text_sm().truncate().child(title.to_owned()))
-                .children(under)
-                .child(line)
-                .when_some(unread, |this, why| {
-                    this.child(
-                        div()
-                            .w_full()
-                            .whitespace_normal()
-                            .text_left()
-                            .text_xs()
-                            .text_color(muted)
-                            .child(why),
-                    )
-                }),
+                .items_start()
+                .gap(rows::AFTER_ICON)
+                .children(icon)
+                .child(text),
         )
         .on_click(cx.listener({
             let session = session.clone();
             move |this, _, _, cx| this.pick_of(&session, &id, cx)
         }));
-    h_flex()
+    // Under the text, past the icon a row has.
+    let before_text = match shape {
+        Shape::Row => rems(0.5 + rows::ICON.0 + rows::AFTER_ICON.0),
+        Shape::Card => rems(0.5),
+    };
+    v_flex()
         .w_full()
-        .gap(space::SIBLING)
         .rounded(theme.radius)
         .child(open)
-        .children(retry.map(|retry| div().flex_shrink_0().pr_2().child(retry)))
+        .children(retry.map(|retry| h_flex().pl(before_text).pb_2p5().child(retry)))
 }
 
 /// A board of `prs`, each drawn by `card`: a lane for each state one is
@@ -684,6 +852,7 @@ pub(super) fn board(
     prs: &[TreePr<'_>],
     card: impl Fn(&TreePr<'_>) -> Div,
     header: impl Fn(StatusGroup, usize, Div) -> (AnyElement, bool),
+    inset: Rems,
     cx: &App,
 ) -> AnyElement {
     let theme = cx.theme();
@@ -718,17 +887,26 @@ pub(super) fn board(
         .test_support()
         .flex_wrap()
         .items_stretch()
-        .px_3()
+        .px(inset)
         .pb_3()
         .gap_3()
         .children(lanes)
         .into_any_element()
 }
 
+/// Whether a session with `set` works in a folder that holds repositories.
+fn holds_repos(set: Option<&SessionPullRequests>) -> bool {
+    set.is_some_and(|set| !set.repos.is_empty())
+}
+
+/// What shows in place of rows, for `why`, in the panel of a session with
+/// `set`.
 fn empty(
     why: Nothing,
+    set: Option<&SessionPullRequests>,
     reading: &crate::pull_requests::Reading<'_>,
     machine: &MachineId,
+    link: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
     let unlinked = why == Nothing::Unlinked;
@@ -741,6 +919,10 @@ fn empty(
                 ("pr-unavailable", "Pull requests unavailable".into())
             }
             Seen::Looking => ("pr-looking", "Looking for a pull request…".into()),
+            Seen::Pr(_) | Seen::Nothing(_) if holds_repos(set) => (
+                "pr-empty",
+                "No pull requests on the branches of this folder's repositories.".into(),
+            ),
             Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", "No linked pull requests".into()),
         }
     } else {
@@ -756,9 +938,12 @@ fn empty(
         .gap_2()
         .px_3()
         .text_sm()
+        // Its sentence takes two lines.
+        .when(holds_repos(set), gpui_kit::Styled::text_center)
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)
         .children(update)
+        .children(link)
         .into_any_element()
 }

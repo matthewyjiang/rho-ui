@@ -205,8 +205,6 @@ fn replayed_cards_keep_their_times_and_fold_by_urgency() {
     });
 
     ui.click("pr-back");
-    ui.act(|window, cx| window.input("missing", cx));
-    ui.wait_for_label("pr-no-match", "No matching pull requests");
     check_childs_chip(&mut ui);
     check_narrow_rail(&mut ui);
 }

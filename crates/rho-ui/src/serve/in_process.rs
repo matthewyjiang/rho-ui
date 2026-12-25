@@ -1,32 +1,48 @@
-//! `rho-ui serve` in a test's own process, for the app in a headless window
-//! to reach as a page does. A test cuts it off, as a network that goes does.
+//! `rho-ui serve` in a test's own process, for a page or the app in a
+//! headless window to reach, with folders of its own and a keychain in
+//! memory. A test cuts it off, as a network that goes does.
 
 use std::{
     io,
     net::{Shutdown, SocketAddr},
-    path::Path,
+    path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
 };
 
 use axum::serve::Listener;
-use rho_ui_core::ServerTarget;
-use tokio::net::{TcpListener, TcpStream};
+use rho_ui_core::{Keychain, ServerTarget};
+use tokio::{
+    io::{join, Join},
+    net::{
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+        TcpListener, TcpStream,
+    },
+};
 
 use super::{
     auth::{Entry, Token},
     files::Web,
-    router,
-    update::Updates,
+    router, state,
+    update::{Count, Updates},
 };
+
+/// The version its pages must be of.
+const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// A server that stops with the test. Its scripts run as this process's
 /// user, in their login shell.
 pub(crate) struct InProcess {
-    address: SocketAddr,
-    token: Arc<Token>,
+    /// The server, as its page reaches it.
+    pub(crate) target: ServerTarget,
+    origin: String,
+    pub(crate) keychain: Keychain,
+    /// Its settings file.
+    pub(crate) settings: PathBuf,
+    /// What its restart waits for.
+    pub(super) scripts: Count,
     way: Way,
     _runtime: tokio::runtime::Runtime,
-    _page: tempfile::TempDir,
+    _folder: tempfile::TempDir,
 }
 
 /// The way to the server, which a test cuts.
@@ -68,14 +84,17 @@ struct Listening {
 }
 
 impl Listener for Listening {
-    type Io = TcpStream;
+    /// Halves, as the write half's end tells the page that the server closed
+    /// it, though the way holds the connection too.
+    type Io = Join<OwnedReadHalf, OwnedWriteHalf>;
     type Addr = SocketAddr;
 
-    async fn accept(&mut self) -> (TcpStream, SocketAddr) {
+    async fn accept(&mut self) -> (Self::Io, SocketAddr) {
         loop {
             if let Ok((stream, from)) = self.listener.accept().await {
                 if let Ok(Some(stream)) = self.way.take(stream) {
-                    return (stream, from);
+                    let (read, write) = stream.into_split();
+                    return (join(read, write), from);
                 }
             }
         }
@@ -88,47 +107,72 @@ impl Listener for Listening {
 
 impl InProcess {
     pub(crate) fn start() -> Self {
-        let page = tempfile::tempdir().expect("a folder");
-        std::fs::write(page.path().join("index.html"), "").expect("a page");
-        let web = Web::dir(page.path().to_owned()).expect("a web build");
+        Self::on(None)
+    }
+
+    /// Another server of the same user, as another process: with the settings
+    /// and the keychain this one has.
+    pub(crate) fn beside(&self) -> Self {
+        Self::on(Some((
+            self.settings.clone(),
+            self.keychain.in_another_process(),
+        )))
+    }
+
+    fn on(others: Option<(PathBuf, Keychain)>) -> Self {
+        let folder = tempfile::tempdir().expect("a folder for the server");
+        std::fs::write(folder.path().join("index.html"), "").expect("a page");
+        let web = Web::dir(folder.path().to_owned()).expect("a web build");
+        let own = || (folder.path().join("settings"), Keychain::memory());
+        let (settings, keychain) = others.unwrap_or_else(own);
+        let shared = state::Shared::at(
+            &folder.path().join("state.sqlite3"),
+            Some(settings.clone()),
+            Arc::default(),
+        );
         let token = Arc::new(Token::new());
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(1)
-            .enable_all()
-            .build()
-            .expect("a runtime");
+        let entry = Entry {
+            token: Arc::clone(&token),
+            version: VERSION.to_owned(),
+        };
+        let (updates, _never) = Updates::start(None, None);
+        let scripts = updates.scripts.clone();
+        let runtime = super::runtime();
         let listener = runtime
             .block_on(TcpListener::bind("127.0.0.1:0"))
             .expect("a free port");
-        let address = listener.local_addr().expect("its address");
+        let origin = format!("http://{}", listener.local_addr().expect("its address"));
         let way = Way::default();
         let listening = Listening {
             listener,
             way: way.clone(),
         };
-        let shared = Err("the test shares no state".to_owned());
-        let version = env!("CARGO_PKG_VERSION").to_owned();
-        let entry = Entry {
-            token: Arc::clone(&token),
-            version,
-        };
-        let (updates, _) = Updates::start(None, None);
-        let routes = router(entry, web, shared, updates);
-        runtime.spawn(async move { axum::serve(listening, routes).await });
+        let kept = keychain.clone();
+        runtime.spawn(async move {
+            // The router starts tasks of its own.
+            let routes = router(entry, web, shared, updates, kept);
+            axum::serve(listening, routes).await
+        });
         Self {
-            address,
-            token,
+            target: ServerTarget::new(origin.as_str(), token.as_str(), VERSION),
+            origin,
+            keychain,
+            settings,
+            scripts,
             way,
             _runtime: runtime,
-            _page: page,
+            _folder: folder,
         }
     }
 
-    /// Its machine, whose `rho` is the program at `rho`.
-    pub(crate) fn target(&self, rho: &Path) -> ServerTarget {
-        let address = format!("http://{}", self.address);
-        ServerTarget::new(address, self.token.as_str(), env!("CARGO_PKG_VERSION"))
-            .with_rho(rho.display().to_string())
+    /// The server, as a page that holds `key` for its key reaches it.
+    pub(crate) fn as_held_by(&self, key: &str) -> ServerTarget {
+        ServerTarget::new(self.origin.as_str(), key, VERSION)
+    }
+
+    /// What its settings file says now.
+    pub(crate) fn text(&self) -> String {
+        std::fs::read_to_string(&self.settings).unwrap_or_default()
     }
 
     /// Ends every connection, and turns new ones away until

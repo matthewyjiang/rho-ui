@@ -30,6 +30,7 @@ struct Pictures {
     uint16_t width, height;
     Packet config; // The file's avcC record, of which `sps` and `pps` are parts.
     Packet sps, pps;
+    bool full_range; // Of the stored values. VideoToolbox must be asked to keep it.
     Host host;
 };
 

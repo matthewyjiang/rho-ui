@@ -17,7 +17,7 @@ use rho_ui_core::ListedTrigger;
 use super::{last_ran, next_runs, when, Ask, Standing, Triggers};
 use crate::{
     confirm::{Confirmation, Stakes},
-    design::{space, CHROME},
+    design::{space, Touch as _, CHROME},
     machines::{MachineId, SessionKey},
     menus::DropdownMenu as _,
     status_mark::{Mark, StatusMark},
@@ -40,6 +40,7 @@ pub(crate) fn title_button(
     triggers: &Entity<Triggers>,
     session: &SessionKey,
     step: Step,
+    window: &Window,
     cx: &App,
 ) -> Option<AnyElement> {
     let mut names = Vec::new();
@@ -74,6 +75,7 @@ pub(crate) fn title_button(
     let button = Button::new("title-triggers")
         .ghost()
         .with_size(CHROME)
+        .touch_area(window)
         .accessibility_label(format!("Triggers: {}", spoken.join("; ")))
         .child(content.when(!step.is_compact(), |content| {
             content.child(div().max_w(NAME_WIDTH).truncate().child(label))

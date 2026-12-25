@@ -42,15 +42,16 @@ use rho_protocol::{
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
     ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
     IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
-    ModelListParams, Notifications, ParseError, RemoteSessionSummary, ReplayWindow, RestartParams,
-    SessionAddress, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
-    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
-    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
-    SessionPromptParams, SessionRenameParams, SessionStartedInheritParams, SessionSteerParams,
-    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel,
-    SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
+    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
+    SessionAttachQuery, SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
+    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
+    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
+    SessionObserveQuery, SessionOwnedParams, SessionPromptParams, SessionRenameParams,
+    SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -60,7 +61,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::bridge::BridgeRefusal;
 #[cfg(not(target_family = "wasm"))]
-use crate::bridge::{self, BridgeTarget, Wire};
+use crate::bridge::{self, BridgeTarget, BridgeWire};
 #[cfg(local)]
 use crate::platform;
 #[cfg(ssh)]
@@ -78,7 +79,7 @@ use crate::{
     },
     prompt::{mebibytes, Prompt},
     runtime::{ModeUnsupported, OptionsListed, Runtime, RuntimeInfo},
-    server::{self, ServerTarget},
+    server::{self, LinkedTarget, ServerLink, ServerTarget},
     session::{
         Attached, Checkout, Cursor, ModelChange, SessionSetup, SessionUpdate, SteerId, TurnId,
         Worktree,
@@ -88,6 +89,7 @@ use crate::{
 
 mod agents;
 mod auth;
+mod bedrock;
 mod browser;
 mod cliproxyapi;
 mod commands;
@@ -133,11 +135,12 @@ mod usage;
 mod worktrees;
 
 pub use agents::AgentError;
+pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;
-pub use config_files::{HooksFileRead, TableRead};
-pub use devices::{DeviceError, PairedDevice};
+pub use config_files::{HooksFileRead, ProviderChange, TableRead};
+pub use devices::{DeviceError, KeyThere, PairedDevice};
 pub use forges::ForgeEditError;
 pub use history::HistoryError;
 pub use hook_trust::HookTrust;
@@ -203,6 +206,9 @@ pub enum DaemonTarget {
     /// The daemon of the default rho home on the machine of a `rho-ui serve`,
     /// as rho-ui's web build reaches it; see `server.rs`.
     Server(ServerTarget),
+    /// The daemon of a machine a `rho-ui serve` reaches over its bridge, by
+    /// the key that server keeps, as rho-ui's web build reaches it.
+    Linked(LinkedTarget),
 }
 
 impl DaemonTarget {
@@ -226,10 +232,10 @@ impl DaemonTarget {
 
     /// The `rho-ui serve` it goes through, if it does.
     pub fn server(&self) -> Option<&ServerTarget> {
-        match self {
-            Self::Server(server) => Some(server),
-            #[cfg(not(target_family = "wasm"))]
-            _ => None,
+        if let Self::Server(server) = self {
+            Some(server)
+        } else {
+            None
         }
     }
 }
@@ -326,6 +332,10 @@ pub enum DaemonError {
     /// The connection is gone.
     #[error("Rho closed the connection")]
     Closed,
+    /// No answer came within the caller's own limit
+    /// ([`Daemon::answering_within`]). It may still do what it was asked.
+    #[error("Rho didn't answer")]
+    NoAnswer,
     /// The daemon refused the handshake: it speaks another protocol
     /// version. Which side must change, and with
     /// [`VersionFix::RestartDaemon`] what restarting the daemon would cost;
@@ -348,10 +358,10 @@ pub(crate) const UNREADABLE: &str =
                           Update Rho UI.";
 
 impl DaemonError {
-    /// Whether the connection went before the daemon answered, so it may
-    /// have done what it was asked.
+    /// Whether the connection went, or the caller gave up, before the daemon
+    /// answered, so it may have done what it was asked.
     pub fn lost_answer(&self) -> bool {
-        matches!(self, Self::Closed | Self::Stopping(_))
+        matches!(self, Self::Closed | Self::Stopping(_) | Self::NoAnswer)
     }
 }
 
@@ -950,6 +960,8 @@ pub enum DaemonEvent {
         login: LoginId,
         /// Whether it succeeded, failed (and why) or was cancelled.
         outcome: LoginOutcome,
+        /// The provider's model lists the daemon then fetched.
+        refreshed: Vec<ModelListRefresh>,
     },
     /// The machine's triggers, by name, after any of them changed: sent
     /// once [`Daemon::triggers`] has read them.
@@ -1076,6 +1088,7 @@ impl DaemonEvents {
                     return Some(DaemonEvent::LoginFinished {
                         login: finished.login,
                         outcome: finished.outcome,
+                        refreshed: finished.refreshed,
                     });
                 }
                 DaemonNotification::TriggersChanged(list) => {
@@ -1111,9 +1124,8 @@ pub struct Daemon {
     /// makes the session's whole process environment.
     environment: Arc<ClientEnvironment>,
     link: Option<Link>,
-    /// The WebSocket under a daemon reached over its bridge.
-    #[cfg(not(target_family = "wasm"))]
-    wire: Option<Arc<Wire>>,
+    /// What carries a daemon reached over its bridge.
+    wire: Option<Wire>,
     /// Its machine's files and folders, for a daemon that serves host
     /// calls.
     host: Option<Host>,
@@ -1130,6 +1142,9 @@ pub struct Daemon {
     /// Why the machine's last guest pack download failed, if it did; held
     /// while one runs (`guest_pack.rs`).
     pub(crate) guest_install: Arc<futures::lock::Mutex<Option<crate::GuestPackError>>>,
+    /// How long this clone waits for an answer about shared settings
+    /// ([`Self::answering_within`]).
+    answer_limit: Option<shared_setup::AnswerLimit>,
 }
 
 /// Which connection something was asked on, kept without holding the
@@ -1160,10 +1175,76 @@ pub(crate) struct Machine {
     /// How to run commands there, for a machine reached through ssh or
     /// `rho-ui serve`.
     pub(crate) link: Option<Link>,
-    /// The WebSocket under the connection, for a machine reached over its
-    /// bridge.
+    /// What carries the connection to a machine reached over its bridge,
+    /// where rho-ui runs no script.
+    pub(crate) wire: Option<Wire>,
+}
+
+/// What carries the connection to a daemon behind its machine's bridge.
+#[derive(Clone, Debug)]
+pub(crate) enum Wire {
+    /// The bridge's own WebSocket.
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) wire: Option<Arc<Wire>>,
+    Bridge(Arc<BridgeWire>),
+    /// One to the `rho-ui serve` that reaches the bridge.
+    Server(ServerLink),
+}
+
+impl Wire {
+    /// How long nothing had moved when it stalled, now and as it changes;
+    /// `None` while it flows.
+    pub(crate) fn stalls(&self) -> Option<watch::Receiver<Option<Duration>>> {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Bridge(wire) => Some(wire.stalls()),
+            Self::Server(server) => server.stalls(),
+        }
+    }
+
+    /// Cuts it at once, as one a fresh connection replaced.
+    fn close(&self) {
+        match self {
+            #[cfg(not(target_family = "wasm"))]
+            Self::Bridge(wire) => wire.close(),
+            Self::Server(server) => server.close(),
+        }
+    }
+}
+
+impl Machine {
+    /// The machine of the daemon `client` reaches over `wire`, as it says
+    /// itself: its home and login environment, from the hello's answer (rho
+    /// 3.12) or else `rho/host/info` (rho 3.11), answered within `limit`. An
+    /// earlier daemon says neither, and its sessions get the environment the
+    /// bridge's own process has.
+    ///
+    /// # Errors
+    ///
+    /// As [`crate::host::served_machine_info`]'s.
+    pub(crate) async fn unscripted(
+        client: &Client,
+        wire: Wire,
+        limit: Duration,
+    ) -> Result<Self, DaemonError> {
+        let info = crate::host::served_machine_info(client, limit).await?;
+        let (environment, home, paths) = info.map_or_else(
+            || {
+                let paths = crate::HostPathStyle::Unknown;
+                (ClientEnvironment::default(), None, paths)
+            },
+            |info| {
+                let home = PathBuf::from(info.home.as_str());
+                (info.login_environment, Some(home), info.paths)
+            },
+        );
+        Ok(Self {
+            environment,
+            home,
+            paths,
+            link: None,
+            wire: Some(wire),
+        })
+    }
 }
 
 #[cfg(local)]
@@ -1304,7 +1385,6 @@ pub(crate) enum Reach {
     /// comes with its answer rather than a round trip after it (rho 3.12;
     /// an older daemon leaves it out). A bridge has no other way to learn
     /// it.
-    #[cfg(not(target_family = "wasm"))]
     Bridge,
 }
 
@@ -1331,7 +1411,6 @@ pub(crate) async fn handshake(
             HandshakeOptions::compressed().with_host_info(),
             HANDSHAKE_DEADLINE,
         ),
-        #[cfg(not(target_family = "wasm"))]
         Reach::Bridge => (
             HandshakeOptions::compressed().with_host_info(),
             MACHINE_DEADLINE,
@@ -1402,6 +1481,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         #[cfg(not(target_family = "wasm"))]
         DaemonTarget::Bridge(target) => bridge::connect(&target, hello).await?,
         DaemonTarget::Server(target) => Box::pin(server::connect(&target, hello, start)).await?,
+        DaemonTarget::Linked(target) => Box::pin(target.connect(hello)).await?,
     };
     let info = DaemonInfo {
         features: client.daemon_features().clone(),
@@ -1414,8 +1494,7 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
     };
     let (sender, changes) = mpsc::unbounded();
     let stalls = machine.link.as_ref().and_then(Link::stalls);
-    #[cfg(not(target_family = "wasm"))]
-    let stalls = stalls.or_else(|| machine.wire.as_deref().map(Wire::stalls));
+    let stalls = stalls.or_else(|| machine.wire.as_ref().and_then(Wire::stalls));
     let browser_watches = SharedRoutes::default();
     let client = Arc::new(client);
     let host = info.serves_host().then(|| Host::new(&client));
@@ -1430,12 +1509,12 @@ async fn open(target: DaemonTarget, start: Start) -> Result<(Daemon, DaemonEvent
         info: Arc::new(info),
         environment,
         link: machine.link,
-        #[cfg(not(target_family = "wasm"))]
         wire: machine.wire,
         plain_lists: Arc::default(),
         job_changes: Arc::new(Mutex::new(Some(changes))),
         browser_watches: browser_watches.clone(),
         guest_install: Arc::default(),
+        answer_limit: None,
     };
     // Each event with when it happened, and a card with what it is about.
     let events = DaemonEvents {
@@ -1611,7 +1690,6 @@ impl Daemon {
         if let Some(link) = &self.link {
             link.close();
         }
-        #[cfg(not(target_family = "wasm"))]
         if let Some(wire) = &self.wire {
             wire.close();
         }

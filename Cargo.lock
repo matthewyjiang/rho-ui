@@ -7884,6 +7884,7 @@ dependencies = [
  "jiff 1.0.0",
  "js-sys",
  "keyring",
+ "keyring-core",
  "libc",
  "netdev",
  "portable-pty",
@@ -7918,6 +7919,8 @@ dependencies = [
  "web-time",
  "winapi-util",
  "windows-sys 0.61.2",
+ "zbus 5.19.0",
+ "zbus-secret-service-keyring-store",
 ]
 
 [[package]]

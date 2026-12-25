@@ -31,6 +31,7 @@ use super::rows::section;
 use super::sync::{diff_section, left_words, secret_names, Target};
 use super::{inspector, list, Inspected, SettingsView};
 use crate::auths::Auths;
+use crate::bedrock_form::asks_region;
 use crate::design::space;
 use crate::machines::{
     self, sign_ins, Copied, DaemonAction, KnownDaemons, Links, MachineId, Machines, Peer, Phase,
@@ -621,7 +622,7 @@ impl SettingsView {
         let key = (self.machines.setup.key.as_ref())
             .filter(|(machine, auth, _)| machine == id && *auth == sign_in.auth)
             .map(|(_, _, key)| key);
-        let open = key.is_some() || logging_in;
+        let open = key.is_some() || logging_in || asks_region(profile);
         let control = if open {
             sign_in::controls(
                 &ids,
@@ -644,7 +645,7 @@ impl SettingsView {
                     if kind == AuthKind::Login {
                         this.sync
                             .auths
-                            .update(cx, |auths, cx| auths.login_to(&machine, &auth, cx));
+                            .update(cx, |auths, cx| auths.login_to(&machine, &auth, None, cx));
                     } else {
                         let key = sign_in::key_box("API key", window, cx);
                         key.update(cx, |key, cx| key.focus(window, cx));

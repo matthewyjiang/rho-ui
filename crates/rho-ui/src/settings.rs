@@ -20,7 +20,6 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{px, App, Global, PlatformTarget, SharedString, WindowAppearance};
 #[cfg(not(target_family = "wasm"))]
 use rho_ui_core::platform::{self, AppDir};
-#[cfg(not(target_family = "wasm"))]
 use rho_ui_core::server::settings::with_changes;
 use rho_ui_core::server::wire::SettingsFile;
 #[cfg(target_family = "wasm")]
@@ -32,9 +31,14 @@ use crate::{
     experimental::{Feature, FEATURES},
     keys::mac_keys,
     machine_icon::MachineIcon,
-    machines::{MachineId, Reach, RemoteMachine, LOCAL},
+    machines::{self, MachineId, Reach, RemoteMachine, LOCAL},
     themes,
 };
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod follow;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use follow::follow;
 
 /// Why nothing is saved without a config folder.
 #[cfg(not(target_family = "wasm"))]
@@ -541,6 +545,24 @@ impl Settings {
         }
     }
 
+    /// Machine `id` as the settings file has it now, as another app may have
+    /// moved or removed it. A file that can't be read or written is taken to
+    /// say what these settings do.
+    pub(crate) fn filed(&self, id: &MachineId) -> Option<RemoteMachine> {
+        match &self.saved {
+            #[cfg(not(target_family = "wasm"))]
+            Saved::File(path) if self.unsaved.is_none() => match read(path) {
+                SettingsFile::Text { text } => {
+                    let listed = with_slips(parse(&text).machines, &text, &self.machines);
+                    listed.into_iter().find(|machine| machine.id == *id)
+                }
+                SettingsFile::Missing => None,
+                SettingsFile::Unreadable { .. } => self.machine(id.as_str()).cloned(),
+            },
+            _ => self.machine(id.as_str()).cloned(),
+        }
+    }
+
     /// The settings the server's machine keeps, `file`, saved back through
     /// `writer`: a browser's. One that couldn't be read there keeps the
     /// defaults, as [`Self::load`] does.
@@ -587,16 +609,62 @@ impl Settings {
 
     /// Shows the settings file's `text`, which another app changed.
     #[cfg(any(target_family = "wasm", test))]
-    pub(crate) fn take_over(text: String, cx: &mut App) {
+    pub(crate) fn take_over(text: &str, cx: &mut App) {
         let current = cx.global::<Self>();
-        let new = Self {
+        let mut new = Self {
             temporary_streaming: current.temporary_streaming,
             unsaved: current.unsaved.clone(),
-            ..Self::from_file(SettingsFile::Text { text }, current.saved.clone())
+            ..Self::from_file(
+                SettingsFile::Text {
+                    text: text.to_owned(),
+                },
+                current.saved.clone(),
+            )
         };
+        new.machines = with_slips(new.machines, text, &current.machines);
+        new.written = new.to_text();
         if new.written != current.written {
+            let mut gone = current.machines.clone();
+            gone.retain(|machine| new.machine(machine.id.as_str()).is_none());
             new.apply(cx);
+            tell_removed(&gone, cx);
         }
+    }
+
+    /// Shows the linked machines the settings file's `text` lists, which
+    /// another app or a page's server changed. Unlike the rest of the file
+    /// they are taken over under an open dialog too: the page's own may have
+    /// asked for the change, and a machine's key may have ended with it.
+    pub(crate) fn take_linked(text: &str, cx: &mut App) {
+        let linked = |machines: &[RemoteMachine]| -> Vec<RemoteMachine> {
+            let linked = |machine: &&RemoteMachine| matches!(machine.reach, Reach::Bridge { .. });
+            machines.iter().filter(linked).cloned().collect()
+        };
+        let current = cx.global::<Self>();
+        let had = linked(&current.machines);
+        // Of them all: one listed over ssh now is no slip.
+        let has = linked(&with_slips(parse(text).machines, text, &current.machines));
+        if had == has {
+            return;
+        }
+        let mut new = current.clone();
+        new.machines.retain(|machine| {
+            let gone = had.contains(machine);
+            !gone || has.iter().any(|has| has.id == machine.id)
+        });
+        for machine in &has {
+            match new.machine_mut(machine.id.as_str()) {
+                Some(known) => *known = machine.clone(),
+                None => new.machines.push(machine.clone()),
+            }
+        }
+        // As the server has them, so the page's next change isn't one of theirs.
+        let all = |machines: &[RemoteMachine]| -> String { machines.iter().map(lines).collect() };
+        new.written = with_changes(&current.written, &all(&had), &all(&has));
+        new.apply(cx);
+        let is_gone = |machine: &RemoteMachine| !has.iter().any(|has| has.id == machine.id);
+        let gone: Vec<_> = had.into_iter().filter(is_gone).collect();
+        tell_removed(&gone, cx);
     }
 
     /// Where the settings file is: `settings` in rho-ui's config folder.
@@ -796,6 +864,47 @@ pub(crate) fn font_families(cx: &App) -> Vec<String> {
     families
 }
 
+/// Says that another app removed the machines `gone`.
+fn tell_removed(gone: &[RemoteMachine], cx: &mut App) {
+    for machine in gone {
+        machines::token::removed_elsewhere(machine, cx);
+    }
+}
+
+/// The machines `listed` in the settings file's `text`, and in their places
+/// those of `had` that it names without saying how to reach them: a slip in
+/// an edit by hand removes no machine. One reached over a bridge until now is
+/// reached over ssh only if an `ssh` line says so, as rho-ui writes one.
+fn with_slips(
+    mut listed: Vec<RemoteMachine>,
+    text: &str,
+    had: &[RemoteMachine],
+) -> Vec<RemoteMachine> {
+    let is_bridge = |machine: &RemoteMachine| machine.bridge_address().is_some();
+    for (ix, machine) in had.iter().enumerate() {
+        let id = machine.id.as_str();
+        let fields: Vec<_> = fields(text).filter(|(of, _)| *of == id).collect();
+        let over_ssh = fields.iter().any(|(_, field)| *field == "ssh");
+        match listed.iter_mut().find(|listed| listed.id == machine.id) {
+            Some(listed) if is_bridge(machine) && !is_bridge(listed) && !over_ssh => {
+                listed.clone_from(machine);
+            }
+            None if !fields.is_empty() => listed.insert(ix.min(listed.len()), machine.clone()),
+            Some(_) | None => {}
+        }
+    }
+    listed
+}
+
+/// The machine's ID and the field that each `machine.ID.FIELD` line of the
+/// settings file's `text` names, whether it can be read or not.
+fn fields(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| {
+        let (key, _) = line.split_once('=')?;
+        key.trim().strip_prefix("machine.")?.rsplit_once('.')
+    })
+}
+
 /// Applies and saves a change to the current settings. One that can't be
 /// saved applies all the same, and the app says why; see
 /// [`Settings::unsaved`].
@@ -828,25 +937,28 @@ pub(crate) fn read(path: &std::path::Path) -> SettingsFile {
 /// Says why it isn't saved.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Result<(), String> {
+    change(path, |file| with_changes(file, was, now))
+}
+
+/// Writes to the settings file at `path` what `change` makes of its text,
+/// which no other app writes meanwhile. One that can't be read isn't
+/// written over.
+///
+/// # Errors
+///
+/// Says why it isn't saved.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn change(
+    path: &std::path::Path,
+    change: impl FnOnce(&str) -> String,
+) -> Result<(), String> {
     let _lock = lock(path);
     let file = match read(path) {
         SettingsFile::Missing => String::new(),
         SettingsFile::Text { text } => text,
         SettingsFile::Unreadable { why } => return Err(why),
     };
-    write_file(path, &with_changes(&file, was, now))
-}
-
-/// Writes `text` over the settings file at `path`, for `rho-ui serve`,
-/// which is Unix only.
-///
-/// # Errors
-///
-/// Says why it isn't saved.
-#[cfg(unix)]
-pub(crate) fn write(path: &std::path::Path, text: &str) -> Result<(), String> {
-    let _lock = lock(path);
-    write_file(path, text)
+    write_file(path, &change(&file))
 }
 
 /// Keeps other apps from writing the settings file at `path` until the lock
@@ -992,6 +1104,24 @@ fn machine_field(machines: &mut Vec<RemoteMachine>, id: &str, field: &str, value
         _ => {}
     }
     true
+}
+
+/// The remote machines the settings file's `text` lists, for `rho-ui serve`.
+#[cfg(unix)]
+pub(crate) fn machines(text: &str) -> Vec<RemoteMachine> {
+    parse(text).machines
+}
+
+/// The settings file's lines for `machine` alone.
+pub(crate) fn lines(machine: &RemoteMachine) -> String {
+    let settings = Settings {
+        machines: vec![machine.clone()],
+        ..Settings::default()
+    };
+    let start = format!("machine.{}.", machine.id);
+    let text = settings.to_text();
+    let own = text.lines().filter(|line| line.starts_with(&start));
+    own.flat_map(|line| [line, "\n"]).collect()
 }
 
 /// Adds the line that sets `key` to `value`, without control characters: a

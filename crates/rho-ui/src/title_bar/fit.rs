@@ -7,7 +7,8 @@
 //! parts that never shrink, which keep their width even past the bar's
 //! edge. Narrower than that, it steps on; as wide as the looser step
 //! needed when it was measured, it steps back. A step's need that changes
-//! means the bar's parts did, so the looser steps' are measured again.
+//! means the bar's parts did, as does a path of another width at any step,
+//! so the looser steps' are measured again.
 
 use gpui_kit::Pixels;
 
@@ -23,8 +24,8 @@ pub(crate) enum Step {
     Compact,
     /// The title gives up its least, down to a few characters.
     Tight,
-    /// The projects, the path and the title go; the PR pill and the
-    /// controls stay.
+    /// The projects, the path and the title go, but for the title of a
+    /// phone's page; the PR pill and the controls stay.
     Bare,
 }
 
@@ -63,18 +64,37 @@ pub(crate) struct TitleFit {
     /// By [`Step::index`]; `None` until measured, or once the bar's parts
     /// changed since.
     needs: [Option<Pixels>; LADDER.len()],
+    /// The path's least while the title keeps its own, and once it is a
+    /// stub.
+    path: [Pixels; 2],
 }
+
+/// The most a need moves by rounding alone, in pixels: GPUI rounds edges to
+/// device pixels, and a need adds two widths between them, each off by up to
+/// one.
+const ROUNDING: f32 = 2.;
 
 impl TitleFit {
     pub(crate) fn new() -> Self {
         Self {
             step: Step::Whole,
             needs: [None; LADDER.len()],
+            path: [Pixels::ZERO; 2],
         }
     }
 
     pub(crate) fn step(&self) -> Step {
         self.step
+    }
+
+    /// Takes the path's leasts, held and as a stub: a new title, other
+    /// projects or another font can change what a looser step needs and not
+    /// what the bar's own does.
+    pub(crate) fn follow(&mut self, path: [Pixels; 2]) {
+        if self.path != path {
+            self.path = path;
+            self.needs.fill(None);
+        }
     }
 
     /// Takes a frame's measure: the bar is `bar` wide, and its step needs
@@ -83,7 +103,7 @@ impl TitleFit {
     /// parts changed is tried, and measured.
     pub(crate) fn measured(&mut self, bar: Pixels, need: Pixels) -> bool {
         let at = self.step.index();
-        if self.needs[at].is_some_and(|known| known != need) {
+        if self.needs[at].is_some_and(|known| f32::from(known - need).abs() > ROUNDING) {
             self.needs[..at].fill(None);
         }
         self.needs[at] = Some(need);
@@ -174,5 +194,28 @@ mod tests {
             settle(&mut fit, 300., [380., 320., 280., 230.]),
             Step::Tight
         );
+    }
+
+    /// A title renamed while the bar shows a stub of it, whose own need
+    /// stays, is measured again at the looser steps.
+    #[test]
+    fn a_new_title_is_measured_again_behind_its_stub() {
+        let mut fit = TitleFit::new();
+        fit.follow([px(100.), px(60.)]);
+        let settled = settle(&mut fit, 300., [380., 320., 280., 230.]);
+        assert_eq!(settled, Step::Tight);
+        fit.follow([px(70.), px(60.)]);
+        let settled = settle(&mut fit, 300., [350., 290., 280., 230.]);
+        assert_eq!(settled, Step::Compact);
+    }
+
+    /// A need that differs by rounding alone, here two device pixels at a
+    /// scale of 125%, doesn't try the looser step.
+    #[test]
+    fn rounding_is_no_change() {
+        let mut fit = TitleFit::new();
+        let settled = settle(&mut fit, 330., [380., 320., 280., 230.]);
+        assert_eq!(settled, Step::Compact);
+        assert!(!fit.measured(px(330.), px(321.6)));
     }
 }

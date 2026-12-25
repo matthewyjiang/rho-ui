@@ -33,6 +33,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
+use rho_ui_core::{server::wire::LinkedAsk, KeyThere};
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
@@ -45,7 +46,11 @@ use self::setup::SetupFields;
 use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
 use crate::{
     design::space,
-    machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    keys::in_page,
+    machines::{
+        self, tell_key_stays, MachineId, Machines, PageServer, Reach, RemoteMachine, Unused,
+        DEFAULT_REMOTE_RHO,
+    },
     menus::DropdownMenu as _,
     rho_settings::RhoSettings,
     segmented,
@@ -223,7 +228,7 @@ enum Reached {
         host_problem: Option<SharedString>,
         rho: Entity<InputState>,
     },
-    Bridge(BridgeFields),
+    Bridge(Box<BridgeFields>),
 }
 
 /// The page's title.
@@ -394,7 +399,7 @@ impl MachineFields {
             this.sync_local_name(window, cx);
         });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
-        let moves = cx.observe_global::<machines::token::Moves>(|_, cx| cx.notify());
+        let changes = cx.observe_global::<machines::token::Changes>(|_, cx| cx.notify());
         Self {
             inspected: None,
             filter,
@@ -418,7 +423,7 @@ impl MachineFields {
                 machines,
                 server,
                 view,
-                moves,
+                changes,
             ],
         }
     }
@@ -887,8 +892,8 @@ impl SettingsView {
     }
 
     /// The toolbar's Advanced: Link machines… while a machine's Rho links
-    /// machines, from the one the inspector shows, then Add by address… and
-    /// Copy settings….
+    /// machines, from the one the inspector shows, then Add by address…,
+    /// which a page lacks, and Copy settings….
     fn advanced_menu(
         &self,
         size: ButtonSize,
@@ -908,7 +913,9 @@ impl SettingsView {
             .with_size(size)
             .label("Advanced")
             .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                // A page's server takes no address but a code's.
+                let by_address = !in_page(cx);
                 let (link, address, copy) = (view.clone(), view.clone(), view.clone());
                 let from = from.clone();
                 menu.when(links, |menu| {
@@ -920,13 +927,15 @@ impl SettingsView {
                             }),
                     )
                 })
-                .item(
-                    PopupMenuItem::new("Add by address…")
-                        .icon(Icon::new(Lucide::Globe))
-                        .on_click(move |_, window, cx| {
-                            let _ = address.update(cx, |this, cx| this.add_by_address(window, cx));
-                        }),
-                )
+                .when(by_address, |menu| {
+                    menu.item(
+                        PopupMenuItem::new("Add by address…")
+                            .icon(Icon::new(Lucide::Globe))
+                            .on_click(move |_, _, cx| {
+                                let _ = address.update(cx, Self::add_by_address);
+                            }),
+                    )
+                })
                 .item(
                     PopupMenuItem::new("Copy settings…")
                         .icon(Icon::new(Lucide::Copy))
@@ -1069,9 +1078,13 @@ fn reached_fields(
                 rho,
             }
         }
-        Reach::Bridge { address, .. } => {
-            Reached::Bridge(BridgeFields::new(address, id, subscriptions, window, cx))
-        }
+        Reach::Bridge { address, .. } => Reached::Bridge(Box::new(BridgeFields::new(
+            address,
+            id,
+            subscriptions,
+            window,
+            cx,
+        ))),
     }
 }
 
@@ -1234,13 +1247,55 @@ fn is_bridge(id: &MachineId, cx: &App) -> bool {
         .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }))
 }
 
-/// Removes machine `id`, and its bridge token from the keychain.
-fn remove_machine(id: &MachineId, cx: &mut App) {
-    let removed = cx.global::<Settings>().machine(id.as_str()).cloned();
-    update(cx, |settings| {
-        settings.machines.retain(|machine| machine.id != *id);
-    });
-    if let Some(removed) = removed {
-        crate::machines::token::forget(&removed, cx);
+/// Removes machine `id`. A bridge machine's token is first ended there,
+/// unless the person was `told` that it stays, then forgotten here whatever
+/// came of that. A page's server does both, and the page says why if it
+/// can't. Until then the machine says that it is being removed.
+fn remove_machine(id: &MachineId, told: KeyThere, cx: &mut App) {
+    if !machines::token::begin_removal(id, cx) {
+        return;
     }
+    let label = list::spoken_label(id, cx);
+    let ask = LinkedAsk::Remove {
+        id: id.clone(),
+        told,
+    };
+    let bridge = is_bridge(id, cx);
+    if let Some(asked) = bridge.then(|| PageServer::ask(ask, cx)).flatten() {
+        let id = id.clone();
+        cx.spawn(async move |cx| {
+            let answer = asked.await;
+            let removed = answer.is_ok();
+            cx.update(|cx| match answer {
+                // Only what the person wasn't told before.
+                Ok(done) if told == KeyThere::Gone && done.old_key == KeyThere::Stays => {
+                    tell_key_stays(Unused::Other, &label, cx);
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    let why = bridge::linked_note(&why, cx).text;
+                    crate::failure::tell_app(format!("Couldn't remove {label}"), why, cx);
+                }
+            });
+            if removed {
+                let gone = id.clone();
+                let gone = move |it: &Settings| it.machine(gone.as_str()).is_none();
+                cx.update(|cx| PageServer::heard(gone, cx)).await;
+            }
+            cx.update(|cx| machines::token::end_removal(&id, cx));
+        })
+        .detach();
+        return;
+    }
+    let Some(machine) = cx.global::<Settings>().machine(id.as_str()).cloned() else {
+        return machines::token::end_removal(id, cx);
+    };
+    let removing = machines::token::remove(&machine, told, cx);
+    cx.spawn(async move |cx| {
+        // Only what the person wasn't told before.
+        if removing.await == KeyThere::Stays && told == KeyThere::Gone {
+            cx.update(|cx| tell_key_stays(Unused::Other, &label, cx));
+        }
+    })
+    .detach();
 }

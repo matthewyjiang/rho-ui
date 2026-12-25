@@ -96,7 +96,7 @@ use crate::{
     shelf::{self, Shelf},
     store::{Key, StateDb},
     time,
-    title_bar::TOP_ROW_REMS,
+    title_bar::top_row_height,
     unsaved_files::UnsavedFiles,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
@@ -129,12 +129,6 @@ const MACHINE_LABEL_REMS: f32 = 5.;
 
 /// A shelf header's height.
 const HEADER_REMS: f32 = 2.5;
-
-/// The sidebar's top row, open or collapsed, so the toggle sits at the same
-/// height in both, and as tall as the main pane's title bar.
-fn top_row() -> Rems {
-    rems(TOP_ROW_REMS)
-}
 
 mod card;
 mod children;
@@ -2242,14 +2236,14 @@ impl SidebarView {
     fn render_header(window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
         let row = h_flex()
             .flex_shrink_0()
-            .h(top_row())
+            .h(top_row_height(window))
             .pr(PANE_INSET)
             .gap(space::SIBLING);
         match window_chrome::traffic_light_room(window, cx) {
             Some(room) => row.child(room),
             None => row.pl(PANE_INSET),
         }
-        .child(toggle_button(Layout::Open, cx))
+        .child(toggle_button(Layout::Open, window, cx))
         .child(
             div()
                 .id("sidebar-title")
@@ -2488,7 +2482,7 @@ impl SidebarView {
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
             }
             MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
-                let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
+                let Unreached { title, why } = self.machines.read(cx).unreached(machine, cx)?;
                 error("unreachable", title, why.into(), vec![reconnect()])
             }
             MachineStatus::Stopped => h_flex()

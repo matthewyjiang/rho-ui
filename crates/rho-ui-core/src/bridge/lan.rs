@@ -117,7 +117,7 @@ fn is_trusted_with_gateway(trusted: &[LocalNetwork], subnet: &str) -> bool {
 /// What this machine can tell of the local network it reaches an
 /// address on.
 #[derive(Debug, PartialEq, Eq)]
-enum Reading {
+pub(super) enum Reading {
     /// That network.
     On(LocalNetwork),
     /// A network on `subnet` whose gateway's hardware address isn't
@@ -139,7 +139,7 @@ enum Reading {
 /// interface reaches the bridge, or its subnet is trusted with a
 /// gateway that hasn't answered. Another unresolved one is its subnet
 /// alone, as a LAN without a router is, which the user may trust.
-fn judge(
+pub(super) fn judge(
     trusted: &[LocalNetwork],
     host: String,
     readings: Vec<Reading>,

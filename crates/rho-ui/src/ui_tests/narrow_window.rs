@@ -25,7 +25,7 @@ fn start(name: &'static str) -> Harness {
 /// it: the page's own first control or text, `first`, starts right of it.
 fn open_sidebar_from(ui: &mut Harness, first: &'static str) {
     let (button, first) = (ui.bounds_of("toggle-sidebar"), ui.bounds_of(first));
-    assert_eq!((button.left(), button.right()), (px(8.), px(40.)));
+    assert_eq!((button.left(), button.right()), (px(8.), px(52.)));
     assert!(button.right() < first.left(), "{button:?} on {first:?}");
     ui.toggle_pane("toggle-sidebar");
     assert!(shows(ui, "sidebar") && shows(ui, BESIDE));

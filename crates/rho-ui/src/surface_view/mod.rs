@@ -17,6 +17,7 @@ mod fields;
 mod host;
 mod icons;
 mod inputs;
+mod list_search;
 mod media;
 mod modal;
 mod pointer;
@@ -40,7 +41,7 @@ use serde_json::Value;
 
 pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
-pub(crate) use host::{Left, Surfaces};
+pub(crate) use host::{Left, Surfaces, Unkept};
 use media::Embedded;
 
 use crate::pictures::{PictureRead, Pictures};
@@ -50,6 +51,10 @@ use crate::pictures::{PictureRead, Pictures};
 pub(crate) enum SurfaceEvent {
     /// The reader opened or shut an inline section.
     Toggle(Target),
+    /// The reader typed in a list's search.
+    Search(Target),
+    /// The reader asked for all rows of a long list.
+    ShowAll(Target),
     /// Entered `value` in a control bound to `binding`.
     Write { binding: Pointer, value: Value },
     /// Pressed the button `target`, which runs `action`.
@@ -84,6 +89,12 @@ pub(crate) enum Part<'a> {
     Problem(&'a Target),
     /// A failing check message under an input, by index.
     Failure(&'a Target, usize),
+    /// The search over a long list.
+    Search(&'a Target),
+    /// How many of a list's rows a search found.
+    Found(&'a Target),
+    /// The button that shows the rest of a long list.
+    ShowAll(&'a Target),
     /// The content of a modal, in its dialog.
     Modal(&'a Target),
     /// The line that says part of the form uses unsupported A2UI.
@@ -106,6 +117,9 @@ pub(crate) fn element_id(surface: &str, part: Part<'_>) -> SharedString {
         Part::SliderValue(target) => format!(" value of {}", instance(target)),
         Part::Problem(target) => format!(" problem of {}", instance(target)),
         Part::Failure(target, ix) => format!(" failure {ix} of {}", instance(target)),
+        Part::Search(target) => format!(" search of {}", instance(target)),
+        Part::Found(target) => format!(" found in {}", instance(target)),
+        Part::ShowAll(target) => format!(" rest of {}", instance(target)),
         Part::Modal(target) => format!(" modal {}", instance(target)),
         Part::Refused => " refused".to_owned(),
         Part::Stale => " stale".to_owned(),
@@ -142,6 +156,8 @@ pub(crate) struct SurfacePanel {
     /// The tab each `Tabs` shows; the first until the user picks another.
     tabs: HashMap<Target, usize>,
     sections: HashMap<Target, collapsible::Section>,
+    /// The searches over its long lists.
+    searches: HashMap<Target, list_search::Search>,
     /// Until the surface first shows.
     sections_left: collapsible::SectionsLeft,
     /// The pictures its images show from `data:` URLs.
@@ -176,6 +192,7 @@ impl SurfacePanel {
             sliders: HashMap::new(),
             tabs: HashMap::new(),
             sections: HashMap::new(),
+            searches: HashMap::new(),
             sections_left,
             embedded: Embedded::default(),
             _subscriptions: [
@@ -211,6 +228,7 @@ impl SurfacePanel {
         let mut images = HashSet::new();
         let call = store.drawn_under(&self.surface);
         self.sync_sections(tree.as_ref(), call, window, cx);
+        self.sync_searches(tree.as_ref(), window, cx);
         for node in tree.iter().flat_map(|tree| tree.root.descendants()) {
             match node {
                 Node::Field(field) => {

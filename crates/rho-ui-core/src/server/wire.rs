@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
 use crate::OfferState;
-use crate::{AppOffer, DaemonError, Redial};
+use crate::{AppOffer, BridgeRefusal, DaemonError, KeyThere, LocalNetwork, MachineId, Redial};
 
 /// The port `rho-ui serve` listens on unless told: any free one would do,
 /// but one that stays put keeps a bookmark or a tunnel working across
@@ -79,6 +79,120 @@ pub enum SshProblem {
     Offline,
     /// A configuration or connection problem, in words for the user.
     Failed(String),
+}
+
+/// The machines the server reaches over their WebSocket bridges, whose keys
+/// it keeps: a page names one by its ID and gets neither its key nor a say
+/// in where it is. The page's first message is a [`LinkedAsk`] as JSON
+/// text, which the server answers with a [`LinkedAnswer`]. After
+/// [`LinkedAsk::Open`] is granted, binary messages carry the bytes of the
+/// connection to that machine's daemon, as on [`SOCKET`]; after any other
+/// answer the server closes.
+pub const LINKED: &str = "/linked";
+
+/// What a page asks of [`LINKED`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LinkedAsk {
+    /// Connect to the daemon of a machine on the server's list.
+    Open {
+        /// The machine.
+        id: MachineId,
+    },
+    /// Add the machine a one-time pairing string is for.
+    Add {
+        /// The pairing string, as pasted.
+        pairing: String,
+        /// The network [`BridgeRefusal::Untrusted`] named, once the person
+        /// trusts it.
+        trust: Option<LocalNetwork>,
+    },
+    /// Take a new key for a machine on the list, by a one-time pairing
+    /// string of the same machine's.
+    Renew {
+        /// The machine.
+        id: MachineId,
+        /// As in [`Self::Add`].
+        pairing: String,
+        /// As in [`Self::Add`].
+        trust: Option<LocalNetwork>,
+    },
+    /// The person trusts the network [`BridgeRefusal::Untrusted`] named.
+    Trust {
+        /// The machine.
+        id: MachineId,
+        /// The network.
+        network: LocalNetwork,
+    },
+    /// End a machine's key there, forget both here, and end the connections
+    /// to it.
+    Remove {
+        /// The machine.
+        id: MachineId,
+        /// What the person was told becomes of the key there: one that
+        /// stays isn't tried, as the machine can't be reached or can't end
+        /// it.
+        told: KeyThere,
+    },
+}
+
+/// What came of a [`LinkedAsk`], or why nothing did.
+pub type LinkedAnswer = Result<LinkedDone, LinkedProblem>;
+
+/// What came of a [`LinkedAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedDone {
+    /// The machine it was about.
+    pub id: MachineId,
+    /// What became, there, of the key that it took from the machine.
+    pub old_key: KeyThere,
+}
+
+/// Why the server didn't do what a [`LinkedAsk`] asked. It never quotes the
+/// other machine, whose words could hold what it was sent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "type", content = "why", rename_all = "snake_case")]
+pub enum LinkedProblem {
+    /// No such machine is on the server's list.
+    #[error("the machine isn't on the list")]
+    Unlisted,
+    /// The machine was removed while a code got a new key for it; what became
+    /// of that key.
+    #[error("the machine was removed meanwhile")]
+    Removed(KeyThere),
+    /// The machine is on the list already; what became of the key the code
+    /// got.
+    #[error("the machine is on the list already")]
+    Duplicate(KeyThere),
+    /// The text isn't a one-time pairing string.
+    #[error("not a one-time pairing code")]
+    NotACode,
+    /// The code expired.
+    #[error("the pairing code expired")]
+    Expired,
+    /// The code was used, or isn't that machine's.
+    #[error("the pairing code was used already")]
+    Used,
+    /// The machine's Rho is too old to pair by code.
+    #[error("the machine's Rho is too old to pair by code")]
+    TooOld,
+    /// The code was another machine's than the one to renew; what became
+    /// of the key it got.
+    #[error("the pairing code is another machine's")]
+    OtherMachine(KeyThere),
+    /// The server couldn't write its settings or read its state.
+    #[error("the server couldn't save it")]
+    Unsaved,
+    /// What a person can fix, in the network, the keychain or on the
+    /// machine.
+    #[error(transparent)]
+    Refused(BridgeRefusal),
+    /// The machine couldn't be reached: trying again may get through.
+    #[error("the machine couldn't be reached")]
+    Offline,
+    /// Anything else.
+    #[error("the connection to the machine failed")]
+    Failed,
 }
 
 /// Runs a POSIX `sh` script, as `sh -s` in the server's home. The client
@@ -290,6 +404,10 @@ pub enum StateNews {
     Answer {
         /// Why that isn't saved, in words for people, as "couldn't write …".
         unsaved: Option<String>,
+        /// Whether the server never takes this change, so the page gives it
+        /// up, and shows the settings the server sends next.
+        #[serde(default)]
+        refused: bool,
     },
     /// The settings file changed, or may have with a write of the page's.
     Settings {

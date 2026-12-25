@@ -8,7 +8,7 @@
 
 use std::rc::Rc;
 
-use crate::design;
+use crate::design::{self, Touch as _};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -91,7 +91,7 @@ impl UsageRing {
 }
 
 impl RenderOnce for UsageRing {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let muted = cx.theme().muted_foreground;
         let cost = self.cost();
         let ring = |value: u16| {
@@ -104,12 +104,12 @@ impl RenderOnce for UsageRing {
         let (Some(percent), Some(usage)) = (self.percent(), self.usage.clone()) else {
             if let Some(cost) = cost {
                 let text = div().text_xs().text_color(muted).child(cost.clone());
-                return trigger(self.on_click, cost, text.into_any_element(), cx);
+                return trigger(self.on_click, cost, text.into_any_element(), window, cx);
             }
             if self.on_click.is_some() {
                 let gauge = Icon::new(Lucide::Gauge).small().text_color(muted);
                 let label = "Context".to_owned();
-                return trigger(self.on_click, label, gauge.into_any_element(), cx);
+                return trigger(self.on_click, label, gauge.into_any_element(), window, cx);
             }
             // Hidden so a flex row with a gap reserves nothing for it.
             return div().hidden().into_any_element();
@@ -121,7 +121,7 @@ impl RenderOnce for UsageRing {
         // Past 100% the model has overrun its window; the ring can only
         // show it full.
         let shown = u16::try_from(percent.min(100)).unwrap_or(100);
-        let ring = trigger(self.on_click, label, ring(shown), cx);
+        let ring = trigger(self.on_click, label, ring(shown), window, cx);
         HoverCard::new("usage-card")
             .anchor(Anchor::BottomRight)
             .mb_1()
@@ -133,13 +133,20 @@ impl RenderOnce for UsageRing {
 
 /// The ring or cost as drawn, labelled `label`: a button when a click
 /// opens something, else plain, so it doesn't look pressable.
-fn trigger(on_click: Option<OnClick>, label: String, shows: AnyElement, cx: &App) -> AnyElement {
+fn trigger(
+    on_click: Option<OnClick>,
+    label: String,
+    shows: AnyElement,
+    window: &Window,
+    cx: &App,
+) -> AnyElement {
     match on_click {
         Some(on_click) => Button::new("composer-usage")
             .custom(design::ghost_on_secondary(cx))
             .xsmall()
             .compact()
             .flex_shrink_0()
+            .touch_area(window)
             .accessibility_label(label)
             .child(shows)
             .on_click(move |_, window, cx| on_click(window, cx))

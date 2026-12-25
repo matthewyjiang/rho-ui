@@ -134,7 +134,7 @@ use crate::{
     sidebar::{
         ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
     },
-    title_bar::TOP_ROW_REMS,
+    title_bar::top_row_height,
     transcript::Beside,
     triggers::Triggers,
     unsaved_files::UnsavedFiles,
@@ -187,8 +187,8 @@ pub(crate) const REPLACE_WAIT: Duration = DAEMON_RESTART_TIMEOUT;
 /// without a word: as when it crashes, or something killed it.
 pub(crate) const EXITED: &str = "Rho exited unexpectedly";
 
-/// How the app reaches a remote machine; `None` for one it can't.
-pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Option<Targets>>;
+/// How the app reaches a remote machine.
+pub(crate) type RemoteTargets = Rc<dyn Fn(&RemoteMachine) -> Targets>;
 
 /// Add machine probes the same target that the saved entry would use.
 pub(crate) struct ProbeRemote(pub(crate) RemoteTargets);
@@ -228,8 +228,7 @@ pub(crate) struct LaunchConfig {
     pub(crate) connecting: Option<RemoteHandle<link::Connected>>,
     /// How to reach a remote machine's: [`RemoteMachine::targets`],
     /// except in tests, which reach fake daemons, and in a browser, which
-    /// reaches it through the server ([`RemoteMachine::server_targets`]);
-    /// `None` for one it can't reach, which isn't listed.
+    /// reaches it through the server ([`RemoteMachine::server_targets`]).
     pub(crate) remote: RemoteTargets,
     /// Where the bridge machines' tokens are kept: the OS keychain, except
     /// in tests.
@@ -251,16 +250,16 @@ impl LaunchConfig {
             rho: self.local.rho.clone(),
             clone_folder: settings.local_clone_folder.clone().into(),
         };
-        let remote = settings.machines.iter().filter_map(|remote| {
-            let Targets { daemon, rho } = (self.remote)(remote)?;
-            Some(Machine {
+        let remote = settings.machines.iter().map(|remote| {
+            let Targets { daemon, rho } = (self.remote)(remote);
+            Machine {
                 id: remote.id(),
                 label: remote.shown_label().into(),
                 icon: settings.icon(&remote.id()),
                 target: daemon,
                 rho,
                 clone_folder: remote.clone_folder.clone().into(),
-            })
+            }
         });
         std::iter::once(local).chain(remote).collect()
     }
@@ -786,7 +785,7 @@ impl RhoApp {
             Self::follow_sidebar(&sidebar, window, cx);
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
-        let auths = cx.new(|_| Auths::default());
+        let auths = cx.new(Auths::new);
         crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, db, cx);
         let (onboarding, onboarding_subscriptions) =
             Self::follow_onboarding(&rho_settings, &auths, &installs, &machines, window, cx);
@@ -866,6 +865,7 @@ impl RhoApp {
         #[cfg(not(target_family = "wasm"))]
         cx.set_global(crate::machines::AppKeychain::new(launch.keychain.clone()));
         cx.set_global(ProbeRemote(Rc::clone(&launch.remote)));
+        crate::machines::PageServer::note(&launch.local.daemon, cx);
     }
 
     /// Follows rho-ui's own update, and each machine's Rho's with it.
@@ -1584,7 +1584,7 @@ impl RhoApp {
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         // Once dropped: a save while a session is open keeps its message.
         for id in &moved {
-            self.forget_unsent(id);
+            self.unsent.kept.remove_message(id);
         }
         for (_, kept) in untaken.into_iter().filter(|(id, _)| !moved.contains(id)) {
             self.list_kept(kept, window, cx);
@@ -1627,6 +1627,46 @@ impl RhoApp {
     /// The session `id`, if it was opened in this run.
     fn opened(&self, id: &SessionKey) -> Option<&OpenSession> {
         self.sessions.iter().find(|open| open.id == *id)
+    }
+
+    /// `session`'s daemon stopped sending its updates, for `reason`.
+    fn session_detached(
+        &mut self,
+        session: &SessionKey,
+        reason: Detached,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(open) = self.opened(session) {
+            open.view.update(cx, SessionView::detached);
+        } else if let Some(draft) = self.draft_with(session, cx) {
+            draft.update(cx, |draft, _| draft.detached());
+        } else if let Some(held) = self
+            .connection_mut(&session.machine)
+            .and_then(|connection| connection.starting_mut(&session.id))
+        {
+            held.detached();
+        }
+        match reason {
+            // Unless the app let it go meanwhile.
+            Detached::Behind
+                if self
+                    .opened(session)
+                    .is_some_and(|open| open.let_go.is_none()) =>
+            {
+                self.reattach(session, window, cx);
+            }
+            Detached::Behind | Detached::Unknown => {}
+            Detached::Deleted => self.session_deleted(session, window, cx),
+            // A daemon that says how it ends says so next.
+            Detached::Restarting => self.expect_restart(&session.machine),
+            Detached::Stopping => self.daemon_stopping(&session.machine, cx),
+            Detached::Unloaded => {
+                if let Some(open) = self.opened(session) {
+                    open.view.update(cx, SessionView::unload);
+                }
+            }
+        }
     }
 
     fn route_event(
@@ -1682,37 +1722,7 @@ impl RhoApp {
                 }
             }
             DaemonEvent::Detached { session, reason } => {
-                let session = key(session);
-                if let Some(open) = self.opened(&session) {
-                    open.view.update(cx, SessionView::detached);
-                } else if let Some(draft) = self.draft_with(&session, cx) {
-                    draft.update(cx, |draft, _| draft.detached());
-                } else if let Some(held) = self
-                    .connection_mut(machine)
-                    .and_then(|connection| connection.starting_mut(&session.id))
-                {
-                    held.detached();
-                }
-                match reason {
-                    // Unless the app let it go meanwhile.
-                    Detached::Behind
-                        if self
-                            .opened(&session)
-                            .is_some_and(|open| open.let_go.is_none()) =>
-                    {
-                        self.reattach(&session, window, cx);
-                    }
-                    Detached::Behind | Detached::Unknown => {}
-                    Detached::Deleted => self.session_deleted(&session, window, cx),
-                    // A daemon that says how it ends says so next.
-                    Detached::Restarting => self.expect_restart(machine),
-                    Detached::Stopping => self.daemon_stopping(machine, cx),
-                    Detached::Unloaded => {
-                        if let Some(open) = self.opened(&session) {
-                            open.view.update(cx, SessionView::unload);
-                        }
-                    }
-                }
+                self.session_detached(&key(session), reason, window, cx);
             }
             DaemonEvent::AgentSettingsChanged(changed) => {
                 self.invalidate_limits(machine, cx);
@@ -1734,9 +1744,13 @@ impl RhoApp {
                     auths.login_prompt(machine, login, prompt, cx);
                 });
             }
-            DaemonEvent::LoginFinished { login, outcome } => {
+            DaemonEvent::LoginFinished {
+                login,
+                outcome,
+                refreshed,
+            } => {
                 self.auths.update(cx, |auths, cx| {
-                    auths.login_finished(machine, &login, outcome, cx);
+                    auths.login_finished(machine, login, outcome, &refreshed, cx);
                 });
             }
             DaemonEvent::TriggersChanged(list) => self
@@ -1792,7 +1806,12 @@ impl RhoApp {
                 self.open_listed_showing(id, &agents, window, cx);
             }
             SidebarEvent::PullRequest { id, pr } => {
-                self.open_listed_showing(id, &PanelRequest::PullRequest(pr.clone()), window, cx);
+                self.open_listed_showing(
+                    id,
+                    &PanelRequest::PullRequest(pr.clone().into()),
+                    window,
+                    cx,
+                );
             }
             SidebarEvent::NewSession => self.new_session(window, cx),
             SidebarEvent::NewLead => self.new_lead(window, cx),
@@ -3842,6 +3861,9 @@ impl RhoApp {
             .and_then(|view| view.read(cx).visible_root(cx));
         if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
             self.leave_session(cx);
+            let folder = session.as_ref().map(|view| view.read(cx).folder(cx));
+            self.workspaces
+                .update(cx, |workspaces, cx| workspaces.show(folder, cx));
         }
         let left = std::mem::replace(&mut self.pane, pane);
         self.remember_session(cx);
@@ -4664,7 +4686,7 @@ impl RhoApp {
             div()
                 .when(Room::of(window) == Room::Page, |page| {
                     // For the button that opens the sidebar.
-                    page.pt(rems(TOP_ROW_REMS))
+                    page.pt(top_row_height(window))
                 })
                 .relative()
                 .flex_1()
@@ -5125,7 +5147,7 @@ impl Render for RhoApp {
             Room::Page => {
                 let sidebar = sidebar_is_drawn.then_some(sidebar);
                 line.child(main)
-                    .children(self.render_over(sidebar, panel, cx))
+                    .children(self.render_over(sidebar, panel, window, cx))
             }
             Room::Sides => Self::follow_edges(line, cx)
                 .child(sidebar)

@@ -65,7 +65,13 @@ impl Server {
     }
 
     /// Starts `program`, a rho-ui of `version`, so.
-    fn run(mut program: Command, home: &Path, version: &'static str) -> Self {
+    fn run(program: Command, home: &Path, version: &'static str) -> Self {
+        // Never this machine's keychain, which zbus would find by itself.
+        Self::run_on_bus("unix:path=/nonexistent", program, home, version)
+    }
+
+    /// As [`Self::run`], with the session bus at `bus`.
+    fn run_on_bus(bus: &str, mut program: Command, home: &Path, version: &'static str) -> Self {
         let web = home.join("web");
         std::fs::create_dir_all(&web).expect("a web build folder");
         std::fs::write(web.join("index.html"), "<p>rho-ui</p>").expect("a page");
@@ -82,6 +88,7 @@ impl Server {
             .env("PATH", format!("{}/bin:/usr/bin:/bin", home.display()))
             .env("HOME", home)
             .env("SHELL", "/bin/sh")
+            .env("DBUS_SESSION_BUS_ADDRESS", bus)
             // Not for this build itself: it would look for a release on GitHub.
             .envs((version != VERSION).then_some(("RHO_UI_PRETEND_RELEASE", version)))
             .stderr(Stdio::piped())
@@ -278,6 +285,7 @@ fn only_a_page_holding_the_token_reaches_the_server() {
         wire::SSH,
         wire::SCRIPT,
         wire::SOCKET,
+        wire::LINKED,
         wire::STATE,
         wire::PULSE,
         wire::UPDATE,
@@ -1054,6 +1062,34 @@ fn a_settings_file_the_server_cant_read_is_never_written_over() {
     assert_eq!(settings, unreadable);
 }
 
+/// A page can't list, move or remove a linked machine by writing the
+/// settings, as where one is says where the server sends its key. One that
+/// tries, as with a list from before another page's change, hears that it
+/// isn't saved, and then what the list says. Its other changes go on.
+#[test]
+fn a_pages_write_moves_no_linked_machine() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let home = dir.path().join("home");
+    let config = home.join(".config/rho-ui");
+    std::fs::create_dir_all(&config).expect("a config folder");
+    let listed = "machine.a.label = A\nmachine.a.bridge = ws://127.0.0.1:1/ws\n";
+    std::fs::write(config.join("settings"), listed).expect("settings");
+    let server = Server::start(&home);
+    let mut page = block_on(server.target().open_state()).expect("the state loads");
+
+    let moved = listed.replace("127.0.0.1", "127.0.0.2");
+    page.writer.write(settings(listed, &moved));
+    block_on(async { while !matches!(page.news.next().await, Some(SharedNews::Refused(_))) {} });
+    hears(&mut page, listed);
+    assert!(page.writer.saved_settings(), "it doesn't try again");
+
+    let renamed = listed.replace("label = A", "label = B");
+    page.writer.write(settings(listed, &renamed));
+    hears(&mut page, &renamed);
+    let kept = std::fs::read_to_string(config.join("settings")).expect("settings");
+    assert_eq!(kept, renamed);
+}
+
 /// A page's change of its settings, from `was` to `text`.
 fn settings(was: &str, text: &str) -> StateWrite {
     StateWrite::Settings {
@@ -1727,5 +1763,103 @@ fn an_update_that_cant_take_over_leaves_the_old_server_serving() {
                 ended.expect("the server outlives the script");
             }
         });
+    }
+}
+
+/// A keychain that isn't there. Only on Linux can a test take it away, with
+/// the session bus it gives the server.
+#[cfg(target_os = "linux")]
+mod no_keychain {
+    use rho_ui_core::{
+        fake_bridge::FakeBridge,
+        server::{
+            wire::{LinkedAsk, LinkedProblem},
+            LinkedError,
+        },
+        BridgeRefusal, KeyThere, KeychainError, MachineId,
+    };
+
+    use super::*;
+
+    /// A session bus with nothing on it, and nothing it would start, until
+    /// dropped.
+    struct EmptyBus {
+        daemon: Child,
+        address: String,
+    }
+
+    impl EmptyBus {
+        fn start(folder: &Path) -> Self {
+            let config = folder.join("bus.conf");
+            let allowed = format!(
+                r#"<busconfig><type>session</type><listen>unix:path={}</listen>
+                <policy context="default"><allow send_destination="*" eavesdrop="true"/>
+                <allow eavesdrop="true"/><allow own="*"/></policy></busconfig>"#,
+                folder.join("bus").display()
+            );
+            std::fs::write(&config, allowed).expect("the bus's configuration");
+            let mut daemon = Command::new("dbus-daemon")
+                .arg(format!("--config-file={}", config.display()))
+                .args(["--nofork", "--print-address"])
+                .env_clear()
+                .stdout(Stdio::piped())
+                .spawn()
+                .expect("dbus-daemon, which the test needs");
+            let mut address = String::new();
+            let said = daemon.stdout.take().expect("piped");
+            let said = BufReader::new(said).read_line(&mut address);
+            said.expect("the bus says where it is");
+            let address = address.trim().to_owned();
+            Self { daemon, address }
+        }
+    }
+
+    impl Drop for EmptyBus {
+        fn drop(&mut self) {
+            let _ = self.daemon.kill();
+            let _ = self.daemon.wait();
+        }
+    }
+
+    /// Without a session bus, or with one that has no keychain, a page hears
+    /// that there is no keychain before its code is spent, and still removes a
+    /// machine.
+    #[test]
+    fn without_a_keychain_a_machine_can_be_removed_but_not_added() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let daemon = FakeDaemon::start(Script::default());
+        let bridge = FakeBridge::start(daemon.socket(), &format!("rho_daemon_{}", "0".repeat(64)));
+        let empty = EmptyBus::start(dir.path());
+        for (name, bus) in [
+            ("none", "unix:path=/nonexistent"),
+            ("empty", empty.address.as_str()),
+        ] {
+            let home = dir.path().join(name);
+            let config = home.join(".config/rho-ui");
+            std::fs::create_dir_all(&config).expect("a config folder");
+            let listed = "machine.a.bridge = ws://127.0.0.1:1/ws\n";
+            std::fs::write(config.join("settings"), listed).expect("settings");
+            let program = Command::new(env!("CARGO_BIN_EXE_rho-ui"));
+            let server = Server::run_on_bus(bus, program, &home, VERSION);
+            let page = server.target();
+
+            let ask = LinkedAsk::Add {
+                pairing: bridge.pairing_code(bridge.address().as_str(), "box"),
+                trust: None,
+            };
+            let refused = block_on(page.ask_linked(ask)).expect_err("no keychain");
+            let missing = BridgeRefusal::Keychain(KeychainError::Missing);
+            let missing = LinkedProblem::Refused(missing);
+            assert!(
+                matches!(&refused, LinkedError::Problem(why) if *why == missing),
+                "{name}: {refused:?}"
+            );
+            assert!(bridge.paired().is_empty(), "the code isn't spent");
+            let id = MachineId::remote("a");
+            let told = KeyThere::Stays;
+            block_on(page.ask_linked(LinkedAsk::Remove { id, told })).expect("it is removed");
+            let left = std::fs::read_to_string(config.join("settings")).expect("settings");
+            assert!(!left.contains("machine.a"), "{name}: {left}");
+        }
     }
 }

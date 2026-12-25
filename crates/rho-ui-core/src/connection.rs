@@ -116,6 +116,7 @@ impl DaemonError {
             | Self::HandoffFailed(_)
             | Self::ModeUnsupported(_)
             | Self::Closed
+            | Self::NoAnswer
             | Self::Incompatible(_) => Redial::Stop,
             Self::Bridge(_) => Redial::Cut,
         }

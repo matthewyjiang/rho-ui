@@ -270,6 +270,11 @@ impl RhoSettings {
         self.entry(machine).map(|entry| &entry.loaded)
     }
 
+    /// Whether `machine`, which is connected, has yet to say its settings.
+    pub(crate) fn is_reading(&self, machine: &MachineId) -> bool {
+        matches!(self.loaded(machine), Some(Loaded::Reading) | None)
+    }
+
     /// Whether `machine`'s rho has a conversation model, which new sessions
     /// on its own loop need.
     pub(crate) fn conversation_model(&self, machine: &MachineId) -> Model {

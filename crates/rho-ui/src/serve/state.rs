@@ -18,11 +18,15 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{SinkExt as _, StreamExt as _};
-use rho_ui_core::server::wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile};
+use rho_ui_core::server::{
+    settings::{changes_linked, with_changes},
+    wire::{SettingsFile, StateNews, StateSnapshot, StateWrite, ThemeFile},
+};
 use rusqlite::Connection;
 use serde::Deserialize;
 
 use crate::{
+    machines::{ClientId, KnownDaemons},
     settings::{self, Settings, NO_FOLDER},
     store::{self, StateDb},
     themes,
@@ -35,7 +39,7 @@ const BUSY: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How often a page's connection looks whether another page, the desktop
 /// app or an editor changed the settings file or the custom themes.
-const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+pub(super) const LOOK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The state this machine's rho-ui keeps, as the server shares it.
 pub(crate) struct Shared {
@@ -110,6 +114,27 @@ pub(crate) struct Resumed {
 }
 
 impl Shared {
+    /// The settings file, if there is a config folder.
+    pub(super) fn settings(&self) -> Option<&std::path::Path> {
+        self.settings.as_deref()
+    }
+
+    /// This computer's client id, which the desktop app pairs with too.
+    ///
+    /// # Errors
+    ///
+    /// Says why the state database didn't give or take one.
+    pub(super) fn client_id(&self) -> Result<rho_ui_core::DeviceClientId, String> {
+        ClientId::of_install(&self.db.lock().expect("the state's lock"))
+            .map_err(|error| format!("couldn't read this computer's client id: {error}"))
+    }
+
+    /// The daemon each machine's hello last named, as the desktop app and
+    /// the pages note it.
+    pub(super) fn known_daemons(&self) -> Vec<(rho_ui_core::MachineId, rho_ui_core::DaemonId)> {
+        KnownDaemons::kept(&self.db.lock().expect("the state's lock"))
+    }
+
     /// Opens this user's state database, as the desktop app finds it, and
     /// finds the settings file. `pages` are those that opened it before.
     ///
@@ -118,12 +143,22 @@ impl Shared {
     /// Says why if there is no state folder, or the database won't open.
     pub(super) fn open(pages: Arc<Mutex<Pages>>) -> Result<Self, String> {
         let path = StateDb::file().ok_or("there is no state folder (set HOME)")?;
-        let connection = StateDb::connect(&path)
+        Self::at(&path, Settings::file(), pages)
+    }
+
+    /// [`Self::open`] with the database at `path` and the settings file at
+    /// `settings`.
+    pub(super) fn at(
+        path: &std::path::Path,
+        settings: Option<PathBuf>,
+        pages: Arc<Mutex<Pages>>,
+    ) -> Result<Self, String> {
+        let connection = StateDb::connect(path)
             .and_then(|connection| connection.busy_timeout(BUSY).map(|()| connection))
             .map_err(|error| format!("couldn't open {}: {error}", path.display()))?;
         Ok(Self {
             db: Mutex::new(connection),
-            settings: Settings::file(),
+            settings,
             pages,
         })
     }
@@ -232,14 +267,16 @@ async fn serve(shared: &Arc<Shared>, joined: Joined, resumed: Resumed, socket: &
                 };
                 apply(shared, page, unreadable.as_deref(), write)
             }
-            Err(error) => Err(format!("couldn't read a change from the page: {error}")),
+            Err(error) => Err(format!("couldn't read a change from the page: {error}").into()),
         };
-        let unsaved = applied.err();
+        let refused = matches!(applied, Err(NotSaved::Refused));
+        let unsaved = applied.err().map(|why| why.to_string());
         if let Some(why) = &unsaved {
             super::say(why);
         }
         // Applied, or never will be: either way the page is done with it.
-        if say(socket, &StateNews::Answer { unsaved }).await.is_err() {
+        let answer = StateNews::Answer { unsaved, refused };
+        if say(socket, &answer).await.is_err() {
             break;
         }
         // After the answer, which the page waits only so long for.
@@ -283,6 +320,8 @@ async fn database(shared: Arc<Shared>) -> Option<Vec<u8>> {
 struct Heard {
     /// The settings file's text.
     settings: Option<String>,
+    /// Whether the settings file was blank at the last look.
+    blank: bool,
     /// The theme files' digests, but `None` is never told ([`Resumed::themes`]).
     themes: Option<Vec<u64>>,
     /// Whether the last theme sent has yet to arrive.
@@ -323,11 +362,24 @@ impl Heard {
         shared: &Shared,
         socket: &mut WebSocket,
     ) -> Result<(), axum::Error> {
-        if let Some(text) = changed_settings(shared, self.settings.as_deref()) {
+        if let Some(text) = self.changed_settings(shared) {
             self.settings = Some(text.clone());
             say(socket, &StateNews::Settings { text }).await?;
         }
         self.tell_themes(socket).await
+    }
+
+    /// The settings file's text, unless the page has it or it can't be read.
+    /// A blank one counts from the second look on: an editor may empty the
+    /// file just before it writes it, and a page would forget its machines,
+    /// with their projects.
+    fn changed_settings(&mut self, shared: &Shared) -> Option<String> {
+        let SettingsFile::Text { text } = settings::read(shared.settings.as_ref()?) else {
+            return None;
+        };
+        let was_blank = std::mem::replace(&mut self.blank, text.trim().is_empty());
+        let counts = !self.blank || was_blank;
+        (counts && Some(&text) != self.settings.as_ref()).then_some(text)
     }
 
     /// Says the smallest custom theme the page lacks. The next follows once
@@ -365,15 +417,34 @@ async fn say(socket: &mut WebSocket, news: &StateNews) -> Result<(), axum::Error
     socket.send(Message::Text(json.into())).await
 }
 
-/// The settings file's text, unless it is `known` or can't be read. One
-/// with nothing in it is about to be written, by an editor that empties it
-/// first: a page would forget its machines, with their projects.
-fn changed_settings(shared: &Shared, known: Option<&str>) -> Option<String> {
-    match settings::read(shared.settings.as_ref()?) {
-        SettingsFile::Text { text } if Some(text.as_str()) != known && !text.trim().is_empty() => {
-            Some(text)
-        }
-        _ => None,
+/// Why a page's change isn't saved.
+#[derive(Debug)]
+enum NotSaved {
+    /// It never is: only the server lists, moves and removes linked
+    /// machines ([`changes_linked`]).
+    Refused,
+    /// It couldn't be.
+    Failed(String),
+}
+
+impl std::fmt::Display for NotSaved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Refused => "A linked machine was moved or removed meanwhile.",
+            Self::Failed(why) => why,
+        })
+    }
+}
+
+impl From<String> for NotSaved {
+    fn from(why: String) -> Self {
+        Self::Failed(why)
+    }
+}
+
+impl From<&str> for NotSaved {
+    fn from(why: &str) -> Self {
+        Self::Failed(why.to_owned())
     }
 }
 
@@ -388,19 +459,19 @@ fn apply(
     page: &mut Page,
     unreadable: Option<&str>,
     write: StateWrite,
-) -> Result<(), String> {
+) -> Result<(), NotSaved> {
     match (write, &shared.settings) {
         (StateWrite::Sql { sql }, _) => shared
             .db
             .lock()
             .expect("the state's lock")
             .execute_batch(&sql)
-            .map_err(|error| format!("couldn't save what it remembers: {error}")),
+            .map_err(|error| format!("couldn't save what it remembers: {error}").into()),
         (StateWrite::Theme { text }, _) => {
             let folder = themes::folder::path().ok_or(NO_FOLDER)?;
-            themes::folder::served::add_checked(&folder, &text)
+            Ok(themes::folder::served::add_checked(&folder, &text)?)
         }
-        (StateWrite::Settings { .. }, None) => Err(NO_FOLDER.to_owned()),
+        (StateWrite::Settings { .. }, None) => Err(NO_FOLDER.into()),
         (
             StateWrite::Settings {
                 was: Some(was),
@@ -410,8 +481,19 @@ fn apply(
             Some(path),
         ) => {
             if number > page.saved {
-                settings::write_changes(path, &was, &text)?;
+                let mut refused = false;
+                settings::change(path, |file| {
+                    refused = changes_linked(file, &was, &text);
+                    if refused {
+                        file.to_owned()
+                    } else {
+                        with_changes(file, &was, &text)
+                    }
+                })?;
                 page.saved = number;
+                if refused {
+                    return Err(NotSaved::Refused);
+                }
             }
             Ok(())
         }
@@ -422,10 +504,24 @@ fn apply(
                 was: None, text, ..
             },
             Some(path),
-        ) => match unreadable {
-            Some(why) => Err(why.to_owned()),
-            None => settings::write(path, &text),
-        },
+        ) => {
+            if let Some(why) = unreadable {
+                return Err(why.into());
+            }
+            let mut refused = false;
+            settings::change(path, |file| {
+                refused = changes_linked(file, file, &text);
+                if refused {
+                    file.to_owned()
+                } else {
+                    text.clone()
+                }
+            })?;
+            if refused {
+                return Err(NotSaved::Refused);
+            }
+            Ok(())
+        }
     }
 }
 

@@ -4,8 +4,8 @@
 //!
 //! `RHO_UI_SHOTS=1` saves the review gallery in `target/ui-shots/`.
 //! Pixel checks and timeout diagnostics always capture their screenshots.
-//! On Linux, rendering runs on Mesa lavapipe, Vulkan in software (see
-//! `SELECT_LAVAPIPE`); on macOS, on Metal.
+//! On Linux and Windows, rendering runs on Mesa lavapipe, Vulkan in software
+//! (see `SELECT_LAVAPIPE`); on macOS, on Metal.
 
 use std::{
     cell::{Cell, RefCell},
@@ -14,6 +14,11 @@ use std::{
     rc::Rc,
     sync::{Arc, LazyLock},
     time::Duration,
+};
+#[cfg(windows)]
+use std::{
+    ffi::c_void,
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 use web_time::Instant;
@@ -42,10 +47,11 @@ use rho_ui_core::{
     ForgeSource, ForgeState, Form, GhAccount, GhAuth, GhFoundBy, HeartbeatClock, HostPath,
     InputRequest, Keychain, Kind, LinkedPullRequest, ListedForge, ModelRef, NewSessionMark,
     PermissionMode, ProcessStream, PromptKey, PullRequestId, PullRequestLinkOrigin,
-    PullRequestMergeMethod, PullRequestRead, PullRequestRollup, PullRequestState,
-    PullRequestSummary, PullRequestTrouble, ReasoningLevel, ReportError, RestartCost, RetryReason,
-    RhoInstall, RunState, Session, SessionId, SessionMark, SessionOptions, SessionPullRequests,
-    SessionSeen, StartedMode, StartedSessionDefaults, ToolStatus, WorktreeVerdict, LEAD_AGENT,
+    PullRequestMergeMethod, PullRequestMergeable, PullRequestRead, PullRequestReview,
+    PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, ReasoningLevel,
+    ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session, SessionId, SessionMark,
+    SessionOptions, SessionPullRequests, SessionSeen, StartedMode, StartedSessionDefaults,
+    ToolStatus, WorktreeVerdict, LEAD_AGENT,
 };
 
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -79,6 +85,7 @@ mod agents_tab;
 mod approvals;
 mod ask_first;
 mod back;
+mod bedrock;
 mod bridge;
 mod bridge_keys;
 mod browser;
@@ -109,6 +116,7 @@ mod filter;
 mod find;
 mod first_letter;
 mod folder_chooser;
+mod folder_prs;
 #[cfg(target_os = "macos")]
 mod fonts;
 mod gif;
@@ -127,9 +135,11 @@ mod lead_order;
 mod limits;
 mod link_menu;
 mod list_keys;
+mod list_search;
 mod live;
 mod live_line;
 mod long_questions;
+mod low_page;
 mod machine_grants;
 mod machine_graph;
 mod machine_links;
@@ -157,6 +167,8 @@ mod onboarding;
 mod open_scroll;
 mod origins;
 mod outputs;
+#[cfg(unix)]
+mod page_linked;
 mod page_update;
 mod panel_focus;
 mod panel_menus;
@@ -220,11 +232,13 @@ mod terminal;
 mod themes;
 mod title_bar;
 mod tool_steps;
+mod touch_sizes;
 mod transcript_keys;
 mod triggers;
 mod turn_endings;
 mod turn_rail;
 mod unsent;
+mod unsent_input;
 mod updates;
 mod uploads;
 mod versions;
@@ -246,9 +260,13 @@ mod worktrees;
 /// passed. Lavapipe has no such thread, and draws the same screenshots on any
 /// machine. The cost is speed: the suite took 4.9 to 7.7s here, against 2.2s
 /// on an RTX 3060.
-#[cfg(target_os = "linux")]
+///
+/// On Windows the Vulkan loader ignores the variable in a process run as
+/// administrator, as CI's are; there only `software_cards` keeps a real card out.
+#[cfg(any(target_os = "linux", windows))]
 #[used]
-#[link_section = ".init_array"]
+#[cfg_attr(target_os = "linux", link_section = ".init_array")]
+#[cfg_attr(windows, link_section = ".CRT$XCU")]
 static SELECT_LAVAPIPE: extern "C" fn() = {
     extern "C" fn select_lavapipe() {
         const VAR: &str = "VK_LOADER_DRIVERS_SELECT";
@@ -258,6 +276,67 @@ static SELECT_LAVAPIPE: extern "C" fn() = {
     }
     select_lavapipe
 };
+
+/// Leaves the tests no OpenGL on Windows. GPUI's wgpu renderer always asks
+/// for it beside Vulkan and prefers a real card's to lavapipe, and no
+/// variable turns it off. wgpu asks Windows for a pixel format before the
+/// card's driver is loaded; the linker takes this for that import, and the
+/// answer is always "none".
+#[cfg(windows)]
+#[export_name = "__imp_ChoosePixelFormat"]
+static NO_OPENGL: extern "system" fn(*const c_void, *const c_void) -> i32 = {
+    extern "system" fn none(_dc: *const c_void, _wanted: *const c_void) -> i32 {
+        OPENGL_REFUSED.store(true, Ordering::Relaxed);
+        0
+    }
+    none
+};
+
+/// Whether wgpu asked `NO_OPENGL`, and not Windows.
+#[cfg(windows)]
+static OPENGL_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Names the graphics cards GPUI's renderer could take on Windows. Fails
+/// unless all are software, before the renderer takes one.
+#[cfg(windows)]
+fn software_cards() -> String {
+    use gpui_wgpu::{wgpu, WgpuContext};
+    static CARDS: LazyLock<Vec<wgpu::AdapterInfo>> = LazyLock::new(|| {
+        let instance = WgpuContext::instance(None);
+        gpui_kit::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+            .iter()
+            .map(wgpu::Adapter::get_info)
+            .collect()
+    });
+    let names = CARDS
+        .iter()
+        .map(|card| format!("{} ({:?}, {:?})", card.name, card.backend, card.device_type))
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(
+        !CARDS.is_empty()
+            && CARDS
+                .iter()
+                .all(|card| card.device_type == wgpu::DeviceType::Cpu),
+        "the UI tests draw only in software, on Mesa lavapipe; found: [{names}]. Install the \
+         Vulkan loader and lavapipe as .github/actions/setup/action.yml does. Then run the \
+         tests without administrator rights, with which the loader offers every card, and \
+         without a VK_LOADER_DRIVERS_SELECT of your own"
+    );
+    names
+}
+
+/// A wgpu or linker update that goes around `NO_OPENGL` fails here even on a
+/// machine without a real card, such as CI's, where no other test would.
+#[cfg(windows)]
+#[test]
+fn the_tests_draw_in_software() {
+    println!("the UI tests draw with {}", software_cards());
+    assert!(
+        OPENGL_REFUSED.load(Ordering::Relaxed),
+        "wgpu didn't ask NO_OPENGL for a pixel format, so it could take a real card's OpenGL"
+    );
+}
 
 /// The text system the app draws with on this platform. Any test that
 /// runs `gpui_kit::init` needs it: Kit lists the installed fonts once a
@@ -288,12 +367,14 @@ pub(crate) fn text_system() -> Arc<dyn gpui_kit::PlatformTextSystem> {
 
 /// GPUI's offscreen renderer for this platform.
 #[cfg(not(windows))]
-use gpui_kit::platform::current_headless_renderer as headless_renderer;
+pub(crate) use gpui_kit::platform::current_headless_renderer as headless_renderer;
 
 /// GPUI has no offscreen renderer for Windows; its wgpu one draws there,
-/// on Vulkan, which CI gives with Mesa lavapipe.
+/// on Mesa lavapipe alone.
 #[cfg(windows)]
-fn headless_renderer() -> gpui_kit::Result<Option<Box<dyn gpui_kit::PlatformHeadlessRenderer>>> {
+pub(crate) fn headless_renderer(
+) -> gpui_kit::Result<Option<Box<dyn gpui_kit::PlatformHeadlessRenderer>>> {
+    software_cards();
     let renderer: Box<dyn gpui_kit::PlatformHeadlessRenderer> =
         Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?);
     Ok(Some(renderer))
@@ -405,12 +486,29 @@ struct Harness {
     cache: tempfile::TempDir,
 }
 
-/// How a test's app reaches a remote machine: a bridge machine the fake
-/// bridge its address names, with the test's keychain, its heartbeat on
-/// `bridge_clock`; an ssh machine the fake ssh server `remote_ssh` lists
-/// for its host, or else the fake daemon `remote_sockets` lists, or a socket that
-/// isn't there. Never ssh.
+/// Has `daemon` use neither the user's rho home, where leads would make
+/// folders, nor the machine's `sh`, which prompts `sh-3.2$ ` on macOS.
+fn keep_off_this_machine(daemon: &FakeDaemon, rho_home: Option<PathBuf>) {
+    let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
+    daemon.set_rho_home(&rho_home);
+    daemon.set_shell(&TEST_SHELL);
+}
+
+/// Makes the app a page of `server`'s, if there is one.
+fn be_page_of(server: Option<&rho_ui_core::ServerTarget>, cx: &mut App) {
+    if let Some(server) = server {
+        cx.set_global(crate::keys::AsPage);
+        crate::machines::PageServer::note(&DaemonTarget::Server(server.clone()), cx);
+    }
+}
+
+/// How a test's app reaches a remote machine: a bridge machine through
+/// `server`, if there is one, else the fake bridge its address names, with
+/// the test's keychain, its heartbeat on `bridge_clock`; an ssh machine the
+/// fake ssh server `remote_ssh` lists for its host, or else the fake daemon
+/// `remote_sockets` lists, or a socket that isn't there. Never ssh.
 fn fake_remote(
+    server: Option<rho_ui_core::ServerTarget>,
     keychain: Keychain,
     bridge_clock: HeartbeatClock,
     remote_ssh: Vec<(String, rho_ui_core::SshTarget)>,
@@ -420,17 +518,20 @@ fn fake_remote(
     Rc::new(move |remote: &RemoteMachine| {
         let reached = remote.host();
         if matches!(remote.reach, crate::machines::Reach::Bridge { .. }) {
+            if let Some(server) = &server {
+                return remote.server_targets(server);
+            }
             let mut targets = remote.targets(&keychain);
             if let DaemonTarget::Bridge(target) = &mut targets.daemon {
                 *target = target.clone().with_heartbeat_clock(bridge_clock.clone());
             }
-            return Some(targets);
+            return targets;
         }
         if let Some((_, target)) = remote_ssh.iter().find(|(host, _)| *host == reached) {
-            return Some(Targets {
+            return Targets {
                 daemon: DaemonTarget::Ssh(target.clone()),
                 rho: rho.as_ref().map(|_| RhoInstall::Ssh(target.clone())),
-            });
+            };
         }
         let socket = remote_sockets
             .iter()
@@ -440,13 +541,13 @@ fn fake_remote(
                 |(_, socket)| socket.clone(),
             );
         let daemon = DaemonTarget::Socket(socket);
-        Some(Targets {
+        Targets {
             rho: rho.clone().map(|rho| RhoInstall::Here {
                 rho,
                 daemon: daemon.clone(),
             }),
             daemon,
-        })
+        }
     })
 }
 
@@ -535,13 +636,10 @@ impl Harness {
             rho_home,
             window,
             tab,
+            server,
         } = machines;
-        // Never the user's rho home, where leads would make folders.
         if let Some(daemon) = &daemon {
-            let rho_home = rho_home.unwrap_or_else(|| PathBuf::from("/nonexistent/rho"));
-            daemon.set_rho_home(&rho_home);
-            // Nor the machine's `sh`, which prompts `sh-3.2$ ` on macOS.
-            daemon.set_shell(&TEST_SHELL);
+            keep_off_this_machine(daemon, rho_home);
         }
         let notifications: Rc<RefCell<Vec<SystemNotification>>> = Rc::default();
         // Never the user's clone folder, whose projects would join the list.
@@ -569,6 +667,7 @@ impl Harness {
         // title bar set theirs.
         cx.update(|cx| cx.set_global(Chrome::System));
         cx.update(|cx| settings.apply(cx));
+        cx.update(|cx| be_page_of(server.as_ref(), cx));
         let launch = LaunchConfig {
             plain: matches!(dir, Some(LaunchDir::Default(_))),
             tab,
@@ -582,6 +681,7 @@ impl Harness {
             },
             connecting: None,
             remote: fake_remote(
+                server,
                 keychain.clone(),
                 bridge_clock,
                 remote_ssh,
@@ -1416,6 +1516,9 @@ struct Machines {
     window: Option<Size<Pixels>>,
     /// The tab's own database, for a page: see [`LaunchConfig::tab`].
     tab: Option<crate::app::Tab>,
+    /// The server a page has, which reaches the bridge machines for it. The
+    /// app still reaches this machine and those over ssh as in other tests.
+    server: Option<rho_ui_core::ServerTarget>,
 }
 
 /// A keychain in memory, empty unless a test fills it.
@@ -3970,6 +4073,17 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
         window.pointer_down(center, MouseButton::Left, cx);
         window.pointer_up(center, MouseButton::Left, cx);
     });
+}
+
+/// Shows Settings → Rho and, once the machine's settings are there to find,
+/// types `words` in the search.
+fn search_rho_settings(ui: &mut Harness, words: &str) {
+    open_settings_page(ui, "Rho");
+    ui.wait_until("Rho's settings", |window, _, _| {
+        is_visible(window, "setting-general.auto_compact")
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input(words, cx));
 }
 
 /// How long the active session's turn `turn` took, as its line shows;
@@ -7672,8 +7786,43 @@ fn show_branch_pr(ui: &mut Harness) {
     });
     ui.click("pr-github.com/acme/widgets#12");
     ui.wait_until("the PR and its checks", |window, _, _| {
-        is_visible(window, "pull-request-check-1")
+        is_visible(window, "pull-request-check-0")
     });
+}
+
+/// Shows the PR's tab `label`.
+fn show_pr_tab(ui: &mut Harness, label: &str) {
+    let tab = |window: &Window| {
+        window
+            .find_all_by_role(gpui_kit::Role::Tab)
+            .into_iter()
+            .find(|tab| tab.visible() && tab.label() == Some(label))
+            .map(|tab| tab.bounds().center())
+    };
+    ui.wait_until(&format!("the tab {label}"), |window, _, _| {
+        tab(window).is_some()
+    });
+    ui.act(|window, cx| {
+        let at = tab(window).expect("the tab shows");
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+}
+
+/// Puts the keyboard in the PR list's search, which shows a frame after the
+/// list is drawn longer than its panel.
+fn click_pr_search(ui: &mut Harness) {
+    ui.frame();
+    ui.act(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    ui.click("pr-search");
+}
+
+/// Picks `label` in the PR's menu.
+fn click_pr_menu_item(ui: &mut Harness, label: &str) {
+    ui.click("pull-request-more");
+    click_menu_item(ui, label);
 }
 
 /// The Pull request surface shows the PR the daemon found on the session's
@@ -7804,7 +7953,7 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
     let (widget, icon, missing) = (row("![The widget"), row("<img"), row("![A missing"));
     let tracker = row("![A tracker");
     // The comment's image is the description's icon.
-    let post = SharedString::from("pull-request-post-0");
+    let post = SharedString::from("pull-request-post-c1");
     // Whether each `(within, element)` is drawn.
     let drawn = |ui: &mut Harness, wanted: &[(&SharedString, &'static str)]| {
         ui.frame();
@@ -7824,11 +7973,10 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
         (&missing, "picture-retry"),
         // On a host rho doesn't fetch from: a link alone.
         (&tracker, "picture-link"),
-        (&post, "picture"),
     ];
     ui.poll(
         WAIT,
-        "the description's and the comment's images",
+        "the description's images",
         |ui| drawn(ui, &wanted),
         Harness::labels_seen,
     );
@@ -7887,6 +8035,14 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
     ui.act(|window, cx| window.within(missing.clone()).click("picture-link", cx));
     let page = crate::desktop::Handed::Page(format!("{}/gone.png", pictures.address));
     assert_eq!(ui.handed.borrow().last(), Some(&page));
+
+    show_pr_tab(&mut ui, "Conversation");
+    ui.poll(
+        WAIT,
+        "the comment's image",
+        |ui| drawn(ui, &[(&post, "picture")]),
+        Harness::labels_seen,
+    );
 }
 
 /// A row marks its session's PR while its checks fail, for a session
@@ -8043,7 +8199,7 @@ fn shows_pr(window: &Window, title: &str) -> bool {
 fn pull_requests_link_by_hand() {
     let (mut ui, key) = open_pr_surface("pull-request-link", None);
     let link = |ui: &mut Harness, text: &str| {
-        ui.click("pull-request-link");
+        click_pr_menu_item(ui, "Link another pull request");
         ui.act(|window, cx| {
             window.press("secondary-a", cx);
             window.input(text, cx);
@@ -8102,7 +8258,7 @@ fn pull_requests_link_by_hand() {
     assert_eq!(pr_tab_label(&mut ui).as_deref(), Some("#14"));
     ui.shot("watched");
 
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink and end the agent's watch");
     ui.wait_until("the remaining PRs", |window, _, _| {
         is_visible(window, "pr-github.com/acme/widgets#12")
             && !is_visible(window, "pr-github.com/acme/widgets#14")
@@ -8201,7 +8357,7 @@ fn a_refused_unlink_shows_on_its_pr() {
         shows_pr(window, "Widgets elsewhere")
     });
     ui.act(|window, _| assert!(!is_visible(window, "pull-request-trouble")));
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink");
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, "pull-request-trouble")
     });
@@ -8231,7 +8387,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     });
     ui.click_into_panel("title-pr");
     ui.wait_until("the second session's PR", |window, _, _| {
-        is_visible(window, "pull-request-check-1")
+        is_visible(window, "pull-request-check-0")
     });
     // Off screen, each waits on its process there.
     ui.open_working();
@@ -8243,7 +8399,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
             fake.pull_request_shows(&session.id).len() > asked
         });
         ui.wait_until("its PR on screen", |window, _, _| {
-            is_visible(window, "pull-request-check-1")
+            is_visible(window, "pull-request-check-0")
         });
         assert_eq!(&active_key(&mut ui), session);
 
@@ -8259,35 +8415,31 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     }
 }
 
-/// The PR's conversation: its comments and reviews, its threads on the
-/// code, open ones open and resolved ones closed until clicked; and a
+/// The PR's conversation: its comments and reviews, and its threads on the
+/// code, a line each until clicked, the resolved ones in one line. What was
+/// opened and typed stays while the daemon looks for the PR again; and a
 /// comment posted through the session machine's daemon, which is
 /// then asked to read the PR afresh.
 #[test]
 fn a_pull_request_conversation_takes_a_comment() {
     let gh = StubGh::new();
     let (mut ui, key) = open_pr_surface("pull-request-conversation", Some(&gh));
-    // Once the description's diagram replaces its code.
+    ui.click("pull-request-open-threads");
     ui.wait_until("the approval", |window, _, _| {
-        is_visible(window, "pull-request-post-1")
+        is_visible(window, "pull-request-post-r1")
     });
     ui.act(|window, _| {
-        assert!(
-            is_visible(window, "pull-request-thread-0-0"),
-            "an open thread shows"
-        );
-        assert!(
-            !is_visible(window, "pull-request-thread-1-0"),
-            "a resolved one waits"
-        );
+        assert!(is_visible(window, "pull-request-thread-t1"));
+        assert!(!is_visible(window, "pull-request-post-t1"));
+        assert!(!is_visible(window, "pull-request-thread-t2"));
     });
     let to_the_end = |window: &mut Window, cx: &mut App| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
         window.scroll("pull-request-body", down, cx);
     };
-    ui.act(to_the_end);
-    ui.click("pull-request-thread-1");
-    ui.act(|window, _| assert!(is_visible(window, "pull-request-thread-1-0")));
+    ui.click("pull-request-resolved");
+    ui.click("pull-request-thread-t2");
+    ui.act(|window, _| assert!(is_visible(window, "pull-request-post-t2")));
 
     ui.act(to_the_end);
     ui.click("pull-request-comment-box");
@@ -8320,6 +8472,7 @@ fn a_pull_request_conversation_takes_a_comment() {
         },
         Harness::labels_seen,
     );
+    ui.act(|window, _| assert!(window.try_find("pull-request-post-t2").is_some()));
     let fresh = fresh_shows(ui.fake(), &key);
     ui.click("pull-request-comment");
     ui.wait_for_daemon("the comment", |fake| last_action(fake).is_some());
@@ -8334,15 +8487,20 @@ fn a_pull_request_conversation_takes_a_comment() {
     });
 }
 
-/// An open PR merges the way its repository and the viewer prefer, once
-/// confirmed, guarded by the head shown; then the daemon is asked to read it afresh, and
-/// Merge takes no click until that read lands.
+/// An open PR whose checks failed doesn't offer to merge, but its menu does,
+/// in the ways its repository allows. Once confirmed, it merges, guarded by
+/// the head shown; then the daemon is asked to read it afresh, and Merge
+/// takes no click until that read lands. Once its checks passed, the page
+/// offers it.
 #[test]
 fn a_pull_request_merges_once_confirmed() {
     let gh = StubGh::new();
     let (mut ui, key) = open_pr_surface("pull-request-merge", Some(&gh));
+    ui.act(|window, _| assert!(!is_visible(window, "pull-request-merge")));
     ui.shot("open");
-    ui.click("pull-request-merge");
+    // The confirmation is Overview's, wherever it is asked for.
+    show_pr_tab(&mut ui, "Conversation");
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.wait_until("the confirmation", |window, _, _| {
         is_visible(window, "pull-request-merge-confirm")
     });
@@ -8371,7 +8529,16 @@ fn a_pull_request_merges_once_confirmed() {
     ui.shot("merging");
     // The fake's PR stays open, as one in a merge queue does.
     ui.fake().release(Answers::PullRequestShows);
-    ui.wait_until("Merge back", |window, _, _| {
+    ui.wait_until("nothing to do next", |window, _, _| {
+        !is_visible(window, "pull-request-merge")
+    });
+    ui.fake().edit_pull_requests(&key.id, |set| {
+        let pr = branch_pr(set);
+        pr.rollup = PullRequestRollup::Passing;
+        pr.mergeable = Some(PullRequestMergeable::Clean);
+        pr.review = Some(PullRequestReview::Approved);
+    });
+    ui.wait_until("Merge", |window, _, _| {
         is_usable(window, "pull-request-merge")
     });
 }
@@ -8397,7 +8564,7 @@ fn a_turn_end_reads_the_pr_afresh_and_refresh_lists_forges() {
         fresh_shows(fake, &key) > fresh
     });
 
-    ui.click("pull-request-refresh");
+    click_pr_menu_item(&mut ui, "Refresh");
     ui.wait_for_daemon("the forges listed again", |fake| fake.forge_lists() > lists);
     ui.wait_until("their answer", |_, cx, app| listed(cx, app));
     assert_eq!(

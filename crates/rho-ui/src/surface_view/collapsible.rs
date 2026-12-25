@@ -156,7 +156,7 @@ fn glyph(icon: Icon) -> impl IntoElement {
 
 /// How far a section's text is indented: one rem and a small button's gap
 /// for the chevron, and as much for an icon.
-fn indent(icon: Option<&str>) -> Rems {
+pub(super) fn indent(icon: Option<&str>) -> Rems {
     let glyph = rems(1.) + space::PART;
     if icon.is_some() {
         glyph + glyph

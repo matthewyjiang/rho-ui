@@ -91,12 +91,9 @@ SMALL = {"upright": ((320, 568), (320, 228)), "on-its-side": ((667, 320), (667, 
 COMPOSER = {"composer-attach", "config-mode", "composer-usage", "config-panel", "composer-send"}
 KNOWN = {
     "upright": {
-        "long-message at 320 x 228": COMPOSER | {"input-state"},
+        "long-message at 320 x 228": COMPOSER,
     },
-    "on-its-side": {
-        "find at 667 x 149": COMPOSER,
-        "long-message at 667 x 149": COMPOSER | {"input-state"},
-    },
+    "on-its-side": {},
 }
 
 

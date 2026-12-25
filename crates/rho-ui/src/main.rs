@@ -25,6 +25,7 @@ mod attention;
 mod auths;
 mod background;
 mod badge;
+mod bedrock_form;
 mod brand;
 mod cloning;
 mod code_spans;
@@ -651,7 +652,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             daemon,
         },
         connecting: None,
-        remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
+        remote: Rc::new(|remote: &RemoteMachine| remote.targets(&Keychain::Os)),
         keychain: Keychain::Os,
         notifier: Notifier::System,
     })
@@ -740,6 +741,8 @@ fn open_app(
     // slow the tests that time animations.
     pele::start();
     settings.apply(cx);
+    #[cfg(not(target_family = "wasm"))]
+    settings::follow(cx);
     let options = window_options(cx);
     #[cfg(not(target_family = "wasm"))]
     let (options, geometry) = window_geometry::restore(options, db, cx);

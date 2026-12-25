@@ -17,16 +17,17 @@ use web_time::Instant;
 use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString, Task};
 
 use rho_ui_core::{
-    same_pr,
+    found_pr, same_pr,
     session_list::{PrTree, TreePr},
-    BranchLookup, Daemon, DaemonError, ForgeActParams, ForgePullRequestAction, LinkedPullRequest,
-    PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
-    PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
-    SessionPullRequests,
+    set_prs, BranchLookup, BranchPullRequest, Daemon, DaemonError, ForgeActParams,
+    ForgePullRequestAction, HostPath, LinkedPullRequest, PrFrom, PullRequestDetail,
+    PullRequestError, PullRequestId, PullRequestRead, PullRequestState, PullRequestSummary,
+    PullRequestTarget, SessionId, SessionPullRequestShowResponse, SessionPullRequests,
 };
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
+pub(crate) use self::link::{PrLink, PrPart};
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 
 use crate::{
@@ -39,6 +40,7 @@ use crate::{
 };
 
 mod avatars;
+mod link;
 mod reading;
 
 /// How often the PR on screen is shown again: the protocol asks for `show`
@@ -88,6 +90,24 @@ pub(crate) enum Which {
     Branch,
     /// One linked to it, by the user or the agent.
     Linked(PullRequestId),
+    /// The one of the branch that the repository at this folder, one of
+    /// those the session's folder holds, has checked out.
+    Repo(HostPath),
+}
+
+impl Which {
+    /// The branch of `set` whose lookup finds it; `None` for a link, or once
+    /// the session's folder no longer holds the repository.
+    pub(crate) fn branch<'a>(&self, set: &'a SessionPullRequests) -> Option<&'a BranchPullRequest> {
+        match self {
+            Self::Branch => set.branch.as_ref(),
+            Self::Linked(_) => None,
+            Self::Repo(folder) => {
+                let repo = set.repos.iter().find(|repo| repo.folder == *folder)?;
+                Some(&repo.branch)
+            }
+        }
+    }
 }
 
 /// What the Pull request surface on screen shows.
@@ -291,12 +311,14 @@ fn cannot_act(machine: &MachineId) -> SharedString {
 pub(crate) enum Selection {
     Branch(PullRequestId),
     Linked(PullRequestId),
+    /// On the branch of the repository at this folder.
+    Repo(PullRequestId, HostPath),
 }
 
 impl Selection {
     pub(crate) fn id(&self) -> &PullRequestId {
         match self {
-            Self::Branch(id) | Self::Linked(id) => id,
+            Self::Branch(id) | Self::Linked(id) | Self::Repo(id, _) => id,
         }
     }
 
@@ -308,6 +330,7 @@ impl Selection {
         match self {
             Self::Branch(_) => Which::Branch,
             Self::Linked(id) => Which::Linked(id.clone()),
+            Self::Repo(_, folder) => Which::Repo(folder.clone()),
         }
     }
 }
@@ -318,12 +341,23 @@ pub(crate) fn not_connected(machine: &MachineId) -> SharedString {
     format!("Not connected to {on}.").into()
 }
 
+/// The branches the daemon looks up for `set`: the session's own, and those
+/// of the repositories its folder holds.
+fn branches(set: &SessionPullRequests) -> impl Iterator<Item = &BranchPullRequest> {
+    let repos = set.repos.iter().map(|repo| &repo.branch);
+    set.branch.iter().chain(repos)
+}
+
+/// Whether the daemon is still looking up `branch`, with no trouble to say
+/// why it can't.
+fn is_looking(branch: &BranchPullRequest) -> bool {
+    matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
+}
+
 /// Whether the daemon is still looking up something of `set`, with no
 /// trouble to say why it can't: it will have an answer in seconds.
 fn still_looking(set: &SessionPullRequests) -> bool {
-    let branch = set.branch.as_ref().is_some_and(|branch| {
-        matches!(branch.lookup, BranchLookup::Looking) && branch.trouble.is_none()
-    });
+    let branch = branches(set).any(is_looking);
     let linked = set
         .linked
         .iter()
@@ -337,13 +371,9 @@ fn still_looking(set: &SessionPullRequests) -> bool {
 fn all_ended(set: &SessionPullRequests) -> bool {
     use PullRequestState::{Closed, Merged};
     let ended = |pr: &PullRequestSummary| matches!(pr.state, Merged | Closed);
-    let branch = set
-        .branch
-        .as_ref()
-        .is_some_and(|branch| branch.trouble.is_some());
-    !branch
-        && !still_looking(set)
-        && set.branch_pull_request().is_none_or(ended)
+    !still_looking(set)
+        && branches(set)
+            .all(|branch| branch.trouble.is_none() && found_pr(branch).is_none_or(ended))
         && set.linked.iter().all(|link| {
             !link.watched && link.trouble.is_none() && link.summary.as_ref().is_some_and(ended)
         })
@@ -399,22 +429,27 @@ impl MachinePrs {
         true
     }
 
-    /// What a `show` of `shown` names; none once its link is gone.
+    /// What a `show` of `shown` names; none once its link is gone, or its
+    /// folder from those the session's holds: the daemon would refuse it
+    /// each time.
     fn show_target(&self, shown: &Shown) -> Option<PullRequestTarget> {
-        let id = match &shown.which {
-            Which::Branch => return Some(PullRequestTarget::Branch),
-            Which::Linked(id) => id,
-        };
         // Not answered since it connected: the branch's show answers with
-        // the set, and the set shows the link
+        // the set, and the set shows the link or the repository
         // ([`PullRequests::show_if_moved`]).
         let Some(set) = self.sessions.get(&shown.session.id) else {
             return Some(PullRequestTarget::Branch);
         };
-        // Named by the link's own `url`, as `unlink` names it.
-        set.link(id).map(|link| PullRequestTarget::Linked {
-            pull_request: link.url.clone(),
-        })
+        match &shown.which {
+            Which::Branch => Some(PullRequestTarget::Branch),
+            // Named by the link's own `url`, as `unlink` names it.
+            Which::Linked(id) => set.link(id).map(|link| PullRequestTarget::Linked {
+                pull_request: link.url.clone(),
+            }),
+            Which::Repo(folder) => {
+                let folder = folder.clone();
+                (shown.which.branch(set)).map(|_| PullRequestTarget::Repo { folder })
+            }
+        }
     }
 
     /// Whether `session`, which has done nothing since `idle`, needs no
@@ -858,9 +893,7 @@ impl PullRequests {
         self.machines.get(machine).map(|entry| entry.serving)
     }
 
-    /// Whether a show is on its way, or waits for the one on its way: a
-    /// test that counts the daemon's shows waits for none before it counts.
-    #[cfg(test)]
+    /// Whether a show is on its way, or waits for the one on its way.
     pub(crate) fn is_showing(&self) -> bool {
         self.show.is_running()
     }
@@ -913,7 +946,8 @@ impl PullRequests {
 
     /// The PR that marks `session` on its sidebar row and in its title
     /// bar: its branch's, else the last linked one read, which the Pull
-    /// request surface opens on ([`Self::which`]).
+    /// request surface opens on ([`Self::which`]). Those of the repositories
+    /// its folder holds aren't its own: only its panel shows them.
     pub(crate) fn mark(&self, session: &SessionKey) -> Option<Mark<'_>> {
         let left = || self.left.get(&session.machine)?.get(&session.id);
         let set = self.of(session).or_else(left)?;
@@ -954,12 +988,13 @@ impl PullRequests {
 
     /// Resolve a specific target to its daemon spelling and read route.
     pub(crate) fn target(&self, session: &SessionKey, id: &PullRequestId) -> Option<Selection> {
-        let set = self.of(session)?;
-        if let Some(pr) = set.branch_pull_request().filter(|pr| same_pr(&pr.id, id)) {
-            return Some(Selection::Branch(pr.id.clone()));
-        }
-        let link = self.link_to(session, id)?;
-        Some(Selection::Linked(link.id.clone()))
+        let pr = set_prs(self.of(session)?).find(|pr| same_pr(pr.id, id))?;
+        let id = pr.id.clone();
+        Some(match pr.from {
+            PrFrom::Branch => Selection::Branch(id),
+            PrFrom::Link => Selection::Linked(id),
+            PrFrom::Repo(folder) => Selection::Repo(id, folder.clone()),
+        })
     }
 
     /// The PRs of `tree`, each under its owner: those the Pull request
@@ -970,15 +1005,19 @@ impl PullRequests {
 
     /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
     /// Pull request surface, and any other in the browser.
-    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PullRequestId> {
-        let at = |other: &str| web_link::same_page(other, url);
+    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PrLink> {
+        let (page, part) = PrPart::split(url);
+        let at = |other: &str| web_link::same_page(other, page);
         self.of_tree(tree)
             .into_iter()
             .find(|pr| {
                 pr.link.is_some_and(|link| at(&link.url))
                     || pr.summary.is_some_and(|summary| at(&summary.url))
             })
-            .map(|pr| pr.id.clone())
+            .map(|pr| PrLink {
+                id: pr.id.clone(),
+                part,
+            })
     }
 
     /// The session of `tree` that PR `id` shows under, if it is one of the
@@ -1080,13 +1119,28 @@ impl PullRequests {
         self.forges.read(cx).login(machine, host)
     }
 
+    /// The page of the PR of `summary` that shows its changes, on GitHub:
+    /// other forges have theirs at addresses of their own.
+    pub(crate) fn changes_page(
+        &self,
+        machine: &MachineId,
+        summary: &PullRequestSummary,
+        cx: &App,
+    ) -> Option<String> {
+        let host = &summary.id.host;
+        let is_github =
+            host.eq_ignore_ascii_case("github.com") || self.forges.read(cx).is_gh(machine, host);
+        let page = web_link::web_url(&summary.url).filter(|_| is_github)?;
+        Some(format!("{}/files", page.trim_end_matches('/')))
+    }
+
     /// The forge whose pictures PR `shown` shows, and how its machine signs
     /// in to it; `None` until the daemon found the PR.
     pub(crate) fn picture_site(&self, shown: &Shown, cx: &App) -> Option<Site> {
         let host = match (self.summary(shown), &shown.which) {
             (Some(summary), _) => &summary.id.host,
             (None, Which::Linked(id)) => &id.host,
-            (None, Which::Branch) => return None,
+            (None, Which::Branch | Which::Repo(_)) => return None,
         };
         let machine = &shown.session.machine;
         Some(Site {
@@ -1242,6 +1296,8 @@ impl PullRequests {
             let _ = this.update(cx, |this, cx| {
                 let again = this.show.finish();
                 this.showed(&shown, asked, answer, cx);
+                // Whatever it answered, who waits for its end hears of it.
+                cx.notify();
                 // What it answered may have started the next.
                 if again && !this.show.is_running() {
                     this.show_now(cx);
@@ -1494,5 +1550,56 @@ impl PullRequests {
             });
         })
         .detach();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rho_ui_core::{
+        PullRequestLinkOrigin, PullRequestRollup, PullRequestTrouble, RepoPullRequest,
+    };
+
+    use super::*;
+
+    /// A session whose links all merged is listed as often as its folder's
+    /// repositories need: within seconds while one is looked up, and every
+    /// minute while one has an open pull request or couldn't be read.
+    #[test]
+    fn a_folders_repositories_keep_a_session_from_resting() {
+        use PullRequestState::{Merged, Open};
+        let pr = |number, state| {
+            let id = PullRequestId::new("github.com", "acme", "app", number);
+            PullRequestSummary::new(id, "", "", state, PullRequestRollup::Passing, "", "")
+        };
+        let found = |state| BranchLookup::Found {
+            pull_request: Box::new(pr(2, state)),
+        };
+        let trouble = || Some(PullRequestTrouble::NotInstalled);
+        // What a repository's lookup says, and whether the daemon still
+        // looks and whether all of it ended.
+        let cases = [
+            (found(Merged), None, (false, true)),
+            (BranchLookup::DefaultBranch, None, (false, true)),
+            (found(Open), None, (false, false)),
+            (found(Merged), trouble(), (false, false)),
+            (BranchLookup::Looking, None, (true, false)),
+            (BranchLookup::Looking, trouble(), (false, false)),
+        ];
+        let origin = PullRequestLinkOrigin::Agent;
+        let mut link = LinkedPullRequest::new(pr(1, Merged).id, "", origin, 1);
+        link.summary = Some(pr(1, Merged));
+        for (lookup, trouble, expected) in cases {
+            let case = format!("{lookup:?}, {trouble:?}");
+            let branch = |lookup, trouble| BranchPullRequest::new(None, lookup, trouble);
+            let repo = |folder, branch| RepoPullRequest::new(HostPath::new(folder), branch);
+            let repos = vec![
+                repo("/w/docs", branch(BranchLookup::None, None)),
+                repo("/w/app", branch(lookup, trouble)),
+            ];
+            let own = branch(BranchLookup::NotGit, None);
+            let set = SessionPullRequests::new(Some(own), vec![link.clone()]);
+            let set = set.with_repos(repos, 0, false);
+            assert_eq!((still_looking(&set), all_ended(&set)), expected, "{case}");
+        }
     }
 }

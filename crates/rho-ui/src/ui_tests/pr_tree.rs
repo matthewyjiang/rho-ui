@@ -2,7 +2,7 @@
 //! workstreams and their workers, on this machine and another.
 
 use gpui_kit::{Modifiers, MouseButton, Pixels, Point};
-use rho_ui_core::{DaemonId, DaemonIdentity, PullRequestMergeable, PullRequestReview};
+use rho_ui_core::{DaemonId, DaemonIdentity};
 
 use super::{select_past_view::clicks_at, *};
 use crate::desktop::Handed;
@@ -12,7 +12,7 @@ fn row(number: u32) -> SharedString {
     format!("pr-github.com/acme/widgets#{number}").into()
 }
 
-fn link(
+pub(super) fn link(
     number: u32,
     title: &str,
     state: PullRequestState,
@@ -25,7 +25,11 @@ fn link(
 }
 
 /// An open PR whose checks passed and that needs no review, `mergeable` so.
-fn passed(number: u32, title: &str, mergeable: PullRequestMergeable) -> LinkedPullRequest {
+pub(super) fn passed(
+    number: u32,
+    title: &str,
+    mergeable: PullRequestMergeable,
+) -> LinkedPullRequest {
     let (state, rollup) = (PullRequestState::Open, PullRequestRollup::Passing);
     let mut link = link(number, title, state, rollup);
     let summary = link.summary.as_mut().expect("read");
@@ -41,14 +45,14 @@ fn unread(number: u32) -> LinkedPullRequest {
     link
 }
 
-fn links(daemon: &FakeDaemon, session: &str, linked: Vec<LinkedPullRequest>) {
+pub(super) fn links(daemon: &FakeDaemon, session: &str, linked: Vec<LinkedPullRequest>) {
     daemon.edit_pull_requests(&session.into(), |set| set.linked = linked);
 }
 
 /// This machine's daemon, the workstation: "lead" runs "orch", whose
 /// workers are "w1", "gone" without a worktree, and "deleted"; and it
 /// started a second lead. The lead's folder lasts as long as `home`.
-fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
+pub(super) fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
     let folder = home.path().join("leads").join("lead");
     std::fs::create_dir_all(&folder).expect("the lead's folder");
     let daemon = FakeDaemon::start(Script::default());
@@ -67,7 +71,7 @@ fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
     daemon
 }
 
-fn open_panel(ui: &mut Harness, session: &'static str) {
+pub(super) fn open_panel(ui: &mut Harness, session: &'static str) {
     ui.click(session);
     ui.click("show-commands");
     ui.act(|window, cx| window.input("Pull requests", cx));
@@ -189,12 +193,14 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         shown.iter().flatten().any(|id| id.number == 12)
     });
     ui.wait_for_label("pull-request-owner", "Lex numbers");
-    ui.click("pull-request-unlink");
+    ui.click("pull-request-more");
     ui.wait_until("whom to unlink it from", |window, _, _| {
-        menu_labels(window) == ["Lex numbers", "This session"]
+        let labels = menu_labels(window);
+        labels.contains(&"Unlink from “Lex numbers”".to_owned())
+            && labels.contains(&"Unlink from this session".to_owned())
     });
     shots(&mut ui, "unlink");
-    click_menu_item(&mut ui, "This session");
+    click_menu_item(&mut ui, "Unlink from this session");
     ui.wait_for_daemon("the lead's link gone", |fake| {
         linked_numbers(fake, &SessionKey::local("lead")) == [1]
     });
@@ -202,7 +208,6 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         linked_numbers(ui.fake(), &SessionKey::local("w1")),
         [2, 3, 4, 12]
     );
-    ui.wait_for_label("pull-request-unlink", "Unlink from “Lex numbers”");
 
     ui.click("pr-back");
     ui.wait_until("the list as it was", |window, _, _| {
@@ -220,7 +225,11 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
     for fold in ["pr-unread", "pr-drafts", "pr-ended-local-orch"] {
         ui.click(fold);
     }
-    ui.click("pr-search");
+    // It shows once the list is longer than the panel, and stays while what
+    // is found is not.
+    ui.act(|window, _| assert!(!is_visible(window, "pr-search")));
+    scale_window(&mut ui, 100, (1200., 420.));
+    click_pr_search(&mut ui);
     ui.act(|window, cx| window.input("integers", cx));
     ui.wait_until("the merged PR alone", |window, _, _| {
         is_visible(window, row(4)) && !is_visible(window, row(3))
@@ -229,9 +238,12 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         window.press("secondary-a", cx);
         window.press("backspace", cx);
     });
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.act(|window, _| assert!(is_visible(window, "pr-search")));
 
     // On the board, the merged lane folds.
-    ui.click("pr-layout");
+    ui.click("pr-more");
+    click_menu_item(&mut ui, "Show as board");
     ui.wait_until("the open lane", |window, _, _| {
         is_visible(window, "pr-board") && is_visible(window, row(3)) && !is_visible(window, row(4))
     });
@@ -243,7 +255,8 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
 
     super::pr_overview::resize(&mut ui, 2000.);
     shots(&mut ui, "board-narrow");
-    ui.click("pr-layout");
+    ui.click("pr-more");
+    click_menu_item(&mut ui, "Show as list");
     ui.wait_until("the list again", |window, _, _| {
         !is_visible(window, "pr-board") && is_visible(window, row(8))
     });
@@ -288,7 +301,7 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
     ui.wait_until("the mac's PR", |window, _, _| is_visible(window, row(8)));
     click_row(&mut ui, 8);
     ui.wait_for_label("pull-request-owner", "Lex on macOS");
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink from “Lex on macOS”");
     let far = SessionKey::local("far");
     ui.poll(
         WAIT,
@@ -323,7 +336,7 @@ fn point_at_reply_link(ui: &mut Harness) -> Point<Pixels> {
 }
 
 /// Clicks a message's link to `path` on github.com; returns its address.
-fn open_link(ui: &mut Harness, path: &str) -> String {
+pub(super) fn open_link(ui: &mut Harness, path: &str) -> String {
     let url = format!("https://github.com/{path}");
     let app = ui.app.clone();
     ui.act(|_, cx| {
@@ -400,6 +413,35 @@ fn a_replys_link_to_a_workers_pr_opens_in_the_panel() {
     clicks_at(&mut ui, at, Modifiers::control(), 1);
     assert_eq!(*ui.handed.borrow(), [Handed::Page(url.to_owned())]);
     assert_eq!(ui.session().id().as_str(), "lead");
+}
+
+/// A link to a part of a PR goes to that part, opened if it was folded, from
+/// either tab.
+fn links_lead_to_parts(ui: &mut Harness) {
+    let widgets = serve_pictures();
+    ui.fake().open_pull_request(&"orch".into(), &widgets);
+    ui.wait_for_panel();
+    for (what, part, shows) in [
+        ("a comment", "#c1", "pull-request-post-c1"),
+        ("its checks", "/checks", "pull-request-check-0"),
+        ("a resolved thread's comment", "#t2", "pull-request-post-t2"),
+        ("an open thread's comment", "#t1", "pull-request-post-t1"),
+        ("a check", "/checks?check_run_id=7", "pull-request-check-0"),
+    ] {
+        open_link(ui, &format!("acme/widgets/pull/12{part}"));
+        ui.wait_until(what, |window, _, _| is_visible(window, shows));
+    }
+    // One said since the PR was read, which its link has read again.
+    ui.fake().edit_pull_request_details(|detail| {
+        if let Some(mut post) = detail.posts.first().cloned() {
+            post.url = post.url.replace("#c1", "#c2");
+            detail.posts.push(post);
+        }
+    });
+    open_link(ui, "acme/widgets/pull/12#c2");
+    ui.wait_until("a comment not read yet", |window, _, _| {
+        is_visible(window, "pull-request-post-c2")
+    });
 }
 
 /// Which PRs a link opens in the panel, and whose they show as there: any of
@@ -481,8 +523,11 @@ fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
             shows_pr(window, title) && named.as_ref().and_then(|named| named.label()) == owner
         });
     }
+    links_lead_to_parts(&mut ui);
+    assert_eq!(*ui.handed.borrow(), []);
     for (what, path) in [
         ("another page of a worker's", "widgets/pull/3/files"),
+        ("its changes' new page", "widgets/pull/3/changes"),
         ("another repository's", "tools/pull/3"),
         ("one nobody has", "widgets/pull/99"),
     ] {
@@ -539,15 +584,20 @@ fn deleting_a_worker_closes_its_pr() {
     });
 }
 
-/// Only the rows in view are drawn, yet Tab goes through all of them, and
-/// each comes into view as it does.
+/// Only the rows in view are drawn, each as tall as its title makes it, yet
+/// Tab goes through all of them, and each comes into view as it does. Back
+/// returns to the one it opened.
 #[test]
 fn tab_goes_through_a_list_longer_than_the_panel() {
     const ALL: u32 = 40;
     let home = tempfile::tempdir().expect("a rho home");
     let daemon = a_lead(&home);
     let open = |number| {
-        let title = format!("Part {number}");
+        // One line, or more than two.
+        let title = match number % 3 {
+            0 => format!("Part {number} of the parser, told at such length ").repeat(3),
+            _ => format!("Part {number}"),
+        };
         linked_pr("github.com", number, &title, PullRequestLinkOrigin::Agent)
     };
     links(&daemon, "w1", (1..=ALL).map(open).collect());
@@ -561,11 +611,7 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
     ui.act(|window, _| {
         assert!(window.try_find(row(ALL / 2)).is_none(), "it is out of view");
     });
-    ui.click("pr-search");
-    // Past the filter and the layout, to the first row.
-    for _ in 0..2 {
-        ui.act(|window, cx| window.press("tab", cx));
-    }
+    click_pr_search(&mut ui);
     let page = ui.bounds_of("pr-results");
     for number in 1..=ALL {
         ui.act(|window, cx| window.press("tab", cx));
@@ -575,11 +621,28 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
             at.top() >= page.top() && at.bottom() <= page.bottom(),
             "#{number} is in view, at {at:?}"
         );
+        if number > 1 {
+            let gap = at.top() - ui.bounds_of(row(number - 1)).bottom();
+            assert!(
+                gap.abs() < px(1.),
+                "#{number} is {gap:?} under #{}",
+                number - 1
+            );
+        }
     }
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_daemon("the last one read", |fake| {
         let shown = fake.pull_requests_shown(&"w1".into());
         shown.iter().flatten().any(|id| id.number == ALL)
+    });
+    ui.act(|window, _| assert!(is_visible(window, "pull-request-title")));
+    ui.click("pr-back");
+    ui.wait_until("the list, at its end", |window, _, _| {
+        is_visible(window, row(ALL))
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the same one again", |window, _, _| {
+        is_visible(window, "pull-request-title")
     });
 }
 

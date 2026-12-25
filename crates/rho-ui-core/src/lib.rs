@@ -72,7 +72,7 @@ pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 pub use became::Became;
 #[cfg(not(target_family = "wasm"))]
-pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
+pub use bridge::{end_key, end_replaced_key, redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
     BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, CertificateProblem, LocalNetwork,
     Network, PairingCode, PasteProblem,
@@ -91,22 +91,22 @@ pub use daemon::uploads::{
     LimitUnit, PreparedUpload, RemoteSendError, UploadAction, UploadProgress, UploadReceipt,
 };
 pub use daemon::{
-    link_machines, AgentError, Answered, BrowserInputs, BrowserRefusals, BrowserSizing,
-    BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent,
-    DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
-    Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess,
-    GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists,
-    JobFeed, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
-    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
-    McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
-    PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
-    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing,
-    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
-    VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
-    MCP_CALLBACK_PATH,
+    is_aws_login, link_machines, AgentError, Answered, BedrockEntry, BedrockSetup, BrowserInputs,
+    BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched, Connection, Daemon, DaemonEnding,
+    DaemonError, DaemonEvent, DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached,
+    DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError,
+    Grant, GrantAccess, GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust,
+    HooksFileRead, IfExists, JobFeed, KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError,
+    LinkPath, LinkSide, LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin,
+    McpLoginError, McpProbeError, McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery,
+    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
+    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
+    PendingUpgrade, PluginError, PromptKey, ProviderChange, ProviderLimit, ProxyQuota,
+    ProxySetupError, PullRequestError, PushError, Report, ReportError, ReportedWorktree,
+    ResourceAttachment, RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage,
+    SecretStep, SessionId, SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError,
+    TableRead, TreeError, Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK,
+    LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -151,15 +151,16 @@ pub use options::{
     PermissionMode, ReasoningLevel, SessionOptions, StartedMode, StartedReasoning,
     StartedSessionChange, StartedSessionDefaults, StartedSessionsSource,
 };
-pub use pr_set::{same_pr, set_prs, PrKey, SetPr};
+pub use pr_set::{found_pr, same_pr, set_prs, PrFrom, PrKey, SetPr};
 pub use process_log::{LogChange, OutputLine, ProcessLog};
 pub use prompt::{
     check_attachment_total, mebibytes, AttachedFile, Attachment, AttachmentsTooLarge, Image,
     ImageFormat, Prompt, MAX_ATTACHED_TEXT_CHARS, MAX_PROMPT_ATTACHMENT_BYTES,
 };
-#[cfg(not(target_family = "wasm"))]
-pub use rho_install::{check_through_bridge, update_through_bridge};
-pub use rho_install::{DaemonUpdate, RhoCheck, RhoInstall, Update, UpdateProgress};
+pub use rho_install::{
+    check_through_bridge, update_through_bridge, DaemonUpdate, RhoCheck, RhoInstall, Unscripted,
+    Update, UpdateProgress,
+};
 /// What a notification card is about, which [`Notice::items`] tells, as
 /// rho-protocol has it.
 pub use rho_protocol::display::{
@@ -233,7 +234,8 @@ pub use rho_protocol::{
     PullRequestMergeMethod, PullRequestMergeable, PullRequestPost, PullRequestRead,
     PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTarget,
     PullRequestThread, PullRequestThreadState, PullRequestTrouble, PullRequestVerdict,
-    SessionPullRequestLinkResponse, SessionPullRequestShowResponse, SessionPullRequests,
+    RepoPullRequest, SessionPullRequestLinkResponse, SessionPullRequestShowResponse,
+    SessionPullRequests,
 };
 /// A session's browser, as [`Session::browser`] keeps it, a watch's frames
 /// and cursors, as [`BrowserWatch`] hands them on, and the element a
@@ -283,7 +285,7 @@ pub use rho_protocol::{
 /// rho-protocol has it.
 pub use rho_protocol::{
     FsGitCheckout, FsListing, FsLookResponse, FsResolved, FsSubfolder, FsWriteOver, GitFolder,
-    GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
+    GitFolderRepo, GitHead, GitIcon, GitRepo, HostPath, PathStyle as HostPathStyle,
 };
 /// The entries of `config.toml`'s MCP servers, as [`Daemon::mcp_config`]
 /// reads them for Settings' Edit, as rho-protocol has them.
@@ -358,7 +360,7 @@ pub use runtime::{
     Capability, Engine, ModeUnsupported, Runtime, RuntimeInfo, RuntimeModels, RuntimeOption,
     RuntimeOptionValue,
 };
-pub use server::{ServerLink, ServerTarget};
+pub use server::{LinkedError, LinkedTarget, ServerLink, ServerTarget};
 pub use session::{
     Attached, CallLink, Checkout, ChildCall, ChildResult, Compaction, ContextSize, Continuity,
     Cursor, CutShort, Deferred, Delay, Earlier, Entry, FetchedOutput, Handoff, HandoffAsk,

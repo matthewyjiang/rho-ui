@@ -582,6 +582,7 @@ fn the_servers_restart_waits_for_text_that_is_no_message() {
     page.tells(Holds::default());
 
     show_branch_pr(&mut page.ui);
+    show_pr_tab(&mut page.ui, "Conversation");
     page.ui.act(|window, cx| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
         window.scroll("pull-request-body", down, cx);
@@ -730,7 +731,7 @@ fn a_page_asks_before_a_reload_that_couldnt_say_what_it_lost() {
     let app = page.ui.app.clone();
     page.ui.cx.update(|cx| {
         let auths = app.read(cx).auths().clone();
-        auths.update(cx, |auths, cx| auths.login_to(&local, KEY_AUTH, cx));
+        auths.update(cx, |auths, cx| auths.login_to(&local, KEY_AUTH, None, cx));
     });
     page.hears(Err(NoUpdate::Updated {
         schema: Some(SCHEMA_VERSION + 1),

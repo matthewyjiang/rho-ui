@@ -6,8 +6,11 @@
 //! is here without the `keychain` feature too, as a bridge's refusals
 //! name it.
 
+use serde::{Deserialize, Serialize};
+
 /// Why the keychain couldn't be used.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(tag = "type", content = "why", rename_all = "snake_case")]
 pub enum KeychainError {
     /// There is none to use, as on a Linux desktop without a Secret
     /// Service.
@@ -73,6 +76,10 @@ mod native {
             }
         }
     }
+
+    /// The account of the entry [`Keychain::check`] tries: no machine's, as
+    /// those begin with `bridge-token/` ([`TokenAccount`]).
+    const CHECK: &str = "keychain-check";
 
     /// What the keychain names rho-ui's secrets under.
     const SERVICE: &str = "rho-ui";
@@ -219,20 +226,77 @@ mod native {
             if let Some(known) = self.cache().get(&account.own) {
                 return Ok(Some(known));
             }
-            let mut token = None;
-            // `own` again: another may have settled it between the two.
-            for entry in [&account.own, &account.before, &account.own] {
-                token = self.get(entry)?;
-                if token.is_some() {
-                    break;
-                }
-            }
+            let token = self.find(account)?;
             if let Some(token) = &token {
                 // For this address alone, whichever entry it was: `before`
                 // says nothing about another.
                 self.cache().insert(account.own.clone(), token.clone());
             }
             Ok(token)
+        }
+
+        /// As [`Self::token`], but not one this process read before.
+        ///
+        /// # Errors
+        ///
+        /// As [`KeychainError`] says.
+        pub fn token_again(&self, account: &TokenAccount) -> Result<Option<String>, KeychainError> {
+            self.cache().remove(&account.own);
+            self.token(account)
+        }
+
+        /// The token kept as `account` now, not one this process read before:
+        /// another app may have replaced or removed it. It asks nobody to
+        /// unlock a locked Secret Service: for `rho-ui serve`, whose screen
+        /// nobody may watch.
+        ///
+        /// # Errors
+        ///
+        /// As [`KeychainError`] says.
+        pub fn read_token(&self, account: &TokenAccount) -> Result<Option<String>, KeychainError> {
+            self.unlocked()?;
+            self.find(account)
+        }
+
+        fn find(&self, account: &TokenAccount) -> Result<Option<String>, KeychainError> {
+            // `own` again: another may have settled it between the two.
+            for entry in [&account.own, &account.before, &account.own] {
+                let token = self.get(entry)?;
+                if token.is_some() {
+                    return Ok(token);
+                }
+            }
+            Ok(None)
+        }
+
+        /// Fails if the Secret Service is locked, and doesn't ask the user to
+        /// unlock it.
+        fn unlocked(&self) -> Result<(), KeychainError> {
+            match self {
+                Self::Os => os::unlocked(),
+                #[cfg(feature = "test-support")]
+                Self::Memory(..) => Ok(()),
+            }
+        }
+
+        /// Whether the keychain keeps, gives back and forgets a secret now,
+        /// tried on an entry of its own, [`CHECK`]. Like
+        /// [`Self::read_token`], it asks nobody to unlock a Secret Service.
+        ///
+        /// # Errors
+        ///
+        /// As [`KeychainError`] says.
+        pub fn check(&self) -> Result<(), KeychainError> {
+            self.unlocked()?;
+            self.set(CHECK, "check")?;
+            let kept = self.get(CHECK);
+            self.delete(CHECK)?;
+            match kept?.as_deref() {
+                Some("check") => Ok(()),
+                _ => Err(KeychainError::Failed(
+                    "it didn't keep a test entry".to_owned(),
+                )),
+            }
         }
 
         /// Has the token of a machine that the settings name at the address of
@@ -295,10 +359,10 @@ mod native {
         /// As [`KeychainError`] says.
         pub fn get(&self, account: &str) -> Result<Option<String>, KeychainError> {
             match self {
-                Self::Os => match entry(account)?.get_password() {
+                Self::Os => match os::with_entry(account, os::Entry::get_password) {
                     Ok(secret) => Ok(Some(secret)),
                     Err(keyring::Error::NoEntry) => Ok(None),
-                    Err(error) => Err(failed(&error)),
+                    Err(error) => Err(os::failed(&error)),
                 },
                 #[cfg(feature = "test-support")]
                 Self::Memory(memory, _) => Ok(lock(memory).secrets()?.get(account).cloned()),
@@ -314,9 +378,8 @@ mod native {
             // Forgotten first: a write that fails may have changed it.
             self.cache().remove(account);
             match self {
-                Self::Os => entry(account)?
-                    .set_password(secret)
-                    .map_err(|error| failed(&error)),
+                Self::Os => os::with_entry(account, |entry| entry.set_password(secret))
+                    .map_err(|error| os::failed(&error)),
                 #[cfg(feature = "test-support")]
                 Self::Memory(memory, _) => change(memory, |secrets| {
                     secrets.insert(account.to_owned(), secret.to_owned());
@@ -332,9 +395,9 @@ mod native {
         pub fn delete(&self, account: &str) -> Result<(), KeychainError> {
             self.cache().remove(account);
             match self {
-                Self::Os => match entry(account)?.delete_credential() {
+                Self::Os => match os::with_entry(account, os::Entry::delete_credential) {
                     Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-                    Err(error) => Err(failed(&error)),
+                    Err(error) => Err(os::failed(&error)),
                 },
                 #[cfg(feature = "test-support")]
                 Self::Memory(memory, _) => change(memory, |secrets| {
@@ -368,51 +431,180 @@ mod native {
         tell(Moment::After)
     }
 
-    /// The OS keychain's entry for `account`.
-    fn entry(account: &str) -> Result<keyring::Entry, KeychainError> {
-        // The keyring finds its store once per process, and keeps the outcome.
-        if keyring::Entry::store_status().is_err() {
-            return Err(KeychainError::Missing);
-        }
-        keyring::Entry::new(SERVICE, account).map_err(|error| failed(&error))
-    }
-
-    /// `error`, as [`KeychainError`] tells it. A keychain that isn't there
-    /// fails before this, in [`entry`].
-    fn failed(error: &keyring::Error) -> KeychainError {
-        match error {
-            keyring::Error::NoDefaultStore => KeychainError::Missing,
-            keyring::Error::NoStorageAccess(why) if is_locked(why.as_ref()) => {
-                KeychainError::Locked
-            }
-            other => KeychainError::Failed(other.to_string()),
-        }
-    }
-
-    /// Whether the Secret Service refused as it is locked, or as the user
-    /// dismissed its prompt to unlock it. Its store also refuses access
-    /// for want of a default keyring, which unlocking doesn't fix.
+    /// The Secret Service, over a connection of rho-ui's own rather than
+    /// keyring's, which is made once per process: the service may start after
+    /// rho-ui does, and one that starts again knows no session of the old
+    /// one's.
     #[cfg(all(
         unix,
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
     ))]
-    fn is_locked(why: &(dyn std::error::Error + 'static)) -> bool {
-        use secret_service::Error;
-        matches!(
-            why.downcast_ref::<Error>(),
-            Some(Error::Locked | Error::Prompt)
-        )
+    mod os {
+        use std::sync::{Arc, Mutex};
+
+        use keyring::{Error, Result};
+        use keyring_core::CredentialStore;
+        pub(super) use keyring_core::Entry;
+        use secret_service::{blocking::SecretService, EncryptionType, Error as ServiceError};
+        use zbus_secret_service_keyring_store::Store;
+
+        use super::{lock, KeychainError, SERVICE};
+
+        /// The connection, while it works.
+        static STORE: Mutex<Option<Arc<CredentialStore>>> = Mutex::new(None);
+
+        /// What `call` makes of the entry for `account`. Once more over a new
+        /// connection if the one there was no longer works.
+        pub(super) fn with_entry<T>(
+            account: &str,
+            call: impl Fn(&Entry) -> Result<T>,
+        ) -> Result<T> {
+            let called = entry(account).and_then(|entry| call(&entry));
+            match called {
+                Err(error) if is_cut(&error) => {
+                    *lock(&STORE) = None;
+                    entry(account).and_then(|entry| call(&entry))
+                }
+                called => called,
+            }
+        }
+
+        fn entry(account: &str) -> Result<Entry> {
+            let mut kept = lock(&STORE);
+            let store = if let Some(store) = &*kept {
+                Arc::clone(store)
+            } else {
+                let store: Arc<CredentialStore> = Store::new()?;
+                Arc::clone(kept.insert(store))
+            };
+            drop(kept);
+            Entry::new_in_store(&store, SERVICE, account)
+        }
+
+        /// Whether D-Bus or the service failed the call, as for a session it
+        /// doesn't know, rather than refused it.
+        fn is_cut(error: &Error) -> bool {
+            match service_error(error) {
+                Some(ServiceError::Zbus(why)) => !answers(why, IS_LOCKED),
+                Some(ServiceError::ZbusFdo(_)) => true,
+                _ => false,
+            }
+        }
+
+        /// What a locked item answers, where secret-service didn't find it
+        /// locked just before.
+        const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
+
+        /// Whether `error` is the D-Bus error `name`.
+        fn answers(error: &zbus::Error, name: &str) -> bool {
+            matches!(error, zbus::Error::MethodError(is, ..) if is.as_str() == name)
+        }
+
+        fn service_error(error: &Error) -> Option<&ServiceError> {
+            match error {
+                Error::NoStorageAccess(why) | Error::PlatformFailure(why) => why.downcast_ref(),
+                _ => None,
+            }
+        }
+
+        /// Whether the default keyring is unlocked, asked without a prompt to
+        /// unlock it.
+        pub(super) fn unlocked() -> std::result::Result<(), KeychainError> {
+            let locked = || {
+                let service = SecretService::connect(EncryptionType::Plain)?;
+                let collection = service.get_default_collection()?;
+                collection.is_locked()
+            };
+            match locked() {
+                Ok(false) => Ok(()),
+                Ok(true) => Err(KeychainError::Locked),
+                Err(error) => Err(refused(&error)),
+            }
+        }
+
+        /// `error`, as [`KeychainError`] tells it.
+        pub(super) fn failed(error: &Error) -> KeychainError {
+            service_error(error).map_or_else(|| KeychainError::Failed(error.to_string()), refused)
+        }
+
+        /// A keyring that is locked, or whose prompt to unlock it the user
+        /// dismissed, is [`KeychainError::Locked`]; its other refusal, for
+        /// want of a default keyring, isn't, as unlocking doesn't fix that.
+        fn refused(error: &ServiceError) -> KeychainError {
+            match error {
+                ServiceError::Locked | ServiceError::Prompt => KeychainError::Locked,
+                ServiceError::Zbus(why) if answers(why, IS_LOCKED) => KeychainError::Locked,
+                ServiceError::Unavailable => KeychainError::Missing,
+                ServiceError::Zbus(why) if is_missing(why) => KeychainError::Missing,
+                other => KeychainError::Failed(other.to_string()),
+            }
+        }
+
+        /// Whether there is no session bus, or nothing on it that keeps
+        /// secrets, which secret-service passes on as any other failure.
+        fn is_missing(error: &zbus::Error) -> bool {
+            use std::io::ErrorKind::{ConnectionRefused, NotFound};
+            match error {
+                zbus::Error::Connection(why, _) => {
+                    matches!(why.kind(), NotFound | ConnectionRefused)
+                }
+                why => answers(why, "org.freedesktop.DBus.Error.ServiceUnknown"),
+            }
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            /// The Secret Service locked, or its prompt dismissed, reads as
+            /// locked; its other refusal, no default keyring, as a failure.
+            #[test]
+            fn only_a_lock_reads_as_locked() {
+                let refused = |why| failed(&Error::NoStorageAccess(Box::new(why)));
+                assert_eq!(refused(ServiceError::Locked), KeychainError::Locked);
+                assert_eq!(refused(ServiceError::Prompt), KeychainError::Locked);
+                assert!(matches!(
+                    refused(ServiceError::NoResult),
+                    KeychainError::Failed(_)
+                ));
+            }
+        }
     }
 
-    /// macOS and Windows refuse access for reasons unlocking doesn't fix:
-    /// another app's item, a read-only or missing keychain, no logon
-    /// session. A locked macOS keychain asks the user itself.
+    /// The keychain of macOS or Windows, which asks the user itself, and
+    /// can't be asked first whether it is locked.
     #[cfg(not(all(
         unix,
         not(any(target_os = "macos", target_os = "ios", target_os = "android"))
     )))]
-    fn is_locked(_: &(dyn std::error::Error + 'static)) -> bool {
-        false
+    mod os {
+        pub(super) use keyring::Entry;
+        use keyring::{Error, Result};
+
+        use super::{KeychainError, SERVICE};
+
+        /// What `call` makes of the entry for `account`.
+        pub(super) fn with_entry<T>(
+            account: &str,
+            call: impl Fn(&Entry) -> Result<T>,
+        ) -> Result<T> {
+            call(&Entry::new(SERVICE, account)?)
+        }
+
+        #[expect(clippy::unnecessary_wraps, reason = "as the Secret Service's")]
+        pub(super) fn unlocked() -> std::result::Result<(), KeychainError> {
+            Ok(())
+        }
+
+        /// `error`, as [`KeychainError`] tells it. They refuse access for
+        /// reasons that unlocking doesn't fix: another app's item, a
+        /// read-only or missing keychain, no logon session.
+        pub(super) fn failed(error: &Error) -> KeychainError {
+            match error {
+                Error::NoDefaultStore => KeychainError::Missing,
+                other => KeychainError::Failed(other.to_string()),
+            }
+        }
     }
 
     /// The tokens a process read from its keychain, by [`TokenAccount::own`].
@@ -450,31 +642,6 @@ mod native {
     #[cfg(test)]
     mod tests {
         use super::*;
-
-        /// The Secret Service locked, or its prompt dismissed, reads as
-        /// locked; its other refusal, no default keyring, as a failure.
-        #[cfg(all(
-            unix,
-            not(any(target_os = "macos", target_os = "ios", target_os = "android"))
-        ))]
-        #[test]
-        fn only_a_lock_reads_as_locked() {
-            let refused = |why: secret_service::Error| {
-                failed(&keyring::Error::NoStorageAccess(Box::new(why)))
-            };
-            assert_eq!(
-                refused(secret_service::Error::Locked),
-                KeychainError::Locked
-            );
-            assert_eq!(
-                refused(secret_service::Error::Prompt),
-                KeychainError::Locked
-            );
-            assert!(matches!(
-                refused(secret_service::Error::NoResult),
-                KeychainError::Failed(_)
-            ));
-        }
 
         /// An address has one entry, however it is spelled, and in a pairing
         /// string too.

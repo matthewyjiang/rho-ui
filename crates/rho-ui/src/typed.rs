@@ -20,9 +20,6 @@ pub(crate) enum OnRestart<'a> {
     Keeps,
     /// It would lose it, so it waits while the field's view says so.
     Waits(#[expect(dead_code, reason = "shows that the view registered")] &'a Waits),
-    /// It loses it: a form may be left unanswered for good, and would hold
-    /// the restart.
-    Loses,
 }
 
 /// Kit's text box of several lines. Each is made here, so whoever adds one

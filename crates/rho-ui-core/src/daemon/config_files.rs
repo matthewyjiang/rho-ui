@@ -8,6 +8,7 @@ use rho_protocol::{
     methods, ConfigRevision, ConfigTable, ConfigTableGetParams, ConfigTableSetParams, ErrorCode,
     HooksFileGetParams, HooksFileSetParams, TableChange, TableEntry,
 };
+use serde_json::{Map, Value};
 
 use super::{Daemon, DaemonError};
 
@@ -18,6 +19,25 @@ pub struct TableRead {
     pub revision: ConfigRevision,
     /// Provider profiles and aliases by key; favorites in the file's order.
     pub entries: Vec<TableEntry>,
+}
+
+/// An edit of one provider's entry of the `providers` table, which can be
+/// undone ([`Daemon::undo_provider_change`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProviderChange {
+    provider: String,
+    /// The table's, as the edit was planned.
+    revision: ConfigRevision,
+    /// The entry before it, if there was one.
+    before: Option<Value>,
+    after: Value,
+}
+
+impl ProviderChange {
+    /// Whether it adds the entry.
+    pub fn is_new(&self) -> bool {
+        self.before.is_none()
+    }
 }
 
 /// The user's hooks file as [`Daemon::hooks_file`] read it.
@@ -87,26 +107,102 @@ impl Daemon {
         provider: &str,
         base_url: &str,
     ) -> Result<(), DaemonError> {
+        let edit = |entry: &mut Map<String, Value>| {
+            entry.insert("base_url".to_owned(), base_url.into());
+        };
+        match self.plan_provider_change(provider, edit).await? {
+            Some(change) => self.make_provider_change(&change).await,
+            None => Ok(()),
+        }
+    }
+
+    /// What `edit` makes of rho `provider`'s entry of the `providers` table,
+    /// or of an empty one if it has none, for [`Self::make_provider_change`].
+    /// `None` if the entry is so already.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't read `config.toml` or is too old for its
+    /// tables, or the connection is gone.
+    pub(super) async fn plan_provider_change(
+        &self,
+        provider: &str,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<Option<ProviderChange>, DaemonError> {
+        let (revision, before) = self.provider_entry(provider).await?;
+        let mut after = match &before {
+            Some(Value::Object(fields)) => fields.clone(),
+            _ => Map::new(),
+        };
+        edit(&mut after);
+        let after = Value::Object(after);
+        Ok((before.as_ref() != Some(&after)).then(|| ProviderChange {
+            provider: provider.to_owned(),
+            revision,
+            before,
+            after,
+        }))
+    }
+
+    /// Writes `change`.
+    ///
+    /// # Errors
+    ///
+    /// [`DaemonError::Conflict`] if the table changed since it was planned.
+    /// Also fails if the daemon refuses the entry, or the connection is
+    /// gone, when it may have been written.
+    pub async fn make_provider_change(&self, change: &ProviderChange) -> Result<(), DaemonError> {
+        let put = TableChange::Put {
+            key: change.provider.clone(),
+            value: change.after.clone(),
+        };
+        self.set_config_table(ConfigTable::Providers, change.revision.clone(), vec![put])
+            .await
+    }
+
+    /// Puts back the entry `change` replaced, or removes one it added,
+    /// unless the entry is no longer as `change` left it, as after someone
+    /// else's edit, or `change` was never written.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the daemon can't read or write `config.toml`, or the
+    /// connection is gone.
+    pub async fn undo_provider_change(&self, change: &ProviderChange) -> Result<(), DaemonError> {
+        loop {
+            let (revision, now) = self.provider_entry(&change.provider).await?;
+            if now.as_ref() != Some(&change.after) {
+                return Ok(());
+            }
+            let key = change.provider.clone();
+            let back = match change.before.clone() {
+                Some(value) => TableChange::Put { key, value },
+                None => TableChange::Remove { key },
+            };
+            let written = self
+                .set_config_table(ConfigTable::Providers, revision, vec![back])
+                .await;
+            match written {
+                // Another entry changed, perhaps: read this one again.
+                Err(DaemonError::Conflict(_)) => {}
+                written => return written,
+            }
+        }
+    }
+
+    /// Rho `provider`'s entry of the `providers` table, if it has one, and
+    /// the table's revision.
+    pub(super) async fn provider_entry(
+        &self,
+        provider: &str,
+    ) -> Result<(ConfigRevision, Option<Value>), DaemonError> {
         let Some(read) = self.config_table(ConfigTable::Providers).await? else {
             return Err(DaemonError::Refused(
-                "The machine's Rho is too old to set a provider's address. Update it.".to_owned(),
+                "The machine's Rho is too old to set a provider up. Update it.".to_owned(),
             ));
         };
-        let mut entry = read
-            .entries
-            .into_iter()
-            .find(|entry| entry.key == provider)
-            .map_or_else(serde_json::Map::new, |entry| match entry.value {
-                serde_json::Value::Object(fields) => fields,
-                _ => serde_json::Map::new(),
-            });
-        entry.insert("base_url".to_owned(), base_url.into());
-        let put = TableChange::Put {
-            key: provider.to_owned(),
-            value: entry.into(),
-        };
-        self.set_config_table(ConfigTable::Providers, read.revision, vec![put])
-            .await
+        let entry = read.entries.into_iter().find(|entry| entry.key == provider);
+        Ok((read.revision, entry.map(|entry| entry.value)))
     }
 
     /// The user's hooks file. `None` from a daemon older than reading it.

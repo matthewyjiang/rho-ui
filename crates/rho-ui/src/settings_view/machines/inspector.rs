@@ -18,7 +18,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
-    v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _,
@@ -26,7 +26,7 @@ use gpui_kit::{
     Window,
 };
 
-use rho_ui_core::SshFailure;
+use rho_ui_core::{KeyThere, SshFailure};
 
 use super::rows::{section, Row};
 use super::{
@@ -42,7 +42,6 @@ use crate::{
     rho_install::{render_install, Offer},
     settings::{update, Settings},
     updates::UpdateRho,
-    web_gaps::Gap,
 };
 
 /// The machine the inspector shows, with the fields the page keeps for it.
@@ -118,15 +117,27 @@ impl SettingsView {
         )
         .into_any_element();
         let remove = (!id.is_local()).then(|| {
-            let remove_id = id.clone();
+            let (remove_id, machines) = (id.clone(), self.machine_list.clone());
+            let label = list::spoken_label(id, cx);
+            let removing = machines::token::is_removing(id, cx);
+            let (shown, said) = if removing {
+                ("Removing…", format!("Removing {label}…"))
+            } else {
+                ("Remove machine…", format!("Remove {label}"))
+            };
             h_flex()
                 .child(
                     Button::new(SharedString::from(format!("remove-machine-{id}")))
                         .outline()
                         .danger()
-                        .label("Remove machine…")
-                        .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
-                        .on_click(move |_, window, cx| confirm_removal(&remove_id, window, cx)),
+                        .label(shown)
+                        .accessibility_label(said)
+                        .disabled(removing)
+                        .on_click(move |_, window, cx| {
+                            let status = machines.read(cx).status(&remove_id);
+                            let key = machines::key_after_removal(status);
+                            confirm_removal(&remove_id, key, window, cx);
+                        }),
                 )
                 .into_any_element()
         });
@@ -251,8 +262,8 @@ impl SettingsView {
             .outline()
             .small()
             .label("Use pairing code")
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, Self::pair_bridge_machine);
             })
     }
 
@@ -322,29 +333,32 @@ impl SettingsView {
     }
 }
 
-/// Asks before removing machine `id`, saying what goes with it; Remove
-/// does it. The page can't reach the keychain a bridge machine's token is
-/// in, so only the desktop app removes one, and its token with it.
-fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
+/// Asks before removing machine `id`, saying what goes with it, and if its
+/// `key` stays there, that; Remove does it.
+fn confirm_removal(id: &MachineId, key: KeyThere, window: &mut Window, cx: &mut App) {
     let bridge = is_bridge(id, cx);
-    if bridge && Gap::Bridge.stops(window, cx) {
-        return;
-    }
     let lost = if bridge {
         "its settings, projects, drafts, unsaved file edits and pairing, and closes its \
          terminals. You'll need to pair it again to add it back"
     } else {
         "its settings, projects, drafts and unsaved file edits, and closes its terminals"
     };
+    let label = list::spoken_label(id, cx);
+    let mut consequence = format!("Rho UI forgets {lost}. Its sessions stay on the machine.");
+    if bridge && key == KeyThere::Stays {
+        consequence = format!("{consequence} {}", machines::key_stays(&label));
+    }
     let id = id.clone();
     Confirmation {
         icon: Lucide::Trash,
         stakes: Stakes::Loss,
-        title: format!("Remove {}?", list::spoken_label(&id, cx)).into(),
-        consequence: format!("Rho UI forgets {lost}. Its sessions stay on the machine.").into(),
+        title: format!("Remove {label}?").into(),
+        consequence: consequence.into(),
         confirm: "Remove".into(),
     }
-    .ask(window, cx, move |_, cx| remove_machine(&id, cx));
+    .ask(window, cx, move |_, cx| {
+        remove_machine(&id, key, cx);
+    });
 }
 
 /// Machine `id`'s icon and name, with how it is doing and how it is
@@ -433,7 +447,7 @@ pub(super) fn unreached(
     cx: &App,
 ) -> Option<AnyElement> {
     let known = machines.read(cx);
-    let Unreached { title, why } = known.unreached(id)?;
+    let Unreached { title, why } = known.unreached(id, cx)?;
     let asleep = known
         .presence(id, KnownDaemons::of(id, cx).as_ref())
         .is_asleep();

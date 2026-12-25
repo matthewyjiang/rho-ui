@@ -9,6 +9,8 @@ use rho_protocol::{
     DevicePairResponse, DeviceRevokeParams, ErrorCode,
 };
 
+use serde::{Deserialize, Serialize};
+
 use super::{Daemon, DaemonError, DaemonInfo};
 
 /// Why the daemon listed, paired or revoked no device.
@@ -54,6 +56,17 @@ pub struct PairedDevice {
     /// token: "this device". No device is, over ssh or on the daemon's own
     /// machine.
     pub this_device: bool,
+}
+
+/// Whether a key this app has no more use for still opens the machine it
+/// is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyThere {
+    /// It was ended there, or there was none.
+    Gone,
+    /// It does, until someone revokes it there.
+    Stays,
 }
 
 impl DaemonInfo {

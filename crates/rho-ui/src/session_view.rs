@@ -117,9 +117,8 @@ use rho_ui_core::{
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundWork, BrowserDriver,
     BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, HandoffState,
     InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt,
-    PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionOptions,
-    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
-    Unsteered,
+    PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate, SteerId,
+    SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::back::Back;
@@ -141,7 +140,7 @@ use crate::{
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
-    input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
+    input_card::{InputCard, InputCardEvent, Queue, Shape, CARD_MAX_SHARE},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
@@ -153,7 +152,7 @@ use crate::{
     plan::PlanList,
     pr_mark::{pr_pill, Watched},
     projects::Projects,
-    pull_requests::PullRequests,
+    pull_requests::{PrLink, PrPart, PullRequests},
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
@@ -165,7 +164,7 @@ use crate::{
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
-    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
+    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
@@ -175,6 +174,7 @@ use crate::{
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
     web_link,
+    window_fit::{self, Room},
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
 };
@@ -562,6 +562,8 @@ pub(crate) struct SessionView {
     /// The failed turn the user was offered a sign-in for: once its agent
     /// is signed in, that came after.
     signed_out_turn: Option<TurnId>,
+    /// The last turn, if it failed for want of a sign-in.
+    unauthenticated: Option<recovery::Unauthenticated>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -742,6 +744,7 @@ impl SessionView {
             refused_switch: None,
             failed_turn: None,
             signed_out_turn: None,
+            unauthenticated: None,
             plan: Disclosure::default(),
             quote: QuoteOffer::None,
             held_rows: Rc::default(),
@@ -3015,6 +3018,7 @@ impl SessionView {
                 self.answer(*request, answer.clone(), card, window, cx);
             }
             InputCardEvent::Hold(request) => self.hold_input(*request, card, window, cx),
+            InputCardEvent::WriteMessage => self.focus_composer(window, cx),
         }
     }
 
@@ -3095,6 +3099,16 @@ impl SessionView {
                 panel.update(cx, |panel, cx| panel.toggle(target, cx));
                 return;
             }
+            SurfaceEvent::Search(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.search(target, cx));
+                return;
+            }
+            SurfaceEvent::ShowAll(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.show_all(target, window, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());
@@ -3104,7 +3118,7 @@ impl SessionView {
                 action,
                 carries,
             } => {
-                let acted = self.surfaces.act(&surface, target, action, *carries);
+                let (acted, unkept) = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
@@ -3113,7 +3127,13 @@ impl SessionView {
                     if matches!(carries, Carries::Input) && !self.awaiting_join() {
                         secret_over(cx);
                     }
-                    self.send_surface_action(action, target, panel.downgrade(), window, cx);
+                    self.send_surface_action(
+                        action,
+                        (target, unkept),
+                        panel.downgrade(),
+                        window,
+                        cx,
+                    );
                 }
                 for url in acted.open {
                     self.open_url(url, cx);
@@ -3131,21 +3151,22 @@ impl SessionView {
         }
     }
 
-    /// Sends `action` to the session. A session that no longer has the
+    /// Sends `action`, of the button `target`, to the session. It took
+    /// `unkept` along. A session that no longer has the
     /// surface refuses it: unless a later call showed the surface since,
     /// it then says it is out of date, with what the daemon said, and
     /// takes no more.
     fn send_surface_action(
         &mut self,
         action: SurfaceAction,
-        target: &SurfaceTarget,
+        (target, unkept): (&SurfaceTarget, Unkept),
         panel: WeakEntity<SurfacePanel>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
             self.surfaces.finished(&self.session, cx);
-            self.surfaces.unsent(&action);
+            self.surfaces.failed(&action, unkept);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
@@ -3166,13 +3187,13 @@ impl SessionView {
                 this.surfaces.finished(&this.session, cx);
                 let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => (),
+                    Ok(()) => this.surfaces.taken(&action),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
-                        this.surfaces.unsent(&action);
+                        this.surfaces.failed(&action, unkept);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }
@@ -3387,7 +3408,7 @@ impl SessionView {
     }
 
     /// The pull request at `url`, if the session or one under it has it.
-    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PrLink> {
         let (prs, tree) = self.panel_pull_requests(cx)?;
         prs.at_url(&tree, url)
     }
@@ -3771,10 +3792,39 @@ impl SessionView {
             .label(label)
     }
 
+    /// Gives the request that waits its shape. In a low page the message has the
+    /// room while the user writes it, else the request. Any other focus may be a
+    /// control or a menu of the one that shows, which keeps the room for it.
+    fn shape_card(&self, window: &Window, cx: &mut Context<'_, Self>) -> Shape {
+        let Some((card, _)) = &self.card else {
+            return Shape::Whole;
+        };
+        let opens = self.focus.is_idle(window, cx)
+            || card.read(cx).contains_focus(window, cx)
+            || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
+        let shape = if !window_fit::is_low(window) {
+            Shape::Whole
+        } else if self.composer.focus_handle(cx).is_focused(window) {
+            Shape::Folded
+        } else if opens {
+            Shape::Alone
+        } else {
+            match card.read(cx).shape() {
+                Shape::Whole => Shape::Folded,
+                kept @ (Shape::Folded | Shape::Alone) => kept,
+            }
+        };
+        let mode = self.settings.read(cx).shown_mode();
+        card.update(cx, |card, _| card.show_as(shape, mode));
+        shape
+    }
+
     /// Errors, approvals and the composer, under the transcript. A
     /// subagent's session shows only how its run failed and its own
     /// running work.
-    fn render_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let shape = self.shape_card(window, cx);
+        let alone = matches!(shape, Shape::Alone);
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -3792,7 +3842,10 @@ impl SessionView {
                 .min_h_0()
                 .w_full()
                 .px_4()
-                .pb_3()
+                .map(|footer| match Room::of(window) {
+                    Room::Sides => footer.pb_3(),
+                    Room::Page => footer.pb_2(),
+                })
                 .child(content)
                 .into_any_element()
         };
@@ -3811,11 +3864,7 @@ impl SessionView {
             inner
                 .children(self.render_error(cx))
                 .children(self.render_history_notice(cx))
-                .children(
-                    self.sign_in
-                        .as_ref()
-                        .and_then(|slot| slot.card(self.session.auth(), cx)),
-                )
+                .children(self.sign_in_card(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
                     // At most a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
@@ -3823,7 +3872,10 @@ impl SessionView {
                     this.child(
                         v_flex()
                             .min_h_0()
-                            .when(most > Pixels::ZERO, |this| this.max_h(most))
+                            .when(
+                                matches!(shape, Shape::Whole) && most > Pixels::ZERO,
+                                |this| this.max_h(most),
+                            )
                             .child(card.clone()),
                     )
                 })
@@ -3842,28 +3894,36 @@ impl SessionView {
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
-                .child(
-                    Composer::new(
-                        &self.composer,
-                        self.composer_mode(),
-                        move |window, cx| {
-                            let _ = send_view.update(cx, |this, cx| this.send(window, cx));
-                        },
-                        move |window, cx| {
-                            let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
-                        },
+                .when(!alone, |this| {
+                    this.child(
+                        Composer::new(
+                            &self.composer,
+                            self.composer_mode(),
+                            move |window, cx| {
+                                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
+                            },
+                            move |window, cx| {
+                                let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
+                            },
+                        )
+                        .leading({
+                            let settings = self.settings.clone();
+                            move |fit, window, cx| {
+                                SessionSettings::render_mode(&settings, fit, window, cx)
+                            }
+                        })
+                        .trailing(SessionSettings::render_panel_button(
+                            &self.settings,
+                            window,
+                            cx,
+                        ))
+                        .status(self.mcp.clone())
+                        .usage(Some(self.usage_ring(cx)))
+                        .refused(self.send_refusal(cx))
+                        .suggestion(self.suggestion())
+                        .on_machine(&self.cwd.machine),
                     )
-                    .leading({
-                        let settings = self.settings.clone();
-                        move |fit, cx| SessionSettings::render_mode(&settings, fit, cx)
-                    })
-                    .trailing(SessionSettings::render_panel_button(&self.settings, cx))
-                    .status(self.mcp.clone())
-                    .usage(Some(self.usage_ring(cx)))
-                    .refused(self.send_refusal(cx))
-                    .suggestion(self.suggestion())
-                    .on_machine(&self.cwd.machine),
-                ),
+                }),
         )
     }
 
@@ -4135,7 +4195,8 @@ impl SessionView {
                     cx.open_url(&url);
                     return;
                 }
-                SessionEvent::Panel(PanelRequest::PullRequest(id))
+                let (_, part) = PrPart::split(&url);
+                SessionEvent::Panel(PanelRequest::PullRequest(PrLink { id, part }))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
@@ -4191,6 +4252,33 @@ impl SessionView {
         added.chain([self.workspace.index()]).collect()
     }
 
+    /// The folder the session itself works in, as one of
+    /// [`Self::folders`].
+    pub(crate) fn folder(&self, cx: &App) -> usize {
+        self.parent()
+            .map_or(self.workspace.index(), |parent| parent.read(cx).folder(cx))
+    }
+
+    /// The repositories the session's folder holds, for the title bar's
+    /// card; none if the bar doesn't name the folder.
+    fn held_repositories<'a>(&self, cx: &'a App) -> Vec<&'a Workspace> {
+        let workspaces = self.workspace.table().read(cx);
+        let folder = self.folder(cx);
+        let projects = self.projects(cx);
+        let own = workspaces.get(folder).place();
+        if projects.first().is_none_or(|first| first.place() != own) {
+            return Vec::new();
+        }
+        let mut held = workspaces.held(folder);
+        // One added to the session as well is named as its project.
+        held.retain(|repo| {
+            projects
+                .iter()
+                .all(|project| project.place() != repo.place())
+        });
+        held
+    }
+
     /// How much of the title bar shows.
     #[cfg(test)]
     pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
@@ -4199,7 +4287,7 @@ impl SessionView {
 
     /// The session's pull request, marked as its sidebar row marks it. A
     /// click shows it in the right panel.
-    fn render_pr_mark(&self, cx: &Context<'_, Self>) -> Option<Button> {
+    fn render_pr_mark(&self, window: &Window, cx: &Context<'_, Self>) -> Option<Button> {
         let (prs, _) = self.prs.as_ref()?;
         let mark = prs.read(cx).mark(&self.key())?;
         let id = mark.pr.id.clone();
@@ -4209,9 +4297,11 @@ impl SessionView {
             Watched::Words
         };
         Some(
-            pr_pill("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
+            pr_pill("title-pr", &mark, watched, window, cx).on_click(cx.listener(
                 move |_, _, _, cx| {
-                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(id.clone())));
+                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(
+                        id.clone().into(),
+                    )));
                 },
             )),
         )
@@ -4220,7 +4310,7 @@ impl SessionView {
     /// The project, which starts a new session in it, the sessions above
     /// this one, each a link to it, and this one's title, with its pull
     /// request, ended background work, triggers and ⋯ menu at the right.
-    fn render_title_bar(&self, cx: &mut Context<'_, Self>) -> TitleBar {
+    fn render_title_bar(&self, window: &Window, cx: &mut Context<'_, Self>) -> TitleBar {
         let mut above = Vec::new();
         let mut next = self.parent();
         while let Some(view) = next {
@@ -4229,6 +4319,7 @@ impl SessionView {
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
         let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
+            .holding(&self.held_repositories(cx))
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {
@@ -4257,19 +4348,25 @@ impl SessionView {
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         );
+        let step = self.title_fit.read(cx).step();
+        // A phone's fullest row has no room for it.
+        let gives_way = Room::of(window) == Room::Page && !step.shows_path();
         let mut tools: Vec<AnyElement> = ended
+            .filter(|_| !(gives_way && self.ended_shows_elsewhere()))
             .map(IntoElement::into_any_element)
             .into_iter()
             .collect();
         tools.extend(self.title_bar.triggers.as_ref().and_then(|(triggers, _)| {
-            let step = self.title_fit.read(cx).step();
-            triggers::title_button(triggers, &self.key(), step, cx)
+            triggers::title_button(triggers, &self.key(), step, window, cx)
         }));
-        tools.push(self.render_header_menu(cx));
+        tools.push(self.render_header_menu(window, cx));
         let marks: Vec<AnyElement> = self
             .render_origin(cx)
             .into_iter()
-            .chain(self.render_pr_mark(cx).map(IntoElement::into_any_element))
+            .chain(
+                self.render_pr_mark(window, cx)
+                    .map(IntoElement::into_any_element),
+            )
             .collect();
         let mark = (!marks.is_empty()).then(|| {
             h_flex()
@@ -4450,6 +4547,11 @@ impl SessionView {
 
 #[cfg(test)]
 impl SessionView {
+    /// Its composer's settings, for UI tests.
+    pub(crate) fn settings(&self) -> &Entity<SessionSettings> {
+        &self.settings
+    }
+
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
@@ -4510,7 +4612,7 @@ impl Render for SessionView {
             .size_full()
             // A side chat's tab names it.
             .when(!self.is_side(), |this| {
-                this.child(self.render_title_bar(cx))
+                this.child(self.render_title_bar(window, cx))
             })
             .children(self.find.as_ref().map(|bar| {
                 let progress = self.find_progress(cx);
@@ -4518,7 +4620,7 @@ impl Render for SessionView {
             }))
             .child(self.render_transcript(window, cx))
             .child(self.surfaces.watch_pointer())
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();

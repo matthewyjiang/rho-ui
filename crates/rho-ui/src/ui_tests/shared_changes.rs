@@ -16,9 +16,9 @@ use rho_ui_core::{
 
 use super::ask_first::question;
 use super::configured::{scroll_page, End};
-use super::shared_setup::{machine, mode, open, PERMISSION_MODE};
+use super::shared_setup::{all_read, machine, mode, open, PERMISSION_MODE};
 use super::*;
-use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS};
+use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS, shared_setup::ANSWER_LIMIT};
 
 const MODE: &str = "setting-behavior.permission_mode";
 /// Its menu, which only the page of all machines has.
@@ -125,13 +125,14 @@ fn edit_elsewhere(fake: &FakeDaemon, key: &str, value: SettingValue) {
     });
 }
 
-/// Settings → Rho, once it shows all machines.
+/// Settings → Rho, once it shows all machines and each has said what it has.
 fn open_all(ui: &mut Harness) {
     open_settings(ui);
     open_settings_page(ui, "Rho");
-    ui.wait_until("the settings of all machines", |window, _, _| {
+    ui.wait_until("the settings of all machines", |window, cx, _| {
         label_of(window, "machine-picker-machine").as_deref() == Some("Machine: All machines")
             && is_visible(window, MODE_MENU)
+            && all_read(cx)
     });
     ui.settle();
 }
@@ -231,10 +232,9 @@ fn a_change_for_all_spares_an_override_until_it_is_removed() {
     );
     agree_to_bypass(&mut ui, BYPASS, "bypass");
     wait_for_mode(&mut ui, &node0, "bypass");
-    assert_eq!(
-        ui.fake().agent_setting(PERMISSION_MODE),
-        Some(mode("bypass"))
-    );
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
 
     add_override(&mut ui, "node0");
     ui.click(PLAN);
@@ -315,6 +315,133 @@ fn a_change_for_all_is_pending_on_a_machine_that_is_away() {
     let later = later.expect("it says what lab gets");
     assert!(later.contains("Compact target"), "{asked}");
     assert!(!later.contains("Compact threshold"), "{asked}");
+}
+
+/// A machine that hangs keeps nobody from a change for all: the question
+/// names it, and it hears of the change from the others. What that allows
+/// there waits for a person all the same.
+#[test]
+fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
+    let (local, node0) = two_that_sync();
+    node0.pass_settings_to(&local);
+    node0.hold(Answers::SharedReads);
+    let mut ui = open("shared-hangs", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.wait_until("the settings of all machines", |window, _, _| {
+        is_visible(window, MODE_MENU) && is_visible(window, "rho-settings-notes")
+    });
+    ui.settle();
+    ui.click(BYPASS);
+    let asked = question(&mut ui);
+    let names = "node0 can't be read now. It may also get this.";
+    assert!(asked.contains(names), "{asked}");
+    shots(&mut ui, "ask");
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
+    ui.fake().pass_settings_to(&node0);
+    node0.release(Answers::SharedReads);
+    ui.wait_until("the change waits", |window, _, _| is_usable(window, REVIEW));
+    assert_eq!(
+        node0.agent_setting(PERMISSION_MODE),
+        Some(mode("supervised"))
+    );
+}
+
+/// A machine that left a stop unanswered may sync though no other says so. A
+/// change there could be an override unawares, so its settings show only once
+/// it was read again.
+#[test]
+fn a_machine_that_left_a_stop_unanswered_takes_no_change_until_read() {
+    let node0 = machine(SharedSettings::Served);
+    node0.edit_agent_setting(PERMISSION_MODE, mode("supervised"));
+    futures::executor::block_on(async {
+        let (daemon, _events) = Daemon::connect(node0.target()).await.expect("it connects");
+        daemon.start_sharing().await.expect("it starts");
+    });
+    let local = machine(SharedSettings::Served);
+    let mut ui = open("shared-unanswered", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    show_machine(&mut ui, "node0");
+    ui.wait_until("node0's settings", |window, _, _| is_usable(window, PLAN));
+
+    open_settings_page(&mut ui, "Experimental");
+    node0.hold(Answers::SharedStops);
+    node0.hold(Answers::SharedReads);
+    ui.click("experimental-sync");
+    ui.settle();
+    ui.click("confirm-ok");
+    ui.wait_until("node0 asked to stop", |_, _, _| {
+        node0.waiting(Answers::SharedStops) == 1
+    });
+    ui.settle();
+    ui.cx.advance_clock(ANSWER_LIMIT);
+    // Nothing else says that machines may sync.
+    ui.wait_until("the switch off", |window, _, _| {
+        is_visible(window, "sync-settings-left-node0")
+            && window
+                .try_find("experimental-sync")
+                .and_then(|switch| switch.checked())
+                == Some(false)
+    });
+
+    open_settings_page(&mut ui, "Rho");
+    show_machine(&mut ui, "node0");
+    ui.act(|window, _| {
+        let shown = label_of(window, "machine-picker-machine");
+        assert_eq!(shown.as_deref(), Some("Machine: node0"));
+        assert!(!is_visible(window, PLAN));
+    });
+    node0.release(Answers::SharedReads);
+    ui.wait_until("node0's settings again", |window, _, _| {
+        is_usable(window, PLAN)
+    });
+    ui.click(PLAN);
+    wait_for_mode(&mut ui, &node0, "plan");
+}
+
+/// Bypass for all says what it allows though the one machine that was read has
+/// it already: the one that shares another mode, and is unread, would get it.
+#[test]
+fn bypass_is_asked_about_while_the_machine_it_changes_is_unread() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    local.link_with(&node0);
+    node0.link_with(&local);
+    futures::executor::block_on(async {
+        for fake in [&local, &node0] {
+            let (daemon, _events) = Daemon::connect(fake.target()).await.expect("it connects");
+            daemon.start_sharing().await.expect("it starts");
+        }
+    });
+    edit_elsewhere(&node0, PERMISSION_MODE, mode("plan"));
+    node0.pass_settings_to(&local);
+    node0.hold(Answers::SharedReads);
+    let mut ui = open("shared-unread-mode", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    let uses = [
+        "setting-behavior.permission_mode-use-0",
+        "setting-behavior.permission_mode-use-1",
+    ];
+    ui.wait_until("both modes", |window, _, _| {
+        uses.iter().all(|id| is_usable(window, *id))
+    });
+    let mut bypass = None;
+    ui.act(|window, _| {
+        let want = Some("Use Bypass…, from workstation");
+        let mut uses = uses.into_iter();
+        bypass = uses.find(|id| label_of(window, *id).as_deref() == want);
+    });
+    ui.click(bypass.expect("workstation's mode is offered, and asks"));
+    ui.settle();
+    assert_eq!(ui.label("confirm-warning").as_deref(), Some(BYPASS_ALLOWS));
 }
 
 /// A machine that joined with another value is a question, not an override,
@@ -571,8 +698,9 @@ fn a_conflict_is_settled_by_the_value_picked() {
     scroll_page(&mut ui, End::Bottom);
     ui.click(second);
     ui.wait_until("it settled", |window, _, _| !is_visible(window, second));
-    ui.settle();
-    assert_eq!(threshold(ui.fake()), threshold(&node0));
+    ui.wait_for_daemon("one value on both", |fake| {
+        threshold(fake) == threshold(&node0)
+    });
     assert!([here, there].contains(&threshold(&node0)));
 }
 
@@ -607,9 +735,11 @@ fn a_conflict_also_offers_what_a_machine_joined_with() {
     ui.click(labs);
     ui.wait_until("it settled", |window, _, _| !is_visible(window, labs));
     let want = Some(SettingValue::Integer(60));
-    for fake in [ui.fake(), &node0, &lab] {
-        assert_eq!(fake.agent_setting(COMPACT_THRESHOLD), want);
-    }
+    ui.wait_for_daemon("lab's value on all three", |fake| {
+        [fake, &node0, &lab]
+            .iter()
+            .all(|fake| fake.agent_setting(COMPACT_THRESHOLD) == want)
+    });
 }
 
 /// An override is safe from a conflict between others, also if it equals one
@@ -660,10 +790,9 @@ fn settling_a_conflict_spares_an_override_the_page_cannot_name() {
     ui.wait_until("node0's override", |window, _, _| is_usable(window, remove));
     ui.settle();
     shots(&mut ui, "settled");
-    assert_eq!(
-        ui.fake().agent_setting(PERMISSION_MODE),
-        Some(mode("bypass"))
-    );
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
     assert_eq!(node0.agent_setting(PERMISSION_MODE), Some(mode("plan")));
 }
 
@@ -924,7 +1053,9 @@ fn a_separate_setting_asks_before_it_is_shared() {
     pick_plan(&mut ui);
     ui.click("confirm-ok");
     wait_for_mode(&mut ui, &node0, "plan");
-    assert_eq!(ui.fake().agent_setting(PERMISSION_MODE), Some(mode("plan")));
+    ui.wait_for_daemon("workstation in Plan", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("plan"))
+    });
 }
 
 /// Two machines that keep the compaction group separately, as they start
@@ -1292,6 +1423,10 @@ fn a_value_kept_while_the_question_is_open_is_not_shared() {
     scroll_page(&mut ui, End::Bottom);
     type_target(&mut ui, "40");
     override_elsewhere(ui.fake(), COMPACT_THRESHOLD, SettingValue::Integer(60));
+    ui.wait_until("the override read", |window, _, _| {
+        let line = window.try_find_by_label("Override on workstation: 60%");
+        line.is_some()
+    });
     ui.settle();
     ui.click("confirm-ok");
     ui.wait_until("why not", |window, _, _| {

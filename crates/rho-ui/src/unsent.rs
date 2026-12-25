@@ -1,8 +1,9 @@
 //! What the user typed and hasn't sent, kept across runs in the state
-//! database (`unsent` and `unsent_attachments` in [`crate::store`]): each
-//! draft of a new session, with where it starts and its settings, and the
-//! message in each session's composer. The app writes it as it changes
-//! ([`crate::app`]), and a row goes once its message is sent or cleared, or
+//! database (`unsent`, `unsent_attachments` and `unsent_inputs` in
+//! [`crate::store`]): each draft of a new session, with where it starts and
+//! its settings, the message in each session's composer, and what was entered
+//! on each session's surfaces ([`Entered`]). The app writes it as it changes
+//! ([`crate::app`]), and a row goes once what it holds is sent or cleared, or
 //! its draft, session or machine is deleted.
 //!
 //! An attachment is kept as it would be sent: an image's bytes, a text
@@ -22,7 +23,8 @@ use std::{
 
 use gpui_kit::SharedString;
 use rho_ui_core::{
-    platform, AttachedFile, Attachment, DaemonId, Image, ImageFormat, Prompt, SessionListing,
+    platform, surface::Entered, AttachedFile, Attachment, DaemonId, Image, ImageFormat, Prompt,
+    SessionListing,
 };
 use web_time::{SystemTime, UNIX_EPOCH};
 
@@ -150,10 +152,12 @@ pub(crate) enum Whose {
         machine: MachineId,
         draft: Box<SavedDraft>,
     },
-    /// A session, and the daemon that has it, if that names itself.
+    /// A session, the daemon that has it, if that names itself, and what the
+    /// user entered on its surfaces.
     Session {
         key: SessionKey,
         daemon: Option<DaemonId>,
+        inputs: Vec<Entered>,
     },
 }
 
@@ -171,12 +175,19 @@ impl Whose {
             Self::Session { key, .. } => &key.machine,
         }
     }
+
+    fn inputs(&self) -> &[Entered] {
+        match self {
+            Self::Draft { .. } => &[],
+            Self::Session { inputs, .. } => inputs,
+        }
+    }
 }
 
 /// A row, as last read or written.
 struct Row {
     whose: Whose,
-    /// `None` for a session's not read yet.
+    /// `None` for a session's not read yet, nor its inputs.
     message: Option<Message>,
     /// Whether this run asked its daemon if the session is still there.
     asked: bool,
@@ -190,11 +201,18 @@ pub(crate) struct KeptDraft {
     pub(crate) message: Message,
 }
 
+/// What an earlier run left in a session.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct KeptSession {
+    pub(crate) message: Message,
+    pub(crate) inputs: Vec<Entered>,
+}
+
 /// How much the database holds of what wasn't sent.
 #[derive(Default)]
 pub(crate) struct Held {
     pub(crate) messages: usize,
-    /// How long their texts are.
+    /// How long their texts are, with what was entered on surfaces.
     pub(crate) text: i64,
     /// What is attached to them: each one's name, `None` for a picture, and
     /// how many bytes it has.
@@ -228,7 +246,11 @@ impl Unsent {
             let owner = Owner::Session(key.clone());
             let daemon = daemon.and_then(Result::ok);
             let row = Row {
-                whose: Whose::Session { key, daemon },
+                whose: Whose::Session {
+                    key,
+                    daemon,
+                    inputs: Vec::new(),
+                },
                 message: None,
                 asked: false,
             };
@@ -264,7 +286,7 @@ impl Unsent {
             }
             let id = DraftId(id.to_owned());
             let owner = Owner::Draft(id.clone());
-            let Some(message) = said(read(&db, &owner)) else {
+            let Some(KeptSession { message, .. }) = said(read(&db, &owner)) else {
                 continue;
             };
             // Settings that don't read, as a newer rho-ui's may not, cost
@@ -292,26 +314,30 @@ impl Unsent {
         drafts
     }
 
-    /// The message kept for session `key`, as the database has it now:
-    /// another rho-ui may have written it since this one started. One that
-    /// can't be read now stays there.
-    pub(crate) fn session(&mut self, key: &SessionKey) -> Option<Message> {
+    /// What is kept for session `key`, as the database has it now: another
+    /// rho-ui may have written it since this one started. What can't be read
+    /// now stays there.
+    pub(crate) fn session(&mut self, key: &SessionKey) -> Option<KeptSession> {
         let owner = Owner::Session(key.clone());
         let read = read(self.db.as_ref()?, &owner);
         if read.is_err() {
             self.rows.remove(&owner);
         }
-        let message = said(read)?;
+        let kept = said(read)?;
         let row = self.rows.entry(owner).or_insert_with(|| Row {
             whose: Whose::Session {
                 key: key.clone(),
                 daemon: None,
+                inputs: Vec::new(),
             },
             message: None,
             asked: false,
         });
-        row.message = Some(message.clone());
-        Some(message)
+        row.message = Some(kept.message.clone());
+        if let Whose::Session { inputs, .. } = &mut row.whose {
+            inputs.clone_from(&kept.inputs);
+        }
+        Some(kept)
     }
 
     /// What the database holds, with the messages of sessions not opened
@@ -321,6 +347,9 @@ impl Unsent {
             return Held::default();
         };
         let texts = db.query("SELECT length(text) FROM unsent", [], |row| row.get(0));
+        let inputs: Vec<i64> = db.query("SELECT length(inputs) FROM unsent_inputs", [], |row| {
+            row.get(0)
+        });
         // Only a path is its name.
         let attached = db.query(
             "SELECT kind, name, length(data), iif(kind = 'path', data, x'') \
@@ -334,7 +363,7 @@ impl Unsent {
         );
         Held {
             messages: texts.len(),
-            text: texts.iter().sum(),
+            text: texts.iter().chain(&inputs).sum(),
             attached,
         }
     }
@@ -352,9 +381,14 @@ impl Unsent {
             return;
         }
         let same_attachments = known.is_some_and(|kept| kept.attachments == message.attachments);
+        let same_inputs =
+            known.is_some() && kept.is_some_and(|row| row.whose.inputs() == whose.inputs());
         let asked = kept.is_some_and(|row| row.asked);
         let written = db.together(|db| {
             write_message(db, &whose, &message)?;
+            if !same_inputs {
+                write_inputs(db, &whose)?;
+            }
             if same_attachments {
                 return Ok(());
             }
@@ -378,10 +412,23 @@ impl Unsent {
         let id = owner.to_string();
         let gone = db.together(|db| {
             db.try_execute("DELETE FROM unsent WHERE owner = ?1", [&id])?;
+            db.try_execute("DELETE FROM unsent_inputs WHERE owner = ?1", [&id])?;
             db.try_execute("DELETE FROM unsent_attachments WHERE owner = ?1", [&id])
         });
         if gone {
             self.rows.remove(owner);
+        }
+    }
+
+    /// Forgets the message typed in session `key`, and keeps what was entered
+    /// on its surfaces.
+    pub(crate) fn remove_message(&mut self, key: &SessionKey) {
+        let owner = Owner::Session(key.clone());
+        let kept = self.session(key);
+        let row = self.rows.get(&owner);
+        match row.filter(|_| kept.is_some_and(|kept| !kept.inputs.is_empty())) {
+            Some(row) => self.put(row.whose.clone(), Message::default()),
+            None => self.remove(&owner),
         }
     }
 
@@ -402,11 +449,15 @@ impl Unsent {
         if let Some(db) = &self.db {
             let machine = machine.as_str();
             db.together(|db| {
-                db.try_execute(
-                    "DELETE FROM unsent_attachments WHERE owner IN \
-                     (SELECT owner FROM unsent WHERE machine = ?1)",
-                    [machine],
-                )?;
+                for attached in ["unsent_attachments", "unsent_inputs"] {
+                    db.try_execute(
+                        &format!(
+                            "DELETE FROM {attached} WHERE owner IN \
+                             (SELECT owner FROM unsent WHERE machine = ?1)"
+                        ),
+                        [machine],
+                    )?;
+                }
                 db.try_execute("DELETE FROM unsent WHERE machine = ?1", [machine])
             });
         }
@@ -427,6 +478,7 @@ impl Unsent {
             if let Whose::Session {
                 key,
                 daemon: Some(on),
+                ..
             } = &row.whose
             {
                 let listed = || listing.sessions.iter().any(|known| *known.id() == key.id);
@@ -445,16 +497,16 @@ impl Unsent {
     clippy::print_stderr,
     reason = "rho-ui has no log; stderr reaches the terminal or the journal"
 )]
-fn said(read: rusqlite::Result<Option<Message>>) -> Option<Message> {
+fn said(read: rusqlite::Result<Option<KeptSession>>) -> Option<KeptSession> {
     read.unwrap_or_else(|error| {
         eprintln!("rho-ui: couldn't read an unsent message: {error}");
         None
     })
 }
 
-/// `owner`'s message in `db`, if it has one. An attachment that doesn't
-/// read, as a newer rho-ui's may not, is left out.
-fn read(db: &StateDb, owner: &Owner) -> rusqlite::Result<Option<Message>> {
+/// `owner`'s message and inputs in `db`, if it has a row. What doesn't read of its
+/// attachments and inputs, as a newer rho-ui's may not, is left out.
+fn read(db: &StateDb, owner: &Owner) -> rusqlite::Result<Option<KeptSession>> {
     let owner = owner.to_string();
     let mut messages = db.try_query(
         "SELECT text, maybe_sent FROM unsent WHERE owner = ?1",
@@ -472,10 +524,22 @@ fn read(db: &StateDb, owner: &Owner) -> rusqlite::Result<Option<Message>> {
             Ok(attached(&kind, name, row.get(2)?))
         },
     )?;
-    Ok(Some(Message {
+    let inputs = db.try_query(
+        "SELECT inputs FROM unsent_inputs WHERE owner = ?1",
+        [&owner],
+        |row| row.get::<_, String>(0),
+    )?;
+    let inputs = inputs
+        .first()
+        .and_then(|json| serde_json::from_str(json).ok());
+    let message = Message {
         text,
         attachments: attachments.into_iter().flatten().collect(),
         maybe_sent,
+    };
+    Ok(Some(KeptSession {
+        message,
+        inputs: inputs.unwrap_or_default(),
     }))
 }
 
@@ -514,7 +578,7 @@ fn columns(attached: &Attached) -> Option<(&'static str, &str, Cow<'_, [u8]>)> {
 fn write_message(db: &StateDb, whose: &Whose, message: &Message) -> rusqlite::Result<()> {
     let id = whose.owner().to_string();
     let (session, daemon, draft) = match whose {
-        Whose::Session { key, daemon } => {
+        Whose::Session { key, daemon, .. } => {
             let daemon = daemon.as_ref().map(DaemonId::as_str);
             (Some(key.id.as_str()), daemon, None)
         }
@@ -551,6 +615,22 @@ fn write_attachments(db: &StateDb, whose: &Whose, message: &Message) -> rusqlite
     Ok(())
 }
 
+/// Writes what was entered on the surfaces of `whose` session, in place of
+/// what was.
+fn write_inputs(db: &StateDb, whose: &Whose) -> rusqlite::Result<()> {
+    let (id, inputs) = (whose.owner().to_string(), whose.inputs());
+    let json = serde_json::to_string(inputs)
+        .ok()
+        .filter(|_| !inputs.is_empty());
+    match json {
+        Some(json) => db.try_execute(
+            "INSERT OR REPLACE INTO unsent_inputs (owner, inputs) VALUES (?1, ?2)",
+            (&id, json),
+        ),
+        None => db.try_execute("DELETE FROM unsent_inputs WHERE owner = ?1", [&id]),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,19 +661,85 @@ mod tests {
             let whose = Whose::Session {
                 key: key.clone(),
                 daemon: None,
+                inputs: Vec::new(),
             };
             unsent.put(whose, message.clone());
         }
 
         let mut unsent = Unsent::load(db.clone());
-        assert_eq!(unsent.session(&keys[0]), Some(message.clone()));
+        let kept = |message: &Message| KeptSession {
+            message: message.clone(),
+            inputs: Vec::new(),
+        };
+        assert_eq!(unsent.session(&keys[0]), Some(kept(&message)));
         unsent.forget_machine(&keys[1].machine);
         let mut unsent = Unsent::load(db.clone());
         let left = keys.each_ref().map(|key| unsent.session(key));
-        assert_eq!(left, [Some(message), None]);
+        assert_eq!(left, [Some(kept(&message)), None]);
         let owners = db.query("SELECT DISTINCT owner FROM unsent_attachments", [], |row| {
             row.get::<_, String>(0)
         });
         assert_eq!(owners, ["session/local/s1"]);
+    }
+
+    /// What a session's surfaces hold is kept without a message too, also by
+    /// a tab without room for files. It stays as the message moves to a draft,
+    /// and goes with its session or machine.
+    #[test]
+    fn inputs_are_kept_until_their_session_or_machine_goes() {
+        let left = |db: &StateDb| {
+            db.query(
+                "SELECT owner FROM unsent_inputs ORDER BY owner",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+        };
+        let inputs: Vec<Entered> = serde_json::from_value(serde_json::json!([{
+            "surface": "board", "place": "/a/q1", "value": ["file"],
+            "call": "c1", "replaced": "00", "asked": "00",
+        }]))
+        .expect("an input");
+        let db = StateDb::in_memory();
+        let keys = [("local", "s1"), ("local", "s2"), ("box", "s1")]
+            .map(|(machine, id)| SessionKey::new(machine.into(), id.into()));
+        let mut unsent = Unsent::load(db.clone());
+        for (key, text) in keys.iter().zip(["", "typed", ""]) {
+            let message = Message {
+                text: text.to_owned(),
+                ..Message::default()
+            };
+            let whose = Whose::Session {
+                key: key.clone(),
+                daemon: None,
+                inputs: inputs.clone(),
+            };
+            unsent.put(whose, message);
+        }
+
+        let image = db.image(crate::store::UNSENT_MESSAGES).expect("an image");
+        let mut tab = Unsent::load(StateDb::from_image(&image).expect("it loads"));
+        for key in &keys {
+            let kept = tab.session(key).map(|kept| kept.inputs);
+            assert_eq!(kept.as_ref(), Some(&inputs), "{key:?}");
+        }
+
+        unsent.remove_message(&keys[1]);
+        let kept = KeptSession {
+            message: Message::default(),
+            inputs,
+        };
+        assert_eq!(unsent.session(&keys[1]), Some(kept));
+
+        unsent.remove(&Owner::Session(keys[0].clone()));
+        assert_eq!(left(&db), ["session/box/s1", "session/local/s2"]);
+        unsent.forget_machine(&keys[2].machine);
+        assert_eq!(left(&db), ["session/local/s2"]);
+        let cleared = Whose::Session {
+            key: keys[1].clone(),
+            daemon: None,
+            inputs: Vec::new(),
+        };
+        unsent.put(cleared, Message::from(&Prompt::from("typed".to_owned())));
+        assert_eq!(left(&db), Vec::<String>::new());
     }
 }

@@ -34,6 +34,8 @@ use smol::block_on;
 
 #[path = "daemon/limits.rs"]
 mod limits;
+#[path = "daemon/provider_change.rs"]
+mod provider_change;
 mod support;
 #[path = "daemon/uploads.rs"]
 mod uploads;
@@ -313,7 +315,7 @@ fn a_signed_out_session_opens_and_a_login_is_relayed() {
             .await
             .expect("the login stops");
         match next_login(&mut events).await {
-            DaemonEvent::LoginFinished { login, outcome } => {
+            DaemonEvent::LoginFinished { login, outcome, .. } => {
                 assert_eq!((login, outcome), (cancelled, LoginOutcome::Cancelled));
             }
             other => panic!("expected the login to end, got {other:?}"),
@@ -329,7 +331,7 @@ fn a_signed_out_session_opens_and_a_login_is_relayed() {
         ));
         fake.approve_login();
         match next_login(&mut events).await {
-            DaemonEvent::LoginFinished { login, outcome } => {
+            DaemonEvent::LoginFinished { login, outcome, .. } => {
                 assert_eq!((login, outcome), (approved, LoginOutcome::Succeeded));
             }
             other => panic!("expected the login to end, got {other:?}"),

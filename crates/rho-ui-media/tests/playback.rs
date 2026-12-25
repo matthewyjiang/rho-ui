@@ -103,6 +103,48 @@ fn preserves_nv12_chroma_order() {
     writeln!(std::io::stderr(), "NV12: 8 red/blue chroma markers").unwrap();
 }
 
+/// Bars at three quarters of full strength come out as they went in, within
+/// what 8 bits lose, so each decoder hands the values over as they are stored.
+/// A wrong matrix or range is off by 12 or more. libswscale converted the
+/// bars, and libx264 encoded them and named the matrix and range:
+/// `ffmpeg -i bars.png -vf scale=out_color_matrix=bt709:out_range=full,format=yuv420p
+/// -c:v libx264 -qp 20 -x264-params colormatrix=bt709:fullrange=on bt709-full.mp4`
+/// `chroma.mp4` has BT.601 in the limited range, and says neither.
+/// At `-qp 4` macOS's software decoder loses the jump of the red difference from
+/// green to magenta in the full range, and is wrong from there on.
+#[test]
+fn colors_come_out_as_they_went_in() {
+    let _serial = started();
+    let bars = [0b111, 0b110, 0b011, 0b010, 0b101, 0b100, 0b001, 0]
+        .map(|bits| [4, 2, 1].map(|bit| if bits & bit == 0 { 0 } else { 191 }));
+    let red = [[255, 0, 0]; 8];
+    for (name, bytes, expected) in [
+        ("chroma", &include_bytes!("chroma.mp4")[..], red),
+        ("bt601-full", include_bytes!("bt601-full.mp4"), bars),
+        ("bt709", include_bytes!("bt709.mp4"), bars),
+        ("bt709-full", include_bytes!("bt709-full.mp4"), bars),
+    ] {
+        let Some(clip) = decoded(bytes) else {
+            return;
+        };
+        let nv12 = &picture(&clip, 0).nv12;
+        for (bar, expected) in expected.into_iter().enumerate() {
+            let (luma, chroma) = clip.stored(16 * bar + 8, 48);
+            let shown = clip
+                .colors()
+                .rgb([nv12[luma]; 4], [nv12[chroma], nv12[chroma + 1]]);
+            let off = shown
+                .iter()
+                .zip(expected)
+                .map(|(a, b): (&u8, _)| a.abs_diff(b));
+            assert!(
+                off.max() <= Some(3),
+                "{name}, bar {bar}: {shown:?}, not {expected:?}"
+            );
+        }
+    }
+}
+
 /// A 134×104 picture in a 144×112 coded frame. The four quadrants meet at
 /// (64, 64): Y changes across both axes, U across rows and V across columns.
 #[test]

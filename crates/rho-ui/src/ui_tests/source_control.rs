@@ -4,6 +4,7 @@
 use rho_ui_core::{GhTokenSource, PullRequestActionKind};
 
 use super::*;
+use crate::desktop::Handed;
 
 /// A PR offers only what its forge can do, and doing it waits for no list
 /// of the machine's forges, which takes up to a minute while one hangs.
@@ -17,15 +18,20 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
         });
         fake.hold(Answers::ForgeLists);
     });
-    ui.wait_until("Convert to draft", |window, _, _| {
-        is_usable(window, "pull-request-draft")
+    show_pr_tab(&mut ui, "Conversation");
+    ui.wait_until("what was said", |window, _, _| {
+        is_visible(window, "pull-request-post-c1")
     });
     ui.act(|window, _| {
-        assert!(!is_visible(window, "pull-request-merge"));
         assert!(window.try_find("pull-request-comment-box").is_none());
     });
+    ui.click("pull-request-more");
+    ui.wait_until("its menu", |window, _, _| !menu_labels(window).is_empty());
+    ui.act(|window, _| {
+        assert!(!menu_labels(window).contains(&"Squash and merge".to_owned()));
+    });
     ui.shot("draft-only");
-    ui.click("pull-request-draft");
+    click_menu_item(&mut ui, "Convert to draft");
     ui.wait_for_daemon("the conversion", |fake| last_action(fake).is_some());
     assert_eq!(
         last_action(ui.fake()),
@@ -35,55 +41,30 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
     ui.fake().release(Answers::ForgeLists);
 }
 
-/// A PR's actions are whole in the narrowest panel.
-#[test]
-fn a_prs_actions_fit_the_narrowest_panel() {
-    let pictures = serve_pictures();
-    let (mut ui, _) = open_pr_surface_with("source-control-narrow", None, |fake, session| {
-        fake.open_pull_request(session, &pictures);
-        fake.edit_pull_request_details(|detail| {
-            detail.actions = vec![PullRequestActionKind::Merge, PullRequestActionKind::Draft];
-        });
-    });
-    ui.wait_until("both actions", |window, _, _| {
-        window.try_find("pull-request-merge").is_some()
-            && window.try_find("pull-request-draft").is_some()
-    });
-    super::pr_overview::resize(&mut ui, 2000.);
-    ui.settle();
-    let panel = ui.bounds_of("right-panel");
-    for action in ["pull-request-merge", "pull-request-draft"] {
-        let at = ui.bounds_of(action);
-        assert!(at.right() <= panel.right(), "{action} is cut off: {at:?}");
-    }
-}
-
-/// What a forge leaves out of a PR is not shown, rather than as zeros, a
-/// bare "@" or an arrow between no branches.
+/// What a forge leaves out of a PR is not shown, rather than as zeros or a
+/// bare "@", nor offered to copy. Its size opens its changes on GitHub.
 #[test]
 fn a_pr_shows_only_what_its_forge_told() {
-    const PARTS: [&str; 3] = [
-        "pull-request-author",
-        "pull-request-branches",
-        "pull-request-size",
-    ];
+    const PARTS: [&str; 2] = ["pull-request-author", "pull-request-size"];
     let pictures = serve_pictures();
     let (mut ui, _) = open_pr_surface_with("source-control-left-out", None, |fake, session| {
         fake.open_pull_request(session, &pictures);
         fake.edit_pull_request_details(|detail| {
             detail.author.clear();
-            // One branch alone says nothing.
             detail.head.clear();
             detail.counts_incomplete = true;
         });
-    });
-    ui.wait_until("the PR", |window, _, _| {
-        is_usable(window, "pull-request-refresh") && is_visible(window, "pull-request-merge")
     });
     ui.act(|window, _| {
         for part in PARTS {
             assert!(window.try_find(part).is_none(), "{part}");
         }
+    });
+    ui.click("pull-request-more");
+    ui.wait_until("its menu", |window, _, _| !menu_labels(window).is_empty());
+    ui.act(|window, _| {
+        let labels = menu_labels(window);
+        assert!(!labels.iter().any(|label| label.starts_with("Copy branch")));
     });
     ui.shot("left-out");
     ui.fake().edit_pull_request_details(|detail| {
@@ -91,11 +72,17 @@ fn a_pr_shows_only_what_its_forge_told() {
         detail.head = "fix/login".to_owned();
         detail.counts_incomplete = false;
     });
-    ui.click("pull-request-refresh");
+    click_menu_item(&mut ui, "Refresh");
     ui.wait_until("all of it", |window, _, _| {
         PARTS.iter().all(|&part| is_visible(window, part))
     });
     ui.shot("told");
+    ui.click("pull-request-size");
+    let changes = "https://github.com/acme/widgets/pull/12/files".to_owned();
+    assert_eq!(ui.handed.take(), [Handed::Page(changes)]);
+    click_pr_menu_item(&mut ui, "Copy branch fix/login");
+    let copied = (ui.cx).update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+    assert_eq!(copied.as_deref(), Some("fix/login"));
 }
 
 /// While the machine's forges are being listed, a PR's images load without
@@ -161,7 +148,7 @@ fn a_prs_images_dont_wait_for_the_forges() {
 
     StubGh::new().install(ui.fake());
     ui.fake().hold(Answers::ForgeLists);
-    ui.click("pull-request-refresh");
+    click_pr_menu_item(&mut ui, "Refresh");
     ui.wait_until("the missing one asked for again", |_, _, _| fetched() == 2);
     ui.settle();
     assert!(!failed(&mut ui), "it may load once signed in");

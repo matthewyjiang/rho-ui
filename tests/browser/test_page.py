@@ -1,6 +1,8 @@
 """The steps. Each opens the page anew, and fails too if the page panics,
 stops, or puts an error in the console. How to add one: docs/testing.md."""
 
+import contextlib
+import gzip
 import hashlib
 import io
 import json
@@ -387,6 +389,67 @@ def test_a_connect_that_failed_before_the_app_opens_is_tried_again(page, machine
         let_through()
         page.wait("a try of the app's own", lambda: times_asked() > 1)
     page.wait("the sessions again", lambda: page.find("session-local-tally"))
+
+
+def test_webkit_starts_from_the_pieces_or_else_from_the_whole_wasm(page):
+    """Its cache refuses the whole one, so each visit would download it. Pieces
+    that don't fit together, as while the server updates, must not leave the
+    page blank."""
+    wasm = (ROOT / "target/web-test/rho-ui_bg.wasm").read_bytes()
+    # Another build: a section more, at the start, as what comes before it packs alike.
+    now, other = (gzip.compress(build, 1, mtime=0) for build in (wasm, wasm[:8] + b"\0\2\1x" + wasm[8:]))
+    size = -(-len(now) // 3)
+    a, b, c = (now[at:at + size] for at in range(0, len(now), size))
+    served, asked, whole = {}, [], "rho-ui_bg.wasm"
+
+    def list_pieces(route):
+        listed = f"const pieces = {json.dumps(list(served))};"
+        route.fulfill(body=route.fetch().text().replace("const pieces = [];", listed), content_type="text/html")
+
+    def send(route):
+        piece = served[route.request.url.rpartition(".")[-1]]
+        route.fulfill(body=piece) if piece else route.abort() if piece is None else route.fulfill(status=404)
+
+    @contextlib.contextmanager
+    def refused(name):
+        """The browser says that it couldn't get `name`, which is no problem here."""
+        with page.tab.expect_console_message(lambda said: name in said.location["url"]):
+            yield
+        page.problems.clear()
+
+    # A page that a test answers counts as from elsewhere, and asks to reach this machine.
+    page.context.grant_permissions(["local-network-access"])
+    page.context.route(re.compile(r"^[^?#]*//[^/]+/([?#].*)?$"), list_pieces)
+    page.context.route("**/rho-ui_bg.wasm.gz.*", send)
+    page.context.on("request", lambda request: asked.append(request.url.rpartition("/")[-1]))
+
+    served = {"0": now}
+    page.reload()
+    assert [name for name in asked if whole in name] == [whole], "Chromium takes the whole one"
+
+    page.context.add_init_script("Object.defineProperty(navigator, 'vendor', { value: 'Apple Computer, Inc.' })")
+    for case, pieces, falls_back in [
+        ("one build", [a, b, c], False),
+        ("two builds", [a, other[size:2 * size], c], True),
+        ("a list too short", [a, b], True),
+        ("one cut short", [a, b[:-9], c], True),
+        ("one missing", [a, b"", c], True),
+        ("one lost", [a, None, c], True),
+    ]:
+        served = {str(n): piece for n, piece in enumerate(pieces)}
+        asked.clear()
+        with refused(".gz.") if not all(pieces) else contextlib.nullcontext():
+            page.tab.reload()
+        page.tab.locator("#loading").wait_for(state="detached")
+        page.wait(f"the page to open: {case}", lambda: page.find("toggle-sidebar"))
+        assert (whole in asked) == falls_back, case
+        assert len([name for name in asked if ".gz." in name]) == len(pieces), case
+
+    page.context.route(f"**/{whole}", lambda route: route.abort())
+    with page.tab.expect_event("pageerror"), refused(whole):
+        page.tab.reload()
+    page.tab.get_by_text("didn't load").wait_for()
+    page.problems.clear()
 
 
 @on_each_computer

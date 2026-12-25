@@ -30,18 +30,10 @@ fn assert_no_owner_controls(window: &mut Window, cx: &mut App) {
     reason = "the test sizes a phone viewport in pixels"
 )]
 fn guest_prompt_survives_a_poll_and_rejection() {
-    #[cfg(not(windows))]
-    use gpui_kit::platform::current_headless_renderer as renderer;
-    #[cfg(windows)]
-    let renderer = || {
-        let renderer: Box<dyn gpui_kit::PlatformHeadlessRenderer> =
-            Box::new(gpui_wgpu::WgpuHeadlessRenderer::new()?);
-        Ok(Some(renderer))
-    };
     let mut cx = HeadlessAppContext::with_platform(
         crate::ui_tests::text_system(),
         Arc::new(crate::Assets),
-        renderer,
+        crate::ui_tests::headless_renderer,
     );
     let opening = cx.update(|cx| {
         init(cx);

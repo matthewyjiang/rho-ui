@@ -18,8 +18,7 @@
 
 mod through_daemon;
 
-#[cfg(not(target_family = "wasm"))]
-pub use self::through_daemon::{check_through_bridge, update_through_bridge};
+pub use self::through_daemon::{check_through_bridge, update_through_bridge, Unscripted};
 
 #[cfg(local)]
 use std::{

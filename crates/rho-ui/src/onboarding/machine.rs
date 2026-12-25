@@ -23,7 +23,7 @@
 
 use std::collections::BTreeSet;
 
-use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime, RuntimeSignInState};
+use rho_ui_core::{LoginPrompt, ModelRef, PermissionMode, Runtime, RuntimeSignInState, BEDROCK};
 
 use crate::agent_sign_in;
 use crate::rho_settings::Model;
@@ -240,6 +240,11 @@ impl Method {
             MethodKind::Key | MethodKind::Endpoint { key: true, .. }
         )
     }
+
+    /// Whether signing in with it asks for an AWS region first.
+    pub(crate) fn asks_region(&self) -> bool {
+        self.provider == BEDROCK
+    }
 }
 
 /// One way to sign in to a [`Provider`].
@@ -340,6 +345,18 @@ impl Step {
             } => Some(default.as_deref().unwrap_or_default()),
             _ => None,
         }
+    }
+
+    /// Whether the step shows the boxes of an AWS login.
+    pub(crate) fn asks_aws_login(&self) -> bool {
+        matches!(
+            self,
+            Self::SignIn {
+                method,
+                state: SignIn::Login(Login::Idle { .. }),
+                ..
+            } if method.asks_region()
+        )
     }
 
     /// Whether a login is under way at this step.
