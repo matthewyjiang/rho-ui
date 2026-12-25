@@ -115,10 +115,11 @@ use gpui_kit::{
 use rho_ui_core::{
     surface::{SurfaceAction, Target as SurfaceTarget},
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork,
-    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry,
-    HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode,
-    Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate,
-    SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
+    BrowserDriver, BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, DaemonId,
+    Delay, Entry, HandoffState, InputId, JobActivity, Kind, Location, ModelOptions, ModelRef,
+    PermissionMode, Prompt, PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions,
+    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
+    Unsteered,
 };
 
 use self::back::Back;
@@ -205,6 +206,8 @@ pub(crate) enum SessionEvent {
     /// Open another session on this one's machine, such as one this one
     /// started, from a card about it.
     GoToSession(SessionId),
+    /// Open a session on a linked machine.
+    GoToSessionOn(DaemonId, SessionId),
     /// Show a session: one above this one, from the title bar, or this
     /// one, from a notice that outlasts it on screen.
     Show(WeakEntity<SessionView>),
@@ -1148,7 +1151,9 @@ impl SessionView {
         let bots = bots.read(cx);
         let session = bots.session(&key, channel, was);
         let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
-        if self.transcript.set_bots(bots.faces()) {
+        let new_faces = self.transcript.set_bots(bots.faces());
+        let reached = bots.reached();
+        if self.transcript.set_reached(reached, cx) || new_faces {
             cx.notify();
         }
         self.name_asker(cx);
@@ -4396,6 +4401,7 @@ impl SessionView {
                 SessionEvent::Panel(PanelRequest::PullRequest(PrLink { id, part }))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
+            rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
             rail::Link::Subagent { session, title } => {
                 SessionEvent::OpenSubagent { session, title }

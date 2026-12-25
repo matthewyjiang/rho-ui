@@ -88,9 +88,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, BotFace, ChildCall, Compaction, CutShort, Entry, Handoff, HandoffState,
-    ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent,
-    TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, BotFace, ChildCall, Compaction, CutShort, DaemonId, Entry, Handoff,
+    HandoffState, ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline,
+    ToolContent, TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::{space, CONTENT_WIDTH, PROSE_WIDTH};
@@ -523,6 +523,8 @@ pub(crate) struct Transcript {
     chat: Option<Chat>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
+    /// The machines whose sessions open here; see [`Self::set_reached`].
+    reached: Vec<DaemonId>,
 }
 
 /// How a [`Transcript::sync`]'s entries come: in a replay of the session's
@@ -588,6 +590,7 @@ impl Transcript {
             retry: None,
             chat: None,
             bots: Vec::new(),
+            reached: Vec::new(),
         }
     }
 

@@ -1,18 +1,20 @@
 //! The dialog that adds a machine's bot, which then lives in Rho alone: its
 //! name and its face. The same asks for another name.
 
-use gpui_kit::base::{Radio, RadioGroup};
+use gpui_kit::base::{Radio, RadioGroup, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogEntrance, DialogFooter, DialogId},
     form::field,
+    h_flex,
     input::{Input, InputEvent, InputState},
-    v_flex, ActiveTheme as _, Disableable as _, WindowExt as _,
+    setting::RenderOptions,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, WindowExt as _,
 };
 use gpui_kit::{
-    rems, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, rems, AnyElement, App, AppContext as _, Axis, Context, Entity, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 use rho_ui_core::BotFace;
 
@@ -21,9 +23,10 @@ use crate::{
     bot_face::{self, face, FACES},
     confirm::open_dialog,
     design::space,
-    machines::MachineId,
+    machines::{MachineId, Machines},
     pull_requests::not_connected,
-    settings_view::{configured::form::lined, prompts::form},
+    settings::Settings,
+    settings_view::{configured::form::lined, prompts::form, MachineDropdown},
 };
 
 /// The dialog's width, in rems.
@@ -47,11 +50,19 @@ impl Asks {
     }
 }
 
+/// The machines to choose from.
+struct Among {
+    machines: Entity<Machines>,
+    can: Vec<MachineId>,
+}
+
 /// The dialog's content.
 struct AddForm {
     asks: Asks,
     bots: Entity<Bots>,
     machine: MachineId,
+    /// Where a new one can be kept, with several machines.
+    among: Option<Among>,
     name: Entity<InputState>,
     face: BotFace,
     /// Why it wasn't done.
@@ -62,17 +73,39 @@ struct AddForm {
     _enter: Subscription,
 }
 
-/// Asks for the name and the face of a new bot of `machine`.
-pub(super) fn open(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
-    ask(Asks::Add, bots, machine, window, cx);
+/// Asks for the name and the face of a new bot, and which of the `machines`
+/// that `can` keep one does: at first this one, if it can.
+pub(super) fn open(
+    bots: &Entity<Bots>,
+    machines: &Entity<Machines>,
+    can: &[MachineId],
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let here = can.iter().find(|machine| machine.is_local());
+    let Some(machine) = here.or(can.first()) else {
+        return;
+    };
+    let among = machines.read(cx).several().then(|| Among {
+        machines: machines.clone(),
+        can: can.to_vec(),
+    });
+    ask(Asks::Add, bots, machine, among, window, cx);
 }
 
 /// Asks for another name for `machine`'s bot.
 pub(crate) fn rename(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
-    ask(Asks::Rename, bots, machine, window, cx);
+    ask(Asks::Rename, bots, machine, None, window, cx);
 }
 
-fn ask(asks: Asks, bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
+fn ask(
+    asks: Asks,
+    bots: &Entity<Bots>,
+    machine: &MachineId,
+    among: Option<Among>,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let bot = bots.read(cx).bot(machine).filter(|_| asks == Asks::Rename);
     let now = bot.map_or_default(|bot| bot.name.clone());
     let name = cx.new(|cx| InputState::new(window, cx).default_value(now));
@@ -80,6 +113,7 @@ fn ask(asks: Asks, bots: &Entity<Bots>, machine: &MachineId, window: &mut Window
         asks,
         bots: bots.clone(),
         machine: machine.clone(),
+        among,
         name: name.clone(),
         face: BotFace::default(),
         problem: None,
@@ -118,7 +152,13 @@ impl AddForm {
             self.problem = Some("Name it.".to_owned());
             return;
         }
-        let Some(daemon) = self.bots.read(cx).daemon(&self.machine) else {
+        let bots = self.bots.read(cx);
+        // Another machine's may have shown up since the dialog opened.
+        if self.asks == Asks::Add && bots.any_known(cx.global::<Settings>()) {
+            self.problem = Some("There is a bot already.".to_owned());
+            return;
+        }
+        let Some(daemon) = bots.daemon(&self.machine) else {
             self.problem = Some(not_connected(&self.machine).to_string());
             return;
         };
@@ -146,6 +186,41 @@ impl AddForm {
         if let Some(dialog) = self.dialog {
             window.close_dialog_by_id(dialog, cx);
         }
+    }
+
+    /// The machine that keeps it, to choose where several can.
+    fn on_machine(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let among = self.among.as_ref()?;
+        let machines = among.machines.read(cx);
+        if among.can.len() == 1 {
+            let tag = h_flex()
+                .id("bot-machine")
+                .test_support()
+                .aria_label(machines.label(&self.machine))
+                .gap(space::SIBLING)
+                .child(Icon::new(machines.icon(&self.machine)).small())
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(machines.label(&self.machine)),
+                );
+            return Some(tag.into_any_element());
+        }
+        let this = cx.entity();
+        let dropdown = MachineDropdown::new("Machine", machines, &self.machine, {
+            move |machine, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.machine = machine;
+                    this.problem = None;
+                    cx.notify();
+                });
+            }
+        });
+        let options = RenderOptions::new().with_disabled(self.asking);
+        let button = dropdown.among(&among.can).button(&options);
+        // The menu opens at the end of what holds it: the button alone.
+        Some(h_flex().child(button).into_any_element())
     }
 
     /// The faces, one of which is picked: one Tab stop, as any radio group.
@@ -195,10 +270,12 @@ impl Render for AddForm {
                 .disabled(self.asking),
         );
         let name = lined(name, self.problem.clone(), "bot-name-line");
+        let machine = self.on_machine(cx);
+        let machine = machine.map(|machine| field().label("Machine").child(machine));
         let face = (self.asks == Asks::Add).then(|| field().label("Face").child(self.faces(cx)));
         v_flex()
             .gap_3()
-            .child(form(window).child(name).children(face))
+            .child(form(window).child(name).children(face).children(machine))
             .child(
                 DialogFooter::new()
                     .child(

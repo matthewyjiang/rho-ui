@@ -37,21 +37,21 @@ use std::{
 
 use futures::channel::mpsc;
 use rho_protocol::{
-    methods, Bot, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo, ConfigGetParams,
-    ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams, ConfigSetParams,
-    ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
-    ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
-    IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
-    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
-    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
-    SessionAttachQuery, SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
-    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
-    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
-    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
-    SessionObserveQuery, SessionOwnedParams, SessionPromptParams, SessionRenameParams,
-    SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
-    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
-    UnsteerOutcome,
+    methods, BotState, Client, ClientEnvironment, ClientError, ClientHello, ClientInfo,
+    ConfigGetParams, ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams,
+    ConfigSetParams, ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork,
+    DetachReason, ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession,
+    IdempotencyKey, IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt,
+    MachineStarter, ModelListParams, ModelListRefresh, Notifications, ParseError,
+    RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
+    SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
+    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
+    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
+    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
+    SessionObserveParams, SessionObserveQuery, SessionOwnedParams, SessionPromptParams,
+    SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
+    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
+    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -977,9 +977,9 @@ pub enum DaemonEvent {
     /// The machine's triggers, by name, after any of them changed: sent
     /// once [`Daemon::triggers`] has read them.
     TriggersChanged(Vec<ListedTrigger>),
-    /// The machine's bot, whole, after it changed; `None` once it has none.
-    /// Sent once [`Daemon::bot`] has read it.
-    BotChanged(Option<Bot>),
+    /// The machine's bot, whole, after it changed. Sent once
+    /// [`Daemon::bot`] has read it.
+    BotChanged(BotState),
     /// The daemon closes the connection next, and what it does then: the
     /// last event, after every [`Self::Detached`]. Only from a daemon that
     /// [`DaemonInfo::says_how_it_ends`].
@@ -1109,7 +1109,7 @@ impl DaemonEvents {
                     return Some(DaemonEvent::TriggersChanged(list.triggers));
                 }
                 DaemonNotification::BotChanged(state) => {
-                    return Some(DaemonEvent::BotChanged(state.bot));
+                    return Some(DaemonEvent::BotChanged(state));
                 }
                 DaemonNotification::DaemonStopping(stopping) => {
                     return Some(DaemonEvent::Stopping(stopping.ending));

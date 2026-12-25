@@ -55,8 +55,8 @@ use gpui_kit::{
     SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window,
 };
 use rho_ui_core::{
-    Entry, Notice, NoticeTone, NotificationItem, NotificationOutcome, NotificationSubject, Origin,
-    PullRequestId, RhoNotice, SessionId, Urgency, UserMessage,
+    DaemonId, Entry, Notice, NoticeTone, NotificationItem, NotificationOutcome,
+    NotificationSubject, Origin, PullRequestId, RhoNotice, SessionId, Urgency, UserMessage,
 };
 
 use crate::{
@@ -283,6 +283,8 @@ pub(crate) enum Link {
     PullRequest { id: PullRequestId, url: String },
     /// Another session, such as one this one started.
     Session(SessionId),
+    /// A session on a linked machine.
+    SessionOn(DaemonId, SessionId),
     /// A tab of the session's browser, to show in the panel.
     BrowserTab(String),
     /// A subagent's session, with the line that names it, its title until

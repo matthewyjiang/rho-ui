@@ -41,11 +41,11 @@ use rho_protocol::display::{
     NotificationUrgency, Presentation, ToolFamily,
 };
 use rho_protocol::{
-    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DiscordMessage,
-    EntryId, JobState, MessageOrigin, ReplayStart, Resolution, Seq, SessionActivity,
-    SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall, SessionEvent,
-    SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests, StreamId,
-    ToolCallUpdate, TurnErrorKind, TurnOutcome,
+    AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
+    DiscordMessage, EntryId, JobState, MessageOrigin, ReplayStart, Resolution, Seq,
+    SessionActivity, SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall,
+    SessionEvent, SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests,
+    StreamId, ToolCallUpdate, TurnErrorKind, TurnOutcome,
 };
 
 use crate::{
@@ -989,10 +989,13 @@ impl Notice {
         )
     }
 
-    /// The session of the work it says was started.
-    pub fn started_work(&self) -> Option<SessionId> {
+    /// The session of the work it says was started, and the linked machine
+    /// that is on, unless it is on this one's.
+    pub fn started_work(&self) -> Option<(SessionId, Option<&DaemonId>)> {
         match self.subject()? {
-            NotificationSubject::BotApproval { session, .. } => session.clone().map(Into::into),
+            NotificationSubject::BotApproval { session, machine } => {
+                Some((session.clone()?.into(), machine.as_ref()))
+            }
             _ => None,
         }
     }

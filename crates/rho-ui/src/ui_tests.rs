@@ -87,6 +87,7 @@ mod ask_first;
 mod back;
 mod bedrock;
 mod bot;
+mod bot_machines;
 mod bridge;
 mod bridge_keys;
 mod browser;

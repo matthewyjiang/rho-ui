@@ -57,7 +57,7 @@ use gpui_kit::{
     Subscription, Task, WeakEntity, Window, WindowVisibility,
 };
 use rho_ui_core::{
-    server, Attached, Bot, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
+    server, Attached, BotState, Child, Circumstances, ConnectionFailure, Daemon, DaemonEnding,
     DaemonError, DaemonEvent, DaemonEvents, DaemonIdentity, DaemonTarget, Detached, Job, Jobs,
     Kind, NewSessionMark, PendingUpgrade, Prompt, Runtime, Session, SessionId, SessionListing,
     Start, DAEMON_RESTART_TIMEOUT, LEAD_AGENT, RESTART_DEADLINE,
@@ -776,7 +776,7 @@ impl RhoApp {
         let own = launch.tab.as_ref().map_or(db.clone(), |tab| tab.db.clone());
         let unsaved_files =
             cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
-        let bots = cx.new(|_| Bots::default());
+        let bots = cx.new(|_| Bots::new(db.clone()));
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -970,7 +970,7 @@ impl RhoApp {
             self.triggers
                 .update(cx, |triggers, cx| triggers.forget(&gone.machine, cx));
             self.bots
-                .update(cx, |bots, cx| bots.forget(&gone.machine, cx));
+                .update(cx, |bots, cx| bots.removed(&gone.machine, cx));
             self.configured.update(cx, |configured, cx| {
                 configured.forget(&gone.machine, cx);
                 configured.forget_lacking(&gone.machine);
@@ -1781,7 +1781,7 @@ impl RhoApp {
         }
     }
 
-    fn bot_changed(&mut self, machine: &MachineId, bot: Option<Bot>, cx: &mut Context<'_, Self>) {
+    fn bot_changed(&mut self, machine: &MachineId, bot: BotState, cx: &mut Context<'_, Self>) {
         self.bots
             .update(cx, |bots, cx| bots.changed(machine, bot, cx));
         // A channel's old session is listed from then on.
@@ -1830,9 +1830,8 @@ impl RhoApp {
             SidebarEvent::OpenBot(machine, seat) => {
                 self.open_bot_seat(machine, seat, |_, _, _, _| {}, window, cx);
             }
-            SidebarEvent::BotSettings(machine) => {
-                let start = settings_view::Start::Bot(Some(machine.clone()));
-                self.open_settings_at(start, window, cx);
+            SidebarEvent::BotSettings => {
+                self.open_settings_at(settings_view::Start::Bot, window, cx);
             }
             SidebarEvent::RenameBot(machine) => {
                 settings_view::rename_bot(&self.bots, machine, window, cx);
@@ -4571,6 +4570,10 @@ impl RhoApp {
                     let id = SessionKey::new(view.read(cx).key().machine, id.clone());
                     this.go_to_session(&id, window, cx);
                 }
+                SessionEvent::GoToSessionOn(on, id) => {
+                    let machine = this.sidebar.read(cx).list().machine_of(on);
+                    this.go_to_session(&SessionKey::new(machine, id.clone()), window, cx);
+                }
                 SessionEvent::Show(target) => {
                     // A side chat shows in the panel, beside its session.
                     let target = target.upgrade().map(|target| {
@@ -5111,7 +5114,7 @@ impl RhoApp {
                 this.open_settings_at(settings_view::Start::HookTrust, window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenBotSettings, window, cx| {
-                this.open_settings_at(settings_view::Start::Bot(None), window, cx);
+                this.open_settings_at(settings_view::Start::Bot, window, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, window, cx| {
                 this.toggle_sidebar(window, cx);

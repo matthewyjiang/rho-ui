@@ -5,9 +5,10 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, Bot, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
+    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
     BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams, BotLevel,
-    BotOpenParams, BotRemoveParams, BotSetParams, BotVisibleChannel, DaemonFeature, SecretValue,
+    BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams, BotState,
+    BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -17,6 +18,12 @@ impl DaemonInfo {
     pub fn keeps_bot(&self) -> bool {
         self.features.contains(&DaemonFeature::Bot)
     }
+
+    /// Whether its bot can use folders of the machines linked with it, and
+    /// theirs its own (`linked_bot`).
+    pub fn shares_folders(&self) -> bool {
+        self.features.contains(&DaemonFeature::LinkedBot)
+    }
 }
 
 /// One change to a channel the bot answers in.
@@ -24,7 +31,7 @@ impl DaemonInfo {
 pub enum BotChannelChange {
     /// Have the bot answer in it, at first only its owner.
     Add,
-    /// Have it no longer do so. The channel's folder stays.
+    /// Have it no longer do so, and delete what Rho holds of the channel.
     Remove,
     /// Set what an account, by its id, may do there; [`BotLevel::None`]
     /// takes it off the list.
@@ -36,7 +43,9 @@ pub enum BotChannelChange {
     },
     /// Whether the bot may read a folder for the channel.
     CanRead {
-        /// The folder.
+        /// The linked machine the folder is on, unless it is the bot's own.
+        machine: Option<DaemonId>,
+        /// The folder, as that machine writes it.
         path: PathBuf,
         /// Whether it may from now on.
         allowed: bool,
@@ -44,20 +53,20 @@ pub enum BotChannelChange {
 }
 
 impl Daemon {
-    /// The machine's bot, if it has one. From then on each change arrives
-    /// as [`super::DaemonEvent::BotChanged`], which may overtake this
-    /// answer on its way to the caller: it is the newer one.
+    /// The machine's bot, if it has one, and why something of it isn't
+    /// deleted yet. From then on each change arrives as
+    /// [`super::DaemonEvent::BotChanged`], which may overtake this answer on
+    /// its way to the caller: it is the newer one.
     ///
     /// # Errors
     ///
     /// Fails if the daemon rejects the request, as one whose
     /// [`DaemonInfo::keeps_bot`] is false, or the connection is gone.
-    pub async fn bot(&self) -> Result<Option<Bot>, DaemonError> {
-        let state = self
+    pub async fn bot(&self) -> Result<BotState, DaemonError> {
+        Ok(self
             .client
             .request::<methods::BotGet>(&BotGetParams::default())
-            .await?;
-        Ok(state.bot)
+            .await?)
     }
 
     /// Gives the machine a bot of this name and face, which lives in Rho
@@ -113,7 +122,22 @@ impl Daemon {
         Ok((opened.session.into(), opened.folder))
     }
 
-    /// Removes the machine's bot, with its token and channels.
+    /// What deleting `part` of the bot would delete: all of it by
+    /// [`Self::remove_bot`], or a channel's by [`BotChannelChange::Remove`].
+    ///
+    /// # Errors
+    ///
+    /// Fails if there is no bot, or the connection is gone.
+    pub async fn bot_removal(&self, part: BotPart) -> Result<BotRemoval, DaemonError> {
+        let params = BotRemovalParams::new(part);
+        Ok(self
+            .client
+            .request::<methods::BotRemovalRead>(&params)
+            .await?)
+    }
+
+    /// Deletes the machine's bot and everything Rho holds of it. Sessions it
+    /// started stay.
     ///
     /// # Errors
     ///
@@ -175,7 +199,9 @@ impl Daemon {
     ///
     /// Fails if the bot can't see the channel or doesn't answer there, the
     /// daemon refuses the change, as of the owner's level or a folder of
-    /// Rho's own, or the connection is gone.
+    /// Rho's own, or the connection is gone; also of a linked machine's
+    /// folder if [`DaemonInfo::shares_folders`] is false: that daemon would
+    /// drop the machine and take the same path on its own.
     pub async fn change_bot_channel(
         &self,
         channel: &str,
@@ -197,8 +223,20 @@ impl Daemon {
                     .request::<methods::BotChannelSetLevel>(&params)
                     .await?
             }
-            BotChannelChange::CanRead { path, allowed } => {
+            BotChannelChange::CanRead {
+                machine,
+                path,
+                allowed,
+            } => {
                 let params = BotChannelCanReadParams::new(channel, path, allowed);
+                let params = match machine {
+                    Some(_) if !self.info.shares_folders() => {
+                        let why = "Rho there is too old for folders of linked machines.";
+                        return Err(DaemonError::Refused(why.to_owned()));
+                    }
+                    Some(machine) => params.on(machine),
+                    None => params,
+                };
                 client
                     .request::<methods::BotChannelCanRead>(&params)
                     .await?

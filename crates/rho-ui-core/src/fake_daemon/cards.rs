@@ -10,7 +10,7 @@ use rho_protocol::{
         NotificationOutcome, NotificationPreview, NotificationSubject, NotificationTone,
         NotificationUrgency, NotificationVisibility,
     },
-    methods::SessionId,
+    methods::{DaemonId, SessionId},
     CardTone, PullRequestId, SessionEvent,
 };
 
@@ -35,8 +35,9 @@ pub enum FakeSubject {
     Process(&'static str),
     /// The project's hooks, which the session didn't load.
     ProjectHooks,
-    /// How work the bot asked its person for ended: with this session.
-    BotApproval(&'static str),
+    /// How work the bot asked its person for ended: with this session, on
+    /// the linked machine of this id if not on the bot's own.
+    BotApproval(&'static str, Option<&'static str>),
 }
 
 impl FakeSubject {
@@ -63,9 +64,10 @@ impl FakeSubject {
             },
             Self::Process(id) => NotificationSubject::Process { id: id.to_owned() },
             Self::ProjectHooks => NotificationSubject::ProjectHooks,
-            Self::BotApproval(session) => NotificationSubject::BotApproval {
+            Self::BotApproval(session, machine) => NotificationSubject::BotApproval {
                 session: Some(SessionId::new(session)),
-                machine: None,
+                machine: machine
+                    .map(|id| DaemonId::try_from(id.to_owned()).expect("a daemon's id")),
             },
         }
     }
@@ -247,7 +249,7 @@ pub(super) const WORK: &str = "work";
 pub const WORK_STARTED: FakeCard = FakeCard {
     id: "n-work",
     title: "john asked for work in ~/code/shop on workstation: approved",
-    subject: FakeSubject::BotApproval(WORK),
+    subject: FakeSubject::BotApproval(WORK, None),
     items: &[(
         NotificationOutcome::Completed,
         NotificationUrgency::Routine,

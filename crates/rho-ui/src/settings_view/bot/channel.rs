@@ -2,6 +2,8 @@
 //! who may do something there; unfolded, what each account may do and what
 //! the bot may read, each with what changes it.
 
+mod folders;
+
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -21,20 +23,18 @@ use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Div, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
-use rho_ui_core::{BotAccount, BotChannel, BotChannelChange, BotFolder, BotLevel, Kind};
+use rho_ui_core::{BotAccount, BotChannel, BotChannelChange, BotLevel};
 
-use super::{super::controls::more_button, head, pick, BotFields, Choice, OpenBot, View};
+use super::{super::controls::more_button, delete, head, pick, BotFields, Choice, OpenBot, View};
 use crate::{
     bot::Bots,
-    confirm::{Confirmation, Stakes},
     design::{space, LIST_ROW, TOOL},
-    machines::MachineId,
+    machines::{MachineId, MachineTag, Machines},
     menus::DropdownMenu as _,
     projects::Projects,
-    repo::folder_name,
     sidebar::SidebarView,
     title_bar::whole_on_hover,
-    workspaces::{tilde, Workspaces},
+    workspaces::Workspaces,
 };
 
 /// How wide the level's column is: "Can start work" and its caret.
@@ -68,11 +68,13 @@ fn account_icon(account: &BotAccount) -> Lucide {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct ChannelRow {
     bots: Entity<Bots>,
     sidebar: Entity<SidebarView>,
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
+    machines: Entity<Machines>,
     open: OpenBot,
     view: View,
     machine: MachineId,
@@ -112,6 +114,7 @@ impl ChannelRow {
             sidebar: fields.sidebar.clone(),
             workspaces: fields.workspaces.clone(),
             projects: fields.projects.clone(),
+            machines: fields.machines.clone(),
             open: Rc::clone(&fields.open),
             view,
             machine: machine.clone(),
@@ -144,8 +147,8 @@ impl ChannelRow {
                 .gap_4()
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
-                .child(part("Access", self.access(cx), options, cx))
-                .child(part("Folders", self.can_read(cx), options, cx))
+                .child(part("Access", self.access(options, cx), options, cx))
+                .child(part("Folders", self.can_read(options, cx), options, cx))
         });
         ruled(cx)
             .id(self.id("row"))
@@ -259,29 +262,23 @@ impl ChannelRow {
     }
 
     fn menu(&self) -> impl IntoElement {
-        let name = self.name.clone();
-        let remove = self.changes(BotChannelChange::Remove, format!("Couldn't remove {name}"));
+        let (bots, machine) = (self.bots.clone(), self.machine.clone());
+        let (id, name) = (self.channel.id.clone(), self.name.clone());
         more_button(self.id("menu"), &self.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let (name, remove) = (name.clone(), remove.clone());
+                let (bots, machine) = (bots.clone(), machine.clone());
+                let (id, name) = (id.clone(), name.clone());
                 menu.item(
                     PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
-                        let remove = remove.clone();
-                        Confirmation {
-                            icon: Lucide::Trash,
-                            stakes: Stakes::Loss,
-                            title: format!("Remove {name}?").into(),
-                            consequence: "Who has access there is forgotten.".into(),
-                            confirm: "Remove".into(),
-                        }
-                        .ask(window, cx, move |window, cx| remove(window, cx));
+                        let part = delete::Part::Channel(id.clone());
+                        delete::ask(&bots, &machine, part, &name, window, cx);
                     }),
                 )
             })
     }
 
-    fn access(&self, cx: &App) -> Div {
+    fn access(&self, options: &RenderOptions, cx: &App) -> Div {
         let accounts = &self.channel.accounts;
         let rows = accounts.iter().map(|account| {
             let tag = match account {
@@ -299,8 +296,10 @@ impl ChannelRow {
                 name: account.name.clone(),
                 told_by: id.map(|id| (ending(id, &ids), id.to_owned())),
                 tag,
+                machine: None,
+                unusable: None,
             }
-            .render(self.level(account, id, cx), cx)
+            .render(self.level(account, id, cx), options, cx)
         });
         let (bots, machine, id) = (
             self.bots.clone(),
@@ -383,115 +382,6 @@ impl ChannelRow {
         });
         column.child(button).into_any_element()
     }
-
-    fn can_read(&self, cx: &App) -> Div {
-        let home = self.workspaces.read(cx).home(&self.machine);
-        let rows = self.channel.can_read.iter().map(|folder| {
-            let (icon, tag) = folder_mark(folder);
-            let name =
-                (folder.lead.clone()).unwrap_or_else(|| tilde(&folder.path, home.as_deref()));
-            let control = self.disallow(folder, &name);
-            Line {
-                id: format!("bot-folder-{}", folder.path.display()),
-                icon,
-                name,
-                told_by: None,
-                tag,
-            }
-            .render(control, cx)
-        });
-        let (bots, sidebar, projects) = (
-            self.bots.clone(),
-            self.sidebar.clone(),
-            self.projects.clone(),
-        );
-        let (machine, channel) = (self.machine.clone(), self.channel.clone());
-        let none = channel.can_read.is_empty();
-        v_flex()
-            .items_start()
-            .gap(space::SIBLING)
-            .children((!none).then(|| table(rows, cx)))
-            // With no row to name, the part's name is on the button's line.
-            .child(
-                h_flex().when(none, |line| line.h(LIST_ROW)).child(
-                    add_button(self.id("add-folder"))
-                        .accessibility_label(format!("Add a folder for {}", self.name))
-                        .on_click(move |_, window, cx| {
-                            let leads = sidebar.read(cx).rows();
-                            let leads = leads.filter(|row| row.kind == Kind::Lead);
-                            let leads = leads.filter(|row| row.id.machine == machine).map(|row| {
-                                let name = row.display_title().to_string();
-                                let lead = BotFolder::new(row.cwd.clone(), Some(name.clone()));
-                                offered(&channel, lead, name, None)
-                            });
-                            let roots = projects.read(cx).roots();
-                            let roots = roots.filter(|root| root.machine == machine).map(|root| {
-                                let path = tilde(&root.path, home.as_deref());
-                                let name = folder_name(&root.path);
-                                let project = BotFolder::new(root.path.clone(), None);
-                                offered(&channel, project, name, Some(path))
-                            });
-                            let choices = leads.chain(roots).flatten().collect();
-                            pick::open(
-                                &bots,
-                                &machine,
-                                "Search projects and leads",
-                                "No projects or leads to add",
-                                window,
-                                cx,
-                                async move |_, _| Ok(choices),
-                            );
-                        }),
-                ),
-            )
-    }
-
-    fn disallow(&self, folder: &BotFolder, name: &str) -> Button {
-        let change = BotChannelChange::CanRead {
-            path: folder.path.clone(),
-            allowed: false,
-        };
-        let remove = self.changes(change, format!("Couldn't remove {name}"));
-        let path = folder.path.display();
-        Button::new(SharedString::from(format!("bot-unread-{path}")))
-            .ghost()
-            .with_size(TOOL)
-            .icon(Lucide::X)
-            .accessibility_label(format!("Remove {name}"))
-            .on_click(move |_, window, cx| remove(window, cx))
-    }
-}
-
-/// What shows a lead's folder from another.
-fn folder_mark(folder: &BotFolder) -> (Lucide, Option<&'static str>) {
-    match folder.lead {
-        Some(_) => (Lucide::Network, Some("Lead")),
-        None => (Lucide::Folder, None),
-    }
-}
-
-/// `folder` to pick as `name`, unless the bot can read it for `channel`
-/// already.
-fn offered(
-    channel: &BotChannel,
-    folder: BotFolder,
-    name: String,
-    detail: Option<String>,
-) -> Option<Choice> {
-    let new = channel.can_read.iter().all(|has| has.path != folder.path);
-    let (icon, tag) = folder_mark(&folder);
-    new.then(|| Choice {
-        icon,
-        label: name.into(),
-        detail: detail.map(SharedString::from),
-        tag,
-        id: folder.path.display().to_string(),
-        channel: channel.id.clone(),
-        change: BotChannelChange::CanRead {
-            path: folder.path,
-            allowed: true,
-        },
-    })
 }
 
 /// Offers those who wrote in `channel` of late and have no level there, to
@@ -523,6 +413,7 @@ fn add_account(
                     // Two may share a name, so their ids tell them apart.
                     detail: Some(account.id.clone().into()),
                     tag: account.bot.then_some("Bot"),
+                    machine: None,
                     id: account.id.clone(),
                     channel: channel.clone(),
                     change: BotChannelChange::Level {
@@ -595,7 +486,8 @@ fn ending(id: &str, ids: &[&str]) -> String {
 }
 
 /// A row of a table, which names what it is. All are one line and as tall,
-/// whatever they hold.
+/// whatever they hold; but on a narrow page, why one can't be used goes
+/// under its name.
 struct Line {
     id: String,
     icon: Lucide,
@@ -603,11 +495,16 @@ struct Line {
     /// What tells it from another of its name, short and whole.
     told_by: Option<(String, String)>,
     tag: Option<&'static str>,
+    /// The machine it is on, where that tells something.
+    machine: Option<MachineTag>,
+    /// Why it can't be used now.
+    unusable: Option<&'static str>,
 }
 
 impl Line {
     /// The row, with `control` at its end.
-    fn render(self, control: impl IntoElement, cx: &App) -> AnyElement {
+    fn render(self, control: impl IntoElement, options: &RenderOptions, cx: &App) -> AnyElement {
+        let narrow = options.layout().is_vertical();
         let name = div().id(SharedString::from(format!("{}-name", self.id)));
         let told_by = self.told_by.map(|(short, whole)| {
             div()
@@ -618,24 +515,44 @@ impl Line {
                 .child(short)
         });
         let tag = self.tag.map(|tag| Tag::secondary().small().child(tag));
+        let muted = cx.theme().muted_foreground;
+        let unusable = self.unusable.map(|why| {
+            div()
+                .id(SharedString::from(format!("{}-unusable", self.id)))
+                .test_support()
+                .aria_label(why)
+                .flex_shrink_0()
+                .child(why)
+        });
+        let machine = self.machine.map(|machine| {
+            let id = SharedString::from(format!("{}-machine", self.id));
+            machine.element(id, Some(pick::MACHINE_WIDTH), cx.theme())
+        });
+        let (under, beside) = if narrow {
+            (unusable, None)
+        } else {
+            (None, unusable)
+        };
+        let name = h_flex()
+            .w_full()
+            .gap(space::SIBLING)
+            .child(whole_on_hover(name, self.name.into()))
+            .children(told_by)
+            .children(tag.map(Styled::flex_shrink_0));
         h_flex()
             .id(SharedString::from(self.id))
             .test_support()
             .w_full()
-            .h(LIST_ROW)
+            .min_h(LIST_ROW)
+            .when(under.is_some(), |row| row.py(space::PART))
             .pl(space::SIBLING)
             .pr(space::PART)
             .gap(space::SIBLING)
+            .when(self.unusable.is_some(), |row| row.text_color(muted))
             .child(Icon::new(self.icon).small().flex_shrink_0())
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(space::SIBLING)
-                    .child(whole_on_hover(name, self.name.into()))
-                    .children(told_by)
-                    .children(tag.map(Styled::flex_shrink_0)),
-            )
+            .child(v_flex().flex_1().min_w_0().child(name).children(under))
+            .children(beside)
+            .children(machine)
             .child(control)
             .into_any_element()
     }

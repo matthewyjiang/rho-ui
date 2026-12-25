@@ -9,9 +9,9 @@ use rho_protocol::{
     Bot, BotAccount, BotAddParams, BotChangeResponse, BotChannel, BotChannelCanReadParams,
     BotChannelLevelParams, BotChannelOpenResponse, BotChannelParams, BotChannelWritersResponse,
     BotChannelsParams, BotChannelsResponse, BotConnection, BotDiscord, BotDiscordAddParams,
-    BotFolder, BotGetParams, BotLevel, BotOpenParams, BotOpenResponse, BotRemoveParams, BotServer,
-    BotService, BotSetParams, BotSetResponse, BotState, BotVisibleChannel, BotWatch, ErrorCode,
-    RpcError, SessionId,
+    BotFolder, BotGetParams, BotLevel, BotOpenParams, BotOpenResponse, BotPart, BotRemoval,
+    BotRemovalParams, BotRemoveParams, BotServer, BotService, BotSetParams, BotSetResponse,
+    BotState, BotVisibleChannel, BotWatch, DaemonIdentity, ErrorCode, RpcError, SessionId,
 };
 use tokio::sync::watch;
 
@@ -24,6 +24,9 @@ use super::{
 
 /// The token the fake daemon's Discord refuses.
 pub const REFUSED_BOT_TOKEN: &str = "refused-token";
+
+/// The files someone put in the bot's folder.
+const BOT_FILES: [&str; 2] = ["papers.csv", "notes.md"];
 
 /// The channels the bot can see, by id and name.
 const CHANNELS: [(&str, &str); 4] = [
@@ -41,6 +44,9 @@ pub enum BotMethods {
     Missing,
     /// It does, and has none until a client adds one or a test edits it.
     Served,
+    /// As [`Self::Served`], but from before a bot could use folders of
+    /// linked machines.
+    Alone,
     /// It does, but can't read it: `rho/bot/get` is refused.
     Refused,
 }
@@ -68,7 +74,10 @@ impl FakeBot {
     }
 
     fn set(&self, bot: Option<Bot>) {
-        self.state.send_replace(Arc::new(BotState::new(bot, None)));
+        self.state.send_modify(|state| {
+            let waits = state.removal_waits.clone();
+            *state = Arc::new(BotState::new(bot, waits));
+        });
     }
 
     fn bot(&self) -> Result<Bot, RpcError> {
@@ -194,7 +203,9 @@ impl BotService for Fake {
         self.bot_call().await?;
         let state = self.lock();
         match state.bot.methods {
-            BotMethods::Served => Ok(BotWatch::new(state.bot.state.subscribe())),
+            BotMethods::Served | BotMethods::Alone => {
+                Ok(BotWatch::new(state.bot.state.subscribe()))
+            }
             BotMethods::Refused => Err(failed("The bot's file can't be read.")),
             BotMethods::Missing => Err(RpcError::new(
                 ErrorCode::MethodNotFound,
@@ -245,6 +256,24 @@ impl BotService for Fake {
         discord.connection = BotConnection::Connected;
         state.bot.set(Some(bot.clone()));
         Ok(BotState::new(Some(bot), None))
+    }
+
+    async fn removal(&self, params: BotRemovalParams) -> Result<BotRemoval, RpcError> {
+        self.bot_call().await?;
+        let bot = self.lock().bot.bot()?;
+        let goes = |channel: &&BotChannel| match &params.part {
+            BotPart::Channel { channel: id } => channel.id == *id,
+            _ => true,
+        };
+        let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
+        let talks = channels.filter(goes);
+        let talks = talks.filter(|channel| channel.session.is_some());
+        let talks = talks.map(|_| 1).sum();
+        let files = BOT_FILES.map(str::to_owned).to_vec();
+        let count = files.iter().map(|_| 1).sum();
+        let whole = params.part == BotPart::Whole;
+        let token = whole && bot.discord.is_some();
+        Ok(BotRemoval::new(whole, talks, whole, token, files, count))
     }
 
     async fn remove(&self, _: BotRemoveParams) -> Result<BotChangeResponse, RpcError> {
@@ -360,10 +389,16 @@ impl BotService for Fake {
         self.bot_call().await?;
         let state = self.lock();
         state.bot.change(&params.channel, |channel| {
-            channel.can_read.retain(|folder| folder.path != params.path);
+            channel.can_read.retain(|folder| {
+                let on = folder.machine.as_ref().map(|machine| &machine.id);
+                folder.path != params.path || on != params.machine.as_ref()
+            });
             if params.allowed {
                 let folder = BotFolder::new(params.path.clone(), None);
-                channel.can_read.push(folder);
+                channel.can_read.push(match params.machine.clone() {
+                    Some(machine) => folder.on(DaemonIdentity::new(machine, "workstation")),
+                    None => folder,
+                });
             }
             Ok(())
         })?;
@@ -390,6 +425,14 @@ impl FakeDaemon {
                 bot.chat = Some(SessionId::new(id));
             }
         });
+    }
+
+    /// Something removed of the bot can't be deleted yet for the reason
+    /// `why`, or is at last.
+    pub fn hold_bot_removal(&self, why: Option<&str>) {
+        let state = self.service.lock();
+        let held = BotState::new(state.bot.now(), why.map(str::to_owned));
+        state.bot.state.send_replace(Arc::new(held));
     }
 
     /// Changes the bot, as Discord or another client does.

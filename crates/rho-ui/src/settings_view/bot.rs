@@ -1,4 +1,4 @@
-//! The Bot page: the chosen machine's bot, which people @ in Discord (see
+//! The Bot page: the bot, on whichever machine it lives, which people @ in Discord (see
 //! [`crate::bot`]), how it stands, and the channels it answers in, each
 //! with what every account may do there and the folders the bot may read
 //! for it. A click on a channel's name opens the session that answers
@@ -6,6 +6,7 @@
 
 mod add;
 mod channel;
+mod delete;
 mod pick;
 mod token;
 
@@ -20,7 +21,8 @@ use gpui_kit::component::{
     h_flex,
     menu::PopupMenuItem,
     setting::{RenderOptions, SettingField, SettingItem},
-    v_flex, ActiveTheme as _, AxisExt as _, Sizable as _, StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Sizable as _, StyledExt as _,
+    WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -31,18 +33,18 @@ use gpui_kit::{
 use rho_ui_core::{Bot, BotChannelChange, BotConnection, BotDiscord};
 
 use super::{
-    controls::more_button, machine_picker, outdated_item, unreachable_section, value, Destination,
-    Section, SettingsView, Tone,
+    controls::more_button, outdated_item, unreachable_section, value, Destination, Section,
+    SettingsView, Tone,
 };
 use crate::{
-    bot::{Bots, Listing},
+    bot::{Bots, KnownBot, Listing},
     bot_face::face,
-    confirm::{Confirmation, Stakes},
     design::{space, TOOL},
-    machines::MachineId,
+    machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines, RemoteMachine},
     menus::DropdownMenu as _,
     projects::Projects,
     pull_requests,
+    settings::Settings,
     sidebar::SidebarView,
     workspaces::Workspaces,
 };
@@ -62,6 +64,7 @@ pub(super) struct BotFields {
     /// The machines' home folders.
     workspaces: Entity<Workspaces>,
     projects: Entity<Projects>,
+    machines: Entity<Machines>,
     open: OpenBot,
     /// The channels unfolded, by machine and id.
     unfolded: HashSet<(MachineId, String)>,
@@ -82,6 +85,7 @@ impl BotFields {
         sidebar: &Entity<SidebarView>,
         projects: &Entity<Projects>,
         workspaces: &Entity<Workspaces>,
+        machines: &Entity<Machines>,
         open: OpenBot,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
@@ -95,6 +99,7 @@ impl BotFields {
             sidebar: sidebar.clone(),
             projects: projects.clone(),
             workspaces: workspaces.clone(),
+            machines: machines.clone(),
             open,
             unfolded: HashSet::new(),
             listed: false,
@@ -104,60 +109,140 @@ impl BotFields {
 }
 
 impl SettingsView {
-    /// The page, once a connected machine can keep a bot.
+    /// The page, once a connected machine can keep a bot, or one had one.
     pub(super) fn bot_page(&mut self, cx: &mut Context<'_, Self>) -> Option<Destination> {
-        self.bot.listed |= self.bot.bots.read(cx).any_kept();
+        let bots = self.bot.bots.read(cx);
+        let machines = self.machine_list.read(cx);
+        let ids = || machines.iter().map(|machine| &machine.id);
+        // A browser doesn't list the machines reached over a bridge.
+        let unlisted = cx
+            .global::<Settings>()
+            .machines
+            .iter()
+            .map(RemoteMachine::id);
+        let unlisted = unlisted.filter(|id| machines.get(id).is_none());
+        let shown = ids().cloned().chain(unlisted);
+        let shown: Vec<_> = shown.filter_map(|id| self.shown_bot(&id, cx)).collect();
+        self.bot.listed |= bots.any_kept() || !shown.is_empty();
         if !self.bot.listed {
             return None;
         }
-        let machine = self.machine(cx);
-        let machines = self.machine_list.read(cx);
-        let picker = machine_picker(machines, &machine, cx.entity().downgrade());
-        let unreachable = unreachable_section(machines, &machine);
-        let bots = self.bot.bots.read(cx);
-        let page = Destination::new("Bot", Lucide::MessageSquare).tools(picker);
-        if let Some(status) = unreachable {
-            return Some(page.group(status));
+        let page = Destination::new("Bot", Lucide::MessageSquare);
+        // One that still has its bot says so in its row.
+        let held = ids().filter(|id| bots.bot(id).is_none());
+        let held: Vec<_> = held
+            .filter_map(|id| {
+                let on = machines.tag(id).map(|tag| tag.label);
+                let line = NotDeleted::new(id, on, bots.removal_waits(id)?);
+                Some(SettingItem::render(move |_, _, cx| line.render(cx)).keywords(["Status"]))
+            })
+            .collect();
+        if !shown.is_empty() {
+            let page = shown.into_iter().fold(page, Destination::group);
+            return Some(if held.is_empty() {
+                page
+            } else {
+                page.group(Section::new().items(held))
+            });
         }
         let said = |text: String| SettingItem::new("Status", value(text, Tone::Muted));
-        Some(
-            page.group(match bots.listing(&machine) {
-                Some(Listing::Reading) | None => {
-                    Section::new().item(said("Loading…".to_owned())).reading()
-                }
-                Some(Listing::Failed(why)) => {
-                    Section::new().item(said(format!("Couldn't read: {why}")))
-                }
-                Some(Listing::TooOld) => {
-                    let text = format!(
-                        "Update Rho on {} to add a bot here.",
-                        pull_requests::on(&machine)
-                    );
-                    Section::new().item(outdated_item("bot-too-old", text, &machine))
-                }
-                Some(Listing::Read(None)) => Section::new().item(self.no_bot(&machine)),
-                Some(Listing::Read(Some(bot))) => Section::new()
-                    .item(
-                        BotRow {
-                            bots: self.bot.bots.clone(),
-                            machine: machine.clone(),
-                            bot: bot.clone(),
-                            open: Rc::clone(&self.bot.open),
-                        }
-                        .item(),
-                    )
-                    .items(
-                        bot.discord
-                            .iter()
-                            .flat_map(|on| &on.channels)
-                            .map(|channel| {
-                                let view = cx.entity().downgrade();
-                                ChannelRow::new(&self.bot, &machine, channel, view).item()
-                            }),
-                    )
-                    .items((bot.discord.iter()).map(|_| self.add_channel(&machine))),
+        let listings: Vec<_> = ids()
+            .filter_map(|id| Some((id, bots.listing(id)?)))
+            .collect();
+        // One that hasn't said yet may have a bot.
+        let unsaid = |id: &MachineId| match bots.listing(id) {
+            Some(listing) => matches!(listing, Listing::Reading),
+            // Once its outage is said, one being dialed again is away.
+            None => {
+                machines.status(id) == Some(&MachineStatus::Connecting)
+                    && machines.said_outage(id).is_none()
+            }
+        };
+        let can: Vec<_> = (listings.iter())
+            .filter(|(id, listing)| {
+                matches!(listing, Listing::Read(_)) && bots.removal_waits(id).is_none()
+            })
+            .map(|(id, _)| MachineId::clone(id))
+            .collect();
+        let one = |item| Section::new().item(item);
+        let reading = || one(said("Loading…".to_owned())).reading();
+        let section = if ids().any(unsaid) {
+            reading()
+        } else if let Some(why) = listings.iter().find_map(|(_, listing)| match listing {
+            Listing::Failed(why) => Some(why),
+            _ => None,
+        }) {
+            one(said(format!("Couldn't read: {why}")))
+        } else if !can.is_empty() || !held.is_empty() {
+            one(self.no_bot(can))
+        } else if let Some((machine, _)) = listings.first() {
+            one(too_old(machine))
+        } else {
+            let unreachable = ids().find_map(|id| unreachable_section(machines, id));
+            unreachable.unwrap_or_else(reading)
+        };
+        Some(page.group(section.items(held)))
+    }
+
+    /// `machine`'s bot with its channels, or, while the machine is away,
+    /// the one it had; `None` where it has none, or none is known.
+    fn shown_bot(&self, machine: &MachineId, cx: &Context<'_, Self>) -> Option<Section> {
+        let machines = self.machine_list.read(cx);
+        let bots = self.bot.bots.read(cx);
+        let settings = cx.global::<Settings>();
+        let unlisted = settings.machine(machine.as_str());
+        let unlisted = unlisted.filter(|_| machines.get(machine).is_none());
+        let tag = match unlisted {
+            Some(remote) => Some(MachineTag {
+                label: remote.shown_label().into(),
+                icon: settings.icon(machine),
+                asleep: false,
             }),
-        )
+            None => machines.tag(machine),
+        };
+        let (why, update) = match bots.listing(machine) {
+            Some(Listing::Read(state)) => {
+                let bot = state.bot.as_ref()?;
+                let channels = bot.discord.iter().flat_map(|on| &on.channels);
+                let row = BotRow {
+                    bots: self.bot.bots.clone(),
+                    machine: machine.clone(),
+                    tag,
+                    bot: bot.clone(),
+                    removal_waits: state.removal_waits.clone(),
+                    open: Rc::clone(&self.bot.open),
+                };
+                return Some(
+                    Section::new()
+                        .item(row.item())
+                        .items(channels.map(|channel| {
+                            let view = cx.entity().downgrade();
+                            ChannelRow::new(&self.bot, machine, channel, view).item()
+                        }))
+                        .items((bot.discord.iter()).map(|_| self.add_channel(machine))),
+                );
+            }
+            Some(Listing::Failed(why)) => (Some(format!("Couldn't read: {why}")), None),
+            Some(Listing::TooOld) => return None,
+            Some(Listing::Reading) => (Some("Loading…".to_owned()), None),
+            // Its row in the sidebar has the cause.
+            None => match machines.status(machine) {
+                Some(MachineStatus::Connecting) if machines.said_outage(machine).is_none() => {
+                    (Some("Connecting…".to_owned()), None)
+                }
+                Some(MachineStatus::Ready { .. }) => (Some("Loading…".to_owned()), None),
+                Some(MachineStatus::OlderRho) => {
+                    let why = unreachable_note(machines, machine);
+                    (
+                        None,
+                        why.map(|why| outdated_item("machine-too-old", why, machine)),
+                    )
+                }
+                _ => (Some("Not connected".to_owned()), None),
+            },
+        };
+        let row = away_row(bots.last_known(machine)?.clone(), tag, why.map(Into::into));
+        Some(Section::new().item(row).items(update))
     }
 
     /// The button under the channels that adds one.
@@ -165,28 +250,33 @@ impl SettingsView {
         let (bots, machine) = (self.bot.bots.clone(), machine.clone());
         SettingItem::render(move |_, _, cx| {
             let (bots, machine) = (bots.clone(), machine.clone());
+            let waits = bots.read(cx).removal_waits(&machine).is_some();
             let add = Button::new("bot-add-channel")
                 .outline()
                 .with_size(TOOL)
                 .icon(Lucide::Plus)
                 .label("Add channel…")
+                .disabled(waits)
                 .on_click(move |_, window, cx| add_channel(&bots, &machine, window, cx));
             channel::ruled(cx).child(h_flex().pl_7().child(add))
         })
     }
 
-    fn no_bot(&self, machine: &MachineId) -> SettingItem {
-        let (bots, machine) = (self.bot.bots.clone(), machine.clone());
+    /// What adds a bot, on one of the machines that `can` keep it now.
+    fn no_bot(&self, can: Vec<MachineId>) -> SettingItem {
+        let (bots, machines) = (self.bot.bots.clone(), self.machine_list.clone());
+        let can = Rc::<[_]>::from(can);
         SettingItem::new(
             "No bot",
             SettingField::<SharedString>::render(move |options, _, _| {
-                let (bots, machine) = (bots.clone(), machine.clone());
+                let (bots, machines, can) = (bots.clone(), machines.clone(), Rc::clone(&can));
                 Button::new("bot-add")
                     .outline()
                     .with_size(options.size())
                     .label("Add bot…")
+                    .disabled(can.is_empty())
                     .on_click(move |_, window, cx| {
-                        add::open(&bots, &machine, window, cx);
+                        add::open(&bots, &machines, &can, window, cx);
                     })
             }),
         )
@@ -225,6 +315,7 @@ fn add_channel(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx
                         label: channel.name.clone().into(),
                         detail: Some(channel.server.name.into()),
                         tag: None,
+                        machine: None,
                         id: channel.id.clone(),
                         channel: channel.id,
                         change: BotChannelChange::Add,
@@ -236,12 +327,98 @@ fn add_channel(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx
     );
 }
 
+/// That Rho on `machine` is too old for a bot, with what updates it.
+fn too_old(machine: &MachineId) -> SettingItem {
+    let on = pull_requests::on(machine);
+    let text = format!("Update Rho on {on} to add a bot here.");
+    outdated_item("bot-too-old", text, machine)
+}
+
+/// The row of `bot` as it was last, and `why` it isn't known as it is.
+fn away_row(bot: KnownBot, tag: Option<MachineTag>, why: Option<SharedString>) -> SettingItem {
+    let keywords = [bot.name.clone()];
+    SettingItem::render(move |_, _, cx| {
+        let theme = cx.theme();
+        let name = div()
+            .min_w_0()
+            .truncate()
+            .font_semibold()
+            .child(bot.name.clone());
+        let line = h_flex().h_6().gap(space::SIBLING).child(name);
+        let why = why.clone().map(|why| {
+            div()
+                .id("bot-away")
+                .test_support()
+                .aria_label(why.clone())
+                .text_color(theme.muted_foreground)
+                .child(why)
+        });
+        let body = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(space::PART)
+            .child(line.children(tag.clone().map(|tag| on_machine(tag, cx))))
+            .children(why);
+        head(face(bot.face, rems(1.5)), body, div())
+            .id("bot-row")
+            .test_support()
+            .aria_label(bot.name.clone())
+    })
+    .keywords(keywords)
+}
+
+/// That something removed of a machine's bot isn't deleted yet, and why, in
+/// Rho's words. Rho keeps trying.
+struct NotDeleted {
+    id: SharedString,
+    text: SharedString,
+}
+
+impl NotDeleted {
+    /// Says it of `machine`, by its name `on` where that isn't plain.
+    fn new(machine: &MachineId, on: Option<SharedString>, why: &str) -> Self {
+        let on = on.map_or_default(|on| format!(" on {on}"));
+        Self {
+            id: format!("bot-not-deleted-{}", machine.as_str()).into(),
+            text: format!("Not all deleted yet{on}: {why}").into(),
+        }
+    }
+
+    fn render(&self, cx: &App) -> impl IntoElement {
+        let text = self.text.clone();
+        h_flex()
+            .id(self.id.clone())
+            .test_support()
+            .aria_label(text.clone())
+            .items_start()
+            .gap(space::PART)
+            .text_sm()
+            .text_color(cx.theme().warning)
+            // As tall as its first line, to stay beside it.
+            .child(
+                h_flex()
+                    .h_5()
+                    .child(Icon::new(Lucide::TriangleAlert).small()),
+            )
+            .child(div().min_w_0().child(text))
+    }
+}
+
+/// Which machine a bot lives on, beside its name.
+fn on_machine(tag: MachineTag, cx: &App) -> Div {
+    tag.element("bot-on".into(), Some(pick::MACHINE_WIDTH), cx.theme())
+}
+
 /// The bot's own row: its name, how its connection stands, and what can be
 /// done to it.
 struct BotRow {
     bots: Entity<Bots>,
     machine: MachineId,
+    /// That machine, where there are several.
+    tag: Option<MachineTag>,
     bot: Bot,
+    /// Why something of it isn't deleted yet.
+    removal_waits: Option<String>,
     open: OpenBot,
 }
 
@@ -270,6 +447,8 @@ impl BotRow {
         };
         let name = SharedString::from(self.bot.name.clone());
         let narrow = options.layout().is_vertical();
+        let on = self.tag.clone().map(|tag| on_machine(tag, cx));
+        let (under, beside) = if narrow { (on, None) } else { (None, on) };
         let line = h_flex()
             .h_6()
             .gap(space::SIBLING)
@@ -295,12 +474,14 @@ impl BotRow {
                     .flex_shrink_0()
                     .text_color(color)
                     .child(status),
-            );
+            )
+            .children(beside);
         let body = v_flex()
             .flex_1()
             .min_w_0()
             .gap(space::PART)
             .child(line)
+            .children(under)
             .children(why.cloned().map(|why| {
                 div()
                     .id("bot-why")
@@ -309,6 +490,10 @@ impl BotRow {
                     .text_color(theme.muted_foreground)
                     .child(why)
             }))
+            .children(
+                (self.removal_waits.as_deref())
+                    .map(|why| NotDeleted::new(&self.machine, None, why).render(cx)),
+            )
             // Kit would stretch it over the row.
             .children(
                 self.button()
@@ -335,6 +520,7 @@ impl BotRow {
             return Some(
                 button("bot-add-discord")
                     .label("Add to Discord…")
+                    .disabled(self.removal_waits.is_some())
                     .on_click(move |_, window, cx| add(window, cx)),
             );
         };
@@ -343,6 +529,7 @@ impl BotRow {
             return Some(
                 button("bot-new-token")
                     .label("Replace token…")
+                    .disabled(self.removal_waits.is_some())
                     .on_click(move |_, window, cx| replace(window, cx)),
             );
         }
@@ -380,27 +567,14 @@ impl BotRow {
             self.machine.clone(),
             self.bot.name.clone(),
         );
-        let consequence = match self.bot.discord {
-            Some(_) => "Its token and its channels here are removed.",
-            None => "This can't be undone.",
-        };
-        let remove = Rc::new(move |window: &mut Window, cx: &mut App| {
-            let (bots, machine) = (bots.clone(), machine.clone());
-            Confirmation {
-                icon: Lucide::Trash,
-                stakes: Stakes::Loss,
-                title: format!("Remove {name}?").into(),
-                consequence: consequence.into(),
-                confirm: "Remove".into(),
-            }
-            .ask(window, cx, move |window, cx| {
-                bots.update(cx, |bots, cx| bots.remove(&machine, window, cx));
-            });
+        let waits = self.removal_waits.is_some();
+        let delete = Rc::new(move |window: &mut Window, cx: &mut App| {
+            delete::ask(&bots, &machine, delete::Part::Bot, &name, window, cx);
         });
         more_button("bot-menu".into(), &self.bot.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let remove = Rc::clone(&remove);
+                let delete = Rc::clone(&delete);
                 menu.when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
                         PopupMenuItem::new("Add to server")
@@ -408,11 +582,12 @@ impl BotRow {
                     )
                     .item(
                         PopupMenuItem::new("Replace token…")
+                            .disabled(waits)
                             .on_click(move |_, window, cx| replace(window, cx)),
                     )
                 })
                 .item(
-                    PopupMenuItem::new("Remove…").on_click(move |_, window, cx| remove(window, cx)),
+                    PopupMenuItem::new("Delete…").on_click(move |_, window, cx| delete(window, cx)),
                 )
             })
     }

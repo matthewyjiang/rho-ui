@@ -152,8 +152,8 @@ pub(crate) enum Start {
     FirstPage,
     /// The switch that trusts projects' hooks, on MCP & hooks.
     HookTrust,
-    /// The bot of this machine, or of the one Settings would show.
-    Bot(Option<MachineId>),
+    /// The bot, on whichever machine it lives.
+    Bot,
     /// The page to add a machine, on Machines.
     AddMachine,
     /// Add forge… on Source control, over the page.
@@ -172,15 +172,14 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     app.installs.update(cx, Installs::check_bridges);
     match &start {
         Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
-        Start::Bot(Some(machine)) => app.machine = Some(machine.clone()),
-        Start::Bot(None) | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
+        Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
         match start {
             Start::HookTrust => view.reveal_hook_trust(cx),
             Start::AddMachine => view.start_add_machine(cx),
-            Start::Bot(_) => {
+            Start::Bot => {
                 view.bot.list();
                 view.start_on(BOT_PAGE, cx);
             }
@@ -421,7 +420,15 @@ impl SettingsView {
                 window,
                 cx,
             ),
-            bot: BotFields::new(bots, &sidebar, &projects, &workspaces, open_bot, cx),
+            bot: BotFields::new(
+                bots,
+                &sidebar,
+                &projects,
+                &workspaces,
+                &machines,
+                open_bot,
+                cx,
+            ),
             configured: ConfiguredFields::new(
                 &machines,
                 configured,
@@ -689,6 +696,13 @@ impl MachineDropdown {
             self.icon = Icon::new(Lucide::Server);
         }
         self.all = Some(all);
+        self
+    }
+
+    /// Offers only `machines`.
+    fn among(mut self, machines: &[MachineId]) -> Self {
+        self.choices
+            .retain(|(machine, _, _)| machines.contains(machine));
         self
     }
 

@@ -313,8 +313,8 @@ pub(crate) enum SidebarEvent {
     },
     /// Open the session in which a machine's bot speaks there.
     OpenBot(MachineId, BotSeat),
-    /// Show a machine's bot in Settings.
-    BotSettings(MachineId),
+    /// Show the bot in Settings.
+    BotSettings,
     /// Ask for another name for a machine's bot.
     RenameBot(MachineId),
     /// Show the agents of the given session.
@@ -3404,20 +3404,17 @@ fn row_menu(
 /// are its channels: the session one has now takes that one's name.
 fn bot_menu(menu: PopupMenu, view: &WeakEntity<SidebarView>, row: &MenuRow, cx: &App) -> PopupMenu {
     let machine = row.id.machine.clone();
-    let of = machine.clone();
     let rename = row.is_bot.then(|| {
         PopupMenuItem::new("Rename…")
             .icon(Icon::new(Lucide::Pencil))
             .on_click(on_view(view, move |_, _, cx| {
-                cx.emit(SidebarEvent::RenameBot(of.clone()));
+                cx.emit(SidebarEvent::RenameBot(machine.clone()));
             }))
     });
     let menu = rename.into_iter().fold(menu, PopupMenu::item).item(
         PopupMenuItem::new("Bot settings")
             .icon(Icon::new(Lucide::Settings))
-            .on_click(on_view(view, move |_, _, cx| {
-                cx.emit(SidebarEvent::BotSettings(machine.clone()));
-            })),
+            .on_click(on_view(view, |_, _, cx| cx.emit(SidebarEvent::BotSettings))),
     );
     agents_item(menu, view, row, cx)
 }

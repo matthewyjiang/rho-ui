@@ -14,15 +14,24 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, rems, App, AppContext as _, AsyncWindowContext, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    IntoElement, ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
 use rho_ui_core::{BotChannelChange, Daemon, DaemonError};
 
-use crate::{bot::Bots, design::space, failure, machines::MachineId, pull_requests::not_connected};
+use crate::{
+    bot::Bots,
+    design::space,
+    failure,
+    machines::{MachineId, MachineTag},
+    pull_requests::not_connected,
+};
 
 /// The palette's width, in rems.
 const WIDTH_REMS: f32 = 30.;
+
+/// The most of a row a machine's name takes.
+pub(super) const MACHINE_WIDTH: Rems = rems(8.);
 
 /// Something to add, and the change that does.
 #[derive(Clone)]
@@ -33,6 +42,8 @@ pub(super) struct Choice {
     /// What tells it from another of its name.
     pub(super) detail: Option<SharedString>,
     pub(super) tag: Option<&'static str>,
+    /// The machine it is on, where that tells something.
+    pub(super) machine: Option<MachineTag>,
     /// Its own id, for its row.
     pub(super) id: String,
     pub(super) channel: String,
@@ -134,10 +145,16 @@ fn item(choice: &Choice) -> CommandItem {
         choice.detail.clone(),
         choice.tag,
     );
+    let machine = choice.machine.clone();
     let id = SharedString::from(format!("bot-pick-{}", choice.id));
     CommandItem::new()
         .label(label.clone())
-        .keywords(detail.clone())
+        .keywords(
+            detail
+                .clone()
+                .into_iter()
+                .chain(machine.iter().map(|on| on.label.clone())),
+        )
         .child(move |_, cx| {
             h_flex()
                 .id(id.clone())
@@ -148,13 +165,17 @@ fn item(choice: &Choice) -> CommandItem {
                 .child(Icon::new(icon).small().flex_shrink_0())
                 .child(div().min_w_0().truncate().child(label.clone()))
                 .children(tag.map(|tag| Tag::secondary().small().flex_shrink_0().child(tag)))
-                .children(detail.clone().map(|detail| {
+                .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .text_color(cx.theme().muted_foreground)
-                        .child(detail)
+                        .children(detail.clone()),
+                )
+                .children(machine.clone().map(|machine| {
+                    let id = SharedString::from(format!("{id}-machine"));
+                    machine.element(id, Some(MACHINE_WIDTH), cx.theme())
                 }))
         })
 }

@@ -14,7 +14,7 @@ use gpui_kit::component::{
     h_flex,
     message::{Message, MessageAvatar, MessageContent, MessageHeader},
     tag::Tag,
-    v_flex, ActiveTheme as _, Icon, Sizable as _,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -22,8 +22,8 @@ use gpui_kit::{
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Asked, BotFace, CutShort, DiscordMessage, Entry, Notice, Post, Row, ToolCall, ToolContent,
-    ToolStatus,
+    Asked, BotFace, CutShort, DaemonId, DiscordMessage, Entry, Notice, Post, Row, ToolCall,
+    ToolContent, ToolStatus,
 };
 
 use super::{
@@ -142,6 +142,20 @@ impl Transcript {
         let changed = self.bots != bots;
         self.bots = bots;
         changed
+    }
+
+    /// The connected machines, by their daemons, whose sessions open from
+    /// here. Says whether that changed.
+    pub(crate) fn set_reached(&mut self, reached: Vec<DaemonId>, cx: &mut App) -> bool {
+        if self.reached == reached {
+            return false;
+        }
+        self.reached = reached;
+        if self.chat.is_some() {
+            // What says that one isn't connected may take a line of its own.
+            self.remeasure(0..self.timeline.rows().len(), cx);
+        }
+        true
     }
 
     /// Whether only what was said shows, not what was done for it.
@@ -364,7 +378,25 @@ impl Transcript {
             Some(_) => Lucide::CircleCheck,
             None => Lucide::CircleMinus,
         };
-        let button = started.map(|session| {
+        let away = started
+            .as_ref()
+            .and_then(|(_, on)| *on)
+            .is_some_and(|on| !self.reached.contains(on));
+        let muted = cx.theme().muted_foreground;
+        let why = away.then(|| {
+            div()
+                .id(SharedString::from(format!("{id}-unusable")))
+                .test_support()
+                .aria_label("Not connected")
+                .flex_shrink_0()
+                .text_color(muted)
+                .child("Not connected")
+        });
+        let button = started.map(|(session, on)| {
+            let link = match on {
+                Some(on) => Link::SessionOn(on.clone(), session),
+                None => Link::Session(session),
+            };
             let open = Rc::clone(open);
             Button::new(SharedString::from(format!("{id}-open")))
                 .outline()
@@ -372,15 +404,16 @@ impl Transcript {
                 .flex_shrink_0()
                 .icon(Lucide::ArrowRight)
                 .label("Open session")
-                .on_click(move |_, window, cx| open(&Link::Session(session.clone()), window, cx))
+                .disabled(away)
+                .on_click(move |_, window, cx| open(&link, window, cx))
         });
-        let muted = cx.theme().muted_foreground;
         // The button goes under the words where both don't fit.
         let line = h_flex()
             .flex_wrap()
             .gap(space::SIBLING)
             .child(div().max_w_full().child(marks.text(said.clone(), cx)))
-            .children(button);
+            .children(button)
+            .children(why);
         note_of(id, icon, said, line, muted).into_any_element()
     }
 

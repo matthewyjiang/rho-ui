@@ -49,7 +49,7 @@ fn open_bot(name: &'static str, channels: &[&str]) -> Harness {
 }
 
 /// A bot that lives in Rho alone.
-fn bot_in_rho() -> Bot {
+pub(super) fn bot_in_rho() -> Bot {
     Bot::new("helper", BotFace::Cat, None, None)
 }
 
@@ -70,7 +70,7 @@ fn put_on_discord(ui: &mut Harness, token: &str) {
 }
 
 /// Adds the one offered as `id`.
-fn pick(ui: &mut Harness, id: &str) {
+pub(super) fn pick(ui: &mut Harness, id: &str) {
     let row = SharedString::from(format!("bot-pick-{id}"));
     ui.wait_until("what to add", |window, _, _| {
         is_visible(window, row.clone())

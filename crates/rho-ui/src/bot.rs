@@ -5,16 +5,21 @@
 //! The bot's names are other people's text: drawn as one line, never as
 //! Markdown, and told apart by their ids.
 
+use std::collections::BTreeMap;
+
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{
-    Bot, BotChannel, BotChannelChange, BotDiscord, BotFace, BotLevel, Daemon, DaemonError,
-    WorkAsker,
+    Bot, BotChannel, BotChannelChange, BotDiscord, BotFace, BotLevel, BotState, Daemon,
+    DaemonError, DaemonId, WorkAsker,
 };
 
 use crate::{
+    bot_face::FACES,
     failure,
     machines::{MachineId, SessionKey},
     pull_requests,
+    settings::Settings,
+    store::{Key, StateDb},
 };
 
 /// What is known of one connected machine's bot.
@@ -24,8 +29,9 @@ pub(crate) enum Listing {
     Reading,
     /// Why it couldn't be read.
     Failed(SharedString),
-    /// The bot, if the machine has one.
-    Read(Option<Bot>),
+    /// The bot, if the machine has one, and why something of it isn't
+    /// deleted yet.
+    Read(Box<BotState>),
 }
 
 struct MachineBot {
@@ -36,10 +42,65 @@ struct MachineBot {
     asked: Vec<(String, BotChannelChange)>,
 }
 
+/// A bot as its machine last showed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct KnownBot {
+    pub(crate) name: SharedString,
+    pub(crate) face: BotFace,
+}
+
+/// The bot each machine had last, kept under [`Key::KnownBots`] as a line
+/// per bot, its machine, face and name with a tab between: one whose machine
+/// is away as rho-ui starts still shows, and no second is offered.
+#[derive(Debug)]
+struct KnownBots {
+    bots: BTreeMap<MachineId, KnownBot>,
+    db: StateDb,
+}
+
+impl KnownBots {
+    fn load(db: StateDb) -> Self {
+        let text = db.get(Key::KnownBots).unwrap_or_default();
+        let bots = text.lines().filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let (machine, face, name) = (parts.next()?, parts.next()?, parts.next()?);
+            let (face, _) = FACES.into_iter().find(|(_, called)| *called == face)?;
+            let name = name.to_owned().into();
+            Some((MachineId::remote(machine), KnownBot { name, face }))
+        });
+        Self {
+            bots: bots.collect(),
+            db,
+        }
+    }
+
+    /// Keeps that `machine` has `bot`, or has none.
+    fn set(&mut self, machine: &MachineId, bot: Option<&Bot>) {
+        let bot = bot.map(|bot| KnownBot {
+            name: bot.name.replace(['\n', '\r', '\t'], " ").into(),
+            face: bot.face,
+        });
+        if self.bots.get(machine) == bot.as_ref() {
+            return;
+        }
+        match bot {
+            Some(bot) => self.bots.insert(machine.clone(), bot),
+            None => self.bots.remove(machine),
+        };
+        let lines = self.bots.iter().map(|(machine, bot)| {
+            let face = FACES.iter().find(|(face, _)| *face == bot.face);
+            let (_, face) = face.unwrap_or(&FACES[0]);
+            format!("{machine}\t{face}\t{}", bot.name)
+        });
+        let text = lines.collect::<Vec<_>>().join("\n");
+        self.db.set(Key::KnownBots, &text);
+    }
+}
+
 /// Every connected machine's bot.
-#[derive(Default)]
 pub(crate) struct Bots {
     machines: Vec<MachineBot>,
+    known: KnownBots,
     /// Whether the chats show what the bot did for its answers.
     details: Details,
 }
@@ -77,6 +138,31 @@ pub(crate) enum Seat {
 }
 
 impl Bots {
+    /// No machine's yet, but for those `db` remembers.
+    pub(crate) fn new(db: StateDb) -> Self {
+        Self {
+            machines: Vec::new(),
+            known: KnownBots::load(db),
+            details: Details::default(),
+        }
+    }
+
+    /// The bot `machine` had when it last said, as it may be away now.
+    pub(crate) fn last_known(&self, machine: &MachineId) -> Option<&KnownBot> {
+        self.known.bots.get(machine)
+    }
+
+    /// Whether any machine in `settings` has a bot, or had one when it last
+    /// said.
+    pub(crate) fn any_known(&self, settings: &Settings) -> bool {
+        let too_old = |machine| matches!(self.listing(machine), Some(Listing::TooOld));
+        let mut had = self.known.bots.keys();
+        had.any(|machine| {
+            let listed = machine.is_local() || settings.machine(machine.as_str()).is_some();
+            listed && !too_old(machine)
+        })
+    }
+
     /// What `session` is of its machine's bot, if anything: it answers in
     /// `channel`, by id, if the list says one. It stays what it `was` while
     /// the bot isn't known, as its machine is away.
@@ -151,9 +237,8 @@ impl Bots {
 
     /// Whether any connected machine can keep one.
     pub(crate) fn any_kept(&self) -> bool {
-        self.machines
-            .iter()
-            .any(|entry| !matches!(entry.listing, Listing::TooOld))
+        let mut connected = self.machines.iter();
+        connected.any(|entry| !matches!(entry.listing, Listing::TooOld))
     }
 
     /// Each machine of which it is known whether it has a bot, and that.
@@ -161,7 +246,7 @@ impl Bots {
         self.machines
             .iter()
             .filter_map(|entry| match &entry.listing {
-                Listing::Read(bot) => Some((&entry.id, bot.as_ref())),
+                Listing::Read(state) => Some((&entry.id, state.bot.as_ref())),
                 Listing::TooOld => Some((&entry.id, None)),
                 Listing::Reading | Listing::Failed(_) => None,
             })
@@ -176,7 +261,16 @@ impl Bots {
     /// `machine`'s bot, where it is known to have one.
     pub(crate) fn bot(&self, machine: &MachineId) -> Option<&Bot> {
         match self.listing(machine) {
-            Some(Listing::Read(bot)) => bot.as_ref(),
+            Some(Listing::Read(state)) => state.bot.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Why something removed of `machine`'s bot isn't deleted yet. Meanwhile
+    /// no bot, Discord or channel can be added there.
+    pub(crate) fn removal_waits(&self, machine: &MachineId) -> Option<&str> {
+        match self.listing(machine) {
+            Some(Listing::Read(state)) => state.removal_waits.as_deref(),
             _ => None,
         }
     }
@@ -186,6 +280,12 @@ impl Bots {
         let bots = self.known().filter_map(|(_, bot)| bot);
         bots.map(|bot| (bot.name.clone().into(), bot.face))
             .collect()
+    }
+
+    /// The daemon of each connected machine that names itself.
+    pub(crate) fn reached(&self) -> Vec<DaemonId> {
+        let identities = (self.machines.iter()).filter_map(|on| on.daemon.info().identity());
+        identities.map(|identity| identity.id.clone()).collect()
     }
 
     /// That bot on Discord, if it is there.
@@ -303,7 +403,7 @@ impl Bots {
         &mut self,
         machine: &MachineId,
         daemon: &Daemon,
-        read: Result<Option<Bot>, DaemonError>,
+        read: Result<BotState, DaemonError>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(entry) = self.entry_mut(machine) else {
@@ -312,24 +412,35 @@ impl Bots {
         if !entry.daemon.is_same_connection(daemon) || !matches!(entry.listing, Listing::Reading) {
             return;
         }
-        entry.listing = match read {
-            Ok(bot) => Listing::Read(bot),
-            Err(error) => Listing::Failed(error.to_string().into()),
-        };
-        cx.notify();
+        match read {
+            Ok(state) => self.changed(machine, state, cx),
+            Err(error) => {
+                entry.listing = Listing::Failed(error.to_string().into());
+                cx.notify();
+            }
+        }
     }
 
     /// `machine`'s daemon pushed its bot.
     pub(crate) fn changed(
         &mut self,
         machine: &MachineId,
-        bot: Option<Bot>,
+        state: BotState,
         cx: &mut Context<'_, Self>,
     ) {
-        if let Some(entry) = self.entry_mut(machine) {
-            entry.listing = Listing::Read(bot);
+        let mut machines = self.machines.iter_mut();
+        if let Some(entry) = machines.find(|entry| entry.id == *machine) {
+            self.known.set(machine, state.bot.as_ref());
+            entry.listing = Listing::Read(Box::new(state));
             cx.notify();
         }
+    }
+
+    /// `machine` was removed from the settings, and its bot isn't expected
+    /// back.
+    pub(crate) fn removed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.known.set(machine, None);
+        self.forget(machine, cx);
     }
 
     /// `machine`'s connection is gone.
@@ -382,27 +493,5 @@ impl Bots {
         })
         .detach();
         cx.notify();
-    }
-
-    /// Removes `machine`'s bot, telling if that fails.
-    pub(crate) fn remove(
-        &self,
-        machine: &MachineId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let failed = "Couldn't remove the bot";
-        let Some(daemon) = self.daemon(machine) else {
-            failure::tell(failed, pull_requests::not_connected(machine), window, cx);
-            return;
-        };
-        cx.spawn_in(window, async move |_, cx| {
-            if let Err(error) = daemon.remove_bot().await {
-                let _ = cx.update(|window, cx| {
-                    failure::tell(failed, error.to_string(), window, cx);
-                });
-            }
-        })
-        .detach();
     }
 }

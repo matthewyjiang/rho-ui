@@ -229,8 +229,8 @@ pub use rho_protocol::{
 /// The machine's bot, as [`Daemon::bot`] reads it and its sibling methods
 /// change it, as rho-protocol has it.
 pub use rho_protocol::{
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotLevel,
-    BotServer, BotVisibleChannel, DiscordMessage, SecretValue,
+    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotLevel, BotPart,
+    BotRemoval, BotServer, BotState, BotVisibleChannel, DiscordMessage, SecretValue,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

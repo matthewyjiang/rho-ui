@@ -1365,6 +1365,9 @@ impl Service for Fake {
         if state.bot.methods != BotMethods::Missing {
             features.insert(DaemonFeature::Bot);
         }
+        if !matches!(state.bot.methods, BotMethods::Missing | BotMethods::Alone) {
+            features.insert(DaemonFeature::LinkedBot);
+        }
         if state.holders == Holders::Named {
             features.insert(DaemonFeature::HeldQuestions);
         }
