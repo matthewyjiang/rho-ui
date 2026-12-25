@@ -426,6 +426,53 @@ fn a_change_after_the_question_is_asked_about_again() {
     }
 }
 
+/// A machine lost as it was asked to start may sync all the same, and is
+/// named; the one that did start is stopped again, and isn't.
+#[test]
+fn a_machine_lost_as_it_starts_may_sync() {
+    block_on(async {
+        let (first, second) = (fake(), fake());
+        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        let agreed = Comparison::new(&fleet.read().await);
+        second.hold(Answers::SharedStarts);
+        let lost = async {
+            while second.waiting(Answers::SharedStarts) == 0 {
+                smol::future::yield_now().await;
+            }
+            second.stop();
+        };
+        let synced = sync(&fleet.machines, &fleet.daemons, &agreed);
+        let (synced, ()) = smol::future::zip(synced, lost).await;
+        let unanswered = synced.map_err(|not| not.unanswered);
+        assert_eq!(unanswered, Err(vec![MachineId::remote("node0")]));
+        assert!(!first.shares_settings());
+    });
+}
+
+/// Only the machine that didn't answer a change is said not to have: the
+/// others just lack what it was to pass on.
+#[test]
+fn a_change_left_unanswered_is_pending_on_the_others() {
+    block_on(async {
+        let (first, second) = (fake(), fake());
+        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        fleet.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
+        let seen = fleet.read().await;
+        let mut daemons = fleet.daemons.clone();
+        for (id, daemon) in &mut daemons {
+            let gives_up = Arc::new(AtomicBool::new(*id == MachineId::remote("workstation")));
+            *daemon = impatient(daemon, &gives_up);
+        }
+        first.hold(Answers::SharedWrites);
+        let change = wanted(&seen, COMPACT_THRESHOLD, threshold(70), &[0, 1]);
+        let settled = use_on(&seen, &daemons, &change).await;
+        let left: Vec<_> = settled.into_iter().map(|settled| settled.left).collect();
+        let unanswered = Left::Refused(Refusal::Failed(DaemonError::NoAnswer));
+        let lacks_it = Left::Pending(Pending::NotThere);
+        assert_eq!(left, [Some(unanswered), Some(lacks_it)]);
+    });
+}
+
 /// A machine that joins a value already shared, and is to stay separate,
 /// has its own as an override, which nothing asks about again: whether it
 /// heard of the value before anyone answered, which alone is a question and

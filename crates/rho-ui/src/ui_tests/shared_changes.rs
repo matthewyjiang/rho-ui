@@ -350,6 +350,47 @@ fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
     );
 }
 
+/// Bypass for all says what it allows though the one machine that was read has
+/// it already: the one that shares another mode, and is unread, would get it.
+#[test]
+fn bypass_is_asked_about_while_the_machine_it_changes_is_unread() {
+    let (local, node0) = (
+        machine(SharedSettings::Served),
+        machine(SharedSettings::Served),
+    );
+    local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    local.link_with(&node0);
+    node0.link_with(&local);
+    futures::executor::block_on(async {
+        for fake in [&local, &node0] {
+            let (daemon, _events) = Daemon::connect(fake.target()).await.expect("it connects");
+            daemon.start_sharing().await.expect("it starts");
+        }
+    });
+    edit_elsewhere(&node0, PERMISSION_MODE, mode("plan"));
+    node0.pass_settings_to(&local);
+    node0.hold(Answers::SharedReads);
+    let mut ui = open("shared-unread-mode", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    let uses = [
+        "setting-behavior.permission_mode-use-0",
+        "setting-behavior.permission_mode-use-1",
+    ];
+    ui.wait_until("both modes", |window, _, _| {
+        uses.iter().all(|id| is_usable(window, *id))
+    });
+    let mut bypass = None;
+    ui.act(|window, _| {
+        let want = Some("Use Bypass…, from workstation");
+        let mut uses = uses.into_iter();
+        bypass = uses.find(|id| label_of(window, *id).as_deref() == want);
+    });
+    ui.click(bypass.expect("workstation's mode is offered, and asks"));
+    ui.settle();
+    assert_eq!(ui.label("confirm-warning").as_deref(), Some(BYPASS_ALLOWS));
+}
+
 /// A machine that joined with another value is a question, not an override,
 /// until a person has it keep that value. Until then no one value is on
 /// screen, so an override that goes to a looser one asks first.

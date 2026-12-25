@@ -366,8 +366,14 @@ impl SharedChanges {
     /// syncs, so that a change to it could be an override unawares.
     pub(crate) fn is_reading(&self, machine: &MachineId, cx: &App) -> bool {
         let loading = |machine: &Machine| matches!(machine.reach, Reach::Loading);
-        self.setup.read(cx).shows_on(&self.overview, cx)
-            && self.machine(machine).is_some_and(loading)
+        self.may_sync(machine, cx) && self.machine(machine).is_some_and(loading)
+    }
+
+    /// Whether `machine` may sync as long as it hasn't said: machines do, or
+    /// it left a stop unanswered.
+    fn may_sync(&self, machine: &MachineId, cx: &App) -> bool {
+        let setup = self.setup.read(cx);
+        setup.shows_on(&self.overview, cx) || setup.is_unanswered(machine)
     }
 
     /// Whether `machine` has answered if it syncs, or can't.
@@ -420,9 +426,8 @@ impl SharedChanges {
     /// could be an override unawares.
     pub(crate) fn unreadable(&self, machine: &MachineId, cx: &App) -> Option<&str> {
         let known = self.machine(machine)?;
-        let may_sync = self.setup.read(cx).shows_on(&self.overview, cx);
         match &known.reach {
-            Reach::Unreadable(why) if may_sync => Some(why),
+            Reach::Unreadable(why) if self.may_sync(&known.id, cx) => Some(why),
             _ => None,
         }
     }
@@ -803,14 +808,16 @@ impl SharedChanges {
     /// Whether `work`, for all machines, puts one in Bypass that isn't, as
     /// each reads the values itself: one that changes now, or one that gets
     /// the shared value later. Without a shared value before, nothing says
-    /// that of a machine that doesn't answer, so that counts.
+    /// that of a machine that doesn't answer, so that counts. What one that
+    /// was never read makes of the values is judged by another.
     fn turns_on_bypass(&self, work: &Work) -> bool {
         let row = work.seen.row(&work.item);
         let Some(wanted) = work.wanted(&row) else {
             return false;
         };
         self.syncing().any(|machine| {
-            let Some(reading) = machine.reach.reading() else {
+            let reading = machine.reach.reading();
+            let Some(reading) = reading.or_else(|| self.describes(&row.item)) else {
                 return false;
             };
             let on = wanted.on.iter().find(|(id, _)| *id == machine.id);

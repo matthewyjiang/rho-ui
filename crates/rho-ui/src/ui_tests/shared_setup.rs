@@ -334,26 +334,34 @@ fn a_sleeping_machine_that_syncs_is_named_before_a_change() {
 }
 
 /// While only a machine that sleeps still syncs, the switch stays on, and
-/// says why it can't stop that one now.
+/// says why it can't stop that one now. One that hasn't been read since is
+/// named too.
 #[test]
 fn a_machine_asleep_still_syncs_after_a_stop() {
-    let (local, mac) = (
+    let (local, mac, node0) = (
+        machine(SharedSettings::Served),
         machine(SharedSettings::Served),
         machine(SharedSettings::Served),
     );
     futures::executor::block_on(sync_both(&local, &mac));
     let db = asleep(&local, &mac);
     mac.pass_settings_to(&local);
-    let mut ui = open_knowing("shared-setup-still", local, &[("mac", None)], db);
+    let others = [("mac", None), ("node0", Some(&node0))];
+    let mut ui = open_knowing("shared-setup-still", local, &others, db);
     open_experimental(&mut ui);
     let says =
         |window: &Window, says| label_of(window, "sync-settings-status").as_deref() == Some(says);
     ui.wait_until("both syncing", |window, _, _| {
         says(window, "Synced: workstation, mac")
     });
+    node0.hold(Answers::SharedReads);
     ui.click("experimental-sync");
     ui.settle();
     ui.click("confirm-ok");
+    ui.wait_until("node0 being read", |window, _, _| {
+        says(window, "mac is asleep and still syncs. node0: Reading…")
+    });
+    node0.release(Answers::SharedReads);
     ui.wait_until("mac alone syncing", |window, _, _| {
         says(window, "mac is asleep and still syncs")
     });
@@ -373,8 +381,8 @@ fn a_machine_asleep_still_syncs_after_a_stop() {
     shots(&mut ui, "asleep");
 }
 
-/// node0 is lost during the stop, so it still syncs, which the page says
-/// once.
+/// node0 is lost during the stop, so it still syncs, and may stop yet, as its
+/// answer is lost too.
 fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
@@ -398,7 +406,10 @@ fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
             == Some("node0 is stopped and still syncs")
     });
     ui.settle();
-    ui.act(|window, _| assert!(!is_visible(window, "sync-settings-left-node0")));
+    assert_eq!(
+        ui.label("sync-settings-left-node0").as_deref(),
+        Some("node0 didn't answer. It may still stop syncing.")
+    );
     (ui, node0)
 }
 
@@ -1111,8 +1122,8 @@ fn hang_in_first_read(ui: &mut Harness, node0: &FakeDaemon) {
 const SYNC_UNFINISHED: &str =
     "node0 didn't answer. The sync isn't finished. Check the settings again.";
 
-/// A sync that a machine hangs in ends, says so, and sends nothing more once
-/// that machine goes on: the person has to sync again.
+/// A sync that a machine hangs in ends, says so, and doesn't go on once that
+/// machine does: the person has to sync again.
 #[test]
 fn a_machine_that_hangs_during_the_sync_ends_it() {
     let (mut ui, node0) = open_compared("shared-setup-half");
@@ -1245,13 +1256,15 @@ fn a_refused_stop_that_hangs_only_did_not_answer() {
     assert_eq!(ui.label("sync-settings-left-node0").as_deref(), says);
 }
 
-/// Turning the switch on forgets what the last run left, but not what a
-/// machine may still do.
+/// Turning the switch on forgets what the last run left, and so does another
+/// sync, but not what a machine that is still unread may do.
 #[test]
 fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     let (node0, lab) = two_in_bypass();
     lab.pass_settings_to(&node0);
     let local = machine(SharedSettings::Served);
+    local.edit_agent_setting(PERMISSION_MODE, mode("bypass"));
+    local.link_with(&lab);
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
     open_experimental(&mut ui);
@@ -1281,10 +1294,35 @@ fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
         tick(window, "experimental-sync").0 == Some(true)
     });
     ui.settle();
-    assert_eq!(
-        ui.label("sync-settings-left-node0").as_deref(),
-        Some("node0 didn't answer. It may still stop syncing.")
-    );
+    let says = Some("node0 didn't answer. It may still stop syncing.");
+    assert_eq!(ui.label("sync-settings-left-node0").as_deref(), says);
+
+    for answers in [Answers::SharedStops, Answers::SharedReads] {
+        lab.release(answers);
+    }
+    ui.wait_for_daemon("lab-gpu stopped late", |_| !lab.shares_settings());
+    ui.click("sync-settings-open");
+    for id in ["sync-machine-local", "sync-machine-lab-gpu"] {
+        ui.wait_until("it compared", |window, _, _| tick(window, id).1);
+        ui.settle();
+        let mut ticked = None;
+        ui.act(|window, _| ticked = tick(window, id).0);
+        if ticked != Some(true) {
+            ui.click(id);
+            ui.settle();
+        }
+    }
+    scroll_page(&mut ui, End::Bottom);
+    ui.click("sync-settings-sync");
+    ui.settle();
+    ui.click("sync-settings-confirm");
+    ui.wait_until("the other two synced", |_, cx, _| {
+        let is_over = |setup: &SharedSetup| setup.running().is_none();
+        lab.shares_settings() && SharedSetup::opened(cx).is_some_and(is_over)
+    });
+    ui.settle();
+    assert!(ui.fake().shares_settings());
+    assert_eq!(ui.label("sync-settings-left-node0").as_deref(), says);
 }
 
 /// An answer from before a change doesn't show once the change is known: the

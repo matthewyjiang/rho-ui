@@ -238,7 +238,7 @@ impl Daemon {
             Err(DaemonError::Conflict(why)) => match self.in_time(self.shared_get()).await {
                 Ok(setup) if setup.writer.is_none() => Ok(Stopped::Before),
                 Ok(_) => Err(DaemonError::Conflict(why)),
-                Err(DaemonError::NoAnswer) => Ok(Stopped::Unknown),
+                Err(error) if error.lost_answer() => Ok(Stopped::Unknown),
                 Err(error) => Err(error),
             },
             Err(error) => Err(error),

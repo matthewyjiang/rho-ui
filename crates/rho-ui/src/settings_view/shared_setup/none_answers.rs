@@ -5,7 +5,7 @@ use gpui_kit::component::{notification::NotificationType, WindowExt as _};
 use gpui_kit::{App, SharedString, Window};
 use rho_ui_core::shared_setup::{Overview, Reach, Syncing};
 
-use super::{away, note};
+use super::{away, names_unread, note, syncs};
 use crate::{
     failure::closed_by_tap,
     machines::{Connection, MachineId, Machines, Presence},
@@ -27,7 +27,8 @@ enum Away {
 
 /// The machines that still sync while none that syncs answers, by why: only
 /// one that answers can stop, and tell the others. Rho doesn't say whether
-/// one of them was told to stop and hasn't heard of it yet.
+/// one of them was told to stop and hasn't heard of it yet. With them those
+/// that are still to say whether they sync, and could tell them then.
 #[derive(Debug)]
 pub(super) struct NoneAnswers(Vec<(Away, Vec<SharedString>)>);
 
@@ -51,6 +52,13 @@ impl NoneAnswers {
             match groups.iter_mut().find(|(known, _)| *known == away) {
                 Some((_, names)) => names.push(name),
                 None => groups.push((away, vec![name])),
+            }
+        }
+        let unread = names_unread(setup, overview, |id| !syncs(overview, id));
+        if !unread.is_empty() {
+            match groups.iter_mut().find(|(away, _)| *away == Away::Reading) {
+                Some((_, names)) => names.extend(unread),
+                None => groups.push((Away::Reading, unread)),
             }
         }
         Some(Self(groups))

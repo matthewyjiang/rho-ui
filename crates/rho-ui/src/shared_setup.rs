@@ -59,13 +59,13 @@ pub(crate) enum Leftover {
         machine: MachineId,
         why: SharedString,
     },
-    /// It didn't answer a stop, or a restore, within [`ANSWER_LIMIT`]. Over
-    /// once it is read.
+    /// It didn't answer a stop, or a restore, within [`ANSWER_LIMIT`] or
+    /// before its connection went. Over once it is read.
     NoAnswer {
         machine: MachineId,
         may_still: Option<Late>,
     },
-    /// `silent` didn't answer a sync within [`ANSWER_LIMIT`], so it ended
+    /// `silent` didn't answer a sync, as in [`Self::NoAnswer`], so it ended
     /// halfway.
     SyncUnfinished {
         silent: Vec<MachineId>,
@@ -108,7 +108,7 @@ pub(crate) enum Run {
     Restore,
 }
 
-/// What a machine that didn't answer in time may do yet.
+/// What a machine was asked to do, and may do yet if it didn't answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Late {
     Stop,
@@ -469,12 +469,21 @@ impl SharedSetup {
         leftovers
     }
 
-    /// Forgets what the last run left, once the person turns the switch, but
-    /// for the machines that didn't answer, until they are read.
+    /// Forgets what the last run left, once the person turns the switch or
+    /// starts another, but for the machines that didn't answer, until they
+    /// are read.
     pub(crate) fn forget_leftovers(&mut self, cx: &mut Context<'_, Self>) {
         let is_unanswered = |left: &Leftover| matches!(left, Leftover::NoAnswer { .. });
         self.leftovers.retain(is_unanswered);
         cx.notify();
+    }
+
+    /// Whether `machine` didn't answer a stop or a restore, and hasn't said
+    /// since if it syncs.
+    pub(crate) fn is_unanswered(&self, machine: &MachineId) -> bool {
+        let mut leftovers = self.leftovers.iter();
+        leftovers
+            .any(|left| matches!(left, Leftover::NoAnswer { machine: id, .. } if id == machine))
     }
 
     /// The settings a machine that syncs doesn't use yet: those it says so
@@ -561,8 +570,8 @@ impl SharedSetup {
             Some(now) if asked.covers(&now) => self.stop_all(&machines, cx),
             Some(now) => return Some(now),
             None if may_sync(&self.overview(cx)) => {
-                self.leftovers = vec![Leftover::NothingRestored { machines }];
-                cx.notify();
+                self.forget_leftovers(cx);
+                self.leftovers.push(Leftover::NothingRestored { machines });
             }
             // Another app stopped them all, which the page shows.
             None => {}
@@ -603,7 +612,7 @@ impl SharedSetup {
         } else {
             Run::Restore
         });
-        self.leftovers.clear();
+        self.forget_leftovers(cx);
         self.unfinished.clear();
         self.joining.clear();
         self.task = cx.spawn(async move |this, cx| {
@@ -615,18 +624,23 @@ impl SharedSetup {
                 });
             let stopped = join_all(stops).await;
             let _ = this.update(cx, |this, cx| {
-                let told = |(_, _, stopped): &(_, _, _)| matches!(stopped, Ok(Stopped::Now { .. }));
-                if stopped.iter().any(told) {
+                let now = |(id, _, stopped): &(MachineId, _, _)| {
+                    matches!(stopped, Ok(Stopped::Now { .. })).then(|| id.clone())
+                };
+                let told: Vec<MachineId> = stopped.iter().filter_map(now).collect();
+                if !told.is_empty() {
                     // Those that didn't answer stop as they wake, so what
                     // they said before is no part of a later setup.
-                    this.last.retain(|machine, _| !passed_on.contains(machine));
+                    let is_over = |id: &MachineId| told.contains(id) || passed_on.contains(id);
+                    this.last.retain(|machine, _| !is_over(machine));
                 }
                 this.leftovers.extend(partly_restored(&stopped, &overview));
                 for (machine, undo, stopped) in stopped {
                     // One that had stopped already is done, unless it was to
                     // restore too.
                     if undo || stopped != Ok(Stopped::Before) {
-                        this.leftovers.extend(leftover(machine, undo, stopped));
+                        let asked = if undo { Late::Restore } else { Late::Stop };
+                        this.leftovers.extend(leftover(machine, asked, stopped));
                     }
                 }
                 this.finish(cx);
@@ -655,35 +669,40 @@ impl SharedSetup {
         self.joining = syncing.filter_map(|syncing| syncing.machine).collect();
         let joining = machines.to_vec();
         self.run = Some(Run::Sync);
-        self.leftovers.clear();
+        self.forget_leftovers(cx);
         self.unfinished.clear();
         self.task = cx.spawn(async move |this, cx| {
             let synced = sync(&names, &daemons, &agreed).await;
             let missed = daemons.iter().filter(|(_, daemon)| daemon.missed_answer());
-            let silent: Vec<MachineId> = missed.map(|(machine, _)| machine.clone()).collect();
+            let mut silent: BTreeSet<MachineId> = missed.map(|(id, _)| id.clone()).collect();
             let _ = this.update(cx, |this, cx| {
-                let is_settled = synced.is_ok();
-                if synced.as_ref().map_or_else(|not| not.asked, |_| true) {
-                    this.joining.extend(joining.iter().cloned());
-                }
-                match synced {
-                    Ok(unfinished) => this.unfinished = unfinished,
+                let (over_with, failed) = match synced {
+                    Ok(unfinished) => {
+                        this.unfinished = unfinished;
+                        this.joining.extend(joining.iter().cloned());
+                        (Some(joining), None)
+                    }
                     Err(not) => {
-                        this.leftovers = vec![match not.why {
+                        this.joining.extend(not.unanswered.iter().cloned());
+                        silent.extend(not.unanswered);
+                        let failed = match not.why {
                             WhyNot::Changed => Leftover::Changed,
                             WhyNot::Failed { machine, error } => Leftover::Failed {
                                 machine,
                                 why: plain(&error.to_string()).into(),
                             },
-                        }];
+                        };
+                        (None, Some(failed))
                     }
-                }
-                if !silent.is_empty() {
-                    let over_with = is_settled.then_some(joining);
+                };
+                this.leftovers.extend(if silent.is_empty() {
+                    failed
+                } else {
                     // Nobody knows if it did what it was asked, so nothing
                     // is said to have failed.
-                    this.leftovers = vec![Leftover::SyncUnfinished { silent, over_with }];
-                }
+                    let silent = silent.into_iter().collect();
+                    Some(Leftover::SyncUnfinished { silent, over_with })
+                });
                 this.finish(cx);
             });
         });
@@ -780,19 +799,20 @@ fn partly_restored(
     (!except.is_empty()).then_some(Leftover::PartlyRestored { machines, except })
 }
 
-/// Why `machine` isn't done after its answer to a stop, if it isn't.
+/// Why `machine` isn't done after its answer to what it was `asked`, if it
+/// isn't.
 fn leftover(
     machine: MachineId,
-    restore: bool,
+    asked: Late,
     stopped: Result<Stopped, DaemonError>,
 ) -> Option<Leftover> {
     match stopped {
-        Err(DaemonError::NoAnswer) => Some(Leftover::NoAnswer {
+        Err(error) if error.lost_answer() => Some(Leftover::NoAnswer {
             machine,
-            may_still: Some(if restore { Late::Restore } else { Late::Stop }),
+            may_still: Some(asked),
         }),
         // Refused, so it put nothing back, whether or not it syncs.
-        Ok(Stopped::Unknown) if restore => Some(Leftover::StoppedBefore { machine }),
+        Ok(Stopped::Unknown) if asked == Late::Restore => Some(Leftover::StoppedBefore { machine }),
         Ok(Stopped::Unknown) => Some(Leftover::NoAnswer {
             machine,
             may_still: None,
