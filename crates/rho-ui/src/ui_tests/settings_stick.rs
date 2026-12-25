@@ -419,7 +419,7 @@ fn a_search_typed_before_the_settings_are_read_keeps_its_page() {
     // Plugins, whose paths hold "agents", is read already.
     open_settings_page(&mut ui, "Plugins");
     ui.wait_until("the plugins", |window, _, _| {
-        window.try_find_by_label("fmt: Loaded").is_some()
+        is_visible(window, "plugin-user-fmt")
     });
     open_settings_page(&mut ui, "Rho");
     ui.act(|window, cx| window.press("secondary-f", cx));
@@ -429,7 +429,7 @@ fn a_search_typed_before_the_settings_are_read_keeps_its_page() {
 
     ui.fake().release(Answers::ConfigReads);
     ui.wait_until("the page's own match", |window, _, _| {
-        window.try_find_by_label("Concurrent agents").is_some()
+        is_visible(window, "setting-behavior.agent_concurrency-no-cap")
     });
     shots(&mut ui, "read");
 }
