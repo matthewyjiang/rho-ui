@@ -259,6 +259,58 @@ fn each_tab_of_a_pr_keeps_its_place() {
     keeps(&mut ui, "Conversation's place", post, conversation);
 }
 
+/// A link to a comment still being read doesn't take the user from where
+/// they went since: the PR opened from the list, or by a link to all of it.
+#[test]
+fn opening_a_pr_again_forgets_the_comment_a_link_led_to() {
+    let (mut ui, key) = open_long_pr("pull-request-link-left");
+    let down = ScrollDelta::Pixels(point(px(0.), px(-150.)));
+    ui.act(|window, cx| window.scroll("pull-request-body", down, cx));
+    ui.settle();
+    let part = SharedString::from(format!(
+        "diagram-{}",
+        PULL_REQUEST_BODY.find("```mermaid").expect("a diagram")
+    ));
+    ui.wait_until("the diagram", |window, _, _| {
+        is_visible(window, part.clone())
+    });
+    let place = ui.bounds_of(part.clone()).top();
+
+    for (late, from_the_list) in [("late-1", true), ("late-2", false)] {
+        // Said since the PR was read, so its link has it read again.
+        ui.fake().edit_pull_request_details(|detail| {
+            let mut post = detail.posts[0].clone();
+            post.url = post.url.replace("#c1", &format!("#{late}"));
+            detail.posts.push(post);
+        });
+        ui.fake().hold(Answers::PullRequestShows);
+        pr_tree::open_link(&mut ui, &format!("acme/widgets/pull/12#{late}"));
+        ui.wait_for_daemon("the PR read again", |fake| {
+            fake.waiting(Answers::PullRequestShows) > 0
+        });
+        if from_the_list {
+            pr_under_way::back(&mut ui);
+            ui.click("pr-github.com/acme/widgets#12");
+        } else {
+            pr_tree::open_link(&mut ui, "acme/widgets/pull/12");
+        }
+        ui.fake().release(Answers::PullRequestShows);
+        let id = PullRequestId::new("github.com", "acme", "widgets", 12);
+        ui.wait_until("the comment read", |_, cx, app| {
+            let prs = app.pull_requests().read(cx);
+            let detail = prs.detail(&key.machine, &id);
+            detail.is_some_and(|detail| detail.posts.iter().any(|post| post.url.ends_with(late)))
+        });
+        ui.settle();
+        ui.act(|window, _| {
+            let at = window
+                .try_find(part.clone())
+                .map(|part| part.bounds().top());
+            assert_eq!(at, Some(place), "{late}");
+        });
+    }
+}
+
 /// On a phone turned on its side with its keyboard up, the PR stays open, and
 /// its page scrolls to the button that posts the comment. What the PR is
 /// scrolls with it, and its tabs keep Home and End for themselves.

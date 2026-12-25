@@ -332,7 +332,7 @@ fn point_at_reply_link(ui: &mut Harness) -> Point<Pixels> {
 }
 
 /// Clicks a message's link to `path` on github.com; returns its address.
-fn open_link(ui: &mut Harness, path: &str) -> String {
+pub(super) fn open_link(ui: &mut Harness, path: &str) -> String {
     let url = format!("https://github.com/{path}");
     let app = ui.app.clone();
     ui.act(|_, cx| {

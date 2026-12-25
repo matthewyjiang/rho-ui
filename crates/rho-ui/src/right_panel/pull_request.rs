@@ -280,20 +280,28 @@ impl PullRequestSurface {
     pub(super) fn pick(&mut self, link: &PrLink, cx: &mut Context<'_, Self>) {
         let tree = self.tree(cx);
         let owner = self.prs.read(cx).owner(&tree, &link.id);
-        self.select(owner.and_then(|owner| self.target(owner, &link.id, cx)), cx);
-        match &link.part {
-            None => {}
-            Some(PrPart::Checks) => self.turn_to_top(PrTab::Overview, cx),
-            Some(PrPart::Post(fragment)) => {
-                if let Some(pr) = self.shown_mut() {
-                    pr.sought = Some(Sought {
-                        fragment: fragment.clone(),
-                        asked: false,
-                    });
-                }
-                cx.notify();
-            }
+        let target = owner.and_then(|owner| self.target(owner, &link.id, cx));
+        let sought = match &link.part {
+            Some(PrPart::Post(fragment)) => Some(Sought {
+                fragment: fragment.clone(),
+                asked: false,
+            }),
+            Some(PrPart::Checks) | None => None,
+        };
+        self.open(target, sought, cx);
+        if link.part == Some(PrPart::Checks) {
+            self.turn_to_top(PrTab::Overview, cx);
         }
+    }
+
+    /// Shows `target` as the user asked for it, to go to `sought` once that
+    /// is read. What an earlier link to the PR sought is forgotten.
+    fn open(&mut self, target: Option<Picked>, sought: Option<Sought>, cx: &mut Context<'_, Self>) {
+        self.select(target, cx);
+        if let Some(pr) = self.shown_mut() {
+            pr.sought = sought;
+        }
+        cx.notify();
     }
 
     /// What is under way on the PR on screen, to change it.
@@ -427,7 +435,7 @@ impl PullRequestSurface {
 
     /// Shows PR `id` of `session`, the panel's or one under it.
     fn pick_of(&mut self, session: &SessionKey, id: &PullRequestId, cx: &mut Context<'_, Self>) {
-        self.select(self.target(session, id, cx), cx);
+        self.open(self.target(session, id, cx), None, cx);
     }
 
     fn target(&self, session: &SessionKey, id: &PullRequestId, cx: &App) -> Option<Picked> {
