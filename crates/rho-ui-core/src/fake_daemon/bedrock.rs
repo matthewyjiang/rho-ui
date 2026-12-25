@@ -9,9 +9,9 @@
 
 use rho_protocol::{
     login_relay, AgentRuntime, AuthKind, AuthLoginParams, AuthLoginResponse, AuthStatus,
-    AuthSummary, ConfigTable, ErrorCode, LoginId, LoginStream, ModelListKind, ModelListRefresh,
-    ModelRef, ModelRefreshOutcome, ProviderEntry, RpcError, SessionId, SignInMethod, TurnError,
-    TurnErrorKind, TurnOutcome,
+    AuthSummary, ConfigTable, ErrorCode, JobState, LoginId, LoginStream, ModelListKind,
+    ModelListRefresh, ModelRef, ModelRefreshOutcome, ProviderEntry, RpcError, SessionId,
+    SignInMethod, TurnError, TurnErrorKind, TurnOutcome,
 };
 use serde_json::Value;
 
@@ -168,12 +168,16 @@ impl State {
         }
         let provider = &self.session(session).ok()?.settings.model.provider;
         let on_bedrock = provider == BEDROCK;
-        (on_bedrock && self.bedrock.expired).then(|| TurnOutcome::Failed {
-            error: TurnError {
-                kind: TurnErrorKind::Authentication,
-                message: AWS_EXPIRED.to_owned(),
-            },
-        })
+        (on_bedrock && self.bedrock.expired).then(expired)
+    }
+}
+
+fn expired() -> TurnOutcome {
+    TurnOutcome::Failed {
+        error: TurnError {
+            kind: TurnErrorKind::Authentication,
+            message: AWS_EXPIRED.to_owned(),
+        },
     }
 }
 
@@ -199,6 +203,18 @@ impl FakeDaemon {
             provider: BEDROCK.to_owned(),
             model: "claude".to_owned(),
         };
+    }
+
+    /// The AWS CLI's session expires in the middle of session `id`'s turn,
+    /// which fails.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no such session.
+    pub fn expire_aws_in_turn(&self, id: &UiSessionId) {
+        self.expire_aws();
+        let mut state = self.service.lock();
+        (state.session_mut(id)).end_turn(expired(), JobState::Failed);
     }
 
     /// Bedrock's entry in `config.toml`.

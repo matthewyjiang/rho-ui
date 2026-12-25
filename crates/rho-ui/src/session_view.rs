@@ -131,7 +131,7 @@ use self::subagent::{Subagent, Writer};
 use self::waiting::SendRefusal;
 use crate::{
     added_dirs::{AddedDirs, DirsAccess},
-    auths::{Auths, AwsSignIns},
+    auths::Auths,
     background::{
         processes::Processes, BackgroundHistory, BackgroundList, BackgroundSurface, OpenHandler,
         Opens, OpensOutput, Sources, StopHandler,
@@ -561,9 +561,8 @@ pub(crate) struct SessionView {
     /// The failed turn the user was offered a sign-in for: once its agent
     /// is signed in, that came after.
     signed_out_turn: Option<TurnId>,
-    /// The last turn, if it failed for want of a sign-in, with the AWS
-    /// sign-ins there had been.
-    unauthenticated: Option<(Option<TurnId>, AwsSignIns)>,
+    /// The last turn, if it failed for want of a sign-in.
+    unauthenticated: Option<recovery::Unauthenticated>,
     /// The surfaces the session's `ui` calls showed.
     surfaces: Surfaces,
     /// Whether the agent's todo list above the composer is open.
@@ -3824,10 +3823,7 @@ impl SessionView {
             inner
                 .children(self.render_error(cx))
                 .children(self.render_history_notice(cx))
-                .children(self.sign_in.as_ref().and_then(|slot| {
-                    let failed = self.unauthenticated.as_ref().map(|(_, at)| *at);
-                    slot.card(self.session.auth(), failed, cx)
-                }))
+                .children(self.sign_in_card(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
                     // At most a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.

@@ -4,7 +4,7 @@
 //! other suites have no Bedrock, as an older rho.
 
 use rho_ui_core::fake_daemon::bedrock::{AWS_KEY, AWS_LOGIN, NOWHERE};
-use rho_ui_core::fake_daemon::Answers;
+use rho_ui_core::fake_daemon::{Answers, Pose};
 use rho_ui_core::{ConfigTable, BEDROCK};
 use serde_json::{json, Value};
 
@@ -185,7 +185,7 @@ fn a_region_without_models_says_so() {
 fn an_expired_login_signs_in_again_as_it_was() {
     let entry = json!({ "region": "us-west-2", "profile": "work" });
     let daemon = with_bedrock(Script::default(), Some(entry.clone()));
-    keep(&daemon, &["s1"]);
+    keep(&daemon, &["s1", "old"]);
     daemon.run_on_bedrock(&SessionId::from("s1"));
     daemon.expire_aws();
     let mut ui = open("bedrock-expired", daemon);
@@ -218,15 +218,19 @@ fn an_expired_login_signs_in_again_as_it_was() {
     wait_gone(&mut ui, "sign-in-card");
     assert_eq!(ui.fake().bedrock_entry(), Some(entry));
 
-    // Hours later, it expires again.
-    ui.fake().expire_aws();
-    ui.send("hello");
+    // Hours later, it expires again, in a session that isn't open.
+    let old = SessionId::from("old");
+    ui.fake().run_on_bedrock(&old);
+    ui.fake().pose("old", Pose::Working);
+    ui.fake().expire_aws_in_turn(&old);
+    ui.click("session-local-old");
     ui.click("sign-in-login");
     ui.wait_until("the login's page", |window, _, _| {
         is_visible(window, "sign-in-prompt")
     });
     ui.fake().approve_login();
     wait_gone(&mut ui, "sign-in-card");
+    ui.click("session-local-s1");
     ui.send("hello");
     ui.wait_for_session("the turn under way", |session| {
         session.state() == &RunState::NeedsAction
