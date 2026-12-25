@@ -31,9 +31,9 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Context, EventEmitter, InteractiveElement as _, IntoElement, ParentElement as _,
-    Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window,
+    div, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, WeakEntity, Window,
 };
 use rho_ui_core::surface::{Action, MediaKind, Node, Pointer, SurfaceStore, SurfaceTree, Target};
 use serde_json::Value;
@@ -41,7 +41,9 @@ use serde_json::Value;
 pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
 pub(crate) use host::{Left, Surfaces};
-use media::Pictures;
+use media::Embedded;
+
+use crate::pictures::{PictureRead, Pictures};
 
 /// What the user did on a surface.
 #[derive(Clone, Debug)]
@@ -142,8 +144,12 @@ pub(crate) struct SurfacePanel {
     sections: HashMap<Target, collapsible::Section>,
     /// Until the surface first shows.
     sections_left: collapsible::SectionsLeft,
-    pictures: Pictures,
-    _released: Subscription,
+    /// The pictures its images show from `data:` URLs.
+    embedded: Embedded,
+    /// The pictures its images show from files, all of entry 0. Each is
+    /// read once it is drawn, so one in a closed section isn't.
+    files: Entity<Pictures>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl EventEmitter<SurfaceEvent> for SurfacePanel {}
@@ -153,6 +159,7 @@ impl SurfacePanel {
         surface: String,
         pointer: Rc<pointer::PointerIntent>,
         sections_left: collapsible::SectionsLeft,
+        files: Entity<Pictures>,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
@@ -170,8 +177,15 @@ impl SurfacePanel {
             tabs: HashMap::new(),
             sections: HashMap::new(),
             sections_left,
-            pictures: Pictures::default(),
-            _released: cx.on_release(|this, cx| this.pictures.release(cx)),
+            embedded: Embedded::default(),
+            _subscriptions: [
+                cx.subscribe(&files, |_, _, _: &PictureRead, cx| cx.notify()),
+                cx.on_release(|this, cx| {
+                    this.embedded.release(cx);
+                    this.files.update(cx, |files, cx| files.clear(cx));
+                }),
+            ],
+            files,
         }
     }
 
@@ -234,7 +248,11 @@ impl SurfacePanel {
         self.choices.retain(|target, _| choices.contains(target));
         self.fields.retain(|target, _| fields.contains(target));
         self.sliders.retain(|target, _| sliders.contains(target));
-        self.pictures.keep(&images, cx);
+        self.embedded.keep(&images, cx);
+        if self.call.as_deref() != call {
+            // The files may have changed since the call before.
+            self.files.update(cx, |files, cx| files.clear(cx));
+        }
         let previous = std::mem::replace(&mut self.tree, tree);
         self.sync_dialogs(call, window, cx);
         self.sync_controls(call, window, cx);

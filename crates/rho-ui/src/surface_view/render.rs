@@ -175,7 +175,7 @@ impl SurfacePanel {
                 .items_center()
                 .child(super::icons::status(icon.name.as_deref(), cx))
                 .into_any_element(),
-            Node::Media(media) => self.render_media(media, panel, cx),
+            Node::Media(media) => self.render_media(media, canvas, cx),
             Node::Divider(Axis::Vertical) => div()
                 .h_full()
                 .min_h_4()

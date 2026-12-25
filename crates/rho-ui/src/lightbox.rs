@@ -514,33 +514,45 @@ impl Render for Lightbox {
 /// `child`, a picture's thumbnail, with `id`, opening `picture` in the
 /// lightbox with `caption` when clicked, or on Enter or Space at its Tab
 /// stop. Screen readers name it as what it is, such as "PNG image,
-/// 1920 × 1080".
+/// 1920 × 1080", or as [`Thumbnail::labelled`] says.
 pub(crate) fn opens(
     id: impl Into<ElementId>,
     picture: impl Into<Picture>,
     caption: SharedString,
     child: impl IntoElement,
-) -> impl IntoElement {
+) -> Thumbnail {
+    let picture = picture.into();
     Thumbnail {
         id: id.into(),
-        picture: picture.into(),
+        label: picture.label(),
+        picture,
         caption,
         child: child.into_any_element(),
     }
 }
 
+/// What [`opens`] draws.
 #[derive(IntoElement)]
-struct Thumbnail {
+pub(crate) struct Thumbnail {
     id: ElementId,
+    label: SharedString,
     picture: Picture,
     caption: SharedString,
     child: AnyElement,
+}
+
+impl Thumbnail {
+    /// Has screen readers name it `label`.
+    pub(crate) fn labelled(self, label: SharedString) -> Self {
+        Self { label, ..self }
+    }
 }
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
+            label,
             picture,
             caption,
             child,
@@ -550,7 +562,7 @@ impl RenderOnce for Thumbnail {
         });
         let focus = focus.read(cx).clone();
         gpui_kit::base::Button::new(id)
-            .accessibility_label(picture.label())
+            .accessibility_label(label)
             .track_focus(&focus)
             // Kit's centers its content and sets its lines tight; a
             // thumbnail lays out as it would without the button.

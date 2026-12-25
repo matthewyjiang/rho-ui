@@ -6,7 +6,8 @@
 //!
 //! A session's messages show pictures from files ([`Pictures::files`]): a
 //! path is read on the session's machine, from the session's folder when
-//! relative, through its daemon. The
+//! relative, through its daemon. A surface's images from files are read the
+//! same way, and drawn by the surface ([`Slot`]). The
 //! Pull request surface shows them from the web ([`Pictures::web`]),
 //! fetched on the machine that reads the PR (see
 //! [`forge::picture`](crate::forge::picture)). A picture that can't be
@@ -37,7 +38,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter,
+    div, px, AnyElement, App, BackgroundExecutor, ClickEvent, Context, Entity, EventEmitter, Img,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString,
     StatefulInteractiveElement as _, Styled as _, Window,
 };
@@ -163,7 +164,7 @@ pub(crate) enum Signing {
 
 /// Where one picture is.
 #[derive(Clone)]
-enum Load {
+pub(crate) enum Load {
     Reading,
     Read(ImagePreview),
     /// It can't be shown, and why: the file isn't an image rho-ui shows, its
@@ -698,6 +699,16 @@ pub(crate) fn percent_decoded(path: &str) -> Option<String> {
     String::from_utf8(decoded).ok()
 }
 
+/// A picture's width and height in pixels, to lay it out by.
+pub(crate) fn sides((width, height): (u32, u32)) -> (f32, f32) {
+    #[expect(
+        clippy::as_conversions,
+        clippy::cast_precision_loss,
+        reason = "a side of at most MAX_SIDE px is exact in f32"
+    )]
+    (width as f32, height as f32)
+}
+
 /// One picture a text shows.
 #[derive(Debug, PartialEq)]
 struct Wanted {
@@ -724,13 +735,8 @@ impl Wanted {
         clippy::disallowed_methods,
         reason = "a picture is sized from its own pixels"
     )]
-    fn room(&self, (width, height): (u32, u32), window: &Window) -> (Pixels, f32) {
-        #[expect(
-            clippy::as_conversions,
-            clippy::cast_precision_loss,
-            reason = "a side of at most MAX_SIDE px is exact in f32"
-        )]
-        let (width, height) = (width as f32, height as f32);
+    fn room(&self, pixels: (u32, u32), window: &Window) -> (Pixels, f32) {
+        let (width, height) = sides(pixels);
         let aspect = width / height;
         let tallest = f32::from(window.rem_size()) * MAX_HEIGHT_REMS;
         let widest = self.width.map_or(width, |most| width.min(most));
@@ -839,6 +845,66 @@ fn decoded(value: &str) -> String {
         .fold(value.to_owned(), |value, (reference, character)| {
             value.replace(reference, character)
         })
+}
+
+/// The place of the picture at `src` in text `entry`: how it stands, and
+/// what is the same wherever it shows.
+pub(crate) struct Slot {
+    pub(crate) pictures: Entity<Pictures>,
+    pub(crate) entry: usize,
+    pub(crate) src: String,
+}
+
+impl Slot {
+    /// How the picture stands, queueing a read of it the first time.
+    pub(crate) fn load(&self, cx: &mut App) -> Load {
+        self.pictures
+            .update(cx, |pictures, cx| pictures.load(self.entry, &self.src, cx))
+    }
+
+    /// The picture, read as `preview`, over the room its parent gives, as
+    /// GPUI's `img` with `style`. If it doesn't decode, it fails.
+    pub(crate) fn image(
+        self,
+        preview: &ImagePreview,
+        style: impl FnOnce(Img) -> Img + 'static,
+    ) -> impl IntoElement {
+        let image = preview.image();
+        decoded::near(move |window, cx| {
+            if decoded::fails(&image, window, cx) {
+                // Once this frame is drawn, as its place changes.
+                cx.defer(move |cx| {
+                    self.pictures
+                        .update(cx, |it, cx| it.refuse(self.entry, &self.src, cx));
+                });
+            }
+            decoded::playing(&image, style).into_any_element()
+        })
+        .size_full()
+    }
+
+    /// What `failed` draws for a picture that couldn't be read, as `why`
+    /// says, which a click has read again.
+    pub(crate) fn retries<E: IntoElement>(
+        self,
+        why: &str,
+        failed: impl FnOnce(SharedString) -> E,
+    ) -> impl IntoElement {
+        div()
+            .id("picture-retry")
+            .test_support()
+            .w_full()
+            .cursor_pointer()
+            .hover(|style| style.opacity(HOVER_OPACITY))
+            .on_click(move |_, _, cx| {
+                // Retry without also following an enclosing Markdown link.
+                cx.stop_propagation();
+                self.pictures.update(cx, |pictures, cx| {
+                    pictures.retry_one(self.entry, &self.src, cx);
+                });
+            })
+            .child(failed(format!("{why} Click to retry.").into()))
+    }
 }
 
 /// What a text does with a click on a link to a URL.
@@ -1057,38 +1123,26 @@ impl Plugin {
         window: &Window,
         cx: &mut App,
     ) -> AnyElement {
-        let (load, expected) = self.pictures.update(cx, |pictures, cx| {
-            let load = pictures.load(self.entry, &wanted.src, cx);
-            (load, pictures.expected.get(&wanted.src).copied())
-        });
+        let slot = Slot {
+            pictures: self.pictures.clone(),
+            entry: self.entry,
+            src: wanted.src.clone(),
+        };
+        let load = slot.load(cx);
+        let expected = self.pictures.read(cx).expected.get(&wanted.src).copied();
         let id = SharedString::from(format!("image-{start}-{n}"));
         let theme = cx.theme();
         let row = h_flex().id(id).test_support().w_full().justify_center();
         match load {
             Load::Read(preview) => {
                 let (widest, aspect) = wanted.room(preview.pixels(), window);
-                let image = preview.image();
-                let (pictures, entry, src) =
-                    (self.pictures.clone(), self.entry, wanted.src.clone());
                 let shown = div()
                     .w_full()
                     .max_w(widest)
                     .aspect_ratio(aspect)
                     .rounded(theme.radius)
                     .overflow_hidden()
-                    .child(
-                        decoded::near(move |window, cx| {
-                            if decoded::fails(&image, window, cx) {
-                                // Once this frame is drawn, as its row's
-                                // height changes.
-                                cx.defer(move |cx| {
-                                    pictures.update(cx, |it, cx| it.refuse(entry, &src, cx));
-                                });
-                            }
-                            decoded::playing(&image, |img| img).into_any_element()
-                        })
-                        .size_full(),
-                    );
+                    .child(slot.image(&preview, |img| img));
                 row.child(div().w_full().max_w(widest).child(lightbox::opens(
                     "picture",
                     &preview,
@@ -1133,30 +1187,9 @@ impl Plugin {
             Load::Failed(why) => row
                 .child(failed(wanted, why, &self.on_link, cx))
                 .into_any_element(),
-            Load::Unread(why) => {
-                let (pictures, entry, src) =
-                    (self.pictures.clone(), self.entry, wanted.src.clone());
-                row.child(
-                    div()
-                        .id("picture-retry")
-                        .test_support()
-                        .w_full()
-                        .cursor_pointer()
-                        .hover(|style| style.opacity(HOVER_OPACITY))
-                        .on_click(move |_, _, cx| {
-                            // Retry without also following an enclosing Markdown link.
-                            cx.stop_propagation();
-                            pictures.update(cx, |pictures, cx| pictures.retry_one(entry, &src, cx));
-                        })
-                        .child(failed(
-                            wanted,
-                            format!("{why} Click to retry.").into(),
-                            &self.on_link,
-                            cx,
-                        )),
-                )
-                .into_any_element()
-            }
+            Load::Unread(why) => row
+                .child(slot.retries(&why, |why| failed(wanted, why, &self.on_link, cx)))
+                .into_any_element(),
         }
     }
 }

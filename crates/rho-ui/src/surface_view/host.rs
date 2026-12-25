@@ -9,20 +9,24 @@ use std::{
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription, Window};
 use rho_ui_core::{
     surface::{Acted, Action, Pointer, SurfaceAction, SurfaceRef, SurfaceStore, Target},
-    Session,
+    Session, TurnId,
 };
 use serde_json::Value;
 
 use super::{collapsible::SectionsLeft, pointer::PointerIntent, Carries, Receipts, SurfacePanel};
-use crate::session_view::SessionView;
+use crate::{
+    machines::Place, pictures::Pictures, session_view::SessionView, workspaces::Workspaces,
+};
 
 /// The surfaces a session's `ui` calls showed. It goes with the session
 /// view, which keeps it while the session is followed again, unless the
 /// daemon replays the whole conversation: the view then starts a new store,
 /// keeping its panels until the replay catches up. A replay after a saved
 /// entry places again the surfaces after it, which this already draws.
-#[derive(Default)]
 pub(crate) struct Surfaces {
+    /// The session's folder, and what reads the surfaces' pictures there.
+    folder: Place,
+    workspaces: Entity<Workspaces>,
     store: SurfaceStore,
     replaying: bool,
     pointer: Rc<PointerIntent>,
@@ -36,6 +40,9 @@ pub(crate) struct Surfaces {
     /// The sections the reader left open or shut in the view before this
     /// one, of surfaces without a panel yet.
     sections: HashMap<String, SectionsLeft>,
+    /// The turn that had ended last when the pictures that couldn't be
+    /// read were last tried.
+    ended_turn: Option<TurnId>,
 }
 
 /// What a session view that goes leaves for the next one.
@@ -50,6 +57,23 @@ struct Drawn {
 }
 
 impl Surfaces {
+    /// No surfaces yet, of a session in `folder`.
+    pub(crate) fn new(folder: Place, workspaces: Entity<Workspaces>) -> Self {
+        Self {
+            folder,
+            workspaces,
+            store: SurfaceStore::default(),
+            replaying: false,
+            pointer: Rc::default(),
+            panels: HashMap::new(),
+            given: HashSet::new(),
+            pending: 0,
+            receipts: Receipts::default(),
+            sections: HashMap::new(),
+            ended_turn: None,
+        }
+    }
+
     /// The session places surfaces again, after those the store keeps. A
     /// panel changes only once they are all there, so that what a call took
     /// away and a later one brought back stays as the reader left it.
@@ -186,6 +210,14 @@ impl Surfaces {
         }
         self.release_answers(session, cx);
         self.redraw(window, cx);
+        if self.ended_turn.as_ref() != session.ended_turn() {
+            self.ended_turn = session.ended_turn().cloned();
+            // The turn may have written files that weren't there.
+            for drawn in self.panels.values() {
+                let files = drawn.panel.read(cx).files.clone();
+                files.update(cx, Pictures::retry);
+            }
+        }
     }
 
     /// Gives each surface that changed its panel as the store has it,
@@ -198,7 +230,9 @@ impl Surfaces {
             }
             let drawn = self.panels.entry(surface).or_insert_with_key(|surface| {
                 let left = self.sections.remove(surface).unwrap_or_default();
-                draw(surface, &self.pointer, left, window, cx)
+                let (folder, workspaces) = (self.folder.clone(), self.workspaces.clone());
+                let files = cx.new(|_| Pictures::files(folder, workspaces));
+                draw(surface, &self.pointer, left, files, window, cx)
             });
             let store = &self.store;
             let receipts = &mut self.receipts;
@@ -210,15 +244,18 @@ impl Surfaces {
     }
 }
 
-/// A panel for `surface`, whose events go to the session view.
+/// A panel for `surface`, whose events go to the session view. `files` reads
+/// its pictures.
 fn draw(
     surface: &str,
     pointer: &Rc<PointerIntent>,
     left: SectionsLeft,
+    files: Entity<Pictures>,
     window: &mut Window,
     cx: &mut Context<'_, SessionView>,
 ) -> Drawn {
-    let panel = cx.new(|cx| SurfacePanel::new(surface.to_owned(), Rc::clone(pointer), left, cx));
+    let panel =
+        cx.new(|cx| SurfacePanel::new(surface.to_owned(), Rc::clone(pointer), left, files, cx));
     let changed = surface.to_owned();
     Drawn {
         _subscriptions: [

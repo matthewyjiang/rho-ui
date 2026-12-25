@@ -1,0 +1,201 @@
+//! A surface's images from files, on a paired machine, whose bridge counts
+//! what is read there.
+
+use std::path::PathBuf;
+
+use rho_ui_core::{fake_bridge::FakeBridge, fake_daemon::StreamPart, surface::Target};
+use serde_json::{json, Value};
+
+use super::surfaces::{BASIC_CATALOG, RHO_CATALOG};
+use super::*;
+use crate::attachments::png;
+use crate::surface_view::{element_id, Part};
+
+const READ: &str = "rho/fs/read";
+
+/// A session on a paired machine, with a turn under way.
+struct Board {
+    ui: Harness,
+    remote: FakeDaemon,
+    bridge: FakeBridge,
+    session: SessionId,
+    /// The session's folder.
+    folder: PathBuf,
+    _dir: tempfile::TempDir,
+}
+
+impl Board {
+    fn open(name: &'static str) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let folder = rho_ui_core::platform::canonicalize(dir.path()).expect("it resolves");
+        let local = FakeDaemon::start(Script::default());
+        let remote = FakeDaemon::start(Script::default());
+        keep(&local, &[]);
+        keep(&remote, &[]);
+        remote.save_session("board", &folder, "Board");
+        let token = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let bridge = FakeBridge::set_up(&remote, token);
+        let id = MachineId::remote("studio");
+        let keys = Keychain::memory();
+        keys.keep_token(&id.token_account(&bridge.address()), token)
+            .expect("it is kept");
+        let mut settings = Settings::default();
+        settings.machines = vec![RemoteMachine::bridge(id, bridge.address(), Vec::new())];
+        let mut ui = Harness::open_with(
+            name,
+            local.target(),
+            Some(local),
+            Machines {
+                settings,
+                keychain: TestKeychain(keys),
+                ..Machines::default()
+            },
+        );
+        ui.click("session-studio-board");
+        ui.wait_until("the composer", |window, _, _| {
+            is_visible(window, "composer-send")
+        });
+        ui.send("stream");
+        ui.wait_for_session("the streaming turn", |session| session.state().is_busy());
+        Self {
+            session: SessionId::from("board"),
+            ui,
+            remote,
+            bridge,
+            folder,
+            _dir: dir,
+        }
+    }
+
+    /// Shows `components` as the surface "board", by a new `call`.
+    fn show(&self, call: &str, components: &Value) {
+        let messages = [
+            json!({"version": "1.0", "createSurface": {"surfaceId": "board",
+            "catalogId": BASIC_CATALOG, "components": components}}),
+        ];
+        self.stream(StreamPart::Surface(call, "board", &messages));
+    }
+
+    fn stream(&self, part: StreamPart<'_>) {
+        self.remote.stream(&self.session, part);
+    }
+
+    fn reads(&self) -> usize {
+        self.bridge.asked(READ)
+    }
+}
+
+fn control(component: &str) -> SharedString {
+    element_id("board", Part::Control(&Target::new(component)))
+}
+
+/// Whether image `component` shows `part`, one of what a picture draws.
+fn shows(window: &Window, component: &str, part: &'static str) -> bool {
+    let image = ElementId::from(control(component));
+    let mut found = window.find_all(part).into_iter();
+    found.any(|element| element.path().contains(&image))
+}
+
+/// A board reads the picture of the item the reader opens, not all 30, and
+/// again once a call shows the board anew, as the file may have changed. A
+/// picture on the web stays a link, though it is in sight.
+#[test]
+fn a_board_reads_the_picture_that_is_opened() {
+    let mut board = Board::open("surface-pictures-board");
+    let mut components = vec![
+        json!({"id": "web", "component": "Image", "url": "https://example.com/web.png"}),
+        json!({"id": "root", "component": "Column", "children":
+            std::iter::once("web".to_owned())
+                .chain((0..30).map(|n| format!("item{n}")))
+                .collect::<Vec<_>>()}),
+    ];
+    for n in 0..30 {
+        std::fs::write(board.folder.join(format!("{n}.png")), png(64, 32 + n, RED))
+            .expect("write the picture");
+        components.extend([
+            json!({"id": format!("item{n}"), "component": "Collapsible",
+                "@catalogId": RHO_CATALOG, "title": format!("Item {n}"),
+                "content": format!("shot{n}")}),
+            json!({"id": format!("shot{n}"), "component": "Image",
+                "url": format!("{n}.png"), "variant": "largeFeature"}),
+        ]);
+    }
+    let components = Value::from(components);
+    board.show("ask", &components);
+    board.ui.wait_until("the board", |window, _, _| {
+        is_visible(window, control("item29"))
+    });
+    board.ui.settle();
+    assert_eq!(board.reads(), 0, "nothing is open");
+
+    board
+        .ui
+        .act(|window, cx| window.click(control("item29"), cx));
+    board.ui.wait_until("its picture", |window, _, _| {
+        shows(window, "shot29", "picture")
+    });
+    board.ui.settle();
+    assert_eq!(board.reads(), 1, "only the open one's");
+
+    let blue = png(64, 32, BLUE);
+    std::fs::write(board.folder.join("29.png"), &blue).expect("write it again");
+    board.show("again", &components);
+    board.ui.poll(
+        WAIT,
+        "the new picture",
+        |ui| {
+            ui.frame();
+            ui.cx.update(|cx| crate::decoded::test::holds(&blue, cx))
+        },
+        Harness::labels_seen,
+    );
+    assert_eq!(board.reads(), 2);
+}
+
+/// An image keeps its height whether its file isn't there, is or is being
+/// read, or what the reader looks at moves. A file the turn wrote shows once
+/// the turn ends, and opens in the lightbox with the keyboard.
+#[test]
+fn an_image_keeps_its_height_whatever_comes_of_its_file() {
+    let mut board = Board::open("surface-pictures-states");
+    let components = json!([
+        {"id": "root", "component": "Image", "url": "shot.png", "variant": "largeFeature"}
+    ]);
+    board.show("ask", &components);
+    board.ui.wait_until("that it isn't there", |window, _, _| {
+        shows(window, "root", "picture-failed")
+    });
+    let missing = board.ui.bounds_of(control("root")).size;
+
+    std::fs::write(board.folder.join("shot.png"), png(800, 100, RED)).expect("write the picture");
+    board.stream(StreamPart::Done("Done."));
+    board.ui.wait_until("the picture", |window, _, _| {
+        shows(window, "root", "picture")
+    });
+    assert_eq!(board.ui.bounds_of(control("root")).size, missing);
+    board.ui.act(|window, cx| {
+        for _ in 0..200 {
+            if window.within(control("root")).find("picture").focused() == Some(true) {
+                return window.press("enter", cx);
+            }
+            window.press("tab", cx);
+        }
+        panic!("Tab never reaches the picture");
+    });
+    board.ui.wait_until("the lightbox", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
+    board.ui.act(|window, cx| window.press("escape", cx));
+    board.ui.cx.advance_clock(Duration::from_secs(1));
+
+    board.ui.send("stream");
+    board
+        .ui
+        .wait_for_session("the next turn", |session| session.state().is_busy());
+    board.bridge.swallow(READ);
+    board.show("again", &components);
+    board.ui.wait_until("it is read again", |window, _, _| {
+        shows(window, "root", "picture-loading")
+    });
+    assert_eq!(board.ui.bounds_of(control("root")).size, missing);
+}
