@@ -39,6 +39,7 @@ mod prompts;
 mod providers;
 mod rho;
 mod settle;
+mod shared_setup;
 mod skills;
 mod source_control;
 mod theme_picker;
@@ -106,6 +107,7 @@ use narrow::{Front, Narrow};
 pub(crate) use providers::wizard;
 use providers::ProvidersFields;
 use rho::RhoFields;
+use shared_setup::SharedSetupFields;
 use skills::SkillsFields;
 pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
@@ -335,6 +337,7 @@ struct SettingsView {
     agents: AgentsFields,
     skills: SkillsFields,
     sync: SyncFields,
+    shared_setup: SharedSetupFields,
     /// Each machine's rho, for About.
     installs: Entity<Installs>,
     /// rho-ui's and every Rho's updates, for About.
@@ -408,6 +411,7 @@ impl SettingsView {
             triggers: TriggersFields::new(triggers, sidebar.clone(), workspaces, open_session, cx),
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
+            shared_setup: SharedSetupFields::new(&machines, &rho_settings, cx),
             providers: ProvidersFields::new(&machines, auths, &panel, cx),
             worktrees: WorktreesFields::new(&machines, worktrees, sidebar, window, cx),
             rho: RhoFields::new(&machines, rho_settings, window, cx),
@@ -1145,6 +1149,7 @@ const APP_PAGES: usize = 5;
 // Where these pages are among those `render` lists: SettingsState indexes
 // pages in declaration order, including hidden pages.
 const MACHINES_PAGE: usize = 2;
+const EXPERIMENTAL_PAGE: usize = APP_PAGES - 1;
 const PROVIDERS_PAGE: usize = APP_PAGES + 1;
 const WORKTREES_PAGE: usize = APP_PAGES + 3;
 
@@ -1166,7 +1171,7 @@ impl Render for SettingsView {
         let agents = self.agents_page(cx);
         let about = about::about_page(&self.machine_list, &self.installs, &self.updates, cx);
         let finish = |page: Destination| page.finish(front, &self.panel);
-        let experimental = front.page(experimental::page(front));
+        let experimental = self.experimental_page(front, cx);
         let app: [_; APP_PAGES] = [
             appearance,
             notifications,

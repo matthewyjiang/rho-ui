@@ -18,6 +18,9 @@ use super::{Change, SessionSettings};
 use crate::confirm::{Confirmation, Stakes};
 use crate::design::TOOL;
 
+/// What Bypass allows, as every question before it says.
+pub(crate) const BYPASS_ALLOWS: &str = "Nothing will ask you before a command runs.";
+
 /// A runtime that refused a session for its mode, and runs in Bypass alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct NeedsBypass {
@@ -80,11 +83,11 @@ impl NeedsBypass {
         let (name, from) = (self.runtime.name(), self.from.label());
         let consequence = match asker {
             Asker::Draft => format!(
-                "Nothing will ask you before a command runs. Only this new session changes, \
+                "{BYPASS_ALLOWS} Only this new session changes, \
                  from {from} to Bypass, and it stays in Bypass if you go back to a Rho model."
             ),
             Asker::Session => format!(
-                "Nothing will ask you before a command runs. Only this session changes, from \
+                "{BYPASS_ALLOWS} Only this session changes, from \
                  {from} to Bypass, and for good: {name} runs in no other mode, and the session \
                  can't switch back to Rho."
             ),

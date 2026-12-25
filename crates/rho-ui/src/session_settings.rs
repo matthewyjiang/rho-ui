@@ -97,7 +97,7 @@ use crate::previews;
 use crate::rho_settings::{LeadsRunOn, Loaded, Model, RhoSettings};
 use crate::settings::Settings;
 use crate::view_focus::leave_field_on_press;
-pub(crate) use bypass::{Asker, NeedsBypass};
+pub(crate) use bypass::{Asker, NeedsBypass, BYPASS_ALLOWS};
 use bypass::{ModelSwitch, Unswitched};
 use changes::{Answer, Changes, Whose};
 pub(crate) use groups::ModelGroups;

@@ -174,6 +174,11 @@ pub enum Answers {
     /// The writes of one hook, of the MCP servers and of a table of
     /// `config.toml`, made and answered once released, as over a slow link.
     EntryWrites,
+    /// `rho/shared/get`, read and answered once released, as over a slow
+    /// link: whether the machine syncs isn't known meanwhile.
+    SharedReads,
+    /// `rho/shared/stop`, carried out once released, as over a slow link.
+    SharedStops,
     /// The answers to `rho/skills/delete`, whose skill is already gone.
     SkillDeletes,
     /// `rho/model/list`, read and answered once released, as when a

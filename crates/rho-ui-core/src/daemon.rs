@@ -122,6 +122,7 @@ mod reports;
 mod runtime_sign_in;
 mod search;
 mod seen;
+mod shared_setup;
 mod skills;
 mod sync_secrets;
 mod tool_output;
@@ -164,6 +165,7 @@ pub use pull_requests::PullRequestError;
 pub use push::PushError;
 pub use reports::{Report, ReportError};
 pub use search::{Excerpt, ExcerptRole, Location, SearchHit, SearchPage};
+pub use shared_setup::{Refusal, Stopped};
 pub use tool_output::OutputError;
 pub use tree::{RewindPreview, TreeError};
 pub use worktrees::{FolderSizes, ReportedWorktree};
@@ -928,6 +930,11 @@ pub enum DaemonEvent {
     /// take did, as a sign-in does. Sent once [`Daemon::agent_settings`]
     /// has read them; apply it with [`AgentSettings::apply`].
     AgentSettingsChanged(AgentSettingsChanged),
+    /// What [`Daemon::shared_setup`] answers changed: a setting of the
+    /// machine, what it shares, or with which machines. Sent once it was
+    /// read; read it again. An edit of `config.toml` by hand counts from when
+    /// anything next has Rho read the file.
+    SharedSetupChanged,
     /// What the user must do to finish a login [`Daemon::login`] started:
     /// open a page, and for a device code enter the code there.
     LoginPrompt {
@@ -1055,6 +1062,9 @@ impl DaemonEvents {
                     return Some(DaemonEvent::AgentSettingsChanged(AgentSettingsChanged(
                         Changed::Models(models),
                     )));
+                }
+                DaemonNotification::SharedChanged(_) => {
+                    return Some(DaemonEvent::SharedSetupChanged);
                 }
                 DaemonNotification::LoginPrompt(prompt) => {
                     return Some(DaemonEvent::LoginPrompt {
