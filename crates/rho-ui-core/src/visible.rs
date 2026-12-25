@@ -1,5 +1,7 @@
 //! Text a person must see all of before they allow it.
 
+use std::path::{Path, PathBuf};
+
 /// `text` with each character that shows nothing, or changes how others are
 /// shown, written as its code, such as `\u{202e}`, as rho's terminal UI does.
 /// Line breaks and tabs stay, and so do the joiners (U+200C and U+200D)
@@ -16,8 +18,8 @@ pub(crate) fn visible(text: &str) -> String {
                 .iter()
                 .all(|side| side.is_some_and(|side| !side.is_ascii() && !hides(side)));
         match c {
-            '\r' if next == Some('\n') => {}
             '\n' | '\t' => shown.push(c),
+            '\r' if next == Some('\n') => shown.push(c),
             c if hides(c) && !joins => shown.extend(c.escape_unicode()),
             c => shown.push(c),
         }
@@ -29,7 +31,16 @@ pub(crate) fn visible(text: &str) -> String {
 /// [`visible`] on one line, so what it holds can't look like a line of the
 /// app's or of rho's.
 pub(crate) fn visible_line(text: &str) -> String {
-    visible(text).replace('\n', r"\n").replace('\t', r"\t")
+    visible(text)
+        .replace('\r', r"\r")
+        .replace('\n', r"\n")
+        .replace('\t', r"\t")
+}
+
+/// `path` as [`visible_line`] shows it; one that isn't UTF-8 as it is.
+pub(crate) fn visible_path(path: &Path) -> PathBuf {
+    path.to_str()
+        .map_or_else(|| path.to_owned(), |path| visible_line(path).into())
 }
 
 /// Whether `c` shows nothing itself, or changes how others are shown: the
