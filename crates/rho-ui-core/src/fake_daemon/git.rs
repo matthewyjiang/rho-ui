@@ -190,7 +190,7 @@ fn patch(top: &Path) -> Result<Vec<u8>, String> {
 
 /// The whole files of `patch` within `limit` bytes, and whether any were
 /// left out.
-fn cut(mut patch: Vec<u8>, limit: usize) -> (Vec<u8>, bool) {
+pub(super) fn cut(mut patch: Vec<u8>, limit: usize) -> (Vec<u8>, bool) {
     if patch.len() <= limit {
         return (patch, false);
     }

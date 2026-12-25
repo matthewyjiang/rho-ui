@@ -13,17 +13,17 @@ const PART: &str = "//";
 
 /// The files one patch changes.
 #[derive(Clone)]
-pub(super) struct Group {
+pub(in crate::right_panel) struct Group {
     /// The heading over the files: no other group's in the list, and the
     /// same from one read to the next. `None` for a list's only group, which
     /// then has no heading.
-    pub(super) name: Option<SharedString>,
+    pub(in crate::right_panel) name: Option<SharedString>,
     /// The folder their paths are from, the top of their repository.
-    pub(super) top: PathBuf,
+    pub(in crate::right_panel) top: PathBuf,
     /// The files, each at its [`key`].
-    pub(super) files: Vec<DiffFile>,
+    pub(in crate::right_panel) files: Vec<DiffFile>,
     /// What to say under the heading, as why its files couldn't be read.
-    pub(super) note: Option<SharedString>,
+    pub(in crate::right_panel) note: Option<SharedString>,
 }
 
 impl Group {
@@ -34,7 +34,7 @@ impl Group {
     /// # Errors
     ///
     /// Fails, in words for people, if it isn't a patch.
-    pub(super) fn parse(
+    pub(in crate::right_panel) fn parse(
         name: Option<SharedString>,
         top: PathBuf,
         patch: &[u8],

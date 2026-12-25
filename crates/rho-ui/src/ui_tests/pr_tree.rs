@@ -427,6 +427,13 @@ fn links_lead_to_parts(ui: &mut Harness) {
         ("a resolved thread's comment", "#t2", "pull-request-post-t2"),
         ("an open thread's comment", "#t1", "pull-request-post-t1"),
         ("a check", "/checks?check_run_id=7", "pull-request-check-0"),
+        ("its changes", "/files", "pull-request-changes"),
+        ("an open thread's comment", "#t1", "pull-request-post-t1"),
+        (
+            "its changes' new page",
+            "/changes?w=1",
+            "pull-request-changes",
+        ),
     ] {
         open_link(ui, &format!("acme/widgets/pull/12{part}"));
         ui.wait_until(what, |window, _, _| is_visible(window, shows));
@@ -526,8 +533,8 @@ fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
     links_lead_to_parts(&mut ui);
     assert_eq!(*ui.handed.borrow(), []);
     for (what, path) in [
-        ("another page of a worker's", "widgets/pull/3/files"),
-        ("its changes' new page", "widgets/pull/3/changes"),
+        ("another page of a worker's", "widgets/pull/3/commits"),
+        ("a line of its changes", "widgets/pull/3/files#diff-ab12R7"),
         ("another repository's", "tools/pull/3"),
         ("one nobody has", "widgets/pull/99"),
     ] {

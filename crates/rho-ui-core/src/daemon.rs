@@ -639,6 +639,12 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::Forges)
     }
 
+    /// Whether it reads what a pull request changes
+    /// ([`crate::Host::pull_request_changes`]; `forge_diff`).
+    pub fn reads_changes(&self) -> bool {
+        self.features.contains(&DaemonFeature::ForgeDiff)
+    }
+
     /// Whether it updates the rho it runs from, for a person's frontend
     /// (`daemon_update`, rho 3.11 on).
     pub fn updates_rho(&self) -> bool {

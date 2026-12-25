@@ -24,9 +24,11 @@ use gpui_kit::{
     Window,
 };
 
-use self::{
-    read::{read, Found, PATCH_LIMIT},
-    view::{line_counts, lines_changed, ChangesView},
+use self::read::{read, Found};
+pub(super) use self::{
+    group::Group,
+    read::PATCH_LIMIT,
+    view::{line_counts, lines_changed, AtFile, ChangesView, LineGone},
 };
 use super::{failed_read, links::TabLinks, message, message_with_action, RefreshAt};
 use crate::{

@@ -3,7 +3,7 @@
 
 use rho_ui_core::{GhTokenSource, PullRequestActionKind};
 
-use super::*;
+use super::{select_past_view::clicks_at, *};
 use crate::desktop::Handed;
 
 /// A PR offers only what its forge can do, and doing it waits for no list
@@ -42,7 +42,8 @@ fn a_pr_offers_what_its_forge_can_do_and_needs_no_list_to_do_it() {
 }
 
 /// What a forge leaves out of a PR is not shown, rather than as zeros or a
-/// bare "@", nor offered to copy. Its size opens its changes on GitHub.
+/// bare "@", nor offered to copy. Its size opens its changes
+/// on GitHub, with a modifier held.
 #[test]
 fn a_pr_shows_only_what_its_forge_told() {
     const PARTS: [&str; 2] = ["pull-request-author", "pull-request-size"];
@@ -77,7 +78,8 @@ fn a_pr_shows_only_what_its_forge_told() {
         PARTS.iter().all(|&part| is_visible(window, part))
     });
     ui.shot("told");
-    ui.click("pull-request-size");
+    let size = ui.bounds_of("pull-request-size").center();
+    clicks_at(&mut ui, size, Modifiers::control(), 1);
     let changes = "https://github.com/acme/widgets/pull/12/files".to_owned();
     assert_eq!(ui.handed.take(), [Handed::Page(changes)]);
     click_pr_menu_item(&mut ui, "Copy branch fix/login");

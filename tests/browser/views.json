@@ -7,6 +7,7 @@
   "pull-requests-menu": { "from": "checks-pull-requests", "open": ["pr-more"], "shows": "popup-menu" },
   "pull-request": { "from": "checks-pull-requests", "open": ["pr-github.com/acme/widgets#12"], "shows": "pull-request-check-0" },
   "pull-request-conversation": { "from": "pull-request", "open": ["Conversation"], "shows": "pull-request-post-r1" },
+  "pull-request-changes": { "from": "pull-request-conversation", "open": ["Pull request changes"], "shows": "pull-request-files" },
   "pull-request-menu": { "from": "pull-request-conversation", "open": ["pull-request-more"], "shows": "popup-menu" },
   "child-sessions": { "from": "checks-agents", "open": ["agents-item-local-counts", "config-panel", "config-scope-started"], "shows": "config-started-source" },
   "child-override": { "from": "child-sessions", "open": ["config-started-reasoning-high"], "shows": "config-started-inherit" },

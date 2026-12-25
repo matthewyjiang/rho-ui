@@ -98,6 +98,8 @@ use self::links::TabLinks;
 use self::note::{Note, NoteSurface};
 pub(crate) use self::pull_request::bind_pull_request_keys;
 use self::pull_request::PullRequestSurface;
+#[cfg(test)]
+pub(crate) use self::pull_request::SeenChanges;
 use self::tabs::{Tab, TabKey, TabSet};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use self::terminal::add_symbols_font;
@@ -1711,6 +1713,16 @@ impl RightPanel {
     pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
         self.set()?.tabs.iter().find_map(|tab| match tab {
             Tab::Diff(diff) => Some(diff.read(cx).place(cx)),
+            _ => None,
+        })
+    }
+
+    /// What the Changes tab of the pull request on screen shows, for UI
+    /// tests.
+    #[cfg(test)]
+    pub(crate) fn pr_changes(&self, cx: &App) -> Option<SeenChanges> {
+        self.set()?.tabs.iter().find_map(|tab| match tab {
+            Tab::PullRequest { view, .. } => view.read(cx).seen_changes(cx),
             _ => None,
         })
     }
