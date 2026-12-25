@@ -22,6 +22,9 @@ pub enum Answers {
     /// `rho/auth/list`, read as it is asked but answered once released, as
     /// an answer comes late over a stalled link.
     AuthLists,
+    /// `rho/auth/key`, checked and saved once released, as by a provider
+    /// slow to check it.
+    AuthKeys,
     /// `rho/session/attach`, followed once released, as on a slow link:
     /// its replay holds what the session published meanwhile.
     Attaches,

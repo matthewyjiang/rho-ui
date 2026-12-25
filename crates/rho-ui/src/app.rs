@@ -784,7 +784,7 @@ impl RhoApp {
             Self::follow_sidebar(&sidebar, window, cx);
         let installs_subscription = Self::follow_installs(&installs, window, cx);
         let machines_subscription = follow_machines(&machines, window, cx);
-        let auths = cx.new(|_| Auths::default());
+        let auths = cx.new(Auths::new);
         crate::machines::Setups::start_with_app(&machines, &rho_settings, &auths, db, cx);
         let (onboarding, onboarding_subscriptions) =
             Self::follow_onboarding(&rho_settings, &auths, &installs, &machines, window, cx);
@@ -1628,6 +1628,46 @@ impl RhoApp {
         self.sessions.iter().find(|open| open.id == *id)
     }
 
+    /// `session`'s daemon stopped sending its updates, for `reason`.
+    fn session_detached(
+        &mut self,
+        session: &SessionKey,
+        reason: Detached,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(open) = self.opened(session) {
+            open.view.update(cx, SessionView::detached);
+        } else if let Some(draft) = self.draft_with(session, cx) {
+            draft.update(cx, |draft, _| draft.detached());
+        } else if let Some(held) = self
+            .connection_mut(&session.machine)
+            .and_then(|connection| connection.starting_mut(&session.id))
+        {
+            held.detached();
+        }
+        match reason {
+            // Unless the app let it go meanwhile.
+            Detached::Behind
+                if self
+                    .opened(session)
+                    .is_some_and(|open| open.let_go.is_none()) =>
+            {
+                self.reattach(session, window, cx);
+            }
+            Detached::Behind | Detached::Unknown => {}
+            Detached::Deleted => self.session_deleted(session, window, cx),
+            // A daemon that says how it ends says so next.
+            Detached::Restarting => self.expect_restart(&session.machine),
+            Detached::Stopping => self.daemon_stopping(&session.machine, cx),
+            Detached::Unloaded => {
+                if let Some(open) = self.opened(session) {
+                    open.view.update(cx, SessionView::unload);
+                }
+            }
+        }
+    }
+
     fn route_event(
         &mut self,
         machine: &MachineId,
@@ -1681,37 +1721,7 @@ impl RhoApp {
                 }
             }
             DaemonEvent::Detached { session, reason } => {
-                let session = key(session);
-                if let Some(open) = self.opened(&session) {
-                    open.view.update(cx, SessionView::detached);
-                } else if let Some(draft) = self.draft_with(&session, cx) {
-                    draft.update(cx, |draft, _| draft.detached());
-                } else if let Some(held) = self
-                    .connection_mut(machine)
-                    .and_then(|connection| connection.starting_mut(&session.id))
-                {
-                    held.detached();
-                }
-                match reason {
-                    // Unless the app let it go meanwhile.
-                    Detached::Behind
-                        if self
-                            .opened(&session)
-                            .is_some_and(|open| open.let_go.is_none()) =>
-                    {
-                        self.reattach(&session, window, cx);
-                    }
-                    Detached::Behind | Detached::Unknown => {}
-                    Detached::Deleted => self.session_deleted(&session, window, cx),
-                    // A daemon that says how it ends says so next.
-                    Detached::Restarting => self.expect_restart(machine),
-                    Detached::Stopping => self.daemon_stopping(machine, cx),
-                    Detached::Unloaded => {
-                        if let Some(open) = self.opened(&session) {
-                            open.view.update(cx, SessionView::unload);
-                        }
-                    }
-                }
+                self.session_detached(&key(session), reason, window, cx);
             }
             DaemonEvent::AgentSettingsChanged(changed) => {
                 self.invalidate_limits(machine, cx);
@@ -1733,9 +1743,13 @@ impl RhoApp {
                     auths.login_prompt(machine, login, prompt, cx);
                 });
             }
-            DaemonEvent::LoginFinished { login, outcome } => {
+            DaemonEvent::LoginFinished {
+                login,
+                outcome,
+                refreshed,
+            } => {
                 self.auths.update(cx, |auths, cx| {
-                    auths.login_finished(machine, &login, outcome, cx);
+                    auths.login_finished(machine, login, outcome, &refreshed, cx);
                 });
             }
             DaemonEvent::TriggersChanged(list) => self

@@ -24,11 +24,12 @@ use gpui_kit::{
     div, AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{AuthKind, AuthStatus, AuthSummary, LoginPrompt};
+use rho_ui_core::{is_aws_login, AuthKind, AuthStatus, AuthSummary, BedrockSetup, LoginPrompt};
 
 use crate::design::{ghost_on_secondary, space, TOOL};
 use crate::{
-    auths::{login_page, opens_in_browser, Auths, Note},
+    auths::{login_page, opens_in_browser, Auths, AwsSignIns, Note},
+    bedrock_form::{asks_region, BedrockForm},
     machines::MachineId,
     view_focus::guard_secret,
     workspaces,
@@ -52,12 +53,14 @@ pub(crate) fn key_box(
 
 /// Saves the key in `key` for `auth` on `machine`, and empties the box;
 /// unless the box is empty, or a request for `auth` is on its way, which
-/// leaves the box as it is and says why.
+/// leaves the box as it is and says why. `setup` is what a Bedrock key's
+/// sets first.
 pub(crate) fn save_key(
     auths: &Entity<Auths>,
     machine: &MachineId,
     auth: &str,
     key: &Entity<InputState>,
+    setup: Option<BedrockSetup>,
     window: &mut Window,
     cx: &mut App,
 ) -> Result<(), &'static str> {
@@ -70,13 +73,17 @@ pub(crate) fn save_key(
         return Err("A sign-in to this provider is under way. Try again.");
     }
     key.update(cx, |key, cx| key.set_value("", window, cx));
-    auths.update(cx, |auths, cx| auths.save_key(machine, auth, text, cx));
+    auths.update(cx, |auths, cx| {
+        auths.save_key(machine, auth, text, setup, cx);
+    });
     Ok(())
 }
 
 /// The controls that sign `profile` in on `machine`, by its kind: `key`
 /// and Save for an API key, or Sign in for a login, which gives way to
-/// the login's page and code while it waits. `ids` starts each element's
+/// the login's page and code while it waits. A Bedrock profile's come with
+/// its region ([`BedrockForm`]), and with a key box of their own; its login
+/// that may have expired has Sign in again. `ids` starts each element's
 /// ID, so two places that show one profile tell theirs apart. They take
 /// `size`: a Settings page's, or the sign-in card's.
 pub(crate) fn controls(
@@ -88,6 +95,16 @@ pub(crate) fn controls(
     size: Size,
     cx: &App,
 ) -> AnyElement {
+    if asks_region(profile) {
+        return BedrockForm {
+            ids: ids.to_owned().into(),
+            auths: auths.clone(),
+            machine: machine.clone(),
+            profile: profile.clone(),
+            size,
+        }
+        .into_any_element();
+    }
     let state = auths.read(cx);
     let busy = state.is_busy(machine, &profile.auth);
     let auth = profile.auth.clone();
@@ -113,33 +130,64 @@ pub(crate) fn controls(
                         .loading(busy)
                         .on_click(move |_, window, cx| {
                             // The disabled button and the empty box say why.
-                            let _ = save_key(&auths, &machine, &auth, &key_state, window, cx);
+                            let _ = save_key(&auths, &machine, &auth, &key_state, None, window, cx);
                         }),
                 )
                 .into_any_element()
         }
-        (AuthKind::Login, _) => match state.login(machine) {
-            Some(login) if login.auth() == Some(profile.auth.as_str()) => {
-                let prompt = login.prompt();
-                let elsewhere = prompt.and_then(|prompt| browser_elsewhere(machine, prompt));
-                login_progress(ids, auths, machine, prompt, elsewhere, size, cx)
-            }
-            other => {
-                let (auths, machine) = (auths.clone(), machine.clone());
-                Button::new(SharedString::from(format!("{ids}-login")))
+        (AuthKind::Login, _) => login_under_way(ids, auths, machine, profile, size, cx)
+            .unwrap_or_else(|| {
+                login_button(ids, auths, machine, profile, cx)
                     .primary()
                     .with_size(size)
-                    .label("Sign in")
-                    // One login at a time per machine.
-                    .disabled(other.is_some())
-                    .on_click(move |_, _, cx| {
-                        auths.update(cx, |auths, cx| auths.login_to(&machine, &auth, cx));
-                    })
                     .into_any_element()
-            }
-        },
+            }),
         _ => gpui_kit::Empty.into_any_element(),
     }
+}
+
+/// The button that starts `profile`'s login on `machine`.
+pub(crate) fn login_button(
+    ids: &str,
+    auths: &Entity<Auths>,
+    machine: &MachineId,
+    profile: &AuthSummary,
+    cx: &App,
+) -> Button {
+    let another = auths.read(cx).login(machine).is_some();
+    let (auths, machine, auth) = (auths.clone(), machine.clone(), profile.auth.clone());
+    Button::new(SharedString::from(format!("{ids}-login")))
+        .label(if profile.status == AuthStatus::SignedIn {
+            "Sign in again"
+        } else {
+            "Sign in"
+        })
+        // One login at a time per machine.
+        .disabled(another)
+        .on_click(move |_, _, cx| {
+            auths.update(cx, |auths, cx| auths.login_to(&machine, &auth, None, cx));
+        })
+}
+
+/// [`login_progress`] of `profile`'s login, while it is under way on
+/// `machine`.
+pub(crate) fn login_under_way(
+    ids: &str,
+    auths: &Entity<Auths>,
+    machine: &MachineId,
+    profile: &AuthSummary,
+    size: Size,
+    cx: &App,
+) -> Option<AnyElement> {
+    let login = auths.read(cx).login(machine)?;
+    if login.auth() != Some(profile.auth.as_str()) {
+        return None;
+    }
+    let prompt = login.prompt();
+    let elsewhere = prompt.and_then(|prompt| browser_elsewhere(machine, prompt));
+    Some(login_progress(
+        ids, auths, machine, prompt, elsewhere, size, cx,
+    ))
 }
 
 /// Why provider login `prompt`, without a device code, may not finish, for
@@ -361,7 +409,8 @@ impl SignInSlot {
                 move |view, key, event: &InputEvent, window, cx| {
                     if let (InputEvent::PressEnter { .. }, Some(auth)) = (event, auth(view)) {
                         let auth = auth.to_owned();
-                        let _ = save_key(&saved_auths, &saved_machine, &auth, key, window, cx);
+                        let _ =
+                            save_key(&saved_auths, &saved_machine, &auth, key, None, window, cx);
                     }
                 },
             ),
@@ -392,20 +441,33 @@ impl SignInSlot {
     }
 
     /// The card for auth profile `auth`, while it needs the user: signed
-    /// out, or signed in with a key its provider couldn't check, which the
-    /// card says until dismissed, as the key may be wrong.
-    pub(crate) fn card(&self, auth: Option<&str>, cx: &App) -> Option<AnyElement> {
+    /// out, an AWS login not made since a turn failed for want of a sign-in
+    /// at `failed`, or signed in but not checked, which the card says until
+    /// dismissed, as the key or the region may be wrong.
+    pub(crate) fn card(
+        &self,
+        auth: Option<&str>,
+        failed: Option<AwsSignIns>,
+        cx: &App,
+    ) -> Option<AnyElement> {
         let auths = self.auths.read(cx);
         let profile = auths.profile(&self.machine, auth?)?;
         let note = auths.note(&self.machine, &profile.auth).cloned();
         let unchecked = matches!(note, Some(Note::Unchecked(_)));
-        if profile.status != AuthStatus::SignedOut && !unchecked {
+        let expired = is_aws_login(profile) && failed == Some(auths.aws_sign_ins(&self.machine));
+        if profile.status != AuthStatus::SignedOut && !unchecked && !expired {
             return None;
         }
-        let title = if unchecked {
-            format!("Signed in to {} (unchecked)", profile.label)
+        // "AWS login" is no provider's name.
+        let name = if is_aws_login(profile) {
+            "AWS Bedrock"
         } else {
-            format!("Not signed in to {}", profile.label)
+            profile.label.as_str()
+        };
+        let title = if unchecked {
+            format!("Signed in to {name} (unchecked)")
+        } else {
+            format!("Not signed in to {name}")
         };
         let dismiss = unchecked.then(|| {
             let (auths, machine, auth) = (

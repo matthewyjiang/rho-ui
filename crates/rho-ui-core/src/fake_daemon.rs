@@ -427,9 +427,11 @@ use tokio::{
 
 use crate::{
     agent_settings::SettingValue, DaemonTarget, HookTrust, SessionId as UiSessionId, SessionMark,
+    BEDROCK,
 };
 
 mod auth;
+pub mod bedrock;
 mod browser;
 mod cards;
 mod children;
@@ -1176,7 +1178,9 @@ impl FakeDaemon {
     /// If no login is under way.
     pub fn approve_login(&self) {
         let mut state = self.service.lock();
-        state.auth.approve();
+        if state.auth.approve() == bedrock::AWS_LOGIN {
+            state.aws_signed_in();
+        }
         state.signed_in();
     }
 
@@ -2801,7 +2805,12 @@ impl Settings {
         SessionOptions {
             model: ModelOptions {
                 current: self.model.clone(),
-                auth: KEY_AUTH.to_owned(),
+                auth: if self.model.provider == BEDROCK {
+                    bedrock::AWS_LOGIN
+                } else {
+                    KEY_AUTH
+                }
+                .to_owned(),
                 available: self.rho_models(),
             },
             reasoning: Some(ReasoningOptions {
@@ -4494,6 +4503,7 @@ struct State {
     /// Where its machine has Claude Code's adapter.
     claude_adapter: ClaudeAdapter,
     agent_logins: runtime_logins::FakeAgentLogins,
+    bedrock: bedrock::FakeBedrock,
     /// Whether it takes a runtime for the sessions a session starts.
     started_runtimes: StartedRuntimes,
     started_inheritance: StartedInheritance,
@@ -4763,6 +4773,7 @@ impl State {
             asked_mode: None,
             claude_adapter: script.claude_code.adapter(),
             agent_logins: runtime_logins::FakeAgentLogins::default(),
+            bedrock: bedrock::FakeBedrock::default(),
             started_runtimes: script.started_runtimes,
             started_inheritance: script.started_inheritance,
             runtime_lists: 0,

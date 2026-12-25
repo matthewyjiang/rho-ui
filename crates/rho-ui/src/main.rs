@@ -25,6 +25,7 @@ mod attention;
 mod auths;
 mod background;
 mod badge;
+mod bedrock_form;
 mod brand;
 mod cloning;
 mod code_spans;

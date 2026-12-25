@@ -42,15 +42,16 @@ use rho_protocol::{
     ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork, DetachReason,
     ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession, IdempotencyKey,
     IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
-    ModelListParams, Notifications, ParseError, RemoteSessionSummary, ReplayWindow, RestartParams,
-    SessionAddress, SessionAnswerParams, SessionAttachParams, SessionAttachQuery,
-    SessionBackgroundEndedParams, SessionBackgroundEndedResponse, SessionBackgroundStopParams,
-    SessionCancelParams, SessionChange, SessionConfigureParams, SessionDeleteParams,
-    SessionDetachParams, SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams,
-    SessionNewQuery, SessionObserveParams, SessionObserveQuery, SessionOwnedParams,
-    SessionPromptParams, SessionRenameParams, SessionStartedInheritParams, SessionSteerParams,
-    SessionSteerQuery, SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel,
-    SignIn, StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
+    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
+    SessionAttachQuery, SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
+    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
+    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
+    SessionObserveQuery, SessionOwnedParams, SessionPromptParams, SessionRenameParams,
+    SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -88,6 +89,7 @@ use crate::{
 
 mod agents;
 mod auth;
+mod bedrock;
 mod browser;
 mod cliproxyapi;
 mod commands;
@@ -133,10 +135,11 @@ mod usage;
 mod worktrees;
 
 pub use agents::AgentError;
+pub use bedrock::{is_aws_login, BedrockEntry, BedrockSetup, BEDROCK};
 use browser::SharedRoutes;
 pub use browser::{BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched};
 pub use cliproxyapi::ProxySetupError;
-pub use config_files::{HooksFileRead, TableRead};
+pub use config_files::{HooksFileRead, ProviderChange, TableRead};
 pub use devices::{DeviceError, KeyThere, PairedDevice};
 pub use forges::ForgeEditError;
 pub use history::HistoryError;
@@ -957,6 +960,8 @@ pub enum DaemonEvent {
         login: LoginId,
         /// Whether it succeeded, failed (and why) or was cancelled.
         outcome: LoginOutcome,
+        /// The provider's model lists the daemon then fetched.
+        refreshed: Vec<ModelListRefresh>,
     },
     /// The machine's triggers, by name, after any of them changed: sent
     /// once [`Daemon::triggers`] has read them.
@@ -1083,6 +1088,7 @@ impl DaemonEvents {
                     return Some(DaemonEvent::LoginFinished {
                         login: finished.login,
                         outcome: finished.outcome,
+                        refreshed: finished.refreshed,
                     });
                 }
                 DaemonNotification::TriggersChanged(list) => {

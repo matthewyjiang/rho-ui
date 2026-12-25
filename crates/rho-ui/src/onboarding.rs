@@ -28,13 +28,14 @@ use rho_ui_core::agent_settings::{
     ListedModels, ModelSelection, SettingChange, SettingKey, SettingValue,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, Daemon, DaemonError, ModelRef, PermissionMode, Runtime, RuntimeInfo,
-    RuntimeSignInState, CONVERSATION_MODEL,
+    AuthKind, AuthStatus, BedrockSetup, Daemon, DaemonError, ModelRef, PermissionMode, Runtime,
+    RuntimeInfo, RuntimeSignInState, CONVERSATION_MODEL,
 };
 
 use crate::agent_sign_in::{AgentSignIn, Over};
 use crate::auths::agents::asks_freely;
 use crate::auths::{Auths, AuthsEvent, LoginOf, Profiles, Providers};
+use crate::bedrock_form::AwsFields;
 use crate::experimental;
 use crate::machines::{self, DaemonAction, MachineId, MachineStatus, Machines};
 use crate::previews;
@@ -77,11 +78,13 @@ struct Under {
     /// A server's address: rho's own when it first shows, then what the
     /// user typed.
     address: Entity<InputState>,
+    /// Bedrock's region and profile.
+    aws: Entity<AwsFields>,
     /// The sign-in of an agent while its step shows, which going stops.
     agent_sign_in: Option<(Entity<AgentSignIn>, Subscription)>,
     /// What it waits on: its model's write, or a server's connect.
     task: Task<()>,
-    _enter: [Subscription; 2],
+    _enter: [Subscription; 4],
 }
 
 /// Asked of [`crate::app::RhoApp`].
@@ -316,6 +319,11 @@ impl Onboarding {
     /// `machine`'s address box.
     pub(crate) fn address(&self, machine: &MachineId) -> Option<&Entity<InputState>> {
         self.under(machine).map(|under| &under.address)
+    }
+
+    /// `machine`'s boxes for Bedrock's region and profile.
+    pub(crate) fn aws(&self, machine: &MachineId) -> Option<&Entity<AwsFields>> {
+        self.under(machine).map(|under| &under.aws)
     }
 
     /// The sign-in of an agent at `machine`'s step for it.
@@ -625,7 +633,12 @@ impl Onboarding {
     ) {
         let key = key_box("API key", window, cx);
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Address"));
-        let enter = [&key, &address].map(|input| {
+        let aws = cx.new(|cx| AwsFields::new(&self.auths, &machine, window, cx));
+        let AwsFields {
+            region, profile, ..
+        } = aws.read(cx);
+        let (region, profile) = (region.clone(), profile.clone());
+        let enter = [&key, &address, &region, &profile].map(|input| {
             let entered = machine.clone();
             cx.subscribe_in(input, window, move |this, _, event, window, cx| {
                 if let InputEvent::PressEnter { .. } = event {
@@ -640,6 +653,7 @@ impl Onboarding {
             reopened,
             key,
             address,
+            aws,
             agent_sign_in: None,
             task: Task::ready(()),
             _enter: enter,
@@ -721,6 +735,10 @@ impl Onboarding {
                     under.address.read(cx).focus_handle(cx).focus(window, cx);
                 } else if is.is_some() && was.is_none() {
                     under.key.read(cx).focus_handle(cx).focus(window, cx);
+                } else if journey.step().asks_aws_login() && !under.journey.step().asks_aws_login()
+                {
+                    let region = under.aws.read(cx).region.clone();
+                    region.focus_handle(cx).focus(window, cx);
                 }
                 // Left, or now for another profile.
                 if was.is_some() && was != is {
@@ -801,15 +819,23 @@ impl Onboarding {
                 let Some(key) = self.key(machine).cloned() else {
                     return;
                 };
-                if let Err(why) = save_key(&self.auths, machine, &auth, &key, window, cx) {
+                let saved = self.setup(machine, AuthKind::ApiKey, cx).and_then(|setup| {
+                    save_key(&self.auths, machine, &auth, &key, setup, window, cx)
+                });
+                if let Err(why) = saved {
                     let answer = Err(why.to_owned());
                     self.send(machine, Event::KeyAnswered { auth, answer }, window, cx);
                 }
             }
-            Effect::StartLogin { auth } => {
-                self.auths
-                    .update(cx, |auths, cx| auths.login_to(machine, &auth, cx));
-            }
+            Effect::StartLogin { auth } => match self.setup(machine, AuthKind::Login, cx) {
+                Ok(setup) => self
+                    .auths
+                    .update(cx, |auths, cx| auths.login_to(machine, &auth, setup, cx)),
+                Err(why) => {
+                    let ended = Err(why.to_owned());
+                    self.send(machine, Event::LoginEnded { auth, ended }, window, cx);
+                }
+            },
             Effect::CancelLogin => {
                 self.auths
                     .update(cx, |auths, cx| auths.cancel_login(machine, cx));
@@ -834,6 +860,26 @@ impl Onboarding {
                 SetupAgents::set(machine, Some(agent), cx);
                 cx.emit(OnboardingEvent::AgentChosen(machine.clone()));
             }
+        }
+    }
+
+    /// What signing in at `machine`'s step, with a credential of `kind`,
+    /// sets first: Bedrock's region and profile, or why it can't.
+    fn setup(
+        &self,
+        machine: &MachineId,
+        kind: AuthKind,
+        cx: &App,
+    ) -> Result<Option<BedrockSetup>, &'static str> {
+        let Some(under) = self.under(machine) else {
+            return Ok(None);
+        };
+        match under.journey.step() {
+            Step::SignIn { method, .. } if method.asks_region() => {
+                let setup = under.aws.read(cx).setup(kind, cx);
+                setup.map(Some).ok_or("Enter a region.")
+            }
+            _ => Ok(None),
         }
     }
 
