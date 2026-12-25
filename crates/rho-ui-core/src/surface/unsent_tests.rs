@@ -96,6 +96,19 @@ impl Followed {
         self.store.write("s", &at(path), value);
     }
 
+    /// Presses the surface's button. Returns the event it sends.
+    fn press(&mut self) -> SurfaceAction {
+        let tree = self.store.tree("s").expect("the surface");
+        let button = tree.root.descendants().find_map(|node| match node {
+            Node::Button(button) => Some(button),
+            _ => None,
+        });
+        let button = button.expect("a button");
+        let action = button.action.as_ref().expect("it sends");
+        let sent = self.store.act("s", &button.target, action).send;
+        sent.expect("an event")
+    }
+
     /// Starts a new store, as an app started later does, with what this one
     /// would save.
     fn close(&mut self) {
@@ -373,15 +386,7 @@ fn a_sent_value_is_kept_no_longer() {
         followed.enter("/a/store", json!(["file"]));
         followed.enter("/a/reason", json!("typed"));
         followed.enter("/note", json!("typed"));
-        let tree = followed.store.tree("s").expect("the surface");
-        let button = tree.root.descendants().find_map(|node| match node {
-            Node::Button(button) => Some(button),
-            _ => None,
-        });
-        let button = button.expect("a button");
-        let action = button.action.as_ref().expect("it sends");
-        let sent = followed.store.act("s", &button.target, action).send;
-        let sent = sent.expect("an event");
+        let sent = followed.press();
         // Until the session took it.
         assert_eq!(followed.kept().len(), 3, "{event}");
         followed.store.taken(&sent);
@@ -399,9 +404,9 @@ fn a_sent_value_is_kept_no_longer() {
         assert_eq!(left.count(), usize::from(holds_note), "{event}");
 
         followed.enter("/note", json!("typed"));
-        let sent = followed.store.act("s", &button.target, action).send;
+        let sent = followed.press();
         followed.enter("/note", json!("typed since"));
-        followed.store.taken(&sent.expect("an event"));
+        followed.store.taken(&sent);
         assert!(followed.kept().contains(&"/note".to_owned()), "{event}");
     }
 }
@@ -443,6 +448,62 @@ fn a_password_is_never_kept() {
         .push(changed(&json!([column("root", &["token"])])));
     followed.reopen();
     assert_eq!(followed.store.entered().count(), 0);
+}
+
+/// What was typed in a password field is one, whatever the surface has
+/// there now: the value can take the place of the list its field is drawn
+/// from, and a replay may not have brought the field yet.
+#[test]
+fn a_password_is_not_kept_where_its_field_is_missing() {
+    let mut followed = Followed::new(made(&json!([
+        column("root", &["rows", "plain"]),
+        {"id": "rows", "component": "List", "children": {"componentId": "token", "path": "/rows"}},
+        {"id": "token", "component": "TextField", "label": "Token",
+            "variant": "obscured", "value": {"@path": "/rows"}},
+        field("plain", "/rows"),
+    ])));
+    followed.call(wrote("/rows", &json!([{}])));
+    followed.enter("/rows", json!("hunter2"));
+    assert_eq!(followed.data(), json!({"rows": "hunter2"}));
+    assert_eq!(followed.store.entered().count(), 0, "its value removed it");
+
+    let mut followed = Followed::new(made(&board()));
+    followed.close();
+    followed.show(0);
+    followed.enter("/token", json!("hunter2"));
+    assert_eq!(followed.store.entered().count(), 0, "not there yet");
+}
+
+/// An app may save at any moment of a send: before the session answers, also
+/// amid the replay after a dropped connection, and once it took the event.
+#[test]
+fn a_password_typed_during_a_send_is_never_kept() {
+    let mut call = made(&json!([
+        column("root", &["store", "token", "send"]),
+        picker("store", "/a/store", STORES),
+        {"id": "token", "component": "TextField", "label": "Token",
+            "variant": "obscured", "value": {"@path": "/token"}},
+        {"id": "send", "component": "Button", "child": "label",
+            "action": {"event": {"name": "answers"}}},
+        text("label", "Send"),
+    ]));
+    call[0]["createSurface"]["sendDataModel"] = json!(true);
+    let mut followed = Followed::new(call);
+    followed.enter("/a/store", json!(["file"]));
+    followed.enter("/token", json!("hunter2"));
+    let sent = followed.press();
+
+    followed.enter("/token", json!("hunter3"));
+    assert_eq!(followed.kept(), ["/a/store"], "before the answer");
+    followed.calls.push(wrote("/a/other", &json!(1)));
+    followed.show(1);
+    followed.enter("/token", json!("hunter4"));
+    assert_eq!(followed.kept(), ["/a/store"], "amid a replay");
+    followed.store.settle();
+    followed.store.taken(&sent);
+    followed.enter("/token", json!("hunter5"));
+    assert_eq!(followed.kept(), Vec::<String>::new(), "after the answer");
+    assert_eq!(followed.data()["token"], "hunter5");
 }
 
 /// What a surface too large to read whole leaves out may be a password

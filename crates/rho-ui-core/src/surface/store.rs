@@ -261,6 +261,7 @@ impl SurfaceStore {
         let Some(processors) = &mut self.processors else {
             return;
         };
+        let before = build::build(&processors.drawn, surface);
         let Some(model) = processors.drawn.surface_mut(surface) else {
             return;
         };
@@ -271,8 +272,13 @@ impl SurfaceStore {
         let tree = build::build(&processors.drawn, surface);
         let agents = build::build(&processors.agent, surface);
         if let Some(agent) = Agent::of(&processors.agent, surface, agents.as_ref()) {
-            self.unsent
-                .enter(surface, binding, value, &agent, tree.as_ref());
+            self.unsent.enter(
+                surface,
+                binding,
+                value,
+                &agent,
+                [before.as_ref(), tree.as_ref()],
+            );
         }
         // Amid a replay, the surface may lack what the other values need.
         if !self.unsettled.contains(surface) {

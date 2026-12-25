@@ -193,18 +193,29 @@ impl Unsent {
 
     /// The user entered `value` at `place`, in place of what they entered
     /// there, in it or around it, so that no two values are for the same part
-    /// of the data. A password isn't kept.
+    /// of the data. `before` is the surface they entered it on, and `after`
+    /// the one with it.
+    ///
+    /// A password isn't kept. The value itself may take its field away, so
+    /// both are asked, and it is kept only if `before` shows what it was
+    /// entered in.
     pub(super) fn enter(
         &mut self,
         surface: &str,
         place: &Pointer,
         value: Value,
         agent: &Agent<'_>,
-        tree: Option<&SurfaceTree>,
+        [before, after]: [Option<&SurfaceTree>; 2],
     ) {
         self.forget(surface, |kept| overlap(place, &kept.entered.place));
-        let controls = tree.and_then(Controls::read);
-        if controls.is_none_or(|controls| controls.has_password_at(place)) {
+        let (Some(before), Some(after)) = (
+            before.and_then(Controls::read),
+            after.and_then(Controls::read),
+        ) else {
+            return;
+        };
+        let has_password = before.has_password_at(place) || after.has_password_at(place);
+        if has_password || before.at(place).next().is_none() {
             return;
         }
         let entered = Entered {
