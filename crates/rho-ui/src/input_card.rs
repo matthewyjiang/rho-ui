@@ -105,9 +105,9 @@ pub(crate) enum Shape {
     Whole,
     /// Its header alone, while the user writes the message.
     Folded,
-    /// In the composer's place: its answers scroll with what it asks
-    /// ([`InputCard::answers_scroll`]), and its
-    /// header names the permission mode and has the way back to the message.
+    /// In the composer's place: its answers may scroll with what it asks
+    /// ([`InputCard::answers_scroll`]), and its header names the
+    /// permission mode and has the way back to the message.
     Alone,
 }
 
@@ -617,7 +617,7 @@ impl InputCard {
     /// card opens alone.
     fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
         let before = std::mem::replace(&mut self.middle_height, height);
-        let alone = matches!(self.shape, Shape::Alone);
+        let answers_scroll = self.answers_scroll(window);
         let last = match &self.body {
             Body::Questions { last_answer, .. } => last_answer.clone(),
             Body::Choices {
@@ -625,14 +625,16 @@ impl InputCard {
                 ..
             }
             | Body::Secret { value: text, .. }
-                if alone =>
+                if answers_scroll =>
             {
                 Some((Control::Text, text.focus_handle(cx)))
             }
             Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
         let shown = last.is_some_and(|(control, focus)| {
-            (alone || height < before) && focus.is_focused(window) && self.middle.reveal(&control)
+            (answers_scroll || height < before)
+                && focus.is_focused(window)
+                && self.middle.reveal(&control)
         });
         if shown {
             cx.notify();
@@ -1200,7 +1202,8 @@ enum Control {
     Choice(SharedString, SharedString),
     /// The box for the user's own answer to a question.
     Other(SharedString),
-    /// The box beside the buttons, in the middle in [`Shape::Alone`].
+    /// The box beside the buttons, in the middle where
+    /// [`InputCard::answers_scroll`].
     Text,
 }
 
