@@ -19,7 +19,7 @@ use gpui_kit::{App, Context, Entity, EntityId, EventEmitter, Image, SharedString
 use rho_ui_core::{
     same_pr,
     session_list::{PrTree, TreePr},
-    BranchLookup, Daemon, DaemonError, ForgePullRequestAction, LinkedPullRequest,
+    BranchLookup, Daemon, DaemonError, ForgeActParams, ForgePullRequestAction, LinkedPullRequest,
     PullRequestDetail, PullRequestError, PullRequestId, PullRequestRead, PullRequestState,
     PullRequestSummary, PullRequestTarget, SessionId, SessionPullRequestShowResponse,
     SessionPullRequests,
@@ -1096,42 +1096,41 @@ impl PullRequests {
         })
     }
 
-    /// Does `action` to PR `id`, the one on screen, through its machine's
+    /// Does `act` to its PR, the one on screen, through its machine's
     /// daemon, which chooses the forge by the PR's host, then has the PR
-    /// read again to show what it did. One that changes the PR's state is
-    /// done once that read lands or fails, on screen or not, so no one acts
-    /// on the state it left behind.
+    /// read again to show what it did, or what moved if it was refused. One
+    /// that changed the PR's state is done once that read lands or fails, on
+    /// screen or not, so no one acts on the state it left behind. A refusal
+    /// is told at once.
     pub(crate) fn act(
         &mut self,
-        id: PullRequestId,
-        action: ForgePullRequestAction,
+        act: ForgeActParams,
         cx: &mut Context<'_, Self>,
     ) -> Task<Result<(), SharedString>> {
         let Some(mut shown) = self.shown.clone() else {
             return Task::ready(Err("No pull request is on screen.".into()));
         };
-        let comments = matches!(action, ForgePullRequestAction::Comment { .. });
+        let comments = matches!(act.action, ForgePullRequestAction::Comment { .. });
         let host = self.workspaces.read(cx).forges(&shown.session.machine);
         cx.spawn(async move |this, cx| {
             let host = host.map_err(|why| SharedString::from(why.to_string()))?;
-            host.act_on_pull_request(id.clone(), action)
-                .await
-                .map_err(|why| SharedString::from(why.to_string()))?;
+            let acted = host.act_on_pull_request(&act).await;
+            let acted = acted.map_err(|why| SharedString::from(why.to_string()));
             let read = this.update(cx, |this, cx| {
                 // Its branch may have moved on, and left it to its link.
-                if let Some(target) = this.target(&shown.session, &id) {
+                if let Some(target) = this.target(&shown.session, &act.pull_request) {
                     shown.which = target.which();
                 }
                 this.read_again(shown, cx)
             });
-            let Ok(read) = read else { return Ok(()) };
-            if comments {
+            let Ok(read) = read else { return acted };
+            if comments || acted.is_err() {
                 read.detach();
             } else {
                 // Why it couldn't be read shows on the PR.
                 let _ = read.await;
             }
-            Ok(())
+            acted
         })
     }
 

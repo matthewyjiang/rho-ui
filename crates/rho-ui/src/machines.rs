@@ -377,6 +377,15 @@ pub(crate) const THIS_MACHINE: &str = if cfg!(target_family = "wasm") {
     "this machine"
 };
 
+/// `machine`, called `label`, as a sentence names it.
+pub(crate) fn place(machine: &MachineId, label: &str) -> String {
+    if crate::workspaces::reads_here(machine) {
+        "this machine".to_owned()
+    } else {
+        label.to_owned()
+    }
+}
+
 /// What tells that machine from the others in a list of them; `None` in a
 /// page, where none is this one.
 pub(crate) const THIS_MACHINE_TAG: Option<&str> = if cfg!(target_family = "wasm") {

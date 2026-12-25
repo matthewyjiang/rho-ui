@@ -133,6 +133,7 @@ use crate::{
     },
     title_bar::TOP_ROW_REMS,
     transcript::Beside,
+    triggers::Triggers,
     unsaved_files::UnsavedFiles,
     unsent::DraftId,
     updates::{AppUpdates, Updates},
@@ -637,6 +638,9 @@ pub(crate) struct RhoApp {
     auths: Entity<Auths>,
     /// The session worktrees of each connected machine, for Settings.
     worktrees: Entity<Worktrees>,
+    /// Each connected machine's triggers, for the sessions they run in and
+    /// Settings.
+    triggers: Entity<Triggers>,
     /// The MCP servers and hooks each connected machine's rho
     /// configures, for Settings.
     configured: Entity<Configured>,
@@ -794,6 +798,7 @@ impl RhoApp {
             told_unsaved: None,
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
+            triggers: cx.new(|_| Triggers::default()),
             configured: cx.new(|_| Configured::default()),
             installs,
             onboarding,
@@ -940,6 +945,8 @@ impl RhoApp {
                 .update(cx, |auths, cx| auths.forget(&gone.machine, cx));
             self.worktrees
                 .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
+            self.triggers
+                .update(cx, |triggers, cx| triggers.forget(&gone.machine, cx));
             self.configured.update(cx, |configured, cx| {
                 configured.forget(&gone.machine, cx);
                 configured.forget_lacking(&gone.machine);
@@ -1168,6 +1175,8 @@ impl RhoApp {
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
+        self.triggers
+            .update(cx, |triggers, cx| triggers.forget(machine, cx));
         self.configured
             .update(cx, |configured, cx| configured.forget(machine, cx));
         self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
@@ -1252,6 +1261,9 @@ impl RhoApp {
             .update(cx, |auths, cx| auths.connected(machine, daemon.clone(), cx));
         self.worktrees.update(cx, |worktrees, cx| {
             worktrees.connected(machine, daemon.clone(), cx);
+        });
+        self.triggers.update(cx, |triggers, cx| {
+            triggers.connected(machine, daemon.clone(), cx);
         });
         self.configured.update(cx, |configured, cx| {
             configured.connected(machine, daemon.clone(), cx);
@@ -1357,6 +1369,8 @@ impl RhoApp {
         self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
         self.worktrees
             .update(cx, |worktrees, cx| worktrees.forget(machine, cx));
+        self.triggers
+            .update(cx, |triggers, cx| triggers.forget(machine, cx));
         self.configured
             .update(cx, |configured, cx| configured.forget(machine, cx));
         self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
@@ -1690,6 +1704,9 @@ impl RhoApp {
                     auths.login_finished(machine, &login, outcome, cx);
                 });
             }
+            DaemonEvent::TriggersChanged(list) => self
+                .triggers
+                .update(cx, |triggers, cx| triggers.changed(machine, list, cx)),
             DaemonEvent::Stopping(ending) => self.daemon_ending(machine, &ending),
             // The pump takes them, with its connection's epoch.
             DaemonEvent::Stalled { .. } | DaemonEvent::Flowing => {}
@@ -1796,6 +1813,7 @@ impl RhoApp {
             rho_settings: self.rho_settings.clone(),
             auths: self.auths.clone(),
             worktrees: self.worktrees.clone(),
+            triggers: self.triggers.clone(),
             configured: self.configured.clone(),
             machine: self.shown_machine(cx),
             project: self.shown_project(cx),
@@ -1815,6 +1833,12 @@ impl RhoApp {
                     let _ = this.update(cx, |this, cx| {
                         this.new_session_sending(cwd, &text, window, cx);
                     });
+                })
+            },
+            open_session: {
+                let this = cx.entity().downgrade();
+                Rc::new(move |id, window, cx| {
+                    let _ = this.update(cx, |this, cx| this.go_to_session(id, window, cx));
                 })
             },
         };
@@ -3924,7 +3948,7 @@ impl RhoApp {
         let workspace = WorkspaceRef::new(&self.workspaces, cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
-        let rho_settings = self.rho_settings.clone();
+        let (rho_settings, triggers) = (self.rho_settings.clone(), self.triggers.clone());
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon,
@@ -3939,6 +3963,7 @@ impl RhoApp {
             .with_sign_in(auths, window, cx)
             .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
+            .with_triggers(triggers, cx)
             .with_session_list(sidebar, cx)
         });
         self.insert_session(id, view.clone(), window, cx);
@@ -4036,7 +4061,7 @@ impl RhoApp {
         let workspace = WorkspaceRef::new(&self.workspaces, &cwd, cx);
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
-        let rho_settings = self.rho_settings.clone();
+        let (rho_settings, triggers) = (self.rho_settings.clone(), self.triggers.clone());
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
@@ -4054,6 +4079,7 @@ impl RhoApp {
             .with_sign_in(auths, window, cx)
             .with_rho_settings(&rho_settings, window, cx)
             .with_pull_requests(prs, cx)
+            .with_triggers(triggers, cx)
             .with_session_list(sidebar, cx)
         });
         let fresh = carried.is_none();

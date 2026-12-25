@@ -26,7 +26,7 @@ For Rho 3.1 to 3.13, see [Older Rho versions](./versions-older).
 | 3.30 | [**Child Sessions**](./child-session-settings) in a session on Claude Code. [Leads on Claude Code](./leads#on-claude-code). [Signing in to Claude Code or Antigravity](./runtimes#starting-with-an-agent) from Rho UI. |
 | 3.31 | **Settings → [Skills](./skills)**. [Per-model prompts](./prompts#per-model-prompts). [Deleting a worktree](./worktrees#deleting-a-worktree) that isn't clean or merged. |
 | 3.32 | [Kiro](./kiro). It and Devin need [switching on](./settings#experimental). [Editing files](./files-and-changes). **Conflicts** and **Ready to merge** on [pull requests](./pull-requests). Turn ticks for every turn, not only the loaded ones, right after Rho UI starts and in a session opened while it works. An edit's changed lines when you reopen a session, if Rho 3.32 or later ran the edit. |
-| 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). |
+| 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). Triggers, in a session's title bar and **Settings → Triggers**. Merging [multi-repository PRs](./pull-requests). |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
 

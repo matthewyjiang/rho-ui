@@ -11,7 +11,7 @@ use gpui_kit::{
     div, rems, AnyElement, App, Context, Hsla, InteractiveElement as _, IntoElement, MouseButton,
     ParentElement, Rems, SharedString, StatefulInteractiveElement as _, Styled, WeakEntity,
 };
-use rho_ui_core::{InputRequest, PullRequestState};
+use rho_ui_core::InputRequest;
 
 use super::{
     children::Under, inbox::row_height, project_line, status, status_icon, surface, title_line,
@@ -19,12 +19,10 @@ use super::{
 };
 use crate::design::{pill, space};
 use crate::machines::{MachineTag, SessionKey};
-use crate::pr_mark::{dot, state_shown};
+use crate::pr_mark::{dot, note_shown, state_shown};
 use crate::project_stack::stacked_width;
 use crate::pull_requests::PullRequests;
-use crate::session_list::{
-    Check, LeadSummary, Phase, PrState, Progress, Rollup, Row, Says, StreamKind,
-};
+use crate::session_list::{Check, LeadSummary, PrState, Progress, Rollup, Row, Says, StreamKind};
 
 impl SidebarView {
     pub(super) fn render_lead(
@@ -261,11 +259,7 @@ pub(crate) fn stream_glyph(kind: StreamKind) -> Lucide {
 /// What a rollup reads of session `id`'s pull request in `prs`.
 pub(crate) fn pr_state(prs: &PullRequests, id: &SessionKey) -> Option<PrState> {
     let mark = prs.mark(id)?;
-    Some(PrState {
-        number: mark.pr.id.number,
-        state: mark.pr.state,
-        checks: mark.pr.rollup,
-    })
+    Some(PrState::of(mark.pr.id.number, Some(mark.pr)))
 }
 
 /// `rollup` as a line of small text, `id`'s `-rollup`: how far it got,
@@ -286,16 +280,19 @@ pub(crate) fn rollup_line(
     }
     let own = rollup.says.and_then(|says| match says {
         Says::Status(status) => Some(status),
-        Says::Pr(_) => None,
+        Says::Note(_) | Says::State(_) => None,
     });
     let under = (rollup.under).and_then(|counts| Under::of(counts, own, theme));
+    let says = rollup.says.map(|says| says_shown(says, theme));
     let label = [
-        Some(rollup.label()),
-        under.as_ref().map(|under| under.label.to_string()),
+        rollup.progress.map(|progress| {
+            let checks = (rollup.check).map_or_default(|check| format!(", {}", check.words()));
+            format!("{}{checks}", progress.label()).into()
+        }),
+        says.as_ref().map(|(word, ..)| word.clone()),
+        under.as_ref().map(|under| under.label.clone()),
     ];
-    let label: Vec<String> = (label.into_iter().flatten())
-        .filter(|part| !part.is_empty())
-        .collect();
+    let label = Vec::from_iter(label.into_iter().flatten()).join(" · ");
     let apart = gives_way(rollup);
     let progress = rollup.progress.filter(|_| !apart).map(|progress| {
         let label = progress.label();
@@ -316,24 +313,18 @@ pub(crate) fn rollup_line(
     });
     let separated = progress.is_some();
     let check = rollup.check.filter(|_| !apart);
-    let says = rollup.says.map(|says| {
-        let (icon, color) = says_icon(says, theme);
+    let says = says.map(|(word, icon, color)| {
         h_flex()
             .min_w_0()
             .gap_1()
             .text_color(color)
             .child(Icon::new(icon).xsmall().flex_shrink_0())
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(says.word())),
-            )
+            .child(div().min_w_0().truncate().child(word))
     });
     let line = h_flex()
         .id(SharedString::from(format!("{id}-rollup")))
         .test_support()
-        .aria_label(label.join(" · "))
+        .aria_label(label)
         .h(rems(LINE_REMS))
         .min_w_0()
         .gap_1()
@@ -386,21 +377,17 @@ fn checks_dot(id: &str, check: Check, theme: &Theme) -> impl IntoElement {
         .test_support()
 }
 
-/// The icon and color of what a rollup says: a session's status as its row
-/// in the sidebar has it, and a pull request's state as its mark does.
-pub(crate) fn says_icon(says: Says, theme: &Theme) -> (Lucide, Hsla) {
-    let pr = |state| {
-        let (_, icon, color) = state_shown(state, theme);
-        (icon, color)
-    };
+/// How what a rollup says reads, its word, icon and color: a session's status
+/// as its row in the sidebar has it, and a pull request's note and state as
+/// the Pull request surface does.
+pub(crate) fn says_shown(says: Says, theme: &Theme) -> (SharedString, Lucide, Hsla) {
+    let pr = |(word, icon, color): (&'static str, _, _)| (word.into(), icon, color);
     match says {
-        Says::Status(status) => status_icon(status, theme),
-        Says::Pr(Phase::CiFailing) => (Lucide::CircleX, theme.danger),
-        Says::Pr(Phase::CiRunning) => (Lucide::CircleDashed, theme.muted_foreground),
-        Says::Pr(Phase::CiPassed) => (Lucide::CircleCheck, theme.success),
-        Says::Pr(Phase::Draft) => pr(PullRequestState::Draft),
-        Says::Pr(Phase::Merged) => pr(PullRequestState::Merged),
-        Says::Pr(Phase::Closed) => pr(PullRequestState::Closed),
-        Says::Pr(Phase::Open) => pr(PullRequestState::Open),
+        Says::Status(status) => {
+            let (icon, color) = status_icon(status, theme);
+            (status.word().into(), icon, color)
+        }
+        Says::Note(note) => pr(note_shown(note, theme)),
+        Says::State(state) => pr(state_shown(state, theme)),
     }
 }

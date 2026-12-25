@@ -28,7 +28,7 @@ use super::{header::web_url, quiet, row, PullRequestSurface};
 use crate::design::{space, TOOL};
 use crate::keys::mac_keys;
 use crate::typed::{textarea, OnRestart};
-use rho_ui_core::ForgePullRequestAction;
+use rho_ui_core::{ForgeActParams, ForgePullRequestAction};
 
 use crate::{
     pull_requests::{self, site_name},
@@ -103,8 +103,8 @@ impl PullRequestSurface {
         };
         let input = input.clone();
         self.pr_mut(&id).posting = Posting::Sending;
-        let action = ForgePullRequestAction::Comment { body };
-        self.act_on(id, action, window, cx, move |pr, result, window, cx| {
+        let comment = ForgeActParams::new(id, ForgePullRequestAction::Comment { body });
+        self.act_on(comment, window, cx, move |pr, result, window, cx| {
             pr.posting = match result {
                 Ok(()) => {
                     input.update(cx, |input, cx| input.set_value("", window, cx));

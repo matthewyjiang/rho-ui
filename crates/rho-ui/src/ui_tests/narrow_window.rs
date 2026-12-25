@@ -445,3 +445,62 @@ fn a_narrow_settings_page_has_room_for_its_machine_and_project() {
     });
     shots(&mut ui, "agents");
 }
+
+/// The field and every button of the find bar and of a request for a secret
+/// stay in their row where it is narrow, in a small phone's page and in a
+/// side chat at the panel's least: the buttons wrap under the field.
+#[test]
+fn a_narrow_rows_buttons_wrap_under_their_field() {
+    let holds = |ui: &mut Harness, holder: &'static str, parts: &[&'static str]| {
+        let holder = ui.bounds_of(holder);
+        for &part in parts {
+            let at = ui.bounds_of(part);
+            assert_eq!(holder.intersect(&at), at, "{part} in {holder:?}");
+        }
+    };
+    let find_holds = |ui: &mut Harness, shot: &str| {
+        ui.act(|window, cx| {
+            window.press("secondary-f", cx);
+            window.input("nowhere", cx);
+        });
+        ui.wait_for_label("find-count", "No results");
+        ui.settle();
+        ui.shot(shot);
+        let parts = ["find-field", "find-previous", "find-next", "find-close"];
+        holds(ui, "find-bar", &parts);
+    };
+
+    let mut ui = Harness::start("narrow-rows", Script::default());
+    // A session made here: only its opener can have it ask for a secret.
+    new_session_with(&mut ui, "secret");
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "secret-save")
+    });
+    scale_window(&mut ui, 100, (320., 568.));
+    ui.shot("secret");
+    let parts = ["secret-value", "secret-save", "approval-decline"];
+    holds(&mut ui, "input-card", &parts);
+    find_holds(&mut ui, "find");
+
+    let mut ui = Harness::start("narrow-rows-side", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| is_visible(window, ROW));
+    ui.click(ROW);
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+    ui.send("/side report");
+    ui.wait_for_panel();
+    ui.wait_until("the side chat's answer", |_, cx, app| {
+        app.side_chat(cx).is_some_and(|view| {
+            let view = view.read(cx);
+            view.session().state() == &RunState::Idle && !view.awaits_answer()
+        })
+    });
+    ui.act(|window, cx| {
+        let panel = window.find("right-panel").bounds();
+        let grip = point(panel.left() + px(2.), panel.center().y);
+        window.drag(grip, point(panel.right(), grip.y), cx);
+        window.within("right-panel").click("composer", cx);
+    });
+    find_holds(&mut ui, "find");
+    let (bar, panel) = (ui.bounds_of("find-bar"), ui.bounds_of("right-panel"));
+    assert!(panel.contains(&bar.center()), "the side chat's: {bar:?}");
+}

@@ -224,6 +224,11 @@ impl State {
         self.replace_pull_requests(session, set);
     }
 
+    /// The detail of pull request `id`, if a test opened it.
+    pub(super) fn pull_request_detail(&self, id: &PullRequestId) -> Option<&PullRequestDetail> {
+        self.pull_requests.details.get(id)
+    }
+
     /// `rho/session/pull_request/list`: each session asked that the fake
     /// has, in the order asked.
     pub(super) fn list_pull_requests(

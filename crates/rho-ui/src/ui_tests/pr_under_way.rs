@@ -137,6 +137,62 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     });
 }
 
+/// A merge is of the heads the user saw in every repository the PR spans.
+/// One that moved since is refused and told, and the PR read again, so the
+/// next try is of what shows now; one seen to move withdraws the
+/// confirmation, as a new commit does.
+#[test]
+fn a_merge_is_of_the_heads_seen_in_every_repository() {
+    let gh = StubGh::new();
+    let (mut ui, key) = open_pr_surface("pr-merge-seen", Some(&gh));
+    let sees = |ui: &mut Harness, seen: &str| {
+        let id = PullRequestId::new("github.com", "acme", "widgets", 12);
+        ui.wait_until("what it is at read", |_, cx, app| {
+            let prs = app.pull_requests().read(cx);
+            prs.detail(&key.machine, &id)
+                .is_some_and(|detail| detail.summary.seen.as_deref() == Some(seen))
+        });
+    };
+    let confirming = |window: &Window| is_visible(window, "pull-request-merge-confirm");
+    // Its followers are told.
+    let moves_to = |ui: &Harness, seen: &str| {
+        ui.fake().edit_pull_requests(&key.id, |set| {
+            branch_pr(set).seen = Some(seen.to_owned());
+        });
+    };
+    moves_to(&ui, "heads-1");
+    sees(&mut ui, "heads-1");
+    ui.click("pull-request-merge");
+    ui.wait_until("the confirmation", |window, _, _| confirming(window));
+
+    // One no read has told of yet.
+    ui.fake().edit_pull_request_details(|detail| {
+        detail.summary.seen = Some("heads-2".to_owned());
+    });
+    // Told before the read after it, which may find nothing to merge.
+    ui.fake().hold(Answers::PullRequestShows);
+    ui.click("pull-request-merge-confirm");
+    ui.wait_until("why it wasn't merged", |window, _, _| {
+        is_visible(window, "pull-request-action-failed")
+    });
+    ui.shot("refused");
+    assert_eq!(last_action(ui.fake()), None);
+    ui.fake().release(Answers::PullRequestShows);
+    sees(&mut ui, "heads-2");
+
+    ui.click("pull-request-merge");
+    ui.wait_until("the confirmation again", |window, _, _| confirming(window));
+    moves_to(&ui, "heads-3");
+    ui.wait_until("Merge back", |window, _, _| {
+        !confirming(window) && is_usable(window, "pull-request-merge")
+    });
+    ui.click("pull-request-merge");
+    ui.click("pull-request-merge-confirm");
+    ui.wait_for_daemon("the merge", |fake| last_action(fake).is_some());
+    let merged = last_action(ui.fake()).expect("the merge");
+    assert_eq!(merged.seen.as_deref(), Some("heads-3"));
+}
+
 /// A link whose summary couldn't be read offers Retry, which has the
 /// daemon read it from GitHub; not while reads are paused, as asking again
 /// can't help.
@@ -191,14 +247,16 @@ fn an_unread_link_offers_retry_where_it_can_help() {
 
 /// A link in the brief to one of the lead's PRs opens it in the panel, as
 /// the transcript's do; with a modifier held, or to another PR, it opens
-/// in the browser.
+/// in the browser. The brief is `BRIEF.md`, also beside an older `brief.md`.
 #[test]
 fn a_briefs_pr_link_opens_in_the_panel() {
     let (mut ui, _rho_home) = start_lead("brief-links");
     let folder = ui.fake().cwd("new-2").expect("the lead's folder");
     let brief = "[Ours](https://github.com/acme/widgets/pull/12/)\n\n\
                  [Theirs](https://github.com/acme/tools/pull/9)\n";
-    std::fs::write(folder.join("brief.md"), brief).expect("write the brief");
+    // Where the names are one file, the second write replaces the first.
+    std::fs::write(folder.join("brief.md"), "Old").expect("write the old brief");
+    std::fs::write(folder.join("BRIEF.md"), brief).expect("write the brief");
     ui.fake()
         .edit_pull_requests(&SessionKey::local("new-2").id, |set| {
             set.linked.push(linked_pr(

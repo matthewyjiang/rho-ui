@@ -380,6 +380,8 @@
 //! - `rho/worktree/*` serve the folders a test puts in the worktree
 //!   directory (`fake_daemon/worktrees.rs`): only `prune` does if
 //!   [`Script::worktrees`] is [`WorktreeMethods::PruneOnly`].
+//! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
+//!   ([`FakeDaemon::put_trigger`]), as the list shows them.
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -484,6 +486,7 @@ mod steers;
 pub mod surface;
 mod tally;
 mod tree;
+mod triggers;
 mod update;
 mod uploads;
 mod worktrees;
@@ -495,7 +498,7 @@ pub use auth::{
     UNCHECKED_KEY,
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
-pub use cards::{FakeCard, FakeSubject, CARDS};
+pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF};
 use config::FakeConfig;
 pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
@@ -550,6 +553,7 @@ pub use sessions::{WORKER, WORKER_TITLE};
 use started::{HeldChange, StartedChoice};
 pub use started::{StartedInheritance, StartedRuntimes};
 pub use tree::{tree_handoff, tree_start, tree_turn, TreeChange, TreeReads};
+pub use triggers::TriggerMethods;
 pub use update::{FakeCheck, FakeUpdate};
 pub use worktrees::WorktreeMethods;
 
@@ -889,6 +893,8 @@ pub struct Script {
     /// Whether the daemon lists and deletes the folders of its worktree
     /// directory, or only prunes them.
     pub worktrees: WorktreeMethods,
+    /// Whether the daemon keeps triggers, or is from before them.
+    pub triggers: TriggerMethods,
 }
 
 /// [`Script::long_replies`].
@@ -2625,6 +2631,14 @@ fn model_choices(models: &[(&str, &str)]) -> Vec<ModelChoice> {
             }
         })
         .collect()
+}
+
+/// The models a daemon lists first: none until its user chooses one.
+fn first_models(conversation: ConversationModel) -> ModelList {
+    match conversation {
+        ConversationModel::Chosen => model_list(&MODELS),
+        ConversationModel::Unchosen => model_list(&[]),
+    }
 }
 
 /// `models` as `rho/model/list` answers, with Claude Code's own default,
@@ -4418,6 +4432,8 @@ struct State {
     worktrees: usize,
     /// Its worktree directory.
     worktree_dir: worktrees::Directory,
+    /// Its machine's triggers.
+    triggers: triggers::FakeTriggers,
     /// The checkouts [`FakeDaemon::add_repo`] put on its machine.
     repos: Vec<git::Checkout>,
     /// How many requests clients held.
@@ -4675,6 +4691,7 @@ impl State {
             told_to_refuse: runtime_options::Refusals::default(),
             worktrees: 0,
             worktree_dir: worktrees::Directory::new(script.worktrees),
+            triggers: triggers::FakeTriggers::new(script.triggers),
             repos: Vec::new(),
             session_holds: 0,
             probes: Vec::new(),
@@ -4711,10 +4728,7 @@ impl State {
             global_files: global_files::FakeGlobalFiles::new(&script),
             skills: skills::FakeSkills::new(&script),
             secrets: FakeSecrets::new(script.mcp_config, script.stored_secret_copies),
-            models: watch::Sender::new(Arc::new(match script.conversation_model {
-                ConversationModel::Chosen => model_list(&MODELS),
-                ConversationModel::Unchosen => model_list(&[]),
-            })),
+            models: watch::Sender::new(Arc::new(first_models(script.conversation_model))),
             model_refresh: models::FakeModelRefresh::default(),
             limits: limits::Limits::default(),
             usage: usage::History::default(),

@@ -10,7 +10,8 @@
 //! [`providers`], the worktrees it added for sessions, in [`worktrees`], a
 //! page per category its daemon describes, saved in that machine's
 //! `config.toml`: see [`rho`], the MCP servers and hooks its
-//! configuration sets up, in [`configured`], its agent plugins, which
+//! configuration sets up, in [`configured`], its triggers, in
+//! [`triggers`], its agent plugins, which
 //! [`plugins`] manages, the skills its sessions find, in [`skills`], the
 //! user's global instructions and prompt templates, in [`prompts`], and the
 //! agents its sessions load, in [`agents`].
@@ -41,6 +42,7 @@ mod settle;
 mod skills;
 mod source_control;
 mod theme_picker;
+mod triggers;
 mod worktrees;
 
 use std::rc::Rc;
@@ -85,12 +87,14 @@ use crate::{
         DEFAULT_CODE_FONT, DEFAULT_UI_FONT, SYSTEM_FONT,
     },
     sidebar::SidebarView,
+    triggers::Triggers,
     updates::{UpdateRho, Updates},
     window_fit::Room,
     workspaces::Workspaces,
     worktrees::Worktrees,
 };
 use agents::AgentsFields;
+pub(crate) use configured::ask_to_trust_hooks;
 use configured::ConfiguredFields;
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
@@ -104,6 +108,7 @@ use rho::RhoFields;
 use skills::SkillsFields;
 pub(crate) use source_control::AddForge;
 use source_control::SourceControlFields;
+use triggers::TriggersFields;
 use worktrees::WorktreesFields;
 
 /// How much of the window the dialog takes in each direction, so a large
@@ -214,6 +219,8 @@ pub(crate) struct AppState {
     pub(crate) auths: Entity<Auths>,
     /// The worktrees each machine's rho added for sessions.
     pub(crate) worktrees: Entity<Worktrees>,
+    /// Each machine's triggers.
+    pub(crate) triggers: Entity<Triggers>,
     /// The MCP servers and hooks each machine's rho configures.
     pub(crate) configured: Entity<Configured>,
     /// The machine of the session or draft on screen, which shows first.
@@ -239,6 +246,8 @@ pub(crate) struct AppState {
     pub(crate) updates: Entity<Updates>,
     /// Starts a session, as Agents' New agent… does.
     pub(crate) new_session: agents::NewSession,
+    /// Opens a listed session, as a trigger's row does.
+    pub(crate) open_session: triggers::OpenSession,
 }
 
 /// One choice in a font Select.
@@ -320,6 +329,7 @@ struct SettingsView {
     source_control: SourceControlFields,
     providers: ProvidersFields,
     worktrees: WorktreesFields,
+    triggers: TriggersFields,
     configured: ConfiguredFields,
     agents: AgentsFields,
     skills: SkillsFields,
@@ -338,6 +348,7 @@ impl SettingsView {
             rho_settings,
             auths,
             worktrees,
+            triggers,
             configured,
             machine,
             project,
@@ -349,6 +360,7 @@ impl SettingsView {
             installs,
             updates,
             new_session,
+            open_session,
         } = app;
         let picked = PickedMachine(machine.unwrap_or_else(MachineId::local));
         let installs_subscription = cx.observe(&installs, |_, _, cx| cx.notify());
@@ -392,6 +404,7 @@ impl SettingsView {
                 workspaces.clone(),
                 cx,
             ),
+            triggers: TriggersFields::new(triggers, sidebar.clone(), workspaces, open_session, cx),
             source_control: SourceControlFields::new(&machines, forges, cx),
             sync: SyncFields::new(&machines, &rho_settings, &auths, cx),
             providers: ProvidersFields::new(&machines, auths, &panel, cx),
@@ -1145,6 +1158,7 @@ impl Render for SettingsView {
         let worktrees = self.worktrees_page(cx);
         let rho = self.rho_page(window, cx);
         let configured = self.configured_page(cx);
+        let triggers = self.triggers_page(cx);
         let plugins = self.plugins_page(cx);
         let skills = self.skills_page(cx);
         let prompts = self.prompts_page(cx);
@@ -1167,6 +1181,7 @@ impl Render for SettingsView {
         ];
         let extensions = [
             finish(configured),
+            finish(triggers),
             finish(plugins),
             finish(skills),
             finish(prompts),

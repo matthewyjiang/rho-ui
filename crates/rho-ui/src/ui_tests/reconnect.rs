@@ -147,8 +147,7 @@ fn a_moments_drop_changes_nothing_on_screen() {
         assert!(changed.is_empty(), "{when}: {changed:#?}");
     };
 
-    sshd.cut();
-    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    drop_for_a_moment(&sshd, &mut ui);
     unchanged(&mut ui, "down");
     ui.cx.advance_clock(REDIAL_WAIT);
     ui.poll(
@@ -201,8 +200,7 @@ fn a_moments_drop_changes_nothing_of_a_running_turn() {
         };
 
         remote.hold(Answers::Attaches);
-        sshd.cut();
-        ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+        drop_for_a_moment(&sshd, &mut ui);
         unchanged(&mut ui, "down");
         ui.cx.advance_clock(REDIAL_WAIT);
         wait_for_attach(&remote, &mut ui, |ui| unchanged(ui, "coming back"));
@@ -230,8 +228,7 @@ fn a_turn_a_drop_hides_shows_as_far_as_it_is_known() {
     assert_eq!(button(&mut ui), works);
 
     remote.hold(Answers::Attaches);
-    sshd.cut();
-    ui.wait_until("the link down", |_, cx, app| is_down(app, cx));
+    drop_for_a_moment(&sshd, &mut ui);
     remote.stream(&old, StreamPart::Done(""));
     ui.cx.advance_clock(REDIAL_WAIT);
     wait_for_attach(&remote, &mut ui, |_| {});
@@ -562,6 +559,19 @@ fn stall_after_a_subagent(
     sshd.stall();
     ui.wait_until("the link waiting", |_, cx, app| is_down(app, cx));
     (dir, remote, sshd, ui, child)
+}
+
+/// Drops box's link. The app dials again at once, which could bring the link
+/// back before the test sees it down, so that dial is refused: the link stays
+/// down until the next one, [`REDIAL_WAIT`] later on the test's clock.
+fn drop_for_a_moment(sshd: &FakeSshd, ui: &mut Harness) {
+    let tries = sshd.turned_away();
+    sshd.unreachable();
+    sshd.cut();
+    ui.wait_until("the link down, its first dial refused", |_, cx, app| {
+        is_down(app, cx) && sshd.turned_away() > tries
+    });
+    sshd.reachable();
 }
 
 /// Longer than an outage goes unsaid.

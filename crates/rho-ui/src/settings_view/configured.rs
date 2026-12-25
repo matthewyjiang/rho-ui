@@ -17,6 +17,7 @@
 
 pub(super) mod form;
 mod hooks;
+pub(crate) use hooks::trust::ask as ask_to_trust_hooks;
 mod mcp;
 
 use std::path::{Path, PathBuf};
@@ -106,11 +107,7 @@ pub(super) struct Shown<'a> {
 impl Shown<'_> {
     /// The machine, as a sentence names it.
     pub(super) fn place(&self) -> String {
-        if crate::workspaces::reads_here(self.machine) {
-            "this machine".to_owned()
-        } else {
-            self.label.to_owned()
-        }
+        crate::machines::place(self.machine, self.label)
     }
 }
 
