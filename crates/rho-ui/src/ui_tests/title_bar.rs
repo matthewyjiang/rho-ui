@@ -24,37 +24,22 @@ const KEPT: [&str; 2] = ["title-pr", "session-menu"];
 /// The lead's title, 57 characters.
 const TITLE: &str = "Deploy the KUKA policy through the XR trajectory pipeline";
 
-/// The characters of a long title the bar keeps before it gives up a part
-/// (`TITLE_LEAST_CHARS` in `title_bar.rs`).
-const TITLE_KEEPS: f32 = 20.;
+/// The share of [`TITLE`] the bar keeps before it gives up a part: 20 of its
+/// 57 characters (`TITLE_LEAST_CHARS` in `title_bar.rs`).
+const TITLE_KEEPS: f32 = 20. / 57.;
 
-/// The least the bar holds such a title to, in px at a 16 px rem: those
-/// characters at their average width and the ellipsis (`CHAR_REMS` and
-/// `ELLIPSIS_REMS` in `title_bar.rs`), less a pixel for rounding. A font
-/// wider than that average, as Windows' is (548 px for the title whole,
-/// where Linux's is 436), fits fewer characters in it.
-const TITLE_LEAST: f32 = (TITLE_KEEPS * 0.48 + 1.) * 16. - 1.;
+/// The most of the project names, 50 characters, that is still their least:
+/// a stub of 3 (`STUB_CHARS` in `title_bar.rs`) and the ellipsis, as wide as
+/// 8 at the most.
+const NAMES_KEEP: f32 = 8. / 50.;
 
-/// The least the project names take, in px at a 16 px rem: their stub of 4
-/// characters and the ellipsis (`STUB_CHARS`, `CHAR_REMS` and
-/// `ELLIPSIS_REMS` in `title_bar.rs`), with a pixel for rounding.
-const NAMES_LEAST: f32 = (4. * 0.48 + 1.) * 16. + 1.;
+/// A window wide enough for the whole bar beside the right panel.
+const WIDE: f32 = 1600.;
 
-/// The window widths the bar is checked at, the right panel open, and the
-/// step each leaves the bar at, in the order checked: wide; the narrowest
-/// window rho-ui allows (`window_min_size` in main.rs), whose pane is 176
-/// px beside the sidebar and panel the user opens again after the window
-/// pushed them out ([`crate::window_fit`]); and medium, those still held
-/// open, whose pane of 446 px leaves the bar short of room by the PR
-/// pill's words alone, so it goes compact and the title keeps its least.
-/// Measured: the bar is whole from a 476 px pane and compact down to 436.
-/// Without holding them, the window keeps the pane at least 480 px, where
-/// the bar is whole.
-const WIDTHS: [(f32, &str, Step); 3] = [
-    (1600., "wide", Step::Whole),
-    (720., "narrow", Step::Bare),
-    (990., "medium", Step::Compact),
-];
+/// The narrowest window rho-ui allows (`window_min_size` in main.rs). Its
+/// pane is 176 px beside the sidebar and panel the user opens again after
+/// the window pushed them out ([`crate::window_fit`]).
+const NARROWEST: u16 = 720;
 
 /// A lead on a remote machine, in two long-named projects, its PR watched,
 /// with the right panel open: at each width, the title bar's parts keep
@@ -64,23 +49,27 @@ const WIDTHS: [(f32, &str, Step); 3] = [
 /// PR pill and the ⋯ menu stay; widened again, the bar is whole.
 #[test]
 fn the_title_bar_gives_way_as_the_pane_narrows() {
-    let (mut ui, _remote) = open_the_lead();
+    let (mut ui, _remote) = open_the_lead(TITLE);
     // Wide enough for every part whole: their natural widths.
     resize_to(&mut ui, 3600., Step::Whole);
     let width = |ui: &mut Harness, id: &'static str| f32::from(ui.bounds_of(id).size.width);
     let names_whole = width(&mut ui, "title-project-names");
     let title_whole = width(&mut ui, "title-text");
     let pill_whole = width(&mut ui, "title-pr");
-    for (window_width, name, step) in WIDTHS {
-        resize(&mut ui, window_width);
-        if step == Step::Bare {
-            ui.act(|window, cx| {
-                window.press("secondary-b", cx);
-                window.press("secondary-alt-b", cx);
-            });
-            ui.settle();
+    for (name, step) in [
+        ("wide", Step::Whole),
+        ("narrow", Step::Bare),
+        ("medium", Step::Compact),
+    ] {
+        if step == Step::Whole {
+            resize_to(&mut ui, WIDE, step);
+        } else if step == Step::Bare {
+            resize(&mut ui, f32::from(NARROWEST));
+            hold_sides_open(&mut ui);
+            settle_at(&mut ui, step);
+        } else {
+            widen_to(&mut ui, step);
         }
-        settle_at(&mut ui, step);
         ui.act(|window, _| assert_parts_apart(window, name, step));
         ui.shot(name);
         if step == Step::Bare {
@@ -95,12 +84,12 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
         // least.
         let (names_lost, title_lost) = (1. - names / names_whole, 1. - title / title_whole);
         assert!(
-            names_lost >= 2. * title_lost || names <= NAMES_LEAST,
+            names_lost >= 2. * title_lost || names <= names_whole * NAMES_KEEP,
             "{name}: the names ({names} of {names_whole}) give way at least twice as hard as the title ({title} of {title_whole})"
         );
         assert!(
-            title >= TITLE_LEAST,
-            "{name}: the title keeps about {TITLE_KEEPS} characters, {TITLE_LEAST} px: {title}"
+            title >= title_whole * TITLE_KEEPS,
+            "{name}: the title keeps about 20 characters: {title} of {title_whole}"
         );
         if step == Step::Compact {
             // The pill has its eye.
@@ -111,8 +100,48 @@ fn the_title_bar_gives_way_as_the_pane_narrows() {
             );
         }
     }
-    resize_to(&mut ui, WIDTHS[0].0, Step::Whole);
+    resize_to(&mut ui, WIDE, Step::Whole);
     ui.act(|window, _| assert_parts_apart(window, "wide again", Step::Whole));
+}
+
+/// A short title of wide letters ends before the PR pill as the bar widens:
+/// it is whole, or narrower and so cut with an ellipsis, never as wide as
+/// ever and clipped.
+#[test]
+fn a_short_wide_title_is_never_clipped() {
+    let (mut ui, _remote) = open_the_lead("WWW MMM WWW MMM");
+    let whole = ui.bounds_of("title-text").size.width;
+    resize(&mut ui, f32::from(NARROWEST));
+    hold_sides_open(&mut ui);
+    let mut cut = 0;
+    // From a bar with no room for the title to one with room for all of it.
+    for width in (NARROWEST..=1100).step_by(10) {
+        resize(&mut ui, f32::from(width));
+        settle(&mut ui);
+        ui.act(|window, _| {
+            if !is_visible(window, "title-text") {
+                return;
+            }
+            let title = window.find("title-text").bounds();
+            let pill = window.find("title-pr").bounds();
+            assert!(
+                title.right() + px(8.) <= pill.left(),
+                "{width}: the title {title:?} runs past the gap before the pill {pill:?}"
+            );
+            cut += usize::from(title.size.width < whole);
+        });
+    }
+    assert!(cut > 0, "no width leaves the title short of room");
+}
+
+/// Opens the sidebar and the right panel that a narrow window pushed out,
+/// which then stay, so the bar gets narrower than the window leaves it.
+fn hold_sides_open(ui: &mut Harness) {
+    ui.act(|window, cx| {
+        window.press("secondary-b", cx);
+        window.press("secondary-alt-b", cx);
+    });
+    ui.settle();
 }
 
 /// Makes the window `width` wide, and waits for the title bar to settle at
@@ -130,39 +159,62 @@ fn resize(ui: &mut Harness, width: f32) {
     });
 }
 
+/// Widens the window from the narrowest until the title bar settles at
+/// `step`: at which width depends on the font.
+fn widen_to(ui: &mut Harness, step: Step) {
+    for width in (NARROWEST..1600).step_by(10) {
+        resize(ui, f32::from(width));
+        if settle(ui) == step {
+            return;
+        }
+    }
+    panic!("no width leaves the title bar at {step:?}");
+}
+
+/// Draws the title bar until it has settled, a step a frame and one to show
+/// the last, and returns its step.
+fn settle(ui: &mut Harness) -> Step {
+    for _ in 0..4 {
+        draw(ui);
+    }
+    draw(ui)
+}
+
 /// Waits for the title bar to settle at `step` and be drawn so. It draws as
 /// live frames do, 16 ms apart, redrawing only what was notified, so a step
 /// that redraws nothing never settles, and a pane that opens or shuts moves.
 fn settle_at(ui: &mut Harness, step: Step) {
-    let app = ui.app.clone();
     let mut drawn_at = None;
     for _ in 0..20 {
-        ui.cx.advance_clock(Duration::from_millis(16));
-        ui.cx.run_until_parked();
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                window.draw(cx).clear(cx);
-                let view = app.read(cx).active_session().expect("the lead is open");
-                drawn_at = Some(view.read(cx).title_step(cx));
-            })
-            .expect("window is open");
+        drawn_at = Some(draw(ui));
         if drawn_at == Some(step) {
             // The frame that took the last step measured; the next shows it.
-            ui.cx.run_until_parked();
-            ui.cx
-                .update_window(ui.window, |_, window, cx| window.draw(cx).clear(cx))
-                .expect("window is open");
+            draw(ui);
             return;
         }
     }
     panic!("the title bar settled at {drawn_at:?}, not {step:?}");
 }
 
-/// Opens the app on this machine and the workstation, whose lead works in
-/// two projects and watches its PR, and shows the lead with the right
-/// panel open. Returns the workstation's daemon, which runs while the
+/// Draws the next frame, and returns the title bar's step after it.
+fn draw(ui: &mut Harness) -> Step {
+    let app = ui.app.clone();
+    ui.cx.advance_clock(Duration::from_millis(16));
+    ui.cx.run_until_parked();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let view = app.read(cx).active_session().expect("the lead is open");
+            view.read(cx).title_step(cx)
+        })
+        .expect("window is open")
+}
+
+/// Opens the app on this machine and the workstation, whose lead `title`
+/// works in two projects and watches its PR, and shows the lead with the
+/// right panel open. Returns the workstation's daemon, which runs while the
 /// harness does.
-fn open_the_lead() -> (Harness, FakeDaemon) {
+fn open_the_lead(title: &str) -> (Harness, FakeDaemon) {
     let local = FakeDaemon::start(Script::default());
     let remote = FakeDaemon::start(Script::default());
     let DaemonTarget::Socket(socket) = remote.target() else {
@@ -173,7 +225,7 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
     remote.save_lead(
         "lead",
         Path::new("/home/mjiang/.rho/leads/deploy"),
-        TITLE,
+        title,
         &projects,
     );
     keep(&remote, &["lead"]);
@@ -202,7 +254,7 @@ fn open_the_lead() -> (Harness, FakeDaemon) {
         Machines {
             settings,
             remote_sockets: vec![(HOST.to_owned(), socket)],
-            window: Some(size(px(WIDTHS[0].0), px(800.))),
+            window: Some(size(px(WIDE), px(800.))),
             ..Machines::default()
         },
     );
