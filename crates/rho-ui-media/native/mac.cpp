@@ -3,17 +3,7 @@
 #include <VideoToolbox/VideoToolbox.h>
 #include <memory>
 
-extern "C" void *objc_autoreleasePoolPush();
-extern "C" void objc_autoreleasePoolPop(void *);
-
 namespace {
-// Without one, what the system releases later stays until the thread ends,
-// which is when the clip is closed.
-struct Pool {
-    void *const start = objc_autoreleasePoolPush();
-    ~Pool() { objc_autoreleasePoolPop(start); }
-};
-
 template <typename T> struct Owned {
     T value = nullptr;
     ~Owned() { if (value) CFRelease(value); }
@@ -75,7 +65,6 @@ struct Decoder {
         return VTDecompressionSessionCreate(nullptr, format.value, spec.value, output.value, &callback, &session);
     }
     int feed(Packet packet, size_t at) {
-        const Pool pool;
         drop();
         if (!packet.data) {
             finished = true;
