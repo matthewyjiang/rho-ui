@@ -132,12 +132,9 @@ fn a_moments_drop_changes_nothing_on_screen() {
     });
     ui.wait_until("its pull request's marks", |window, _, _| {
         let labels = labels(window);
-        [
-            "#12, checks failing, watched by the agent",
-            "Watching a pull request",
-        ]
-        .iter()
-        .all(|mark| labels.iter().any(|label| label == mark))
+        ["#12, checks failing, watched by the agent", "Watching"]
+            .iter()
+            .all(|mark| labels.iter().any(|label| label == mark))
     });
     ui.settle();
     let before = on_screen(&mut ui);
@@ -472,7 +469,7 @@ fn a_fresh_link_follows_the_machines_jobs() {
     );
     let busy = |window: &Window| {
         window
-            .try_find("session-box-tui-1-busy")
+            .try_find("session-box-tui-1-status")
             .and_then(|status| status.label().map(|label| label.starts_with("Working")))
             .unwrap_or(false)
     };

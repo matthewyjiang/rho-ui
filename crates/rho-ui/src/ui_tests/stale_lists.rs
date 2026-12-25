@@ -171,7 +171,7 @@ fn a_list_lands_while_the_jobs_keep_changing() {
     assert_eq!(ui.label("session-local-w1"), None, "under its lead");
 
     ui.fake().release(Answers::SessionLists);
-    ui.wait_for_label("session-local-plain", &title);
+    ui.wait_for_label("session-local-plain-title", &title);
 }
 
 /// Has the app read the list again, as when the user comes back to it.
@@ -351,10 +351,10 @@ fn a_list_under_way_outlasts_a_change_made_here() {
     });
 
     ui.fake().release(Answers::SessionLists);
-    ui.wait_for_label("session-local-newest", "Renamed elsewhere");
+    ui.wait_for_label("session-local-newest-title", "Renamed elsewhere");
     let stands = |ui: &mut Harness| {
         assert_eq!(
-            ui.label("session-local-older").as_deref(),
+            ui.label("session-local-older-title").as_deref(),
             Some("Renamed here")
         );
         assert!(is_above(ui, "session-local-older", "session-local-newest"));
@@ -365,7 +365,7 @@ fn a_list_under_way_outlasts_a_change_made_here() {
 
     ui.fake().retitle("newest", "Listed after");
     ui.fake().release(Answers::SessionChanges);
-    ui.wait_for_label("session-local-newest", "Listed after");
+    ui.wait_for_label("session-local-newest-title", "Listed after");
     stands(&mut ui);
 }
 
@@ -413,12 +413,12 @@ fn a_change_made_elsewhere_shows_in_a_window_left_alone() {
         assert!(!reads(&mut ui), "out of sight");
     }
     see(&mut ui, WindowVisibility::Visible);
-    ui.wait_for_label("session-local-older", "Renamed meanwhile");
+    ui.wait_for_label("session-local-older-title", "Renamed meanwhile");
 
     ui.fake().retitle("oldest", "Renamed elsewhere");
     ui.fake().set_mark("oldest", &NewSessionMark::Pinned);
     advance_until(&mut ui, RELIST, "the rename and the pin", |ui| {
-        ui.label("session-local-oldest").as_deref() == Some("Renamed elsewhere")
+        ui.label("session-local-oldest-title").as_deref() == Some("Renamed elsewhere")
             && is_above(ui, "session-local-oldest", "session-local-newest")
     });
 }
@@ -442,7 +442,7 @@ fn a_session_begun_while_out_of_sight_notifies() {
         .save_session("begun", Path::new("/w/plain"), "Begun elsewhere");
     ui.fake().pose("begun", Pose::Working);
     advance_until(&mut ui, JobFeed::POLL, "its turn", |ui| {
-        ui.label("session-local-begun-busy").is_some()
+        ui.label("session-local-begun-status").as_deref() == Some("Working")
     });
     ui.fake().finish("begun");
     advance_until(&mut ui, JobFeed::POLL, "its notification", |ui| {
@@ -468,7 +468,7 @@ fn a_list_read_waits_for_the_mark_being_saved() {
     let asked = ui.fake().detailed_lists();
     ui.fake().pose("oldest", Pose::Working);
     advance_until(&mut ui, JobFeed::POLL, "the work", |ui| {
-        ui.label("session-local-oldest-busy").is_some()
+        ui.label("session-local-oldest-status").as_deref() == Some("Working")
     });
     let app = ui.app.clone();
     ui.act(|_, cx| {
@@ -487,7 +487,7 @@ fn a_list_read_waits_for_the_mark_being_saved() {
 
     ui.fake().retitle("newest", "Listed after");
     ui.fake().release(Answers::SessionChanges);
-    ui.wait_for_label("session-local-newest", "Listed after");
+    ui.wait_for_label("session-local-newest-title", "Listed after");
     assert!(is_above(
         &mut ui,
         "session-local-older",
@@ -507,7 +507,7 @@ fn a_rename_being_typed_outlasts_a_list_read_again() {
     ui.fake().retitle("oldest", "Renamed elsewhere");
     ui.fake().set_mark("oldest", &NewSessionMark::Pinned);
     advance_until(&mut ui, RELIST, "the list read again", |ui| {
-        ui.label("session-local-oldest").as_deref() == Some("Renamed elsewhere")
+        ui.label("session-local-oldest-title").as_deref() == Some("Renamed elsewhere")
     });
     ui.act(|window, cx| {
         window.input("a title", cx);
@@ -538,7 +538,7 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
     ui.fake().hold(Answers::SessionLists);
     ui.wait_for_daemon("its page asked for", |fake| fake.detailed_lists() > asked);
     ui.fake().retitle("oldest", "Renamed elsewhere");
-    ui.wait_for_label("session-local-oldest", "Renamed elsewhere");
+    ui.wait_for_label("session-local-oldest-title", "Renamed elsewhere");
     ui.fake().release(Answers::SessionLists);
     ui.wait_until("that list read", |_, _, app| !app.reads_sessions());
 
@@ -546,7 +546,7 @@ fn a_rename_undone_unheard_goes_with_the_next_list() {
     ui.wait_for_daemon("it let go", |fake| fake.followers("oldest") == 0);
     ui.fake().retitle("oldest", "oldest");
     advance_until(&mut ui, RELIST, "the title it had", |ui| {
-        ui.label("session-local-oldest").as_deref() == Some("oldest")
+        ui.label("session-local-oldest-title").as_deref() == Some("oldest")
     });
 }
 

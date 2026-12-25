@@ -335,13 +335,14 @@ fn open_with(name: &'static str, rems: f32, script: Script) -> Tree {
     let mut ui = Harness::open_on(name, daemon.target(), Some(daemon), machines, state);
     // The jobs and PRs come in separately. Wait for both before taking a shot.
     advance_until(&mut ui, Duration::from_secs(1), "the tree", |ui| {
-        ui.label("session-local-lead-ui-activity").as_deref() == Some("3 need you · 3 of 7 merged")
+        ui.label("session-local-lead-ui-status").as_deref() == Some("3 need you")
             && ui
-                .label("session-local-lead-rho-activity")
+                .label("session-local-lead-rho-status")
                 .is_some_and(|label| label.starts_with("1 needs you"))
-            && ui
-                .label("session-local-lead-phone-activity")
-                .is_some_and(|label| label.starts_with("1 failing"))
+            && ui.cx.update(|cx| {
+                let prs = ui.app.read(cx).pull_requests().read(cx);
+                prs.mark(&SessionKey::local("s-fold")).is_some()
+            })
     });
     Tree {
         ui,
@@ -374,21 +375,22 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         machines,
         StateDb::in_memory(),
     );
-    let activity = "session-local-team-activity";
+    let row = "session-local-team";
     let rollup = "agents-item-local-orch-rollup";
-    ui.wait_until("the lead's activity", |window, _, _| {
-        is_visible(window, activity)
-    });
-    ui.click_into_panel(activity);
+    ui.wait_for_label("session-local-team-status", "Working");
+    open_agents(&mut ui, "team");
     ui.wait_for_session("the lead", |s| s.id().as_str() == "team");
     ui.wait_until("the audit worker", |window, _, _| {
         is_visible(window, "agents-item-local-audit")
     });
-    let before = ui.label(activity).expect("working lead");
     let working = Status::Working(None).word();
     ui.wait_for_label(rollup, &working);
     let progress = Progress::Merged { merged: 1, of: 2 };
-    assert!(!before.contains(&Progress::Merged { merged: 0, of: 1 }.label()));
+    let merged = |ui: &mut Harness| {
+        let facts = session_card::facts(ui, row);
+        facts.into_iter().find(|fact| fact.contains("merged"))
+    };
+    assert_eq!(merged(&mut ui), None);
     ui.shot("audit");
 
     let worker = SessionId::from("audit");
@@ -398,8 +400,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     ui.fake()
         .edit_pull_requests(&worker, |set| set.linked.extend([first, second]));
     advance_until(&mut ui, Duration::from_secs(60), "both links", |ui| {
-        ui.label(activity)
-            .is_some_and(|label| label.contains(&progress.label()))
+        merged(ui) == Some(progress.label())
             && ui.label(rollup).as_deref() == Some("1 of 2 merged, checks passing · Working")
     });
     ui.shot("linked");
@@ -409,10 +410,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
         &mut ui,
         Duration::from_secs(60),
         "both links removed",
-        |ui| {
-            ui.label(activity).as_ref() == Some(&before)
-                && ui.label(rollup).as_deref() == Some(&*working)
-        },
+        |ui| merged(ui).is_none() && ui.label(rollup).as_deref() == Some(&*working),
     );
     ui.click("agents-item-local-audit");
     ui.wait_for_session("the worker", |s| {
@@ -433,7 +431,7 @@ fn a_leads_activity_opens_the_requester_or_the_tree() {
         }
     });
 
-    ui.click("session-local-lead-rho-activity");
+    ui.click("session-local-lead-rho-status");
     ui.wait_for_session("the worker needing approval", |session| {
         session.id().as_str() == "w-depth" && session.waits_on_person()
     });
@@ -456,10 +454,10 @@ fn a_leads_activity_opens_the_requester_or_the_tree() {
 
     ui.fake().move_question("o-e2e", None);
     advance_until(ui, Duration::from_secs(1), "both requests", |ui| {
-        ui.label("session-local-lead-rho-activity")
+        ui.label("session-local-lead-rho-status")
             .is_some_and(|label| label.starts_with("2 need you"))
     });
-    ui.click_into_panel("session-local-lead-rho-activity");
+    ui.click_into_panel("session-local-lead-rho-status");
     ui.wait_for_session("the lead", |session| session.id().as_str() == "lead-rho");
     ui.wait_until("both requests in Agents", |window, _, _| {
         is_visible(window, "agents-ask-local-w-depth-0")
@@ -468,11 +466,11 @@ fn a_leads_activity_opens_the_requester_or_the_tree() {
     ui.shot("requests");
 }
 
-/// In the narrowest default sidebar, activity gets its own line. An idle
-/// lead keeps its height on hover. Its actions and a plain session's
+/// In the narrowest default sidebar a lead's state has room beside its
+/// projects, and every lead is as tall. One keeps its height on hover. Its actions and a plain session's
 /// actions line up on their title rows.
 #[test]
-fn a_lead_row_fits_its_activity_in_a_narrow_sidebar() {
+fn a_lead_row_fits_its_state_in_a_narrow_sidebar() {
     let mut tree = open("lead-rows-narrow", NARROW_REMS);
     let ui = &mut tree.ui;
     shots(ui, "narrow");
@@ -480,18 +478,15 @@ fn a_lead_row_fits_its_activity_in_a_narrow_sidebar() {
     let rest = ui.bounds_of(idle);
     ui.act(|window, _| {
         let sidebar = window.find("sidebar").bounds();
-        for lead in ["lead-ui", "lead-rho", "lead-phone"] {
+        for lead in ["lead-ui", "lead-rho"] {
             let id = format!("session-local-{lead}");
             let row = window.find(id.clone()).bounds();
             let projects = window.find(format!("{id}-project-names")).bounds();
-            let activity = window.find(format!("{id}-activity")).bounds();
-            assert!(rest.size.height < row.size.height, "{lead}");
+            let state = window.find(format!("{id}-status")).bounds();
+            assert_eq!(rest.size.height, row.size.height, "{lead}");
             assert!(row.right() <= sidebar.right(), "{lead}");
-            assert!(projects.bottom() <= activity.top(), "{lead}");
-            assert!(
-                activity.right() <= row.right() && activity.bottom() <= row.bottom(),
-                "{lead}"
-            );
+            assert!(projects.right() <= state.left(), "{lead}");
+            assert!(state.bottom() <= row.bottom(), "{lead}");
         }
     });
     ui.act(|window, cx| window.hover(idle, cx));
@@ -585,10 +580,10 @@ fn the_panel_lists_an_orchestrators_workers_and_a_leads_tree() {
     // Marked Done, a workstream with a worker that needs the user stays.
     ui.fake().finish("o-picker");
     ui.fake().set_mark("o-picker", &NewSessionMark::Done);
-    ui.wait_for_label(
-        "session-local-lead-ui-activity",
-        "3 need you · 1 of 2 merged",
-    );
+    advance_until(ui, Duration::from_secs(1), "the mark listed", |ui| {
+        let card = session_card::facts(ui, "session-local-lead-ui");
+        card.contains(&"1 of 2 merged".to_owned())
+    });
     ui.act(|window, _| {
         for id in ["o-picker", "w-keys"] {
             assert!(
@@ -775,8 +770,7 @@ fn the_leads_and_sessions_fold_apart_and_stay_folded_across_runs() {
     ui.fake()
         .pose("c-bisect", Pose::Question("Bisect further?"));
     ui.wait_until("the question", |window, _, _| {
-        label_of(window, "session-local-p-scroll-agents")
-            .is_some_and(|label| label.contains("needs you"))
+        says(window, "session-local-p-scroll", "1 needs you")
     });
     ui.shot("open");
 
@@ -786,7 +780,7 @@ fn the_leads_and_sessions_fold_apart_and_stay_folded_across_runs() {
     });
     assert_eq!(
         ui.label("leads-header").as_deref(),
-        Some("Leads · 2 need you")
+        Some("Leads · 4 · 2 need you")
     );
     // The list starts at the Leads header, whose folded rows Down skips.
     for key in ["secondary-p", "tab", "down", "enter"] {
@@ -797,7 +791,7 @@ fn the_leads_and_sessions_fold_apart_and_stay_folded_across_runs() {
     });
     assert_eq!(
         ui.label("sessions-header").as_deref(),
-        Some("Sessions · 1 needs you")
+        Some("Sessions · 3 · 1 needs you")
     );
     let saved = |ui: &Harness| [Key::LeadsFold, Key::SessionsFold].map(|key| ui.state.get(key));
     let both = |leads: &str, sessions: &str| [leads, sessions].map(|fold| Some(fold.to_owned()));

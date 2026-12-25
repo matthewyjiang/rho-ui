@@ -345,6 +345,15 @@ fn a_lost_conversation_starts_fresh_on_the_same_runtime() {
     ui.shot("lost");
 
     let lost = ui.session().id().clone();
+    let row = format!("session-local-{lost}");
+    assert!(ui
+        .label(SharedString::from(row.clone()))
+        .is_some_and(|row| row.contains("Can't restore")));
+    let facts = session_card::facts(&mut ui, &row);
+    assert_eq!(
+        facts.first().map(String::as_str),
+        Some("Can't restore: its runtime lost the conversation")
+    );
     ui.click("start-fresh");
     wait_for_draft_on(&mut ui, Runtime::ClaudeCode, None);
     assert_eq!(ui.fake().asked_runtime(), Some(Runtime::ClaudeCode));
@@ -568,9 +577,8 @@ fn send_on(ui: &mut Harness, runtime: Runtime, prompt: &str) -> SharedString {
 }
 
 /// A session on Claude Code or Antigravity shows the runtime's mark after
-/// its title, in the title bar and in its sidebar row, named for its
-/// runtime, which the shots show in its tooltip on hover; one on rho's own
-/// loop shows none. In a narrow title bar, the title gives way before the mark.
+/// its title in the title bar, and the card of its sidebar row names it;
+/// one on rho's own loop shows none. In a narrow title bar, the title gives way before the mark.
 #[test]
 fn a_session_shows_its_runtimes_mark() {
     let mut ui = Harness::start("runtime-mark", Script::default());
@@ -580,10 +588,9 @@ fn a_session_shows_its_runtimes_mark() {
     });
     draft_on_claude(&mut ui, "sonnet");
     let claude_row = send_on(&mut ui, Runtime::ClaudeCode, LONG_PROMPT);
-    let claude_mark = SharedString::from(format!("{claude_row}-runtime"));
-    ui.wait_until("the marks", |window, _, _| {
-        is_visible(window, "title-runtime") && is_visible(window, claude_mark.clone())
-    });
+    ui.wait_for_label("title-runtime", "Claude Code");
+    let card = session_card::facts(&mut ui, &claude_row);
+    assert!(card.contains(&"Claude Code".to_owned()), "{card:?}");
     ui.act(|window, cx| window.hover("title-runtime", cx));
     ui.cx.advance_clock(Duration::from_secs(1));
     ui.shot("claude");
@@ -600,12 +607,9 @@ fn a_session_shows_its_runtimes_mark() {
     ui.click("model-antigravity/gemini-4-flash");
     wait_for_draft_on(&mut ui, Runtime::Antigravity, Some(&agy("gemini-4-flash")));
     let agy_row = send_on(&mut ui, Runtime::Antigravity, LONG_PROMPT);
-    let agy_mark = SharedString::from(format!("{agy_row}-runtime"));
-    ui.wait_until("its marks", |window, _, _| {
-        is_visible(window, "title-runtime") && is_visible(window, agy_mark.clone())
-    });
-    ui.act(|window, cx| window.hover(agy_mark.clone(), cx));
-    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.wait_for_label("title-runtime", "Antigravity");
+    let card = session_card::facts(&mut ui, &agy_row);
+    assert!(card.contains(&"Antigravity".to_owned()), "{card:?}");
     ui.shot("antigravity");
 
     scale_window(&mut ui, 100, (720., 600.));
@@ -619,10 +623,6 @@ fn a_session_shows_its_runtimes_mark() {
     });
     scale_window(&mut ui, 100, (1200., 800.));
 
-    assert_eq!(ui.label("title-runtime").as_deref(), Some("Antigravity"));
-    assert_eq!(ui.label(agy_mark).as_deref(), Some("Antigravity"));
-    assert_eq!(ui.label(claude_mark).as_deref(), Some("Claude Code"));
-
     ui.click("session-local-s1");
     ui.wait_for_session("the session on rho's loop", |session| {
         session.id().as_str() == "s1" && session.engine().runtime() == Some(Runtime::Rho)
@@ -630,6 +630,5 @@ fn a_session_shows_its_runtimes_mark() {
     ui.act(|window, _| {
         assert!(is_visible(window, "title-text"));
         assert!(!is_visible(window, "title-runtime"));
-        assert!(!is_visible(window, "session-local-s1-runtime"));
     });
 }

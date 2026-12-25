@@ -4,11 +4,12 @@
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{ActiveTheme as _, Theme};
 use gpui_kit::{
-    div, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
+    div, rems, AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 
-use super::{SidebarView, LEAD_ICON};
+use super::{SidebarView, LEAD_ICON, MACHINE_LABEL_REMS};
+use crate::machine_icon::MachineIcon;
 use crate::machines::{icon_tag, KnownDaemons, MachineId, MachineTag, Machines, Presence};
 use crate::session_list::{Origin, Row};
 
@@ -108,10 +109,27 @@ impl SidebarView {
         Some(Elsewhere { tag, away })
     }
 
-    /// A remote session's machine and connection state, keeping the state visible.
-    pub(super) fn inbox_machine(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        let elsewhere = self.elsewhere(row, cx)?;
+    /// The machine `row`'s session is on and how it is away, in words, with
+    /// more than one machine.
+    pub(super) fn machine_words(&self, row: &Row, cx: &App) -> Option<(MachineIcon, SharedString)> {
+        if let Some(elsewhere) = self.elsewhere(row, cx) {
+            return Some((elsewhere.tag.icon, elsewhere.spoken()));
+        }
+        let tag = Self::tag_of(self.machines.read(cx), &row.id.machine, cx)?;
+        Some((tag.icon, tag.spoken()))
+    }
+
+    /// A row's machine, where it names one: not the usual one
+    /// ([`crate::session_list::SessionList::is_usual`]). A session another
+    /// machine started also says how its own is away.
+    pub(super) fn row_machine(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        if self.list.is_usual(&row.id.machine) {
+            return None;
+        }
         let id = SharedString::from(format!("{}-machine", row.element_id));
+        let Some(elsewhere) = self.elsewhere(row, cx) else {
+            return self.place_machine(id, &row.id.machine, cx);
+        };
         let spoken = elsewhere.spoken();
         let state = elsewhere.state();
         Some(
@@ -126,38 +144,48 @@ impl SidebarView {
         )
     }
 
-    /// "from node0 · grok", `-from`: the tag on `row` when a linked machine
-    /// started its session for an outside agent there and it folds under
-    /// nothing here, as under its holder's row, which says it
-    /// ([`origin_tag`]). "from Ship the parser" on a search's match, the
-    /// lead it is under.
-    pub(super) fn row_origin_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
-        if let Some(lead) = self.list.lead_left_out(&row.id) {
-            let id = format!("{}-from", row.element_id).into();
-            let label = SharedString::from(format!("from {}", lead.display_title()));
-            let tag = icon_tag(id, LEAD_ICON, label.clone(), label, None, cx.theme());
-            return Some(tag.into_any_element());
-        }
-        if row.parent.is_some() {
+    /// Whether `row` names its machine: [`Self::row_machine`].
+    pub(super) fn names_machine(&self, row: &Row, cx: &App) -> bool {
+        !self.list.is_usual(&row.id.machine) && self.machine_words(row, cx).is_some()
+    }
+
+    /// `machine`'s tag where a row names it: with more than one machine,
+    /// and not the usual one.
+    pub(super) fn named_tag(&self, machine: &MachineId, cx: &App) -> Option<MachineTag> {
+        if self.list.is_usual(machine) {
             return None;
         }
-        let origin = self.list.origin(row)?;
+        Self::tag_of(self.machines.read(cx), machine, cx)
+    }
+
+    /// [`Self::named_tag`] as element `id`.
+    pub(super) fn place_machine(
+        &self,
+        id: SharedString,
+        machine: &MachineId,
+        cx: &App,
+    ) -> Option<AnyElement> {
+        let tag = self.named_tag(machine, cx)?;
+        let tag = tag.element(id, Some(rems(MACHINE_LABEL_REMS)), cx.theme());
+        Some(tag.into_any_element())
+    }
+
+    /// "from Ship the parser", `-from`: the tag on a search's match, which
+    /// says the lead it is under.
+    pub(super) fn left_out_tag(&self, row: &Row, cx: &App) -> Option<AnyElement> {
+        let lead = self.list.lead_left_out(&row.id)?;
         let id = format!("{}-from", row.element_id).into();
-        Some(origin_tag(id, &origin, self.machines.read(cx), cx.theme()).into_any_element())
+        let label = SharedString::from(format!("from {}", lead.display_title()));
+        let tag = icon_tag(id, LEAD_ICON, label.clone(), label, None, cx.theme());
+        Some(tag.into_any_element())
     }
 }
 
-/// "from node0 · grok": element `id`, the machine tag of a session that came
-/// from `origin`: the machine that started it for an outside agent there, by
-/// its icon and the name its daemon gave itself, else the settings' name
-/// for it unless it is this machine, else a link's, then the MCP server
-/// token the agent called with.
-pub(crate) fn origin_tag(
-    id: SharedString,
-    origin: &Origin,
-    machines: &Machines,
-    theme: &Theme,
-) -> Div {
+/// "from node0 · grok": where a session `origin` started came from, the
+/// machine that started it for an outside agent there, by the name its
+/// daemon gave itself, else the settings' name for it unless it is this
+/// machine, else a link's, then the MCP server token the agent called with.
+pub(super) fn origin_label(origin: &Origin, machines: &Machines) -> String {
     let machine = &origin.machine;
     let name = origin
         .name
@@ -168,13 +196,22 @@ pub(crate) fn origin_tag(
         // this machine, or one gone from the settings), as a link names it.
         .or_else(|| machines.name(&MachineId::linked(&origin.daemon)))
         .unwrap_or_else(|| "another machine".into());
-    let label = match &origin.via {
+    match &origin.via {
         Some(via) => format!("from {name} · {via}"),
         None => format!("from {name}"),
-    };
+    }
+}
+
+/// [`origin_label`] as element `id`, with the machine's icon.
+pub(crate) fn origin_tag(
+    id: SharedString,
+    origin: &Origin,
+    machines: &Machines,
+    theme: &Theme,
+) -> Div {
     let tag = MachineTag {
-        label: label.into(),
-        icon: machines.icon(machine),
+        label: origin_label(origin, machines).into(),
+        icon: machines.icon(&origin.machine),
         asleep: false,
     };
     tag.element(id, None, theme)
