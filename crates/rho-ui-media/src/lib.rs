@@ -280,15 +280,6 @@ impl Request {
         checkpoint(cancel)?;
         pcm.resize(duration, 0);
         let stream = Arc::new(Stream::new(Arc::clone(cancel)));
-        let clip = Clip {
-            stream: Arc::clone(&stream),
-            pcm,
-            sound,
-            width: movie.width,
-            height: movie.height,
-            turn: movie.turn,
-            starts: movie.timeline.starts.clone(),
-        };
         let job = native::Job {
             cancel,
             stream: "video",
@@ -299,7 +290,18 @@ impl Request {
             timeline: &movie.timeline,
         };
         let open = || native::Decoder::open(&movie, &job);
-        stream.serve(&plan, open, || ready(clip))
+        // Not made earlier: dropping it after an error would say it was closed.
+        stream.serve(&plan, open, || {
+            ready(Clip {
+                stream: Arc::clone(&stream),
+                pcm,
+                sound,
+                width: movie.width,
+                height: movie.height,
+                turn: movie.turn,
+                starts: movie.timeline.starts.clone(),
+            });
+        })
     }
 }
 

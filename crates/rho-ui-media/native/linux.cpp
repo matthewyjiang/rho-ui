@@ -170,7 +170,9 @@ struct Decoder {
         // for a 160x90 clip, beyond the coded macroblock width.
         // Without `strict`, a stream that doesn't say how far its pictures are
         // reordered loses the first ones: libavcodec learns it as it goes.
-        if (api.av_opt_set_int(context, "threads", 1, 0) < 0 || api.av_opt_set_int(context, "strict", 1, 0) < 0 ||
+        // A second thread nearly halves a jump, which decodes from a keyframe.
+        // More take memory and gain little.
+        if (api.av_opt_set_int(context, "threads", width ? 2 : 1, 0) < 0 || api.av_opt_set_int(context, "strict", 1, 0) < 0 ||
             (width && api.av_opt_set_int(context, "max_pixels", int64_t((width+63)&~63) * ((height+15)&~15), 0) < 0)) return failed;
         int rc = configure();
         if (rc) return rc;

@@ -193,6 +193,8 @@ struct Run<'a, D> {
     inside: Vec<bool>,
     /// The packet to feed next.
     next: usize,
+    /// How many failures were put down to hidden pictures.
+    excused: usize,
     /// The decoder ended or failed: it has to start again.
     over: bool,
     /// One past the last packet whose picture came back, and what it was at
@@ -219,6 +221,7 @@ impl<'a, D: Decoder> Run<'a, D> {
             shown: shown.collect(),
             inside: vec![false; slots.len()],
             next: 0,
+            excused: 0,
             over: false,
             reached: 0,
             failed: 0,
@@ -238,6 +241,7 @@ impl<'a, D: Decoder> Run<'a, D> {
                 self.stream.lock().ring.clear();
                 self.inside.fill(false);
                 self.next = key;
+                self.excused = 0;
                 self.over = false;
                 self.copied = None;
             }
@@ -262,13 +266,29 @@ impl<'a, D: Decoder> Run<'a, D> {
 
     /// The picture that was copied, if one was.
     fn step(&mut self) -> Result<Option<usize>, Error> {
-        match self.decoder.next()? {
-            Next::Hungry => self.feed()?,
-            Next::Picture(place) => return self.picture(place),
-            Next::Ended if self.shown.iter().any(|&place| self.inside[place]) => return Err(WRONG),
-            Next::Ended => self.over = true,
+        let result = match self.decoder.next() {
+            Ok(Next::Hungry) => self.feed(),
+            Ok(Next::Picture(place)) => return self.picture(place),
+            Ok(Next::Ended) if self.shown.iter().any(|&place| self.inside[place]) => {
+                return Err(WRONG)
+            }
+            Ok(Next::Ended) => {
+                self.over = true;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        };
+        // A hidden one may fail, or be missing: a file cut before a keyframe
+        // can start with pictures that need others it no longer has. Which one
+        // failed isn't known: FFmpeg says so some packets later.
+        let slots = &self.plan.timeline.slots;
+        let missing =
+            (0..slots.len()).filter(|&place| slots[place] == HIDDEN && self.inside[place]);
+        if result.is_err() && self.excused < missing.count() {
+            self.excused += 1;
+            return Ok(None);
         }
-        Ok(None)
+        result.map(|()| None)
     }
 
     fn feed(&mut self) -> Result<(), Error> {
@@ -278,13 +298,7 @@ impl<'a, D: Decoder> Run<'a, D> {
         let place = self.plan.timeline.places[self.next];
         self.inside[place] = true;
         self.next += 1;
-        let result = self.decoder.feed(Some((bytes, place)));
-        // A hidden one may fail, or be missing: a file cut before a keyframe
-        // can start with pictures that need others it no longer has.
-        if self.plan.timeline.slots[place] == HIDDEN {
-            return Ok(());
-        }
-        result
+        self.decoder.feed(Some((bytes, place)))
     }
 
     /// Copies the decoder's picture if it will be seen: its index then.

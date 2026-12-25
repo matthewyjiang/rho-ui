@@ -146,14 +146,51 @@ fn shows_each_reordered_picture_at_its_own_time() {
         // The last one lasts three ninetieths.
         let end = if n == 19 { 30_400 } else { start(n + 1) };
         for sample in [start(n), end - 1] {
-            let row = &picture(&clip, sample).nv12[128 * 48..];
-            let shown = (0..8).fold(0, |bits, bar| {
-                bits | usize::from(row[16 * bar + 8] > 128) << bar
-            });
-            assert_eq!(shown, n, "at sample {sample}");
+            assert_eq!(numbered(&clip, sample), n, "at sample {sample}");
         }
     }
     assert_eq!(clip.pcm().len(), 30_400);
+}
+
+/// The number that a picture of `reordered.mp4` spells.
+fn numbered(clip: &Clip, sample: usize) -> usize {
+    let row = &picture(clip, sample).nv12[128 * 48..];
+    (0..8).fold(0, |bits, bar| {
+        bits | usize::from(row[16 * bar + 8] > 128) << bar
+    })
+}
+
+/// The same clip cut further on, before picture 6: of the hidden ones, the
+/// second can't be decoded, and no other needs it. A decoder with more than
+/// one thread says so while it takes a later packet.
+#[test]
+fn a_picture_that_is_not_shown_may_fail() {
+    let _serial = started();
+    let mut bytes = include_bytes!("reordered.mp4").to_vec();
+    let edit = bytes.windows(4).position(|name| name == b"elst").unwrap();
+    bytes[edit + 16..edit + 20].copy_from_slice(&28u32.to_be_bytes());
+    // The slice of the fourth packet, behind its length and type.
+    bytes[832..850].fill(1);
+    if let Some(clip) = decoded(&bytes) {
+        assert_eq!([0, 3_000].map(|sample| numbered(&clip, sample)), [6, 8]);
+    }
+}
+
+/// Nothing is shown then, and the reason is the decoder's.
+#[test]
+fn a_first_picture_that_fails_refuses_the_clip() {
+    let _serial = started();
+    let mut bytes = BARS.to_vec();
+    // The slice of the first packet, behind its length and type.
+    bytes[846..892].fill(1);
+    let error = decode(&bytes).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Decode(_) | Error::Output { .. } | Error::Unavailable(_)
+        ),
+        "{error:?}"
+    );
 }
 
 /// `tones.mp4` has 601 Hz on the left and 2,503 Hz on the right, at 44.1 kHz.
