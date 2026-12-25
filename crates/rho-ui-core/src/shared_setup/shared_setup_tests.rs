@@ -5,7 +5,7 @@ use std::num::NonZeroU64;
 
 use rho_protocol::{
     methods::{SharedClassifier, SharedCount, SharedLocal, SharedMachine},
-    Applies, IntegerUnit, LinkState, ModelSelection, SettingKind,
+    Applies, ConfigSchema, IntegerUnit, LinkState, ModelSelection, SettingKind,
 };
 
 use super::*;
@@ -69,6 +69,23 @@ fn change(by: u32, counts: &[(u32, u64)], value: SharedValue) -> SharedRecord {
     SharedRecord::new(SettingKey::new(THRESHOLD), value, writer(by), counts)
 }
 
+/// What a Rho says of its settings `settings`, none of them automatic.
+fn specs(settings: Vec<SettingSpec>) -> Specs {
+    Specs {
+        settings,
+        automatic: Vec::new(),
+    }
+}
+
+fn answer(settings: Vec<SettingSpec>) -> ConfigSchemaAnswer {
+    let schema = ConfigSchema {
+        categories: Vec::new(),
+        settings,
+        file_only: Vec::new(),
+    };
+    ConfigSchemaAnswer::new(schema, Vec::new())
+}
+
 fn reading(
     n: u32,
     local: SharedValue,
@@ -82,7 +99,7 @@ fn reading(
         percent(TARGET, "Compact target", 50),
     ];
     let setup = SharedSetup::new(Some(writer(n)), vec![item]);
-    Reading::new(setup, specs, Some(daemon(n)), Vec::new())
+    Reading::new(setup, answer(specs), Some(daemon(n)), Vec::new())
 }
 
 fn machine(name: &str, reach: Reach) -> Machine {
@@ -587,7 +604,7 @@ fn model(provider: &str, model: &str) -> ModelSelection {
 #[test]
 fn a_change_of_provider_shows() {
     let key = SettingKey::new("internal_agents.permission-classifier");
-    let specs = Specs(Vec::new());
+    let specs = specs(Vec::new());
     let set = |provider, name| {
         vec![SettingChange::Set {
             key: key.clone(),
@@ -605,6 +622,54 @@ fn a_change_of_provider_shows() {
     }
 }
 
+/// Two percentages are shared as a pair, and Rho chooses freely only while
+/// neither is set: beside a set one, the other isn't automatic, also where it
+/// is spoken of alone. An older Rho has none that are.
+#[test]
+fn half_a_pair_is_not_automatic() {
+    let pair = vec![
+        SettingSpec {
+            default: None,
+            ..percent(THRESHOLD, "Compact threshold", 0)
+        },
+        SettingSpec {
+            default: None,
+            ..percent(TARGET, "Compact target", 0)
+        },
+    ];
+    let mut specs = specs(pair);
+    let item = SettingKey::new(THRESHOLD);
+    let target = |value: &SharedValue| {
+        let key = SettingKey::new(TARGET);
+        let part = value.iter().filter(|change| *change.key() == key);
+        part.cloned().collect::<SharedValue>()
+    };
+    let own = value(Some(40), Some(6));
+    let mut words = |automatic: &[&str], reset: &SharedValue| {
+        specs.automatic = automatic.iter().copied().map(SettingKey::new).collect();
+        let alone = specs.text_of(&SettingKey::new(TARGET), &target(reset), reset, &[&own]);
+        (specs.text(&item, reset, &[&own]), alone)
+    };
+    let both = [THRESHOLD, TARGET];
+    let text = |all: &str, alone: &str| (all.to_owned(), alone.to_owned());
+    assert_eq!(
+        words(&both, &value(None, None)),
+        text("Automatic", "Automatic")
+    );
+    assert_eq!(
+        words(&both, &value(Some(40), None)),
+        text("40%, target Not set", "Not set")
+    );
+    assert_eq!(
+        words(&both, &value(None, Some(9))),
+        text("Not set, target 9%", "9%")
+    );
+    assert_eq!(
+        words(&[], &value(None, None)),
+        text("Not set, target Not set", "Not set")
+    );
+}
+
 /// A looser mode counts as said only while every machine reads the change
 /// alike: a default may be another mode on an older Rho.
 #[test]
@@ -612,7 +677,7 @@ fn what_machines_read_apart_was_not_said() {
     let key = SettingKey::new("behavior.permission_mode");
     let with_default = |n, default: &str| {
         let mut reading = reading(n, Vec::new(), Vec::new(), SharedStatus::Separate);
-        reading.specs = Specs(vec![SettingSpec {
+        reading.specs = specs(vec![SettingSpec {
             key: key.clone(),
             kind: SettingKind::Text,
             default: Some(SettingValue::Text(default.to_owned())),
@@ -658,7 +723,7 @@ fn two_values_that_read_alike_were_not_said() {
         Some(Box::new(SharedClassifier::new(model, None, None)))
     };
     let mut only = reading(1, Vec::new(), Vec::new(), SharedStatus::Separate);
-    only.specs = Specs(vec![SettingSpec {
+    only.specs = specs(vec![SettingSpec {
         key: key.clone(),
         default: None,
         ..percent(THRESHOLD, "Permission classifier model", 0)
@@ -681,7 +746,7 @@ fn two_values_that_read_alike_were_not_said() {
 /// mode, another classifier and a new address, but no stricter mode.
 #[test]
 fn a_looser_value_asks_a_sleeping_machine() {
-    let specs = Specs(Vec::new());
+    let specs = specs(Vec::new());
     let mode = "behavior.permission_mode";
     let url = "web_search.searxng_url";
     let classifier = "internal_agents.permission-classifier";
@@ -734,7 +799,7 @@ fn bypass_is_told_of_also_as_a_default() {
             ..percent(THRESHOLD, "Permission mode", 0)
         }];
         let setup = SharedSetup::new(Some(writer(n)), vec![item]);
-        Reading::new(setup, specs, Some(daemon(n)), Vec::new())
+        Reading::new(setup, answer(specs), Some(daemon(n)), Vec::new())
     };
     let both = |first, second| Comparison::new(&overview(vec![mode(1, first), mode(2, second)]));
 

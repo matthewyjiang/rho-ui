@@ -99,20 +99,82 @@ fn agent_cap(cap: AgentCap) -> SettingSpec {
     }
 }
 
-/// A number without a default, as rho 3.34 picks it from the model.
-fn compact_threshold() -> SettingSpec {
-    spec(
-        COMPACT_THRESHOLD,
-        SettingKind::Integer {
-            min: 1,
-            max: Some(100),
-            unit: Some(IntegerUnit::Percent),
-        },
-        None,
-        ("agent", None),
-        ("Compact at", "How full the context gets before compaction."),
-        Applies::NextTurn,
-    )
+/// What the fake daemon has [`COMPACT_THRESHOLD`] and [`COMPACT_TARGET`] at
+/// while they are unset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Compaction {
+    /// As rho 3.33: 85 and 50.
+    #[default]
+    Fixed,
+    /// As rho 3.34: neither has a value while both are unset, and it names
+    /// them automatic. Beside a set one, the other is a number of rho's.
+    Automatic,
+}
+
+impl Compaction {
+    /// The two percentages.
+    fn specs(self) -> [SettingSpec; 2] {
+        let percent = |key, default, label, help| {
+            let kind = SettingKind::Integer {
+                min: 1,
+                max: Some(100),
+                unit: Some(IntegerUnit::Percent),
+            };
+            let default = (self == Self::Fixed).then_some(SettingValue::Integer(default));
+            let words = (label, help);
+            spec(
+                key,
+                kind,
+                default,
+                ("agent", None),
+                words,
+                Applies::NextTurn,
+            )
+        };
+        let (threshold, target) = match self {
+            Self::Fixed => (
+                "Percent of the context window that starts a compaction.",
+                "Must be below the threshold.",
+            ),
+            Self::Automatic => (
+                "Automatic: 40% of windows from 450k tokens, 60% from 100k, 85% below.",
+                "Automatic: 6% of windows from 450k tokens, 15% from 100k, 50% below. Must stay below the threshold.",
+            ),
+        };
+        [
+            percent(COMPACT_THRESHOLD, 85, "Compact threshold", threshold),
+            percent(COMPACT_TARGET, 50, "Compact target", target),
+        ]
+    }
+
+    /// Gives an unset one of the two in `values` what rho has it at beside
+    /// the other.
+    fn fill(self, values: &mut BTreeMap<SettingKey, SettingEntry>) {
+        if self == Self::Fixed {
+            return;
+        }
+        let own = |key| match values.get(&SettingKey::new(key)) {
+            Some(SettingEntry {
+                value: Some(SettingValue::Integer(number)),
+                source: ValueSource::Global,
+            }) => Some(*number),
+            _ => None,
+        };
+        let (threshold, target) = (own(COMPACT_THRESHOLD), own(COMPACT_TARGET));
+        let beside = [
+            (COMPACT_THRESHOLD, threshold, target.map(|_| 85)),
+            (COMPACT_TARGET, target, threshold.map(|percent| percent / 2)),
+        ];
+        for (key, own, in_use) in beside {
+            if own.is_none() {
+                let entry = SettingEntry {
+                    value: in_use.map(SettingValue::Integer),
+                    source: ValueSource::Default,
+                };
+                values.insert(SettingKey::new(key), entry);
+            }
+        }
+    }
 }
 
 /// [`PERMISSION_CLASSIFIER`], a model of rho's own, unset at first.
@@ -132,35 +194,11 @@ fn permission_classifier() -> SettingSpec {
     )
 }
 
-/// The settings a daemon with [`SharedSettings::Served`] has besides: a
-/// group of two, and two more kinds of value.
-fn shared_specs() -> [SettingSpec; 4] {
-    let percent = SettingKind::Integer {
-        min: 1,
-        max: Some(100),
-        unit: Some(IntegerUnit::Percent),
-    };
+/// The settings a daemon with [`SharedSettings::Served`] has besides: two
+/// more kinds of value.
+fn shared_specs() -> [SettingSpec; 2] {
     let agent = ("agent", None);
     [
-        spec(
-            COMPACT_THRESHOLD,
-            percent.clone(),
-            Some(SettingValue::Integer(85)),
-            agent,
-            (
-                "Compact threshold",
-                "Percent of the context window that starts a compaction.",
-            ),
-            Applies::NextTurn,
-        ),
-        spec(
-            COMPACT_TARGET,
-            percent,
-            Some(SettingValue::Integer(50)),
-            agent,
-            ("Compact target", "Must be below the threshold."),
-            Applies::NextTurn,
-        ),
         spec(
             "questionnaire.timeout_seconds",
             SettingKind::Integer {
@@ -297,7 +335,6 @@ fn agent_schema(cap: AgentCap) -> ConfigSchema {
                 Applies::Restart,
             ),
             agent_cap(cap),
-            compact_threshold(),
             trust_project_hooks(),
         ],
         file_only: Vec::new(),
@@ -321,6 +358,7 @@ pub(super) struct FakeConfig {
     /// Whether every new shared value also does something rho-ui doesn't know.
     pub(super) unknown_effect: bool,
     classifier: PermissionClassifier,
+    compaction: Compaction,
 }
 
 impl FakeConfig {
@@ -341,13 +379,16 @@ impl FakeConfig {
             spec.expect("the schema has the mode").default =
                 Some(SettingValue::Text(mode.to_owned()));
         }
+        schema.settings.extend(script.compaction.specs());
         if script.shared_settings == SharedSettings::Served {
-            // As rho 3.33 has it, with a default.
-            let threshold = SettingKey::new(COMPACT_THRESHOLD);
-            schema.settings.retain(|spec| spec.key != threshold);
             schema.settings.extend(shared_specs());
         }
-        let schema = ConfigSchemaAnswer::new(schema, unlimited);
+        let mut schema = ConfigSchemaAnswer::new(schema, unlimited);
+        if script.compaction == Compaction::Automatic {
+            schema.automatic = [COMPACT_THRESHOLD, COMPACT_TARGET]
+                .map(SettingKey::new)
+                .into();
+        }
         let mut values: BTreeMap<SettingKey, SettingEntry> = schema
             .schema
             .settings
@@ -383,6 +424,7 @@ impl FakeConfig {
             shared_changed: watch::Sender::new(()),
             unknown_effect: false,
             classifier: script.permission_classifier,
+            compaction: script.compaction,
         }
     }
 
@@ -583,9 +625,10 @@ impl FakeConfig {
     /// Publishes `values` as the next revision, written by `writer`.
     fn write(
         &mut self,
-        values: BTreeMap<SettingKey, SettingEntry>,
+        mut values: BTreeMap<SettingKey, SettingEntry>,
         writer: Option<ConfigWriter>,
     ) -> ConfigRevision {
+        self.compaction.fill(&mut values);
         self.writers.push(writer);
         let revision = ConfigRevision::new(format!("r{}", self.writers.len()));
         self.state.send_replace(Arc::new(ConfigGetResponse {

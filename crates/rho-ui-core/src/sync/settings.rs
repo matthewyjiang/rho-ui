@@ -10,7 +10,7 @@ use crate::agent_settings::{
     no_cap, selection_name, unit_label, Applies, ModelRuntime, ModelSelection, SettingChange,
     SettingKey, SettingKind, SettingSpec, SettingValue,
 };
-use crate::{Daemon, DaemonError, HookTrust, PermissionMode};
+use crate::{shared_setup::NOT_SET, Daemon, DaemonError, HookTrust, PermissionMode};
 
 /// A setting's value on one machine, and whether its file sets it, so a
 /// write can put it back as it was: set to the value, or left to its
@@ -120,14 +120,14 @@ pub(super) fn rows(source: &Side, target: &Side) -> Vec<Row> {
 fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     let key = &spec.key;
     let from = source.settings.value(key);
-    let show = |value| shown(value, spec);
+    let show = |value, side: &Side| shown(value, spec, side);
     let base = |action, target_value, copy| Row {
         key: RowKey {
             kind: GroupKind::RhoSettings,
             id: key.to_string(),
         },
         label: spec.label.clone(),
-        source: Some(show(from)),
+        source: Some(show(from, source)),
         target: target_value,
         action,
         one_machine: false,
@@ -175,7 +175,7 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     Some(Row {
         one_machine: tspec.per_machine,
         restart: tspec.applies == Applies::Restart,
-        ..base(Action::Change, Some(show(to)), copy)
+        ..base(Action::Change, Some(show(to, target)), copy)
     })
 }
 
@@ -216,10 +216,11 @@ fn fits(value: Option<&SettingValue>, spec: &SettingSpec, target: &Side) -> Resu
         .ok_or_else(|| format!("Rho on {label} doesn't take this value"))
 }
 
-/// `value` for people, as `spec`'s control shows it.
-fn shown(value: Option<&SettingValue>, spec: &SettingSpec) -> String {
+/// `value`, which `side` has or had, for people, as `spec`'s control shows
+/// it.
+fn shown(value: Option<&SettingValue>, spec: &SettingSpec, side: &Side) -> String {
     let Some(value) = value else {
-        return "Not set".to_owned();
+        return side.settings.unset_text(&spec.key).to_owned();
     };
     match (value, &spec.kind) {
         (SettingValue::Bool(on), _) => if *on { "On" } else { "Off" }.to_owned(),
@@ -280,7 +281,7 @@ pub(super) fn revert_row(
     target: &Side,
 ) -> RevertRow {
     let Some(spec) = target.settings.spec(key) else {
-        let not_set = || "Not set".to_owned();
+        let not_set = || NOT_SET.to_owned();
         let why = format!("Rho on {} no longer has this setting", target.label);
         return RevertRow::blocked(item, [not_set(), not_set()], not_set(), why);
     };
@@ -295,5 +296,5 @@ pub(super) fn revert_row(
         before: now.clone(),
         after: before.clone(),
     };
-    RevertRow::of(item, values, |value| shown(value, spec), back)
+    RevertRow::of(item, values, |value| shown(value, spec, target), back)
 }

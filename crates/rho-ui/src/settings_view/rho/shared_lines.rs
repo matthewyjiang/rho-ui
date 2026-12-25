@@ -169,7 +169,7 @@ fn member_text(
     others: &[&SharedValue],
 ) -> Option<String> {
     let change = value.iter().find(|change| change.key() == key)?;
-    Some(reading.text(key, &vec![change.clone()], others))
+    Some(reading.text_of(key, &vec![change.clone()], value, others))
 }
 
 /// How `value`, one of `row`'s, reads beside `others`: a setting of the
@@ -491,16 +491,36 @@ pub(super) fn settles(shared: &SharedChanges, key: &SettingKey) -> Settles {
     }
 }
 
-/// What a reset does to `setting`, where that reaches other machines or
-/// becomes an override: a line, or one for each machine if their defaults
-/// differ. Also what Bypass allows, if it turns that on.
-pub(super) fn reset_lines(setting: &SettingRef, cx: &App) -> (Vec<String>, Option<&'static str>) {
+/// What a reset does to `setting`, one of `resets`, where that reaches other
+/// machines or becomes an override: a line, or one for each machine if their
+/// defaults differ. Also what Bypass allows, if it turns that on.
+pub(super) fn reset_lines(
+    setting: &SettingRef,
+    resets: &[SettingRef],
+    cx: &App,
+) -> (Vec<String>, Option<&'static str>) {
     let value = setting.is_shared(cx).then(|| setting.value(cx)).flatten();
     let Some(value) = value else {
         return (Vec::new(), None);
     };
     let shared = setting.shared.read(cx);
     let key = &setting.key;
+    // Its group once all of them are reset.
+    let members = shared.row(key).map_or_default(|row| row.members.clone());
+    let whole: SharedValue = members
+        .into_iter()
+        .map(|key| {
+            let member = SettingRef {
+                key: key.clone(),
+                ..setting.clone()
+            };
+            let is_reset = resets.iter().any(|reset| reset.key == key) || !member.is_set(cx);
+            match member.value(cx).filter(|_| !is_reset) {
+                Some(value) => SettingChange::Set { key, value },
+                None => SettingChange::Reset { key },
+            }
+        })
+        .collect();
     // The machines a reset for all reaches, as the others keep their own.
     let reaches = |machine: &MachineId| {
         let held = shared.row(key).and_then(|row| held_on(row, machine));
@@ -528,7 +548,7 @@ pub(super) fn reset_lines(setting: &SettingRef, cx: &App) -> (Vec<String>, Optio
         let turns_on_bypass = reading.turns_on_bypass(Some(&now), &then);
         let (now, then) = (
             reading.text(&key, &now, &[&then]),
-            reading.text(&key, &then, &[&now]),
+            reading.text_of(&key, &then, &whole, &[&now]),
         );
         let label = reading.label(&setting.key);
         // Of all, also one that gets it later, or once a change on its way

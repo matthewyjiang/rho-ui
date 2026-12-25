@@ -782,11 +782,11 @@ impl SharedChanges {
         let what = format!(
             "{} {}",
             reading.label(&row.item),
-            reading.text(&row.item, &value, &others)
+            reading.text_of(&row.item, &value, &wanted.value, &others)
         );
         value.retain(|member| member.key() != change.key());
         let from = (!value.is_empty()).then(|| {
-            let text = reading.text(&row.item, &value, &others);
+            let text = reading.text_of(&row.item, &value, &wanted.value, &others);
             format!("From {}: {text}", machine.name)
         });
         Some(Along { what, from, users })

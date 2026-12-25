@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::shared_setup::plain;
+use crate::shared_setup::{plain, unset_text};
 pub use rho_protocol::{
     Applies, ClaudeCliModel, ConfigCategory, ConfigError, ConfigRevision, IntegerUnit, ModelList,
     ModelRuntime, ModelSelection, SettingChange, SettingChoice, SettingKey, SettingKind,
@@ -35,6 +35,11 @@ pub struct AgentSettings {
     schema: ConfigSchema,
     /// The number settings that also take no cap.
     unlimited: Vec<SettingKey>,
+    /// The settings Rho chooses the value of while they are unset.
+    automatic: Vec<SettingKey>,
+    /// Whether what Rho leaves the unset ones of `automatic` at isn't known:
+    /// one was changed here since it said so, or these are several machines'.
+    guesses: bool,
     revision: ConfigRevision,
     values: BTreeMap<SettingKey, SettingEntry>,
     errors: Vec<ConfigError>,
@@ -89,6 +94,8 @@ impl AgentSettings {
         Self {
             schema: answer.schema,
             unlimited: answer.unlimited,
+            automatic: answer.automatic,
+            guesses: false,
             revision: read.revision,
             values: read.values,
             errors: read.errors,
@@ -120,8 +127,11 @@ impl AgentSettings {
     }
 
     /// The value `key` has now: `None` for an optional setting that is
-    /// unset.
+    /// unset, which reads as [`Self::unset_text`].
     pub fn value(&self, key: &SettingKey) -> Option<&SettingValue> {
+        if self.guesses && self.can_be_automatic(key) && !self.is_set(key) {
+            return None;
+        }
         match self.values.get(key) {
             Some(entry) => entry.value.as_ref(),
             // The daemon lists every setting it describes; one it left out
@@ -154,6 +164,9 @@ impl AgentSettings {
     pub fn apply(&mut self, changed: AgentSettingsChanged) {
         match changed.0 {
             Changed::Config(changed) => {
+                if changed.values.keys().any(|key| self.can_be_automatic(key)) {
+                    self.guesses = false;
+                }
                 self.revision = changed.revision;
                 self.values.extend(changed.values);
                 self.errors = changed.errors;
@@ -166,6 +179,7 @@ impl AgentSettings {
     /// click at once. The daemon's own [`AgentSettingsChanged`] follows; if
     /// it refuses the write instead, read the settings again.
     pub fn change(&mut self, change: &SettingChange) {
+        self.guesses |= self.can_be_automatic(change.key());
         let entry = match change {
             SettingChange::Set { value, .. } => SettingEntry {
                 value: Some(value.clone()),
@@ -185,6 +199,7 @@ impl AgentSettings {
     #[must_use]
     pub fn of_several(mut self) -> Self {
         self.errors.clear();
+        self.guesses = true;
         self.in_plain_words()
     }
 
@@ -217,6 +232,9 @@ impl AgentSettings {
             if other.takes_no_cap(&spec.key) {
                 self.unlimited.push(spec.key.clone());
             }
+            if other.can_be_automatic(&spec.key) {
+                self.automatic.push(spec.key.clone());
+            }
             let has = |category: &&ConfigCategory| category.id == spec.category;
             if !self.schema.categories.iter().any(|known| has(&known)) {
                 let category = other.schema.categories.iter().find(has).cloned();
@@ -240,6 +258,20 @@ impl AgentSettings {
     /// 3.29 has none that do.
     pub fn takes_no_cap(&self, key: &SettingKey) -> bool {
         self.unlimited.contains(key)
+    }
+
+    /// Whether Rho chooses a value for setting `key` while it is unset. A rho
+    /// before 3.34 says so of none.
+    pub fn can_be_automatic(&self, key: &SettingKey) -> bool {
+        self.automatic.contains(key)
+    }
+
+    /// How setting `key` reads while it has no [`Self::value`].
+    pub fn unset_text(&self, key: &SettingKey) -> &'static str {
+        // Rho says itself what it chose while others are set.
+        unset_text(key, &self.automatic, |other| {
+            self.guesses && self.is_set(other)
+        })
     }
 
     /// Whether number setting `key` has no cap now, so no number either.
@@ -336,5 +368,53 @@ mod tests {
         let mut all = settings(&[("mode", "Bypass")]);
         all.add_missing(&settings(&[("mode", "Plan"), ("new", "New")]));
         assert_eq!(all, settings(&[("mode", "Bypass"), ("new", "New")]));
+    }
+
+    /// Setting one automatic number has Rho hold the other at a number of its
+    /// own, which only it knows: until it answers, the other is neither
+    /// automatic nor what it was.
+    #[test]
+    fn automatic_settings_wait_for_rho_to_say_what_one_set_leaves() {
+        let keys = ["threshold", "target"].map(SettingKey::new);
+        let [threshold, target] = &keys;
+        let number = |number, source| SettingEntry {
+            value: Some(SettingValue::Integer(number)),
+            source,
+        };
+        let reads = |settings: &AgentSettings| {
+            keys.each_ref().map(|key| match settings.value(key) {
+                Some(SettingValue::Integer(number)) => number.to_string(),
+                Some(other) => format!("{other:?}"),
+                None => settings.unset_text(key).to_owned(),
+            })
+        };
+        let set = |key: &SettingKey, number| SettingChange::Set {
+            key: key.clone(),
+            value: SettingValue::Integer(number),
+        };
+        let reset = |key: &SettingKey| SettingChange::Reset { key: key.clone() };
+        let mut settings = settings(&[("threshold", "Threshold"), ("target", "Target")]);
+        settings.automatic = keys.to_vec();
+        assert_eq!(reads(&settings), ["Automatic", "Automatic"]);
+
+        settings.change(&set(threshold, 40));
+        assert_eq!(reads(&settings), ["40", "Not set"]);
+        settings.apply(AgentSettingsChanged(Changed::Config(ConfigChangedParams {
+            namespace: rho_protocol::ConfigNamespace::Agent,
+            revision: ConfigRevision::new("r1"),
+            values: BTreeMap::from([
+                (threshold.clone(), number(40, ValueSource::Global)),
+                (target.clone(), number(20, ValueSource::Default)),
+            ]),
+            errors: Vec::new(),
+        })));
+        assert_eq!(reads(&settings), ["40", "20"]);
+
+        settings.change(&set(threshold, 50));
+        assert_eq!(reads(&settings), ["50", "Not set"]);
+        settings.change(&reset(threshold));
+        assert_eq!(reads(&settings), ["Automatic", "Automatic"]);
+        settings.change(&set(target, 6));
+        assert_eq!(reads(&settings), ["Not set", "6"]);
     }
 }
