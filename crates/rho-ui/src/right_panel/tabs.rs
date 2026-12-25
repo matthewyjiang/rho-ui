@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 
 use super::{
-    agents::AgentsSurface, brief::BriefSurface, browser::BrowserSurface, context::ContextSurface,
-    diff::DiffSurface, files::FilesSurface, history::HistorySurface, hooks::HooksSurface,
+    agents::AgentsSurface, browser::BrowserSurface, context::ContextSurface, diff::DiffSurface,
+    files::FilesSurface, history::HistorySurface, hooks::HooksSurface, note::NoteSurface,
     pull_request::PullRequestSurface, tab_mark::TabSpots, terminal::TerminalTab, Home, Owner,
     RightPanel, Surface,
 };
@@ -58,7 +58,9 @@ pub(super) enum Tab {
     /// The session's agents, and a lead's PRs.
     Agents(Entity<AgentsSurface>),
     /// A lead's `BRIEF.md`.
-    Brief(Entity<BriefSurface>),
+    Brief(Entity<NoteSurface>),
+    /// What the machine's bot remembers.
+    Memory(Entity<NoteSurface>),
     /// The session's browser.
     Browser(Entity<BrowserSurface>),
     /// How full the session's context window is, and what fills it.
@@ -97,6 +99,7 @@ impl Tab {
             Tab::Files(_) => (Surface::Files, 1),
             Tab::Agents(_) => (Surface::Agents, 1),
             Tab::Brief(_) => (Surface::Brief, 1),
+            Tab::Memory(_) => (Surface::Memory, 1),
             Tab::Browser(_) => (Surface::Browser, 1),
             Tab::Context(_) => (Surface::Context, 1),
             Tab::Hooks(_) => (Surface::Hooks, 1),
@@ -127,6 +130,7 @@ impl Tab {
             | Tab::Diff(_)
             | Tab::Files(_)
             | Tab::Brief(_)
+            | Tab::Memory(_)
             | Tab::Browser(_)
             | Tab::Context(_)
             | Tab::Hooks(_)
@@ -374,6 +378,7 @@ impl TabSet {
             | Surface::Files
             | Surface::Agents
             | Surface::Brief
+            | Surface::Memory
             | Surface::Browser
             | Surface::Context
             | Surface::Hooks

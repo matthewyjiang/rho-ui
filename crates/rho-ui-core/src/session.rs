@@ -661,7 +661,8 @@ pub enum Origin {
     Other,
 }
 
-/// An @ of the machine's bot, with what was written before it.
+/// An @ of the machine's bot, with what was written before it, or the work
+/// that came of one.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     /// The account's name as it was then, which another may share.
@@ -673,6 +674,9 @@ pub struct Asked {
     pub messages: Vec<DiscordMessage>,
     /// Whether the bot read only the newest, as there were too many.
     pub older_left_out: bool,
+    /// Whether it starts work the account asked for and the person approved.
+    /// Its one message is then the task, which the bot wrote.
+    pub approved: bool,
 }
 
 impl Origin {
@@ -688,12 +692,14 @@ impl Origin {
                 channel,
                 messages,
                 older_left_out,
+                approved,
                 ..
             } => Self::Discord(Asked {
                 name,
                 channel,
                 messages,
                 older_left_out,
+                approved,
             }),
             MessageOrigin::Rho { notice, .. } => Self::Rho(RhoNotice::from_wire(notice)),
             _ => Self::Other,
@@ -972,6 +978,23 @@ impl Notice {
     /// nobody chose to trust them.
     pub fn says_hooks_are_off(&self) -> bool {
         matches!(self.subject(), Some(NotificationSubject::ProjectHooks))
+    }
+
+    /// Whether it says how something the bot asked its person ended, which
+    /// is part of what they said to each other.
+    pub fn ends_bot_approval(&self) -> bool {
+        matches!(
+            self.subject(),
+            Some(NotificationSubject::BotApproval { .. })
+        )
+    }
+
+    /// The session of the work it says was started.
+    pub fn started_work(&self) -> Option<SessionId> {
+        match self.subject()? {
+            NotificationSubject::BotApproval { session, .. } => session.clone().map(Into::into),
+            _ => None,
+        }
     }
 
     /// Whether something else shows it instead: the card of the child it is
@@ -2230,7 +2253,9 @@ impl Session {
         }
     }
 
-    /// What the session waits on a person for, oldest first.
+    /// What waits on a person in the session, oldest first, but what the
+    /// bot asks ([`InputRequest::from_bot`]) last: a turn waits on the
+    /// others, and some of them time out.
     pub fn inputs(&self) -> &[InputRequest] {
         &self.inputs
     }
@@ -2254,7 +2279,11 @@ impl Session {
     fn open_input(&mut self, request: InputRequest) {
         match self.input_mut(request.id()) {
             Some(open) => *open = request,
-            None => self.inputs.push(request),
+            None if request.from_bot() => self.inputs.push(request),
+            None => {
+                let at = self.inputs.iter().position(InputRequest::from_bot);
+                self.inputs.insert(at.unwrap_or(self.inputs.len()), request);
+            }
         }
     }
 

@@ -35,6 +35,8 @@ pub enum FakeSubject {
     Process(&'static str),
     /// The project's hooks, which the session didn't load.
     ProjectHooks,
+    /// How work the bot asked its person for ended: with this session.
+    BotApproval(&'static str),
 }
 
 impl FakeSubject {
@@ -61,6 +63,10 @@ impl FakeSubject {
             },
             Self::Process(id) => NotificationSubject::Process { id: id.to_owned() },
             Self::ProjectHooks => NotificationSubject::ProjectHooks,
+            Self::BotApproval(session) => NotificationSubject::BotApproval {
+                session: Some(SessionId::new(session)),
+                machine: None,
+            },
         }
     }
 }
@@ -232,6 +238,24 @@ pub const CARDS: [FakeCard; 8] = [
         body: "",
     },
 ];
+
+/// The session of the work the bot was let start.
+pub(super) const WORK: &str = "work";
+
+/// What stays in the bot's private chat once its person let it start the work
+/// of [`super::Pose::Work`], as session [`WORK`].
+pub const WORK_STARTED: FakeCard = FakeCard {
+    id: "n-work",
+    title: "john asked for work in ~/code/shop on workstation: approved",
+    subject: FakeSubject::BotApproval(WORK),
+    items: &[(
+        NotificationOutcome::Completed,
+        NotificationUrgency::Routine,
+        NotificationTone::Neutral,
+        "john asked for work in ~/code/shop on workstation: approved",
+    )],
+    body: "",
+};
 
 /// The card of a new session whose project has hooks, while nobody chose
 /// whether to trust projects' hooks.

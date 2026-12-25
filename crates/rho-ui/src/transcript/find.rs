@@ -833,6 +833,9 @@ impl Transcript {
                 found(Field::Card(n, CardPart::Text), &line.text);
             }
         }
+        if let Some(ended) = chat::work_ended(shown) {
+            found(Field::Card(0, CardPart::Text), ended);
+        }
         for (n, message) in chat::messages(shown).iter().enumerate() {
             found(Field::Card(n, CardPart::Chip), &message.name);
             found(Field::Card(n, CardPart::Text), &message.text);

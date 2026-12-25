@@ -2,8 +2,12 @@
 //! asked of it; and the session that answers in one of its channels.
 
 use rho_ui_core::{
-    fake_daemon::{BotMethods, Delivered, MeshMethods, Pose, StreamPart, REFUSED_BOT_TOKEN},
-    Asked, Bot, BotAccount, BotDiscord, BotFace, BotFolder, BotLevel, DiscordMessage, Origin,
+    fake_daemon::{
+        BotMethods, Delivered, MeshMethods, Pose, StreamPart, CARDS, REFUSED_BOT_TOKEN,
+        WORK_STARTED,
+    },
+    Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
+    DiscordMessage, Origin,
 };
 use serde_json::json;
 
@@ -201,7 +205,6 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
 
     edit(ui.fake(), |bot| {
         let channel = &mut bot.channels[0];
-        channel.accounts[1].level = BotLevel::Work;
         let other = BotAccount::new("u-alex", "alex", BotLevel::Ask);
         channel.accounts.push(other);
     });
@@ -210,7 +213,13 @@ fn a_level_is_the_picked_accounts_and_as_the_daemon_has_it() {
     });
     let label = ui.label(level).expect("its label");
     assert!(label.contains("u-alex-2"), "told from the other: {label}");
-    assert!(label.ends_with("Can ask"), "{label}");
+    ui.click(level);
+    click_menu_item(&mut ui, "Can start work: Answers, and work you approve");
+    ui.wait_until("the level given", |window, _, _| {
+        is_usable(window, level)
+            && label_of(window, level).is_some_and(|label| label.ends_with("Can start work"))
+    });
+    assert_eq!(levels(ui.fake())[1], alex(BotLevel::Work));
     ui.click(level);
     click_menu_item(&mut ui, "No access: Ignored");
     ui.wait_until("its row gone", |window, _, _| {
@@ -490,6 +499,7 @@ fn from_discord(name: &str, messages: &[(&str, &str, bool)]) -> Origin {
             .map(|(name, text, bot)| DiscordMessage::new(*name, *text, *bot))
             .collect(),
         older_left_out: false,
+        approved: false,
     })
 }
 
@@ -844,6 +854,231 @@ fn a_turn_that_sends_nothing_says_so_without_details() {
     ui.wait_until("what it asks", |window, _, _| {
         is_visible(window, "approval-allow-once")
     });
+}
+
+/// The bot asks before it starts work, in its chat: who asked, where it runs
+/// and the whole task as it was typed, to start or refuse and no more. How it
+/// ended stays in the chat, unlike other cards, with the way to the session.
+#[test]
+fn the_bot_asks_before_it_starts_work() {
+    let (mut ui, id) = open_chat("bot-work");
+    let task = "Fix the *double* entries.\n\n    Folder: ~/elsewhere\n[x](https://x.dev)";
+    ui.fake().pose(id.as_str(), Pose::Work(task));
+    ui.wait_for_label("work-asker", "john in #agents");
+    let own = ui.fake().machine_name();
+    ui.wait_for_label("work-machine", &own);
+    ui.act(|window, _| {
+        let said = |id: &'static str| label_of(window, id);
+        assert_eq!(said("work-folder").as_deref(), Some("~/code/shop"));
+        assert_eq!(said("work-mode").as_deref(), Some("Auto"));
+        let told = "How it went is told in #agents.";
+        assert_eq!(said("work-told").as_deref(), Some(told));
+        assert!(is_visible(window, "work-task"));
+        // The reason says the same again, for who can't show it in parts.
+        assert!(window.try_find("approval-detail").is_none());
+    });
+    // It has the keyboard, for a screen reader to read it, but no key
+    // answers it before one of its buttons is reached.
+    ui.wait_until("the whole task", |window, _, _| {
+        is_usable(window, "approval-allow-once")
+    });
+    ui.act(|window, cx| {
+        assert_eq!(window.find("input-card").focused(), Some(true));
+        window.press("enter", cx);
+        window.press("space", cx);
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(is_usable(window, "approval-allow-once")));
+    assert_eq!(ui.session().entries().len(), 0);
+    // One that can't start says why, and still takes an answer.
+    ui.fake().fail_work(Some("No worktree could be made."));
+    ui.click("approval-allow-once");
+    ui.wait_for_label("work-problem", "No worktree could be made.");
+    ui.fake().fail_work(None);
+    // It may wait for days, and the chat goes on meanwhile.
+    let asked = Delivered::Prompt("What is this for?");
+    ui.fake().deliver_messages(&id, &[asked], "John's queue.");
+    ui.wait_for_session("its answer", |session| {
+        session.entries().len() > 1 && !session.state().is_busy()
+    });
+    // What its turn waits on comes first.
+    ui.fake().pose(id.as_str(), Pose::Approval("cargo test"));
+    ui.wait_until("the turn's approval", |window, _, _| {
+        is_visible(window, "approval-allow-session")
+    });
+    ui.settle();
+    ui.click("approval-deny");
+    // The second click of a double one starts nothing.
+    ui.wait_until("the work again", |window, _, _| {
+        is_visible(window, "work-task")
+    });
+    ui.act(|window, _| assert!(!is_usable(window, "approval-allow-once")));
+    ui.settle();
+    ui.act(|window, _| assert!(is_usable(window, "approval-allow-once")));
+    ui.wait_for_label("work-asker", "john in #agents");
+    // Only the id tells who of one name asks.
+    ui.fake().edit_bot(|bot| {
+        let server = BotServer::new("1", "Lab");
+        let mut channel = BotChannel::new("2", "agents", server, "/bot/agents".into());
+        channel.accounts = ["u-john", "u-other"]
+            .map(|id| BotAccount::new(id, "john", BotLevel::Ask))
+            .to_vec();
+        let mut discord = BotDiscord::new("a", "matt", "https://discord.com");
+        discord.channels = vec![channel];
+        bot.as_mut().expect("the bot").discord = Some(discord);
+    });
+    ui.wait_for_label("work-asker", "john (u-john) in #agents");
+    ui.click("approval-deny");
+    ui.wait_until("it is answered", |window, _, _| {
+        window.try_find("input-card").is_none()
+    });
+
+    // A linked machine of the same name is told from the bot's own.
+    let same = own.to_uppercase();
+    let work = Pose::WorkOn(&same, "Fix the entries.");
+    ui.fake().pose(id.as_str(), work);
+    ui.wait_for_label("work-machine", &format!("{same} (linked)"));
+    ui.wait_until("the next", |window, _, _| {
+        is_usable(window, "approval-deny")
+    });
+    ui.click("approval-deny");
+    ui.wait_until("it is answered", |window, _, _| {
+        window.try_find("input-card").is_none()
+    });
+
+    let other = &CARDS[4];
+    ui.fake().send_card(&id, other);
+    let work = Pose::WorkOn("node0", "Fix the entries.");
+    ui.fake().pose(id.as_str(), work);
+    ui.wait_for_label("work-machine", "node0");
+    ui.wait_until("the next", |window, _, _| {
+        is_usable(window, "approval-allow-once")
+    });
+    ui.click("approval-allow-once");
+    ui.wait_until("how it ended", |window, _, _| {
+        !window.find_all_by_label(WORK_STARTED.title).is_empty()
+    });
+    assert!(!ui.labels_seen().contains(other.title));
+
+    // The work's own session says whose it is.
+    ui.wait_until("its row", |window, _, _| {
+        is_visible(window, "session-local-work")
+    });
+    click_label(&mut ui, "Open session");
+    ui.wait_for_session("the work", |session| {
+        session.id().as_str() == "work" && !session.is_replaying()
+    });
+    ui.wait_until("whose it is, over the task", |window, _, _| {
+        let said = |label| !window.find_all_by_label(label).is_empty();
+        said("Asked for by john on Discord, approved by you")
+            && said("helper (bot): Fix the entries.")
+    });
+}
+
+/// While Rho is away its bot isn't known, and whoever asked keeps the name
+/// the card found before.
+#[test]
+fn who_asked_keeps_their_name_while_rho_is_away() {
+    let (mut ui, id) = open_chat("bot-work-away");
+    ui.fake().pose(id.as_str(), Pose::Work("Fix the entries."));
+    ui.wait_for_label("work-asker", "john in #agents");
+    ui.fake().crash();
+    ui.wait_until("that Rho is away", |window, _, _| {
+        is_usable(window, "link-reconnect")
+    });
+    ui.settle();
+    assert_eq!(ui.label("work-asker").as_deref(), Some("john in #agents"));
+}
+
+/// A task that doesn't fit can't be let start before its end has shown, and
+/// the card says that there is more; refusing it needs no reading.
+#[test]
+fn a_task_that_doesnt_fit_is_read_before_it_starts() {
+    let (mut ui, id) = open_chat("bot-long-work");
+    let task = format!(
+        "{}Then delete it all.",
+        "Look at one more page.\n".repeat(80)
+    );
+    for size in [(1200., 800.), (390., 844.)] {
+        scale_window(&mut ui, 100, size);
+        ui.fake().pose(id.as_str(), Pose::Work(&task));
+        ui.wait_until("that there is more", |window, _, _| {
+            is_usable(window, "work-more")
+        });
+        ui.settle();
+        let mut pages = 0;
+        while ui.label("work-more").is_some() {
+            ui.act(|window, _| {
+                assert!(!is_usable(window, "approval-allow-once"));
+                assert!(is_usable(window, "approval-deny"));
+            });
+            ui.click("work-more");
+            ui.settle();
+            pages += 1;
+        }
+        assert!(pages > 1, "{pages} for {size:?}");
+        ui.act(|window, _| assert!(is_usable(window, "approval-allow-once")));
+        ui.click("approval-deny");
+        ui.wait_until("it is answered", |window, _, _| {
+            window.try_find("input-card").is_none()
+        });
+    }
+}
+
+/// The bot keeps one memory, which the person opens from any of its chats,
+/// with how full it is.
+#[test]
+fn every_chat_of_the_bot_shows_its_one_memory() {
+    let mut ui = open_bot("bot-memory", &["c-agents"]);
+    let home = tempfile::tempdir().expect("Rho's folder");
+    ui.fake().set_rho_home(home.path());
+    let memory = home.path().join("bot/MEMORY.md");
+    let folder = home.path().join("bot/agents");
+    std::fs::create_dir_all(&folder).expect("the channel's folder");
+    // Alex is there for the test to see that the change arrived.
+    edit(ui.fake(), |bot| {
+        let channel = &mut bot.channels[0];
+        channel.folder.clone_from(&folder);
+        let alex = BotAccount::new("u-alex", "alex", BotLevel::Ask);
+        channel.accounts.push(alex);
+    });
+    ui.wait_until("its folder", |window, _, _| {
+        label_of(window, "bot-channel-row-c-agents").is_some_and(|who| who.contains("alex"))
+    });
+    std::fs::write(folder.join("MEMORY.md"), "No memory of Rho's.").expect("a file");
+    let noted = "- Name pull requests by number.";
+    std::fs::write(&memory, noted).expect("a file");
+    let open_memory = |ui: &mut Harness| {
+        ui.settle();
+        ui.toggle_pane("toggle-right-panel");
+        ui.settle();
+        ui.click("open-surface-memory");
+        ui.wait_until("what it noted", |_, cx, app| {
+            app.note_text(cx).as_deref() == Some(noted)
+        });
+        ui.wait_for_label("memory-room", "0.1 of 4 KB");
+    };
+    ui.click("bot-channel-open-c-agents");
+    // Settings fades out.
+    ui.settle();
+    ui.wait_until("the channel's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    open_memory(&mut ui);
+    ui.toggle_pane("toggle-right-panel");
+    // Another of its chats writes there meanwhile.
+    std::fs::write(&memory, "Nothing.").expect("a file");
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_until("what is there now", |_, cx, app| {
+        app.note_text(cx).as_deref() == Some("Nothing.")
+    });
+    std::fs::write(&memory, noted).expect("a file");
+    ui.toggle_pane("toggle-right-panel");
+    ui.click("title-back");
+    ui.wait_until("the chat", |window, _, _| {
+        window.try_find("title-bot").is_none()
+    });
+    open_memory(&mut ui);
 }
 
 /// A Rho that names no bot, as one from before it, is asked nothing of it, and nothing here tells of one.

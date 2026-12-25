@@ -37,21 +37,24 @@ use crate::{
     workspaces::{tilde, Workspaces},
 };
 
-/// How wide the level's column is: "No access" and its caret.
-const LEVEL_WIDTH: Rems = rems(7.);
+/// How wide the level's column is: "Can start work" and its caret.
+const LEVEL_WIDTH: Rems = rems(9.);
 
 /// How wide the names of the two parts are beside them.
 const PART_WIDTH: Rems = rems(5.5);
 
-/// The levels an account can be given, with what each lets it do. Not yet
-/// to start work, which does no more than to ask.
-const LEVELS: [(BotLevel, &str); 2] =
-    [(BotLevel::None, "Ignored"), (BotLevel::Ask, "Gets answers")];
+/// The levels an account can be given, with what each lets it do.
+const LEVELS: [(BotLevel, &str); 3] = [
+    (BotLevel::None, "Ignored"),
+    (BotLevel::Ask, "Gets answers"),
+    (BotLevel::Work, "Answers, and work you approve"),
+];
 
 fn level_name(level: BotLevel) -> &'static str {
     match level {
         BotLevel::None => "No access",
-        BotLevel::Ask | BotLevel::Work => "Can ask",
+        BotLevel::Ask => "Can ask",
+        BotLevel::Work => "Can start work",
         // One a newer rho sends.
         _ => "Other",
     }
@@ -142,7 +145,7 @@ impl ChannelRow {
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
                 .child(part("Access", self.access(cx), options, cx))
-                .child(part("Bot can read", self.can_read(cx), options, cx))
+                .child(part("Folders", self.can_read(cx), options, cx))
         });
         ruled(cx)
             .id(self.id("row"))
@@ -412,7 +415,7 @@ impl ChannelRow {
             .child(
                 h_flex().when(none, |line| line.h(LIST_ROW)).child(
                     add_button(self.id("add-folder"))
-                        .accessibility_label(format!("Add a folder {} can read", self.name))
+                        .accessibility_label(format!("Add a folder for {}", self.name))
                         .on_click(move |_, window, cx| {
                             let leads = sidebar.read(cx).rows();
                             let leads = leads.filter(|row| row.kind == Kind::Lead);

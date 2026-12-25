@@ -24,6 +24,9 @@
 //! Where a phone's keyboard leaves no room for both, the card and the message
 //! take turns ([`Shape`]).
 //!
+//! Work the bot asks to start, for someone on Discord, shows its whole task
+//! as typed, and can't be let start before the end of it has shown.
+//!
 //! A request with a timeout shows its countdown to the agent carrying on
 //! with its own fallback answer, and what the agent assumes in it. One
 //! queued behind an older request shows the fallback without a countdown
@@ -181,6 +184,10 @@ enum Body {
     Unsupported,
 }
 
+/// How far apart two clicks may be a double click: Windows' default, the
+/// longest of the platforms (GPUI's is 400 ms on Linux).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
 /// The requests waiting behind the card's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Queue {
@@ -208,7 +215,7 @@ impl Queue {
     }
 }
 
-/// The oldest open [`InputRequest`] and what the user has filled in.
+/// The first open [`InputRequest`] and what the user has filled in.
 pub(crate) struct InputCard {
     request: InputRequest,
     queue: Queue,
@@ -219,10 +226,17 @@ pub(crate) struct InputCard {
     links: Entity<PathLinks>,
     /// The folder a command to approve runs in, with home as `~`.
     folder: Option<SharedString>,
+    /// What the session's Rho calls its machine.
+    machine: Option<SharedString>,
     /// The card's middle, which scrolls between its header and its answers.
     middle: InView<Control>,
     /// The middle's height in the last frame.
     middle_height: Pixels,
+    /// Whether the end of the middle has shown: what the bot asks isn't
+    /// allowed by someone who saw only how it begins.
+    read_whole: bool,
+    /// What to call the account that asked for work.
+    asker: Option<SharedString>,
     /// Tracked by the card, so its owner can tell the keyboard is in it.
     /// An approval takes the keyboard here.
     focus_handle: FocusHandle,
@@ -230,6 +244,13 @@ pub(crate) struct InputCard {
     toggle_focus: FocusHandle,
     /// An answer is on its way to the daemon.
     sending: bool,
+    /// It took another card's place just now: a click meant for that one,
+    /// or the second of a double click, answers nothing here.
+    fresh: Option<Task<()>>,
+    /// The choice it carries, by id.
+    chosen: Option<String>,
+    /// Why the daemon couldn't do what the last answer allowed.
+    problem: Option<SharedString>,
     /// A hold went out for this request.
     held: bool,
     /// For an answer half typed.
@@ -245,12 +266,13 @@ pub(crate) struct InputCard {
 impl EventEmitter<InputCardEvent> for InputCard {}
 
 impl InputCard {
-    /// The card for `request`, on a machine whose home directory is `home`,
-    /// in the session with `links`.
+    /// The card for `request`, on the machine its Rho calls `machine`, whose
+    /// home directory is `home`, in the session with `links`.
     pub(crate) fn new(
         request: InputRequest,
         queue: Queue,
         home: Option<&Path>,
+        machine: Option<SharedString>,
         links: Entity<PathLinks>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -329,19 +351,24 @@ impl InputCard {
             Form::Unsupported => Body::Unsupported,
         };
         let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
-        let folder = folder(&request, home);
         let mut card = Self {
+            folder: folder(&request, home),
             request,
             queue,
             body,
             prose,
             links,
-            folder,
+            machine,
             middle: InView::default(),
             middle_height: Pixels::ZERO,
+            read_whole: false,
+            asker: None,
             focus_handle: cx.focus_handle(),
             toggle_focus: cx.focus_handle(),
             sending: false,
+            fresh: None,
+            chosen: None,
+            problem: None,
             held: false,
             _waits: waits_while(cx, Self::is_typed_in),
             shape: Shape::default(),
@@ -380,17 +407,50 @@ impl InputCard {
         matches!(self.body, Body::Secret { .. })
     }
 
+    /// It takes another card's place, under the pointer that may be
+    /// answering that one: its choices wait until a double click is over.
+    pub(crate) fn take_place(&mut self, cx: &mut Context<'_, Self>) {
+        self.fresh = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(DOUBLE_CLICK).await;
+            let _ = this.update(cx, |this, cx| {
+                this.fresh = None;
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn request(&self) -> &InputRequest {
+        &self.request
+    }
+
+    /// Whether it was told what to call the account that asked for work.
+    pub(crate) fn has_asker(&self) -> bool {
+        self.asker.is_some()
+    }
+
+    /// Calls the account that asked for work `name`.
+    pub(crate) fn name_asker(&mut self, name: SharedString, cx: &mut Context<'_, Self>) {
+        if self.asker.as_ref() != Some(&name) {
+            self.asker = Some(name);
+            cx.notify();
+        }
+    }
+
     /// Whether an answer from this card is on its way to the daemon.
     pub(crate) fn is_sending(&self) -> bool {
         self.sending
     }
 
-    /// The answer didn't reach the daemon: the card takes one again, with
+    /// The daemon didn't take the answer: the card takes one again, with
     /// what the user filled in still there; but for a secret, which the
-    /// box let go as it was sent, so the user types it again.
-    pub(crate) fn answer_failed(&mut self, cx: &mut Context<'_, Self>) {
+    /// box let go as it was sent, so the user types it again. Returns
+    /// whether the card says `why`, as it does for what the bot asked.
+    pub(crate) fn answer_failed(&mut self, why: &str, cx: &mut Context<'_, Self>) -> bool {
         self.sending = false;
+        let says = self.request.from_bot();
+        self.problem = says.then(|| why.to_owned().into());
         cx.notify();
+        says
     }
 
     /// Whether the keyboard is in the card.
@@ -533,6 +593,10 @@ impl InputCard {
 
     fn choose(&mut self, choice: &InputChoice, cx: &mut Context<'_, Self>) {
         let answer = choice.answer(&self.typed(cx));
+        if !self.sending {
+            self.chosen = Some(choice.id().to_owned());
+            self.problem = None;
+        }
         self.send(answer, cx);
     }
 
@@ -648,6 +712,24 @@ impl InputCard {
             (alone || height < before) && focus.is_focused(window) && self.middle.reveal(&control)
         });
         if shown {
+            cx.notify();
+        }
+    }
+
+    /// Whether the bot asks for something with more to it than has shown.
+    fn has_unread(&self) -> bool {
+        self.request.from_bot() && !self.read_whole
+    }
+
+    /// The middle was drawn: notes whether its end shows.
+    fn note_read(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        let scroll = &self.middle.scroll;
+        let below = scroll.max_offset().y + scroll.offset().y;
+        if !self.read_whole
+            && !scroll.bounds().is_empty()
+            && below < rems(0.1).to_pixels(window.rem_size())
+        {
+            self.read_whole = true;
             cx.notify();
         }
     }
@@ -920,10 +1002,68 @@ impl InputCard {
         )
     }
 
+    /// The work the bot asks to start: who asked, where it runs and how, a
+    /// line each, over the whole task and where its result is told. All of it
+    /// is shown as it was written, never as Markdown: people on Discord had
+    /// the bot ask.
+    fn render_work(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let work = self.request.work()?;
+        let fact = |id: &'static str, icon: Lucide, words: &str| {
+            hint(id, words.to_owned(), cx)
+                .items_start()
+                .child(Icon::new(icon).xsmall().flex_shrink_0().mt_0p5())
+                .child(div().min_w_0().child(words.to_owned()))
+                .test_support()
+        };
+        let asker = work.asker.as_ref().map(|asker| {
+            let id = || asker.id.clone().into();
+            let name = self.asker.clone().unwrap_or_else(id);
+            format!("{name} in #{}", asker.channel)
+        });
+        let own = self.machine.as_deref();
+        let machine = match work.machine.as_deref() {
+            Some(linked) if own.is_some_and(|own| own.eq_ignore_ascii_case(linked)) => {
+                Some(format!("{linked} (linked)"))
+            }
+            linked => linked.or(own).map(ToOwned::to_owned),
+        };
+        let facts = v_flex()
+            .gap(space::PART)
+            .children(asker.map(|asker| fact("work-asker", Lucide::User, &asker)))
+            .child(fact("work-folder", Lucide::Folder, &work.folder))
+            .children(machine.map(|machine| fact("work-machine", Lucide::Server, &machine)))
+            .child(fact("work-mode", Lucide::Shield, work.mode));
+        let task = div()
+            .id("work-task")
+            .test_support()
+            .text_sm()
+            .child(SelectableText::new("work-task-text", work.task.clone()));
+        // Whoever says yes should know that others read the result.
+        let told = work.asker.as_ref().map(|asker| {
+            let words = SharedString::from(format!("How it went is told in #{}.", asker.channel));
+            div()
+                .id("work-told")
+                .test_support()
+                .aria_label(words.clone())
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(words)
+        });
+        Some(
+            v_flex()
+                .gap(space::SIBLING)
+                .child(facts)
+                .child(task)
+                .children(told)
+                .into_any_element(),
+        )
+    }
+
     /// Small print under the title: why rho asks for approval, or what gets
-    /// a secret. A plan's description is its [`Self::prose`].
+    /// a secret. A plan's description is its [`Self::prose`], and the bot's
+    /// work is shown in parts ([`Self::render_work`]).
     fn render_description(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        if self.request.form().is_plan() {
+        if self.request.form().is_plan() || self.request.work().is_some() {
             return None;
         }
         let description = self.request.description()?.to_owned();
@@ -995,6 +1135,11 @@ impl InputCard {
                 .or(Some(0)),
             Emphasis::None => None,
         };
+        // Starting work takes the daemon seconds, where other answers are
+        // taken at once.
+        let waits = self.sending && self.request.from_bot();
+        let locked = self.sending || self.fresh.is_some();
+        let unread = self.has_unread();
         let choices = choices.iter().cloned().enumerate();
         choices
             .map(|(ix, choice)| {
@@ -1003,7 +1148,8 @@ impl InputCard {
                     .with_size(TOOL)
                     .touch_area(window)
                     .label(choice.label().to_owned())
-                    .disabled(self.sending)
+                    .disabled(locked || (unread && kind == ChoiceKind::Accept))
+                    .loading(waits && self.chosen.as_deref() == Some(choice.id()))
                     .map(|button| {
                         if Some(ix) == default_ix {
                             button.primary()
@@ -1105,7 +1251,8 @@ impl InputCard {
     }
 
     /// The buttons, and the text box that fills their row, so the card is no
-    /// taller for it.
+    /// taller for it. Over them, why an answer couldn't be carried out and
+    /// what shows more of a task that work can't start before.
     fn render_choices(
         &self,
         choices: &[InputChoice],
@@ -1113,15 +1260,30 @@ impl InputCard {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
-        h_flex()
+        let row = h_flex()
             .flex_wrap()
             .gap_x(space::SIBLING)
             .gap_y(row_gap(window))
             .children(self.buttons(choices, Emphasis::Default, window, cx))
             .when_some(text, |this, text| {
                 this.child(self.text_box(Input::new(text).id("input-text"), window))
-            })
-            .into_any_element()
+            });
+        let problem = self.problem.clone();
+        let problem = problem.map(|why| problem_line("work-problem", why, cx));
+        let more = self.has_unread().then(|| {
+            Button::new("work-more")
+                .ghost()
+                .with_size(TOOL)
+                .touch_area(window)
+                .w_full()
+                .icon(Lucide::ChevronDown)
+                .label("More below")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.scroll_key(ScrollKey::PageDown, window, cx);
+                }))
+        });
+        let answer = v_flex().gap(space::PART).children(problem).children(more);
+        answer.child(row).into_any_element()
     }
 
     /// The box beside the buttons, noted for the middle to show it.
@@ -1142,6 +1304,7 @@ impl InputCard {
     ) -> Vec<AnyElement> {
         (self.render_prose(window, cx).into_iter())
             .chain(self.render_subject(cx))
+            .chain(self.render_work(cx))
             .chain(self.render_description(cx))
             .chain(questions)
             .collect()
@@ -1171,9 +1334,17 @@ impl InputCard {
             .gap(space::SIBLING)
             .children(parts);
         let (card, height) = (cx.entity().downgrade(), self.middle_height);
+        let unread = self.has_unread();
         Some(
             div()
                 .on_prepaint(move |bounds, window, cx| {
+                    if unread {
+                        let card = card.clone();
+                        // Once the task is laid out, too.
+                        window.defer(cx, move |window, cx| {
+                            let _ = card.update(cx, |this, cx| this.note_read(window, cx));
+                        });
+                    }
                     if bounds.size.height != height {
                         // Once the frame is drawn, so where each answer is
                         // now is known.

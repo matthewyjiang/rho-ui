@@ -88,7 +88,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, CutShort, Entry, Handoff, HandoffState,
+    surface::SurfaceRef, BotFace, ChildCall, Compaction, CutShort, Entry, Handoff, HandoffState,
     ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent,
     TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
@@ -521,6 +521,8 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     chat: Option<Chat>,
+    /// The machines' bots, by name; see [`Self::set_bots`].
+    bots: Vec<(SharedString, BotFace)>,
 }
 
 /// How a [`Transcript::sync`]'s entries come: in a replay of the session's
@@ -585,6 +587,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             chat: None,
+            bots: Vec::new(),
         }
     }
 
@@ -1764,7 +1767,7 @@ impl Transcript {
         let Some(drawn) = self.timeline.rows().get(row) else {
             return div().into_any_element();
         };
-        if let Some(said) = self.render_said(place, entries, &handlers.act, window, cx) {
+        if let Some(said) = self.render_said(place, entries, handlers, window, cx) {
             return said;
         }
         let room = Room::of(window);

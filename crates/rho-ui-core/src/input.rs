@@ -2,7 +2,8 @@
 //! a [`Form`] to answer it with. Built from the daemon's input requests.
 //!
 //! - An approval offers Allow once, Allow for this session, and Deny, with
-//!   a text box for the reason Deny gives the tool.
+//!   a text box for the reason Deny gives the tool. One of the machine's
+//!   bot ([`Work`]) is allowed once or refused, with no reason.
 //! - A plan approval offers each mode the plan may be carried out in, and
 //!   Keep planning, with a text box for feedback either gives the model.
 //! - A question is a questionnaire of [`Question`]s, answered together, or
@@ -22,8 +23,9 @@ use std::{collections::BTreeMap, path::PathBuf, time::Duration};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use rho_protocol::{
-    Ask, DefaultStyle, InputAnswer, InputAsker, InputTimeout, Operation, PermissionMode,
-    QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection, SessionSecretAsk,
+    ApprovalAsk, Ask, BotAction, BotApproval, DefaultStyle, InputAnswer, InputAsker, InputTimeout,
+    Operation, PermissionMode, QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection,
+    SessionSecretAsk,
 };
 
 use crate::{daemon::SessionId, options::mode_label};
@@ -444,6 +446,33 @@ pub struct Subject {
     pub folder: Option<PathBuf>,
 }
 
+/// Work the machine's bot asks its person to let it start, whole and in
+/// parts, each plain text that Rho made safe to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    /// The project, from `~` under the home.
+    pub folder: String,
+    /// The linked machine it is on, by name; none for the bot's own.
+    pub machine: Option<String>,
+    /// All the session is told, with its line breaks.
+    pub task: String,
+    /// The permission mode it runs in.
+    pub mode: &'static str,
+    /// Who asked for it on Discord.
+    pub asker: Option<WorkAsker>,
+}
+
+/// The Discord account that asked for [`Work`], and where.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAsker {
+    /// Discord's id of it, which no other has.
+    pub id: String,
+    /// What it is called now, which another account may share.
+    pub name: String,
+    /// The channel's name, without its `#`.
+    pub channel: String,
+}
+
 /// An open request. Answer it with [`crate::Daemon::answer`]; any client may,
 /// and the first answer wins.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -451,6 +480,8 @@ pub struct InputRequest {
     id: InputId,
     title: String,
     subject: Option<Subject>,
+    work: Option<Work>,
+    from_bot: bool,
     description: Option<String>,
     form: Form,
     asker: InputAsker,
@@ -491,6 +522,12 @@ impl InputRequest {
         self.subject.as_ref()
     }
 
+    /// The work an approval starts, for a card that shows it in place of
+    /// the [`Self::description`], which says all of it too.
+    pub fn work(&self) -> Option<&Work> {
+        self.work.as_ref()
+    }
+
     /// More detail, when there is any: why rho asks, or the plan.
     pub fn description(&self) -> Option<&str> {
         self.description.as_deref()
@@ -513,6 +550,12 @@ impl InputRequest {
     /// Whether a subagent asks, rather than the session's own turn.
     pub fn from_subagent(&self) -> bool {
         self.asker == InputAsker::Subagent
+    }
+
+    /// Whether the machine's bot asks, beside whatever turn runs: nothing
+    /// waits on it, and it may stay open for days.
+    pub fn from_bot(&self) -> bool {
+        self.from_bot
     }
 
     /// Whether it waits on a person, so the app asks for their attention:
@@ -558,7 +601,19 @@ impl InputRequest {
             (None, false) => Holder::Person,
         };
         let mut subject = None;
+        let mut work = None;
+        let mut from_bot = false;
         let (title, description, form) = match request.ask {
+            Ask::Approval(ApprovalAsk {
+                operation: Operation::Bot(asked),
+                reason,
+                ..
+            }) => {
+                from_bot = true;
+                work = bot_work(asked);
+                let (title, form) = bot_form(work.as_ref());
+                (title.to_owned(), Some(reason), form)
+            }
             Ask::Approval(ask) => {
                 let title;
                 (title, subject) = approval(ask.operation);
@@ -634,12 +689,52 @@ impl InputRequest {
             id: InputId(request.id.0),
             title,
             subject,
+            work,
+            from_bot,
             description,
             form,
             asker: request.asker,
             holder,
         }
     }
+}
+
+/// The work `asked` is for, if it is for work this app can show whole.
+fn bot_work(asked: BotApproval) -> Option<Work> {
+    let BotAction::StartWork(work) = asked.action else {
+        return None;
+    };
+    let (_, mode) = mode_label(work.mode)?;
+    Some(Work {
+        folder: work.folder,
+        machine: work.machine.map(|machine| machine.name),
+        task: work.task,
+        mode,
+        asker: asked.asker.map(|asker| WorkAsker {
+            id: asker.id,
+            name: asker.name,
+            channel: asker.channel.name,
+        }),
+    })
+}
+
+/// The title and form of what the bot asks for, `work` or another action a
+/// newer daemon knows, of which the reason says all. It takes no reason, and
+/// nothing is allowed but this once.
+fn bot_form(work: Option<&Work>) -> (&'static str, Form) {
+    let (title, yes, no) = match work {
+        Some(_) => ("Start this work?", "Start", "Refuse"),
+        None => ("Allow this?", "Allow once", "Deny"),
+    };
+    let allow = Reply::Fixed(InputAnswer::AllowOnce);
+    let form = Form::Choices {
+        choices: vec![
+            InputChoice::new("allow-once", yes, ChoiceKind::Accept, allow),
+            InputChoice::new("deny", no, ChoiceKind::Reject, Reply::Deny),
+        ],
+        text: None,
+    };
+    (title, form)
 }
 
 /// The title, description and form of a secret an MCP server reads: the
@@ -1021,6 +1116,53 @@ mod tests {
                 "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "asks"}));
             assert_eq!(request.title(), title);
             assert_eq!(request.subject().cloned(), subject, "{title}");
+        }
+    }
+
+    /// Work is shown in parts and started or refused, never for the session.
+    /// What this app doesn't know is shown by its reason, and can still be
+    /// answered.
+    #[test]
+    fn the_bot_asks_to_start_work_or_for_what_its_reason_says() {
+        let bot = |operation: serde_json::Value| {
+            ask(&json!({"kind": "approval", "source": {"kind": "rho"},
+                "operation": operation, "reason": "all of it"}))
+        };
+        let work = |mode: &str| {
+            json!({"kind": "bot",
+                "action": {"kind": "start_work", "folder": "~/shop", "task": "a\nb", "mode": mode},
+                "asker": {"id": "1", "name": "john", "channel": {"id": "2", "name": "agents"}}})
+        };
+        let request = bot(work("auto"));
+        assert_eq!(
+            request.work(),
+            Some(&Work {
+                machine: None,
+                folder: "~/shop".to_owned(),
+                task: "a\nb".to_owned(),
+                mode: "Auto",
+                asker: Some(WorkAsker {
+                    id: "1".to_owned(),
+                    name: "john".to_owned(),
+                    channel: "agents".to_owned(),
+                }),
+            })
+        );
+        assert_eq!(
+            offered(&request),
+            [("allow-once", "Start"), ("deny", "Refuse")]
+        );
+        assert!(choices(&request).1.is_none(), "no reason to give");
+
+        let later = json!({"kind": "bot", "action": {"kind": "later"}});
+        for unknown in [bot(later), bot(work("later"))] {
+            assert_eq!(unknown.work(), None);
+            assert!(unknown.from_bot());
+            assert_eq!(unknown.description(), Some("all of it"));
+            assert_eq!(
+                offered(&unknown),
+                [("allow-once", "Allow once"), ("deny", "Deny")]
+            );
         }
     }
 

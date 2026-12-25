@@ -1121,6 +1121,23 @@ impl SessionView {
         self
     }
 
+    /// Tells the card what to call the account that asked for work.
+    fn name_asker(&self, cx: &mut Context<'_, Self>) {
+        let (Some((card, _)), Some((bots, _))) = (&self.card, &self.bot.bots) else {
+            return;
+        };
+        let request = card.read(cx).request();
+        if let Some(asker) = request.work().and_then(|work| work.asker.as_ref()) {
+            let machine = self.key().machine;
+            // Away, its bot isn't known: the name found before stays.
+            if !bots.read(cx).is_read(&machine) && card.read(cx).has_asker() {
+                return;
+            }
+            let name = bots.read(cx).called(&machine, asker);
+            card.update(cx, |card, cx| card.name_asker(name.into(), cx));
+        }
+    }
+
     fn sync_bot(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let (Some((sidebar, _)), Some((bots, _))) = (&self.session_list, &self.bot.bots) else {
             return;
@@ -1131,6 +1148,10 @@ impl SessionView {
         let bots = bots.read(cx);
         let session = bots.session(&key, channel, was);
         let was_unsaid = std::mem::replace(&mut self.bot.unsaid, !bots.is_read(&key.machine));
+        if self.transcript.set_bots(bots.faces()) {
+            cx.notify();
+        }
+        self.name_asker(cx);
         if session == self.bot.session {
             if was_unsaid && self.has_tree() {
                 self.read_rail_tree(cx);
@@ -3032,7 +3053,7 @@ impl SessionView {
         .detach();
     }
 
-    /// Shows the oldest open request in the card, keeping what the user
+    /// Shows the first open request in the card, keeping what the user
     /// filled in while it is the same request. A subagent's session the
     /// view doesn't hold shows none: its questions go to its parent.
     fn sync_card(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -3056,6 +3077,7 @@ impl SessionView {
         // closed before its card sent anything, as when another client answered
         // it, takes the keyboard nowhere: what the user goes on typing or
         // pasting would reach the composer, and from there the agent.
+        let replaces = shown.is_some();
         let focused = shown
             .as_ref()
             .is_some_and(|card| card.read(cx).contains_focus(window, cx));
@@ -3064,13 +3086,20 @@ impl SessionView {
         let unsent_secret = secret.is_some_and(|card| !card.read(cx).is_sending());
         let machine = &self.workspace.read(cx).place().machine;
         let home = self.workspace.table().read(cx).home(machine);
+        let machine = self.daemon.info().identity();
+        let machine = machine.map(|machine| machine.name.clone().into());
         let links = self.transcript.links().clone();
         self.card = inputs.first().cloned().map(|request| {
+            let home = home.as_deref();
             let card =
-                cx.new(|cx| InputCard::new(request, queue, home.as_deref(), links, window, cx));
+                cx.new(|cx| InputCard::new(request, queue, home, machine, links, window, cx));
+            if replaces {
+                card.update(cx, InputCard::take_place);
+            }
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
+        self.name_asker(cx);
         if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
@@ -3154,9 +3183,12 @@ impl SessionView {
                     // closes, as for an answer the daemon took.
                     Ok(Answered::Taken | Answered::NotOpen) => {}
                     Err(error) => {
-                        let _ = card.update(cx, InputCard::answer_failed);
-                        this.error = Some(format!("Couldn't send the answer: {error}"));
-                        cx.notify();
+                        let why = error.to_string();
+                        let on_card = card.update(cx, |card, cx| card.answer_failed(&why, cx));
+                        if !on_card.unwrap_or(false) {
+                            this.error = Some(format!("Couldn't send the answer: {why}"));
+                            cx.notify();
+                        }
                         return;
                     }
                 }

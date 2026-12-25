@@ -8,6 +8,7 @@
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{
     Bot, BotChannel, BotChannelChange, BotDiscord, BotFace, BotLevel, Daemon, DaemonError,
+    WorkAsker,
 };
 
 use crate::{
@@ -180,6 +181,13 @@ impl Bots {
         }
     }
 
+    /// The name and the face of each known bot.
+    pub(crate) fn faces(&self) -> Vec<(SharedString, BotFace)> {
+        let bots = self.known().filter_map(|(_, bot)| bot);
+        bots.map(|bot| (bot.name.clone().into(), bot.face))
+            .collect()
+    }
+
     /// That bot on Discord, if it is there.
     pub(crate) fn discord(&self, machine: &MachineId) -> Option<&BotDiscord> {
         self.bot(machine)?.discord.as_ref()
@@ -188,6 +196,23 @@ impl Bots {
     pub(crate) fn channel(&self, machine: &MachineId, id: &str) -> Option<&BotChannel> {
         let mut channels = self.discord(machine)?.channels.iter();
         channels.find(|channel| channel.id == id)
+    }
+
+    /// What tells `asker` from every account in the channels of `machine`'s
+    /// bot: its name, with its id where another has that name too, or the
+    /// bot isn't known.
+    pub(crate) fn called(&self, machine: &MachineId, asker: &WorkAsker) -> String {
+        let WorkAsker { id, name, .. } = asker;
+        let is_only = self.bot(machine).is_some_and(|bot| {
+            let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
+            let mut accounts = channels.flat_map(|channel| &channel.accounts);
+            !accounts.any(|account| account.name == *name && account.id != *id)
+        });
+        if is_only {
+            name.clone()
+        } else {
+            format!("{name} ({id})")
+        }
     }
 
     /// Whether `session`, which answered in a channel, no longer does:

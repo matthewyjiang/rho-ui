@@ -508,7 +508,7 @@ pub use auth::{
 };
 pub use bot::{BotMethods, REFUSED_BOT_TOKEN};
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
-pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF};
+pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF, WORK_STARTED};
 use config::FakeConfig;
 pub use config::{AgentCap, Compaction, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
@@ -3027,6 +3027,8 @@ struct FakeSession {
     /// `request_secret` tool (before 3.16, `mcp_request_secret`) only
     /// where it does.
     secret_asks: SecretAsksShown,
+    /// What the bot asks in its chat, which no turn waits on.
+    bot_asks: Vec<(InputRequest, String)>,
     /// The secrets the person gave it, by name, kept past the turn.
     secrets: BTreeMap<String, String>,
     /// What a client chose for the sessions it starts, kept apart from its
@@ -3190,6 +3192,7 @@ impl FakeSession {
             agent: "default".to_owned(),
             settings: Settings::new(),
             secret_asks: SecretAsksShown::default(),
+            bot_asks: Vec::new(),
             secrets: BTreeMap::new(),
             started: StartedChoice::Chosen(StartedSessionDefaults::default()),
             started_source: None,
@@ -3382,11 +3385,7 @@ impl FakeSession {
             state: self.state,
             turn: self.turn.as_ref().map(|turn| turn.id.clone()),
             turn_elapsed_ms: self.turn.as_ref().map(Turn::elapsed_ms),
-            inputs: self
-                .turn
-                .iter()
-                .filter_map(|turn| turn.input.clone())
-                .collect(),
+            inputs: self.inputs(),
             title: self.title.clone(),
             options: self.settings.options(),
             background: self.background.clone(),
@@ -3401,6 +3400,13 @@ impl FakeSession {
         let (publisher, subscription) = subscription_of(BACKLOG, replayed);
         let follower = deferral::Follower::new(publisher, deferral);
         (answer, follower, subscription)
+    }
+
+    /// Its open requests: its turn's, and what the bot asks.
+    fn inputs(&self) -> Vec<InputRequest> {
+        let of_turn = self.turn.iter().filter_map(|turn| turn.input.as_ref());
+        let of_bot = self.bot_asks.iter().map(|(request, _)| request);
+        of_turn.chain(of_bot).cloned().collect()
     }
 
     /// The events after seq `after`, as they were published: the `n`th

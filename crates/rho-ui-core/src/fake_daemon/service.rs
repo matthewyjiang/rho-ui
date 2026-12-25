@@ -86,7 +86,7 @@ use super::{
     devices::DeviceMethods,
     hold::{self, Answers},
     hook_trust,
-    host::HostMethods,
+    host::{failed, HostMethods},
     model_handoff::NOTHING_TO_HAND_OFF,
     reasoning_levels, report,
     runtimes::{self, Antigravity, RuntimeMethods},
@@ -1720,13 +1720,25 @@ impl Service for Fake {
             }
         }
         let mut state = self.lock();
+        let work_fails = state.bot.work_fails;
         let session = state.session(&params.session)?;
-        let asked = session.turn.as_ref().and_then(|turn| turn.input.as_ref());
-        if let Some(refused) = asked
-            .filter(|request| request.id == params.request)
-            .and_then(|request| refusal(&request.ask, &params.answer))
-        {
+        let inputs = session.inputs();
+        let asked = inputs.iter().find(|request| request.id == params.request);
+        if let Some(refused) = asked.and_then(|request| refusal(&request.ask, &params.answer)) {
             return Err(RpcError::new(ErrorCode::InvalidParams, refused));
+        }
+        let mut bot_asks = session.bot_asks.iter();
+        if let Some((_, task)) = bot_asks.find(|(request, _)| request.id == params.request) {
+            let task = task.clone();
+            let starts = params.answer == InputAnswer::AllowOnce;
+            if let Some(why) = work_fails.filter(|_| starts) {
+                return Err(failed(why));
+            }
+            session.answer_bot(params.request, &params.answer);
+            if starts {
+                state.start_work(&task);
+            }
+            return Ok(SessionAnswerResponse {});
         }
         let open = session
             .turn
@@ -2820,11 +2832,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),
             usage: None,
-            inputs: session
-                .turn
-                .iter()
-                .filter_map(|turn| turn.input.clone())
-                .collect(),
+            inputs: session.inputs(),
         }),
     };
     let mut jobs = Vec::new();

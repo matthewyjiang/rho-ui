@@ -128,13 +128,14 @@ pub(crate) enum Railed<'a> {
 impl<'a> Railed<'a> {
     /// `entry` on the rail, if it sits there: a card, or a message with an
     /// origin, whose first words `lead` reads. The person's own message is
-    /// a bubble, and one from Discord a block of its own.
+    /// a bubble; one from Discord, and how work the bot asked for ended, are
+    /// blocks of their own.
     pub(crate) fn of(
         entry: &'a Entry,
         lead: impl FnOnce(&UserMessage) -> SharedString,
     ) -> Option<Self> {
         match entry {
-            Entry::Notice(notice) => Some(Self::Card(notice)),
+            Entry::Notice(notice) if !notice.ends_bot_approval() => Some(Self::Card(notice)),
             Entry::User(message) => message
                 .origin()
                 .filter(|origin| !matches!(origin, Origin::Discord(_)))

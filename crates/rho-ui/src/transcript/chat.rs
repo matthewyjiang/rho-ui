@@ -22,14 +22,15 @@ use gpui_kit::{
     ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Asked, BotFace, CutShort, DiscordMessage, Entry, Post, Row, ToolCall, ToolContent, ToolStatus,
+    Asked, BotFace, CutShort, DiscordMessage, Entry, Notice, Post, Row, ToolCall, ToolContent,
+    ToolStatus,
 };
 
 use super::{
     code_actions,
     find::{CardPart, Field},
     finished::Cut,
-    message_style, reason, small_text, Action, ActionHandler, Place, Transcript,
+    message_style, reason, small_text, Action, ActionHandler, Handlers, Place, Transcript,
 };
 use crate::{
     bot::Details,
@@ -37,8 +38,17 @@ use crate::{
     decoded,
     design::space,
     emoji, link_menu,
+    rail::{Link, OpenHandler},
     words::counted,
 };
+
+/// What of `entry` shows how work the bot asked for ended.
+pub(super) fn work_ended(entry: &Entry) -> Option<&str> {
+    match entry {
+        Entry::Notice(notice) if notice.ends_bot_approval() => Some(notice.title()),
+        _ => None,
+    }
+}
 
 /// How many of the messages a turn read show before the rest open.
 const SHOWN: usize = 4;
@@ -58,7 +68,8 @@ pub(crate) struct Chat {
 /// What a row of a chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChatRow {
-    /// Said in it, by whomever, or a surface to use.
+    /// Said in it, by whomever, a surface to use, or how what the bot asked
+    /// for ended.
     Said,
     /// What the bot wrote last in a turn that sent nothing: it shows in
     /// place of a message.
@@ -125,6 +136,14 @@ impl Transcript {
         self.find_changed(0..entries.len(), entries, cx);
     }
 
+    /// The machines' `bots`, by name, whose faces the tasks they gave show.
+    /// Says whether that changed.
+    pub(crate) fn set_bots(&mut self, bots: Vec<(SharedString, BotFace)>) -> bool {
+        let changed = self.bots != bots;
+        self.bots = bots;
+        changed
+    }
+
     /// Whether only what was said shows, not what was done for it.
     pub(super) fn is_plain_chat(&self) -> bool {
         (self.chat.as_ref()).is_some_and(|chat| chat.details == Details::Hidden)
@@ -177,6 +196,7 @@ impl Transcript {
                 ChatRow::Detail
             }
             Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
+            Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
             Entry::Agent(_) => {
@@ -299,7 +319,7 @@ impl Transcript {
         &self,
         place: Place,
         entries: &[Entry],
-        act: &ActionHandler,
+        handlers: &Handlers,
         window: &Window,
         cx: &App,
     ) -> Option<AnyElement> {
@@ -310,7 +330,7 @@ impl Transcript {
         match &entries[ix] {
             Entry::User(message) => message
                 .asked()
-                .map(|asked| self.render_asked(ix, asked, entries, act, window, cx)),
+                .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
             Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, cx)),
             Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
@@ -320,8 +340,48 @@ impl Transcript {
                     div().into_any_element()
                 })
             }
+            Entry::Notice(notice) if notice.ends_bot_approval() => {
+                Some(self.render_work_ended(ix, notice, &handlers.open, cx))
+            }
             _ => None,
         }
+    }
+
+    /// Entry `ix`: how the work the bot asked to start ended, with what
+    /// opens its session.
+    fn render_work_ended(
+        &self,
+        ix: usize,
+        notice: &Notice,
+        open: &OpenHandler,
+        cx: &App,
+    ) -> AnyElement {
+        let id = SharedString::from(format!("work-{}", self.ix(ix)));
+        let said = SharedString::from(notice.title().to_owned());
+        let marks = (self.find).marks(self.ix(ix), Field::Card(0, CardPart::Text), cx);
+        let started = notice.started_work();
+        let icon = match started {
+            Some(_) => Lucide::CircleCheck,
+            None => Lucide::CircleMinus,
+        };
+        let button = started.map(|session| {
+            let open = Rc::clone(open);
+            Button::new(SharedString::from(format!("{id}-open")))
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .icon(Lucide::ArrowRight)
+                .label("Open session")
+                .on_click(move |_, window, cx| open(&Link::Session(session.clone()), window, cx))
+        });
+        let muted = cx.theme().muted_foreground;
+        // The button goes under the words where both don't fit.
+        let line = h_flex()
+            .flex_wrap()
+            .gap(space::SIBLING)
+            .child(div().max_w_full().child(marks.text(said.clone(), cx)))
+            .children(button);
+        note_of(id, icon, said, line, muted).into_any_element()
     }
 
     /// Entry `ix`, of messages from Discord: those the turn read.
@@ -337,6 +397,8 @@ impl Transcript {
         let Asked {
             messages,
             older_left_out,
+            approved,
+            name,
             ..
         } = asked;
         let at = self.ix(ix);
@@ -359,7 +421,8 @@ impl Transcript {
             )
         });
         let left_out =
-            (*older_left_out && (open || opens == 0)).then_some("Older messages left out");
+            (*older_left_out && (open || opens == 0)).then(|| "Older messages left out".to_owned());
+        let whose = (*approved).then(|| format!("Asked for by {name} on Discord, approved by you"));
         let mut reactions = self.render_reaction(ix, entries, window, cx);
         let lines = (messages.iter().enumerate())
             .skip(if open { 0 } else { opens })
@@ -385,8 +448,17 @@ impl Transcript {
                     .with_variant(BubbleVariant::Outline)
                     .child(text)
                     .when_some(reactions, Bubble::reactions);
+                // The task of work is the bot's own, in a session not its own.
+                let bot = self.bots.iter().find(|(name, _)| **name == said.name);
+                let sender = match bot.filter(|_| *approved && said.bot) {
+                    Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
+                    None => Avatar::new()
+                        .name(said.name.clone())
+                        .small()
+                        .into_any_element(),
+                };
                 Message::new()
-                    .avatar_slot(beside(Avatar::new().name(said.name.clone()).small()))
+                    .avatar_slot(beside(sender))
                     .header(header)
                     .content(MessageContent::new().bubble(bubble))
                     .with_stack_style(gpui_kit::StyleRefinement::default().gap(space::PART))
@@ -396,9 +468,14 @@ impl Transcript {
             .id(key)
             .gap(space::GROUP)
             .children(toggle.map(aside))
-            .children(left_out.map(|said| {
+            .children(left_out.into_iter().chain(whose).map(|said| {
                 aside(
                     div()
+                        .id(SharedString::from(said.clone()))
+                        .aria_label(said.clone())
+                        .test_support()
+                        .min_w_0()
+                        .truncate()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
                         .child(said),
@@ -577,15 +654,26 @@ fn note(
     said: String,
     color: Hsla,
 ) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
+    note_of(id, icon, said.clone().into(), said, color)
+}
+
+/// [`note`] of `words`, which assistive technology reads as `said`.
+fn note_of(
+    id: SharedString,
+    icon: Lucide,
+    said: SharedString,
+    words: impl IntoElement,
+    color: Hsla,
+) -> gpui_kit::base::ObservedElement<gpui_kit::Stateful<gpui_kit::Div>> {
     h_flex()
         .id(id)
         .test_support()
-        .aria_label(said.clone())
+        .aria_label(said)
         .items_start()
         .pl(bot_face::BESIDE + space::SIBLING)
         .gap(space::SIBLING)
         .text_sm()
         .text_color(color)
         .child(Icon::new(icon).small().flex_shrink_0().mt(rems(0.25)))
-        .child(div().min_w_0().child(said))
+        .child(div().min_w_0().child(words))
 }

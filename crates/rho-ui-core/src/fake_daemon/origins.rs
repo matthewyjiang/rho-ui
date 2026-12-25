@@ -7,11 +7,12 @@
 use rho_protocol::{
     display::{NotificationOutcome, NotificationTone, NotificationUrgency, ToolFamily, ToolHeader},
     methods::{MessageId, SessionId},
-    ContentBlock, MessageOrigin, SessionEvent, ToolCallId, ToolCallUpdate, ToolKind, ToolStatus,
+    BotAsker, BotChannelName, ContentBlock, MessageOrigin, SessionEvent, ToolCallId,
+    ToolCallUpdate, ToolKind, ToolStatus,
 };
 
-use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, Turn};
-use crate::{Origin, RhoNotice, SessionId as UiSessionId};
+use super::{cards, FakeCard, FakeDaemon, FakeSession, FakeSubject, Stamp, State, Turn};
+use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 
 /// What one daemon turn delivers, in order: a notification card, or a user
 /// message that its origin wrote.
@@ -74,6 +75,11 @@ fn wire(origin: &Origin) -> MessageOrigin {
         Origin::Session { id, title } => {
             MessageOrigin::session(SessionId::new(id.as_str()), title.clone())
         }
+        Origin::Discord(asked) if asked.approved => {
+            let channel = BotChannelName::new("c-agents", &asked.channel);
+            let from = BotAsker::new(format!("id-{}", asked.name), &asked.name, channel);
+            MessageOrigin::approved_work(from, asked.messages[0].clone())
+        }
         Origin::Discord(asked) => MessageOrigin::discord(
             format!("id-{}", asked.name),
             &asked.name,
@@ -116,6 +122,27 @@ impl FakeDaemon {
             "the daemon delivers only to an idle session"
         );
         session.deliver_messages(turn, delivered, reply);
+    }
+}
+
+impl State {
+    /// Starts the work the bot was let start, for john in #agents: a session
+    /// whose first message is `task`, which gives it its title.
+    pub(super) fn start_work(&mut self, task: &str) {
+        let (date, turn) = (self.next_date(), self.next_turn());
+        let bot = self.bot.now().map_or_default(|bot| bot.name);
+        let title = task.lines().next();
+        let mut session = FakeSession::new("/home/matt/code/shop", title, date);
+        let asked = Origin::Discord(Asked {
+            name: "john".to_owned(),
+            channel: "agents".to_owned(),
+            messages: vec![DiscordMessage::new(bot, task, true)],
+            older_left_out: false,
+            approved: true,
+        });
+        let first = Delivered::Message(asked, "[Rho] for the model");
+        session.deliver_messages(turn, &[first], "I'll look into it.");
+        self.sessions.insert(cards::WORK.to_owned(), session);
     }
 }
 

@@ -124,6 +124,7 @@ pub use host::{
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
     Questions, SecretRefusal, SecretTarget, Subject, Suggestion, SuggestionStyle, TextBox, Timeout,
+    Work, WorkAsker,
 };
 pub use jobs::{
     Job, JobActivity, Jobs, LastTurn, QueueBudget, QueuePlace, Run, RunEnd, RunStatus, Runs,

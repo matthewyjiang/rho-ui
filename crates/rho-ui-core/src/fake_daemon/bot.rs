@@ -50,6 +50,8 @@ pub enum BotMethods {
 pub(super) struct FakeBot {
     pub(super) methods: BotMethods,
     state: watch::Sender<Arc<BotState>>,
+    /// Why no work starts, if a test says so.
+    pub(super) work_fails: Option<&'static str>,
 }
 
 impl FakeBot {
@@ -57,10 +59,11 @@ impl FakeBot {
         Self {
             methods,
             state: watch::Sender::new(Arc::new(BotState::new(None, None))),
+            work_fails: None,
         }
     }
 
-    fn now(&self) -> Option<Bot> {
+    pub(super) fn now(&self) -> Option<Bot> {
         self.state.borrow().bot.clone()
     }
 
@@ -266,7 +269,7 @@ impl BotService for Fake {
             .into_iter()
             .find(|(id, _)| *id == params.channel)
             .ok_or_else(|| failed("The bot can't see this channel."))?;
-        let folder = state.host.rho_home.join("channels").join(name);
+        let folder = state.host.rho_home.join("bot").join(name);
         state.bot.change_discord(|discord| {
             if discord.channels.iter().all(|channel| channel.id != id) {
                 let mut channel = BotChannel::new(id, name, server(), folder);
@@ -369,6 +372,12 @@ impl BotService for Fake {
 }
 
 impl FakeDaemon {
+    /// Has the work the bot's person lets it start fail for `why`, or start
+    /// again.
+    pub fn fail_work(&self, why: Option<&'static str>) {
+        self.service.lock().bot.work_fails = why;
+    }
+
     /// The machine's bot, as it is now.
     pub fn bot(&self) -> Option<Bot> {
         self.service.lock().bot.now()

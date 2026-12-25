@@ -5036,10 +5036,10 @@ impl RhoApp {
     pub(crate) fn file_caret(&self, cx: &App) -> Option<(u32, u32, Option<String>)> {
         self.panel.read(cx).file_caret(cx)
     }
-    /// The text the right panel's Brief surface shows, if it is open, for
-    /// UI tests.
-    pub(crate) fn brief_text(&self, cx: &App) -> Option<String> {
-        self.panel.read(cx).brief_text(cx)
+    /// The text the right panel's Brief or Memory surface shows, if one is
+    /// open, for UI tests.
+    pub(crate) fn note_text(&self, cx: &App) -> Option<String> {
+        self.panel.read(cx).note_text(cx)
     }
     /// Why the right panel's Context surface's latest read found nothing,
     /// the context's tokens it last found, and how many reads have landed,
