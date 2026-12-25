@@ -12,9 +12,9 @@ use std::{
 };
 
 use rho_protocol::{
-    Caller, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder, GitHead, GitIcon,
-    GitRepo, GitReposParams, GitReposResponse, GitService, HostStreamWriter, RpcError,
-    SessionWorktree,
+    Caller, GitCloneParams, GitCloneResponse, GitDiff, GitDiffParams, GitFolder, GitFolderRepo,
+    GitHead, GitIcon, GitRepo, GitReposParams, GitReposResponse, GitService, HostStreamWriter,
+    RpcError, SessionWorktree,
 };
 
 use super::{
@@ -123,7 +123,28 @@ fn folder(asked: &Path, candidates: &[String]) -> GitFolder {
             )
         })
     });
-    GitFolder::new(repo, host_path(&project), icon)
+    let mut read = GitFolder::new(repo, host_path(&project), icon);
+    if read.repo.is_none() {
+        let found = repositories_in(folder, 2);
+        let found = found.iter().map(|top| GitFolderRepo::new(host_path(top)));
+        read.repos = found.collect();
+    }
+    read
+}
+
+/// The repositories up to `depth` folders below `folder`, without hidden
+/// folders and symlinks, in the order the disk has them.
+fn repositories_in(folder: &Path, depth: usize) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .flat_map(|entry| match (git_dir(&entry.path()), depth) {
+            (Some(_), _) => vec![entry.path()],
+            (None, 1) => Vec::new(),
+            (None, depth) => repositories_in(&entry.path(), depth - 1),
+        })
+        .collect()
 }
 
 /// What `git` prints for `args` run in `folder`, failing in its words.

@@ -12,7 +12,7 @@ use rho_protocol::{
     Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeFetchParams,
     ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction,
     ForgeService, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy, GhState, GhStatus,
-    HostPath, HostStreamWriter, ListedForge, PullRequestId, RpcError,
+    HostPath, HostStreamWriter, ListedForge, PullRequestDetail, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -63,6 +63,8 @@ pub struct Acted {
     pub pull_request: PullRequestId,
     /// What was done.
     pub action: ForgePullRequestAction,
+    /// What the person had seen of its heads in every repository.
+    pub seen: Option<String>,
 }
 
 /// Where the tests serve their pictures: the one place the fake fetches
@@ -98,6 +100,39 @@ async fn get(url: &str) -> Result<Vec<u8>, String> {
         Some("200") => Ok(response[end + 4..].to_vec()),
         status => Err(format!("the server answered {}", status.unwrap_or("?"))),
     }
+}
+
+/// Whether `action` may be done to the pull request as it is now, or why
+/// not, as rho decides it: a merge or a pinned custom action only while its
+/// heads are the ones the person saw.
+fn may_act(
+    detail: &PullRequestDetail,
+    action: &ForgePullRequestAction,
+    seen: Option<&str>,
+) -> Result<(), String> {
+    let (head, then) = match action {
+        ForgePullRequestAction::Merge { head_oid, .. } => (head_oid, "merge"),
+        ForgePullRequestAction::Custom { id, head_oid } => {
+            let offered = detail.custom_actions.iter().find(|it| it.id == *id);
+            let offered = offered.ok_or("The forge doesn't offer that action.")?;
+            if !offered.pinned {
+                return Ok(());
+            }
+            let head = head_oid.as_ref();
+            (
+                head.ok_or("That action needs the head commit you saw, as head_oid.")?,
+                "try again",
+            )
+        }
+        _ => return Ok(()),
+    };
+    let summary = &detail.summary;
+    if summary.head_oid == *head && summary.seen.as_deref() == seen {
+        return Ok(());
+    }
+    Err(format!(
+        "The pull request has changed since you saw it. Look at it again, then {then}."
+    ))
 }
 
 impl State {
@@ -199,6 +234,7 @@ impl ForgeService for Fake {
         let ForgeActParams {
             pull_request,
             action,
+            seen,
             ..
         } = params;
         // As rho does, merge only a whole head commit.
@@ -211,14 +247,18 @@ impl ForgeService for Fake {
                 ));
             }
         }
-        let forge = &mut self.lock().host.forge;
+        let mut state = self.lock();
         let host = &pull_request.host;
-        if !forge.forges.iter().any(|forge| forge.host == *host) {
+        if !state.host.forge.forges.iter().any(|it| it.host == *host) {
             return Err(failed(format!("Nothing on this machine serves {host}.")));
         }
-        forge.acted.push(Acted {
+        if let Some(detail) = state.pull_request_detail(&pull_request) {
+            may_act(detail, &action, seen.as_deref()).map_err(failed)?;
+        }
+        state.host.forge.acted.push(Acted {
             pull_request,
             action,
+            seen,
         });
         Ok(ForgeActResponse::default())
     }

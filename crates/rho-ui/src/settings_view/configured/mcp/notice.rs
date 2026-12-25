@@ -5,24 +5,17 @@
 //! It stays until closed, or until the next change replaces it.
 
 use gpui_kit::assets::IconName as Lucide;
-use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    setting::SettingItem,
-    spinner::Spinner,
-    ActiveTheme as _, Disableable as _, Icon, Sizable as _,
+    button::Button, setting::SettingItem, spinner::Spinner, ActiveTheme as _, Disableable as _,
+    Sizable as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    div, App, Entity, InteractiveElement as _, IntoElement as _, ParentElement as _,
-    StatefulInteractiveElement as _, Styled as _,
-};
+use gpui_kit::{App, Entity, IntoElement as _, SharedString};
 
 use super::McpPage;
 use crate::{
     configured::{Configured, McpChange, McpNotice, Outcome},
-    design::space,
+    design::notice_row,
     machines::MachineId,
     mcp_status::{McpStatus, RELOAD_WAITS},
 };
@@ -105,32 +98,18 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
             _ => None,
         };
         let close = mark.clone();
-        // Kit's Alert takes no actions beside its close, so this draws one
-        // with the same tint.
-        h_flex()
-            .id("mcp-notice")
-            .test_support()
-            .aria_label(text.clone())
-            .w_full()
-            .min_w_0()
-            .gap(space::SIBLING)
-            .px_3()
-            .py_2()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(color.opacity(0.35))
-            .bg(color.opacity(0.08))
-            .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
-            .child(div().flex_1().min_w_0().text_sm().child(text.clone()))
-            .children(action)
-            .child(
-                Button::new("mcp-notice-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(Lucide::X)
-                    .accessibility_label("Close")
-                    .on_click(move |_, _, cx| close.set(McpNotice::Closed, cx)),
-            )
+        let close = Button::new("mcp-notice-close")
+            .on_click(move |_, _, cx| close.set(McpNotice::Closed, cx));
+        let says = SharedString::from(text.clone());
+        notice_row(
+            "mcp-notice",
+            (icon, color),
+            says.clone(),
+            says,
+            action,
+            close,
+            cx,
+        )
     }))
 }
 

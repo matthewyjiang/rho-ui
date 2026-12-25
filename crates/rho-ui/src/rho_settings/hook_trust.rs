@@ -18,7 +18,9 @@ pub(crate) enum HookSwitch {
     Unread,
     /// Its rho is from before the setting.
     TooOld,
-    /// As the setting says; untrusted too until someone chooses.
+    /// Nobody chose yet, so sessions don't trust them.
+    Unset,
+    /// As someone chose.
     Chosen(HookTrust),
     /// The environment the sessions rho-ui opens there run in says so, over
     /// the setting.
@@ -31,7 +33,7 @@ impl HookSwitch {
     pub(crate) fn trust(self) -> Option<HookTrust> {
         match self {
             Self::Unread => None,
-            Self::TooOld => Some(HookTrust::Untrusted),
+            Self::TooOld | Self::Unset => Some(HookTrust::Untrusted),
             Self::Chosen(trust) | Self::ByEnvironment(trust) => Some(trust),
         }
     }
@@ -58,8 +60,10 @@ impl RhoSettings {
         if settings.spec(&key).is_none() {
             return HookSwitch::TooOld;
         }
-        let on = settings.value(&key) == Some(&SettingValue::Bool(true));
-        HookSwitch::Chosen(on.into())
+        match settings.value(&key) {
+            None => HookSwitch::Unset,
+            Some(value) => HookSwitch::Chosen((*value == SettingValue::Bool(true)).into()),
+        }
     }
 
     /// Why the last [`Self::set_hook_trust`] on `machine` didn't land.

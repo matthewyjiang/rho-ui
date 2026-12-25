@@ -274,8 +274,8 @@ pub use rho_protocol::{
 /// one, as [`Host::forges`] and [`Host::gh_status`] answer and
 /// [`Host::act_on_pull_request`] takes, as rho-protocol has them.
 pub use rho_protocol::{
-    ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth, GhFoundBy,
-    GhState, GhStatus, GhTokenSource, ListedForge,
+    ForgeActParams, ForgeKind, ForgePullRequestAction, ForgeSource, ForgeState, GhAccount, GhAuth,
+    GhFoundBy, GhState, GhStatus, GhTokenSource, ListedForge,
 };
 /// What a machine's folders are, as [`Host::look`] and [`Host::repos`] answer, as
 /// rho-protocol has it.

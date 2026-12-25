@@ -150,10 +150,14 @@ impl FindBar {
                     .max_w(CONTENT_WIDTH)
                     .mx_auto()
                     .gap(space::SIBLING)
+                    // The buttons go under the field where both don't fit.
+                    .flex_wrap()
+                    .justify_end()
                     .child(
                         // The steps and close take its size, so they stand
                         // as tall as it.
                         Input::new(&self.input)
+                            .id("find-field")
                             .with_size(FIELD)
                             .prefix(Icon::new(IconName::Search).text_color(theme.muted_foreground))
                             .flex_1()

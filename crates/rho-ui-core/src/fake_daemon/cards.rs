@@ -33,6 +33,8 @@ pub enum FakeSubject {
     Subagent(&'static str),
     /// A background process, by its id.
     Process(&'static str),
+    /// The project's hooks, which the session didn't load.
+    ProjectHooks,
 }
 
 impl FakeSubject {
@@ -58,6 +60,7 @@ impl FakeSubject {
                 session: None,
             },
             Self::Process(id) => NotificationSubject::Process { id: id.to_owned() },
+            Self::ProjectHooks => NotificationSubject::ProjectHooks,
         }
     }
 }
@@ -229,6 +232,21 @@ pub const CARDS: [FakeCard; 8] = [
         body: "",
     },
 ];
+
+/// The card of a new session whose project has hooks, while nobody chose
+/// whether to trust projects' hooks.
+pub const HOOKS_OFF: FakeCard = FakeCard {
+    id: "n-hooks-off",
+    title: "Project hooks are off (.rho/hooks.toml)",
+    subject: FakeSubject::ProjectHooks,
+    items: &[(
+        NotificationOutcome::NotLoaded,
+        NotificationUrgency::Notable,
+        NotificationTone::Neutral,
+        "Project hooks are off (.rho/hooks.toml)",
+    )],
+    body: "",
+};
 
 impl FakeCard {
     /// The card's event, as every rho sends it.

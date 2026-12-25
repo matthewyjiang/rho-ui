@@ -1,5 +1,5 @@
 {
-  "start": { "open": [], "shows": "session-local-tally" },
+  "start": { "open": [], "shows": "session-local-checks-agents" },
   "session": { "from": "start", "open": ["session-local-tally"], "shows": "reply-1" },
   "checks-menu": { "from": "start", "open": [], "menu": "session-local-checks", "shows": "popup-menu" },
   "checks-agents": { "from": "checks-menu", "open": ["Open Agents"], "shows": "agents-item-local-counts" },
@@ -65,7 +65,7 @@
   "settings-setting-menu": { "from": "settings-allow-bypass", "open": ["confirm-cancel", "setting-behavior.permission_mode-menu"], "shows": "popup-menu" },
   "themes": { "from": "settings-agents", "open": ["Appearance", "change-dark-theme"], "shows": "command" },
 
-  "phone": { "open": [], "window": [390, 844], "shows": "toggle-sidebar" },
+  "phone": { "open": [], "window": [390, 844], "shows": "Expand sidebar: 1 session working" },
   "phone-sidebar": { "from": "phone", "open": ["toggle-sidebar"], "shows": "session-local-tally" },
   "phone-session": { "from": "phone-sidebar", "open": ["session-local-tally"], "shows": "reply-1" },
   "phone-panel": { "from": "phone-session", "open": ["toggle-right-panel"], "shows": "open-surface-terminal" },
