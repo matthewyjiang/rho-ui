@@ -6,18 +6,14 @@
 //! [`crate::session_list`]), then the Snoozed and Settled shelves, held at
 //! the bottom until opened shelves fill the list. Drafts of new sessions
 //! the user left with a message come before them all, saying Draft;
-//! hovering one offers Discard. An active row shows the workspace, the
-//! session's status or age, its title, its branch, and with more than one
-//! machine, the machine's label; hovering it swaps the status for Snooze
-//! and Settle, or Unpin. A turn that finished off screen, or on screen
-//! while the window was in the background, shows Done until its session is
-//! seen.
+//! hovering one offers Discard. An active row says only what the user may act
+//! on (see [`inbox`]), and its card the rest (see [`card`]); hovering it swaps
+//! the state for Snooze and Settle, or Unpin. A turn that finished off
+//! screen, or on screen while the window was in the background, shows Done
+//! until its session is seen.
 //! Right-click a row for its menu, which also renames it in place. A shelf
 //! opens from its header into one-line rows, its newest 25 at first, and
-//! Show more under them adds 25 more at a time. A starter's activity
-//! opens its Agents tab or a single waiting agent. Sessions started via
-//! MCP appear in the same inbox and name the client that started them.
-//! Hovering a row shows its details in a card. The filter beside the
+//! Show more under them adds 25 more at a time. The filter beside the
 //! search hides machines or keeps to chosen projects, shown as chips under
 //! the search while it does (see [`filter`]), and the footer says
 //! which machines aren't connected, with what would fix it (Reconnect, a
@@ -55,10 +51,8 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    description_list::DescriptionList,
     empty::{Empty, EmptyDescription, EmptyHeader},
     h_flex,
-    hover_card::HoverCard,
     input::{Input, InputEvent, InputState},
     menu::{ContextMenu, PopupMenu, PopupMenuItem},
     resizable::{resize_handle, HandleEdge},
@@ -67,15 +61,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, rems, size, Anchor, AnyElement, App, AppContext as _, Axis, ClipboardItem,
-    Context, Div, Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Rems, Render, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Subscription, Task, WeakEntity, Window,
+    canvas, div, rems, size, AnyElement, App, AppContext as _, Axis, ClipboardItem, Context, Div,
+    Entity, EntityId, EventEmitter, FocusHandle, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement, Pixels, Rems, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement, Styled, Subscription, Task,
+    WeakEntity, Window,
 };
 use rho_ui_core::{
     server, Child, DaemonIdentity, Job, Kind, LastTurn, NewSessionMark, PullRequestId, RunEnd,
-    Runtime, SessionId, SessionListing, SessionMark, TurnInstant,
+    SessionId, SessionListing, SessionMark, TurnInstant,
 };
 
 use crate::confirm::{Confirmation, Stakes};
@@ -85,11 +79,11 @@ use crate::{
     held_menu::{HeldMenu, HeldMenuExt as _},
     logos,
     machines::{
-        self, fit, DaemonAction, Fit, KnownDaemons, Listings, MachineId, MachineStatus, MachineTag,
-        Machines, Place, Presence, SessionKey, Unreached,
+        self, fit, DaemonAction, Fit, KnownDaemons, Listings, MachineId, MachineStatus, Machines,
+        Place, Presence, SessionKey, Unreached,
     },
     motion::{Heading, Openness, Pace},
-    project_stack::{self, session_projects, session_workspaces, Naming, ProjectStack},
+    project_stack::{self, session_projects, session_workspaces, ProjectStack},
     projects::Projects,
     pull_requests::{Focus, PullRequests},
     rho_install::{render_install, Installs},
@@ -133,10 +127,6 @@ const SHELVED_ROW_REMS: f32 = TITLE_REMS + 2. * SHELVED_PAD_REMS + 2. * GUTTER_R
 /// 18 rem.
 const MACHINE_LABEL_REMS: f32 = 5.;
 
-/// The most "Asking" and the starter's title take in a row, so the row's
-/// projects keep the rest: half the open sidebar's default 18 rem.
-const ASKING_LABEL_REMS: f32 = 9.;
-
 /// A shelf header's height.
 const HEADER_REMS: f32 = 2.5;
 
@@ -146,6 +136,7 @@ fn top_row() -> Rems {
     rems(TOP_ROW_REMS)
 }
 
+mod card;
 mod children;
 mod clones;
 pub(crate) use children::{child_marks, ends_mark, tally_words};
@@ -166,7 +157,7 @@ mod rail;
 
 pub(crate) use filter::SavedFilter;
 use inbox::Lines;
-use keys::RowId;
+use keys::{KeyCard, RowId};
 pub(crate) use rail::SidebarLayout;
 use rail::{toggle_button, Layout};
 
@@ -175,11 +166,15 @@ use rail::{toggle_button, Layout};
 impl SidebarView {
     fn item_rems(&self, item: Item, cx: &App) -> f32 {
         match item {
-            Item::Draft(ix) => self.draft_layout(self.list.draft_at(ix), cx).height().0,
-            Item::Session(ix) => self.inbox_layout(self.list.row_at(ix), cx).height().0,
+            Item::Draft(ix) => {
+                let machine = &self.list.draft_at(ix).cwd.machine;
+                self.draft_layout(machine, cx).height().0
+            }
+            Item::Session(ix) | Item::Lead(ix) => {
+                self.inbox_layout(self.list.row_at(ix), cx).height().0
+            }
             Item::Shelved(_) | Item::More(_) => SHELVED_ROW_REMS,
             Item::Header(_) | Item::Section(_) => HEADER_REMS,
-            Item::Lead(ix) => self.lead_height(ix, cx).0,
             Item::Gap => 0.,
         }
     }
@@ -484,7 +479,6 @@ impl SectionFolds {
 
 pub(crate) struct SidebarView {
     list: SessionList,
-    lead_summaries: HashMap<usize, crate::session_list::LeadSummary>,
     workspaces: Entity<Workspaces>,
     machines: Entity<Machines>,
     /// Each machine's rho, which the footer offers to install.
@@ -530,6 +524,10 @@ pub(crate) struct SidebarView {
     menu: Entity<HeldMenu>,
     /// The row it was last opened on: see [`Self::menu_row`].
     menu_on: Option<RowId>,
+    key_card: KeyCard,
+    /// The row clicked last, until the pointer comes to another or leaves
+    /// and returns: its card would lie on what the click opened.
+    clicked: Option<RowId>,
     scroll: VirtualListScrollHandle,
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
@@ -600,6 +598,7 @@ impl SidebarView {
                 if matches!(event, InputEvent::Change) {
                     this.list.set_query(state.read(cx).value().trim());
                     this.cursor.clear();
+                    this.key_card = KeyCard::None;
                     this.scroll.scroll_to_item(0, ScrollStrategy::Top);
                     this.rebuild(cx);
                 }
@@ -656,7 +655,6 @@ impl SidebarView {
         }
         Self {
             list,
-            lead_summaries: HashMap::new(),
             workspaces,
             machines,
             installs,
@@ -680,6 +678,8 @@ impl SidebarView {
             cursor,
             menu: cx.new(|_| HeldMenu::default()),
             menu_on: None,
+            key_card: KeyCard::default(),
+            clicked: None,
             scroll: VirtualListScrollHandle::new(),
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
@@ -1229,8 +1229,6 @@ impl SidebarView {
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
         self.list.rebuild(time::now_unix(), &watching, named);
         self.follow_rows();
-        self.refresh_lead_summaries(cx);
-        // A lead's progress includes workers outside the current search or filter.
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
         let panel = self
@@ -1584,7 +1582,10 @@ impl SidebarView {
     }
 
     fn hover(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        // The pointer's own card follows.
+        self.key_card = KeyCard::None;
         if self.hover.as_ref().is_none_or(|hover| hover.id != *id) {
+            self.clicked = None;
             self.hover = Some(Hover {
                 id: id.clone(),
                 snoozing: false,
@@ -1705,43 +1706,23 @@ impl SidebarView {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
-        let clock = Clock {
-            now: time::now_unix(),
-            instant: TurnInstant::now(),
-        };
-        let view = cx.entity().downgrade();
+        let clock = Clock::now();
         let cx: &Context<'_, Self> = cx;
-        let workspaces = self.workspaces.read(cx);
-        let machines = self.machines.read(cx);
-        // With one machine, a tag says nothing.
-        let tag = |row: &Row| Self::tag_of(machines, &row.id.machine, cx);
         let age_width = age_width(window);
         let items = self.list.items();
         items[range]
             .iter()
             .map(|&item| match item {
-                Item::Draft(ix) => {
-                    let draft = self.list.draft_at(ix);
-                    let workspace = draft.workspace.map(|ix| workspaces.get(ix));
-                    let projects = self.projects_of(draft.kind, draft.workspace, &draft.added, cx);
-                    let tag = machines.tag(&draft.cwd.machine);
-                    self.render_draft(draft, workspace, &projects, tag, cx)
+                Item::Draft(ix) => self.render_draft(self.list.draft_at(ix), cx),
+                Item::Session(ix) | Item::Lead(ix) => {
+                    self.render_row(self.list.row_at(ix), clock, cx)
                 }
-                Item::Session(row) => {
-                    let row = self.list.row_at(row);
-                    self.render_row(row, tag(row), clock, &view, cx)
-                }
-                Item::Shelved(row) => {
-                    let row = self.list.row_at(row);
-                    self.render_shelved(row, tag(row), age_width, clock, cx)
+                Item::Shelved(ix) => {
+                    self.render_shelved(self.list.row_at(ix), age_width, clock, cx)
                 }
                 Item::Header(which) => self.render_shelf_header(which, cx),
                 Item::Section(line) => self.render_section_header(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
-                Item::Lead(ix) => {
-                    let row = self.list.row_at(ix);
-                    self.render_lead(ix, tag(row), clock, &view, cx)
-                }
                 Item::Gap => div().into_any_element(),
             })
             .collect()
@@ -1763,17 +1744,10 @@ impl SidebarView {
     }
 
     /// A draft, laid out as an active session ([`Self::render_row`]): the
-    /// first line of its message, with Discard on hover, then its projects,
-    /// branch and machine, and Draft where a session's activity is. A click
-    /// shows it again; its menu discards it.
-    fn render_draft(
-        &self,
-        draft: &DraftRow,
-        workspace: Option<&Workspace>,
-        projects: &[&Workspace],
-        machine: Option<MachineTag>,
-        cx: &Context<'_, Self>,
-    ) -> AnyElement {
+    /// first line of its message, with Discard on hover, then its projects
+    /// and a machine that isn't the usual one, and Draft where a session's
+    /// state is. A click shows it again; its menu discards it.
+    fn render_draft(&self, draft: &DraftRow, cx: &Context<'_, Self>) -> AnyElement {
         let theme = cx.theme();
         // The draft's view, whose ID the app gave the row.
         let id = EntityId::from(draft.id);
@@ -1796,45 +1770,20 @@ impl SidebarView {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::DiscardDraft(id))))
         });
-        let place = inbox::project_names(&draft.element_id, projects, surface(state, theme));
-        let branch = workspace
-            .and_then(|workspace| workspace.branch.clone())
-            .map(inbox::branch_mark);
-        let machine = machine
-            .filter(|_| !draft.cwd.machine.is_local())
-            .map(|tag| {
-                let id = format!("{}-machine", draft.element_id).into();
-                tag.element(id, Some(rems(MACHINE_LABEL_REMS)), theme)
-            });
-        let line = || inbox::meta_line(theme);
-        let says = div().flex_shrink_0().child("Draft");
-        let lines = self.draft_layout(draft, cx);
-        let under = match lines {
-            Lines::Compact => vec![line()
-                .child(place)
-                .children(branch)
-                .children(machine)
-                .child(div().flex_1())
-                .child(says)],
-            Lines::Detail => vec![
-                line().child(place).child(div().flex_1()).child(says),
-                line().children(branch).children(machine),
-            ],
-        };
-        let title = SharedString::from(draft.title());
+        let row = RowId::Draft(draft.id);
         let view = cx.weak_entity();
         let inner = v_flex()
             .id(SharedString::from(&draft.element_id))
             .test_support()
-            .aria_label(title.clone())
+            .aria_label(self.draft_words(draft, cx))
             .gap(space::PART)
             .py(space::SIBLING)
             .child(
-                title_line(&draft.element_id, title, draft.runtime, cx)
+                title_line(&draft.element_id, draft.title().into())
                     .child(div().flex_1())
                     .children(discard),
             )
-            .children(under)
+            .children(self.draft_place(draft, state, cx))
             .map(|this| self.cursor.mark(this, &RowId::Draft(draft.id), cx))
             .size_full()
             .px_2()
@@ -1850,12 +1799,17 @@ impl SidebarView {
                 };
                 if this.draft_hover != hover {
                     this.draft_hover = hover;
+                    if *hovered {
+                        (this.key_card, this.clicked) = (KeyCard::None, None);
+                    }
                     cx.notify();
                 }
             }))
             .map(|this| Self::pressable(this, RowId::Draft(draft.id), cx))
             .map(|this| {
-                let discard = move |menu: PopupMenu, _: &mut Window, _: &mut Context<'_, _>| {
+                let on = row.clone();
+                let discard = move |menu: PopupMenu, _: &mut Window, cx: &mut Context<'_, _>| {
+                    let menu = with_card_head(menu, &view, &on, cx).separator();
                     menu.item(
                         PopupMenuItem::new("Discard draft")
                             .icon(Icon::new(Lucide::Trash))
@@ -1864,14 +1818,48 @@ impl SidebarView {
                             })),
                     )
                 };
-                self.with_menu(this, RowId::Draft(draft.id), discard, cx)
+                self.with_menu(this, row.clone(), discard, cx)
             });
-        div()
-            .h(lines.height())
-            .px_2()
-            .py(rems(GUTTER_REMS))
-            .child(inner)
-            .into_any_element()
+        let height = self.draft_layout(&draft.cwd.machine, cx).height();
+        self.with_card(&draft.element_id, row, height, inner, cx)
+    }
+
+    /// The lines under `draft`'s title.
+    fn draft_place(
+        &self,
+        draft: &DraftRow,
+        state: RowState,
+        cx: &App,
+    ) -> impl IntoIterator<Item = Div> {
+        let theme = cx.theme();
+        let on = &draft.cwd.machine;
+        let projects = &self.projects_of(draft.kind, draft.workspace, &draft.added, cx);
+        let surface = surface(state, theme);
+        let names = inbox::project_names(&draft.element_id, projects, self.naming(), surface);
+        let place = inbox::meta_line(theme).child(names);
+        let machine = self.place_machine(format!("{}-machine", draft.element_id).into(), on, cx);
+        let says = div().flex_shrink_0().child("Draft");
+        match self.draft_layout(on, cx) {
+            Lines::Title | Lines::Compact => {
+                vec![place.children(machine).child(div().flex_1()).child(says)]
+            }
+            Lines::Detail => vec![
+                place.child(div().flex_1()).child(says),
+                inbox::meta_line(theme).children(machine),
+            ],
+        }
+    }
+
+    /// What `draft`'s row says, as its accessible name.
+    fn draft_words(&self, draft: &DraftRow, cx: &App) -> SharedString {
+        let on = &draft.cwd.machine;
+        let projects = self.projects_of(draft.kind, draft.workspace, &draft.added, cx);
+        inbox::spoken([
+            Some(draft.title().into()),
+            Some(project_stack::names(&projects, self.naming())),
+            self.named_tag(on, cx).map(|tag| tag.spoken()),
+            Some("Draft".into()),
+        ])
     }
 
     /// Whether draft `id` is what the main pane shows.
@@ -1897,26 +1885,26 @@ impl SidebarView {
         self.menu_on.as_ref().filter(|_| open)
     }
 
-    /// Common highlight, hover tracking, opening and context menu.
+    /// `row`, `height` tall, drawn as `inner`, which says `words`: its
+    /// accessible name, highlight, hover tracking, opening, menu and card.
     fn row_frame<E>(
         &self,
-        height: Rems,
         row: &Row,
+        height: Rems,
         state: RowState,
+        words: SharedString,
         inner: E,
-        view: &WeakEntity<Self>,
         cx: &Context<'_, Self>,
-    ) -> impl IntoElement + use<E>
+    ) -> AnyElement
     where
         E: StatefulInteractiveElement + ParentElement + Styled + IntoElement + 'static,
     {
         let theme = cx.theme();
         let list = self.cursor.focus_handle().clone();
-        let menu = (view.clone(), MenuRow::new(row), list);
-        let (hover_id, hover_view) = (row.id.clone(), view.clone());
+        let menu = (cx.weak_entity(), MenuRow::new(row), list);
+        let hover_id = row.id.clone();
         let inner = inner
-            // Its accessible name; UI tests read the title from it.
-            .aria_label(row.title())
+            .aria_label(words)
             .aria_selected(state.active)
             .map(|this| {
                 let id = RowId::Session(row.id.clone());
@@ -1927,29 +1915,35 @@ impl SidebarView {
             .rounded(theme.radius_lg)
             .cursor_pointer()
             .map(|this| lit(this, state, theme))
-            .on_hover(move |hovered, _, cx| {
-                let _ = hover_view.update(cx, |this, cx| {
-                    if *hovered {
-                        this.hover(&hover_id, cx);
-                    } else {
-                        this.unhover(&hover_id, cx);
-                    }
-                });
-            })
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hover(&hover_id, cx);
+                } else {
+                    this.unhover(&hover_id, cx);
+                }
+            }))
             .map(|this| Self::pressable(this, RowId::Session(row.id.clone()), cx));
         // A row only another machine's daemon lists offers nothing: no
-        // daemon rho-ui reaches has its session.
-        let inner = if row.only_heard() {
-            inner.cursor_default().into_any_element()
+        // daemon rho-ui reaches has its session. In a narrow window its menu
+        // is its card alone.
+        let heard = row.only_heard();
+        let inner = inner.when(heard, Styled::cursor_default);
+        let inner = if heard && !self.layout.squeeze().is_narrow() {
+            inner.into_any_element()
         } else {
             let id = RowId::Session(row.id.clone());
             let menu = move |popup: PopupMenu, window: &mut Window, cx: &mut Context<'_, _>| {
                 let (view, row, list) = &menu;
-                row_menu(popup, view, row, list, window, cx)
+                let popup = with_card_head(popup, view, &RowId::Session(row.id.clone()), cx);
+                if heard {
+                    return popup;
+                }
+                row_menu(popup.separator(), view, row, list, window, cx)
             };
             self.with_menu(inner, id, menu, cx).into_any_element()
         };
-        div().h(height).px_2().py(rems(GUTTER_REMS)).child(inner)
+        let id = RowId::Session(row.id.clone());
+        self.with_card(&row.element_id, id, height, inner, cx)
     }
 
     /// Has a right click on `element`, which draws `row`, or what does the
@@ -1977,7 +1971,7 @@ impl SidebarView {
     fn close_stray_menu(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self
             .menu_row(cx)
-            .is_some_and(|on| self.is_collapsed() || !self.row_ids().contains(on))
+            .is_some_and(|on| self.is_collapsed() || !self.has_row(on))
         {
             let menu = self.menu.clone();
             window.defer(cx, move |window, cx| {
@@ -2027,45 +2021,37 @@ impl SidebarView {
 
     /// A snoozed or settled session on one line: badge, title, and when it
     /// wakes or how old it is, in a column `age_width` wide so titles end
-    /// together. Hovering it swaps that for Restore and, after a moment,
-    /// shows the session's details, machine included, beside the sidebar.
+    /// together. Hovering it swaps that for Restore.
     fn render_shelved(
         &self,
         row: &Row,
-        machine: Option<MachineTag>,
         age_width: Pixels,
         clock: Clock,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
         let theme = cx.theme();
-        let workspace = self.workspaces.read(cx).get(row.workspace);
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
         let state = self.row_state(row, cx);
-        let wakes = shelf::wakes(row.mark);
-        let right =
-            if let Some(actions) = state.hovered.then(|| Self::icon_actions(row, cx)).flatten() {
-                actions
-            } else if let (Shelf::Snoozed, Some(wakes)) = (row.shelf, wakes) {
-                h_flex()
-                    .gap_1()
-                    .text_color(theme.blue)
-                    .child(Icon::new(Lucide::AlarmClock).xsmall())
-                    .child(time::relative_age(wakes - clock.now))
-                    .into_any_element()
-            } else {
-                status(row, self.asked(row), clock, theme)
-            };
-        let card = Card {
-            title: row.title().into(),
-            projects: projects
-                .iter()
-                .map(|project| (project.mark(), project.name.clone()))
-                .collect(),
-            branch: workspace.branch.clone(),
-            machine,
-            wakes: wakes
-                .filter(|_| row.shelf == Shelf::Snoozed)
-                .map(|wakes| format!("Wakes in {}", time::relative_age(wakes - clock.now))),
+        let wakes = clock.wakes(row);
+        let says = match &wakes {
+            Some(wakes) => Some(format!("wakes in {wakes}").into()),
+            None => inbox::state_words(self.list.headline(row), row, clock),
+        };
+        let words = inbox::spoken([
+            Some(row.title().into()),
+            Some(project_stack::names(projects, self.naming())),
+            says,
+        ]);
+        let actions = state.hovered.then(|| Self::icon_actions(row, cx)).flatten();
+        let right = match (actions, wakes) {
+            (Some(actions), _) => actions,
+            (None, Some(wakes)) => h_flex()
+                .gap_1()
+                .text_color(theme.blue)
+                .child(Icon::new(Lucide::AlarmClock).xsmall())
+                .child(wakes)
+                .into_any_element(),
+            (None, None) => self.state_mark(row, clock, cx),
         };
         let line = h_flex()
             .id(SharedString::from(&row.element_id))
@@ -2086,7 +2072,9 @@ impl SidebarView {
                 .when(!(state.active || state.hovered), ProjectStack::receded),
             )
             .child(self.rename_box(row, cx).unwrap_or_else(|| {
-                title_line(&row.element_id, card.title.clone(), row.runtime, cx)
+                let mark = logos::runtime_mark(&row.element_id, row.runtime, Size::XSmall, cx);
+                title_line(&row.element_id, row.title().into())
+                    .children(mark)
                     .flex_1()
                     .into_any_element()
             }))
@@ -2098,20 +2086,7 @@ impl SidebarView {
                     .text_color(theme.muted_foreground)
                     .child(right),
             );
-        let view = cx.weak_entity();
-        let line = self.row_frame(rems(SHELVED_ROW_REMS), row, state, line, &view, cx);
-        let slot = div().w_full().h(rems(SHELVED_ROW_REMS));
-        // Over a phone's page the card would have no room beside the
-        // sidebar, and would lie on the rows, which then take no finger.
-        if self.layout.squeeze().is_narrow() {
-            return slot.child(line).into_any_element();
-        }
-        let trigger = HoverCard::new(SharedString::from(&row.element_id))
-            .anchor(Anchor::LeftCenter)
-            .trigger_style(StyleRefinement::default().size_full())
-            .ml_3()
-            .content(move |_, _, cx| card.render(cx));
-        slot.child(trigger.trigger(line)).into_any_element()
+        self.row_frame(row, rems(SHELVED_ROW_REMS), state, words, line, cx)
     }
 
     /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
@@ -2126,8 +2101,8 @@ impl SidebarView {
         let count = self.list.count(which);
         let label = which.label();
         let row = RowId::Shelf(which);
-        let header =
-            fold_header(id, label, count, Vec::new(), fold, row.clone(), cx).aria_label(label);
+        let header = fold_header(id, label, count, Vec::new(), fold, row.clone(), cx)
+            .aria_label(format!("{label} · {count}"));
         header_slot(self.cursor.mark(header, &row, cx))
     }
 
@@ -2152,12 +2127,13 @@ impl SidebarView {
             Fold::Closed => &parts,
             Fold::Open | Fold::Showing => &[],
         };
-        let (label, mut words) = children::tally(section.label().to_owned(), parts);
-        let parts = words.split_off(1);
+        let head = format!("{} · {}", section.label(), line.count);
+        let (label, words) = children::tally(head, parts);
+        let parts = words.into_iter().skip(1).collect();
         let row = RowId::Section(section);
         let header = fold_header(
             id,
-            h_flex().children(words),
+            section.label(),
             line.count,
             parts,
             line.fold,
@@ -2981,35 +2957,24 @@ struct Clock {
     instant: TurnInstant,
 }
 
-/// The session's projects' badges and names, those of the row
-/// `element_id`, on a row of `surface`'s color; the caller adds the status
-/// or actions.
-fn project_line(
-    element_id: &str,
-    projects: &[&Workspace],
-    surface: Hsla,
-    theme: &Theme,
-) -> gpui_kit::Div {
-    let names = project_stack::names(projects, Naming::Full);
-    h_flex()
-        .h(rems(LINE_REMS))
-        .gap_2()
-        .text_xs()
-        .child(
-            ProjectStack::new(format!("{element_id}-projects"), projects, rems(LINE_REMS))
-                .on(surface),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("{element_id}-project-names")))
-                .test_support()
-                .aria_label(names.clone())
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(theme.muted_foreground)
-                .child(names),
-        )
+impl Clock {
+    fn now() -> Self {
+        Self {
+            now: time::now_unix(),
+            instant: TurnInstant::now(),
+        }
+    }
+
+    /// How long until snoozed `row` wakes.
+    fn wakes(self, row: &Row) -> Option<String> {
+        let wakes = shelf::wakes(row.mark).filter(|_| row.shelf == Shelf::Snoozed)?;
+        Some(time::relative_age(wakes - self.now))
+    }
+
+    /// How long ago `since` was, in whole minutes; `None` under one.
+    fn ran(self, since: TurnInstant) -> Option<String> {
+        time::elapsed(self.instant.saturating_duration_since(since).as_secs())
+    }
 }
 
 /// The color under a row's content as `state` lights it: what a project
@@ -3089,69 +3054,18 @@ fn row_bg(state: RowState, theme: &Theme) -> Option<Hsla> {
     }
 }
 
-/// A shelved session's details, shown beside the sidebar while hovered.
-/// Built with the row, so the card needs nothing from the view.
-struct Card {
-    title: SharedString,
-    /// Each project's badge and name.
-    projects: Vec<(Mark, SharedString)>,
-    branch: Option<SharedString>,
-    machine: Option<MachineTag>,
-    wakes: Option<String>,
-}
-
-impl Card {
-    fn render(&self, cx: &gpui_kit::App) -> impl IntoElement {
-        let muted = |icon: Lucide| {
-            Icon::new(icon)
-                .small()
-                .text_color(cx.theme().muted_foreground)
-                .into_any_element()
-        };
-        // Icons stand in for the labels, as in T3 Code.
-        let mut details = DescriptionList::horizontal()
-            .bordered(false)
-            .columns(1)
-            // The icon plus a gap: unbordered lists have no padding.
-            .label_width(rems(LINE_REMS + 0.75));
-        // Each project on a line of its own: the card has the room.
-        for (mark, name) in &self.projects {
-            details = details.item(badge(mark.clone()).into_any_element(), name.clone(), 1);
-        }
-        if let Some(branch) = &self.branch {
-            details = details.item(muted(Lucide::GitBranch), branch.clone(), 1);
-        }
-        if let Some(machine) = &self.machine {
-            details = details.item(muted(machine.icon.lucide()), machine.label.clone(), 1);
-        }
-        if let Some(wakes) = &self.wakes {
-            details = details.item(muted(Lucide::AlarmClock), wakes.clone(), 1);
-        }
-        v_flex()
-            .id("session-card")
-            .test_support()
-            .w(rems(20.))
-            .gap(space::PART)
-            .text_sm()
-            .child(div().text_sm().font_medium().child(self.title.clone()))
-            .child(details)
-    }
-}
-
-/// A row's title, cut with an ellipsis where the row has no room for it,
-/// then its runtime's mark when that isn't rho's own.
-fn title_line(
-    element_id: &str,
-    title: SharedString,
-    runtime: Option<Runtime>,
-    cx: &App,
-) -> gpui_kit::Div {
+/// The title of the row `element_id`, cut with an ellipsis where the row has
+/// no room for it.
+fn title_line(element_id: &str, title: SharedString) -> gpui_kit::Div {
     h_flex()
         .h(rems(TITLE_REMS))
         .min_w_0()
         .gap(space::SIBLING)
         .child(
             div()
+                .id(SharedString::from(format!("{element_id}-title")))
+                .test_support()
+                .aria_label(title.clone())
                 .h(rems(TITLE_REMS))
                 .min_w_0()
                 .truncate()
@@ -3159,49 +3073,31 @@ fn title_line(
                 .font_medium()
                 .child(title),
         )
-        .children(logos::runtime_mark(element_id, runtime, Size::XSmall, cx))
-}
-
-/// "Working 24m", "Needs you 9m", "Asking" and `asked`, the title of the
-/// session that started it, "Waiting" on background work, "Watching"
-/// while its agent watches a pull request, "Done", "Failed" once its last
-/// turn did, "Can't restore" once its runtime lost the conversation, or
-/// the age: "3h", after a pin on a pinned row. Icons are static: an animated one would redraw
-/// the whole sidebar every frame. So Working gets a symmetric dashed
-/// circle, not a spinner frozen mid-turn.
-fn status(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
-    let status = activity(row, asked, clock, theme);
-    if row.pinned.is_none() {
-        return status;
-    }
-    h_flex()
-        .flex_shrink_0()
-        .gap_1()
-        .child(
-            Icon::new(Lucide::Pin)
-                .xsmall()
-                .text_color(theme.muted_foreground),
-        )
-        .child(status)
-        .into_any_element()
 }
 
 /// What a child is doing, as element `id`'s `-status`: [`status_icon`]
 /// and its word, as its card says it.
 pub(crate) fn status_mark(id: &str, status: Status, theme: &Theme) -> AnyElement {
-    let (icon, color) = status_icon(status, theme);
-    let word = SharedString::from(status.word());
-    h_flex()
-        .id(SharedString::from(format!("{id}-status")))
+    let id = SharedString::from(format!("{id}-status"));
+    says_mark(status, status.word().into(), theme)
+        .id(id)
         .test_support()
-        .aria_label(word.clone())
+        .aria_label(status.word())
+        .text_xs()
+        .into_any_element()
+}
+
+/// `words` with `status`'s icon and in its color. The icons are static, as an
+/// animated one would redraw the whole sidebar every frame: Working gets a
+/// symmetric dashed circle, not a spinner frozen mid-turn.
+fn says_mark(status: Status, words: SharedString, theme: &Theme) -> gpui_kit::Div {
+    let (icon, color) = status_icon(status, theme);
+    h_flex()
         .flex_shrink_0()
         .gap_1()
-        .text_xs()
         .text_color(color)
         .child(Icon::new(icon).xsmall())
-        .child(word)
-        .into_any_element()
+        .child(words)
 }
 
 /// The icon a session's row shows `status` with, and its color; a step
@@ -3218,88 +3114,6 @@ pub(crate) fn status_icon(status: Status, theme: &Theme) -> (Lucide, Hsla) {
         Status::Ended(RunEnd::Done) => (Lucide::Check, theme.muted_foreground),
         Status::Failed | Status::Ended(RunEnd::Failed) => (Lucide::CircleX, theme.danger),
         Status::Ended(RunEnd::Stopped) => (Lucide::CircleSlash, theme.muted_foreground),
-    }
-}
-
-/// What [`status`] says of the session's activity.
-fn activity(row: &Row, asked: Option<SharedString>, clock: Clock, theme: &Theme) -> AnyElement {
-    let label = |word: &str, since: Option<TurnInstant>| match since
-        .and_then(|since| time::elapsed(clock.instant.saturating_duration_since(since).as_secs()))
-    {
-        Some(elapsed) => format!("{word} {elapsed}"),
-        None => word.to_owned(),
-    };
-    let busy = |color: Hsla, icon: Icon, text: String| {
-        h_flex()
-            .id(SharedString::from(format!("{}-busy", row.element_id)))
-            .test_support()
-            .aria_label(text.clone())
-            .flex_shrink_0()
-            .gap_1()
-            .text_color(color)
-            .child(icon.xsmall())
-            .child(text)
-            .into_any_element()
-    };
-    let Some(status) = row.status() else {
-        return div()
-            .flex_shrink_0()
-            .text_color(theme.muted_foreground)
-            .when(row.updated > 0, |this| {
-                this.child(time::relative_age(clock.now - row.updated))
-            })
-            .into_any_element();
-    };
-    let word = SharedString::from(status.word());
-    let (icon, color) = status_icon(status, theme);
-    let icon = Icon::new(icon);
-    // A status with no clock, as element `{row}-{suffix}`.
-    let still = |icon: Icon, suffix: &str, aria: SharedString| {
-        h_flex()
-            .id(SharedString::from(format!("{}-{suffix}", row.element_id)))
-            .test_support()
-            .aria_label(aria)
-            .flex_shrink_0()
-            .gap_1()
-            .text_color(color)
-            .child(icon.xsmall())
-            .child(word.clone())
-            .into_any_element()
-    };
-    match status {
-        Status::Working(since) | Status::NeedsYou(since) => busy(color, icon, label(&word, since)),
-        // Quiet as Working, and with no clock: the starter's title takes
-        // its room.
-        Status::Asking => {
-            let text: SharedString = match asked {
-                Some(starter) => format!("{word} {starter}").into(),
-                None => word.clone(),
-            };
-            h_flex()
-                .id(SharedString::from(format!("{}-asking", row.element_id)))
-                .test_support()
-                .aria_label(text.clone())
-                .min_w_0()
-                .max_w(rems(ASKING_LABEL_REMS))
-                .gap_1()
-                .text_color(color)
-                .child(icon.xsmall().flex_shrink_0())
-                .child(div().min_w_0().truncate().child(text))
-                .into_any_element()
-        }
-        Status::Background => still(icon, "background", "Waiting on background work".into()),
-        // Its agent wakes when the PR changes: no turn runs, but it isn't
-        // done. The row's mark below says which PR.
-        Status::Watching => still(icon, "watching", "Watching a pull request".into()),
-        Status::Done => still(icon, "done", word.clone()),
-        Status::Failed => still(icon, "failed", word.clone()),
-        Status::CantRestore => still(
-            icon,
-            "cant-restore",
-            "Can't restore: its runtime lost the conversation".into(),
-        ),
-        Status::Queued(_) => still(icon, "queued", word.clone()),
-        Status::Ended(_) => still(icon, "ended", word.clone()),
     }
 }
 
@@ -3325,6 +3139,20 @@ impl Pin {
 /// what a mark made here is shown with until its daemon stamps its own.
 fn now() -> u64 {
     u64::try_from(time::now_unix()).unwrap_or(0)
+}
+
+/// `menu`, on `row` of `view`, with what goes first in it
+/// ([`SidebarView::card_head`]).
+fn with_card_head(
+    menu: PopupMenu,
+    view: &WeakEntity<SidebarView>,
+    row: &RowId,
+    cx: &App,
+) -> PopupMenu {
+    match view.upgrade() {
+        Some(view) => view.read(cx).card_head(menu, row, cx),
+        None => menu,
+    }
 }
 
 /// The right-click menu: Rename, Pin unless the session moves with the one

@@ -441,15 +441,14 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("asking-starter", target, Some(fake), Projects::default());
-    let summary = "session-local-s1-agents";
+    let summary = "session-local-s1-status";
     ui.wait_until("the starter", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
     ui.fake().prompt_from_starter("w1", "questions");
-    ui.wait_for_label(summary, "1 agent · 1 working");
+    ui.wait_for_label(summary, "Working");
     ui.search_sidebar("parser");
-    let asking = format!("Asking {STARTER}");
-    ui.wait_for_label("session-local-w1-asking", &asking);
+    ui.wait_for_label("session-local-w1-status", "Asking");
     ui.shot("asking");
     ui.toggle_pane("toggle-sidebar");
     ui.wait_until("the rail", |window, _, _| {
@@ -467,15 +466,15 @@ fn a_question_for_its_starter_does_not_need_the_user() {
     ui.wait_until("its question", |window, _, _| {
         is_visible(window, "question-lang-rust")
     });
-    ui.wait_for_label("session-local-w1-asking", &asking);
+    ui.wait_for_label("session-local-w1-status", "Asking");
     // The starter's turn ended without answering it.
     ui.fake().move_question("w1", None);
     ui.wait_until("the question now needs the user", |window, _, _| {
-        label_of(window, "session-local-w1-busy")
+        label_of(window, "session-local-w1-status")
             .is_some_and(|label| label.starts_with("Needs you"))
     });
     ui.search_sidebar("");
-    ui.wait_for_label(summary, "1 agent · 1 needs you");
+    ui.wait_for_label(summary, "1 needs you");
     ui.click("question-lang-rust");
     ui.click("questions-next");
     ui.click("questions-submit");
@@ -489,12 +488,25 @@ fn a_question_for_its_starter_does_not_need_the_user() {
         session.id().as_str() == "old"
     });
     ui.fake().prompt_from_starter("w1", "ls");
-    ui.wait_for_label(summary, "1 agent · 1 needs you");
+    ui.wait_for_label(summary, "1 needs you");
     ui.click(summary);
     ui.wait_for_session("the worker needing approval", |session| {
         session.id().as_str() == "w1" && session.waits_on_person()
     });
     ui.wait_until("the approval to answer", |window, _, _| {
         is_visible(window, "approval-allow-once")
+    });
+    assert!(
+        session_card::facts(&mut ui, "session-local-s1").is_empty(),
+        "the starter's card would lie on it"
+    );
+
+    // With one of the starter's own there are two, which the tab lists.
+    ui.fake().pose("s1", Pose::Approval("make deploy"));
+    ui.wait_for_label(summary, "2 need you");
+    ui.click_into_panel(summary);
+    ui.wait_for_session("the starter", |session| session.id().as_str() == "s1");
+    ui.wait_until("its agents", |window, _, _| {
+        is_visible(window, "agents-item-local-w1")
     });
 }

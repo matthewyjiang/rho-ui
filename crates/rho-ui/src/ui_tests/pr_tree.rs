@@ -664,7 +664,11 @@ fn a_resting_child_is_listed_less_often() {
 
     ui.fake()
         .pose("w1", rho_ui_core::fake_daemon::Pose::Working);
-    ui.wait_for_label("session-local-lead-activity", "1 working · 2 of 3 merged");
+    ui.wait_for_label("session-local-lead-status", "Working");
+    // The row was clicked, which puts its card away until the pointer leaves.
+    ui.act(|window, cx| window.hover("session-view", cx));
+    let card = session_card::facts(&mut ui, "session-local-lead");
+    assert!(card.contains(&"2 of 3 merged".to_owned()), "{card:?}");
     links(
         ui.fake(),
         "w1",

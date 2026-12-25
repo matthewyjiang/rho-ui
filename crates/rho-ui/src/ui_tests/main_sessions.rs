@@ -59,14 +59,15 @@ fn run_a_turn(ui: &mut Harness, id: &str) {
     end_a_turn(ui, id);
 }
 
-/// Whether a turn of session `id` runs: as its own row says, or for one
+/// Whether a turn of session `id` runs: as its own card says, or for one
 /// under the lead, as the lead's says of them all.
 fn works(ui: &mut Harness, id: &str) -> bool {
-    if ["lead", "stray"].contains(&id) {
-        return ui.label(format!("session-local-{id}-busy")).is_some();
-    }
-    ui.label("session-local-lead-activity")
-        .is_some_and(|says| says.contains("working"))
+    let (row, says) = match id {
+        "lead" => ("session-local-lead", "Working"),
+        "stray" => ("session-local-stray", "Working"),
+        _ => ("session-local-lead", "1 working"),
+    };
+    session_card::facts(ui, row).iter().any(|fact| fact == says)
 }
 
 /// How many sessions the title counts, and each notification so far: its
@@ -153,12 +154,12 @@ fn a_turn_calls_who_waits_on_it() {
     start_a_turn(&mut ui, "lead");
     ui.fake().finish("lead");
     ui.wait_until("the lead's turn over", |window, _, _| {
-        !is_visible(window, "session-local-lead-busy")
+        !says(window, "session-local-lead", "Working")
     });
     ui.fake().set_prompted_by("lead", PromptedBy::Agent);
     ui.fake().pose("lead", Pose::Working);
     ui.wait_until("a report's turn", |window, _, _| {
-        is_visible(window, "session-local-lead-busy")
+        says(window, "session-local-lead", "Working")
     });
     calls.push(call("Ship the parser", "lead"));
     assert_eq!(told(&mut ui), (1, calls), "the user prompted the lead");
@@ -175,7 +176,7 @@ fn a_request_under_a_main_session_calls_as_that_session() {
     let (mut ui, _home) = away_from_a_lead();
     let needs = |ui: &mut Harness, says: &str| {
         advance_until(ui, STEP, says, |ui| {
-            ui.label("session-local-lead-activity")
+            ui.label("session-local-lead-status")
                 .is_some_and(|label| label.starts_with(says))
         });
     };
@@ -188,7 +189,7 @@ fn a_request_under_a_main_session_calls_as_that_session() {
     assert_eq!(told(&mut ui), (1, calls.clone()), "the lead is Done");
 
     ui.fake().pose("w1", Pose::AsksStarter("Which grammar?"));
-    needs(&mut ui, "1 working");
+    advance_until(&mut ui, STEP, "w1 at work", |ui| works(ui, "w1"));
     assert_eq!(told(&mut ui), (1, calls.clone()), "its starter's to answer");
     ui.fake().move_question("w1", None);
     needs(&mut ui, "1 needs you");
@@ -204,7 +205,7 @@ fn a_request_under_a_main_session_calls_as_that_session() {
     needs(&mut ui, "1 needs you");
     ui.fake().finish("w2");
     advance_until(&mut ui, STEP, "nothing asked", |ui| {
-        ui.label("session-local-lead-activity")
+        ui.label("session-local-lead-status")
             .is_none_or(|label| !label.contains("need"))
     });
     assert_eq!(told(&mut ui), (1, calls.clone()), "still Done, and no news");
@@ -213,15 +214,15 @@ fn a_request_under_a_main_session_calls_as_that_session() {
     // burst, the lead's Done first.
     ui.fake().pose("lead", Pose::Working);
     advance_until(&mut ui, STEP, "the lead's turn", |ui| {
-        ui.label("session-local-lead-busy").is_some()
+        ui.label("session-local-lead-status").as_deref() == Some("Working")
     });
     ui.fake().finish("lead");
     ui.wait_until("the lead's turn over", |window, _, _| {
-        !is_visible(window, "session-local-lead-busy")
+        !says(window, "session-local-lead", "Working")
     });
     ui.fake().pose("w2", Pose::Approval("cargo test"));
     ui.wait_until("the approval asked", |window, _, _| {
-        label_of(window, "session-local-lead-activity")
+        label_of(window, "session-local-lead-status")
             .is_some_and(|label| label.starts_with("1 needs you"))
     });
     calls.push(call("w2"));

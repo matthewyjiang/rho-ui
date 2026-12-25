@@ -35,8 +35,8 @@ fn a_lead_another_lead_started_is_a_main_session() {
     ui.wait_until("both leads", |window, _, _| {
         is_visible(window, "session-local-first") && is_visible(window, "session-local-second")
     });
-    ui.wait_for_label("session-local-first-activity", "1 working");
-    ui.wait_for_label("session-local-second-activity", "1 needs you");
+    ui.wait_for_label("session-local-first-status", "Working");
+    ui.wait_for_label("session-local-second-status", "1 needs you");
     let count = ui.cx.update(|cx| ui.app.read(cx).attention_count());
     assert_eq!(count, 1, "the title counts the second lead alone");
 

@@ -7,7 +7,7 @@ use gpui_kit::{point, InputEvent as _, MouseButton, TouchEvent, TouchPhase};
 use super::*;
 use crate::keys::AsPage;
 
-const PHONE: (f32, f32) = (390., 844.);
+pub(super) const PHONE: (f32, f32) = (390., 844.);
 const ROW: &str = "session-local-s1";
 const BESIDE: &str = "beside-side";
 /// How long a finger's tap is.
@@ -33,7 +33,7 @@ fn open_sidebar_from(ui: &mut Harness, first: &'static str) {
 
 /// A finger on the middle of `id` for `held`: a tap, or from half a second
 /// on, a long press.
-fn finger(ui: &mut Harness, id: &'static str, held: Duration) {
+pub(super) fn finger(ui: &mut Harness, id: &'static str, held: Duration) {
     let position = ui.bounds_of(id).center();
     let touch = |ui: &mut Harness, phase| {
         ui.act(|window, cx| {
@@ -202,13 +202,15 @@ fn the_narrow_pages_button_tells_what_the_sessions_do() {
 }
 
 /// A finger held on a row opens its menu, on a shelf's rows too: the
-/// details a pointer gets beside the sidebar would lie on them.
+/// card a pointer gets beside the sidebar would lie on them, so the menu
+/// starts with it.
 #[test]
 fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
     const HOLD: Duration = Duration::from_millis(700);
     let mut ui = start("narrow-row-menu");
     ui.toggle_pane("toggle-sidebar");
     finger(&mut ui, ROW, HOLD);
+    assert!(shows(&mut ui, "session-card"));
     shots(&mut ui, "menu");
     click_menu_item(&mut ui, "Settle");
     ui.wait_until("the row on its shelf", |window, _, _| {
@@ -221,6 +223,7 @@ fn a_held_finger_opens_a_rows_menu_in_a_narrow_window() {
     ui.act(|window, cx| window.hover(ROW, cx));
     ui.settle();
     finger(&mut ui, ROW, HOLD);
+    assert!(shows(&mut ui, "session-card"));
     shots(&mut ui, "shelf-menu");
     click_menu_item(&mut ui, "Restore");
     ui.wait_for_daemon("the row back", |fake| {
