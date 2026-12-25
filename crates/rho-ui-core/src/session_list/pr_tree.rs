@@ -68,6 +68,9 @@ pub struct TreePr<'a> {
     pub summary: Option<&'a PullRequestSummary>,
     /// Its session's link to it; `None` for one only a branch finds.
     pub link: Option<&'a LinkedPullRequest>,
+    /// Whether only the repositories in some folders have it, so it is no
+    /// session's: its owner is just the nearest that works in one.
+    pub in_folder: bool,
     /// How it stands.
     pub standing: Standing,
 }
@@ -76,13 +79,17 @@ impl<'a> TreePr<'a> {
     /// `pr`, of the tree's member `owner`.
     pub fn new(owner: usize, pr: SetPr<'a>) -> Self {
         let SetPr {
-            id, summary, link, ..
+            id,
+            summary,
+            link,
+            from,
         } = pr;
         Self {
             owner,
             id,
             summary,
             link,
+            in_folder: matches!(from, PrFrom::Repo(_)),
             standing: Standing::of(summary, link.and_then(|link| link.trouble.as_ref())),
         }
     }
@@ -354,7 +361,7 @@ impl Naming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldEnded {
     /// One fold for each child of the panel's session, as a lead's
-    /// workstreams, and one for its own.
+    /// workstreams, one for its own, and one for those in folders alone.
     ByStream,
     /// One fold for all.
     Together,
@@ -375,13 +382,26 @@ pub struct PrList<'a> {
     pub loading: bool,
 }
 
+/// Whose the merged and closed pull requests of one fold are, in the order
+/// the folds go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EndedOf {
+    /// All of them, folded [together](FoldEnded::Together).
+    Tree,
+    /// The panel's session's own.
+    Own,
+    /// Those of a child of the panel's session and the sessions under it,
+    /// as an index into [`PrTree::members`].
+    Stream(usize),
+    /// No session's ([`TreePr::in_folder`]).
+    Folder,
+}
+
 /// The merged and closed pull requests that fold into one line.
 #[derive(Clone, Debug)]
 pub struct EndedPrs<'a> {
-    /// The child of the panel's session they are under, as an index into
-    /// [`PrTree::members`], or 0 for the panel's own;
-    /// 0 too when all fold [together](FoldEnded::Together).
-    pub stream: usize,
+    /// Whose they are.
+    pub of: EndedOf,
     /// The pull requests.
     pub prs: Vec<TreePr<'a>>,
     /// Whether summaries that may add to them are still on their way.
@@ -393,12 +413,14 @@ impl<'a> PrList<'a> {
     /// The folds of ended ones follow the order of `tree`.
     pub fn of(prs: Vec<TreePr<'a>>, tree: &PrTree, fold: FoldEnded) -> Self {
         let mut list = Self::default();
-        let mut ended: HashMap<usize, Vec<TreePr<'a>>> = HashMap::new();
+        let mut ended: HashMap<EndedOf, Vec<TreePr<'a>>> = HashMap::new();
         let mut loading = HashSet::new();
         for pr in prs {
-            let stream = match fold {
-                FoldEnded::ByStream => tree.members[pr.owner].stream.unwrap_or(0),
-                FoldEnded::Together => 0,
+            let of = match (fold, tree.members[pr.owner].stream) {
+                (FoldEnded::Together, _) => EndedOf::Tree,
+                (FoldEnded::ByStream, _) if pr.in_folder => EndedOf::Folder,
+                (FoldEnded::ByStream, Some(stream)) => EndedOf::Stream(stream),
+                (FoldEnded::ByStream, None) => EndedOf::Own,
             };
             match pr.standing.urgency {
                 Urgency::Failing
@@ -411,20 +433,20 @@ impl<'a> PrList<'a> {
                 Urgency::Draft => list.drafts.push(pr),
                 Urgency::Unread => list.unread.push(pr),
                 Urgency::Loading => {
-                    loading.insert(stream);
+                    loading.insert(of);
                 }
-                Urgency::Ended => ended.entry(stream).or_default().push(pr),
+                Urgency::Ended => ended.entry(of).or_default().push(pr),
             }
         }
         list.ended = ended
             .into_iter()
-            .map(|(stream, prs)| EndedPrs {
-                stream,
+            .map(|(of, prs)| EndedPrs {
+                of,
                 prs,
-                loading: loading.contains(&stream),
+                loading: loading.contains(&of),
             })
             .collect();
-        list.ended.sort_by_key(|ended| ended.stream);
+        list.ended.sort_by_key(|ended| ended.of);
         list.loading = !loading.is_empty();
         list
     }
@@ -714,7 +736,8 @@ mod tests {
 
     /// A pull request that repositories in a session's folder have on their
     /// branches is any session's before it is that one's, and of several such
-    /// sessions the panel's own, else the nearest to it.
+    /// sessions the panel's own, else the nearest to it. Ended, it is in
+    /// none's fold but one for folders, last.
     #[test]
     fn a_folder_claims_a_pull_request_last() {
         let tree = list().pr_tree(&id("lead"));
@@ -748,6 +771,28 @@ mod tests {
             assert_eq!(owners, [owner_of(&tree, owner)], "{owner}");
             assert!(prs[0].summary.is_some(), "{owner}");
         }
+
+        let merged = |number| summary("widgets", number, PullRequestState::Merged, rollup, "");
+        let both = |linked, held| {
+            let repo = RepoPullRequest::new(HostPath::new("/w/a"), found(&merged(held)));
+            linking(vec![link_at(&merged(linked), 1)]).with_repos(vec![repo], 0, false)
+        };
+        let sets = HashMap::from([(id("lead"), both(1, 2)), (id("solo"), both(3, 4))]);
+        let prs = tree.pull_requests(|session| sets.get(session));
+        let folds = PrList::of(prs, &tree, FoldEnded::ByStream).ended;
+        let folds: Vec<(EndedOf, Vec<u32>)> = folds
+            .iter()
+            .map(|fold| (fold.of, fold.prs.iter().map(|pr| pr.id.number).collect()))
+            .collect();
+        let solo = EndedOf::Stream(owner_of(&tree, "solo"));
+        assert_eq!(
+            folds,
+            [
+                (EndedOf::Own, vec![1]),
+                (solo, vec![3]),
+                (EndedOf::Folder, vec![2, 4]),
+            ]
+        );
     }
 
     /// A row says one thing, what stops its pull request first, and only
@@ -907,19 +952,17 @@ mod tests {
             let ended: Vec<_> = list
                 .ended
                 .iter()
-                .map(|ended| {
-                    let stream = tree.members[ended.stream].title.to_string();
-                    (stream, numbers(&ended.prs), ended.loading)
-                })
+                .map(|ended| (ended.of, numbers(&ended.prs), ended.loading))
                 .collect();
             ended
         };
+        let stream = |text| EndedOf::Stream(owner_of(&tree, text));
         assert_eq!(
             folds(FoldEnded::ByStream),
             [
-                ("Lead".to_owned(), vec![2], false),
-                ("orch".to_owned(), vec![7, 6], false),
-                ("solo".to_owned(), vec![10], true),
+                (EndedOf::Own, vec![2], false),
+                (stream("orch"), vec![7, 6], false),
+                (stream("solo"), vec![10], true),
             ]
         );
         let together = folds(FoldEnded::Together);
@@ -945,6 +988,7 @@ mod tests {
                     id,
                     summary: None,
                     link: None,
+                    in_folder: false,
                     standing: Standing::of(None, None),
                 })
                 .collect();

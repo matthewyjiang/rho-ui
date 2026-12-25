@@ -3,8 +3,9 @@
 //! ([`rho_ui_core::session_list::PrTree`]). Those that ask for something
 //! come first, each naming its workstream on a lead and its session
 //! elsewhere. The rest folds into lines: the quiet drafts, and the merged
-//! and closed ones, a line for each of a lead's workstreams. A last line
-//! says what of the tree isn't there.
+//! and closed ones, a line for each of a lead's workstreams and one for
+//! those that only a folder has. A last line says what of the tree isn't
+//! there.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
@@ -12,7 +13,9 @@ use gpui_kit::component::{
     Icon,
 };
 use rho_ui_core::{
-    session_list::{EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency},
+    session_list::{
+        EndedOf, EndedPrs, FoldEnded, Listing, Naming, PrList, PrTree, TreePr, Urgency,
+    },
     Kind, PullRequestState,
 };
 
@@ -200,7 +203,11 @@ impl PullRequestSurface {
         });
         let above = !list.open.is_empty() || drafts.is_some() || unread.is_some();
         let ended = list.ended.iter().map(|ended| {
-            let key = ListFold::Ended(drawn.tree.members[ended.stream].id.clone());
+            let key = match ended.of {
+                EndedOf::Tree | EndedOf::Own => ListFold::Ended(self.session.clone()),
+                EndedOf::Stream(ix) => ListFold::Ended(drawn.tree.members[ix].id.clone()),
+                EndedOf::Folder => ListFold::EndedInFolder,
+            };
             if !drawn.lead {
                 return fold(key, words_of(ended, cx), &ended.prs);
             }
@@ -491,6 +498,7 @@ fn fold_button(fold: &ListFold, drawn: &Drawn<'_>, cx: &Context<'_, PullRequestS
         ListFold::Drafts => "pr-drafts".into(),
         ListFold::Unread => "pr-unread".into(),
         ListFold::Ended(session) => format!("pr-ended-{session}").into(),
+        ListFold::EndedInFolder => "pr-ended-in-folder".into(),
         ListFold::Lane(status) => format!("pr-lane-{}", look(*status, cx).0).into(),
     };
     let fold = fold.clone();
@@ -528,17 +536,18 @@ fn fold_line(
         )
 }
 
-/// A workstream's line, over its merged and closed PRs: its name, and how
-/// many there are.
+/// The line over a lead's merged and closed PRs of one kind: whose they
+/// are, and how many there are.
 fn stream_line(
     fold: &ListFold,
     ended: &EndedPrs<'_>,
     drawn: &Drawn<'_>,
     cx: &Context<'_, PullRequestSurface>,
 ) -> AnyElement {
-    let name: SharedString = match ended.stream {
-        0 => "This lead".into(),
-        stream => drawn.tree.members[stream].title.to_string().into(),
+    let name: SharedString = match ended.of {
+        EndedOf::Tree | EndedOf::Own => "This lead".into(),
+        EndedOf::Stream(ix) => drawn.tree.members[ix].title.to_string().into(),
+        EndedOf::Folder => "This folder".into(),
     };
     let line = h_flex()
         .w_full()

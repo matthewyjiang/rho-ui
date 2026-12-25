@@ -278,6 +278,7 @@ fn a_workers_link_wins_over_its_leads_folder() {
     ui.fake().hold_repositories(&"lead".into(), six());
     wait_for_row(&mut ui, "tools", 12);
     assert_eq!(facts(&mut ui), before);
+    ui.wait_for_label("pr-ended-in-folder", "This folder · 1 merged");
     ui.act(|window, cx| {
         assert!(!is_visible(window, "title-pr"));
         window.hover("session-view", cx);

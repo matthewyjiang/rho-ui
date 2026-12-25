@@ -55,6 +55,8 @@ pub(super) enum ListFold {
     /// The merged and closed ones of a workstream, by the session that
     /// heads it, or of all.
     Ended(SessionKey),
+    /// Those of a lead's list that only folders have.
+    EndedInFolder,
     /// A board's lane.
     Lane(StatusGroup),
 }
@@ -188,7 +190,7 @@ impl ListPage {
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, PullRequestSurface>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a linked PR"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a PR"));
         let events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -291,7 +293,7 @@ impl ListPage {
                 this.child(
                     div().id("pr-search").test_support().px(inset).pb_2().child(
                         Input::new(&self.search)
-                            .aria_label("Find a linked PR")
+                            .aria_label("Find a PR")
                             .small()
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
