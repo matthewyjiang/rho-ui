@@ -646,6 +646,8 @@ impl FsService for Fake {
         })
         .await
         .map_err(failed)?;
+        let wait = self.lock().answer_holds.of(Answers::FileReads).arrive();
+        super::hold::released(wait).await?;
         let Some((size, mut bytes)) = read else {
             return Ok(FsRead::Gone);
         };

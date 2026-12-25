@@ -184,9 +184,9 @@
 //!   discards, and waits 30 s to retry, rate limited. The turn runs on
 //!   until [`FakeDaemon::finish_retry`], which retries: every step is done,
 //!   and the turn answers "The whole answer".
-//! - A session's first prompt "busy" is refused as busy: the daemon has
-//!   just started a turn of its own, which answers and ends at once. The
-//!   next "busy" is taken like any prompt. The prompt "deleting" is
+//! - A session's first prompt that ends in "busy" is refused as busy: the
+//!   daemon has just started a turn of its own, which answers and ends at
+//!   once. The next one is taken like any prompt. The prompt "deleting" is
 //!   refused as busy with no turn under way, as a session being deleted
 //!   refuses it.
 //! - The prompt "ui" calls the `ui` tool, which shows [`surface::form`] and
@@ -486,6 +486,7 @@ mod skills;
 pub use skills::{SkillMethods, SkillPlace};
 mod started;
 mod steers;
+mod suggestion;
 pub mod surface;
 mod tally;
 mod tree;
@@ -2229,6 +2230,9 @@ impl FakeDaemon {
             updated_at: 0,
             error: None,
             queue: None,
+            title: None,
+            agent: None,
+            engine: None,
             live: None,
             worktree: None,
             worktree_stale: false,
@@ -3020,7 +3024,7 @@ struct FakeSession {
     processes: FakeProcesses,
     /// Its background work that ended; see `ended.rs`.
     ended: ended::FakeEnded,
-    /// Whether a prompt "busy" was already refused.
+    /// Whether a prompt that ends in "busy" was already refused.
     refused_busy: bool,
     /// A subagent's session, which its run writes: observed, and attached
     /// to only once the run ended.
@@ -3044,6 +3048,8 @@ struct FakeSession {
     tree: tree::FakeTree,
     /// Its browser, as its latest `browser` event said, once it has one.
     browser: Option<rho_protocol::SessionBrowser>,
+    /// The next message it suggests, while it does.
+    suggestion: Option<String>,
 }
 
 impl FakeSession {
@@ -3141,6 +3147,7 @@ impl FakeSession {
             model_handoffs: model_handoff::ModelHandoffs::default(),
             tree: tree::FakeTree::default(),
             browser: None,
+            suggestion: None,
         }
     }
 
@@ -3259,12 +3266,9 @@ impl FakeSession {
                 ..
             })
         );
-        // The browser as it is now, just before the trailing activity,
-        // as rho replays it, in a tail too.
-        if let Some(browser) = &self.browser {
-            let event = SessionEvent::Browser {
-                browser: Box::new(browser.clone()),
-            };
+        // The browser and the suggestion as they are now, just before the
+        // trailing activity, as rho replays them, in a tail too.
+        for event in self.standing() {
             let at = replayed.len() - usize::from(ends_with_activity);
             replayed.insert(at, StreamEvent::new(Seq(0), event));
         }
@@ -3438,6 +3442,7 @@ impl FakeSession {
             | SessionEvent::StartedSessionsSource(_)
             | SessionEvent::Engine { .. }
             | SessionEvent::Browser { .. }
+            | SessionEvent::Suggestion { .. }
             | SessionEvent::MarkChanged { .. } => Replayed::Never,
             _ => Replayed::Always,
         }
@@ -3583,12 +3588,23 @@ impl FakeSession {
     /// session's activity turns active, as rho sends them.
     fn state(&mut self, state: JobState) {
         if state.in_progress() && !self.state.in_progress() {
+            self.suggest(None);
             self.publish(SessionEvent::Activity {
                 state: SessionActivity::Active,
             });
         }
         let turn = self.turn.as_ref().map(|turn| turn.id.clone());
         self.publish(SessionEvent::State { state, turn });
+    }
+
+    /// Its browser and the message it suggests, as their events say them.
+    fn standing(&self) -> impl Iterator<Item = SessionEvent> {
+        let browser = self.browser.clone().map(|browser| SessionEvent::Browser {
+            browser: Box::new(browser),
+        });
+        let suggestion = self.suggestion.clone();
+        let suggestion = suggestion.map(|text| SessionEvent::Suggestion { text: Some(text) });
+        browser.into_iter().chain(suggestion)
     }
 
     fn say(&mut self, message: &str, text: &str) {

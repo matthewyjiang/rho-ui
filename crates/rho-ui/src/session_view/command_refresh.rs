@@ -90,18 +90,15 @@ pub(super) struct PendingCommand {
 #[derive(PartialEq, Eq)]
 enum SendTo {
     Prompt,
-    Steer(Option<TurnId>),
-    Hold(Option<TurnId>),
+    Turn(Option<TurnId>),
 }
 
 impl SessionView {
-    fn send_to(&self, prompt: &Prompt) -> SendTo {
-        if !self.session.state().is_busy() {
-            SendTo::Prompt
-        } else if self.can_steer(prompt) {
-            SendTo::Steer(self.session.running_turn().cloned())
+    fn send_to(&self) -> SendTo {
+        if self.turn_runs() {
+            SendTo::Turn(self.session.running_turn().cloned())
         } else {
-            SendTo::Hold(self.session.running_turn().cloned())
+            SendTo::Prompt
         }
     }
 
@@ -177,7 +174,7 @@ impl SessionView {
     fn pending_send(&self, message: &Prompt, cx: &gpui_kit::App) -> PendingCommand {
         PendingCommand {
             message: message.clone(),
-            target: self.send_to(message),
+            target: self.send_to(),
             selection: self.composer.read(cx).selection(),
         }
     }
@@ -199,7 +196,7 @@ impl SessionView {
         {
             return false;
         }
-        if self.send_to(&pending.message) != pending.target {
+        if self.send_to() != pending.target {
             self.composer.update(cx, |composer, cx| {
                 composer.refuse(
                     "The turn changed. Check the conversation and send again.".into(),
@@ -240,8 +237,10 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         let waiting = (self.command_refresh.reading.take()).and_then(|reading| reading.waiting);
-        if matches!(answer, Ok(None)) {
-            self.command_refresh.unserved = true;
+        match &answer {
+            Ok(None) => self.command_refresh.unserved = true,
+            Ok(Some(commands)) => self.session.set_commands(commands.clone()),
+            Err(_) => {}
         }
         let Some(pending) = waiting.filter(|pending| self.still_current(pending, cx)) else {
             return;
@@ -250,7 +249,7 @@ impl SessionView {
             unreachable!("a send waits only for a command it names");
         };
         let why = match answer {
-            Ok(Some(commands)) if !commands.lists(name) => {
+            Ok(Some(_)) if !self.session.lists_command(name) => {
                 format!("/{name} isn't one of this session's commands.")
             }
             Ok(_) | Err(DaemonError::Stopping(_) | DaemonError::Closed) => {

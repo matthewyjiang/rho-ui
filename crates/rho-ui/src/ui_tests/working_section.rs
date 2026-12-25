@@ -6,16 +6,15 @@ use rho_ui_core::fake_daemon::Pose;
 
 use super::*;
 
-/// Lets the rho-ui's own clock run past the time a turn takes to move.
-fn run_a_while(ui: &mut Harness) {
-    ui.cx.advance_clock(Duration::from_secs(21));
-    ui.settle();
-}
-
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
     let mut shows = false;
     ui.act(|window, _| shows = is_visible(window, id));
     shows
+}
+
+/// Whether `row` shows above Working, not kept under its closed header.
+fn stays_above(ui: &mut Harness, row: &'static str) -> bool {
+    shows(ui, row) && ui.bounds_of(row).top() < ui.bounds_of("toggle-working").top()
 }
 
 /// A turn that has run a while moves its row to Working in every rho-ui of
@@ -25,7 +24,8 @@ fn shows(ui: &mut Harness, id: &'static str) -> bool {
 fn a_working_session_moves_but_not_from_under_its_reader() {
     const ROW: &str = "session-local-old";
     let daemon = FakeDaemon::start(Script::default());
-    keep(&daemon, &["s1", "old"]);
+    daemon.save_session("later", Path::new("/w/a"), "Later");
+    keep(&daemon, &["s1", "old", "later"]);
     let target = daemon.target();
     let mut reads = Harness::open(
         "working-reads",
@@ -39,14 +39,18 @@ fn a_working_session_moves_but_not_from_under_its_reader() {
     }
     reads.click(ROW);
     reads.wait_for_session("its history", |session| !session.is_replaying());
-    reads.fake().pose("old", Pose::Working);
-    for ui in [&mut reads, &mut other] {
-        ui.wait_for_label("session-local-old-status", "Working");
+    // The one that began later moves in both, so "old" was due before it.
+    for id in ["old", "later"] {
+        reads.fake().pose(id, Pose::Working);
+        for ui in [&mut reads, &mut other] {
+            ui.wait_until("its work", |window, _, _| {
+                says(window, &format!("session-local-{id}"), "Working")
+            });
+        }
     }
-    run_a_while(&mut reads);
-    run_a_while(&mut other);
-    assert!(!shows(&mut reads, "toggle-working"), "it is being read");
-    other.wait_for_label("toggle-working", "Working · 1");
+    reads.wait_for_label("toggle-working", "Working · 1");
+    assert!(stays_above(&mut reads, ROW), "it is being read");
+    other.wait_for_label("toggle-working", "Working · 2");
     assert!(!shows(&mut other, ROW), "its part is closed");
     other.shot("closed");
     other.click("toggle-working");
@@ -54,12 +58,12 @@ fn a_working_session_moves_but_not_from_under_its_reader() {
     other.shot("open");
 
     reads.click("session-local-s1");
-    reads.wait_for_label("toggle-working", "Working · 1");
+    reads.wait_for_label("toggle-working", "Working · 2");
 
     reads.fake().pose("old", Pose::Approval("make deploy"));
     for ui in [&mut reads, &mut other] {
         ui.wait_for_label("session-local-old-status", "Needs you");
-        assert!(!shows(ui, "toggle-working"), "none is left there");
+        ui.wait_for_label("toggle-working", "Working · 1");
     }
 }
 
@@ -75,7 +79,6 @@ fn a_row_kept_in_working_says_that_one_under_it_needs_the_user() {
         .start_session("old", "child", "Read the logs", Started::Working);
     ui.fake().pose("old", Pose::Working);
     ui.wait_for_label("session-local-old-status", "Working");
-    run_a_while(&mut ui);
     ui.open_working();
     ui.click("session-local-old");
     ui.wait_until("how long it ran", |window, _, _| {
@@ -98,7 +101,13 @@ fn a_row_being_renamed_stays_until_its_title_is_saved() {
     ui.act(|window, cx| window.right_click("session-local-old", cx));
     click_label(&mut ui, "Rename…");
     ui.act(|window, cx| window.input("Parser", cx));
-    run_a_while(&mut ui);
+    // One that began later moves meanwhile.
+    ui.fake().pose("s1", Pose::Working);
+    ui.wait_for_label("toggle-working", "Working · 1");
+    assert!(
+        stays_above(&mut ui, "session-local-old"),
+        "it is being renamed"
+    );
     ui.act(|window, cx| {
         window.input(" work", cx);
         window.press("enter", cx);
@@ -106,7 +115,7 @@ fn a_row_being_renamed_stays_until_its_title_is_saved() {
     ui.wait_for_daemon("the title saved", |fake| {
         fake.title("old").as_deref() == Some("Parser work")
     });
-    ui.wait_for_label("toggle-working", "Working · 1");
+    ui.wait_for_label("toggle-working", "Working · 2");
 }
 
 /// While its daemon is gone, a row stays in Working, though nothing says how
@@ -128,8 +137,7 @@ fn a_daemon_that_went_away_leaves_its_rows_in_working() {
     ui.wait_for_session("its history", |session| !session.is_replaying());
     ui.fake().pose("old", Pose::Working);
     ui.wait_for_label("session-local-old-status", "Working");
-    run_a_while(&mut ui);
-    ui.click("toggle-working");
+    ui.open_working();
     ui.wait_until("how long it ran", |window, _, _| {
         is_visible(window, "session-local-old-ran")
     });
@@ -189,8 +197,10 @@ fn rows_in_view_stay_as_one_above_goes_and_comes_back() {
         ui.fake().pose(id, Pose::Working);
     }
     ui.wait_for_label("session-local-n35-status", "Working");
-    run_a_while(&mut ui);
-    assert!(!shows(&mut ui, "session-local-n35"));
+    // "n49" began first, so it has gone too.
+    advance_until(&mut ui, Duration::from_millis(500), "n35 gone", |ui| {
+        !shows(ui, "session-local-n35")
+    });
     assert_eq!(ui.bounds_of(stays).top(), was, "one above went");
     ui.fake().finish("n49");
     ui.wait_until("it back, above", |window, _, _| {

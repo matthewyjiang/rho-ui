@@ -1955,6 +1955,40 @@ fn a_session_that_fell_behind_carries_on_from_its_cursor() {
     });
 }
 
+/// The suggested next message comes back to who opens the session while rho
+/// has one, and one withdrawn while the client was away doesn't stay.
+#[test]
+fn a_suggestion_lasts_as_long_as_rho_has_it() {
+    let fake = FakeDaemon::start(Script::default());
+    block_on(async {
+        let (daemon, mut events) = connect(&fake).await;
+        let mut session = new_session(&daemon).await;
+        fake.suggest(session.id(), Some("run the tests"));
+        until(&mut events, &mut session, |s| s.suggestion().is_some()).await;
+
+        let (other, mut other_events) = connect(&fake).await;
+        let mut again = Session::new(session.id().clone());
+        again.attached(other.attach(session.id(), None).await.unwrap());
+        until(&mut other_events, &mut again, |s| !s.is_replaying()).await;
+        assert_eq!(again.suggestion(), Some("run the tests"));
+        fake.suggest(session.id(), None);
+        until(&mut other_events, &mut again, |s| s.suggestion().is_none()).await;
+
+        fake.suggest(session.id(), Some("commit it"));
+        until(&mut events, &mut session, |s| {
+            s.suggestion() == Some("commit it")
+        })
+        .await;
+        fake.fall_behind(session.id());
+        until_detached(&mut events, &mut session).await;
+        fake.suggest(session.id(), None);
+        let cursor = session.reattach();
+        session.attached(daemon.attach(session.id(), cursor.as_ref()).await.unwrap());
+        until(&mut events, &mut session, |s| !s.is_replaying()).await;
+        assert_eq!(session.suggestion(), None);
+    });
+}
+
 /// A daemon from before rho kept ended background work, which answers
 /// `rho/session/background/ended` with `MethodNotFound`, still attaches:
 /// the session starts with no ended work.

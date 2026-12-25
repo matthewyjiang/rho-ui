@@ -782,9 +782,20 @@ impl Commands {
     /// Whether a prompt runs slash command `name`, matched ignoring case
     /// as rho matches it.
     pub fn lists(&self, name: &str) -> bool {
+        self.find(name).is_some()
+    }
+
+    /// The slash command prompt `text` starts with, as listed; see
+    /// [`Self::lists`].
+    pub(crate) fn command_of(&self, text: &str) -> Option<&str> {
+        self.find(text.strip_prefix('/')?.split(char::is_whitespace).next()?)
+    }
+
+    fn find(&self, name: &str) -> Option<&str> {
         self.slash
             .iter()
-            .any(|listed| listed.eq_ignore_ascii_case(name))
+            .map(String::as_str)
+            .find(|listed| listed.eq_ignore_ascii_case(name))
     }
 }
 
@@ -864,6 +875,10 @@ mod tests {
             .all(|offered| offered.name() != "agent:worker"));
         assert!(commands.lists("Agent:Worker"), "case is ignored");
         assert!(!commands.lists("pstack"));
+        assert_eq!(
+            commands.command_of("/Agent:Worker fix\nit"),
+            Some("agent:worker")
+        );
     }
 
     /// A level a model doesn't take rounds as rho rounds it: up to the

@@ -29,8 +29,12 @@
 //! typed after the `@`, and a value only once the highlight moved. A
 //! resource is read and attached, and a template, whose placeholders the
 //! user fills in, is written out as text.
+//!
+//! While nothing is typed or attached, the box may show the session's
+//! suggested next message ([`suggestion`]).
 
 mod mcp;
+mod suggestion;
 mod unsent;
 
 pub(crate) use mcp::McpLink;
@@ -143,7 +147,9 @@ pub(crate) struct ComposerState {
     /// The text as last put back rather than typed. The menu stays shut
     /// over it, as it would take Escape and Enter; typing on opens it.
     put_back: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    /// What the box shows while it is empty.
+    shown: suggestion::Shown,
+    _subscriptions: [Subscription; 3],
     /// The label of the machine the message goes to when its agent can't
     /// read a file by its path here, so one is uploaded.
     remote: Option<SharedString>,
@@ -332,6 +338,12 @@ impl ComposerState {
             this.input
                 .update(cx, |input, cx| input.set_submit_on_enter(submit, cx));
         });
+        // A Tab let go of elsewhere tells the box nothing.
+        let left = cx.subscribe(&input, |this, _, event: &InputEvent, _| {
+            if matches!(event, InputEvent::Blur) {
+                this.tab_released();
+            }
+        });
         Self {
             input,
             attachments: Vec::new(),
@@ -348,7 +360,8 @@ impl ComposerState {
             menu: None,
             dismissed: None,
             put_back: None,
-            _subscriptions: [typed, send_key],
+            shown: suggestion::Shown::new(Kind::Session.placeholder()),
+            _subscriptions: [typed, send_key, left],
             remote,
             attach_refused: None,
             top: None,
@@ -439,6 +452,13 @@ impl ComposerState {
         }
     }
 
+    /// Closes the menu until the user types on.
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
+        self.menu = None;
+        self.dismissed = self.typing.clone();
+        cx.notify();
+    }
+
     /// Takes `key` from the text box if the menu is open and has a use for
     /// it; says whether it did.
     fn menu_key(&mut self, key: MenuKey, window: &mut Window, cx: &mut Context<'_, Self>) -> bool {
@@ -460,11 +480,7 @@ impl ComposerState {
                 menu.scroll.scroll_to_item(menu.selected);
                 cx.notify();
             }
-            MenuKey::Escape => {
-                self.menu = None;
-                self.dismissed = self.typing.clone();
-                cx.notify();
-            }
+            MenuKey::Escape => self.close_menu(cx),
             MenuKey::Tab => self.complete(selected, window, cx),
             MenuKey::Enter => {
                 if !menu.enter_takes() {
@@ -1212,7 +1228,9 @@ pub(crate) struct Composer {
     /// Context use and cost, before the trailing settings.
     usage: Option<UsageRing>,
     /// Why the last send left the message here, while that holds.
-    refused: Option<&'static str>,
+    refused: Option<SharedString>,
+    /// See [`Self::suggestion`].
+    suggestion: Option<SharedString>,
     /// See [`Self::on_machine`].
     machine: Option<MachineId>,
     on_send: Handler,
@@ -1234,6 +1252,7 @@ impl Composer {
             status: None,
             usage: None,
             refused: None,
+            suggestion: None,
             machine: None,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
@@ -1270,7 +1289,7 @@ impl Composer {
         self
     }
 
-    pub(crate) fn refused(mut self, why: Option<&'static str>) -> Self {
+    pub(crate) fn refused(mut self, why: Option<SharedString>) -> Self {
         self.refused = why;
         self
     }
@@ -1453,12 +1472,12 @@ impl Composer {
             .filter(|_| outdated.is_some())
             .map(|machine| UpdateRho::new("composer", machine));
         let delivery: Option<SharedString> = warning.or(outdated);
-        if let (None, Some(why)) = (&delivery, self.refused) {
-            let why = alert(why.into());
+        if let (None, Some(why)) = (&delivery, &self.refused) {
+            let why = alert(why.clone());
             return Some(div().id("composer-refusal").test_support().child(why));
         }
         // Closing it leaves a refusal beside a warning up.
-        let refusal = (self.refused.map(SharedString::from)).or_else(|| composer.refusal.clone());
+        let refusal = (self.refused.clone()).or_else(|| composer.refusal.clone());
         let why = match (delivery, refusal) {
             (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
             (warning, refusal) => warning.or(refusal)?,
@@ -1487,7 +1506,7 @@ impl Composer {
     /// The text box. An open completion menu takes its keys before the box
     /// sees them, and the box passes Backspace on only when it has nothing
     /// to delete.
-    fn render_text_box(&self, cx: &App) -> impl IntoElement {
+    fn render_text_box(&self, suggestion: Option<SharedString>, cx: &App) -> impl IntoElement {
         let input = self.state.read(cx).input.clone();
         let off = !self.mode.takes_input();
         let enter = self.state.clone();
@@ -1499,6 +1518,8 @@ impl Composer {
             .capture_action(menu_key::<MoveUp>(&self.state, MenuKey::Up))
             .capture_action(menu_key::<MoveDown>(&self.state, MenuKey::Down))
             .capture_action(menu_key::<IndentInline>(&self.state, MenuKey::Tab))
+            .capture_action(suggestion::on_tab(&self.state, suggestion))
+            .capture_key_up(suggestion::on_key_up(&self.state))
             .capture_action(menu_key::<Escape>(&self.state, MenuKey::Escape))
             .capture_action(move |action: &Enter, window, cx| {
                 // A plain Enter goes to the menu first, whichever key sends.
@@ -1700,7 +1721,13 @@ impl RenderOnce for Composer {
         let refusal = self.render_refusal(cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
-        let text_box = self.render_text_box(cx);
+        let suggestion = self.shown_suggestion(cx);
+        self.state
+            .update(cx, |state, cx| state.word(suggestion.as_ref(), window, cx));
+        let text_box = div()
+            .relative()
+            .child(self.render_text_box(suggestion.clone(), cx))
+            .children(suggestion.map(|text| self.render_take(text, cx)));
         let attach = self.render_attach(cx);
         let steer = self.render_steer(cx);
         let action = self.render_action(cx);

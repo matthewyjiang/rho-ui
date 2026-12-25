@@ -29,6 +29,7 @@ On macOS, <kbd>Cmd</kbd> replaces <kbd>Ctrl</kbd> in these, and the menu bar lis
 | <kbd>/</kbd> at the start, or <kbd>$</kbd> anywhere | Complete a slash command or a skill |
 | <kbd>@</kbd> | Attach an MCP resource |
 | <kbd>Up</kbd>, <kbd>Down</kbd>, <kbd>Tab</kbd> | Move through and complete the menu |
+| <kbd>Tab</kbd> in an empty box | Take the [suggested next message](./suggested-message), if one shows |
 | <kbd>Escape</kbd> | Close the completion menu, cancel an unchanged message edit, or stop a running turn |
 | <kbd>Backspace</kbd> in an empty box | Remove the last attachment |
 

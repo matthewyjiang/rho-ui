@@ -337,7 +337,7 @@ pub(super) fn start_prompt(
     }
     session.saved = true;
     session.updated_at = date;
-    if prompt == "busy" && !session.refused_busy {
+    if prompt.ends_with("busy") && !session.refused_busy {
         session.refused_busy = true;
         run_own_turn(session, turn);
         return Err(busy());
@@ -2744,6 +2744,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         updated_at: session.state_changed.unwrap_or(session.updated_at),
         error: None,
         queue: session.queue,
+        title: None,
+        agent: None,
+        engine: None,
         worktree: session.worktree.clone(),
         worktree_stale: false,
         child: child(session),

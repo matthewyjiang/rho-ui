@@ -503,8 +503,8 @@ pub(crate) struct SessionView {
     /// A prompt on its way to the daemon.
     outgoing: Option<Outgoing>,
     /// Why the composer's message stayed there on the last send, shown
-    /// while it holds.
-    refused: Option<SendRefusal>,
+    /// while it holds, and that message.
+    refused: Option<(SendRefusal, Prompt)>,
     /// Messages between leaving the composer and acknowledgement. Multiple
     /// steers and side questions may be outstanding at the same time.
     in_flight: Vec<Rc<Prompt>>,
@@ -551,8 +551,6 @@ pub(crate) struct SessionView {
     reported: Option<LiveSession>,
     /// The kind of session the added directories are worded for.
     kind: Kind,
-    /// What the empty composer reads, for the session's kind and runtime.
-    hint: SharedString,
     /// A request failed outside a turn, such as a settings change.
     error: Option<String>,
     /// The refused model switch whose error shows, with the error: a
@@ -696,6 +694,7 @@ impl SessionView {
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
+            surfaces: Surfaces::new(cwd.clone(), workspace.table().clone()),
             daemon,
             session,
             cwd,
@@ -739,12 +738,10 @@ impl SessionView {
             waits: Waits::Unseen,
             reported: None,
             kind: Kind::Session,
-            hint: Kind::Session.placeholder().into(),
             error: None,
             refused_switch: None,
             failed_turn: None,
             signed_out_turn: None,
-            surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             quote: QuoteOffer::None,
             held_rows: Rc::default(),
@@ -1143,12 +1140,6 @@ impl SessionView {
             InputEvent::Change => self.message_changed(cx),
             _ => {}
         }
-    }
-
-    /// The composer holds another message than the last send refused.
-    fn message_changed(&mut self, cx: &mut Context<'_, Self>) {
-        self.refused = None;
-        cx.notify();
     }
 
     /// The auth profile the session's model runs on, once known.
@@ -2341,7 +2332,9 @@ impl SessionView {
     /// a steer for it. A message that can't steer (see [`Self::can_steer`])
     /// waits for the turn to end, and so does any message after one
     /// waiting. One sent before the daemon answered the prompt before it
-    /// waits for that answer, then goes the same way. One that names a
+    /// waits for that answer, then goes the same way. A command the session
+    /// lists does none of that: it stays in the composer until the turn
+    /// ends ([`SendRefusal::MidTurn`]). One that names a
     /// command the session's list lacks waits for the list to be read again
     /// ([`command_refresh`]).
     fn send(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -2416,6 +2409,12 @@ impl SessionView {
             }
             self.send_side_question(question, window, cx);
             return;
+        }
+        if self.is_busy() {
+            if let Some(command) = self.session.command_of(message).map(str::to_owned) {
+                self.refuse_send(SendRefusal::MidTurn(command), cx);
+                return;
+            }
         }
         if check == CommandCheck::Check && self.waits_for_commands(&current, window, cx) {
             return;
@@ -2623,10 +2622,12 @@ impl SessionView {
     }
 
     /// Whether `prompt` can steer the running turn: the session's runtime
-    /// takes input mid-turn, no held message would be overtaken, and its
-    /// attachments, if any, go to a daemon whose steers carry them.
+    /// takes input mid-turn, no held message would be overtaken, it runs no
+    /// command, which would reach the agent as text, and its attachments,
+    /// if any, go to a daemon whose steers carry them.
     fn can_steer(&self, prompt: &Prompt) -> bool {
         self.session.held().is_none()
+            && self.session.command_of(prompt.text()).is_none()
             && self.unavailable(Capability::Steer).is_none()
             && (prompt.attachments().is_empty() || self.daemon.info().steers_with_attachments())
     }
@@ -2732,7 +2733,8 @@ impl SessionView {
 
     /// Holds `prompt`, which the session's turn could not take, to send as
     /// a prompt once that turn ends; see [`Session::hold`]. If the user
-    /// stopped the turn since, it goes back in the composer instead.
+    /// stopped the turn since, it goes back in the composer instead, and so
+    /// does a command, sent as the turn began.
     fn hold(
         &mut self,
         prompt: Prompt,
@@ -2743,6 +2745,11 @@ impl SessionView {
         cx.notify();
         if sent.stops != self.stops {
             self.give_back(prompt, window, cx);
+            return;
+        }
+        if let Some(command) = self.session.command_of(prompt.text()).map(str::to_owned) {
+            self.give_back(prompt, window, cx);
+            self.refuse_send(SendRefusal::MidTurn(command), cx);
             return;
         }
         if self.session.held().is_none() {
@@ -3221,6 +3228,16 @@ impl SessionView {
         });
     }
 
+    /// The session's suggested next message, unless a question or a message
+    /// waits, which goes first.
+    fn suggestion(&self) -> Option<SharedString> {
+        let waits = !self.session.inputs().is_empty()
+            || self.session.held().is_some()
+            || self.session.pending_steers().next().is_some();
+        let suggestion = self.session.suggestion().filter(|_| !waits)?;
+        Some(suggestion.to_owned().into())
+    }
+
     /// Has the transcript find its paths in the session's added
     /// directories too, as the session lists them: before it syncs, so its
     /// first checks look there.
@@ -3243,11 +3260,8 @@ impl SessionView {
         let hint = self
             .follow_up_hint()
             .unwrap_or_else(|| kind.placeholder_on(self.session.engine().external()).into());
-        if hint != self.hint {
-            self.hint = hint.clone();
-            let input = self.composer.read(cx).input().clone();
-            input.update(cx, |input, cx| input.set_placeholder(hint, window, cx));
-        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_hint(hint, window, cx));
     }
 
     /// Paths the transcript names turned out to be files, or a link was
@@ -3822,6 +3836,7 @@ impl SessionView {
                     .status(self.mcp.clone())
                     .usage(Some(self.usage_ring(cx)))
                     .refused(self.send_refusal(cx))
+                    .suggestion(self.suggestion())
                     .on_machine(&self.cwd.machine),
                 ),
         )
