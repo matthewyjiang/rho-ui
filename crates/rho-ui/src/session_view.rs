@@ -117,9 +117,8 @@ use rho_ui_core::{
     Answer, Answered, Attached, BackgroundId, BackgroundKind, BackgroundWork, BrowserDriver,
     BrowserState, Capability, Continuity, Cursor, Daemon, DaemonError, Delay, Entry, HandoffState,
     InputId, JobActivity, Kind, Location, ModelOptions, ModelRef, PermissionMode, Prompt,
-    PromptKey, PullRequestId, Run, RunState, Runtime, Session, SessionId, SessionOptions,
-    SessionUpdate, SteerId, SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState,
-    Unsteered,
+    PromptKey, Run, RunState, Runtime, Session, SessionId, SessionOptions, SessionUpdate, SteerId,
+    SurfaceActionError, Switch, TurnChange, TurnId, TurnInstant, TurnState, Unsteered,
 };
 
 use self::back::Back;
@@ -153,7 +152,7 @@ use crate::{
     plan::PlanList,
     pr_mark::{pr_pill, Watched},
     projects::Projects,
-    pull_requests::PullRequests,
+    pull_requests::{PrLink, PrPart, PullRequests},
     rail,
     rho_settings::RhoSettings,
     right_panel::{PanelRequest, Surface, Visibility},
@@ -3387,7 +3386,7 @@ impl SessionView {
     }
 
     /// The pull request at `url`, if the session or one under it has it.
-    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PullRequestId> {
+    fn linked_pull_request(&self, url: &str, cx: &App) -> Option<PrLink> {
         let (prs, tree) = self.panel_pull_requests(cx)?;
         prs.at_url(&tree, url)
     }
@@ -4135,7 +4134,8 @@ impl SessionView {
                     cx.open_url(&url);
                     return;
                 }
-                SessionEvent::Panel(PanelRequest::PullRequest(id))
+                let (_, part) = PrPart::split(&url);
+                SessionEvent::Panel(PanelRequest::PullRequest(PrLink { id, part }))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::BrowserTab(tab) => SessionEvent::Panel(PanelRequest::BrowserTab(tab)),
@@ -4211,7 +4211,9 @@ impl SessionView {
         Some(
             pr_pill("title-pr", &mark, watched, cx.theme()).on_click(cx.listener(
                 move |_, _, _, cx| {
-                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(id.clone())));
+                    cx.emit(SessionEvent::Panel(PanelRequest::PullRequest(
+                        id.clone().into(),
+                    )));
                 },
             )),
         )

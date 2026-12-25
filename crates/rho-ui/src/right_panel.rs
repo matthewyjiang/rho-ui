@@ -77,7 +77,7 @@ use gpui_kit::{
     FocusHandle, Global, InteractiveElement as _, IntoElement, ParentElement as _, Rems, Render,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::{BrowserState, Capability, Daemon, Kind, PullRequestId, SessionId};
+use rho_ui_core::{BrowserState, Capability, Daemon, Kind, SessionId};
 
 use self::agents::AgentsSurface;
 use self::brief::BriefSurface;
@@ -112,7 +112,7 @@ use crate::{
     menus::DropdownMenu as _,
     motion::{Heading, Openness, Pace, Shown, Toward},
     path_links::Located,
-    pull_requests::PullRequests,
+    pull_requests::{PrLink, PullRequests},
     rho_settings::RhoSettings,
     row_keys::RowKey,
     session_view::{under_live, SessionEvent, SessionView},
@@ -346,7 +346,7 @@ pub(crate) struct OpenSurface(pub(crate) Surface);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PanelRequest {
     /// A pull request, from the title bar or a link.
-    PullRequest(PullRequestId),
+    PullRequest(PrLink),
     /// A tab of the session's browser, as a browser call's Show asks.
     BrowserTab(String),
     /// A page, in a new tab of the session's browser, from a link.
@@ -1150,13 +1150,13 @@ impl RightPanel {
         Some(key)
     }
 
-    /// Shows PR `id` of the session on screen or one under it, as its title
-    /// bar or a link asks: its Pull request tab opens if it wasn't, showing
-    /// `id`. It picks `id` before it shows, so the daemon is asked for `id`
+    /// Shows PR `link` of the session on screen or one under it, as its
+    /// title bar or a link asks: its Pull request tab opens if it wasn't,
+    /// showing it. It picks it before it shows, so the daemon is asked for it
     /// alone, not first for the PR the tab showed.
     pub(crate) fn show_pull_request(
         &mut self,
-        id: &PullRequestId,
+        link: &PrLink,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1164,7 +1164,7 @@ impl RightPanel {
             return;
         };
         if let Some(Tab::PullRequest { view, .. }) = self.tab(key) {
-            view.clone().update(cx, |view, cx| view.pick(id, cx));
+            view.clone().update(cx, |view, cx| view.pick(link, cx));
         }
         self.show(key, cx);
     }
@@ -1178,7 +1178,7 @@ impl RightPanel {
         cx: &mut Context<'_, Self>,
     ) {
         match request {
-            PanelRequest::PullRequest(id) => self.show_pull_request(id, window, cx),
+            PanelRequest::PullRequest(link) => self.show_pull_request(link, window, cx),
             PanelRequest::BrowserTab(tab) => {
                 let tab = tab.clone();
                 // Until the agent moves to another tab.

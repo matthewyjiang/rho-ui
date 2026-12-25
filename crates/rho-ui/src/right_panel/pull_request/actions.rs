@@ -1,6 +1,8 @@
 //! What the Pull request surface does to a PR besides commenting: marks a
 //! draft ready for review, turns an open PR back into a draft, and merges
-//! it, a second click confirming, in a way its repository allows.
+//! it, a second click confirming, in a way its repository allows. Overview
+//! offers what comes next ([`PullRequestSurface::next_step`]); the PR's menu
+//! has the rest ([`PullRequestSurface::other_steps`]).
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
@@ -17,10 +19,10 @@ use gpui_kit::{
 use rho_ui_core::{
     ForgeActParams, ForgePullRequestAction, PullRequestActionKind, PullRequestCheckStatus,
     PullRequestDetail, PullRequestId, PullRequestMergeMethod, PullRequestMergeable,
-    PullRequestRollup, PullRequestState, PullRequestSummary,
+    PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary,
 };
 
-use super::{header::full_name, PrState, PullRequestSurface};
+use super::{header::full_name, quiet, PrState, PrTab, PullRequestSurface};
 use crate::{
     design::{space, TOOL},
     updates::UpdateRho,
@@ -78,40 +80,50 @@ impl PullRequestSurface {
     ) {
         let id = act.pull_request.clone();
         let failed = failed(&act.action, &id);
+        let tab = match act.action {
+            ForgePullRequestAction::Comment { .. } => PrTab::Conversation,
+            _ => PrTab::Overview,
+        };
         let done = self.prs.update(cx, |prs, cx| prs.act(act, cx));
         let of = id.clone();
         let land =
             move |this: &mut Self, result, window: &mut Window, cx: &mut Context<'_, Self>| {
                 land(this.pr_mut(&of), result, window, cx);
             };
-        Self::follow(id, failed, done, land, window, cx);
+        Self::follow(id, Some(tab), failed, done, land, window, cx);
         cx.notify();
     }
 
     /// Asks to confirm a merge `method`'s way of the head of the PR on
     /// screen as last read whole, whose checks show: the merge is of that
-    /// commit only, and of the heads then in any other repositories.
-    fn confirm_merge(&mut self, method: PullRequestMergeMethod, cx: &mut Context<'_, Self>) {
+    /// commit only, and of the heads then in any other repositories. Overview
+    /// asks.
+    pub(super) fn confirm_merge(
+        &mut self,
+        method: PullRequestMergeMethod,
+        cx: &mut Context<'_, Self>,
+    ) {
         let Some(detail) = self.shown_detail(cx) else {
             return;
         };
         let act = merge_as_seen(&detail.summary, method);
         let pr = self.pr_mut(&act.pull_request);
         pr.acting = Acting::Confirming(act);
-        cx.notify();
+        self.turn_to_top(PrTab::Overview, cx);
     }
 
-    /// The PR's actions, of those its forge can do, while it is open or a
-    /// draft: none once it merged or closed. They are off while one runs.
-    /// A machine whose rho is too old to act says so in their place.
-    pub(super) fn actions(
+    /// What comes next for the PR, of what its forge can do: Ready for review
+    /// for a draft, and Merge once nothing keeps it from it, or what a merge
+    /// asked for in the menu waits for. Under it is why the last action
+    /// failed. A machine whose rho is too old to act says so in its place.
+    pub(super) fn next_step(
         &self,
         detail: &PullRequestDetail,
         cx: &Context<'_, Self>,
     ) -> Option<AnyElement> {
         let machine = &self.at().machine;
+        let color = cx.theme().muted_foreground;
         if let Some(why) = self.prs.read(cx).too_old_to_act(machine, cx) {
-            let color = cx.theme().muted_foreground;
             return Some(
                 v_flex()
                     .items_start()
@@ -123,25 +135,22 @@ impl PullRequestSurface {
         }
         let can = |action| detail.actions.contains(&action);
         let acting = &self.pr()?.acting;
-        let running = match acting {
-            Acting::Running(action) => Some(action),
-            Acting::Idle | Acting::Confirming(_) | Acting::Failed(_) => None,
-        };
-        let off = running.is_some();
-        let merge = can(PullRequestActionKind::Merge);
-        let draft = can(PullRequestActionKind::Draft);
-        let buttons = match (detail.summary.state, acting) {
-            (PullRequestState::Draft, _) if can(PullRequestActionKind::Ready) => h_flex().child(
-                Button::new("pull-request-ready")
-                    .with_size(TOOL)
-                    .primary()
-                    .label("Ready for review")
-                    .loading(running == Some(&ForgePullRequestAction::Ready))
-                    .disabled(off)
-                    .on_click(cx.listener({
-                        let ready = as_seen(&detail.summary, ForgePullRequestAction::Ready);
-                        move |this, _, window, cx| this.act(ready.clone(), window, cx)
-                    })),
+        let running = acting.running();
+        let merges = matches!(running, Some(ForgePullRequestAction::Merge { .. }));
+        let next = match (detail.summary.state, acting) {
+            (PullRequestState::Draft, _) if can(PullRequestActionKind::Ready) => Some(
+                h_flex().child(
+                    Button::new("pull-request-ready")
+                        .with_size(TOOL)
+                        .primary()
+                        .label("Ready for review")
+                        .loading(running == Some(&ForgePullRequestAction::Ready))
+                        .disabled(running.is_some())
+                        .on_click(cx.listener({
+                            let ready = as_seen(&detail.summary, ForgePullRequestAction::Ready);
+                            move |this, _, window, cx| this.act(ready.clone(), window, cx)
+                        })),
+                ),
             ),
             // One asked of a head since moved is asked again.
             (
@@ -152,50 +161,107 @@ impl PullRequestSurface {
                         ..
                     },
                 ),
-            ) if merge && *act == merge_as_seen(&detail.summary, *method) => {
-                confirm(*method, act, detail, cx)
+            ) if can_merge(detail) && *act == merge_as_seen(&detail.summary, *method) => {
+                Some(confirm(*method, act, detail, cx))
             }
-            (PullRequestState::Open, _) if merge || draft => h_flex()
-                .flex_wrap()
-                .gap(space::SIBLING)
-                .children(merge.then(|| merge_button(detail, running, cx)).flatten())
-                .children(draft.then(|| {
-                    Button::new("pull-request-draft")
-                        .with_size(TOOL)
-                        .ghost()
-                        .label("Convert to draft")
-                        .loading(running == Some(&ForgePullRequestAction::Draft))
-                        .disabled(off)
-                        .on_click(cx.listener({
-                            let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
-                            move |this, _, window, cx| this.act(draft.clone(), window, cx)
-                        }))
-                })),
-            // Merged, closed, or a state a newer rho sends: nothing to do.
-            _ => return None,
+            (PullRequestState::Open, _) if can_merge(detail) && (merges || is_ready(detail)) => {
+                merge_button(detail, running, cx).map(|merge| {
+                    let base = (!detail.base.is_empty())
+                        .then(|| quiet(format!("into {}", detail.base), cx));
+                    h_flex()
+                        .flex_wrap()
+                        .gap(space::GROUP)
+                        .child(merge)
+                        .children(base)
+                })
+            }
+            _ => None,
         };
-        let theme = cx.theme();
-        let conflicts = merge
-            && detail.mergeable == PullRequestMergeable::Conflicting
-            && detail.summary.state == PullRequestState::Open;
-        // Why merging is off now, under what the last action failed for,
-        // which may be long past.
-        let off = conflicts.then(|| format!("It conflicts with {}.", base_name(detail)).into());
         let failed = match acting {
             Acting::Failed(why) => Some(why.clone()),
             Acting::Idle | Acting::Confirming(_) | Acting::Running(_) => None,
         };
+        if next.is_none() && failed.is_none() {
+            return None;
+        }
+        let danger = cx.theme().danger;
         Some(
             v_flex()
                 .gap(space::SIBLING)
-                .child(buttons)
-                .children(failed.map(|why| note("pull-request-action-failed", why, theme.danger)))
-                .children(
-                    off.map(|why| note("pull-request-action-off", why, theme.muted_foreground)),
-                )
+                .children(next)
+                .children(failed.map(|why| note("pull-request-action-failed", why, danger)))
                 .into_any_element(),
         )
     }
+
+    /// What else can be done to the PR, for its menu: merge it past what
+    /// Overview waits for, but not past a conflict, or turn it back into a
+    /// draft.
+    pub(super) fn other_steps(&self, detail: &PullRequestDetail, cx: &App) -> Vec<OtherStep> {
+        let machine = &self.at().machine;
+        if detail.summary.state != PullRequestState::Open
+            || self.prs.read(cx).too_old_to_act(machine, cx).is_some()
+        {
+            return Vec::new();
+        }
+        let can = |action| detail.actions.contains(&action);
+        let merges = can_merge(detail) && !is_ready(detail);
+        let ways = detail.merge_methods.iter().filter(|_| merges);
+        let mut steps: Vec<OtherStep> = ways
+            .filter_map(|&method| Some(OtherStep::Merge(method, merge_words(method)?.label)))
+            .collect();
+        if can(PullRequestActionKind::Draft) {
+            let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
+            steps.push(OtherStep::Draft(draft));
+        }
+        steps
+    }
+
+    /// Whether an action on the PR on screen runs, which holds the others.
+    pub(super) fn is_acting(&self) -> bool {
+        self.pr().is_some_and(|pr| pr.acting.running().is_some())
+    }
+}
+
+/// What [`PullRequestSurface::other_steps`] offers.
+#[derive(Clone, Debug)]
+pub(super) enum OtherStep {
+    /// Asks to confirm a merge this way, as it is called.
+    Merge(PullRequestMergeMethod, &'static str),
+    /// Turns it back into a draft.
+    Draft(ForgeActParams),
+}
+
+impl Acting {
+    pub(super) fn running(&self) -> Option<&ForgePullRequestAction> {
+        match self {
+            Acting::Running(action) => Some(action),
+            Acting::Idle | Acting::Confirming(_) | Acting::Failed(_) => None,
+        }
+    }
+}
+
+/// Whether the PR's forge would take a merge of it: not past a conflict.
+fn can_merge(detail: &PullRequestDetail) -> bool {
+    detail.summary.state == PullRequestState::Open
+        && detail.actions.contains(&PullRequestActionKind::Merge)
+        && detail.mergeable != PullRequestMergeable::Conflicting
+}
+
+/// Whether nothing keeps the PR from being merged, as far as its forge tells:
+/// its checks passed or it has none, it merges cleanly, and it lacks no
+/// review.
+fn is_ready(detail: &PullRequestDetail) -> bool {
+    detail.summary.state == PullRequestState::Open
+        && detail.mergeable == PullRequestMergeable::Clean
+        && matches!(
+            detail.summary.rollup,
+            PullRequestRollup::Passing | PullRequestRollup::None
+        )
+        && matches!(
+            detail.review,
+            PullRequestReview::None | PullRequestReview::Approved
+        )
 }
 
 /// A line of `text` in the actions' place or under them.
@@ -225,8 +291,7 @@ fn failed(action: &ForgePullRequestAction, id: &PullRequestId) -> String {
 /// Merge, in the viewer's default way, with the repository's other
 /// ways in its menu; each asks to confirm. While a merge is `running`,
 /// it is that way's, loading. Off as the other actions are, by what is
-/// `running`, and while the PR conflicts. Methods a newer rho sends aren't
-/// offered.
+/// `running`. Methods a newer rho sends aren't offered.
 fn merge_button(
     detail: &PullRequestDetail,
     running: Option<&ForgePullRequestAction>,
@@ -244,7 +309,7 @@ fn merge_button(
     methods.sort_by_key(|&(method, _)| Some(method) != merging);
     let ((first, first_words), others) = methods.split_first()?;
     let first = *first;
-    let disabled = running.is_some() || detail.mergeable == PullRequestMergeable::Conflicting;
+    let disabled = running.is_some();
     let button = Button::new("pull-request-merge")
         .with_size(TOOL)
         .primary()

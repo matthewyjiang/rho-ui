@@ -10,8 +10,9 @@ use crate::desktop::Handed;
 const WIDGET: &str = "pr-github.com/acme/widgets#12";
 const OTHER: &str = "pr-github.com/acme/widgets#13";
 
-/// What the comment box on screen holds.
+/// What the comment box of the PR on screen holds.
 fn comment(ui: &mut Harness) -> Option<String> {
+    show_pr_tab(ui, "Conversation");
     ui.act(|window, cx| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-3000.)));
         window.scroll("pull-request-body", down, cx);
@@ -38,7 +39,7 @@ fn notices(ui: &mut Harness) -> usize {
 
 /// Goes back to the list, and waits out the button back to the top, which
 /// fades over its first row.
-fn back(ui: &mut Harness) {
+pub(super) fn back(ui: &mut Harness) {
     ui.click("pr-back");
     ui.frame();
     ui.cx.advance_clock(Duration::from_secs(1));
@@ -86,12 +87,7 @@ fn leaving_a_pr_keeps_its_comment_and_tells_of_a_refused_merge() {
     assert_eq!(comment(&mut ui).as_deref(), Some("A long careful review"));
     ui.shot("comment-kept");
 
-    ui.act(|window, cx| {
-        let up = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(3000.)));
-        window.scroll("pull-request-body", up, cx);
-    });
-    ui.settle();
-    ui.click("pull-request-merge");
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.wait_until("the confirmation", |window, _, _| {
         is_visible(window, "pull-request-merge-confirm")
     });
@@ -162,7 +158,7 @@ fn a_merge_is_of_the_heads_seen_in_every_repository() {
     };
     moves_to(&ui, "heads-1");
     sees(&mut ui, "heads-1");
-    ui.click("pull-request-merge");
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.wait_until("the confirmation", |window, _, _| confirming(window));
 
     // One no read has told of yet.
@@ -180,13 +176,11 @@ fn a_merge_is_of_the_heads_seen_in_every_repository() {
     ui.fake().release(Answers::PullRequestShows);
     sees(&mut ui, "heads-2");
 
-    ui.click("pull-request-merge");
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.wait_until("the confirmation again", |window, _, _| confirming(window));
     moves_to(&ui, "heads-3");
-    ui.wait_until("Merge back", |window, _, _| {
-        !confirming(window) && is_usable(window, "pull-request-merge")
-    });
-    ui.click("pull-request-merge");
+    ui.wait_until("it withdrawn", |window, _, _| !confirming(window));
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.click("pull-request-merge-confirm");
     ui.wait_for_daemon("the merge", |fake| last_action(fake).is_some());
     let merged = last_action(ui.fake()).expect("the merge");

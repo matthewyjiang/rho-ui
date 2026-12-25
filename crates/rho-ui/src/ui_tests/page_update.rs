@@ -582,6 +582,7 @@ fn the_servers_restart_waits_for_text_that_is_no_message() {
     page.tells(Holds::default());
 
     show_branch_pr(&mut page.ui);
+    show_pr_tab(&mut page.ui, "Conversation");
     page.ui.act(|window, cx| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
         window.scroll("pull-request-body", down, cx);

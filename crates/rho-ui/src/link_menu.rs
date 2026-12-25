@@ -24,13 +24,13 @@ use gpui_kit::component::{
 use gpui_kit::{
     App, ClickEvent, ClipboardItem, Entity, MouseButton, Pixels, Point, SharedString, Window,
 };
-use rho_ui_core::PullRequestId;
 use url::{Host, Url};
 
 use crate::{
     desktop::{self, FileAct, Handed},
     download, keys,
     path_links::{LinksEvent, Located, PathLinks},
+    pull_requests::PrLink,
     right_panel::PanelRequest,
     web_link,
 };
@@ -42,7 +42,7 @@ pub(crate) enum MenuLink {
     /// the session or one under it has it.
     Url {
         url: String,
-        pull_request: Option<PullRequestId>,
+        pull_request: Option<PrLink>,
     },
     /// A file a path link names.
     File(FileLink),
@@ -168,11 +168,7 @@ pub(crate) const SHOW_FILE: &str = if cfg!(target_os = "macos") {
 /// opens in its Browser panel unless the agent drives it, and in a page
 /// nowhere else. Other web pages open in the system's browser, and other
 /// schemes open nothing.
-pub(crate) fn left_click(
-    url: &str,
-    pull_request: Option<&PullRequestId>,
-    here: Here,
-) -> Option<Pick> {
+pub(crate) fn left_click(url: &str, pull_request: Option<&PrLink>, here: Here) -> Option<Pick> {
     let url = web_link::web_url(url)?;
     if let Some(id) = pull_request {
         return Some(Pick::Panel(PanelRequest::PullRequest(id.clone())));
@@ -197,7 +193,7 @@ pub(crate) fn entries(link: &MenuLink, here: Here) -> Vec<Entry> {
     }
 }
 
-fn url_entries(url: &str, pull_request: Option<&PullRequestId>, here: Here) -> Vec<Entry> {
+fn url_entries(url: &str, pull_request: Option<&PrLink>, here: Here) -> Vec<Entry> {
     let copy = item("Copy link", Lucide::Copy, Act::Copy(url.to_owned()));
     let Some(first) = left_click(url, pull_request, here) else {
         return vec![copy];
@@ -398,6 +394,8 @@ impl Press {
 
 #[cfg(test)]
 mod tests {
+    use rho_ui_core::PullRequestId;
+
     use super::*;
 
     fn labels(link: &MenuLink, here: Here) -> Vec<&'static str> {
@@ -410,7 +408,7 @@ mod tests {
             .collect()
     }
 
-    fn url(url: &str, pull_request: Option<PullRequestId>) -> MenuLink {
+    fn url(url: &str, pull_request: Option<PrLink>) -> MenuLink {
         MenuLink::Url {
             url: url.to_owned(),
             pull_request,
@@ -428,7 +426,7 @@ mod tests {
     fn a_menu_starts_with_what_a_click_does() {
         let docs = url("https://gpui-kit.com/docs", None);
         let dev = url("http://localhost:5173/", None);
-        let pull_request = PullRequestId::new("github.com", "o", "rho", 12);
+        let pull_request = PrLink::from(PullRequestId::new("github.com", "o", "rho", 12));
         let address = "https://github.com/o/rho/pull/12";
         let linked = url(address, Some(pull_request.clone()));
         let local = Here {

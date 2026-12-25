@@ -54,6 +54,8 @@ impl FakeDaemon {
         );
         // Long enough for its starter's row to be under Working from the start.
         fake.ran_for("counts", Duration::from_secs(60));
+        // Its people have no pictures to fetch.
+        fake.open_pull_request(&"checks".into(), "");
         fake.save_session("tally", folder, "Count the words");
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);

@@ -226,6 +226,16 @@ impl Forges {
             .map(|account| account.login.as_str())
     }
 
+    /// Whether `gh` serves `host` on `machine`, as it does GitHub alone.
+    pub(crate) fn is_gh(&self, machine: &MachineId, host: &str) -> bool {
+        let Some(Listing::Listed(forges)) = self.listing(machine) else {
+            return false;
+        };
+        forges
+            .iter()
+            .any(|forge| forge.host == host && matches!(forge.kind, ForgeKind::Gh { .. }))
+    }
+
     /// Whether `machine`'s rho is from before it chose forges: it lists none
     /// and acts on no pull request.
     pub(crate) fn too_old(&self, machine: &MachineId, cx: &App) -> bool {
