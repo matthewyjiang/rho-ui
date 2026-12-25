@@ -2,7 +2,7 @@
 //! output's played-through sample.
 
 use super::{
-    bar::{Now, Stage},
+    bar::{self, Now, Stage},
     Command, Failure, File, Viewer,
 };
 use crate::folders::{self, NoHost, ReadError};
@@ -18,18 +18,20 @@ use rho_ui_media::{
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A clip, and its first picture.
-type Loaded = (Arc<Clip>, Arc<RenderImage>);
+/// A clip, and its first picture for that many pixels either way.
+type Loaded = (Arc<Clip>, Arc<RenderImage>, usize);
 
 /// Reserves the one presentation slot, before anything is read.
 pub(super) fn claim() -> Result<Permit, Failure> {
     reserve().map_err(message)
 }
 
-/// Reads and decodes `file`. Dropping this cancels both.
+/// Reads and decodes `file`, for a picture of at most `side` pixels either
+/// way. Dropping this cancels both.
 pub(super) async fn load(
     permit: Permit,
     file: File,
+    side: usize,
     executor: &BackgroundExecutor,
 ) -> Result<Loaded, Failure> {
     let bytes = match folders::read_file(file.host, &file.folder, &file.path, INPUT_LIMIT).await {
@@ -55,8 +57,8 @@ pub(super) async fn load(
         .map_err(message)?;
     let first = clip.at(0, 0).map_err(message)?;
     let first = first.expect("a clip comes with its first picture");
-    let first = frame(&clip, first, executor).await;
-    Ok((clip, first))
+    let first = frame(&clip, first, side, executor).await;
+    Ok((clip, first, side))
 }
 
 /// What to install, where that helps. The next Play finds it.
@@ -153,8 +155,9 @@ pub(super) struct Player {
     clip: Arc<Clip>,
     output: Playback,
     image: Arc<RenderImage>,
-    /// Which picture `image` is.
-    shown: usize,
+    /// Which picture `image` is, and for how many pixels either way: they
+    /// change with the screen and the text size.
+    shown: (usize, usize),
     /// Where the clip last jumped to, in samples. The picture stands until
     /// there is one from there on.
     from: usize,
@@ -167,7 +170,7 @@ pub(super) struct Player {
 
 impl Player {
     pub(super) fn new(
-        (clip, image): Loaded,
+        (clip, image, side): Loaded,
         _: &Window,
         _: &mut Context<'_, Viewer>,
     ) -> Result<Self, Failure> {
@@ -180,7 +183,7 @@ impl Player {
             clip,
             output,
             image,
-            shown: 0,
+            shown: (0, side),
             from: 0,
             sought: false,
             pending: false,
@@ -253,11 +256,12 @@ impl Player {
             return Ok(false);
         };
         let index = picture.index;
-        if index == self.shown {
+        let side = bar::side(w);
+        if (index, side) == self.shown {
             return Ok(index == self.clip.index(sample));
         }
         if !self.pending {
-            let render = frame(&self.clip, picture, cx.background_executor());
+            let render = frame(&self.clip, picture, side, cx.background_executor());
             self.pending = true;
             let seek = self.seek;
             cx.spawn_in(w, async move |view, cx| {
@@ -273,7 +277,7 @@ impl Player {
                     // A slow conversion still advances a playing movie. A seek
                     // retires work for the previous position, even on replay.
                     if player.seek == seek {
-                        player.shown = index;
+                        player.shown = (index, side);
                         let old = std::mem::replace(&mut player.image, image);
                         w.on_next_frame(move |w, _| {
                             let _ = w.drop_image(old);
@@ -349,21 +353,45 @@ fn sample_at(ms: f32) -> usize {
 pub(super) fn frame(
     clip: &Arc<Clip>,
     picture: Arc<Picture>,
+    side: usize,
     executor: &gpui_kit::BackgroundExecutor,
 ) -> gpui_kit::Task<Arc<RenderImage>> {
     let clip = Arc::clone(clip);
-    executor.spawn(async move { convert(&clip, &picture.nv12) })
+    executor.spawn(async move { convert(&clip, &picture.nv12, side) })
 }
 
+/// For each pixel shown along a `length` when the `longest` one gets at most
+/// `side`, the two stored ones around its middle: the same one twice where
+/// nothing is left out.
+fn fit(length: usize, longest: usize, side: usize) -> Vec<(usize, usize)> {
+    let shown = (length * side.min(longest)).div_ceil(longest);
+    let around = |at: usize| {
+        let middle = (2 * at + 1) * length - shown;
+        (middle / (2 * shown), middle.div_ceil(2 * shown))
+    };
+    (0..shown).map(around).collect()
+}
+
+/// Has at most `side` pixels either way, as the screen has no more room: a
+/// whole 1080p picture takes longer than there is at 60 a second.
+///
 /// Limited-range BT.601: the integer coefficients use eight fractional bits.
 /// A single interleaved UV pair colors a 2×2 block of luma samples.
-fn convert(clip: &Clip, nv12: &[u8]) -> Arc<RenderImage> {
+fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
     let (width, height) = clip.dimensions();
-    let mut pixels = image::RgbaImage::new(width.into(), height.into());
-    let shown = (0..usize::from(height)).flat_map(|y| (0..usize::from(width)).map(move |x| (x, y)));
-    for ((x, y), pixel) in shown.zip(pixels.pixels_mut()) {
-        let (luma, chroma) = clip.stored(x, y);
-        let c = 298 * (i32::from(nv12[luma]) - 16);
+    let (width, height) = (usize::from(width), usize::from(height));
+    let fit = |length| fit(length, width.max(height), side);
+    let (columns, rows) = (fit(width), fit(height));
+    let size = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
+    let mut pixels = image::RgbaImage::new(size(&columns), size(&rows));
+    let places = rows
+        .iter()
+        .flat_map(|row| columns.iter().map(move |column| (column, row)));
+    for ((&(left, right), &(above, below)), pixel) in places.zip(pixels.pixels_mut()) {
+        let (_, chroma) = clip.stored(right, below);
+        let luma = |x, y| i32::from(nv12[clip.stored(x, y).0]);
+        let sum = luma(left, above) + luma(right, above) + luma(left, below) + luma(right, below);
+        let c = 298 * (sum - 4 * 16) / 4;
         let u = i32::from(nv12[chroma]) - 128;
         let v = i32::from(nv12[chroma + 1]) - 128;
         let channel = |offset: i32| {
@@ -377,4 +405,19 @@ fn convert(clip: &Clip, nv12: &[u8]) -> Arc<RenderImage> {
         ];
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    /// Whichever side is longer, a clip isn't converted larger than shown, and
+    /// a small one keeps each of its pixels.
+    #[test]
+    fn a_picture_fits_the_screen_both_ways() {
+        let (across, down) = (fit(1080, 1920, 768), fit(1920, 1920, 768));
+        assert_eq!((across.len(), down.len()), (432, 768));
+        assert_eq!((down[0], down[767]), ((0, 1), (1918, 1919)));
+        assert_eq!(fit(3, 4, 768), [(0, 0), (1, 1), (2, 2)]);
+    }
 }

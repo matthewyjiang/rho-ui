@@ -510,14 +510,18 @@ fn a_video_plays_from_the_keyboard() {
     }
     press(&mut ui, "tab");
     let bar = ui.bounds_of("video-bar");
-    for (key, at) in [
-        ("home", 0.),
-        ("right", 100.),
-        ("pageup", 1_100.),
-        ("end", 20_000.),
-        ("pagedown", 19_000.),
+    // A key that is held steps on before the clip has followed.
+    for (key, times, at) in [
+        ("home", 1, 0.),
+        ("right", 1, 100.),
+        ("pageup", 1, 1_100.),
+        ("right", 9, 2_000.),
+        ("end", 1, 20_000.),
+        ("pagedown", 1, 19_000.),
     ] {
-        press(&mut ui, key);
+        for _ in 0..times {
+            press(&mut ui, key);
+        }
         ui.poll(
             WAIT,
             key,

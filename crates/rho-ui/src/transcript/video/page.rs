@@ -34,6 +34,7 @@ pub(super) fn claim() -> Result<(Video, Changes), Failure> {
 pub(super) async fn load(
     (mut video, changes): (Video, Changes),
     file: File,
+    _: usize,
     _: &BackgroundExecutor,
 ) -> Result<(Video, Changes), Failure> {
     video.open(read(file).await?).await.map_err(refused)?;

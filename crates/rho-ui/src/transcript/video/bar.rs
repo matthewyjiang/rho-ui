@@ -13,9 +13,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Styled as _, Subscription, Window,
+    IntoElement, ParentElement as _, Rems, Styled as _, Subscription, Window,
 };
 use std::time::Duration;
+
+/// The most room a picture has, either way.
+pub(super) const SIDE: Rems = gpui_kit::rems(24.);
+
+/// That, in the screen's own pixels.
+pub(super) fn side(w: &Window) -> usize {
+    let pixels = SIDE.to_pixels(w.rem_size()) * w.scale_factor();
+    usize::try_from(pixels.ceil().to_i32()).unwrap_or(1).max(1)
+}
 
 /// Where a clip stands. Its times are in milliseconds, as the slider's.
 pub(super) struct Now {
@@ -121,7 +130,7 @@ pub(super) fn draw(
                 .test_support()
                 .w_full()
                 .aspect_ratio(now.ratio)
-                .max_h(gpui_kit::rems(24.))
+                .max_h(SIDE)
                 .child(now.picture),
         )
         .child(
