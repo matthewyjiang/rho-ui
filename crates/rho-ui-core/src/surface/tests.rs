@@ -34,6 +34,19 @@ fn store_of(messages: Vec<Value>) -> SurfaceStore {
     store
 }
 
+/// Opening a session makes a store on the UI's thread, where compiling the
+/// catalogs would hold the session back: a store shown no surface has no
+/// processor, and asking it about one makes none.
+#[test]
+fn a_session_without_a_surface_compiles_no_catalog() {
+    let mut store = SurfaceStore::default();
+    assert_eq!(store.drawn_under("s"), None);
+    assert_eq!(store.tree("s"), None);
+    store.write("s", &Pointer::parse("/name").unwrap(), json!("api"));
+    assert_eq!(store.take_changed(), Vec::<String>::new());
+    assert!(store.processor.is_none());
+}
+
 /// A surface is drawn under the latest call that showed it, and not at
 /// all once deleted, unless to say the processor refused a message of
 /// it. An action the daemon refuses makes it stale only while the call it

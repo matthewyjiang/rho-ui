@@ -101,9 +101,11 @@ pub struct Acted {
 }
 
 /// The surfaces of one session.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct SurfaceStore {
-    processor: MessageProcessor,
+    /// Made for the first surface shown: most sessions show none, and the
+    /// first one made compiles the catalogs' schemas on the UI's thread.
+    pub(super) processor: Option<MessageProcessor>,
     /// The latest call that showed each surface: the one whose entry it is
     /// drawn under.
     drawn_under: HashMap<String, String>,
@@ -117,8 +119,8 @@ pub struct SurfaceStore {
     changed: BTreeSet<String>,
 }
 
-impl Default for SurfaceStore {
-    fn default() -> Self {
+impl SurfaceStore {
+    fn new_processor() -> MessageProcessor {
         let mut processor = MessageProcessor::new(Validation::Skip);
         processor
             .add_catalog(Catalog::basic().clone(), Functions::basic())
@@ -126,22 +128,17 @@ impl Default for SurfaceStore {
         processor
             .add_catalog(Catalog::rho().clone(), Functions::new())
             .expect("the Rho catalog compiles");
-        Self {
-            processor,
-            drawn_under: HashMap::new(),
-            stale: HashMap::new(),
-            refused: HashMap::new(),
-            changed: BTreeSet::new(),
-        }
+        processor
     }
-}
 
-impl SurfaceStore {
     /// Applies the messages of `placed`, whose call draws the surface from
     /// now on, current again if it was stale.
     pub fn show(&mut self, placed: PlacedSurface) {
         let PlacedSurface { shown, messages } = placed;
-        let processed = self.processor.process(&Value::Array(messages));
+        let processed = self
+            .processor
+            .get_or_insert_with(Self::new_processor)
+            .process(&Value::Array(messages));
         for change in &processed.changes {
             let (Change::SurfaceCreated { surface }
             | Change::SurfaceDeleted { surface }
@@ -175,7 +172,11 @@ impl SurfaceStore {
     /// The call whose entry `surface` is drawn under, while it exists or
     /// says why it can't be shown.
     pub fn drawn_under(&self, surface: &str) -> Option<&str> {
-        let shows = self.processor.surface(surface).is_some() || self.refused.contains_key(surface);
+        let exists = self
+            .processor
+            .as_ref()
+            .is_some_and(|processor| processor.surface(surface).is_some());
+        let shows = exists || self.refused.contains_key(surface);
         self.drawn_under
             .get(surface)
             .filter(|_| shows)
@@ -190,7 +191,7 @@ impl SurfaceStore {
     /// `surface` as it stands, or `None` when there is no such surface or
     /// it has no `root` yet.
     pub fn tree(&self, surface: &str) -> Option<SurfaceTree> {
-        build::build(&self.processor, surface)
+        build::build(self.processor.as_ref()?, surface)
     }
 
     /// What the daemon said when it refused an action on `surface`, which
@@ -214,7 +215,8 @@ impl SurfaceStore {
     /// does. A write the data model refuses, as one through a value that
     /// is not a container, changes nothing.
     pub fn write(&mut self, surface: &str, binding: &Pointer, value: Value) {
-        if let Some(model) = self.processor.surface_mut(surface) {
+        let processor = self.processor.as_mut();
+        if let Some(model) = processor.and_then(|processor| processor.surface_mut(surface)) {
             if model.set_data(binding, value).is_ok() {
                 self.changed.insert(surface.to_owned());
             }
@@ -233,7 +235,11 @@ impl SurfaceStore {
             metadata: None,
             at: now(),
         };
-        let Some(dispatched) = self.processor.dispatch_action(&interaction, action) else {
+        let Some(dispatched) = self
+            .processor
+            .as_mut()
+            .and_then(|processor| processor.dispatch_action(&interaction, action))
+        else {
             return Acted::default();
         };
         self.changed.insert(surface.to_owned());
