@@ -4,17 +4,17 @@
 use gpui_kit::{App, AppContext as _, Task};
 use rho_ui_core::{
     server::{
-        wire::{HostKeyOffer, LinkedAsk, LinkedProblem, SshProblem},
+        wire::{HostKeyOffer, LinkedAsk, LinkedDone, LinkedProblem, SshProblem},
         LinkedError,
     },
     BridgePaste, BridgeToken, Daemon, DaemonError, DaemonId, DaemonTarget, SshFailure,
 };
 
-use super::super::bridge::{self, Note, Unkept};
+use super::super::bridge::{self, Note};
 use super::AddFields;
 use crate::app::ProbeRemote;
 use crate::keys::in_page;
-use crate::machines::{MachineId, PageServer, RemoteMachine, Targets, Verified};
+use crate::machines::{held::end_held_at, PageServer, RemoteMachine, Targets, Verified};
 use crate::settings::Settings;
 
 #[derive(Clone)]
@@ -71,13 +71,13 @@ pub(super) struct Candidate {
 pub(super) enum Found {
     Here(Candidate),
     /// The page's server connects to it, and adds it as it does.
-    OnServer(Task<Result<MachineId, LinkedError>>),
+    OnServer(Task<Result<LinkedDone, LinkedError>>),
 }
 
-type Probe = Task<(Result<Found, Problem>, Unkept)>;
+type Probe = Task<Result<Found, Problem>>;
 
 impl AddFields {
-    pub(super) fn probe(&self, action: Action, cx: &App) -> Result<Probe, Problem> {
+    pub(super) fn probe(&self, action: Action, cx: &mut App) -> Result<Probe, Problem> {
         let settings = cx.global::<Settings>();
         if self.adding == super::Adding::Ssh {
             let host = self.host.read(cx).value().trim().to_owned();
@@ -89,19 +89,17 @@ impl AddFields {
                 ..RemoteMachine::new(&host)
             };
             let targets = (cx.global::<ProbeRemote>().0)(&machine);
-            let unkept = self.unkept.clone();
             return Ok(cx.background_spawn(async move {
-                let answer = ssh(&host, targets, action).await.map(|daemon| {
+                ssh(&host, targets, action).await.map(|daemon| {
                     Found::Here(Candidate {
                         verified: Verified {
                             machine,
                             daemon,
-                            token: None,
+                            key: None,
                         },
                         join: false,
                     })
-                });
-                (answer, unkept)
+                })
             }));
         }
         let paste = bridge::read_paste(&self.paste, cx)
@@ -115,7 +113,7 @@ impl AddFields {
             trust: self.trusted.last().cloned(),
         };
         if let Some(asked) = PageServer::ask(ask, cx) {
-            return Ok(Task::ready((Ok(Found::OnServer(asked)), Unkept::default())));
+            return Ok(Task::ready(Ok(Found::OnServer(asked))));
         }
         let (address, name) = match &paste {
             BridgePaste::Pairing { address, name, .. }
@@ -127,6 +125,7 @@ impl AddFields {
             ),
         };
         if settings.bridge_machine_at(&address).is_some() {
+            end_held_at(address.as_str(), cx);
             return Err(Note::says("That machine is on the list.").into());
         }
         let base = if name.is_empty() {
@@ -137,29 +136,25 @@ impl AddFields {
         let id = settings.new_machine_id(&base);
         let trusted = self.trusted.clone();
         let join = self.also_add && matches!(paste, BridgePaste::Code { .. });
-        let redeem = bridge::token_of(&paste, trusted.clone(), &self.unkept, cx);
-        let before = self.unkept.clone();
+        let redeem = bridge::token_of(&paste, trusted.clone(), None, cx);
         Ok(cx.spawn(async move |_| {
-            let token = match redeem.await {
-                Ok(token) => token,
-                Err(note) => return (Err(note.into()), before),
-            };
-            let unkept = Unkept::redeemed(&paste, token.clone());
+            let key = redeem.await?;
             let machine = RemoteMachine {
                 label: name,
                 ..RemoteMachine::bridge(id, address, trusted)
             };
-            let answer = bridge_hello(&machine, token.clone()).await.map(|daemon| {
-                Found::Here(Candidate {
-                    verified: Verified {
-                        machine,
-                        daemon,
-                        token: Some(token),
-                    },
-                    join,
+            bridge_hello(&machine, key.token.clone())
+                .await
+                .map(|daemon| {
+                    Found::Here(Candidate {
+                        verified: Verified {
+                            machine,
+                            daemon,
+                            key: Some(key),
+                        },
+                        join,
+                    })
                 })
-            });
-            (answer, unkept)
         }))
     }
 }

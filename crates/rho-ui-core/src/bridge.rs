@@ -422,8 +422,12 @@ pub(crate) use self::native::{connect, open, BridgeWire};
 #[cfg(not(target_family = "wasm"))]
 pub use self::native::{BridgeRoute, BridgeTarget};
 
+#[cfg(not(target_family = "wasm"))]
+mod end_key;
 #[cfg(lan_trust)]
 mod lan;
+#[cfg(not(target_family = "wasm"))]
+pub use self::end_key::{end_key, end_replaced_key};
 #[cfg(not(target_family = "wasm"))]
 mod redeem;
 #[cfg(not(target_family = "wasm"))]
@@ -720,18 +724,29 @@ mod native {
         let token = read_token(target).await?;
         let addrs = resolve(address).await?;
         check_network(&target.route, addrs.clone()).await?;
-        let pulse = Arc::new(Pulse::new(target.clock.clone()));
-        let socket = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            upgrade(&target.route, &addrs, &token, Arc::clone(&pulse)),
-        )
-        .await
-        .map_err(|_| {
-            DaemonError::Offline(format!(
-                "the bridge at {address} didn't answer within {} s",
-                CONNECT_TIMEOUT.as_secs()
-            ))
-        })??;
+        let dial = async |token: &str| {
+            let pulse = Arc::new(Pulse::new(target.clock.clone()));
+            let socket = tokio::time::timeout(
+                CONNECT_TIMEOUT,
+                upgrade(&target.route, &addrs, token, Arc::clone(&pulse)),
+            )
+            .await
+            .map_err(|_| {
+                DaemonError::Offline(format!(
+                    "the bridge at {address} didn't answer within {} s",
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })??;
+            Ok((socket, pulse))
+        };
+        let dialed = match dial(&token).await {
+            Err(DaemonError::Bridge(BridgeRefusal::Token)) => match kept_now(target).await {
+                Some(newer) if newer != token => dial(&newer).await,
+                _ => Err(DaemonError::Bridge(BridgeRefusal::Token)),
+            },
+            dialed => dialed,
+        };
+        let (socket, pulse) = dialed?;
         let (stream, wire) = relay(socket, pulse);
         let wire = Arc::new(wire);
         heartbeat::beat(&wire);
@@ -760,6 +775,24 @@ mod native {
                     Ok(None) => Err(DaemonError::Bridge(BridgeRefusal::NoToken)),
                     Err(error) => Err(DaemonError::Bridge(error.into())),
                 }
+            }
+        }
+    }
+
+    /// The token that the keychain has now, which another app may have put
+    /// over the one this process read before.
+    #[cfg_attr(
+        not(keychain),
+        expect(clippy::unused_async, reason = "only the keychain's token waits")
+    )]
+    async fn kept_now(target: &BridgeTarget) -> Option<String> {
+        match &target.token {
+            Token::Given(_) => None,
+            #[cfg(keychain)]
+            Token::Kept { keychain, account } => {
+                let (keychain, account) = (keychain.clone(), account.clone());
+                let read = move || keychain.token_again(&account).ok().flatten();
+                tokio::task::spawn_blocking(read).await.ok()?
             }
         }
     }

@@ -36,7 +36,9 @@ pub(crate) use rho_ui_core::{MachineId, Place, SessionKey, LOCAL};
 mod add;
 #[cfg(not(target_family = "wasm"))]
 mod client_id;
+mod end_key;
 pub(crate) mod fit;
+pub(crate) mod held;
 mod joins;
 mod link_all;
 mod links;
@@ -44,15 +46,21 @@ mod page;
 mod presence;
 mod setup;
 pub(crate) mod token;
-pub(crate) use add::{AddAttempt, AddError, Verified};
+mod work;
+pub(crate) use add::{AddError, Verified};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
+pub(crate) use end_key::{
+    end_key, end_replaced, key_after_removal, key_stays, listed_already, tell_key_stays,
+    why_unused, Unused,
+};
 pub(crate) use fit::Fit;
 pub(crate) use joins::{JoinIssue, JoinStore, JoinToast, ViaJoin};
 pub(crate) use link_all::{link_problem, listen_notes, Links, Peer, Step, Via};
 pub(crate) use page::PageServer;
 pub(crate) use presence::{moon, KnownDaemons, Presence};
 pub(crate) use setup::{sign_ins, Copied, Phase, Setup, Setups, SignIn};
+pub(crate) use work::MachineWork;
 
 /// Why `id` can't name a remote machine in the settings file.
 pub(crate) fn id_problem(id: &str) -> Option<&'static str> {
@@ -124,6 +132,14 @@ pub(crate) enum Reach {
 }
 
 impl Reach {
+    /// The host it is reached at, without a bridge's port.
+    pub(crate) fn host(&self) -> String {
+        match self {
+            Self::Ssh { host, .. } => host.clone(),
+            Self::Bridge { address, .. } => address.host(),
+        }
+    }
+
     /// Where it is reached: at the ssh host or the bridge's address.
     pub(crate) fn address(&self) -> &str {
         match self {
@@ -173,7 +189,6 @@ impl RemoteMachine {
     }
 
     /// Its bridge's address, if it is reached over one.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn bridge_address(&self) -> Option<&BridgeAddress> {
         match &self.reach {
             Reach::Bridge { address, .. } => Some(address),
@@ -189,10 +204,7 @@ impl RemoteMachine {
 
     /// The host it is reached at: its ssh destination, or its bridge's.
     pub(crate) fn host(&self) -> String {
-        match &self.reach {
-            Reach::Ssh { host, .. } => host.clone(),
-            Reach::Bridge { address, .. } => address.host(),
-        }
+        self.reach.host()
     }
 
     /// The label to show: the one set, else the host.
@@ -206,7 +218,6 @@ impl RemoteMachine {
 
     /// Reaches it at bridge `address` from now on. Moving to another host
     /// forgets the networks trusted to reach it.
-    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_address(&mut self, address: BridgeAddress) {
         if let Reach::Bridge {
             address: was,

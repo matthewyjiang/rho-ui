@@ -9,7 +9,7 @@ use futures::future::{select, Either};
 use rho_protocol::{Client, ClientHello, HelloResponse, Notifications};
 
 use super::{
-    wire::{self, LinkedAnswer, LinkedAsk, LinkedProblem},
+    wire::{self, LinkedAnswer, LinkedAsk, LinkedDone, LinkedProblem},
     ws::{self, Frame},
     ServerLink, ServerTarget, WsStream,
 };
@@ -60,19 +60,19 @@ impl ServerTarget {
         }
     }
 
-    /// Has the server do `ask`, and returns the machine it was about. It
-    /// waits as long as the server answers its heartbeat, as that may wait
-    /// on its keychain and on the other machine.
+    /// Has the server do `ask`, and returns what came of it. It waits as long
+    /// as the server answers its heartbeat, as that may wait on its keychain
+    /// and on the other machine.
     ///
     /// # Errors
     ///
     /// As [`LinkedError`] says.
-    pub async fn ask_linked(&self, ask: LinkedAsk) -> Result<MachineId, LinkedError> {
+    pub async fn ask_linked(&self, ask: LinkedAsk) -> Result<LinkedDone, LinkedError> {
         let server = self.clone();
         on_io(async move {
             let link = server.link().watched();
-            let (id, _) = Box::pin(open(&link, &ask)).await?;
-            Ok(id)
+            let (done, _) = Box::pin(open(&link, &ask)).await?;
+            Ok(done)
         })
         .await?
     }
@@ -87,7 +87,7 @@ fn gone() -> DaemonError {
 async fn open(
     link: &ServerLink,
     ask: &LinkedAsk,
-) -> Result<(MachineId, (ws::Send, ws::Receive)), LinkedError> {
+) -> Result<(LinkedDone, (ws::Send, ws::Receive)), LinkedError> {
     let asked = async {
         let url = link.url(wire::LINKED, &[]);
         let (mut send, mut receive) = ws::open(&url, &link.target)

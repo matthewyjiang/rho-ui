@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(doc)]
 use crate::OfferState;
-use crate::{AppOffer, BridgeRefusal, DaemonError, LocalNetwork, MachineId, Redial};
+use crate::{AppOffer, BridgeRefusal, DaemonError, KeyThere, LocalNetwork, MachineId, Redial};
 
 /// The port `rho-ui serve` listens on unless told: any free one would do,
 /// but one that stays put keeps a bookmark or a tunnel working across
@@ -124,15 +124,29 @@ pub enum LinkedAsk {
         /// The network.
         network: LocalNetwork,
     },
-    /// Forget a machine and its key, and end the connections to it.
+    /// End a machine's key there, forget both here, and end the connections
+    /// to it.
     Remove {
         /// The machine.
         id: MachineId,
+        /// What the person was told becomes of the key there: one that
+        /// stays isn't tried, as the machine can't be reached or can't end
+        /// it.
+        told: KeyThere,
     },
 }
 
-/// The machine a [`LinkedAsk`] was about, once done, or why it wasn't.
-pub type LinkedAnswer = Result<MachineId, LinkedProblem>;
+/// What came of a [`LinkedAsk`], or why nothing did.
+pub type LinkedAnswer = Result<LinkedDone, LinkedProblem>;
+
+/// What came of a [`LinkedAsk`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkedDone {
+    /// The machine it was about.
+    pub id: MachineId,
+    /// What became, there, of the key that it took from the machine.
+    pub old_key: KeyThere,
+}
 
 /// Why the server didn't do what a [`LinkedAsk`] asked. It never quotes the
 /// other machine, whose words could hold what it was sent.
@@ -142,9 +156,14 @@ pub enum LinkedProblem {
     /// No such machine is on the server's list.
     #[error("the machine isn't on the list")]
     Unlisted,
-    /// The machine is on the list already.
+    /// The machine was removed while a code got a new key for it; what became
+    /// of that key.
+    #[error("the machine was removed meanwhile")]
+    Removed(KeyThere),
+    /// The machine is on the list already; what became of the key the code
+    /// got.
     #[error("the machine is on the list already")]
-    Duplicate,
+    Duplicate(KeyThere),
     /// The text isn't a one-time pairing string.
     #[error("not a one-time pairing code")]
     NotACode,
@@ -157,9 +176,10 @@ pub enum LinkedProblem {
     /// The machine's Rho is too old to pair by code.
     #[error("the machine's Rho is too old to pair by code")]
     TooOld,
-    /// The code was another machine's than the one to renew.
+    /// The code was another machine's than the one to renew; what became
+    /// of the key it got.
     #[error("the pairing code is another machine's")]
-    OtherMachine,
+    OtherMachine(KeyThere),
     /// The server couldn't write its settings or read its state.
     #[error("the server couldn't save it")]
     Unsaved,

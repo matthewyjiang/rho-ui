@@ -24,12 +24,12 @@ The server listens on localhost, as whoever has its URL can run anything as its 
 
 - `rho-ui serve` runs on Linux and macOS, not Windows.
 - Some things [work only in the desktop app](./browser-limits).
-- The server's keychain keeps the token of a machine you add by [pairing code](./machines#over-its-websocket-bridge), not the page. Without a keychain, add it over SSH.
-- An open desktop app shows it once restarted.
+- The server's keychain keeps the token of a machine you add by [pairing code](./machines#over-its-websocket-bridge), not the page. Without one, add it over SSH.
+- An open desktop app shows bridge machines at once, the rest once restarted.
 - Files you attach [upload](./attachments#files-on-another-machine), even to the server’s machine. Closing the page loses unsent ones, so the browser asks first. A reload keeps pictures and text files, up to about 3 MB together.
 - Notifications need your permission, and https or `localhost` ([Notifications](./notifications#in-a-browser)).
-- On a phone, and in a window narrower than 720 px, the sidebar and the right panel open over the page. Which of them is open isn't shared with the desktop app or other tabs.
-- With a finger, hold where a mouse would right-click, as on a session in the sidebar for its menu.
+- On a phone, and in a window under 720 px, the sidebar and the right panel open over the page. Which of them is open isn't shared with the desktop app or other tabs.
+- With a finger, hold where a mouse would right-click, as on a session for its menu.
 - On a Linux server without a desktop, `rho-ui` needs the desktop's `libxcb`, `libxkbcommon` and `libxkbcommon-x11` libraries to start: `sudo apt install libxcb1 libxkbcommon0 libxkbcommon-x11-0` on Debian or Ubuntu, `sudo dnf install libxcb libxkbcommon libxkbcommon-x11` on Fedora or Amazon Linux 2023.
 
 ## Keyboard

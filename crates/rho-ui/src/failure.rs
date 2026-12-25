@@ -32,6 +32,34 @@ pub(crate) fn tell(
     window.push_notification(notice, cx);
 }
 
+/// As [`tell`], for work that outlives the view that began it.
+pub(crate) fn tell_app(title: impl Into<SharedString>, why: impl Into<SharedString>, cx: &mut App) {
+    let (title, why) = (title.into(), why.into());
+    in_app(cx, |window, cx| tell(title, why, window, cx));
+}
+
+/// Says a fact that the user may want to act on, `title`, and how, if `text`
+/// does, until dismissed. As with [`tell_app`], whatever view is there by now.
+pub(crate) fn note_app(title: impl Into<SharedString>, text: Option<SharedString>, cx: &mut App) {
+    struct Noted;
+    let title = title.into();
+    let notice = closed_by_tap(NotificationType::Info, title.clone(), text, |_, _| None)
+        .id1::<Noted>(title)
+        .autohide(false);
+    in_app(cx, |window, cx| window.push_notification(notice, cx));
+}
+
+/// Has `show` show something in the app's window, once none is being
+/// updated.
+fn in_app(cx: &mut App, show: impl FnOnce(&mut Window, &mut App) + 'static) {
+    cx.defer(|cx| {
+        let shown = cx.active_window();
+        if let Some(window) = shown.or_else(|| cx.windows().first().copied()) {
+            let _ = window.update(cx, |_, window, cx| show(window, cx));
+        }
+    });
+}
+
 /// Says `why` a control does nothing, until dismissed.
 pub(crate) fn explain(why: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     struct Explained;

@@ -33,7 +33,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
-use rho_ui_core::server::wire::LinkedAsk;
+use rho_ui_core::{server::wire::LinkedAsk, KeyThere};
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
@@ -47,7 +47,10 @@ use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
 use crate::{
     design::space,
     keys::in_page,
-    machines::{self, MachineId, Machines, PageServer, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    machines::{
+        self, tell_key_stays, MachineId, Machines, PageServer, Reach, RemoteMachine, Unused,
+        DEFAULT_REMOTE_RHO,
+    },
     menus::DropdownMenu as _,
     rho_settings::RhoSettings,
     segmented,
@@ -396,7 +399,7 @@ impl MachineFields {
             this.sync_local_name(window, cx);
         });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
-        let moves = cx.observe_global::<machines::token::Moves>(|_, cx| cx.notify());
+        let changes = cx.observe_global::<machines::token::Changes>(|_, cx| cx.notify());
         Self {
             inspected: None,
             filter,
@@ -420,7 +423,7 @@ impl MachineFields {
                 machines,
                 server,
                 view,
-                moves,
+                changes,
             ],
         }
     }
@@ -1244,30 +1247,55 @@ fn is_bridge(id: &MachineId, cx: &App) -> bool {
         .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }))
 }
 
-/// Removes machine `id`, and its bridge token from the keychain. A page's
-/// server does both for a bridge machine, and the page says why if it can't.
-fn remove_machine(id: &MachineId, window: &mut Window, cx: &mut App) {
-    let bridge = is_bridge(id, cx);
-    let ask = LinkedAsk::Remove { id: id.clone() };
-    if let Some(asked) = bridge.then(|| PageServer::ask(ask, cx)).flatten() {
-        let title = format!("Couldn't remove {}", list::spoken_label(id, cx));
-        window
-            .spawn(cx, async move |cx| {
-                if let Err(why) = asked.await {
-                    let _ = cx.update(|window, cx| {
-                        let why = bridge::linked_note(&why, cx).text;
-                        crate::failure::tell(title, why, window, cx);
-                    });
-                }
-            })
-            .detach();
+/// Removes machine `id`. A bridge machine's token is first ended there,
+/// unless the person was `told` that it stays, then forgotten here whatever
+/// came of that. A page's server does both, and the page says why if it
+/// can't. Until then the machine says that it is being removed.
+fn remove_machine(id: &MachineId, told: KeyThere, cx: &mut App) {
+    if !machines::token::begin_removal(id, cx) {
         return;
     }
-    let removed = cx.global::<Settings>().machine(id.as_str()).cloned();
-    update(cx, |settings| {
-        settings.machines.retain(|machine| machine.id != *id);
-    });
-    if let Some(removed) = removed {
-        crate::machines::token::forget(&removed, cx);
+    let label = list::spoken_label(id, cx);
+    let ask = LinkedAsk::Remove {
+        id: id.clone(),
+        told,
+    };
+    let bridge = is_bridge(id, cx);
+    if let Some(asked) = bridge.then(|| PageServer::ask(ask, cx)).flatten() {
+        let id = id.clone();
+        cx.spawn(async move |cx| {
+            let answer = asked.await;
+            let removed = answer.is_ok();
+            cx.update(|cx| match answer {
+                // Only what the person wasn't told before.
+                Ok(done) if told == KeyThere::Gone && done.old_key == KeyThere::Stays => {
+                    tell_key_stays(Unused::Other, &label, cx);
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    let why = bridge::linked_note(&why, cx).text;
+                    crate::failure::tell_app(format!("Couldn't remove {label}"), why, cx);
+                }
+            });
+            if removed {
+                let gone = id.clone();
+                let gone = move |it: &Settings| it.machine(gone.as_str()).is_none();
+                cx.update(|cx| PageServer::heard(gone, cx)).await;
+            }
+            cx.update(|cx| machines::token::end_removal(&id, cx));
+        })
+        .detach();
+        return;
     }
+    let Some(machine) = cx.global::<Settings>().machine(id.as_str()).cloned() else {
+        return machines::token::end_removal(id, cx);
+    };
+    let removing = machines::token::remove(&machine, told, cx);
+    cx.spawn(async move |cx| {
+        // Only what the person wasn't told before.
+        if removing.await == KeyThere::Stays && told == KeyThere::Gone {
+            cx.update(|cx| tell_key_stays(Unused::Other, &label, cx));
+        }
+    })
+    .detach();
 }

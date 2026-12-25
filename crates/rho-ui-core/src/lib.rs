@@ -72,7 +72,7 @@ pub use app_offer::{AppOffer, NewerRelease, OfferState};
 pub use background::{BackgroundId, BackgroundKind, BackgroundStatus, BackgroundWork};
 pub use became::Became;
 #[cfg(not(target_family = "wasm"))]
-pub use bridge::{redeem, BridgeRoute, BridgeTarget, PairError};
+pub use bridge::{end_key, end_replaced_key, redeem, BridgeRoute, BridgeTarget, PairError};
 pub use bridge::{
     BridgeAddress, BridgePaste, BridgeRefusal, BridgeToken, CertificateProblem, LocalNetwork,
     Network, PairingCode, PasteProblem,
@@ -96,16 +96,16 @@ pub use daemon::{
     DaemonEvents, DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement,
     Excerpt, ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess,
     GrantChange, GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists,
-    JobFeed, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
-    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
-    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
-    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
-    McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
-    PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError,
-    PushError, Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost,
-    RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing,
-    SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered,
-    VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
+    JobFeed, KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide,
+    LinkedWith, ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError,
+    McpProbeError, McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery,
+    McpServeDeliveryResult, McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse,
+    McpServeTransport, McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice,
+    PendingUpgrade, PluginError, PromptKey, ProviderLimit, ProxyQuota, ProxySetupError,
+    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
+    RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
+    SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
+    Unsteered, VersionFix, VersionMismatch, VouchSetting, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES,
     MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{

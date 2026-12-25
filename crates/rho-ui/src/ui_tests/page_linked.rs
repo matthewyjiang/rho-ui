@@ -163,15 +163,34 @@ fn a_page_adds_uses_renews_and_removes_a_linked_machine() {
     wait_connected(&mut rig.ui, &id);
     assert_eq!(kept_address(&mut rig.ui, &id), address);
 
-    rig.ui.click(of("remove-machine", &id));
+    // The machine never says whose the key is, so its server waits to end it.
+    let account = MachineId::remote(&id).token_account(&rig.bridge.address());
+    rig.bridge.swallow("rho/device/list");
+    let remove = of("remove-machine", &id);
+    rig.ui.click(remove);
     rig.ui.click("confirm-ok");
+    rig.ui.wait_until("it is being removed", |window, _, _| {
+        window.find(remove).label() == Some("Removing devbox…")
+    });
+    rig.shots("removing");
+    let away = FakeBridge::start(rig.remote.socket(), TOKEN);
+    drop(std::mem::replace(&mut rig.bridge, away));
     rig.hear("the server forgets it", str::is_empty);
     let row = SharedString::from(format!("machine-row-{id}"));
     rig.ui.wait_until("the machine gone", |window, _, _| {
         !is_visible(window, row.clone())
     });
-    let account = MachineId::remote(&id).token_account(&rig.bridge.address());
     assert_eq!(rig.server.keychain.token(&account), Ok(None));
+    let title = "devbox still accepts its token";
+    rig.ui.wait_until(title, |window, _, _| {
+        window.try_find_by_label(title).is_some()
+    });
+    rig.ui.act(|window, _| {
+        let elsewhere = "devbox was removed elsewhere";
+        assert!(window.try_find_by_label(elsewhere).is_none());
+    });
+    rig.ui.cx.advance_clock(Duration::from_secs(1));
+    rig.shots("key-stays");
 }
 
 /// A key crosses a private network over `ws://` only once the person
