@@ -530,11 +530,15 @@ impl Workspaces {
     /// repository has been read in the background, with the others new
     /// this effect cycle.
     pub(crate) fn index(&mut self, cwd: &Place, cx: &mut Context<'_, Self>) -> usize {
-        if let Some(ix) = self.find(&[cwd]) {
-            self.list[ix].only_held = false;
-            return ix;
-        }
-        let ix = self.add(cwd);
+        let ix = match self.find(&[cwd]) {
+            Some(ix) if !self.list[ix].only_held => return ix,
+            // Nothing has kept it current: it is read as a new one is.
+            Some(ix) => {
+                self.list[ix].only_held = false;
+                ix
+            }
+            None => self.add(cwd),
+        };
         if self.pending.is_empty() {
             let this = cx.weak_entity();
             cx.defer(move |cx| {
@@ -576,10 +580,11 @@ impl Workspaces {
         }
     }
 
-    /// The repositories that the folder at `ix`, which is in none, held as
-    /// last read for a session on screen, the last used first.
+    /// The repositories that the folder at `ix` held as last read for a
+    /// session on screen, the last used first; none once it is in one itself.
     pub(crate) fn held(&self, ix: usize) -> Vec<&Workspace> {
-        let held = self.list[ix].held.iter();
+        let folder = &self.list[ix];
+        let held = folder.held.iter().filter(|_| !folder.repo.is_repository());
         held.map(|&ix| self.get(ix)).collect()
     }
 

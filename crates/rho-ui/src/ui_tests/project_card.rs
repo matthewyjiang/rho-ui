@@ -451,15 +451,23 @@ fn the_card_names_the_repositories_a_folder_holds() {
     for name in names {
         repository(&folder, name, "main");
     }
+    // One of the same name that holds nothing.
+    let empty = dir.path().join("empty/work");
+    std::fs::create_dir_all(&empty).expect("a folder");
     let daemon = FakeDaemon::start(Script::default());
     daemon.save_session("one", &folder, "Round to the cent");
-    keep(&daemon, &["one"]);
+    daemon.save_session("empty", &empty, "Round to the cent");
+    keep(&daemon, &["one", "empty"]);
     let mut ui = Harness::open_with(
         "project-card-folder",
         daemon.target(),
         Some(daemon),
         Machines::default(),
     );
+    ui.click("session-local-empty");
+    ui.wait_for_label(NAMES, "work");
+    ui.settle();
+    let title = ui.bounds_of("session-title");
     ui.click("session-local-one");
     ui.wait_for_label(NAMES, "work");
     hover_card(&mut ui);
@@ -471,6 +479,11 @@ fn the_card_names_the_repositories_a_folder_holds() {
         is_visible(window, "project-card-1-branch")
     });
     assert_eq!(held(&mut ui), labels(&names));
+    assert_eq!(
+        ui.bounds_of("session-title"),
+        title,
+        "the bar has the folder"
+    );
     let (lines, button) = says(&mut ui, 0);
     assert_eq!((lines.len(), button), (1, false), "the folder: {lines:?}");
     let (lines, _) = says(&mut ui, 1);

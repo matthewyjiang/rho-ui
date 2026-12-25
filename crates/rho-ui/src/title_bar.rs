@@ -157,9 +157,10 @@ struct Path {
 struct Project {
     stack: ProjectStack,
     names: SharedString,
-    /// What their card says of each, and of the repositories the first one's
-    /// folder holds, after it; a new session starts in the first.
+    /// What their card says of each; a new session starts in the first.
     facts: Vec<Facts>,
+    /// What it says, after the first, of the repositories in its folder.
+    held: Vec<Facts>,
 }
 
 impl TitleBar {
@@ -178,6 +179,7 @@ impl TitleBar {
                         .untipped(),
                     names: project_stack::names(projects, Naming::Short),
                     facts: projects.iter().copied().map(Facts::of).collect(),
+                    held: Vec::new(),
                 }),
                 machine,
                 on_project: None,
@@ -195,8 +197,7 @@ impl TitleBar {
     /// folder holds. The bar itself goes on naming the projects alone.
     pub(crate) fn holding(mut self, repositories: &[&Workspace]) -> Self {
         if let Some(project) = &mut self.path.project {
-            let held = repositories.iter().copied().map(Facts::of);
-            project.facts.splice(1..1, held);
+            project.held = repositories.iter().copied().map(Facts::of).collect();
         }
         self
     }
@@ -416,7 +417,8 @@ impl Path {
                 [step.into_any_element(), slash().into_any_element()]
             });
         let project = project.filter(|_| shown);
-        let project = project.map(|project| {
+        let project = project.map(|mut project| {
+            project.facts.splice(1..1, project.held);
             let body = Body {
                 card: ProjectCard::on_bar(window, cx),
                 facts: project.facts,

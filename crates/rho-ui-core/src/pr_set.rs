@@ -69,8 +69,8 @@ pub fn found_pr(branch: &BranchPullRequest) -> Option<&PullRequestSummary> {
 }
 
 /// Each pull request of `set` once: its branch's, then those linked, in the
-/// order linked, unread ones too, then those of the repositories its folder
-/// holds.
+/// order linked, unread ones too. Then each that a repository in its folder
+/// has, which may be one of those before it, or another clone's.
 pub fn set_prs(set: &SessionPullRequests) -> impl Iterator<Item = SetPr<'_>> {
     let branch = set.branch_pull_request();
     let linked = set
@@ -83,22 +83,15 @@ pub fn set_prs(set: &SessionPullRequests) -> impl Iterator<Item = SetPr<'_>> {
             link: Some(link),
             from: PrFrom::Link,
         });
-    let in_repos = || (set.repos.iter()).filter_map(|repo| Some((repo, found_pr(&repo.branch)?)));
-    let repos = in_repos()
-        .enumerate()
-        .filter(move |(ix, (_, pr))| {
-            let is_same = |id: &PullRequestId| same_pr(id, &pr.id);
-            // Two clones may have one branch checked out.
-            !(branch.is_some_and(|pr| is_same(&pr.id))
-                || set.linked.iter().any(|link| is_same(&link.id))
-                || in_repos().take(*ix).any(|(_, pr)| is_same(&pr.id)))
-        })
-        .map(|(_, (repo, pr))| SetPr {
+    let repos = set.repos.iter().filter_map(|repo| {
+        let pr = found_pr(&repo.branch)?;
+        Some(SetPr {
             id: &pr.id,
             summary: Some(pr),
             link: None,
             from: PrFrom::Repo(&repo.folder),
-        });
+        })
+    });
     let branch = branch.map(|pr| SetPr {
         id: &pr.id,
         summary: Some(pr),

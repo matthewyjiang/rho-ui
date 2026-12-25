@@ -276,10 +276,10 @@ impl PrTree {
     /// Every pull request of the tree once, most pressing first, each under
     /// the session whose branch it is, else the one deepest in the tree,
     /// else the one that linked it first; one that only the repositories in
-    /// some folders have, under the session nearest the panel's. Those that ended come last, the
-    /// one that changed last first; others that tie keep the order of their
-    /// sessions, the panel's own first. `sets` gives each session's pull
-    /// requests, once known.
+    /// some folders have, under the session nearest the panel's. Those that
+    /// ended come last, the one that changed last first; others that tie
+    /// keep the order of their sessions, the panel's own first. `sets` gives
+    /// each session's pull requests, once known.
     pub fn pull_requests<'a>(
         &self,
         sets: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
@@ -725,7 +725,10 @@ mod tests {
             let repo = |folder| RepoPullRequest::new(HostPath::new(folder), found(&pr));
             linking(Vec::new()).with_repos(vec![repo("/w/a"), repo("/w/b")], 0, false)
         };
-        let linked = linking(vec![link_at(&pr, 1)]);
+        let repos = holding().repos;
+        // Not read yet itself.
+        let mut linked = linking(vec![link_at(&pr, 1)]).with_repos(repos, 0, false);
+        linked.linked[0].summary = None;
         let cases = [
             (
                 vec![("lead", holding()), ("orch", linked), ("helper", holding())],
@@ -743,6 +746,7 @@ mod tests {
             let prs = tree.pull_requests(|session| sets.get(session));
             let owners: Vec<usize> = prs.iter().map(|pr| pr.owner).collect();
             assert_eq!(owners, [owner_of(&tree, owner)], "{owner}");
+            assert!(prs[0].summary.is_some(), "{owner}");
         }
     }
 

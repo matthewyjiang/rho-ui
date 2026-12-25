@@ -150,9 +150,8 @@ fn a_folders_pull_requests_show_in_its_panel_alone() {
     ui.wait_until("the title bar's mark", |window, _, _| {
         is_visible(window, "title-pr")
     });
-    let unlink = ["Unlink and end the agent's watch", "Unlink"].map(str::to_owned);
-    let (owner, unlinks) = owner_and_unlinks(&mut ui);
-    assert_eq!((owner, unlinks.as_slice()), (None, &unlink[1..]));
+    let unlink = vec!["Unlink".to_owned()];
+    assert_eq!(owner_and_unlinks(&mut ui), (None, unlink));
     ui.click("pr-back");
     wait_for_row(&mut ui, "app", 12);
     ui.act(|window, _| {
