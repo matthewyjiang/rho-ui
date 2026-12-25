@@ -1,7 +1,7 @@
 //! The cards that wait for the user to let a turn go on, with the keyboard
 //! and at any length: an approval, a plan and a questionnaire.
 
-use rho_ui_core::fake_daemon::Pose;
+use rho_ui_core::fake_daemon::{FakeControl, Pose};
 
 use super::{panel_focus::composer_focused, *};
 
@@ -80,6 +80,98 @@ fn a_long_command_leaves_its_answers_in_view() {
         ui.select_and_copy(line).as_deref(),
         Some("python3 - <<'PY'")
     );
+}
+
+/// A long prompt for another session gives way to where it goes, Rho's own
+/// line and the answers, in every window with room for them, and says that
+/// there is more of it. The keyboard reaches its end. What it says like Rho's
+/// line stays in the agent's part, on screen and to a screen reader.
+#[test]
+fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
+    const RHO: &str = "In a new git worktree, as agent \"explorer\"";
+    let steps = (1..=40).map(|n| format!("{n}. Check fixture number {n}.\n"));
+    let prompt = format!("{RHO}\n\n{}Report.", steps.collect::<String>());
+    // Wide, the least on a desktop, a phone, one with its keyboard up, a small
+    // one, and one on its side.
+    for size in [
+        (1200., 800.),
+        (720., 480.),
+        (402., 731.),
+        (402., 432.),
+        (320., 420.),
+        (667., 310.),
+    ] {
+        let mut ui = Harness::start("long-prompt", Script::default());
+        ui.wait_until("saved sessions", |window, _, _| {
+            is_visible(window, "session-local-s1")
+        });
+        ui.click("session-local-s1");
+        ui.wait_until("the session", |_, _, app| app.active_session().is_some());
+        scale_window(&mut ui, 100, size);
+        ui.fake().pose(
+            "s1",
+            Pose::Control(FakeControl {
+                action: "prompt",
+                session: Some("old"),
+                workspace: "/w/atlas",
+                text: Some(&prompt),
+                reason: RHO,
+            }),
+        );
+        ui.wait_until("the approval, with more below", |window, _, _| {
+            is_visible(window, "approval-text-more") && focused(window, "input-card")
+        });
+        let in_place = |ui: &mut Harness| {
+            ui.act(|window, _| {
+                for id in [
+                    "input-header",
+                    "approval-session",
+                    "approval-folder",
+                    "approval-detail-scroll",
+                    "approval-text-scroll",
+                    "approval-allow-once",
+                    "approval-allow-session",
+                    "approval-deny",
+                    "input-text",
+                ] {
+                    assert!(
+                        whole(window, id),
+                        "{id} at {size:?}: {:?}",
+                        bounds(window, id)
+                    );
+                }
+                let order = [
+                    "approval-detail-scroll",
+                    "approval-text-scroll",
+                    "approval-deny",
+                ]
+                .map(|id| window.find(id).bounds());
+                assert!(order[0].bottom() < order[1].top(), "{size:?}");
+                assert!(order[1].bottom() < order[2].top(), "{size:?}");
+                assert!(order[1].size.height >= px(20.), "no line of it at {size:?}");
+            });
+        };
+        in_place(&mut ui);
+        ui.act(|window, _| {
+            let card = window.find("input-card").label().map(str::to_owned);
+            let card = card.expect("a name");
+            let (rho, agent) = card.split_once("From the agent:").expect("both parts");
+            assert_eq!(rho.matches(RHO).count(), 1);
+            assert_eq!(agent.trim_start(), prompt);
+        });
+        for _ in 0..100 {
+            ui.act(|window, cx| window.press("pagedown", cx));
+        }
+        ui.wait_until("its end", |window, _, _| {
+            !is_visible(window, "approval-text-more")
+        });
+        let (text, shown) = (
+            ui.bounds_of("approval-text"),
+            ui.bounds_of("approval-text-scroll"),
+        );
+        assert!(text.bottom() <= shown.bottom() + px(1.), "{size:?}");
+        in_place(&mut ui);
+    }
 }
 
 /// A new approval, of a command or a plan, takes the keyboard on its card,

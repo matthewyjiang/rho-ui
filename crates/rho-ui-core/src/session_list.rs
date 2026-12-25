@@ -29,8 +29,9 @@ use std::{
 };
 
 use crate::{
-    Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place,
-    QueuePlace, RunEnd, Runtime, SessionAddress, SessionKey, SessionMark, TurnInstant,
+    visible::visible, Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId,
+    MachineStarter, Place, QueuePlace, RunEnd, Runtime, SessionAddress, SessionControl, SessionKey,
+    SessionMark, TurnInstant,
 };
 
 mod family;
@@ -1903,6 +1904,18 @@ impl SessionList {
     /// Session `id`'s row, if it is listed.
     pub fn row(&self, id: &SessionKey) -> Option<&Row> {
         self.rows.iter().find(|row| row.id == *id)
+    }
+
+    /// The title of the session that `control`, asked on `machine`, acts on,
+    /// if one is listed with a title. One on another machine, whose name there
+    /// needn't be this app's, is found by its ID alone, which no two share.
+    pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
+        let session = control.session.as_ref()?;
+        let far = control.folder.to_string_lossy().starts_with('@');
+        let row = (self.rows.iter())
+            .find(|row| row.id.id == *session && (row.id.machine == *machine) != far)?;
+        let title: &str = row.title.as_ref()?;
+        Some(visible(&plain_title(title.to_owned())))
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live

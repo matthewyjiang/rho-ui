@@ -140,7 +140,7 @@ use crate::{
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
-    input_card::{InputCard, InputCardEvent, Queue, Shape, CARD_MAX_SHARE},
+    input_card::{InputCard, InputCardEvent, Queue, Shape},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
@@ -173,7 +173,7 @@ use crate::{
     triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
-    web_link, window_fit,
+    web_link,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
 };
@@ -1084,6 +1084,7 @@ impl SessionView {
             return;
         };
         self.sync_started_source(cx);
+        self.name_acted_on(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -2960,6 +2961,7 @@ impl SessionView {
             let subscription = cx.subscribe_in(&card, window, Self::on_card_event);
             (card, subscription)
         });
+        self.name_acted_on(cx);
         if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
@@ -2971,6 +2973,18 @@ impl SessionView {
         } else if focused {
             window.focus(&self.focus_target(window, cx), cx);
         }
+    }
+
+    /// Has the card name the session its request acts on, as the sidebar does.
+    fn name_acted_on(&self, cx: &mut Context<'_, Self>) {
+        let (Some((card, _)), Some((sidebar, _))) = (&self.card, &self.session_list) else {
+            return;
+        };
+        let title = card.read(cx).request().control().and_then(|control| {
+            let list = sidebar.read(cx).list();
+            list.title_acted_on(&self.cwd.machine, control)
+        });
+        card.update(cx, |card, cx| card.name_session(title, cx));
     }
 
     /// Moves the keyboard from the card to the composer, leaving the card
@@ -3791,7 +3805,7 @@ impl SessionView {
         let opens = self.focus.is_idle(window, cx)
             || card.read(cx).contains_focus(window, cx)
             || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
-        let shape = if !window_fit::is_low(window) {
+        let shape = if !card.read(cx).is_low(window) {
             Shape::Whole
         } else if self.composer.focus_handle(cx).is_focused(window) {
             Shape::Folded
@@ -3858,7 +3872,7 @@ impl SessionView {
                 .when_some(self.card.as_ref(), |this, (card, _)| {
                     // At most a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
-                    let most = self.height * CARD_MAX_SHARE;
+                    let most = self.height * card.read(cx).most(window);
                     this.child(
                         v_flex()
                             .min_h_0()

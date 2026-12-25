@@ -26,7 +26,9 @@ use rho_protocol::{
     QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection, SessionSecretAsk,
 };
 
-use crate::{daemon::SessionId, options::mode_label};
+use crate::{
+    daemon::SessionId, options::mode_label, session_control::SessionControl, visible::visible,
+};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -451,6 +453,7 @@ pub struct InputRequest {
     id: InputId,
     title: String,
     subject: Option<Subject>,
+    control: Option<SessionControl>,
     description: Option<String>,
     form: Form,
     asker: InputAsker,
@@ -489,6 +492,12 @@ impl InputRequest {
     /// the title; `None` where the title is short enough to say it all.
     pub fn subject(&self) -> Option<&Subject> {
         self.subject.as_ref()
+    }
+
+    /// What an approval does to another session, for a card that shows it in
+    /// place of the title.
+    pub fn control(&self) -> Option<&SessionControl> {
+        self.control.as_ref()
     }
 
     /// More detail, when there is any: why rho asks, or the plan.
@@ -557,11 +566,20 @@ impl InputRequest {
             (None, true) => Holder::Session(None),
             (None, false) => Holder::Person,
         };
-        let mut subject = None;
+        let (mut subject, mut control) = (None, None);
         let (title, description, form) = match request.ask {
             Ask::Approval(ask) => {
                 let title;
-                (title, subject) = approval(ask.operation);
+                control = SessionControl::of(&ask.operation);
+                (title, subject) = match &control {
+                    Some(control) => (control.title(None), None),
+                    None => approval(ask.operation),
+                };
+                // rho's line can quote what the agent wrote.
+                let reason = match control {
+                    Some(_) => visible(&ask.reason),
+                    None => ask.reason,
+                };
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
                 let choices = vec![
                     InputChoice::new(
@@ -584,7 +602,7 @@ impl InputRequest {
                 };
                 (
                     title,
-                    Some(ask.reason).filter(|reason| !reason.is_empty()),
+                    Some(reason).filter(|reason| !reason.is_empty()),
                     Form::Choices {
                         choices,
                         text: Some(text),
@@ -634,6 +652,7 @@ impl InputRequest {
             id: InputId(request.id.0),
             title,
             subject,
+            control,
             description,
             form,
             asker: request.asker,
@@ -792,13 +811,6 @@ fn short_title(operation: &Operation) -> String {
         }
         Operation::Network { url: None } => "Use the network?".to_owned(),
         Operation::LoadSkill { name, .. } => format!("Load the skill {name}?"),
-        Operation::ControlSession {
-            action, workspace, ..
-        } => format!(
-            "Let the agent {} a session in {}?",
-            action.as_str(),
-            workspace.display()
-        ),
         _ => "Allow this?".to_owned(),
     }
 }
@@ -1021,6 +1033,66 @@ mod tests {
                 "source": {"kind": "built_in_tool", "name": "bash"}, "reason": "asks"}));
             assert_eq!(request.title(), title);
             assert_eq!(request.subject().cloned(), subject, "{title}");
+        }
+    }
+
+    /// What is done to another session is said in words for every action, and
+    /// what the agent sends is whole, with nothing in it hidden.
+    #[test]
+    fn an_approval_says_what_it_does_to_a_session_and_shows_what_it_sends() {
+        let named = Some("Port the importer");
+        for (action, name, title, sends, shows) in [
+            (
+                "new",
+                None,
+                "Start a new session in /w?",
+                Some("a\r\n\tb"),
+                Some("a\n\tb"),
+            ),
+            (
+                "prompt",
+                named,
+                "Prompt “Port the importer” in /w?",
+                Some("<!-- c --> [d](https://e)"),
+                Some("<!-- c --> [d](https://e)"),
+            ),
+            (
+                "steer",
+                named,
+                "Steer “Port the importer” in /w?",
+                Some("\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+                Some(r"\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+            ),
+            (
+                "answer",
+                None,
+                "Answer the question of a session in /w?",
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+            ),
+            (
+                "cancel",
+                named,
+                "Stop the turn of “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "archive",
+                None,
+                "Act on a session in /w?",
+                Some("b"),
+                Some("b"),
+            ),
+        ] {
+            let request = ask(&json!({"kind": "approval", "reason": "as agent \u{202e}x",
+                "source": {"kind": "built_in_tool", "name": "sessions"},
+                "operation": {"kind": "control_session", "action": action, "session": "s",
+                    "workspace": "/w", "text": sends}}));
+            let control = request.control().expect("it acts on a session");
+            assert_eq!(control.title(name), title);
+            assert_eq!(control.text.as_deref(), shows, "{title}");
+            assert_eq!(request.description(), Some(r"as agent \u{202e}x"));
         }
     }
 
