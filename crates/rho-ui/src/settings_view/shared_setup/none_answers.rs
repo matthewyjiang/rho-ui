@@ -46,19 +46,16 @@ impl NoneAnswers {
             return None;
         }
         let mut groups: Vec<(Away, Vec<SharedString>)> = Vec::new();
-        for machine in syncing {
+        let known = syncing.iter().map(|machine| {
             let away = Away::of(machine, overview, setup, machines, cx);
-            let name = SharedString::from(&machine.name);
+            (away, SharedString::from(&machine.name))
+        });
+        let unread = names_unread(setup, overview, |id| !syncs(overview, id));
+        let unread = unread.into_iter().map(|name| (Away::Reading, name));
+        for (away, name) in known.chain(unread) {
             match groups.iter_mut().find(|(known, _)| *known == away) {
                 Some((_, names)) => names.push(name),
                 None => groups.push((away, vec![name])),
-            }
-        }
-        let unread = names_unread(setup, overview, |id| !syncs(overview, id));
-        if !unread.is_empty() {
-            match groups.iter_mut().find(|(away, _)| *away == Away::Reading) {
-                Some((_, names)) => names.extend(unread),
-                None => groups.push((Away::Reading, unread)),
             }
         }
         Some(Self(groups))
@@ -69,16 +66,17 @@ impl NoneAnswers {
         let said = self.0.iter().map(|(away, names)| {
             let sync = if names.len() == 1 { "syncs" } else { "sync" };
             match (away.said_of(names), away) {
-                (Some(said), _) => format!("{said} and still {sync}"),
+                (Some(said), _) => format!("{said} and still {sync}."),
                 // It may have stopped since another said that it syncs.
                 (None, Away::Reading) => format!("{}: Reading…", listed(names)),
                 (None, Away::Unread(Some(why))) => {
-                    format!("{} still {sync}: {why}", listed(names))
+                    format!("{} still {sync}: {why}.", listed(names))
                 }
-                (None, _) => format!("{} still {sync}", listed(names)),
+                (None, _) => format!("{} still {sync}.", listed(names)),
             }
         });
-        said.collect::<Vec<_>>().join(". ").replace("…. ", "… ")
+        let said = said.collect::<Vec<_>>().join(" ");
+        said.strip_suffix('.').unwrap_or(&said).to_owned()
     }
 
     /// Why the switch can't stop them now.

@@ -146,8 +146,8 @@ pub(crate) struct SharedSetup {
     run: Option<Run>,
     leftovers: Vec<Leftover>,
     unfinished: Vec<Unfinished>,
-    /// The machines the last sync was for, until each has said whether it
-    /// syncs now.
+    /// The machines that may sync since the last sync, until each has said
+    /// so: those that did before, and those it started or may have started.
     joining: BTreeSet<MachineId>,
     task: Task<()>,
     _subscriptions: [Subscription; 2],
@@ -349,17 +349,16 @@ impl SharedSetup {
         forget_lost(&mut self.leftovers, |id| !may_sync || !lists(&overview, id));
         let may_still = overview.without_stopped();
         let unread = may_still.only(|machine| !matches!(machine.reach, Reach::Read(_)));
+        let unsynced = overview.only(
+            |machine| !matches!(&machine.reach, Reach::Read(reading) if reading.is_syncing()),
+        );
         self.leftovers.retain(|left| match left {
             Leftover::StillSyncing { machine, .. } => lists(&may_still, machine),
             Leftover::NoAnswer { machine, .. } => lists(&unread, machine),
             Leftover::SyncUnfinished {
                 over_with: Some(joining),
                 ..
-            } => {
-                let syncs = |machine: &Machine| matches!(&machine.reach, Reach::Read(reading) if reading.is_syncing());
-                let mut machines = overview.machines().iter();
-                machines.any(|machine| joining.contains(&machine.id) && !syncs(machine))
-            }
+            } => joining.iter().any(|id| lists(&unsynced, id)),
             _ => true,
         });
     }
@@ -442,8 +441,8 @@ impl SharedSetup {
         held.is_some_and(|held| held.reach == Reach::Loading)
     }
 
-    /// Whether the last sync was for `machine`, which hasn't said yet if it
-    /// syncs now.
+    /// Whether `machine` may sync since the last sync, and hasn't said yet if
+    /// it does.
     pub(crate) fn is_joining(&self, machine: &MachineId) -> bool {
         self.joining.contains(machine)
     }
@@ -636,12 +635,8 @@ impl SharedSetup {
                 }
                 this.leftovers.extend(partly_restored(&stopped, &overview));
                 for (machine, undo, stopped) in stopped {
-                    // One that had stopped already is done, unless it was to
-                    // restore too.
-                    if undo || stopped != Ok(Stopped::Before) {
-                        let asked = if undo { Late::Restore } else { Late::Stop };
-                        this.leftovers.extend(leftover(machine, asked, stopped));
-                    }
+                    let asked = if undo { Late::Restore } else { Late::Stop };
+                    this.leftovers.extend(leftover(machine, asked, stopped));
                 }
                 this.finish(cx);
             });
@@ -811,18 +806,19 @@ fn leftover(
             machine,
             may_still: Some(asked),
         }),
-        // Refused, so it put nothing back, whether or not it syncs.
-        Ok(Stopped::Unknown) if asked == Late::Restore => Some(Leftover::StoppedBefore { machine }),
-        Ok(Stopped::Unknown) => Some(Leftover::NoAnswer {
-            machine,
-            may_still: None,
-        }),
-        Ok(Stopped::Before) => Some(Leftover::StoppedBefore { machine }),
-        Ok(Stopped::Now { .. }) => None,
         Err(error) => Some(Leftover::StillSyncing {
             machine,
             why: plain(&error.to_string()).into(),
         }),
+        // Refused, so it put nothing back, whether or not it syncs.
+        Ok(Stopped::Before | Stopped::Unknown) if asked == Late::Restore => {
+            Some(Leftover::StoppedBefore { machine })
+        }
+        Ok(Stopped::Unknown) => Some(Leftover::NoAnswer {
+            machine,
+            may_still: None,
+        }),
+        Ok(Stopped::Now { .. } | Stopped::Before) => None,
     }
 }
 

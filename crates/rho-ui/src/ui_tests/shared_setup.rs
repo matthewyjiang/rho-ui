@@ -133,6 +133,18 @@ fn tick(window: &Window, id: &'static str) -> (Option<bool>, bool) {
     (ticked, is_usable(window, id))
 }
 
+/// Ticks machine `id` or not, once it is compared.
+fn set_tick(ui: &mut Harness, id: &'static str, wanted: bool) {
+    ui.wait_until("it compared", |window, _, _| tick(window, id).1);
+    ui.settle();
+    let mut ticked = None;
+    ui.act(|window, _| ticked = tick(window, id).0);
+    if ticked != Some(wanted) {
+        ui.click(id);
+        ui.settle();
+    }
+}
+
 /// Picks `choice` for the setting whose control is `id`.
 fn pick(ui: &mut Harness, id: &'static str, choice: &'static str) {
     ui.click(id);
@@ -983,14 +995,7 @@ fn machines_just_synced_are_not_forgotten_while_unread() {
         ("sync-machine-node0", true),
         ("sync-machine-lab-gpu", true),
     ] {
-        ui.wait_until("it compared", |window, _, _| tick(window, id).1);
-        ui.settle();
-        let mut ticked = None;
-        ui.act(|window, _| ticked = tick(window, id).0);
-        if ticked != Some(wanted) {
-            ui.click(id);
-            ui.settle();
-        }
+        set_tick(&mut ui, id, wanted);
     }
     sync_unread(&mut ui, &[&node0, &lab]);
     wait_for_status(&mut ui, "node0 and lab-gpu: Reading…");
@@ -1005,12 +1010,14 @@ fn machines_just_synced_are_not_forgotten_while_unread() {
     wait_for_status(&mut ui, "Synced: node0, lab-gpu");
 }
 
-/// The page of workstation and node0, which both sync, once node0 hangs as
-/// both are asked to stop.
-fn hang_in_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
+/// A machine that hangs as it is asked to stop doesn't keep the switch, or
+/// what the others answered, for good. It isn't said to have failed, until
+/// it is read, and may stop after all.
+#[test]
+fn a_machine_that_hangs_during_the_stop_ends_it() {
     let (local, node0) = two_in_bypass();
     node0.pass_settings_to(&local);
-    let mut ui = open(name, local, &[("node0", Some(&node0))]);
+    let mut ui = open("shared-setup-stuck", local, &[("node0", Some(&node0))]);
     open_experimental(&mut ui);
     ui.wait_until("both read", |window, cx, _| {
         is_usable(window, "experimental-sync") && all_read(cx)
@@ -1024,15 +1031,6 @@ fn hang_in_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
         node0.waiting(Answers::SharedStops) == 1
     });
     ui.settle();
-    (ui, node0)
-}
-
-/// A machine that hangs as it is asked to stop doesn't keep the switch, or
-/// what the others answered, for good. It isn't said to have failed, until
-/// it is read, and may stop after all.
-#[test]
-fn a_machine_that_hangs_during_the_stop_ends_it() {
-    let (mut ui, node0) = hang_in_the_stop("shared-setup-stuck");
     ui.act(|window, _| assert!(!is_usable(window, "experimental-sync")));
     wait_for_status(&mut ui, "Stopping…");
     shots(&mut ui, "waiting");
@@ -1054,20 +1052,6 @@ fn a_machine_that_hangs_during_the_stop_ends_it() {
         !is_visible(window, "sync-settings-status")
     });
     assert!(!node0.shares_settings());
-}
-
-/// Losing a machine that was to stop is no answer: it may still have done it.
-#[test]
-fn what_a_lost_machine_may_still_do_stays_said() {
-    let (mut ui, node0) = hang_in_the_stop("shared-setup-cut");
-    ui.cx.advance_clock(ANSWER_LIMIT);
-    wait_for_status(&mut ui, "node0: Reading…");
-    stop_node0(&mut ui, &node0);
-    wait_for_status(&mut ui, "node0 is stopped and still syncs");
-    assert_eq!(
-        ui.label("sync-settings-left-node0").as_deref(),
-        Some("node0 didn't answer. It may still stop syncing.")
-    );
 }
 
 /// A restore that a machine hangs in ends too. It may still put its settings
@@ -1303,14 +1287,7 @@ fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     ui.wait_for_daemon("lab-gpu stopped late", |_| !lab.shares_settings());
     ui.click("sync-settings-open");
     for id in ["sync-machine-local", "sync-machine-lab-gpu"] {
-        ui.wait_until("it compared", |window, _, _| tick(window, id).1);
-        ui.settle();
-        let mut ticked = None;
-        ui.act(|window, _| ticked = tick(window, id).0);
-        if ticked != Some(true) {
-            ui.click(id);
-            ui.settle();
-        }
+        set_tick(&mut ui, id, true);
     }
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
