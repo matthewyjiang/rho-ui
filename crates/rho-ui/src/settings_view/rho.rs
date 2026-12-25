@@ -943,8 +943,8 @@ fn reset_button(
     Button::new(SharedString::from(format!("setting-{}-reset", setting.key)))
         .outline()
         .small()
-        .label("Reset")
-        .accessibility_label(format!("Reset {label}"))
+        .label("Reset…")
+        .accessibility_label(format!("Reset {label}…"))
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
                 this.offer_reset(label.clone(), setting.clone(), window, cx);

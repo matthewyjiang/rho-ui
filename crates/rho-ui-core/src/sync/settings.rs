@@ -147,9 +147,11 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     if from == to {
         return None;
     }
-    // Neither person chose a number, and copying one would.
-    let is_automatic = target.settings.can_be_automatic(key) && !target.settings.is_set(key);
-    if is_automatic && !source.settings.is_set(key) {
+    // Rho chose both, and copying one would pin it.
+    let sides = [&source.settings, &target.settings];
+    if sides.iter().any(|side| side.can_be_automatic(key))
+        && !sides.iter().any(|side| side.is_set(key))
+    {
         return None;
     }
     let after = Held {

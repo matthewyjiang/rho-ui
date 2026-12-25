@@ -13,7 +13,7 @@ Rho UI keeps two kinds of settings:
 
 Rho's own settings, as each machine's daemon describes them. Depending on the setting, a change applies at once, from the next turn, or to new sessions only; a setting that waits for Rho to restart says so. While `config.toml` doesn't load, Rho keeps the last values that did, and the page shows why. If `config.toml` changed elsewhere since the page read it, Rho refuses the write and the setting says so. Text you typed stays in its box: <kbd>Enter</kbd> tries again, and <kbd>Escape</kbd> drops it. A change made as a machine's connection drops may not be saved: Rho UI says which.
 
-While both compaction percentages are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. **Reset** both to go back.
+While both compaction percentages are **Automatic**, they follow the context window of each session's model. Once you set one, both are fixed for every model, and Rho works out the other. Reset both to go back.
 
 A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 

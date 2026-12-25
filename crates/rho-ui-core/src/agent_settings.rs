@@ -35,7 +35,8 @@ pub struct AgentSettings {
     schema: ConfigSchema,
     /// The number settings that also take no cap.
     unlimited: Vec<SettingKey>,
-    /// The settings Rho chooses the value of while they are unset.
+    /// The settings Rho chooses the value of while they are all unset. They
+    /// go together: it has named only the two compaction percentages.
     automatic: Vec<SettingKey>,
     /// Whether what Rho leaves the unset ones of `automatic` at isn't known:
     /// one was changed here since it said so, or these are several machines'.
@@ -266,11 +267,11 @@ impl AgentSettings {
         self.automatic.contains(key)
     }
 
-    /// How setting `key` reads while it has no [`Self::value`].
+    /// How setting `key` reads with nothing in its box: while it has no
+    /// [`Self::value`], or once a person emptied it, which resets it.
     pub fn unset_text(&self, key: &SettingKey) -> &'static str {
-        // Rho says itself what it chose while others are set.
         unset_text(key, &self.automatic, |other| {
-            self.guesses && self.is_set(other)
+            other != key && self.is_set(other)
         })
     }
 
@@ -416,5 +417,10 @@ mod tests {
         assert_eq!(reads(&settings), ["Automatic", "Automatic"]);
         settings.change(&set(target, 6));
         assert_eq!(reads(&settings), ["Not set", "6"]);
+        // What emptying the box of each leaves it at.
+        assert_eq!(
+            keys.each_ref().map(|key| settings.unset_text(key)),
+            ["Not set", "Automatic"]
+        );
     }
 }
