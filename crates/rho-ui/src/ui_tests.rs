@@ -557,6 +557,7 @@ impl Harness {
                     daemon: target.clone(),
                 }),
             },
+            connecting: None,
             remote: fake_remote(
                 keychain.clone(),
                 bridge_clock,

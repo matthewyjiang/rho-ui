@@ -97,12 +97,19 @@ esac
         # The server may be starting the old one, which can't be written to then.
         os.replace(new, self.rho)
 
+    def _runs(self, command):
+        return (self.home / "rho-runs").read_text().splitlines().count(command)
+
+    def starts(self):
+        """How many times the daemon was to be started, once a connect."""
+        return self._runs("daemon start --json")
+
     @contextlib.contextmanager
     def daemon_lost(self):
         """Nobody new finds the daemon meanwhile, as while it restarts. Gives
         how many times it was asked for."""
         def asked():
-            return (self.home / "rho-runs").read_text().splitlines().count("daemon status --json")
+            return self._runs("daemon status --json")
 
         before, mark = asked(), self.home / "daemon-lost"
         mark.touch()

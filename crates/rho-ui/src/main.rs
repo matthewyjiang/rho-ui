@@ -649,6 +649,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<LaunchConfig, St
             }),
             daemon,
         },
+        connecting: None,
         remote: Rc::new(|remote: &RemoteMachine| Some(remote.targets(&Keychain::Os))),
         keychain: Keychain::Os,
         notifier: Notifier::System,

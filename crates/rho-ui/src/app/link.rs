@@ -31,12 +31,12 @@ use super::{pump, RhoApp};
 use crate::machines::{Down, Hold, MachineId, MachineStatus};
 use crate::session_view::Link;
 
+/// What connecting to a daemon came to.
+pub(crate) type Connected = Result<(Daemon, DaemonEvents), DaemonError>;
+
 /// Connects to `target`'s daemon, starting one if none runs as `start`
 /// says.
-pub(super) async fn connect(
-    target: DaemonTarget,
-    start: Start,
-) -> Result<(Daemon, DaemonEvents), DaemonError> {
+pub(super) async fn connect(target: DaemonTarget, start: Start) -> Connected {
     match start {
         Start::IfNone => Daemon::connect(target).await,
         Start::Never => Daemon::connect_running(target).await,

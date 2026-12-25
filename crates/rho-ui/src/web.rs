@@ -40,7 +40,7 @@ use gpui_kit::{App, AsyncApp};
 use js_sys::Uint8Array;
 use rho_ui_core::{
     server::{wire::StateWrite, SharedNews},
-    DaemonTarget, RhoInstall, ServerTarget,
+    Daemon, DaemonTarget, RhoInstall, ServerTarget,
 };
 use wasm_bindgen::{closure::Closure, JsCast as _};
 use wasm_bindgen_futures::JsFuture;
@@ -109,7 +109,8 @@ pub(crate) fn svg_font(path: &str) -> Option<Cow<'static, [u8]>> {
 }
 
 /// Starts the web build: loads the fonts, then opens the window on the
-/// page's canvas, with the server's machine as this machine.
+/// page's canvas, with the server's machine as this machine, which it
+/// connects to meanwhile.
 pub(crate) fn main() {
     gpui_kit::platform::web_init();
     // For the page's report when rho-ui stops working (`web/index.html`).
@@ -134,6 +135,11 @@ pub(crate) fn main() {
     let notifier = Notifier::Page(PageNotifier::new(&token));
     let server = ServerTarget::new(origin, token, env!("CARGO_PKG_VERSION"));
     reload_on_new_token(&window);
+    // Now, as neither the graphics, the fonts nor the settings have a part in
+    // it. Dropped with `launch` if the graphics fail, which ends it.
+    let (connect, connecting) =
+        Daemon::connect(DaemonTarget::Server(server.clone())).remote_handle();
+    wasm_bindgen_futures::spawn_local(connect);
     let launch = LaunchConfig {
         plain: true,
         tab: Some(tab),
@@ -142,6 +148,7 @@ pub(crate) fn main() {
             daemon: DaemonTarget::Server(server.clone()),
             rho: Some(RhoInstall::Server(server.clone())),
         },
+        connecting: Some(connecting),
         remote: {
             let server = server.clone();
             Rc::new(move |remote: &RemoteMachine| remote.server_targets(&server))

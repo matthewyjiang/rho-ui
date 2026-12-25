@@ -254,6 +254,57 @@ def test_the_fonts_are_asked_for_at_once(page):
     page.wait("the page to open", lambda: page.find("toggle-sidebar"))
 
 
+def reload_without_fonts(page):
+    """Loads the page again, and holds back its fonts, which the app waits for
+    to ask for its settings and open. Gives the sockets to Rho that answered,
+    and what lets the fonts through."""
+    held, answered = [], []
+
+    def heard(socket):
+        if "/socket?" in socket.url:
+            socket.once("framereceived", lambda _: answered.append(socket))
+
+    page.tab.on("websocket", heard)
+    page.context.route("**/fonts/*", held.append)
+    page.tab.reload()
+    page.wait("the fonts to be asked for", lambda: len(held) == 9)
+    return answered, lambda: [font.continue_() for font in held]
+
+
+def test_the_page_connects_once_while_it_starts(page, machine):
+    """Else a slow start holds the connection up, or the app leaves the one
+    begun early unused and makes another."""
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    before = machine.starts()
+    answered, let_through = reload_without_fonts(page)
+    page.wait("Rho's answer, with no fonts yet", lambda: answered)
+    let_through()
+    page.wait("the sessions again", lambda: page.find("session-local-tally"))
+    assert len(answered) == 1
+    assert machine.starts() == before + 1
+
+
+def test_a_connection_lost_before_the_app_opens_is_made_again(network, page):
+    page.open(network.url)
+    answered, let_through = reload_without_fonts(page)
+    page.wait("Rho's answer", lambda: answered)
+    with network.lost():
+        pass
+    let_through()
+    page.wait("the sessions again", lambda: page.find("session-local-tally"))
+    assert len(answered) == 2
+
+
+def test_a_connect_that_failed_before_the_app_opens_is_tried_again(page, machine):
+    page.wait("the sessions", lambda: page.find("session-local-tally"))
+    with machine.daemon_lost() as times_asked:
+        _, let_through = reload_without_fonts(page)
+        page.wait("the connect to fail", times_asked)
+        let_through()
+        page.wait("a try of the app's own", lambda: times_asked() > 1)
+    page.wait("the sessions again", lambda: page.find("session-local-tally"))
+
+
 @on_each_computer
 def test_a_file_is_edited_and_saved(page, machine):
     file = machine.folder / "notes.txt"
