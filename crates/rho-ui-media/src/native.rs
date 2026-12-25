@@ -46,6 +46,7 @@ struct Pictures {
     config: Packet,
     sps: Packet,
     pps: Packet,
+    full_range: bool,
     host: Host,
 }
 
@@ -138,6 +139,7 @@ impl<'a> Decoder<'a> {
             config: Packet::new(movie.avcc.record),
             sps: Packet::new(movie.avcc.sps),
             pps: Packet::new(movie.avcc.pps),
+            full_range: movie.avcc.colors.full(),
             host: job.host(),
         };
         let mut output = OutputError::default();
