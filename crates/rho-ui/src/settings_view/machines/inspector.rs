@@ -18,7 +18,7 @@ use gpui_kit::component::{
     h_flex,
     input::{Input, InputGroup, InputGroupAddon, InputGroupButton, InputState},
     popover::{Popover, PopoverState},
-    v_flex, ActiveTheme as _, Icon, Selectable as _, Sizable as _, Size,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _, Size,
 };
 use gpui_kit::{
     div, rems, Anchor, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _,
@@ -26,7 +26,7 @@ use gpui_kit::{
     Window,
 };
 
-use rho_ui_core::SshFailure;
+use rho_ui_core::{KeyThere, SshFailure};
 
 use super::rows::{section, Row};
 use super::{
@@ -117,15 +117,27 @@ impl SettingsView {
         )
         .into_any_element();
         let remove = (!id.is_local()).then(|| {
-            let remove_id = id.clone();
+            let (remove_id, machines) = (id.clone(), self.machine_list.clone());
+            let label = list::spoken_label(id, cx);
+            let removing = machines::token::is_removing(id, cx);
+            let (shown, said) = if removing {
+                ("Removing…", format!("Removing {label}…"))
+            } else {
+                ("Remove machine…", format!("Remove {label}"))
+            };
             h_flex()
                 .child(
                     Button::new(SharedString::from(format!("remove-machine-{id}")))
                         .outline()
                         .danger()
-                        .label("Remove machine…")
-                        .accessibility_label(format!("Remove {}", list::spoken_label(id, cx)))
-                        .on_click(move |_, window, cx| confirm_removal(&remove_id, window, cx)),
+                        .label(shown)
+                        .accessibility_label(said)
+                        .disabled(removing)
+                        .on_click(move |_, window, cx| {
+                            let status = machines.read(cx).status(&remove_id);
+                            let key = machines::key_after_removal(status);
+                            confirm_removal(&remove_id, key, window, cx);
+                        }),
                 )
                 .into_any_element()
         });
@@ -321,9 +333,9 @@ impl SettingsView {
     }
 }
 
-/// Asks before removing machine `id`, saying what goes with it; Remove
-/// does it.
-fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
+/// Asks before removing machine `id`, saying what goes with it, and if its
+/// `key` stays there, that; Remove does it.
+fn confirm_removal(id: &MachineId, key: KeyThere, window: &mut Window, cx: &mut App) {
     let bridge = is_bridge(id, cx);
     let lost = if bridge {
         "its settings, projects, drafts, unsaved file edits and pairing, and closes its \
@@ -331,16 +343,21 @@ fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
     } else {
         "its settings, projects, drafts and unsaved file edits, and closes its terminals"
     };
+    let label = list::spoken_label(id, cx);
+    let mut consequence = format!("Rho UI forgets {lost}. Its sessions stay on the machine.");
+    if bridge && key == KeyThere::Stays {
+        consequence = format!("{consequence} {}", machines::key_stays(&label));
+    }
     let id = id.clone();
     Confirmation {
         icon: Lucide::Trash,
         stakes: Stakes::Loss,
-        title: format!("Remove {}?", list::spoken_label(&id, cx)).into(),
-        consequence: format!("Rho UI forgets {lost}. Its sessions stay on the machine.").into(),
+        title: format!("Remove {label}?").into(),
+        consequence: consequence.into(),
         confirm: "Remove".into(),
     }
-    .ask(window, cx, move |window, cx| {
-        remove_machine(&id, window, cx);
+    .ask(window, cx, move |_, cx| {
+        remove_machine(&id, key, cx);
     });
 }
 

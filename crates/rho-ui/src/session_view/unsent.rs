@@ -1,11 +1,14 @@
-//! What the user typed in the session and hasn't sent, which the app keeps
-//! across runs ([`crate::unsent`]), and what a restart of rho-ui would cut
+//! What the user typed or entered in the session and hasn't sent, which the
+//! app keeps across runs ([`crate::unsent`]), and what a restart of rho-ui would cut
 //! short in it.
 
 use super::{Outgoing, SessionView};
-use crate::{unsent::Message, updates::Hold};
+use crate::{
+    unsent::{KeptSession, Message},
+    updates::Hold,
+};
 use gpui_kit::{App, Context, Window};
-use rho_ui_core::Prompt;
+use rho_ui_core::{surface::Entered, Prompt};
 
 impl SessionView {
     /// The message to keep: one that left the composer and waits here to
@@ -39,6 +42,11 @@ impl SessionView {
             .reduce(Message::then)
     }
 
+    /// What the user entered on the session's surfaces and hasn't sent.
+    pub(crate) fn unsent_inputs(&self) -> Vec<Entered> {
+        self.surfaces.unsent()
+    }
+
     /// Whether files are attached to the message it opens with, which waits
     /// for the session to load.
     pub(crate) fn opens_with_files(&self) -> bool {
@@ -51,15 +59,20 @@ impl SessionView {
         self.prompted
     }
 
-    /// Puts back what an earlier run kept in the composer.
+    /// Puts back what an earlier run kept, in the composer and on the
+    /// surfaces, once those are there.
     pub(crate) fn put_back(
         &mut self,
-        message: Message,
+        kept: KeptSession,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        self.composer
-            .update(cx, |composer, cx| composer.put_back(message, window, cx));
+        let KeptSession { message, inputs } = kept;
+        self.surfaces.put_back(inputs);
+        if message != Message::default() {
+            self.composer
+                .update(cx, |composer, cx| composer.put_back(message, window, cx));
+        }
     }
 
     /// What rho-ui's restart into its update waits for here: an upload, a

@@ -740,6 +740,8 @@ fn open_app(
     // slow the tests that time animations.
     pele::start();
     settings.apply(cx);
+    #[cfg(not(target_family = "wasm"))]
+    settings::follow(cx);
     let options = window_options(cx);
     #[cfg(not(target_family = "wasm"))]
     let (options, geometry) = window_geometry::restore(options, db, cx);

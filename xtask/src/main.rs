@@ -351,7 +351,7 @@ fn web(profile: Profile) -> Result<()> {
         .remove_name_section(profile == Profile::Release)
         .generate(&out)
         .with_context(|| format!("wasm-bindgen couldn't make glue for {}", wasm.display()))?;
-    fs::write(out.join("index.html"), page()?).context("couldn't write the page")?;
+    fs::write(out.join("index.html"), page(&[])?).context("couldn't write the page")?;
     fonts(&out.join("fonts"))?;
     let web = match profile {
         Profile::Release | Profile::Dev => "",
@@ -364,16 +364,21 @@ fn web(profile: Profile) -> Result<()> {
     Ok(())
 }
 
-/// The page, with the icon it links to inside it.
-fn page() -> Result<String> {
+/// The page, with the icon it links to inside it, and the names of the packed
+/// wasm's `pieces`.
+fn page(pieces: &[String]) -> Result<String> {
     const ICON: &str = "assets/icon-small.svg";
+    const PIECES: &str = "const pieces = [];";
     let page = fs::read_to_string(root().join("crates/rho-ui/web/index.html"))
         .context("couldn't read the page")?;
     let icon =
         fs::read_to_string(root().join(ICON)).with_context(|| format!("couldn't read {ICON}"))?;
     let link = format!("../../../{ICON}");
     ensure!(page.contains(&link), "the page doesn't link to {link}");
-    Ok(page.replace(&link, &svg_url(&icon)))
+    ensure!(page.contains(PIECES), "the page has no `{PIECES}`");
+    Ok(page
+        .replace(&link, &svg_url(&icon))
+        .replace(PIECES, &format!("const pieces = {pieces:?};")))
 }
 
 /// `svg` as a `data:` URL that fits in a double-quoted attribute.
@@ -422,8 +427,19 @@ fn dist_web() -> Result<()> {
     if gz.exists() {
         fs::remove_dir_all(&gz)?;
     }
-    gzip_tree(&root().join("target/web"), &gz)
+    gzip_tree(&root().join("target/web"), &gz)?;
+    let packed = usize::try_from(fs::metadata(gz.join("rho-ui_bg.wasm"))?.len())?;
+    let pieces: Vec<_> = (0..packed)
+        .step_by(PIECE)
+        .map(|from| format!("{from}-{}", from + PIECE))
+        .collect();
+    gzip(page(&pieces)?.as_bytes(), &gz.join("index.html"))
 }
+
+/// `WebKit`'s cache takes no file over an eighth of its capacity
+/// (`NetworkResourceLoader.cpp`), which in an app that embeds `WebKit` is
+/// 75 MiB at most (`CacheModel.cpp`), so 9.4 MiB with its headers.
+const PIECE: usize = 8 << 20;
 
 /// Builds a release `rho-ui` with the web build in it, gzipped into
 /// `target/web-gz`, which its `web` feature builds in. Without `rho-ui
@@ -455,14 +471,17 @@ fn gzip_tree(from: &Path, to: &Path) -> Result<()> {
         if entry.file_type()?.is_dir() {
             gzip_tree(&source, &target)?;
         } else {
-            let mut gz = flate2::write::GzEncoder::new(
-                fs::File::create(&target)?,
-                flate2::Compression::best(),
-            );
-            gz.write_all(&fs::read(&source)?)?;
-            gz.finish()?;
+            gzip(&fs::read(&source)?, &target)?;
         }
     }
+    Ok(())
+}
+
+fn gzip(bytes: &[u8], target: &Path) -> Result<()> {
+    let mut gz =
+        flate2::write::GzEncoder::new(fs::File::create(target)?, flate2::Compression::best());
+    gz.write_all(bytes)?;
+    gz.finish()?;
     Ok(())
 }
 

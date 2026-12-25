@@ -1,17 +1,22 @@
 //! Settings kept the same on several machines, against fake daemons that
 //! follow the rules of rho's own store.
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
-        FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
+        Answers, FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
     },
     shared_setup::{
         sync, use_on, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges, Left,
-        Machine, Moved, NotSynced, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped,
-        Trouble, Wanted,
+        Machine, Moved, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped, Trouble,
+        Wanted, WhyNot,
     },
-    Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
+    Daemon, DaemonError, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
 use smol::block_on;
 
@@ -179,6 +184,50 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
 
         first.pass_settings_to(&mac);
         assert!(!mac.shares_settings());
+    });
+}
+
+/// `daemon`, which gives up at once each answer it asks for while `gives_up`
+/// says so, and else none.
+fn impatient(daemon: &Daemon, gives_up: &Arc<AtomicBool>) -> Daemon {
+    let gives_up = Arc::clone(gives_up);
+    daemon.answering_within(move || {
+        let waits = !gives_up.load(Ordering::Relaxed);
+        async move {
+            if waits {
+                std::future::pending::<()>().await;
+            }
+        }
+    })
+}
+
+/// Once a machine left one call of a run unanswered it is asked nothing
+/// more, though it would answer again, but to stop.
+#[test]
+fn a_machine_that_missed_an_answer_is_only_asked_to_stop() {
+    block_on(async {
+        let fake = fake();
+        let daemon = connect(&fake).await;
+        let gives_up = Arc::new(AtomicBool::new(true));
+        let limited = impatient(&daemon, &gives_up);
+        fake.hold(Answers::SharedReads);
+        assert_eq!(
+            limited.shared_setup().await.err(),
+            Some(DaemonError::NoAnswer)
+        );
+        assert!(limited.missed_answer() && !daemon.missed_answer());
+
+        gives_up.store(false, Ordering::Relaxed);
+        fake.release(Answers::SharedReads);
+        let started = limited.start_sharing().await;
+        assert_eq!(started, Err(DaemonError::NoAnswer));
+        assert!(!fake.shares_settings());
+
+        daemon.start_sharing().await.expect("it starts");
+        let all = Overview::new(vec![read("node0", &daemon).await]);
+        let (_, params) = all.stops(&[]).swap_remove(0);
+        let stopped = limited.stop_sharing(&params).await;
+        assert_eq!(stopped, Ok(Stopped::Now { kept: Vec::new() }));
     });
 }
 
@@ -366,7 +415,8 @@ fn a_change_after_the_question_is_asked_about_again() {
                 None => second.break_file_on_start(),
             }
             let synced = sync(&fleet.machines, &fleet.daemons, &agreed).await;
-            assert_eq!(synced, Err(NotSynced::Changed), "{answer:?}, {now:?}");
+            let why = synced.map_err(|not| not.why);
+            assert_eq!(why, Err(WhyNot::Changed), "{answer:?}, {now:?}");
             assert!(!first.shares_settings() && !second.shares_settings());
             assert_eq!(
                 second.agent_setting(COMPACT_THRESHOLD),
@@ -374,6 +424,53 @@ fn a_change_after_the_question_is_asked_about_again() {
             );
         });
     }
+}
+
+/// A machine lost as it was asked to start may sync all the same, and is
+/// named; the one that did start is stopped again, and isn't.
+#[test]
+fn a_machine_lost_as_it_starts_may_sync() {
+    block_on(async {
+        let (first, second) = (fake(), fake());
+        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        let agreed = Comparison::new(&fleet.read().await);
+        second.hold(Answers::SharedStarts);
+        let lost = async {
+            while second.waiting(Answers::SharedStarts) == 0 {
+                smol::future::yield_now().await;
+            }
+            second.stop();
+        };
+        let synced = sync(&fleet.machines, &fleet.daemons, &agreed);
+        let (synced, ()) = smol::future::zip(synced, lost).await;
+        let unanswered = synced.map_err(|not| not.unanswered);
+        assert_eq!(unanswered, Err(vec![MachineId::remote("node0")]));
+        assert!(!first.shares_settings());
+    });
+}
+
+/// Only the machine that didn't answer a change is said not to have: the
+/// others just lack what it was to pass on.
+#[test]
+fn a_change_left_unanswered_is_pending_on_the_others() {
+    block_on(async {
+        let (first, second) = (fake(), fake());
+        let fleet = Fleet::new([("workstation", &first), ("node0", &second)]).await;
+        fleet.sync(COMPACT_THRESHOLD, Answer::KeepSeparate).await;
+        let seen = fleet.read().await;
+        let mut daemons = fleet.daemons.clone();
+        for (id, daemon) in &mut daemons {
+            let gives_up = Arc::new(AtomicBool::new(*id == MachineId::remote("workstation")));
+            *daemon = impatient(daemon, &gives_up);
+        }
+        first.hold(Answers::SharedWrites);
+        let change = wanted(&seen, COMPACT_THRESHOLD, threshold(70), &[0, 1]);
+        let settled = use_on(&seen, &daemons, &change).await;
+        let left: Vec<_> = settled.into_iter().map(|settled| settled.left).collect();
+        let unanswered = Left::Refused(Refusal::Failed(DaemonError::NoAnswer));
+        let lacks_it = Left::Pending(Pending::NotThere);
+        assert_eq!(left, [Some(unanswered), Some(lacks_it)]);
+    });
 }
 
 /// A machine that joins a value already shared, and is to stay separate,

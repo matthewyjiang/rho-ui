@@ -5,6 +5,8 @@
 //! for Kit's trait, and a context menu's builder calls [`fit`].
 //! A popover goes through [`fit_popover`].
 
+use std::rc::Rc;
+
 use gpui_kit::component::{
     button::Button,
     menu::{self, PopupMenu},
@@ -90,8 +92,22 @@ pub(crate) trait DropdownMenu: menu::DropdownMenu {
         anchor: Anchor,
         build: impl Fn(PopupMenu, &mut Window, &mut Context<'_, PopupMenu>) -> PopupMenu + 'static,
     ) -> impl IntoElement {
+        let build = Rc::new(build);
         menu::DropdownMenu::dropdown_menu_with_anchor(self, anchor, move |menu, window, cx| {
-            build(fit(menu, window), window, cx)
+            let (first, build) = (Rc::clone(&build), Rc::clone(&build));
+            let mut height = window.viewport_size().height;
+            // Kit makes a menu once, as it opens, for the page of then.
+            cx.observe_window_bounds(window, move |menu, window, cx| {
+                let now = window.viewport_size().height;
+                if now < height && Room::of(window) == Room::Page {
+                    height = now;
+                    menu.rebuild(window, cx, |menu, window, cx| {
+                        build(fit(menu, window), window, cx)
+                    });
+                }
+            })
+            .detach();
+            first(fit(menu, window), window, cx)
         })
     }
 }

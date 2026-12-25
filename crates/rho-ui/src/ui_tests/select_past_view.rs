@@ -477,7 +477,8 @@ fn a_selection_out_of_view_outlasts_a_growing_reply() {
     finish(&mut ui, &reply);
     assert_eq!(copied(&mut ui), selected);
 
-    // A word picked by a double click stays too, with its button.
+    // A word picked by a double click stays too. Its button comes back with it,
+    // and not over what is read meanwhile.
     let start = wheel_until(&mut ui, 400., first_letter);
     clicks_at(&mut ui, start, Modifiers::none(), 2);
     assert_eq!(copied(&mut ui), "First");
@@ -485,6 +486,8 @@ fn a_selection_out_of_view_outlasts_a_growing_reply() {
         wheel(&mut ui, -400.);
     }
     assert_eq!(copied(&mut ui), "First");
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "add-to-prompt"), "over other text"));
     wheel_until(&mut ui, 400., first_letter);
     ui.cx.advance_clock(Duration::from_millis(500));
     ui.wait_until("the button, once it rests", |window, _, _| {

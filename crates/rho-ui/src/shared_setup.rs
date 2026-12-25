@@ -7,15 +7,15 @@
 //! the dialog never cuts a run short. It isn't [`crate::settings_sync`],
 //! which copies settings from one machine to another once.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use futures::future::join_all;
 use gpui_kit::{App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task};
 use rho_ui_core::{
     shared_setup::{
-        plain, sync, Comparison, Daemons, Left, Machine, NotSynced, Overview, Pending, Reach,
-        Reading, Refusal, SharedItem, Standing, Stopped, Trouble, Unfinished,
+        plain, sync, Comparison, Daemons, Left, Machine, Overview, Pending, Reach, Reading,
+        Refusal, SharedItem, Standing, Stopped, Trouble, Unfinished, WhyNot,
     },
     Daemon, DaemonError,
 };
@@ -32,6 +32,14 @@ use crate::{
 /// machine is read again. It is a local file of a few kilobytes, saved long
 /// before this.
 const SAVING_RETRY: Duration = Duration::from_secs(1);
+
+/// How long a run waits for each answer, so that one whose Rho hangs keeps
+/// nobody from the page: a link that is alive never ends such a wait, nor
+/// does the client. As long as Rho gives two machines to exchange shared
+/// settings (its `EXCHANGE_TIMEOUT`), which rides out the 34 s of silence it
+/// measured on a live but lossy link. What was asked may still be done
+/// after: the machine then says so, and is read again.
+pub(crate) const ANSWER_LIMIT: Duration = Duration::from_secs(60);
 
 /// One connected machine whose Rho knows shared settings.
 struct Connected {
@@ -51,6 +59,20 @@ pub(crate) enum Leftover {
         machine: MachineId,
         why: SharedString,
     },
+    /// It didn't answer a stop, or a restore, within [`ANSWER_LIMIT`] or
+    /// before its connection went. Over once it is read.
+    NoAnswer {
+        machine: MachineId,
+        may_still: Option<Late>,
+    },
+    /// `silent` didn't answer a sync, as in [`Self::NoAnswer`], so it ended
+    /// halfway.
+    SyncUnfinished {
+        silent: Vec<MachineId>,
+        /// Over once all of these, which it was for, say that they sync;
+        /// `None` if it changed no setting, which their word doesn't mend.
+        over_with: Option<Vec<MachineId>>,
+    },
     /// The previous settings are back on `machines`, but for these, by label,
     /// for a reason of [`Stopped::Now`]'s.
     PartlyRestored {
@@ -60,7 +82,8 @@ pub(crate) enum Leftover {
     /// Nothing was stopped or put back: these machines, which the person
     /// confirmed, can't get their previous settings back now.
     NothingRestored { machines: Vec<MachineId> },
-    /// It had stopped already, so nothing was put back.
+    /// It refused a restore, as it had stopped already, so nothing was put
+    /// back.
     StoppedBefore { machine: MachineId },
     /// These settings, by label, aren't in use there yet, and why.
     NotSynced {
@@ -75,6 +98,21 @@ pub(crate) enum Leftover {
     },
     /// Nothing was synced: a setting changed after it was compared.
     Changed,
+}
+
+/// What machines are being made to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    Sync,
+    Stop,
+    Restore,
+}
+
+/// What a machine was asked to do, and may do yet if it didn't answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Late {
+    Stop,
+    Restore,
 }
 
 /// What the question before a restore says.
@@ -105,10 +143,13 @@ pub(crate) struct SharedSetup {
     last: BTreeMap<MachineId, Reading>,
     /// Machines are being made to sync, or to stop. What they say meanwhile
     /// is halfway, so it doesn't show.
-    busy: bool,
+    run: Option<Run>,
     leftovers: Vec<Leftover>,
     unfinished: Vec<Unfinished>,
-    run: Task<()>,
+    /// The machines that may sync since the last sync, until each has said
+    /// so: those that did before, and those it started or may have started.
+    joining: BTreeSet<MachineId>,
+    task: Task<()>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -134,10 +175,11 @@ impl SharedSetup {
                 rho_settings: rho_settings.clone(),
                 connected: BTreeMap::new(),
                 last: BTreeMap::new(),
-                busy: false,
+                run: None,
                 leftovers: Vec::new(),
                 unfinished: Vec::new(),
-                run: Task::ready(()),
+                joining: BTreeSet::new(),
+                task: Task::ready(()),
                 _subscriptions: [
                     cx.observe(rho_settings, |this: &mut Self, _, cx| this.follow(cx)),
                     // Their names and states show beside their settings.
@@ -236,7 +278,7 @@ impl SharedSetup {
             held.stale = true;
             return;
         }
-        if self.busy {
+        if self.run.is_some() {
             return;
         }
         held.reading = true;
@@ -267,17 +309,19 @@ impl SharedSetup {
         let Some(held) = self.connected.get_mut(machine) else {
             return false;
         };
-        held.reading = std::mem::take(&mut held.stale) && !self.busy;
-        if self.busy {
+        // The run reads every machine again as it ends.
+        if self.run.is_some() {
             return false;
         }
         // An answer from before the last change would undo it on screen.
-        if held.reading && held.reach != Reach::Loading {
+        held.reading = std::mem::take(&mut held.stale);
+        if held.reading {
             return true;
         }
         held.reach = match read {
             Ok(reading) => {
                 self.last.insert(machine.clone(), reading.clone());
+                self.joining.remove(machine);
                 if reading.can_restore() {
                     forget_lost(&mut self.leftovers, |lost| lost == machine);
                 }
@@ -285,10 +329,9 @@ impl SharedSetup {
             }
             Err(error) => Reach::Unreadable(plain(&error.to_string())),
         };
-        let again = held.reading;
         self.forget_done(cx);
         cx.notify();
-        again
+        false
     }
 
     /// Drops what the last run left that is over: for good, whatever starts
@@ -305,8 +348,17 @@ impl SharedSetup {
         let may_sync = may_sync(&overview);
         forget_lost(&mut self.leftovers, |id| !may_sync || !lists(&overview, id));
         let may_still = overview.without_stopped();
+        let unread = may_still.only(|machine| !matches!(machine.reach, Reach::Read(_)));
+        let unsynced = overview.only(
+            |machine| !matches!(&machine.reach, Reach::Read(reading) if reading.is_syncing()),
+        );
         self.leftovers.retain(|left| match left {
             Leftover::StillSyncing { machine, .. } => lists(&may_still, machine),
+            Leftover::NoAnswer { machine, .. } => lists(&unread, machine),
+            Leftover::SyncUnfinished {
+                over_with: Some(joining),
+                ..
+            } => joining.iter().any(|id| lists(&unsynced, id)),
             _ => true,
         });
     }
@@ -318,6 +370,17 @@ impl SharedSetup {
             .filter(|(_, held)| held.reach != Reach::NeedsUpdate)
             .map(|(machine, held)| (machine.clone(), held.daemon.clone()))
             .collect()
+    }
+
+    /// [`Self::daemons`] for a run, which waits [`ANSWER_LIMIT`] for each
+    /// answer.
+    fn daemons_in_time(&self, cx: &App) -> Daemons {
+        let limited = self.daemons().into_iter().map(|(machine, daemon)| {
+            let executor = cx.background_executor().clone();
+            let limited = daemon.answering_within(move || executor.timer(ANSWER_LIMIT));
+            (machine, limited)
+        });
+        limited.collect()
     }
 
     /// Shows a setting of `machine` as a call that changed it answered, and
@@ -370,25 +433,56 @@ impl SharedSetup {
         }
     }
 
-    /// Whether machines are being made to sync, or to stop.
-    pub(crate) fn is_busy(&self) -> bool {
-        self.busy
+    /// Whether `machine` is connected, but still to say if it syncs. Another
+    /// that syncs may say so of it meanwhile. One still being dialed isn't
+    /// meant, though it shows as [`Reach::Loading`] too: it may be away.
+    pub(crate) fn is_unread(&self, machine: &MachineId) -> bool {
+        let held = self.connected.get(machine);
+        held.is_some_and(|held| held.reach == Reach::Loading)
+    }
+
+    /// Whether `machine` may sync since the last sync, and hasn't said yet if
+    /// it does.
+    pub(crate) fn is_joining(&self, machine: &MachineId) -> bool {
+        self.joining.contains(machine)
+    }
+
+    /// What machines are being made to do now.
+    pub(crate) fn running(&self) -> Option<Run> {
+        self.run
     }
 
     /// What isn't done, as `overview` has it: what the last run left, and
     /// what waits on a machine that syncs.
     pub(crate) fn leftovers(&self, overview: &Overview) -> Vec<Leftover> {
         let mut leftovers = self.leftovers.clone();
-        if !overview.syncing().is_empty() && !self.busy {
-            leftovers.extend(not_synced(self.waiting(&overview.without_stopped())));
+        if !overview.syncing().is_empty() && self.run.is_none() {
+            let mut waiting = self.waiting(&overview.without_stopped());
+            let is_unfinished = |left: &Leftover| matches!(left, Leftover::SyncUnfinished { .. });
+            if leftovers.iter().any(is_unfinished) {
+                // Said of the machine already.
+                waiting.retain(|left| !awaits_answer(left));
+            }
+            leftovers.extend(not_synced(waiting));
         }
         leftovers
     }
 
-    /// Forgets what the last run left, once the person turns the switch.
+    /// Forgets what the last run left, once the person turns the switch or
+    /// starts another, but for the machines that didn't answer, until they
+    /// are read.
     pub(crate) fn forget_leftovers(&mut self, cx: &mut Context<'_, Self>) {
-        self.leftovers.clear();
+        let is_unanswered = |left: &Leftover| matches!(left, Leftover::NoAnswer { .. });
+        self.leftovers.retain(is_unanswered);
         cx.notify();
+    }
+
+    /// Whether `machine` didn't answer a stop or a restore, and hasn't said
+    /// since if it syncs.
+    pub(crate) fn is_unanswered(&self, machine: &MachineId) -> bool {
+        let mut leftovers = self.leftovers.iter();
+        leftovers
+            .any(|left| matches!(left, Leftover::NoAnswer { machine: id, .. } if id == machine))
     }
 
     /// The settings a machine that syncs doesn't use yet: those it says so
@@ -405,10 +499,15 @@ impl SharedSetup {
                         Some(Left::Pending(why.clone()))
                     }
                     // On its way, unless the last run couldn't pass it on.
-                    _ => {
+                    standing => {
                         let mut last = self.unfinished.iter();
                         last.find(|last| last.machine == held.machine && last.item == row.item)
                             .map(|last| last.left.clone())
+                            // Nothing is on its way that no machine shares.
+                            .filter(|left| {
+                                *standing != Standing::Separate
+                                    || *left != Left::Pending(Pending::NotThere)
+                            })
                     }
                 };
                 let label = machine
@@ -461,7 +560,7 @@ impl SharedSetup {
         asked: &RestoreQuestion,
         cx: &mut Context<'_, Self>,
     ) -> Option<RestoreQuestion> {
-        if self.busy {
+        if self.run.is_some() {
             return None;
         }
         let machines = asked.restores.iter().map(|(id, _)| id.clone());
@@ -470,8 +569,8 @@ impl SharedSetup {
             Some(now) if asked.covers(&now) => self.stop_all(&machines, cx),
             Some(now) => return Some(now),
             None if may_sync(&self.overview(cx)) => {
-                self.leftovers = vec![Leftover::NothingRestored { machines }];
-                cx.notify();
+                self.forget_leftovers(cx);
+                self.leftovers.push(Leftover::NothingRestored { machines });
             }
             // Another app stopped them all, which the page shows.
             None => {}
@@ -482,20 +581,22 @@ impl SharedSetup {
     /// Has every machine that syncs stop, as the person confirmed, with the
     /// settings it has.
     pub(crate) fn stop(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.busy {
+        if self.run.is_none() {
             self.stop_all(&[], cx);
         }
     }
 
-    /// Has every machine that syncs stop: those connected now, and through
-    /// them those asleep. Those of `restore` get their previous settings back.
+    /// Has every machine that syncs stop: those read now, and through them
+    /// those asleep or unread. Those of `restore` get their previous settings
+    /// back.
     fn stop_all(&mut self, restore: &[MachineId], cx: &mut Context<'_, Self>) {
         let overview = self.overview(cx);
+        let daemons = self.daemons_in_time(cx);
         let asked: Vec<_> = overview
             .stops(restore)
             .into_iter()
             .filter_map(|(machine, params)| {
-                let daemon = self.connected.get(&machine)?.daemon.clone();
+                let daemon = daemons.get(&machine)?.clone();
                 Some((machine, daemon, params))
             })
             .collect();
@@ -505,10 +606,15 @@ impl SharedSetup {
             .filter_map(|syncing| syncing.machine)
             .filter(|machine| !restore.contains(machine))
             .collect();
-        self.busy = true;
-        self.leftovers.clear();
+        self.run = Some(if restore.is_empty() {
+            Run::Stop
+        } else {
+            Run::Restore
+        });
+        self.forget_leftovers(cx);
         self.unfinished.clear();
-        self.run = cx.spawn(async move |this, cx| {
+        self.joining.clear();
+        self.task = cx.spawn(async move |this, cx| {
             let stops = asked
                 .into_iter()
                 .map(|(machine, daemon, params)| async move {
@@ -517,19 +623,20 @@ impl SharedSetup {
                 });
             let stopped = join_all(stops).await;
             let _ = this.update(cx, |this, cx| {
-                let told = |(_, _, stopped): &(_, _, _)| matches!(stopped, Ok(Stopped::Now { .. }));
-                if stopped.iter().any(told) {
+                let now = |(id, _, stopped): &(MachineId, _, _)| {
+                    matches!(stopped, Ok(Stopped::Now { .. })).then(|| id.clone())
+                };
+                let told: Vec<MachineId> = stopped.iter().filter_map(now).collect();
+                if !told.is_empty() {
                     // Those that didn't answer stop as they wake, so what
                     // they said before is no part of a later setup.
-                    this.last.retain(|machine, _| !passed_on.contains(machine));
+                    let is_over = |id: &MachineId| told.contains(id) || passed_on.contains(id);
+                    this.last.retain(|machine, _| !is_over(machine));
                 }
                 this.leftovers.extend(partly_restored(&stopped, &overview));
                 for (machine, undo, stopped) in stopped {
-                    // One that had stopped already is done, unless it was to
-                    // restore too.
-                    if undo || stopped != Ok(Stopped::Before) {
-                        this.leftovers.extend(leftover(machine, stopped));
-                    }
+                    let asked = if undo { Late::Restore } else { Late::Stop };
+                    this.leftovers.extend(leftover(machine, asked, stopped));
                 }
                 this.finish(cx);
             });
@@ -544,7 +651,7 @@ impl SharedSetup {
         agreed: Comparison,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.busy {
+        if self.run.is_some() {
             return;
         }
         let names: Vec<(MachineId, String)> = {
@@ -552,30 +659,62 @@ impl SharedSetup {
             let name = |id: &MachineId| (id.clone(), list.spoken_label(id));
             machines.iter().map(name).collect()
         };
-        let daemons = self.daemons();
-        self.busy = true;
-        self.leftovers.clear();
+        let daemons = self.daemons_in_time(cx);
+        let syncing = self.overview(cx).syncing().into_iter();
+        self.joining = syncing.filter_map(|syncing| syncing.machine).collect();
+        let joining = machines.to_vec();
+        self.run = Some(Run::Sync);
+        self.forget_leftovers(cx);
         self.unfinished.clear();
-        self.run = cx.spawn(async move |this, cx| {
+        self.task = cx.spawn(async move |this, cx| {
             let synced = sync(&names, &daemons, &agreed).await;
+            let missed = daemons.iter().filter(|(_, daemon)| daemon.missed_answer());
+            let mut silent: BTreeSet<MachineId> = missed.map(|(id, _)| id.clone()).collect();
             let _ = this.update(cx, |this, cx| {
-                match synced {
-                    Ok(unfinished) => this.unfinished = unfinished,
-                    Err(NotSynced::Changed) => this.leftovers = vec![Leftover::Changed],
-                    Err(NotSynced::Failed { machine, error }) => {
-                        let why = plain(&error.to_string()).into();
-                        this.leftovers = vec![Leftover::Failed { machine, why }];
+                let (over_with, failed) = match synced {
+                    Ok(unfinished) => {
+                        this.unfinished = unfinished;
+                        this.joining.extend(joining.iter().cloned());
+                        (Some(joining), None)
                     }
-                }
+                    Err(not) => {
+                        this.joining.extend(not.unanswered.iter().cloned());
+                        silent.extend(not.unanswered);
+                        let failed = match not.why {
+                            WhyNot::Changed => Leftover::Changed,
+                            WhyNot::Failed { machine, error } => Leftover::Failed {
+                                machine,
+                                why: plain(&error.to_string()).into(),
+                            },
+                        };
+                        (None, Some(failed))
+                    }
+                };
+                this.leftovers.extend(if silent.is_empty() {
+                    failed
+                } else {
+                    // Nobody knows if it did what it was asked, so nothing
+                    // is said to have failed.
+                    let silent = silent.into_iter().collect();
+                    Some(Leftover::SyncUnfinished { silent, over_with })
+                });
                 this.finish(cx);
             });
         });
         cx.notify();
     }
 
-    /// Ends a run: every machine is read again, as any may have changed.
+    /// Ends a run: every machine is read again, as any may have changed. What
+    /// one said before, or is still answering to a question from before,
+    /// counts no more.
     fn finish(&mut self, cx: &mut Context<'_, Self>) {
-        self.busy = false;
+        self.run = None;
+        for held in self.connected.values_mut() {
+            if held.reach != Reach::NeedsUpdate {
+                held.reach = Reach::Loading;
+                held.reading = false;
+            }
+        }
         self.refresh(cx);
         cx.notify();
     }
@@ -595,9 +734,12 @@ impl SharedSetup {
     }
 
     /// Whether the switch shows on: also while machines of `overview` sync
-    /// that another app set up.
-    pub(crate) fn shows_on(overview: &Overview, cx: &App) -> bool {
-        Self::is_on(cx) || !overview.syncing().is_empty()
+    /// that another app set up, or haven't said yet if they still do after
+    /// the last sync.
+    pub(crate) fn shows_on(&self, overview: &Overview, cx: &App) -> bool {
+        Self::is_on(cx)
+            || !overview.syncing().is_empty()
+            || self.joining.iter().any(|id| self.is_unread(id))
     }
 }
 
@@ -605,6 +747,15 @@ impl SharedSetup {
 fn may_sync(overview: &Overview) -> bool {
     let mut machines = overview.machines().iter();
     !overview.syncing().is_empty() || machines.any(|held| held.reach == Reach::Loading)
+}
+
+/// Whether the setting isn't in use because a machine didn't answer in time:
+/// this one, or the one that was to pass it on.
+fn awaits_answer(left: &Unfinished) -> bool {
+    matches!(
+        left.left,
+        Left::Refused(Refusal::Failed(DaemonError::NoAnswer)) | Left::Pending(Pending::NotThere)
+    )
 }
 
 /// Drops the machines that are `done` from what says that nothing was
@@ -643,15 +794,31 @@ fn partly_restored(
     (!except.is_empty()).then_some(Leftover::PartlyRestored { machines, except })
 }
 
-/// Why `machine` isn't done after its answer to a stop, if it isn't.
-fn leftover(machine: MachineId, stopped: Result<Stopped, DaemonError>) -> Option<Leftover> {
+/// Why `machine` isn't done after its answer to what it was `asked`, if it
+/// isn't.
+fn leftover(
+    machine: MachineId,
+    asked: Late,
+    stopped: Result<Stopped, DaemonError>,
+) -> Option<Leftover> {
     match stopped {
-        Ok(Stopped::Before) => Some(Leftover::StoppedBefore { machine }),
-        Ok(Stopped::Now { .. }) => None,
+        Err(error) if error.lost_answer() => Some(Leftover::NoAnswer {
+            machine,
+            may_still: Some(asked),
+        }),
         Err(error) => Some(Leftover::StillSyncing {
             machine,
             why: plain(&error.to_string()).into(),
         }),
+        // Refused, so it put nothing back, whether or not it syncs.
+        Ok(Stopped::Before | Stopped::Unknown) if asked == Late::Restore => {
+            Some(Leftover::StoppedBefore { machine })
+        }
+        Ok(Stopped::Unknown) => Some(Leftover::NoAnswer {
+            machine,
+            may_still: None,
+        }),
+        Ok(Stopped::Now { .. } | Stopped::Before) => None,
     }
 }
 

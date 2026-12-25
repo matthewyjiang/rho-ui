@@ -24,7 +24,7 @@ use crate::settings::Settings;
 /// backup, rename, write, set the mode) spans 1.9 ms and Neovim's 4.4 ms,
 /// so this leaves 20 times that, and is still too short for a person to
 /// see.
-const SETTLE: Duration = Duration::from_millis(100);
+pub(crate) const SETTLE: Duration = Duration::from_millis(100);
 
 /// The folder, on this machine; `None` without a config folder (no HOME).
 pub(crate) fn path() -> Option<PathBuf> {

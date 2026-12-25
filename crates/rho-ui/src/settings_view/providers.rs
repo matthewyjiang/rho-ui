@@ -42,7 +42,7 @@ use rho_ui_core::{
 use super::{
     machine_picker, outdated_item, reverting,
     rho::choices::{self, Choice},
-    status_mark, unreachable_item, value, Mark, SettingsView, Tone, CONTROL_REMS,
+    status_mark, unreachable_section, value, Mark, SettingsView, Tone, CONTROL_REMS,
 };
 use crate::{
     auths::{Auths, Login, Profiles},
@@ -241,8 +241,8 @@ impl SettingsView {
         let status = |text: String| {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
-        if let Some(status) = unreachable_item(machines, &machine) {
-            return page.group(Section::new().item(status));
+        if let Some(status) = unreachable_section(machines, &machine) {
+            return page.group(status);
         }
         let auths = self.providers.auths.read(cx);
         let quota = self.providers.quota.as_ref().and_then(|q| q.section(&view));
@@ -257,7 +257,7 @@ impl SettingsView {
             }
             Some(Profiles::Reading) | None => {
                 return page
-                    .group(status(format!("Reading the sign-ins on {label}…")))
+                    .group(status(format!("Reading the sign-ins on {label}…")).reading())
                     .groups(quota);
             }
         };
@@ -325,8 +325,9 @@ impl SettingsView {
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
+        let models = self.models_group(&machine, &view).items(store);
         page.groups(quota)
-            .group(self.models_group(&machine, &view).items(store))
+            .group(models.when(self.is_reading_proxy(), Section::reading))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other

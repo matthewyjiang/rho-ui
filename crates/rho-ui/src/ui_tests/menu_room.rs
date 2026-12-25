@@ -5,6 +5,7 @@ use gpui_kit::{point, InputEvent as _, MouseMoveEvent, ScrollDelta};
 use rho_ui_core::fake_daemon::{export::Exports, Pose};
 
 use super::*;
+use crate::right_panel::Surface;
 
 /// As high as a phone held on its side, and as narrow as a phone's layout
 /// needs it.
@@ -57,6 +58,42 @@ fn a_menu_fits_a_short_window() {
             ui.settle();
         }
     }
+}
+
+/// A menu open as a phone's keyboard comes up gives way to it, hands the
+/// keyboard back as ever, and does what its items say.
+#[test]
+fn an_open_menu_fits_a_page_that_gets_shorter() {
+    let mut ui = start("menu-shorter");
+    let mut before = None;
+    ui.act(|window, cx| before = window.focused(cx));
+    ui.click("session-menu");
+    ui.settle();
+    scale_window(&mut ui, 100, STRIP);
+    shots(&mut ui, "strip");
+    assert!(is_whole(&mut ui, "popup-menu"));
+    ui.act(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-1000.)));
+        window.scroll("popup-menu", down, cx);
+    });
+    ui.settle();
+    shots(&mut ui, "strip-end");
+    assert!(last_is_whole(&mut ui, "popup-menu"));
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    ui.act(|window, cx| {
+        assert!(!is_visible(window, "popup-menu"));
+        assert_eq!(window.focused(cx), before);
+    });
+
+    scale_window(&mut ui, 100, SHORT);
+    ui.click("session-menu");
+    ui.settle();
+    scale_window(&mut ui, 100, STRIP);
+    click_label(&mut ui, "History");
+    ui.wait_until("History's tab", |_, cx, app| {
+        app.panel_tabs(cx) == [Surface::History]
+    });
 }
 
 /// The card at the head of a row's menu scrolls away to its last item, long

@@ -220,7 +220,7 @@ fn cuts(hold: Hold) -> &'static str {
         Hold::SideChat => "Restarting now would close a side chat you're using.",
         Hold::Download => "Restarting now would cancel a download.",
         Hold::SignIn => "Restarting now would end a sign-in.",
-        Hold::Machine => "Restarting now would stop adding a machine.",
+        Hold::Machine => "Restarting now would stop a change to your machines.",
         Hold::Rho => "Restarting now would hide whether Rho installed.",
         Hold::OtherTab => "Another tab has unfinished work.",
     }

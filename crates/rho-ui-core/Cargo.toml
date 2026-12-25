@@ -87,7 +87,8 @@ rho-protocol.workspace = true
 # machine's `rho daemon status --json` (`setup.rs`), and a surface's
 # enumerated properties (`surface/build.rs`).
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `preserve_order`, which rho-a2ui turns on, has `sort_all_objects`.
+serde_json = { version = "1", features = ["preserve_order"] }
 # Checks a selected file's bytes against those read for its upload, and in a
 # browser, digests an upload (`daemon/page_upload.rs`). Same as rho-protocol;
 # the web build has it already, under ratex-svg.

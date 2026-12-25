@@ -5,8 +5,8 @@
 //! user fixes it. A fake bridge relays to a fake daemon.
 
 use rho_ui_core::{
-    fake_bridge::FakeBridge,
-    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate},
+    fake_bridge::{self, FakeBridge},
+    fake_daemon::{ConfiguredMethods, FakeCheck, FakeUpdate, MeshMethods},
     BridgeAddress, BridgeRefusal, KeychainError,
 };
 
@@ -60,7 +60,7 @@ fn open(
     let DaemonTarget::Socket(remote_socket) = remote.target() else {
         panic!("a fake daemon listens on a socket");
     };
-    let bridge = FakeBridge::start(&remote_socket, TOKEN);
+    let bridge = FakeBridge::set_up(&remote, TOKEN);
     let mut settings = Settings::default();
     settings.machines = std::iter::once(RemoteMachine::new("workstation"))
         .chain(bridged(&bridge))
@@ -260,14 +260,111 @@ fn a_bridge_machine_is_added_by_its_pairing_string_and_leaves_with_its_token() {
     ui.wait_until("the token gone from the keychain", |_, _, _| {
         token(&keychain, DEVBOX, &bridge.address()).is_none()
     });
+    // Another app may hold it too.
+    ui.wait_until("that the token stays there", |window, _, _| {
+        is_visible(window, "notice-words")
+    });
+    assert_eq!(bridge.devices(), [fake_bridge::DEVICE]);
+    ui.cx.advance_clock(Duration::from_secs(1));
+    ui.shot("stays");
+}
+
+/// The token a code got is ended there once a new one opens the machine, and
+/// as the machine is removed. No other device's is.
+#[test]
+fn a_token_of_this_devices_own_is_ended_as_it_goes() {
+    let Rig {
+        mut ui,
+        bridge,
+        keychain,
+        remote: _remote,
+    } = open(
+        "bridge-end-token",
+        |_| Vec::new(),
+        Keychain::memory(),
+        Opens::AddForm,
+        FakeDaemon::start(Script {
+            mesh: MeshMethods::Served,
+            ..Script::default()
+        }),
+    );
+    // Its daemon is devbox's.
+    ui.cx.update(|cx| {
+        crate::settings::update(cx, |settings| settings.machines.clear());
+    });
+    ui.wait_until("the workstation gone", |_, cx, _| {
+        let workstation = MachineId::remote("workstation");
+        crate::machines::KnownDaemons::of(&workstation, cx).is_none()
+    });
+    let code = || bridge.pairing_code(bridge.address().as_str(), DEVBOX);
+    choose_reach(&mut ui, "Pairing code");
+    paste_into(&mut ui, "new-machine-paste", &code());
+    ui.click("add-machine");
+    leave_setup(&mut ui);
+    // Beside the list, its settings need no scrolling to.
+    ui.click("machines-view-list");
+    wait_connected(&mut ui, DEVBOX);
+    let added = bridge.devices();
+    assert_eq!(added.len(), 2, "{added:?}");
+
+    ui.click("machine-token-replace-devbox");
+    paste_into(&mut ui, "machine-token-devbox", &code());
+    ui.click("machine-token-save-devbox");
+    ui.wait_until("the old token ended", |_, _, _| {
+        bridge.paired().len() == 2 && bridge.devices().len() == 2
+    });
+    assert_ne!(bridge.devices(), added, "the new one stays");
+    wait_connected(&mut ui, DEVBOX);
+
+    ui.click("remove-machine-devbox");
+    ui.click("confirm-ok");
+    ui.wait_until("the machine and its token gone", |window, _, _| {
+        !is_visible(window, "remove-machine-devbox")
+            && token(&keychain, DEVBOX, &bridge.address()).is_none()
+    });
+    assert_eq!(bridge.devices(), [fake_bridge::DEVICE]);
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "notice-words")));
+}
+
+/// Where Rho there is too old to say whose the token is, the person hears
+/// that it stays before they remove the machine, and not again.
+#[test]
+fn a_token_that_will_stay_is_said_before_the_removal() {
+    let older = remote(HostMethods::Served);
+    older.run_version("3.18.0");
+    let Rig {
+        mut ui,
+        bridge,
+        keychain,
+        remote: _remote,
+    } = open(
+        "bridge-token-stays",
+        |bridge| devbox(bridge.address()),
+        keychain_with(TOKEN),
+        Opens::Devbox("machine-token-replace-devbox"),
+        older,
+    );
+    wait_connected(&mut ui, DEVBOX);
+    let connections = bridge.connections();
+    ui.click("remove-machine-devbox");
+    shot_dialog(&mut ui, "Remove", "asks");
+    ui.click("confirm-ok");
+    ui.wait_until("the token gone from the keychain", |_, _, _| {
+        token(&keychain, DEVBOX, &bridge.address()).is_none()
+    });
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "notice-words")));
+    assert_eq!(bridge.connections(), connections, "it wasn't tried");
 }
 
 /// The bridge and the configured SSH host reach the same daemon. Its
-/// second address must not get another entry or a token in the keychain.
+/// second address must not get another entry or a token in the keychain,
+/// nor leave the one its code got behind there.
 #[test]
 fn a_bridge_cant_add_the_same_machine_again() {
     let remote = FakeDaemon::start(Script {
-        mesh: rho_ui_core::fake_daemon::MeshMethods::Served,
+        mesh: MeshMethods::Served,
         ..Script::default()
     });
     let id = remote.daemon_id();
@@ -288,7 +385,8 @@ fn a_bridge_cant_add_the_same_machine_again() {
             == Some(&id)
     });
     choose_reach(&mut ui, "Pairing code");
-    paste_into(&mut ui, "new-machine-paste", &pairing(&bridge.address()));
+    let code = bridge.pairing_code(bridge.address().as_str(), DEVBOX);
+    paste_into(&mut ui, "new-machine-paste", &code);
     ui.click("add-machine");
     ui.wait_until("duplicate machine", |window, _, _| {
         is_visible(window, "new-machine-note")
@@ -296,6 +394,8 @@ fn a_bridge_cant_add_the_same_machine_again() {
     ui.cx
         .update(|cx| assert_eq!(cx.global::<Settings>().machines.len(), 1));
     assert_eq!(token(&keychain, DEVBOX, &bridge.address()), None);
+    assert_eq!(bridge.paired().len(), 1);
+    assert_eq!(bridge.devices(), [fake_bridge::DEVICE]);
     ui.shot("duplicate");
 }
 

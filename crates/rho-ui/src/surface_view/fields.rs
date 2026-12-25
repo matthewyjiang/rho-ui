@@ -164,7 +164,7 @@ fn editor(
             .id(id)
             .test_support()
             .child(
-                textarea(state, OnRestart::Loses)
+                textarea(state, OnRestart::Keeps)
                     .aria_label(name)
                     .with_size(design::FIELD)
                     .when(invalid, |field| field.border_color(cx.theme().danger)),

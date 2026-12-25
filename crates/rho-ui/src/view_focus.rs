@@ -147,6 +147,14 @@ impl ViewFocus {
         self.waiting.is_focused(window) || self.message.focus_handle(cx).is_focused(window)
     }
 
+    /// Whether nothing in the view has the keyboard, so the user writes
+    /// nothing.
+    pub(crate) fn is_idle(&self, window: &Window, cx: &App) -> bool {
+        window
+            .focused(cx)
+            .is_none_or(|focus| focus == self.quiet || focus == self.waiting)
+    }
+
     /// After a tap in a page that nothing in the view took, has the keyboard
     /// wait for the message's next letter, where a click leaves it with the
     /// view. Only if the message had it ([`Self::on_message`]).

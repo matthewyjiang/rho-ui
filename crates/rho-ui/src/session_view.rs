@@ -140,7 +140,7 @@ use crate::{
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
-    input_card::{InputCard, InputCardEvent, Queue, CARD_MAX_SHARE},
+    input_card::{InputCard, InputCardEvent, Queue, Shape, CARD_MAX_SHARE},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
@@ -164,7 +164,7 @@ use crate::{
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
-    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
+    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
@@ -173,7 +173,7 @@ use crate::{
     triggers::{self, Triggers},
     usage::UsageRing,
     view_focus::{secret_half_typed, secret_over, ViewFocus},
-    web_link,
+    web_link, window_fit,
     work::{deferred::OutputRetry, BrowserCalls, Browsing, Disclosure, WholeText},
     workspaces::{Workspace, WorkspaceRef},
 };
@@ -3017,6 +3017,7 @@ impl SessionView {
                 self.answer(*request, answer.clone(), card, window, cx);
             }
             InputCardEvent::Hold(request) => self.hold_input(*request, card, window, cx),
+            InputCardEvent::WriteMessage => self.focus_composer(window, cx),
         }
     }
 
@@ -3116,7 +3117,7 @@ impl SessionView {
                 action,
                 carries,
             } => {
-                let acted = self.surfaces.act(&surface, target, action, *carries);
+                let (acted, unkept) = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
@@ -3125,7 +3126,13 @@ impl SessionView {
                     if matches!(carries, Carries::Input) && !self.awaiting_join() {
                         secret_over(cx);
                     }
-                    self.send_surface_action(action, target, panel.downgrade(), window, cx);
+                    self.send_surface_action(
+                        action,
+                        (target, unkept),
+                        panel.downgrade(),
+                        window,
+                        cx,
+                    );
                 }
                 for url in acted.open {
                     self.open_url(url, cx);
@@ -3143,21 +3150,22 @@ impl SessionView {
         }
     }
 
-    /// Sends `action` to the session. A session that no longer has the
+    /// Sends `action`, of the button `target`, to the session. It took
+    /// `unkept` along. A session that no longer has the
     /// surface refuses it: unless a later call showed the surface since,
     /// it then says it is out of date, with what the daemon said, and
     /// takes no more.
     fn send_surface_action(
         &mut self,
         action: SurfaceAction,
-        target: &SurfaceTarget,
+        (target, unkept): (&SurfaceTarget, Unkept),
         panel: WeakEntity<SurfacePanel>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
             self.surfaces.finished(&self.session, cx);
-            self.surfaces.unsent(&action);
+            self.surfaces.failed(&action, unkept);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
@@ -3178,13 +3186,13 @@ impl SessionView {
                 this.surfaces.finished(&this.session, cx);
                 let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => (),
+                    Ok(()) => this.surfaces.taken(&action),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
-                        this.surfaces.unsent(&action);
+                        this.surfaces.failed(&action, unkept);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }
@@ -3783,10 +3791,39 @@ impl SessionView {
             .label(label)
     }
 
+    /// Gives the request that waits its shape. In a low page the message has the
+    /// room while the user writes it, else the request. Any other focus may be a
+    /// control or a menu of the one that shows, which keeps the room for it.
+    fn shape_card(&self, window: &Window, cx: &mut Context<'_, Self>) -> Shape {
+        let Some((card, _)) = &self.card else {
+            return Shape::Whole;
+        };
+        let opens = self.focus.is_idle(window, cx)
+            || card.read(cx).contains_focus(window, cx)
+            || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
+        let shape = if !window_fit::is_low(window) {
+            Shape::Whole
+        } else if self.composer.focus_handle(cx).is_focused(window) {
+            Shape::Folded
+        } else if opens {
+            Shape::Alone
+        } else {
+            match card.read(cx).shape() {
+                Shape::Whole => Shape::Folded,
+                kept @ (Shape::Folded | Shape::Alone) => kept,
+            }
+        };
+        let mode = self.settings.read(cx).shown_mode();
+        card.update(cx, |card, _| card.show_as(shape, mode));
+        shape
+    }
+
     /// Errors, approvals and the composer, under the transcript. A
     /// subagent's session shows only how its run failed and its own
     /// running work.
-    fn render_footer(&self, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let shape = self.shape_card(window, cx);
+        let alone = matches!(shape, Shape::Alone);
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -3831,7 +3868,10 @@ impl SessionView {
                     this.child(
                         v_flex()
                             .min_h_0()
-                            .when(most > Pixels::ZERO, |this| this.max_h(most))
+                            .when(
+                                matches!(shape, Shape::Whole) && most > Pixels::ZERO,
+                                |this| this.max_h(most),
+                            )
                             .child(card.clone()),
                     )
                 })
@@ -3850,28 +3890,30 @@ impl SessionView {
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
-                .child(
-                    Composer::new(
-                        &self.composer,
-                        self.composer_mode(),
-                        move |window, cx| {
-                            let _ = send_view.update(cx, |this, cx| this.send(window, cx));
-                        },
-                        move |window, cx| {
-                            let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
-                        },
+                .when(!alone, |this| {
+                    this.child(
+                        Composer::new(
+                            &self.composer,
+                            self.composer_mode(),
+                            move |window, cx| {
+                                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
+                            },
+                            move |window, cx| {
+                                let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
+                            },
+                        )
+                        .leading({
+                            let settings = self.settings.clone();
+                            move |fit, cx| SessionSettings::render_mode(&settings, fit, cx)
+                        })
+                        .trailing(SessionSettings::render_panel_button(&self.settings, cx))
+                        .status(self.mcp.clone())
+                        .usage(Some(self.usage_ring(cx)))
+                        .refused(self.send_refusal(cx))
+                        .suggestion(self.suggestion())
+                        .on_machine(&self.cwd.machine),
                     )
-                    .leading({
-                        let settings = self.settings.clone();
-                        move |fit, cx| SessionSettings::render_mode(&settings, fit, cx)
-                    })
-                    .trailing(SessionSettings::render_panel_button(&self.settings, cx))
-                    .status(self.mcp.clone())
-                    .usage(Some(self.usage_ring(cx)))
-                    .refused(self.send_refusal(cx))
-                    .suggestion(self.suggestion())
-                    .on_machine(&self.cwd.machine),
-                ),
+                }),
         )
     }
 
@@ -4557,7 +4599,7 @@ impl Render for SessionView {
             }))
             .child(self.render_transcript(window, cx))
             .child(self.surfaces.watch_pointer())
-            .child(self.render_footer(cx))
+            .child(self.render_footer(window, cx))
             .child(self.focus.first_letter())
             .on_prepaint({
                 let view = cx.entity().downgrade();

@@ -138,6 +138,7 @@ mod list_search;
 mod live;
 mod live_line;
 mod long_questions;
+mod low_page;
 mod machine_grants;
 mod machine_graph;
 mod machine_links;
@@ -235,6 +236,7 @@ mod triggers;
 mod turn_endings;
 mod turn_rail;
 mod unsent;
+mod unsent_input;
 mod updates;
 mod uploads;
 mod versions;
@@ -4071,9 +4073,8 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
-/// Shows Settings → Rho and types `words` in the search. It waits for the
-/// machine's settings first: until they are read the page has nothing to
-/// find, so the search moves to a page that has, and stays there.
+/// Shows Settings → Rho and, once the machine's settings are there to find,
+/// types `words` in the search.
 fn search_rho_settings(ui: &mut Harness, words: &str) {
     open_settings_page(ui, "Rho");
     ui.wait_until("Rho's settings", |window, _, _| {

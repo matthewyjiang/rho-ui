@@ -1776,7 +1776,7 @@ mod no_keychain {
             wire::{LinkedAsk, LinkedProblem},
             LinkedError,
         },
-        BridgeRefusal, KeychainError, MachineId,
+        BridgeRefusal, KeyThere, KeychainError, MachineId,
     };
 
     use super::*;
@@ -1856,7 +1856,8 @@ mod no_keychain {
             );
             assert!(bridge.paired().is_empty(), "the code isn't spent");
             let id = MachineId::remote("a");
-            block_on(page.ask_linked(LinkedAsk::Remove { id })).expect("it is removed");
+            let told = KeyThere::Stays;
+            block_on(page.ask_linked(LinkedAsk::Remove { id, told })).expect("it is removed");
             let left = std::fs::read_to_string(config.join("settings")).expect("settings");
             assert!(!left.contains("machine.a"), "{name}: {left}");
         }

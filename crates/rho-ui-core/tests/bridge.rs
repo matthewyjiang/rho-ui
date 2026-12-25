@@ -9,12 +9,13 @@ use std::{
 };
 
 use rho_ui_core::{
+    end_key, end_replaced_key,
     fake_bridge::{self, FakeBridge},
-    fake_daemon::{FakeDaemon, HostMethods, Script},
+    fake_daemon::{FakeDaemon, HostMethods, MeshMethods, Script},
     redeem, BridgeAddress, BridgePaste, BridgeRefusal, BridgeRoute, BridgeTarget, BridgeToken,
     CertificateProblem, Daemon, DaemonError, DaemonEvent, DaemonTarget, DeviceClientId,
-    DevicePushRegisterParams, DevicePushRegisterResponse, PairError, PairingCode, PushEnvironment,
-    PushError,
+    DevicePushRegisterParams, DevicePushRegisterResponse, KeyThere, PairError, PairingCode,
+    PushEnvironment, PushError,
 };
 #[cfg(feature = "keychain")]
 use rho_ui_core::{Keychain, MachineId};
@@ -277,6 +278,100 @@ fn the_token_reaches_the_daemon_and_each_refusal_names_its_field() {
             );
         }
     });
+}
+
+/// Only a key that a code gave this client is ended, and of those only the
+/// one asked for: another app's, one pasted whole and this client's others
+/// go on. One the bridge takes no more is gone.
+#[test]
+fn only_the_clients_own_key_is_ended() {
+    let fake = FakeDaemon::start(Script {
+        mesh: MeshMethods::Served,
+        ..Script::default()
+    });
+    let bridge = FakeBridge::set_up(&fake, TOKEN);
+    let at = bridge.address();
+    let pair = |name: &str, client| {
+        let pairing = bridge.pairing_code(at.as_str(), "devbox");
+        let Ok(BridgePaste::Code { address, code, .. }) = BridgePaste::read(&pairing) else {
+            panic!("a code's pairing string, not {pairing}");
+        };
+        redeem(address.into(), code, name.to_owned(), client)
+    };
+    let end = |key, daemon| {
+        let ending = end_key(at.clone().into(), key, client(), daemon);
+        within(WAIT, "the end of a key", ending)
+    };
+    block_on(async {
+        let other = DeviceClientId::new("another-app").expect("a client id");
+        let theirs = pair("a", other).await.expect("the code redeems");
+        let mine = pair("b", client()).await.expect("the code redeems");
+        pair("c", client()).await.expect("the code redeems");
+        let everyone = ["a", "b", "c", fake_bridge::DEVICE];
+
+        let whole = TOKEN.parse().expect("a token");
+        for not_mine in [theirs, whole] {
+            assert_eq!(end(not_mine, None).await, KeyThere::Stays);
+        }
+        let elsewhere = FakeDaemon::start(Script {
+            mesh: MeshMethods::Served,
+            ..Script::default()
+        });
+        let elsewhere = Some(elsewhere.daemon_id());
+        assert_eq!(end(mine.clone(), elsewhere).await, KeyThere::Stays);
+        assert_eq!(bridge.devices(), everyone);
+
+        let here = Some(fake.daemon_id());
+        assert_eq!(end(mine.clone(), here).await, KeyThere::Gone);
+        assert_eq!(bridge.devices(), ["a", "c", fake_bridge::DEVICE]);
+        assert_eq!(end(mine, None).await, KeyThere::Gone, "gone already");
+    });
+}
+
+/// The key that a new one replaced goes only to the daemon that has it: not
+/// where the new one opens another, or none.
+#[test]
+fn a_replaced_key_goes_only_to_its_own_daemon() {
+    let daemon = || {
+        FakeDaemon::start(Script {
+            mesh: MeshMethods::Served,
+            ..Script::default()
+        })
+    };
+    let (fake, elsewhere) = (daemon(), daemon());
+    let known = fake.daemon_id();
+    let there = FakeBridge::set_up(&elsewhere, TOKEN);
+    let old: BridgeToken = TOKEN.replace("0a", "0b").parse().expect("a token");
+    for new in [TOKEN.to_owned(), TOKEN.replace("0a", "0c")] {
+        let before = there.connections();
+        let new = new.parse().expect("a token");
+        let route = there.address().into();
+        let ending = end_replaced_key(route, old.clone(), new, client(), known.clone());
+        let ended = block_on(within(WAIT, "the end of a key", ending));
+        assert_eq!(ended, KeyThere::Stays);
+        assert_eq!(there.connections(), before + 1, "the new key's alone");
+    }
+}
+
+/// Another app replaced the token, so the one this process read is refused:
+/// it connects with the one the keychain has now.
+#[cfg(feature = "keychain")]
+#[test]
+fn a_token_that_another_app_replaced_is_read_again() {
+    let fake = FakeDaemon::start(Script::default());
+    let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    let (id, one) = (MachineId::remote(DEVBOX), Keychain::memory());
+    let account = id.token_account(&bridge.address());
+    let keep = |keychain: &Keychain, token: &str| {
+        let kept = keychain.keep_token(&account, token);
+        kept.expect("a memory keychain");
+    };
+    keep(&one, &TOKEN.replace("0a", "0b"));
+    keep(&one.in_another_process(), TOKEN);
+    let target = DaemonTarget::Bridge(BridgeTarget::new(bridge.address(), &id, one));
+    let connecting = Box::pin(Daemon::connect(target));
+    let connected = block_on(within(WAIT, "the hello", connecting));
+    connected.expect("the token kept now opens it");
 }
 
 /// A pairing's code, redeemed on the bridge, gets the new device a token

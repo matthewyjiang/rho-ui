@@ -107,7 +107,7 @@ fn settings_changed_by_another_app_show() {
         let streaming = settings.cycle_streaming();
         cx.set_global(settings);
         std::fs::write(&path, elsewhere).expect("another app's change");
-        Settings::take_over(elsewhere.to_owned(), cx);
+        Settings::take_over(elsewhere, cx);
         let settings = cx.global::<Settings>();
         assert_eq!(settings.ui_scale.percent(), 110);
         assert_eq!(settings.send_key, SendKey::ModEnter);
@@ -121,6 +121,83 @@ fn settings_changed_by_another_app_show() {
     assert_eq!(
         std::fs::read_to_string(&path).expect("the settings file"),
         elsewhere.replace("110", "100")
+    );
+    ui.cx
+        .update(|cx| Settings::take_over("ui_scale = 100\n", cx));
+    let title = "Box was removed elsewhere";
+    ui.wait_until(title, |window, _, _| {
+        window.try_find_by_label(title).is_some()
+    });
+}
+
+/// An editor may empty the settings file just before it writes it, and who
+/// edits it may slip: neither removes a linked machine, nor does the app
+/// write over the slip. A file left blank does remove it.
+#[test]
+fn an_edit_by_hand_removes_no_machine_by_accident() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    let listed = "machine.box.bridge = ws://127.0.0.1:1/ws\n";
+    std::fs::write(&path, listed).expect("a settings file");
+    let mut ui = open_on_file("settings-blank", &path);
+    let (sender, mut changes) = futures::channel::mpsc::unbounded();
+    let file = path.clone();
+    ui.cx.update(|cx| {
+        cx.spawn(async move |cx| crate::settings::follow::take(&file, &mut changes, cx).await)
+            .detach();
+    });
+    let after_blank = |ui: &mut Harness, then: &str| {
+        std::fs::write(&path, "").expect("the settings file");
+        sender.unbounded_send(()).expect("the app follows it");
+        ui.cx.run_until_parked();
+        ui.cx.advance_clock(Duration::from_millis(500));
+        std::fs::write(&path, then).expect("the settings file");
+        ui.cx.advance_clock(Duration::from_secs(1));
+        ui.cx.update(|cx| cx.global::<Settings>().machines.len())
+    };
+    assert_eq!(after_blank(&mut ui, listed), 1);
+    let misnamed = "machine.box.brige = ws://127.0.0.1:1/ws\n";
+    let slip = "machine.box.bridge = http://127.0.0.1:1/ws\n";
+    for slip in [misnamed, slip] {
+        assert_eq!(after_blank(&mut ui, slip), 1, "{slip}");
+    }
+    rescale(&mut ui, 110);
+    let saved = std::fs::read_to_string(&path).expect("the settings file");
+    assert!(saved.starts_with(slip) && saved.contains("110"), "{saved}");
+    ui.cx.update(|cx| {
+        for slip in [misnamed, slip] {
+            Settings::take_over(slip, cx);
+            let machines = &cx.global::<Settings>().machines;
+            assert!(machines[0].bridge_address().is_some(), "a page: {slip}");
+        }
+    });
+    assert_eq!(after_blank(&mut ui, ""), 0);
+}
+
+/// Another app removes a linked machine and adds it again over ssh, which
+/// takes the same ID: the linked one goes, as its key may have ended, and the
+/// next save leaves the other in the file.
+#[test]
+fn a_linked_machine_added_again_over_ssh_is_no_longer_linked() {
+    let dir = tempfile::tempdir().expect("a temporary folder");
+    let path = dir.path().join("settings");
+    std::fs::write(&path, "machine.box.bridge = ws://127.0.0.1:1/ws\n").expect("a settings file");
+    let mut ui = open_on_file("settings-over-ssh", &path);
+    let elsewhere = "machine.box.ssh = box\n";
+    std::fs::write(&path, elsewhere).expect("another app's change");
+    ui.cx.update(|cx| {
+        Settings::take_linked(elsewhere, cx);
+        assert_eq!(cx.global::<Settings>().machines, []);
+    });
+    let title = "127.0.0.1 was removed elsewhere";
+    ui.wait_until(title, |window, _, _| {
+        window.try_find_by_label(title).is_some()
+    });
+    rescale(&mut ui, 110);
+    let saved = std::fs::read_to_string(&path).expect("the settings file");
+    assert!(
+        saved.starts_with(elsewhere) && saved.contains("110"),
+        "{saved}"
     );
 }
 
@@ -403,6 +480,35 @@ fn open_agent_numbers(name: &'static str) -> Harness {
         boxes.map(|label| window.try_find_by_label(label).is_some()) == [true; 3]
     });
     ui
+}
+
+/// A search typed before a slow machine's settings are read stays on the
+/// Rho page, which then shows its matches, though a later page has some at
+/// once.
+#[test]
+fn a_search_typed_before_the_settings_are_read_keeps_its_page() {
+    let fake = FakeDaemon::start(Script::default());
+    keep(&fake, &["s1", "old"]);
+    fake.hold(Answers::ConfigReads);
+    let target = fake.target();
+    let mut ui = Harness::open("settings-early", target, Some(fake), Projects::default());
+    open_settings(&mut ui);
+    // Plugins, whose paths hold "agents", is read already.
+    open_settings_page(&mut ui, "Plugins");
+    ui.wait_until("the plugins", |window, _, _| {
+        is_visible(window, "plugin-user-fmt")
+    });
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("agent", cx));
+    ui.settle();
+    ui.shot("reading");
+
+    ui.fake().release(Answers::ConfigReads);
+    ui.wait_until("the page's own match", |window, _, _| {
+        is_visible(window, "setting-behavior.agent_concurrency-no-cap")
+    });
+    shots(&mut ui, "read");
 }
 
 /// A number of one's own goes back to automatic from beside its box. Each

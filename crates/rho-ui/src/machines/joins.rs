@@ -19,11 +19,15 @@ use gpui_kit::{
     div, App, Context, EventEmitter, Global, InteractiveElement as _, IntoElement as _,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
+#[cfg(not(target_family = "wasm"))]
+use rho_ui_core::KeychainError;
 use rho_ui_core::{
     BridgeRefusal, Daemon, DaemonId, DaemonIdentity, Join, JoinStep, LocalNetwork, MachineLink,
     NotAdded,
 };
 
+#[cfg(not(target_family = "wasm"))]
+use super::AddError;
 use super::{KnownDaemons, MachineId, Machines};
 use crate::failure;
 use crate::store::{Key, StateDb};
@@ -617,12 +621,12 @@ fn add(
                     let kept = cx
                         .update(|cx| keep(added.clone(), networks.clone(), cx))
                         .await;
-                    if kept.is_err() {
+                    if matches!(kept, Err(AddError::Keychain(_))) {
                         let _ = this.update(cx, |this, _| {
                             this.unkept.insert(link.machine.clone(), (added, networks))
                         });
                     }
-                    kept
+                    kept.map(|_| ()).map_err(|why| not_added(&why))
                 }
                 Err(error) => {
                     let (why, detail) =
@@ -683,6 +687,22 @@ fn add(
 ) {
 }
 
+/// Why [`keep`] didn't add a machine, for its row.
+#[cfg(not(target_family = "wasm"))]
+fn not_added(error: &AddError) -> NotAdded {
+    let why = match error {
+        AddError::Duplicate(there) => super::listed_already(*there),
+        AddError::Keychain(KeychainError::Missing) => {
+            "No keychain. Install gnome-keyring or KWallet.".into()
+        }
+        AddError::Keychain(KeychainError::Locked) => "Unlock the keychain and retry.".into(),
+        AddError::Keychain(KeychainError::Failed(_)) => {
+            "The keychain couldn't save the token.".into()
+        }
+    };
+    NotAdded::Failed(why.to_string())
+}
+
 /// Keeps `added`'s token in the keychain, then the machine in the settings,
 /// reached at its bridge with `ws://` crossing the `trusted` networks.
 #[cfg(not(target_family = "wasm"))]
@@ -690,10 +710,8 @@ fn keep(
     added: rho_ui_core::Added,
     trusted: Vec<rho_ui_core::LocalNetwork>,
     cx: &mut App,
-) -> gpui_kit::Task<Result<(), rho_ui_core::NotAdded>> {
-    use rho_ui_core::NotAdded;
-
-    use super::RemoteMachine;
+) -> gpui_kit::Task<Result<MachineId, AddError>> {
+    use super::{token::NewKey, RemoteMachine};
     use crate::settings::Settings;
 
     let rho_ui_core::Added {
@@ -702,11 +720,6 @@ fn keep(
         token,
     } = added;
     let settings = cx.global::<Settings>();
-    if settings.bridge_machine_at(&address).is_some() {
-        return gpui_kit::Task::ready(Err(NotAdded::Failed(format!(
-            "Another machine already uses {address}"
-        ))));
-    }
     // Two joins can be writing keys before either appears in settings.
     // Names can coincide, but the daemon ids confirmed by the user cannot.
     let id = settings.new_machine_id(machine.id.as_str());
@@ -715,27 +728,13 @@ fn keep(
             label: machine.name,
             ..RemoteMachine::bridge(id, address, trusted)
         },
-        token: Some(token),
+        key: Some(NewKey {
+            token,
+            claim: Some(std::sync::Arc::default()),
+        }),
         daemon: Some(machine.id),
     };
-    let saved = verified.save(None, cx);
-    cx.spawn(async move |_| {
-        use super::AddError;
-        use rho_ui_core::KeychainError;
-        saved.await.map(|_| ()).map_err(|error| {
-            let why = match error {
-                AddError::Duplicate => "That machine is on the list.",
-                AddError::Keychain(KeychainError::Missing) => {
-                    "No keychain. Install gnome-keyring or KWallet."
-                }
-                AddError::Keychain(KeychainError::Locked) => "Unlock the keychain and retry.",
-                AddError::Keychain(KeychainError::Failed(_)) => {
-                    "The keychain couldn't save the key."
-                }
-            };
-            NotAdded::Failed(why.to_owned())
-        })
-    })
+    verified.save(None, cx)
 }
 
 #[cfg(test)]

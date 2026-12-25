@@ -9,7 +9,7 @@ use std::{
 
 use futures::{executor::block_on, StreamExt as _};
 use rho_ui_core::{
-    fake_bridge::FakeBridge,
+    fake_bridge::{self, FakeBridge},
     fake_daemon::{FakeDaemon, FakeUpdate, MeshMethods, Script},
     server::{LinkedError, SharedNews},
     DaemonEvents, DaemonUpdate, LinkedTarget, ServerTarget,
@@ -38,7 +38,7 @@ impl Machine {
             ..Script::default()
         });
         Self {
-            bridge: FakeBridge::start(daemon.socket(), KEY),
+            bridge: FakeBridge::set_up(&daemon, KEY),
             daemon,
         }
     }
@@ -59,9 +59,29 @@ fn add(pairing: String) -> LinkedAsk {
     }
 }
 
-fn ask(server: &InProcess, ask: LinkedAsk) -> LinkedAnswer {
+fn remove(id: &MachineId) -> LinkedAsk {
+    LinkedAsk::Remove {
+        id: id.clone(),
+        told: KeyThere::Gone,
+    }
+}
+
+fn renew(id: &MachineId, pairing: String) -> LinkedAsk {
+    LinkedAsk::Renew {
+        id: id.clone(),
+        pairing,
+        trust: None,
+    }
+}
+
+/// Has `server` do `ask`, and returns the machine it was about.
+fn ask(server: &InProcess, ask: LinkedAsk) -> Result<MachineId, LinkedProblem> {
+    answer(server, ask).map(|done| done.id)
+}
+
+fn answer(server: &InProcess, ask: LinkedAsk) -> LinkedAnswer {
     let answer = match block_on(server.target.ask_linked(ask)) {
-        Ok(id) => Ok(Ok(id)),
+        Ok(done) => Ok(Ok(done)),
         Err(LinkedError::Problem(problem)) => Ok(Err(problem)),
         Err(LinkedError::Server(error)) => Err(error),
     };
@@ -123,10 +143,10 @@ fn a_machine_added_by_a_code_connects_until_it_is_removed() {
     let (_daemon, events) = connect(&server, &id).expect("the page connects");
     let mut other_page = block_on(server.target.open_state()).expect("the state loads");
 
-    assert_eq!(
-        ask(&server, LinkedAsk::Remove { id: id.clone() }),
-        Ok(id.clone())
-    );
+    let removed = answer(&server, remove(&id));
+    assert_eq!(removed, Ok(done(id.clone())));
+    let left = devbox.bridge.devices();
+    assert_eq!(left, [fake_bridge::DEVICE], "its key is ended there");
     wait_closed(events);
     let account = id.token_account(&devbox.bridge.address());
     assert_eq!(server.keychain.token(&account), Ok(None));
@@ -136,8 +156,32 @@ fn a_machine_added_by_a_code_connects_until_it_is_removed() {
         |news: &SharedNews| matches!(news, SharedNews::Settings { text, .. } if text.is_empty());
     block_on(async { while !other_page.news.next().await.as_ref().is_some_and(empty) {} });
     assert!(connect(&server, &id).is_err());
-    let again = ask(&server, LinkedAsk::Remove { id: id.clone() });
+    let again = ask(&server, remove(&id));
     assert_eq!(again, Ok(id), "gone already, as another page removed it");
+}
+
+/// A key that can't be ended, as the machine is away or another app may
+/// hold it too, holds up no removal, and the page hears that it stays.
+#[test]
+fn a_removal_goes_on_where_the_key_stays() {
+    let (server, shared, away) = (InProcess::start(), Machine::start(), Machine::start());
+    let first = ask(&server, add(shared.code("shared"))).expect("the code adds it");
+    let account = first.token_account(&shared.bridge.address());
+    let whole = server.keychain.in_another_process();
+    whole.keep_token(&account, KEY).expect("a memory keychain");
+    let second = ask(&server, add(away.code("away"))).expect("the code adds it");
+    let devices = shared.bridge.devices();
+    drop(away);
+    for id in [first, second] {
+        let removed = LinkedDone {
+            id: id.clone(),
+            old_key: KeyThere::Stays,
+        };
+        assert_eq!(answer(&server, remove(&id)), Ok(removed));
+        assert_eq!(key(&server, &id), None);
+    }
+    assert_eq!(server.text(), "");
+    assert_eq!(shared.bridge.devices(), devices);
 }
 
 /// A page updates Rho on a linked machine through its daemon, as the
@@ -221,7 +265,7 @@ fn unreadable_settings_change_nothing() {
     std::fs::create_dir(&server.settings).expect("a folder in its place");
 
     let unsaved = Err(LinkedProblem::Unsaved);
-    assert_eq!(ask(&server, LinkedAsk::Remove { id: id.clone() }), unsaved);
+    assert_eq!(ask(&server, remove(&id)), unsaved);
     assert_eq!(ask(&server, add(devbox.code("other"))), unsaved);
     assert_eq!(devbox.bridge.paired().len(), 1, "no second code is spent");
 
@@ -295,40 +339,69 @@ fn only_the_network_in_the_way_is_trusted() {
     }
 }
 
-/// A machine is on the list once, whatever its address, and a refused code
-/// leaves the machine it has as it was.
+/// A machine is on the list once, whatever its address. A code for it leaves
+/// it as it was, and no key behind there but the one that works.
 #[test]
 fn a_code_for_a_listed_machine_adds_nothing() {
     let (server, devbox) = (InProcess::start(), Machine::start());
     let id = ask(&server, add(devbox.code("devbox"))).expect("the code adds it");
     let (listed, kept) = (server.text(), key(&server, &id));
-    let duplicate = Err(LinkedProblem::Duplicate);
+    let devices = devbox.bridge.devices();
+    let duplicate = Err(LinkedProblem::Duplicate(KeyThere::Gone));
     assert_eq!(ask(&server, add(devbox.code("devbox"))), duplicate);
     assert_eq!(devbox.bridge.paired().len(), 1, "found before it is spent");
-    let elsewhere = FakeBridge::start(devbox.daemon.socket(), KEY);
-    assert_eq!(ask(&server, add(code(&elsewhere, "devbox"))), duplicate);
+
+    let way = TcpListener::bind("127.0.0.1:0").expect("a listener");
+    let elsewhere = format!("ws://{}/ws", way.local_addr().expect("its address"));
+    let at = devbox.bridge.address();
+    std::thread::spawn(move || {
+        for near in way.incoming() {
+            carry(near.expect("a connection"), &at);
+        }
+    });
+    let pairing = devbox.bridge.pairing_code(&elsewhere, "devbox");
+    assert_eq!(ask(&server, add(pairing)), duplicate);
+    assert_eq!(devbox.bridge.paired().len(), 2, "found by what answers");
+    assert_eq!(devbox.bridge.devices(), devices);
     assert_eq!((server.text(), key(&server, &id)), (listed, kept));
+    connect(&server, &id).expect("the page connects");
 }
 
 /// A new code renews a machine's key, and moves it to the code's address,
-/// but only if the same machine answers there.
+/// but only if the same machine answers there. The key without a use, the
+/// old one or another machine's, is ended.
 #[test]
 fn a_new_code_renews_only_its_own_machine() {
     let server = InProcess::start();
     let (devbox, other) = (Machine::start(), Machine::start());
     let id = ask(&server, add(devbox.code("devbox"))).expect("the code adds it");
     let (listed, kept) = (server.text(), key(&server, &id));
-    let renew = |pairing| LinkedAsk::Renew {
-        id: id.clone(),
-        pairing,
-        trust: None,
-    };
-    let answer = ask(&server, renew(other.code("other")));
-    assert_eq!(answer, Err(LinkedProblem::OtherMachine));
+    let refused = ask(&server, renew(&id, other.code("other")));
+    assert_eq!(refused, Err(LinkedProblem::OtherMachine(KeyThere::Gone)));
+    assert_eq!(other.bridge.devices(), [fake_bridge::DEVICE]);
     assert_eq!((server.text(), key(&server, &id)), (listed, kept.clone()));
 
-    let moved = FakeBridge::start(devbox.daemon.socket(), KEY);
-    assert_eq!(ask(&server, renew(code(&moved, "devbox"))), Ok(id.clone()));
+    let renewed = answer(&server, renew(&id, devbox.code("devbox")));
+    assert_eq!(renewed, Ok(done(id.clone())));
+    assert_ne!(key(&server, &id), kept);
+    assert_eq!(devbox.bridge.paired().len(), 2);
+    assert_eq!(devbox.bridge.devices().len(), 2, "the new key and setup's");
+    connect(&server, &id).expect("the new key opens it");
+
+    let moved = FakeBridge::set_up(&devbox.daemon, KEY);
+    // As the desktop app keeps one pasted whole.
+    let account = id.token_account(&devbox.bridge.address());
+    let old = server
+        .keychain
+        .in_another_process()
+        .keep_token(&account, KEY);
+    old.expect("a memory keychain");
+    let renewed = answer(&server, renew(&id, code(&moved, "devbox")));
+    let stays = LinkedDone {
+        id: id.clone(),
+        old_key: KeyThere::Stays,
+    };
+    assert_eq!(renewed, Ok(stays), "it may be another app's");
     let (text, address) = (server.text(), moved.address());
     assert!(
         text.contains(&format!("machine.{id}.bridge = {address}\n")),
@@ -355,12 +428,13 @@ fn machines_added_at_once_never_share_a_key() {
     one.keychain.watch(move |_| {
         if !paired.paired().is_empty() && !began.swap(true, Ordering::Relaxed) {
             let added = block_on(page.ask_linked(add(pairing.clone())));
-            assert_eq!(added.ok(), Some(MachineId::remote("devbox")));
+            assert_eq!(added.ok(), Some(done(MachineId::remote("devbox"))));
         }
         Ok(())
     });
     let first = ask(&one, add(code(&bridges[0], "devbox")));
-    assert_eq!(first, Err(LinkedProblem::Duplicate));
+    let duplicate = LinkedProblem::Duplicate(KeyThere::Stays);
+    assert_eq!(first, Err(duplicate), "that Rho can't say whose the key is");
 
     let watch = KeyWatch::start(&one.settings, &one.keychain, &bridges.each_ref(), None);
     watch.assert_each_address_had_its_token();
@@ -389,22 +463,106 @@ fn a_renewal_that_keeps_no_key_moves_nothing() {
             carry(near.expect("a connection"), &bridge);
         }
     });
-    let renew = LinkedAsk::Renew {
-        id: id.clone(),
-        pairing: devbox.bridge.pairing_code(&moved, "devbox"),
-        trust: None,
-    };
+    let again = renew(&id, devbox.bridge.pairing_code(&moved, "devbox"));
     let locked = LinkedProblem::Refused(BridgeRefusal::Keychain(KeychainError::Locked));
-    assert_eq!(ask(&server, renew.clone()), Err(locked));
+    assert_eq!(ask(&server, again.clone()), Err(locked));
     server.keychain.fail_with(None);
     assert_eq!((server.text(), key(&server, &id)), (listed, kept.clone()));
     connect(&server, &id).expect("the page still connects");
 
-    assert_eq!(ask(&server, renew), Ok(id.clone()));
+    assert_eq!(ask(&server, again), Ok(id.clone()));
     assert_eq!(devbox.bridge.paired().len(), 2, "one key for one code");
     assert_ne!(key(&server, &id), kept);
     assert!(server.text().contains(&moved), "{}", server.text());
     connect(&server, &id).expect("the page connects there");
+}
+
+/// Another app removes a machine while a page's code gets a new key for it.
+/// That key has no use, so it is ended.
+#[test]
+fn a_new_key_for_a_machine_removed_meanwhile_is_ended() {
+    let (server, devbox) = (InProcess::start(), Arc::new(Machine::start()));
+    let id = ask(&server, add(devbox.code("devbox"))).expect("the code adds it");
+    let had = devbox.bridge.devices();
+    let (settings, there) = (server.settings.clone(), Arc::clone(&devbox));
+    server.keychain.watch(move |_| {
+        if there.bridge.paired().len() == 2 {
+            std::fs::write(&settings, "").expect("settings");
+        }
+        Ok(())
+    });
+    let renewed = ask(&server, renew(&id, devbox.code("devbox")));
+    assert_eq!(renewed, Err(LinkedProblem::Removed(KeyThere::Gone)));
+    assert_eq!(devbox.bridge.devices(), had, "the first code's stays");
+    let account = id.token_account(&devbox.bridge.address());
+    assert_eq!(server.keychain.token(&account), Ok(None));
+}
+
+/// Adds `machine`, whose Rho no code has paired with yet, but the keychain
+/// refuses the key the code got: it is held for a retry with the code, which
+/// this returns.
+fn hold_key(server: &InProcess, machine: &Arc<Machine>) -> String {
+    let there = Arc::clone(machine);
+    server.keychain.watch(move |_| {
+        if there.bridge.paired().is_empty() {
+            Ok(())
+        } else {
+            Err(KeychainError::Locked)
+        }
+    });
+    let code = machine.code("devbox");
+    let added = ask(server, add(code.clone()));
+    assert!(added.is_err(), "{added:?}");
+    assert_eq!(machine.bridge.devices().len(), 2, "its key and setup's");
+    server.keychain.watch(|_| Ok(()));
+    code
+}
+
+/// A key held for a retry is ended once its code has no use: as another code
+/// takes its place, or as its machine is on the list by then.
+#[test]
+fn a_key_held_for_a_retry_is_ended_without_one() {
+    let (server, devbox) = (InProcess::start(), Arc::new(Machine::start()));
+    hold_key(&server, &devbox);
+    let id = ask(&server, add(devbox.code("devbox"))).expect("another code adds it");
+    assert_eq!(devbox.bridge.devices().len(), 2, "the held key is ended");
+    connect(&server, &id).expect("the key kept opens it");
+
+    let other = Arc::new(Machine::start());
+    let again = hold_key(&server, &other);
+    let line = format!("machine.other.bridge = {}\n", other.bridge.address());
+    let listed = settings::write_changes(&server.settings, "", &line);
+    listed.expect("another app lists it");
+    let duplicate = Err(LinkedProblem::Duplicate(KeyThere::Gone));
+    assert_eq!(ask(&server, add(again)), duplicate);
+    assert_eq!(other.bridge.devices(), [fake_bridge::DEVICE]);
+}
+
+/// The keychain says it failed though it has a machine's new key, as where it
+/// answers late. The key held for a retry is the machine's then, and is never
+/// ended.
+#[test]
+fn a_held_key_that_the_machine_has_is_not_ended() {
+    let (server, devbox) = (InProcess::start(), Machine::start());
+    let id = ask(&server, add(devbox.code("devbox"))).expect("the code adds it");
+    let had = key(&server, &id);
+    let account = id.token_account(&devbox.bridge.address());
+    let kept = server.keychain.in_another_process();
+    server
+        .keychain
+        .watch(move |_| match kept.read_token(&account) {
+            Ok(now) if now != had => Err(KeychainError::Locked),
+            _ => Ok(()),
+        });
+    let renewed = ask(&server, renew(&id, devbox.code("devbox")));
+    assert!(renewed.is_err(), "{renewed:?}");
+    server.keychain.watch(|_| Ok(()));
+
+    let devices = devbox.bridge.devices();
+    let duplicate = Err(LinkedProblem::Duplicate(KeyThere::Gone));
+    assert_eq!(ask(&server, add(devbox.code("devbox"))), duplicate);
+    assert_eq!(devbox.bridge.devices(), devices);
+    connect(&server, &id).expect("its key opens it");
 }
 
 /// Wherever a new code for a machine at another address stops, be it the
@@ -435,12 +593,7 @@ fn an_address_has_its_own_key_wherever_a_new_code_stops() {
                 &[&from, &to],
                 Some(refused),
             );
-            let renew = LinkedAsk::Renew {
-                id: id.clone(),
-                pairing: code(&to, "devbox"),
-                trust: None,
-            };
-            let renewed = ask(&server, renew);
+            let renewed = ask(&server, renew(&id, code(&to, "devbox")));
             watch.assert_each_address_had_its_token();
             connect(&server, &id).expect("the page connects");
             if watch.changes() <= refused {
@@ -475,12 +628,8 @@ fn a_server_takes_the_key_of_where_another_app_moved_the_machine() {
 
     let two = one.beside();
     for (server, bridge) in [(&two, &to), (&one, &last)] {
-        let renew = LinkedAsk::Renew {
-            id: id.clone(),
-            pairing: code(bridge, "devbox"),
-            trust: None,
-        };
-        assert_eq!(ask(server, renew), Ok(id.clone()));
+        let renewed = ask(server, renew(&id, code(bridge, "devbox")));
+        assert_eq!(renewed, Ok(id.clone()));
         for server in [&one, &two] {
             assert!(server.text().contains(bridge.address().as_str()));
             connect(server, &id).expect("the page connects there");
@@ -512,7 +661,11 @@ fn a_removal_takes_the_key_of_where_another_app_moves_the_machine() {
             Ok(())
         }
     });
-    assert_eq!(ask(&server, LinkedAsk::Remove { id: id.clone() }), Ok(id));
+    let removed = LinkedDone {
+        id: id.clone(),
+        old_key: KeyThere::Stays,
+    };
+    assert_eq!(answer(&server, remove(&id)), Ok(removed), "none is there");
     assert_eq!(server.text(), "");
     let kept = server.keychain.in_another_process().token(&there);
     assert_eq!(kept, Ok(None));
@@ -528,17 +681,13 @@ fn a_new_code_that_isnt_saved_leaves_the_machine_its_key() {
     // Where a write puts its text before it renames it into place.
     let blocked = server.settings.with_extension("tmp");
     std::fs::create_dir(&blocked).expect("a folder in the way");
-    let renew = LinkedAsk::Renew {
-        id: id.clone(),
-        pairing: code(&moved, "devbox"),
-        trust: None,
-    };
-    assert_eq!(ask(&server, renew.clone()), Err(LinkedProblem::Unsaved));
+    let again = renew(&id, code(&moved, "devbox"));
+    assert_eq!(ask(&server, again.clone()), Err(LinkedProblem::Unsaved));
     assert_eq!(key(&server, &id), kept);
     let unused = id.token_account(&moved.address());
     assert_eq!(server.keychain.token(&unused), Ok(None));
     std::fs::remove_dir(&blocked).expect("nothing in the way");
-    assert_eq!(ask(&server, renew), Ok(id), "the same code works");
+    assert_eq!(ask(&server, again), Ok(id), "the same code works");
 }
 
 /// Pages and the desktop app change the list at once, and every change is
@@ -627,7 +776,7 @@ fn a_guest_gets_nothing() {
     let asks = [
         LinkedAsk::Open { id: id.clone() },
         add(devbox.code("devbox")),
-        LinkedAsk::Remove { id: id.clone() },
+        remove(&id),
     ];
     for held in ["", "a-guest-links-ticket"] {
         let guest = server.as_held_by(held);

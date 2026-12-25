@@ -56,7 +56,7 @@ use self::{
 use super::model_picker::{ModelPickers, ModelSelect};
 use super::shared_setup::later_words;
 use super::{
-    narrow::menu_width, reverting, unreachable_item, SettingsView, CONTROL_REMS, RHO_PAGE,
+    narrow::menu_width, reverting, unreachable_section, SettingsView, CONTROL_REMS, RHO_PAGE,
 };
 use crate::{
     brand,
@@ -154,8 +154,10 @@ impl RhoFields {
 
 /// Something a page says about the machine's settings, and how loudly.
 enum Note {
-    /// Why there are no settings to show yet.
+    /// Why there are no settings to show.
     Status(String),
+    /// What is still being read, so that there are none to show yet.
+    Reading(String),
     /// A problem rho works around: one in the file, or models it
     /// couldn't list.
     Warning(String),
@@ -422,13 +424,17 @@ impl SettingsView {
         if scope == Scope::All {
             return self.all_machines_page(page, window, cx);
         }
-        if let Some(item) = unreachable_item(machines, &machine) {
-            return page.groups([Section::new().item(item)]);
+        if let Some(status) = unreachable_section(machines, &machine) {
+            return page.group(status);
         }
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = Vec::new();
-        let reading = || format!("Reading Rho's settings on {label}…");
-        let failed = |why: &str| Err(format!("Couldn't read Rho's settings on {label}: {why}"));
+        let reading = || Note::Reading(format!("Reading Rho's settings on {label}…"));
+        let failed = |why: &str| {
+            Err(Note::Status(format!(
+                "Couldn't read Rho's settings on {label}: {why}"
+            )))
+        };
         let shared = self.rho.shared.read(cx);
         let settings = match rho_settings.loaded(&machine) {
             // Whether it syncs says what a change here does.
@@ -444,7 +450,7 @@ impl SettingsView {
             // With what is on its way to the machine.
             Ok(settings) => self.settings_of(&scope, cx).unwrap_or(settings),
             Err(why) => {
-                notes.push(Note::Status(why));
+                notes.push(why);
                 return page.groups(header_group(notes));
             }
         };
@@ -1017,7 +1023,8 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
     if notes.is_empty() {
         return None;
     }
-    Some(Section::new().item(SettingItem::render(move |_, _, cx| {
+    let is_reading = notes.iter().any(|note| matches!(note, Note::Reading(_)));
+    let notes = SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
         v_flex()
             .id("rho-settings-notes")
@@ -1027,14 +1034,19 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
             .text_sm()
             .children(notes.iter().map(|note| {
                 let (text, color) = match note {
-                    Note::Status(text) => {
+                    Note::Status(text) | Note::Reading(text) => {
                         (SharedString::from(text.clone()), theme.muted_foreground)
                     }
                     Note::Warning(text) => (SharedString::from(text.clone()), theme.warning),
                 };
                 div().text_color(color).child(text)
             }))
-    })))
+    });
+    Some(
+        Section::new()
+            .item(notes)
+            .when(is_reading, Section::reading),
+    )
 }
 
 /// The choices of a setting, whose value `shared` is if machines share it. A newer Rho
