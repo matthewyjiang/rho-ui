@@ -89,9 +89,25 @@ impl Web {
                 .ok()
                 .map(|bytes| (Cow::Owned(bytes), Encoding::Plain)),
             #[cfg(feature = "web")]
-            Self::BuiltIn => BuiltIn::get(relative).map(|file| (file.data, Encoding::Gzip)),
+            Self::BuiltIn => match relative.split_once(".gz.") {
+                // The page unpacks these itself, so they go as plain files.
+                Some((name, range)) => {
+                    let piece = piece(&BuiltIn::get(name)?.data, range)?.to_vec();
+                    Some((Cow::Owned(piece), Encoding::Plain))
+                }
+                None => BuiltIn::get(relative).map(|file| (file.data, Encoding::Gzip)),
+            },
         }
     }
+}
+
+/// The bytes `range` names of a packed file, `FROM-TO` as `cargo xtask dist`
+/// lists them in the page; the last may name more than there are.
+#[cfg(any(feature = "web", test))]
+fn piece<'a>(packed: &'a [u8], range: &str) -> Option<&'a [u8]> {
+    let (from, to) = range.split_once('-')?;
+    let to: usize = to.parse().ok()?;
+    packed.get(from.parse().ok()?..to.min(packed.len()))
 }
 
 /// How a file's bytes are stored, and so sent.
@@ -195,5 +211,26 @@ fn content_type(path: &Path) -> &'static str {
         Some("svg") => "image/svg+xml",
         Some("ttf") => "font/ttf",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::piece;
+
+    /// The page may be of another build, with other ranges.
+    #[test]
+    fn a_piece_is_cut_where_the_page_says_or_is_none() {
+        let cases: [(&str, Option<&[u8]>); 6] = [
+            ("0-4", Some(b"0123")),
+            ("4-8", Some(b"4567")),
+            ("8-12", Some(b"89")),
+            ("12-16", None),
+            ("8-4", None),
+            ("4", None),
+        ];
+        for (range, cut) in cases {
+            assert_eq!(piece(b"0123456789", range), cut, "{range}");
+        }
     }
 }

@@ -257,10 +257,27 @@
         }
         if (starts && data !== null) tell(target);
       }, true);
+      // `cargo xtask dist` names the pieces of the packed wasm here.
+      const pieces = [];
+      // Only for WebKit, whose cache refuses the whole one: Chromium keeps its
+      // compiled code only of a wasm that comes whole.
+      const compiled = async () => {
+        const { readable, writable } = new DecompressionStream("gzip");
+        const asked = Promise.all(pieces.map((piece) => fetch(`rho-ui_bg.wasm.gz.${piece}`)));
+        // Pieces of two builds fail gzip's checksum, before the app starts.
+        (async () => {
+          for (const { body } of await asked) await body.pipeTo(writable, { preventClose: true });
+          await writable.close();
+        })().catch((error) => writable.abort(error).catch(() => {}));
+        return WebAssembly.compileStreaming(new Response(readable, { headers: { "content-type": "application/wasm" } }));
+      };
+      // Rho serves a guest's page, and only the files it knows.
+      const inPieces = pieces.length && navigator.vendor.startsWith("Apple") && location.pathname !== "/guest";
       const loading = document.getElementById("loading");
       try {
         const { default: init } = await import("./rho-ui.js");
-        await init();
+        // With none, it fetches the whole wasm.
+        await init({ module_or_path: inPieces ? await compiled().catch(() => {}) : undefined });
         loading.remove();
       } catch (error) {
         loading.textContent = "Rho UI didn't load. Reload the page to try again.";
