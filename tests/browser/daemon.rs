@@ -40,6 +40,12 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         fake.deliver(&SessionId::from("tally"), &reply);
         return Value::Null;
     }
+    // The next message rho suggests in session "tally", as JSON.
+    if let Some(text) = question.strip_prefix("suggest ") {
+        let text: String = serde_json::from_str(text).expect("a message");
+        fake.suggest(&SessionId::from("tally"), Some(&text));
+        return Value::Null;
+    }
     let words: Vec<&str> = question.split(' ').collect();
     match words[..] {
         // How many prompts session `id` got.

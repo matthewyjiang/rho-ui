@@ -226,6 +226,28 @@ def test_a_link_opens_a_tab_once_the_click_is_done(page, computer):
     opened.value.get_by_text("The repository").wait_for()
 
 
+def test_a_held_tab_takes_the_suggestion_and_stays(page, daemon):
+    open_session(page)
+    daemon.suggest(json.dumps("run the tests"))
+    page.wait("the suggestion", lambda: page.find("composer-suggestion"))
+    # Down again without an up is the browser's repeat.
+    for _ in range(3):
+        page.tab.keyboard.down("Tab")
+    page.tab.keyboard.up("Tab")
+    page.type(" twice")
+    page.wait("the text", lambda: page.value("composer") == "run the tests twice")
+    assert daemon.prompts("tally") == 0
+
+
+@on_a_phone
+def test_use_takes_the_suggestion_with_a_phones_keyboard_down(page, daemon):
+    open_session_on_a_phone(page)
+    daemon.suggest(json.dumps("run the tests"))
+    page.tap("composer-suggestion")
+    page.wait("the text", lambda: page.value("composer") == "run the tests")
+    assert not page.keyboard_is_up()
+
+
 @on_each_computer
 def test_a_shortcut_hides_the_sidebar(page):
     open_session(page)
