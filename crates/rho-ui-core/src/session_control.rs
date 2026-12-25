@@ -61,8 +61,19 @@ impl SessionControl {
     /// quotes the whole prompt (`Every hour, as trigger ci: …`), which the
     /// agent wrote: the line points to it instead, as it shows below.
     pub(crate) fn own_line(reason: &str, sent: Option<&str>) -> String {
-        match sent.filter(|sent| !sent.trim().is_empty()) {
-            Some(sent) => visible_line(&reason.replace(&format!(": {sent}"), ": the text below")),
+        // Last, or before why rho asks, in parentheses.
+        let quoted = sent
+            .filter(|sent| !sent.trim().is_empty())
+            .and_then(|sent| {
+                let quote = format!(": {sent}");
+                let mut found = reason.rmatch_indices(&quote);
+                found.find_map(|(at, _)| {
+                    let (before, after) = (&reason[..at], &reason[at + quote.len()..]);
+                    (after.is_empty() || after.starts_with(" (")).then_some((before, after))
+                })
+            });
+        match quoted {
+            Some((before, after)) => visible_line(&format!("{before}: the text below{after}")),
             None => visible_line(reason),
         }
     }

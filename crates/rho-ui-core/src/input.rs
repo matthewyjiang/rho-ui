@@ -1106,6 +1106,11 @@ mod tests {
                 "Every hour, as trigger ci: the text below",
             ),
             (
+                "Every hour, as trigger ci: a (mode: ask)",
+                Some("a"),
+                "Every hour, as trigger ci: the text below (mode: ask)",
+            ),
+            (
                 "In a new git worktree, as agent \"explorer\"",
                 Some("explorer"),
                 "In a new git worktree, as agent \"explorer\"",

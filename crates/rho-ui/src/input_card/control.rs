@@ -33,6 +33,9 @@ fn is_under(window: &Window, height: Rems) -> bool {
     window.viewport_size().height < height.to_pixels(window.rem_size())
 }
 
+/// Room for [`more_below`]'s words and icon, 90 px (measured).
+const MORE_BELOW_REMS: f32 = 6.;
+
 /// Something that scrolls within the card's middle.
 #[derive(Default)]
 pub(super) struct Part {
@@ -137,6 +140,10 @@ impl InputCard {
     ) -> Vec<AnyElement> {
         let place = self.render_place(control, cx);
         let reason = self.request.description().map(|reason| {
+            let part = &self.control.reason;
+            // One that scrolls keeps clear of the words over its last line,
+            // also at its end, where they go: it must not wrap anew.
+            let scrolls_now = part.view.scroll.max_offset().y.as_f32() > 1.;
             let text = div()
                 .id("approval-detail")
                 .test_support()
@@ -144,8 +151,8 @@ impl InputCard {
                 .line_height(rems(REASON_LINE_REMS))
                 .text_color(cx.theme().muted_foreground)
                 .font_family(cx.theme().mono_font_family.clone())
+                .when(scrolls_now, |this| this.pr(rems(MORE_BELOW_REMS)))
                 .child(reason.to_owned());
-            let part = &self.control.reason;
             let more = part.more.then(|| {
                 more_below("approval-detail-more", cx)
                     .absolute()
