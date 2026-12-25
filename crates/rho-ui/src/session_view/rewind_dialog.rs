@@ -92,15 +92,14 @@ pub(super) fn open(
         cancel: cx.focus_handle(),
     });
     let cancel = shown.cancel.clone();
-    crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
-        let content = Rc::clone(&shown);
+    crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         dialog
             .entrance(DialogEntrance::Fade)
             .title(title(&shown))
             .w(window.rem_size() * WIDTH_REMS)
             // In the middle of the window, as Settings is.
             .centered()
-            .content(move |body, window, cx| body.child(self::body(&content, window, cx)))
+            .child(body(&shown, window, cx))
     });
     cancel.focus(window, cx);
 }

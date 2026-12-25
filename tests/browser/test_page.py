@@ -412,11 +412,8 @@ def test_the_app_stays_in_view_in_a_page_left_scrolled(page):
 def test_a_phone_on_its_side_keeps_the_phones_layout(page):
     page.tab.set_viewport_size({"width": 844, "height": 390})
     page.wait("the page on its side", lambda: page.find("toggle-sidebar") and page.tab.evaluate("innerWidth") == 844)
-    page.tap("toggle-sidebar")
-    page.tap("session-local-tally")
-    page.wait("the session", lambda: page.says("Done."))
-    # The desktop's would stay beside it.
-    page.wait("the sidebar to go", lambda: not page.find("session-local-tally"))
+    # The desktop's sidebar would stay.
+    open_session_on_a_phone(page)
 
 
 @on_a_phone

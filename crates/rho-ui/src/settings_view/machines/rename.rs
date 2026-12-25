@@ -110,7 +110,7 @@ fn open(
             .entrance(DialogEntrance::Fade)
             .title("Rename machine")
             .w(window.rem_size() * 24.)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
 }
 

@@ -65,13 +65,13 @@ pub(super) fn open(mode: ThemeMode, window: &mut Window, cx: &mut App) {
             state.update(cx, |state, cx| state.focus(window, cx));
         }
         let content = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .w(window.rem_size() * WIDTH_REMS)
             .p_0()
             // After Enter too, when the theme kept is already saved.
-            .on_close(|_, _, cx| cx.global::<Settings>().clone().apply(cx))
-            .content(move |body, _, _| body.child(content.clone()))
+            .on_close(|_, _, cx| cx.global::<Settings>().clone().apply(cx));
+        crate::confirm::holding(dialog, move || content.clone())
     });
 }
 

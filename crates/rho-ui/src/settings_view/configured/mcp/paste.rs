@@ -68,7 +68,7 @@ pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
             .entrance(DialogEntrance::Fade)
             .title("Paste config")
             .w(window.rem_size() * WIDTH_REMS)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
 }
 

@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    dialog::{Dialog, DialogEntrance, DialogFooter, DialogId},
+    dialog::{Dialog, DialogDescription, DialogEntrance, DialogFooter, DialogId},
     h_flex,
     scroll::ScrollableElement as _,
     v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, ThemeStyled as _,
@@ -28,7 +28,7 @@ use gpui_kit::{
     Window,
 };
 
-use crate::{design::space, keys, view_focus::leave_field};
+use crate::{design::space, keys, view_focus::leave_field, window_fit};
 
 /// A dialog with a list, 544 px at 100%: room for "Keeps branch
 /// rho/rho-ui-4c1be07a, with 4 commits found nowhere else" on a line.
@@ -84,6 +84,17 @@ fn keep_on_dialog(itself: FocusHandle, window: &Window, cx: &mut App) {
     window.defer(cx, |window, cx| {
         window.defer(cx, move |window, cx| itself.focus(window, cx));
     });
+}
+
+/// Has `dialog` hold what `draw` draws, which gives way to a short window
+/// itself, as a palette's list does. Anything else is the dialog's child:
+/// Kit scrolls those, and cuts this off.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the one place that sets a dialog's content"
+)]
+pub(crate) fn holding<E: IntoElement>(dialog: Dialog, draw: impl Fn() -> E + 'static) -> Dialog {
+    dialog.content(move |content, _, _| content.min_h_0().child(draw()))
 }
 
 /// Has `dialog`, opened over another, dim that one. GPUI Kit 1.1.0 draws a
@@ -336,6 +347,20 @@ fn ask(
                     cancelled.set(false);
                     window.close_dialog(cx);
                 });
+        // Kit cuts a description off where it has no room, and scrolls a child.
+        let says = question.consequence.clone();
+        let alert = if window_fit::is_short(window) {
+            alert.child(
+                div()
+                    .id("confirm-says")
+                    .test_support()
+                    // It is no longer the dialog's description.
+                    .aria_label(says.clone())
+                    .child(DialogDescription::new().child(says)),
+            )
+        } else {
+            alert.description(says)
+        };
         let alert = match &question.about {
             About::Icon { icon, warning } => alert
                 .icon(Icon::new(*icon).text_color(color))
@@ -358,7 +383,6 @@ fn ask(
             .on_ok(|_, _, _| false)
             .entrance(DialogEntrance::Fade)
             .title(question.title.clone())
-            .description(question.consequence.clone())
             .footer(
                 DialogFooter::new()
                     .flex_wrap()
@@ -367,6 +391,11 @@ fn ask(
                     .child(ok),
             )
             .when(over, |alert| dims_below(alert, window, cx))
+            // What little there is goes to the text.
+            .when(window_fit::is_strip(window), |alert| {
+                let width = window.viewport_size().width;
+                alert.centered().width(width).py(space::SIBLING)
+            })
     });
     cancel.focus(window, cx);
     id

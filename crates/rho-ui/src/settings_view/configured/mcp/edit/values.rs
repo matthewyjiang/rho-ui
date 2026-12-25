@@ -271,6 +271,7 @@ impl Rows {
                 .gap(space::PART)
                 .child(
                     h_flex()
+                        .flex_wrap()
                         .gap(space::SIBLING)
                         .child(
                             div()
@@ -295,7 +296,12 @@ impl Rows {
                                         pick.update(cx, |this, cx| this.set_from(key, from, cx));
                                 }),
                         )
-                        .child(div().flex_1().child(field.id(id("value")).disabled(saving)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(rems(8.))
+                                .child(field.id(id("value")).disabled(saving)),
+                        )
                         .child(
                             Button::new(id("remove"))
                                 .ghost()

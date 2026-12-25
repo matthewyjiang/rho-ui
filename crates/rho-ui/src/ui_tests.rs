@@ -199,6 +199,7 @@ mod setup_install;
 mod several_repositories;
 mod shared_changes;
 mod shared_setup;
+mod short_dialogs;
 mod sidebar_keys;
 mod sidebar_press;
 mod sign_ins;

@@ -135,7 +135,7 @@ impl ProjectPicker {
             // Kit's search field draws its spinner, or with text its own
             // ×, where the window's × sits: one at a time.
             let quiet = picker.read(cx).quiet_search(cx);
-            dialog
+            let dialog = dialog
                 .entrance(DialogEntrance::Fade)
                 .w(window.rem_size() * WINDOW_REMS)
                 .p_0()
@@ -143,8 +143,8 @@ impl ProjectPicker {
                 // Escape, or a click outside.
                 .on_close(move |_, _, cx| {
                     let _ = closed.update(cx, ProjectPicker::dismissed);
-                })
-                .content(move |this, _, _| this.child(content.clone()))
+                });
+            crate::confirm::holding(dialog, move || content.clone())
         });
     }
 
@@ -231,11 +231,12 @@ impl ProjectPicker {
             }))
             .on_action(cx.listener(Self::check_selected))
             .w_full()
+            .min_h_0()
             .child(self.list.read(cx).delegate().menu.clone())
             .child(
                 // The padding sits outside the list's height, which holds
                 // its rows whole.
-                div().p_1().child(
+                v_flex().min_h_0().p_1().child(
                     v_flex()
                         .h(rem * (SEARCH_REMS + rows * LINE_ROW_REMS) + SEARCH_BORDER)
                         .min_h(rem * (SEARCH_REMS + LINE_ROW_REMS) + SEARCH_BORDER)

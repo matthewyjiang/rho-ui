@@ -198,42 +198,41 @@ impl DetailedRow {
     /// the row gives instead.
     fn open(self: &Rc<Self>, window: &mut Window, cx: &mut App) {
         let row = Rc::clone(self);
-        crate::confirm::open_dialog(window, cx, move |dialog, window, _| {
-            let row = Rc::clone(&row);
+        crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
+            let warning = cx.theme().foreground;
+            let warnings = row.warnings.iter().map(|line| {
+                div()
+                    .text_color(warning)
+                    .child(line.clone())
+                    .into_any_element()
+            });
+            let rest = match &row.facts {
+                Some(facts) => vec![facts(window, cx)],
+                None => row
+                    .lines
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, line)| {
+                        div()
+                            .id(SharedString::from(format!("{}-line-{ix}", row.id)))
+                            .test_support()
+                            .aria_label(line.clone())
+                            .child(line.clone())
+                            .into_any_element()
+                    })
+                    .collect(),
+            };
             dialog
                 .entrance(DialogEntrance::Fade)
                 .w(window.rem_size() * DIALOG_REMS)
                 .title(row.title.clone())
-                .content(move |content, window, cx| {
-                    let warning = cx.theme().foreground;
-                    let warnings = row.warnings.iter().map(|line| {
-                        div()
-                            .text_color(warning)
-                            .child(line.clone())
-                            .into_any_element()
-                    });
-                    let rest = match &row.facts {
-                        Some(facts) => vec![facts(window, cx)],
-                        None => row
-                            .lines
-                            .iter()
-                            .enumerate()
-                            .map(|(ix, line)| {
-                                div()
-                                    .id(SharedString::from(format!("{}-line-{ix}", row.id)))
-                                    .test_support()
-                                    .aria_label(line.clone())
-                                    .child(line.clone())
-                                    .into_any_element()
-                            })
-                            .collect(),
-                    };
-                    content
+                .child(
+                    v_flex()
                         .gap(space::SIBLING)
                         .text_sm()
-                        .children(warnings.collect::<Vec<_>>())
-                        .children(rest)
-                })
+                        .children(warnings)
+                        .children(rest),
+                )
         });
     }
 }

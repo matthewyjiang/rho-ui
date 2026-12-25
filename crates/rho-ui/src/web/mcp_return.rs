@@ -39,7 +39,7 @@ pub(super) fn init(cx: &mut App) {
         // its return registered needs this one alone.
         _ => (format!("127.0.0.1:{DEFAULT_PORT}"), Lands::Elsewhere),
     };
-    let phone = window_fit::Device::here().is_some_and(window_fit::Device::is_phone);
+    let phone = window_fit::Screen::here().is_some_and(window_fit::Screen::is_phone);
     cx.set_global(ReturnPage {
         address: format!("http://{at}{MCP_CALLBACK_PATH}"),
         lands,

@@ -109,12 +109,12 @@ pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window,
         let stage = stage_size(window, cx);
         let pad = window.rem_size() * PAD_REMS;
         let view = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .centered()
             .w(stage.width + pad * 2.)
-            .p_0()
-            .content(move |content, _, _| content.child(view.clone()))
+            .p_0();
+        crate::confirm::holding(dialog, move || view.clone())
     });
 }
 

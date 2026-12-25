@@ -91,7 +91,7 @@ pub(super) fn open<T: Leaves>(
                     this.exit().closed = true;
                 });
             })
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     let _ = opened.update(cx, |this, _| this.exit().dialog = Some(id));
 }

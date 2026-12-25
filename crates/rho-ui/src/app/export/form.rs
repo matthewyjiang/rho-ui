@@ -123,6 +123,7 @@ impl Render for Export {
             )
             .child(
                 h_flex()
+                    .flex_wrap()
                     .gap(space::SIBLING)
                     .child(label("Preset"))
                     .child(presets),

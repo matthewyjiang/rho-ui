@@ -135,7 +135,7 @@ pub(crate) fn menu_item(menu: PopupMenu, view: &WeakEntity<SessionView>, cx: &Ap
                         .on_close(move |_, _, cx| {
                             let _ = closing.update(cx, |form, _| form.phase = Phase::Closed);
                         })
-                        .content(move |body, _, _| body.child(content.clone()))
+                        .child(content)
                 });
                 let _ = handle.update(cx, |form, _| form.dialog = Some(id));
             }),

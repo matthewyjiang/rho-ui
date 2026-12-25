@@ -79,7 +79,7 @@ fn show(
         dialog
             .entrance(DialogEntrance::Fade)
             .w(window.rem_size() * WIDTH_REMS)
-            .content(move |content, _, _| content.child(view.clone()))
+            .child(view)
     });
 }
 

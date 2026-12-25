@@ -188,7 +188,7 @@ pub(super) fn open(
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, |this, _| this.closed = true);
             })
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
 }
 

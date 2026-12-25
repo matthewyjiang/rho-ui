@@ -109,7 +109,7 @@ pub(crate) fn open(
             .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
     window
         .subscribe(&signs_in, cx, move |_, _: &Over, window, cx| {

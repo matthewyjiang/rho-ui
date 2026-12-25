@@ -913,7 +913,7 @@ fn choose_items(
             .entrance(DialogEntrance::Fade)
             .title("Choose items")
             .w(window.rem_size() * CHOOSE_REMS)
-            .content(move |body, _, _| body.child(content.clone()))
+            .child(content)
     });
 }
 
