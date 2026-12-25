@@ -10,7 +10,7 @@ use super::*;
 
 /// `name`, which runs every hour in `session`, and last did 40 minutes ago
 /// and stands as `state`.
-fn hourly(name: &str, session: &str, state: JobState) -> ListedTrigger {
+pub(super) fn hourly(name: &str, session: &str, state: JobState) -> ListedTrigger {
     let now = u64::try_from(crate::time::now_unix()).expect("a clock past 1970");
     let session = || SessionId::from(session).into();
     let target = TriggerTarget::Session { session: session() };

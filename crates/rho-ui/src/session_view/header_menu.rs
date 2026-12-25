@@ -14,12 +14,12 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window,
 };
 
-use rho_ui_core::{BackgroundStatus, Kind};
+use rho_ui_core::{BackgroundKind, BackgroundStatus, BackgroundWork, Kind};
 
 use super::{listed_background, SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
-    design::CHROME,
+    design::{Touch as _, CHROME},
     menus::DropdownMenu as _,
     right_panel::{PanelRequest, Surface},
 };
@@ -27,7 +27,7 @@ use crate::{
 impl SessionView {
     /// The ⋯ button at the header's right, the menu it opens, and the
     /// added directories' list, which hangs from its corner.
-    pub(super) fn render_header_menu(&self, cx: &Context<'_, Self>) -> AnyElement {
+    pub(super) fn render_header_menu(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let surfaces = self.menu_surfaces();
         let dirs = self
             .added_dirs
@@ -38,6 +38,7 @@ impl SessionView {
         let button = Button::new("session-menu")
             .ghost()
             .with_size(CHROME)
+            .touch_area(window)
             .icon(IconName::Ellipsis)
             .accessibility_label("More");
         let button = button.tooltip("More");
@@ -64,6 +65,25 @@ impl SessionView {
                     .child(self.added_dirs.clone()),
             )
             .into_any_element()
+    }
+
+    /// Whether all the ended background work shows elsewhere too: its
+    /// subagents in Agents, which a lead has in its panel and not in the
+    /// menu, and the rest in the menu's Background work.
+    pub(super) fn ended_shows_elsewhere(&self) -> bool {
+        let ended = self.session.ended_background();
+        let is_subagent = |work: &BackgroundWork| work.kind() == BackgroundKind::Subagent;
+        let agents = self.menu_offers(Surface::Agents)
+            || self.own_kind() == Some(Kind::Lead) && self.listed.has_children;
+        (agents || !ended.iter().any(is_subagent))
+            && (self.menu_offers(Surface::Background) || ended.iter().all(is_subagent))
+    }
+
+    /// Whether the menu has `surface` to open.
+    fn menu_offers(&self, surface: Surface) -> bool {
+        self.menu_surfaces()
+            .iter()
+            .any(|(offered, _)| *offered == surface)
     }
 
     /// The menu's surfaces that the session's runtime serves, each with

@@ -4,17 +4,21 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
-    button::Button, h_flex, separator::Separator, ColorName, Icon, Sizable as _, Theme,
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    separator::Separator,
+    ActiveTheme as _, ColorName, Icon, Sizable as _, Theme,
 };
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{div, Div, ElementId, Hsla, ParentElement as _, Styled as _};
+use gpui_kit::{div, App, Div, ElementId, Hsla, ParentElement as _, Styled as _, Window};
 use rho_ui_core::{
     session_list::{Check, Note},
     PullRequestState,
 };
 
-use crate::design::{pill, Pill as _};
+use crate::design::{pill, Pill as _, Touch as _};
 use crate::pull_requests::Mark;
+use crate::window_fit::Room;
 
 /// How a PR's state reads, on the Pull request surface and in its mark:
 /// its word, icon and color.
@@ -117,8 +121,10 @@ pub(crate) fn pr_pill(
     id: impl Into<ElementId>,
     mark: &Mark<'_>,
     watched: Watched,
-    theme: &Theme,
+    window: &Window,
+    cx: &App,
 ) -> Button {
+    let theme = cx.theme();
     let (state, ..) = state_look(mark.pr.state);
     let mut label = mark_label(mark);
     if mark.watched {
@@ -132,9 +138,14 @@ pub(crate) fn pr_pill(
         Watched::Eye => this.child(Icon::new(Lucide::Eye).xsmall().text_color(muted)),
     });
     Button::new(id)
-        .outline()
+        .map(|button| match Room::of(window) {
+            Room::Sides => button.outline(),
+            // The frame of one a finger hits would fill the bar.
+            Room::Page => button.ghost(),
+        })
         .xsmall()
         .pill(theme)
+        .touch_area(window)
         .accessibility_label(label)
         .tooltip(format!("{state}: {}", mark.pr.title))
         .child(line)

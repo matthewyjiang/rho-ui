@@ -4,7 +4,7 @@
 //! the user.
 
 use gpui_kit::component::badge::Badge;
-use gpui_kit::{Context, ParentElement as _};
+use gpui_kit::{div, Context, Div, ParentElement as _, Styled as _, Window};
 
 use super::{
     rail::{toggle_button, Layout, Mark},
@@ -13,9 +13,9 @@ use super::{
 
 impl SidebarView {
     /// The button that opens the sidebar from a phone's page.
-    pub(crate) fn page_button(&self, cx: &Context<'_, Self>) -> Badge {
+    pub(crate) fn page_button(&self, window: &Window, cx: &Context<'_, Self>) -> Div {
         let marks = self.marks(cx);
-        let button = toggle_button(Layout::Rail, cx);
+        let button = toggle_button(Layout::Rail, window, cx);
         let button = if marks.is_empty() {
             button
         } else {
@@ -27,7 +27,18 @@ impl SidebarView {
             // One that counts nothing shows nothing.
             None => Badge::new(),
         };
-        badge.child(button)
+        // The mark hangs from the corner of the icon's own frame, in the
+        // middle of the larger box a finger hits.
+        let frame = div().size_8();
+        div().relative().child(button).child(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(badge.child(frame)),
+        )
     }
 }
 

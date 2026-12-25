@@ -10,7 +10,7 @@ use super::{
     history::tap,
     *,
 };
-use crate::keys::AsPage;
+use crate::{design::FINGER, keys::AsPage};
 
 const PAGE: (f32, f32) = (402., 731.);
 
@@ -88,6 +88,11 @@ fn a_request_can_be_answered_over_a_phones_keyboard() {
             assert!(
                 middle >= px(24.),
                 "{middle:?} is under a line: {asks} at {size:?}"
+            );
+            let back = ui.bounds_of("questions-toggle").size;
+            assert!(
+                back.width >= FINGER && back.height >= FINGER,
+                "the way back is {back:?}: {asks} at {size:?}"
             );
             assert_reached_in_card(&mut ui, words);
             for id in answers {
@@ -176,15 +181,15 @@ fn a_requests_box_is_in_view_while_typed_in() {
     ui.send("secret");
     assert_in_view(&mut ui, "secret-value");
 
-    let mut ui = start("phone-low-reason");
-    scale_window(&mut ui, 100, (667., 320.));
-    ui.send("list the files");
-    ui.wait_until("the request", |window, _, _| {
-        is_visible(window, "input-text")
-    });
-    tap(&mut ui, &"input-text".into());
-    scale_window(&mut ui, 100, STRIP);
-    assert_in_view(&mut ui, "input-text");
+    for (asks, field) in [("list the files", "input-text"), ("secret", "secret-value")] {
+        let mut ui = start("phone-low-tapped");
+        scale_window(&mut ui, 100, (667., 320.));
+        ui.send(asks);
+        ui.wait_until("the request", |window, _, _| is_visible(window, field));
+        tap(&mut ui, &field.into());
+        scale_window(&mut ui, 100, STRIP);
+        assert_in_view(&mut ui, field);
+    }
 }
 
 #[track_caller]

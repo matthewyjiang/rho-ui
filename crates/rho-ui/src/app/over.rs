@@ -13,7 +13,7 @@ use gpui_kit::{
 
 use super::{RhoApp, SidebarView};
 use crate::{
-    design::PANE_INSET, right_panel::PanelLayout, title_bar::TOP_ROW_REMS, window_fit::Room,
+    design::PANE_INSET, right_panel::PanelLayout, title_bar::top_row_height, window_fit::Room,
 };
 
 /// The widest the sidebar lies over the page, in rems: its titles need no
@@ -100,6 +100,7 @@ impl RhoApp {
         &self,
         sidebar: Option<Div>,
         panel: Option<Div>,
+        window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
         // Each has one ID, open or shutting: the scroll positions in it are
@@ -113,12 +114,12 @@ impl RhoApp {
                 .absolute()
                 .top_0()
                 .left(PANE_INSET)
-                .h(rems(TOP_ROW_REMS))
+                .h(top_row_height(window))
                 .flex()
                 .items_center()
                 .child(
                     self.sidebar
-                        .update(cx, |sidebar, cx| sidebar.page_button(cx)),
+                        .update(cx, |sidebar, cx| sidebar.page_button(window, cx)),
                 )
                 .into_any_element()
         });

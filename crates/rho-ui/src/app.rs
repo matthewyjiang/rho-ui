@@ -133,7 +133,7 @@ use crate::{
     sidebar::{
         ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
     },
-    title_bar::TOP_ROW_REMS,
+    title_bar::top_row_height,
     transcript::Beside,
     triggers::Triggers,
     unsaved_files::UnsavedFiles,
@@ -4671,7 +4671,7 @@ impl RhoApp {
             div()
                 .when(Room::of(window) == Room::Page, |page| {
                     // For the button that opens the sidebar.
-                    page.pt(rems(TOP_ROW_REMS))
+                    page.pt(top_row_height(window))
                 })
                 .relative()
                 .flex_1()
@@ -5133,7 +5133,7 @@ impl Render for RhoApp {
             Room::Page => {
                 let sidebar = sidebar_is_drawn.then_some(sidebar);
                 line.child(main)
-                    .children(self.render_over(sidebar, panel, cx))
+                    .children(self.render_over(sidebar, panel, window, cx))
             }
             Room::Sides => Self::follow_edges(line, cx)
                 .child(sidebar)
