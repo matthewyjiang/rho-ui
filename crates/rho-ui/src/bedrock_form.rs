@@ -47,7 +47,7 @@ impl AwsFields {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
-        let region = cx.new(|cx| InputState::new(window, cx).placeholder("Region"));
+        let region = cx.new(|cx| InputState::new(window, cx));
         let profile = cx.new(|cx| InputState::new(window, cx).placeholder("Default"));
         let on = machine.clone();
         let entry = cx.observe_in(auths, window, move |this, auths, window, cx| {
@@ -157,7 +157,8 @@ pub(crate) struct BedrockForm {
 impl BedrockForm {
     fn state(&self, window: &mut Window, cx: &mut Context<'_, FormState>) -> FormState {
         let fields = cx.new(|cx| AwsFields::new(&self.auths, &self.machine, window, cx));
-        let key = key_box("API key", window, cx);
+        // Its label names it.
+        let key = key_box("", window, cx);
         let AwsFields {
             region, profile, ..
         } = fields.read(cx);
