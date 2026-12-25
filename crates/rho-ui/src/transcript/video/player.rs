@@ -158,8 +158,9 @@ pub(super) struct Player {
     /// Where the clip last jumped to, in samples. The picture stands until
     /// there is one from there on.
     from: usize,
-    /// The output has yet to follow that jump.
-    ahead: bool,
+    /// The output has yet to follow that jump. Until then the clip stands
+    /// there, also for the next step of a key that is held.
+    sought: bool,
     pending: bool,
     seek: u64,
 }
@@ -181,7 +182,7 @@ impl Player {
             image,
             shown: 0,
             from: 0,
-            ahead: false,
+            sought: false,
             pending: false,
             seek: 0,
         })
@@ -210,8 +211,8 @@ impl Player {
 
     fn jump(&mut self, sample: usize) {
         self.seek += 1;
-        self.from = sample.min(self.clip.pcm().len() - 1);
-        self.ahead = true;
+        self.from = sample.min(self.clip.pcm().len());
+        self.sought = true;
     }
 
     pub(super) fn close(self, cx: &mut App) {
@@ -304,12 +305,8 @@ impl Player {
             State::Failed(why) => return Err(Failure::Refused(why.to_string().into())),
             State::Closed => return Err(Failure::Other("Playback stopped.".into())),
         };
-        self.ahead &= now.state == State::Preparing;
-        let sample = if self.ahead {
-            self.from
-        } else {
-            now.sample.min(self.clip.pcm().len() - 1)
-        };
+        self.sought &= now.state == State::Preparing;
+        let sample = if self.sought { self.from } else { now.sample };
         let still = self.update_picture(sample, generation, w, cx)?;
         if !still || matches!(now.state, State::Playing | State::Preparing) {
             w.request_animation_frame();
@@ -321,7 +318,7 @@ impl Player {
             .object_fit(gpui_kit::ObjectFit::Contain);
         Ok(Now {
             stage,
-            at: milliseconds(now.sample),
+            at: milliseconds(sample),
             length: self.length(),
             picture: picture.into_any_element(),
             ratio: f32::from(width) / f32::from(height),
