@@ -126,7 +126,7 @@ impl SettingsView {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
         page.group(match state.listing(&machine) {
-            Some(Listing::Reading) | None => said("Loading…".to_owned()).while_reading(true),
+            Some(Listing::Reading) | None => said("Loading…".to_owned()).reading(),
             Some(Listing::Failed(why)) => said(format!("Couldn't read: {why}")),
             Some(Listing::TooOld) => {
                 let on = pull_requests::on(&machine);

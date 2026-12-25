@@ -14,7 +14,7 @@ use gpui_kit::component::{
 use gpui_kit::{rems, App, Context, Styled as _, Task, WeakEntity};
 use rho_ui_core::{Daemon, ProxyQuota};
 
-use super::{MachineId, Section, SettingsView, CONTROL_REMS};
+use super::{wizard::Load, MachineId, Section, SettingsView, CONTROL_REMS};
 use crate::settings_view::PROVIDERS_PAGE;
 
 const TERMS: [&str; 3] = ["CLIProxyAPI", "quota", "limits"];
@@ -35,6 +35,15 @@ impl SettingsView {
             return None;
         }
         self.providers.auths.read(cx).daemon(machine)
+    }
+
+    /// Whether what CLIProxyAPI adds to the page, which comes after the
+    /// sign-ins, is still being read: its setup, or its quota's first answer.
+    pub(super) fn is_reading_proxy(&self) -> bool {
+        let providers = &self.providers;
+        let is_loading = providers.load.as_ref().is_some_and(Load::reading);
+        let is_first = |quota: &Quota| quota.reading.is_none() && quota.task.is_some();
+        is_loading || providers.quota.as_ref().is_some_and(is_first)
     }
 
     pub(super) fn sync_quota(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
@@ -108,11 +117,6 @@ impl SettingsView {
 }
 
 impl Quota {
-    /// Whether its first answer is on its way, until when it has no section.
-    pub(super) fn is_first_read(&self) -> bool {
-        self.reading.is_none() && self.task.is_some()
-    }
-
     pub(super) fn section(&self, view: &WeakEntity<SettingsView>) -> Option<Section> {
         let section = Section::named("CLIProxyAPI quota");
         if self.failed {

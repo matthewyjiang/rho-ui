@@ -25,6 +25,7 @@ use gpui_kit::component::{
     setting::{SettingField, SettingItem},
     Disableable as _, IconName, Sizable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, Context, Entity, ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity,
     Window,
@@ -170,15 +171,17 @@ impl SettingsView {
             }
         };
         let ticked = self.ticked(state.folders(&machine));
-        let mut top = Section::new().while_reading(is_reading).item(summary_item(
-            summary,
-            ticked,
-            &self.worktrees.worktrees,
-            &machine,
-            running,
-            view,
-            cx,
-        ));
+        let mut top = Section::new()
+            .when(is_reading, Section::reading)
+            .item(summary_item(
+                summary,
+                ticked,
+                &self.worktrees.worktrees,
+                &machine,
+                running,
+                view,
+                cx,
+            ));
         let kept: Vec<String> = state.kept(&machine).map(words::kept).collect();
         if !kept.is_empty() {
             let kept = SharedString::from(kept.join("\n"));

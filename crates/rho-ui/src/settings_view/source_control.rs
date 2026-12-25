@@ -137,7 +137,7 @@ impl SettingsView {
                 (page.group(why), None)
             }
             Some(Listing::Older { .. }) | None => {
-                return page.group(status("Checking…".to_owned()).while_reading(true));
+                return page.group(status("Checking…".to_owned()).reading());
             }
         };
         let (page, entries) = match forges.entries(&machine) {

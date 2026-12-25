@@ -295,7 +295,7 @@ impl SettingsView {
         let reading = configured.reading_in(&spot.machine, spot.workspace.as_deref());
         let Some(reading) = reading else {
             let status = SettingItem::new("Status", value("Reading…", Tone::Muted));
-            return Err(Box::new(page.group(Section::reading(status))));
+            return Err(Box::new(page.group(Section::new().item(status).reading())));
         };
         Ok(Head {
             page,
@@ -370,7 +370,7 @@ impl SettingsView {
             trust,
             cx,
         );
-        head.page(std::iter::once(mcp.while_reading(is_reading)).chain(hooks))
+        head.page(std::iter::once(mcp.when(is_reading, Section::reading)).chain(hooks))
     }
 }
 

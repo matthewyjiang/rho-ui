@@ -287,7 +287,7 @@ impl SettingsView {
                     shared.is_awake(&machine.id) && self.rho_settings(cx).is_reading(&machine.id)
                 });
             let own = Section::named(PER_MACHINE).items(items);
-            groups.push(own.while_reading(is_reading));
+            groups.push(own.when(is_reading, Section::reading));
         }
         groups
     }

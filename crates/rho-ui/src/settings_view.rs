@@ -797,7 +797,7 @@ fn unreachable_section(machines: &Machines, machine: &MachineId) -> Option<Secti
     let why = unreachable_note(machines, machine)?;
     let status = |why| SettingItem::new("Status", value(why, Tone::Muted));
     Some(match machines.status(machine) {
-        None | Some(MachineStatus::Connecting) => Section::reading(status(why)),
+        None | Some(MachineStatus::Connecting) => Section::new().item(status(why)).reading(),
         Some(MachineStatus::OlderRho) => {
             Section::new().item(outdated_item("machine-too-old", why, machine))
         }

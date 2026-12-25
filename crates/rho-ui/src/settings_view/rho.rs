@@ -1042,7 +1042,11 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
                 div().text_color(color).child(text)
             }))
     });
-    Some(Section::new().item(notes).while_reading(is_reading))
+    Some(
+        Section::new()
+            .item(notes)
+            .when(is_reading, Section::reading),
+    )
 }
 
 /// The choices of a setting, whose value `shared` is if machines share it. A newer Rho

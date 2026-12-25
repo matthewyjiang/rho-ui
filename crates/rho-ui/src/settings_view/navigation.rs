@@ -16,7 +16,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::{button::ButtonVariants as _, setting::SelectIndex};
 use gpui_kit::{
-    App, Div, Entity, FontWeight, ParentElement as _, SharedString, Styled as _, Window,
+    prelude::FluentBuilder, App, Div, Entity, FontWeight, ParentElement as _, SharedString,
+    Styled as _, Window,
 };
 
 pub(super) struct Section {
@@ -29,6 +30,8 @@ pub(super) struct Section {
     is_reading: bool,
 }
 
+impl FluentBuilder for Section {}
+
 impl Section {
     pub(super) fn new() -> Self {
         Self {
@@ -40,15 +43,10 @@ impl Section {
         }
     }
 
-    /// Says with `item` that the page's contents are still being read. A
+    /// Stands in for contents of the page that are still being read. A
     /// search can't tell yet whether they match, so it stays on the page.
-    pub(super) fn reading(item: SettingItem) -> Self {
-        Self::new().item(item).while_reading(true)
-    }
-
-    /// [`Self::reading`], if `is_reading`.
-    pub(super) fn while_reading(mut self, is_reading: bool) -> Self {
-        self.is_reading = is_reading;
+    pub(super) fn reading(mut self) -> Self {
+        self.is_reading = true;
         self
     }
 

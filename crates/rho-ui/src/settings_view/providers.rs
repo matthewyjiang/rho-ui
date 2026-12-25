@@ -244,7 +244,7 @@ impl SettingsView {
             }
             Some(Profiles::Reading) | None => {
                 return page
-                    .group(status(format!("Reading the sign-ins on {label}…")).while_reading(true))
+                    .group(status(format!("Reading the sign-ins on {label}…")).reading())
                     .groups(quota);
             }
         };
@@ -312,15 +312,9 @@ impl SettingsView {
         let store = auths
             .store(&machine)
             .map(|store| self.store_item(&machine, store, window, cx));
-        // What CLIProxyAPI adds to the page comes after the sign-ins.
-        let is_reading = loading
-            || self
-                .providers
-                .quota
-                .as_ref()
-                .is_some_and(limits::Quota::is_first_read);
         let models = self.models_group(&machine, &view).items(store);
-        page.groups(quota).group(models.while_reading(is_reading))
+        page.groups(quota)
+            .group(models.when(self.is_reading_proxy(), Section::reading))
     }
 
     /// Where `machine`'s Rho keeps credentials, with a choice of the other
