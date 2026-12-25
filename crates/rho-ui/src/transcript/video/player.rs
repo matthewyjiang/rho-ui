@@ -392,8 +392,8 @@ fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
     let (width, height) = (usize::from(width), usize::from(height));
     let fit = |length| fit(length, width.max(height), side);
     let (columns, rows) = (fit(width), fit(height));
-    let size = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
-    let mut pixels = image::RgbaImage::new(size(&columns), size(&rows));
+    let count = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
+    let mut pixels = image::RgbaImage::new(count(&columns), count(&rows));
     let places = rows
         .iter()
         .flat_map(|row| columns.iter().map(move |column| (column, row)));
