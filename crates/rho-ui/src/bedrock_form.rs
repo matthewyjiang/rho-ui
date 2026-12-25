@@ -138,7 +138,7 @@ pub(crate) fn named(name: &'static str, input: Input) -> Div {
 }
 
 /// What a [`BedrockForm`] keeps while it shows, its login's page included,
-/// so that a sign-in that fails finds what was typed.
+/// so that a sign-in that fails finds the region and profile typed.
 struct FormState {
     fields: Entity<AwsFields>,
     key: Entity<InputState>,

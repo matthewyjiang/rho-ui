@@ -4,6 +4,7 @@
 //! other suites have no Bedrock, as an older rho.
 
 use rho_ui_core::fake_daemon::bedrock::{AWS_KEY, AWS_LOGIN, NOWHERE};
+use rho_ui_core::fake_daemon::Answers;
 use rho_ui_core::{ConfigTable, BEDROCK};
 use serde_json::{json, Value};
 
@@ -133,6 +134,33 @@ fn a_key_is_saved_with_its_region() {
         ui.fake().bedrock_entry(),
         Some(json!({ "region": "us-west-2", "cache": "long" }))
     );
+}
+
+/// While a key's region waits on the key's check, the AWS login can't be
+/// made: its success would keep that region though the key is refused.
+#[test]
+fn a_login_keeps_no_region_of_a_key_refused() {
+    let before = json!({ "region": "eu-west-1" });
+    let daemon = with_bedrock(Script::default(), Some(before.clone()));
+    let mut ui = open("bedrock-both", daemon);
+    add_provider(&mut ui, "bedrock api");
+    let id = |part: &str| format!("providers-{AWS_KEY}-{part}");
+    fill(&mut ui, &id("region"), "us-west-2");
+    fill(&mut ui, &id("key"), REFUSED_KEY);
+    ui.fake().hold(Answers::AuthKeys);
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_for_daemon("the key's check", |fake| {
+        fake.waiting(Answers::AuthKeys) == 1
+    });
+    let login = |part: &str| format!("providers-{AWS_LOGIN}-{part}");
+    ui.act(|window, cx| window.click(login("login"), cx));
+    ui.wait_until("the login's end", |window, cx, app| {
+        app.auths().read(cx).login(&MachineId::local()).is_none()
+            && is_visible(window, login("note"))
+    });
+    ui.fake().release(Answers::AuthKeys);
+    ui.wait_until("the refusal", |window, _, _| is_visible(window, id("note")));
+    assert_eq!(ui.fake().bedrock_entry(), Some(before));
 }
 
 /// A login succeeds in a region AWS doesn't have, as its models alone tell:

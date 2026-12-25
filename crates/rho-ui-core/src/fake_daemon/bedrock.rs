@@ -15,7 +15,7 @@ use rho_protocol::{
 };
 use serde_json::Value;
 
-use super::{FakeDaemon, State};
+use super::{FakeDaemon, State, REFUSED_KEY};
 use crate::{SessionId as UiSessionId, BEDROCK};
 
 /// Bedrock's auth profile that signs in with the AWS CLI.
@@ -97,13 +97,20 @@ impl State {
             .collect()
     }
 
-    /// Saves `key` for [`AWS_KEY`], once the region is set.
+    /// Saves `key` for [`AWS_KEY`], once the region is set, unless it is
+    /// [`REFUSED_KEY`].
     pub(super) fn save_bedrock_key(&mut self, key: &str) -> Result<(), RpcError> {
         if self.bedrock_region().is_none() {
             return Err(RpcError::new(
                 ErrorCode::InvalidParams,
                 "Bedrock needs an AWS region with the key: set AWS_REGION, or region in \
                  [providers.aws-bedrock] of config.toml, then save the key again",
+            ));
+        }
+        if key == REFUSED_KEY {
+            return Err(RpcError::new(
+                ErrorCode::KeyRefused,
+                "the provider refused the key",
             ));
         }
         self.auth.set_key(AWS_KEY, Some(key.to_owned()));

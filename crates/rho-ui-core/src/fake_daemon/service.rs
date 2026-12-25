@@ -2352,6 +2352,8 @@ impl Service for Fake {
     }
 
     async fn save_auth_key(&self, params: AuthKeyParams) -> Result<AuthKeyResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::AuthKeys).arrive();
+        hold::released(wait).await?;
         let mut state = self.lock();
         if params.auth == AWS_KEY {
             state.save_bedrock_key(&params.key)?;

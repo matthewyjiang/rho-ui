@@ -475,7 +475,11 @@ impl Ui {
     fn read_providers_again(&self, cx: &App) -> Button {
         let (auths, machine) = (self.onboarding.read(cx).auths.clone(), self.machine.clone());
         retry_list().on_click(move |_, _, cx| {
-            auths.update(cx, |auths, cx| auths.read_providers(&machine, cx));
+            auths.update(cx, |auths, cx| {
+                auths.read_providers(&machine, cx);
+                // What fails one read, as a broken config, fails both.
+                auths.refresh(&machine, cx);
+            });
         })
     }
 

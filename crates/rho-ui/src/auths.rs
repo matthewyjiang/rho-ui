@@ -32,7 +32,7 @@
 pub(crate) mod agents;
 mod bedrock;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
@@ -97,6 +97,8 @@ pub(crate) struct Login {
     /// listener here receives, until the login ends, which drops it and
     /// stops the listener.
     redirects: Option<Task<()>>,
+    /// Whether it signs in to Bedrock, so its end settles what it set.
+    to_bedrock: bool,
 }
 
 /// How far a login has come.
@@ -127,6 +129,7 @@ impl Login {
             of,
             phase: Phase::Starting { cancelled: false },
             redirects: None,
+            to_bedrock: false,
         }
     }
 
@@ -331,9 +334,6 @@ struct MachineAuths {
     /// Bedrock's region and profile, once read; none on a rho without
     /// Bedrock.
     bedrock: Option<BedrockEntry>,
-    /// Whether Bedrock's AWS login was made from here since a turn last
-    /// failed for want of it.
-    aws_signed_in_since: bool,
     /// Why the last change of credential store didn't land.
     store_problem: Option<SharedString>,
     store_write: Option<StoreWrite>,
@@ -347,6 +347,9 @@ pub(crate) struct Auths {
     /// machine's config, to put back. It outlives the connection, which the
     /// change may have been lost with.
     unsettled: HashMap<MachineId, ProviderChange>,
+    /// The machines whose AWS login was made from here since a turn last
+    /// failed for want of it. The turn's session outlives the connection.
+    aws_signed_in_since: HashSet<MachineId>,
 }
 
 impl EventEmitter<AuthsEvent> for Auths {}
@@ -357,6 +360,7 @@ impl Auths {
         Self {
             machines: Vec::new(),
             unsettled: HashMap::new(),
+            aws_signed_in_since: HashSet::new(),
         }
     }
 
@@ -459,12 +463,14 @@ impl Auths {
             busy: Vec::new(),
             notes: BTreeMap::new(),
             bedrock: None,
-            aws_signed_in_since: false,
             store_problem: None,
             store_write: None,
         });
-        self.put_back_lost(machine, cx);
-        self.refresh(machine, cx);
+        if self.unsettled.contains_key(machine) {
+            self.put_back_lost(machine, cx);
+        } else {
+            self.refresh(machine, cx);
+        }
         self.read_providers(machine, cx);
     }
 
@@ -634,7 +640,7 @@ impl Auths {
         setup: Option<BedrockSetup>,
         cx: &mut Context<'_, Self>,
     ) {
-        let setting = self.setting(machine, setup, cx);
+        let setting = self.setting(machine, auth, setup, cx);
         self.request(
             machine,
             auth,
@@ -735,8 +741,8 @@ impl Auths {
         setup: Option<BedrockSetup>,
         cx: &mut Context<'_, Self>,
     ) {
+        let setting = self.setting(machine, auth, setup, cx);
         let auth = auth.to_owned();
-        let setting = self.setting(machine, setup, cx);
         self.start_login(
             machine,
             LoginOf::Provider(auth.clone()),
@@ -835,7 +841,11 @@ impl Auths {
         if let LoginOf::Provider(auth) = &of {
             entry.notes.remove(auth);
         }
-        entry.login = Some(Login::new(of.clone()));
+        let to_bedrock = matches!(&of, LoginOf::Provider(auth) if entry.is_bedrock(auth));
+        entry.login = Some(Login {
+            to_bedrock,
+            ..Login::new(of.clone())
+        });
         let daemon = entry.daemon.clone();
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
@@ -1042,18 +1052,19 @@ impl Auths {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
-        let to_bedrock = entry.signs_in_to_bedrock();
         let Some(ended) = entry.login.take_if(|under_way| under_way.is(login)) else {
             return;
         };
         if result.is_ok() {
-            entry.aws_signed_in_since |= to_bedrock;
             if let LoginOf::Agent(runtime) = ended.of {
                 entry.agents.entry(runtime).or_default().signed_in();
             }
         }
         if let (LoginOf::Provider(auth), Some(note)) = (&ended.of, note) {
             entry.notes.insert(auth.clone(), note);
+        }
+        if result.is_ok() && ended.to_bedrock {
+            self.aws_signed_in_since.insert(machine.clone());
         }
         if result.is_err() {
             self.check_after(machine, &ended.of, cx);
