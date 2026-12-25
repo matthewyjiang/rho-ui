@@ -50,7 +50,8 @@ use gpui_kit::component::{
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, TextareaState},
     list::ListItem,
-    v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, ThemeStyled as _,
+    v_flex, ActiveTheme as _, Disableable as _, ElementExt as _, IconName, Sizable as _,
+    ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -81,6 +82,9 @@ use crate::{
 /// Grows from one line to this many before it scrolls: enough for a short
 /// multi-paragraph prompt without pushing the transcript off a laptop screen.
 const MAX_ROWS: usize = 8;
+
+/// The completion menu's most height, where the window has it over the box.
+const MENU_MOST: Rems = Rems(18.);
 
 /// What is known of a message that was sent and came back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -146,6 +150,9 @@ pub(crate) struct ComposerState {
     /// Why the session's runtime takes no attachments, as the daemon says:
     /// Attach stays off, and each file or image is refused with it.
     attach_refused: Option<SharedString>,
+    /// Where the box's top was last drawn: the room over it is the most the
+    /// completion menu takes.
+    top: Option<Pixels>,
 }
 
 /// What [`ComposerState::give_back`] put in the composer: not files picked
@@ -344,6 +351,21 @@ impl ComposerState {
             _subscriptions: [typed, send_key],
             remote,
             attach_refused: None,
+            top: None,
+        }
+    }
+
+    /// Takes where the box's `top` was drawn. If that moved under an open
+    /// completion menu, draws the menu again to fit the room over it.
+    fn drew_at(&mut self, top: Pixels, cx: &mut Context<'_, Self>) {
+        if self.top.replace(top) == Some(top) {
+            return;
+        }
+        if let Some(menu) = &self.menu {
+            menu.scroll.scroll_to_item(menu.selected);
+            // A notify while the window is drawn schedules no frame.
+            let this = cx.entity_id();
+            cx.defer(move |cx| cx.notify(this));
         }
     }
 
@@ -1523,11 +1545,19 @@ impl Composer {
     /// The names that complete the one at the cursor, floating above the
     /// box. Kit's completion menu belongs to its code editor, so this one is
     /// built from Kit's list rows on its popover surface.
-    fn render_menu(&self, cx: &App) -> Option<impl IntoElement> {
+    fn render_menu(&self, window: &Window, cx: &App) -> Option<impl IntoElement> {
         if !self.mode.takes_input() {
             return None;
         }
-        let menu = self.state.read(cx).menu.as_ref()?;
+        let state = self.state.read(cx);
+        let menu = state.menu.as_ref()?;
+        let rem = window.rem_size();
+        let most = MENU_MOST.to_pixels(rem);
+        // A gap over the menu, as under it.
+        let most = state.top.map_or(most, |top| {
+            let room = top - space::SIBLING.to_pixels(rem) * 2.;
+            most.min(room).max(Pixels::ZERO)
+        });
         let rows: Vec<Row> = match &menu.choices {
             Choices::Names(completion, matches) => matches
                 .iter()
@@ -1599,7 +1629,7 @@ impl Composer {
                     .left_0()
                     .right_0()
                     .bottom_full()
-                    .mb_2()
+                    .mb(space::SIBLING)
                     .child(
                         v_flex()
                             .id("completion-menu")
@@ -1608,7 +1638,7 @@ impl Composer {
                             .occlude()
                             .popover_style(cx)
                             .p_1()
-                            .max_h(rems(18.))
+                            .max_h(most)
                             .overflow_y_scroll()
                             .track_scroll(&menu.scroll)
                             .children(rows),
@@ -1668,7 +1698,7 @@ impl RenderOnce for Composer {
         let quotes = self.render_quotes(cx);
         let attachments = self.render_attachments(cx);
         let refusal = self.render_refusal(cx);
-        let menu = self.render_menu(cx);
+        let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
         let text_box = self.render_text_box(cx);
         let attach = self.render_attach(cx);
@@ -1752,6 +1782,12 @@ impl RenderOnce for Composer {
                 }
             })
             .relative()
+            .on_prepaint({
+                let state = self.state.downgrade();
+                move |bounds, _, cx| {
+                    let _ = state.update(cx, |state, cx| state.drew_at(bounds.top(), cx));
+                }
+            })
             .children(menu)
             .children(quotes)
             .children(attachments)
