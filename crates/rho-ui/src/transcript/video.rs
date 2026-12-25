@@ -25,7 +25,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, point, rems, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
+    div, point, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
@@ -435,8 +435,9 @@ impl Viewer {
         self.source.coming.store(true, Ordering::Relaxed);
         self.resize(cx);
         let generation = self.generation;
+        let side = bar::side(w);
         cx.spawn_in(w, async move |this, cx| {
-            let load = player::load(claim, file, cx.background_executor());
+            let load = player::load(claim, file, side, cx.background_executor());
             let Either::Right((loaded, _)) = select(stop, Box::pin(load)).await else {
                 return;
             };
@@ -588,7 +589,7 @@ impl Render for Viewer {
                 v_flex()
                     .when(held, |body| body.track_focus(&self.toggle))
                     .w_full()
-                    .max_w(rems(24.))
+                    .max_w(bar::SIDE)
                     .child(body),
             )
             .into_any_element()

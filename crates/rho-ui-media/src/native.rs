@@ -1,6 +1,6 @@
 use crate::sound::{Aac, Format, PACKET};
-use crate::timeline::HIDDEN;
-use crate::{checkpoint, mp4::Movie, progress, Component, Error};
+use crate::stream::{self, Next};
+use crate::{mp4::Movie, progress, Component, Error};
 use std::ffi::{c_char, c_void, CStr};
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -50,9 +50,9 @@ struct Pictures {
 }
 
 /// What the adapter's callbacks need, borrowed as long as they can be called.
-struct Job<'a> {
-    cancel: &'a AtomicBool,
-    stream: &'static str,
+pub(super) struct Job<'a> {
+    pub cancel: &'a AtomicBool,
+    pub stream: &'static str,
 }
 
 impl Job<'_> {
@@ -110,6 +110,7 @@ unsafe extern "C" {
     ) -> i32;
     fn rho_pictures_next(decoder: *mut c_void, place: *mut usize, error: *mut OutputError) -> i32;
     fn rho_pictures_copy(decoder: *mut c_void, frame: *mut u8, error: *mut OutputError) -> i32;
+    fn rho_pictures_restart(decoder: *mut c_void, error: *mut OutputError) -> i32;
     fn rho_pictures_close(decoder: *mut c_void);
 }
 
@@ -118,16 +119,9 @@ const FAILED: i32 = 6;
 const HUNGRY: i32 = 7;
 const ENDED: i32 = 8;
 
-enum Next {
-    /// By its place in the order of all pictures' times.
-    Picture(usize),
-    Hungry,
-    Ended,
-}
-
 /// The system's picture decoder. Only the thread that opened it may use it,
 /// which the pointer sees to.
-struct Decoder<'a> {
+pub(super) struct Decoder<'a> {
     handle: NonNull<c_void>,
     /// What it did, for an error.
     output: OutputError,
@@ -137,7 +131,7 @@ struct Decoder<'a> {
 }
 
 impl<'a> Decoder<'a> {
-    fn open(movie: &'a Movie<'_>, job: &'a Job<'_>) -> Result<Self, Error> {
+    pub(super) fn open(movie: &'a Movie<'_>, job: &'a Job<'_>) -> Result<Self, Error> {
         let stream = Pictures {
             width: movie.width,
             height: movie.height,
@@ -161,17 +155,28 @@ impl<'a> Decoder<'a> {
         })
     }
 
-    /// The next packet in the file's order, or `None` at the end. Only once
-    /// [`Self::next`] is hungry.
+    /// Each error has its own details: decoding can go on after one.
+    fn check(&mut self, result: i32) -> Result<(), Error> {
+        let result = self.output.check(result, "NV12");
+        if result.is_err() {
+            self.output = OutputError::default();
+        }
+        result
+    }
+}
+
+impl stream::Decoder for Decoder<'_> {
     fn feed(&mut self, packet: Option<(&[u8], usize)>) -> Result<(), Error> {
+        progress::enter("video", "feed");
         let (packet, place) = packet.map_or_default(|(bytes, place)| (Packet::new(bytes), place));
         // SAFETY: the handle is open, and the packet is only read in the call.
         let result =
             unsafe { rho_pictures_feed(self.handle.as_ptr(), packet, place, &raw mut self.output) };
-        self.output.check(result, "NV12")
+        self.check(result)
     }
 
     fn next(&mut self) -> Result<Next, Error> {
+        progress::enter("video", "next");
         let mut place = 0;
         // SAFETY: the handle is open.
         let result = unsafe {
@@ -180,19 +185,17 @@ impl<'a> Decoder<'a> {
         match result {
             HUNGRY => Ok(Next::Hungry),
             ENDED => Ok(Next::Ended),
-            _ => self
-                .output
-                .check(result, "NV12")
-                .map(|()| Next::Picture(place)),
+            _ => self.check(result).map(|()| Next::Picture(place)),
         }
     }
 
-    /// Writes the picture that [`Self::next`] just gave.
-    fn copy(&mut self, frame: &mut [u8]) -> Result<(), Error> {
-        if frame.len() != self.bytes {
-            return Err(Error::Invalid);
-        }
-        // SAFETY: the handle is open, and `frame` holds one packed picture.
+    fn copy(&mut self) -> Result<Vec<u8>, Error> {
+        progress::enter("video", "copy");
+        let mut frame = Vec::new();
+        frame
+            .try_reserve_exact(self.bytes)
+            .map_err(|_| Error::Allocation)?;
+        // SAFETY: the handle is open, and `frame` has room for one packed picture.
         let result = unsafe {
             rho_pictures_copy(
                 self.handle.as_ptr(),
@@ -200,66 +203,26 @@ impl<'a> Decoder<'a> {
                 &raw mut self.output,
             )
         };
-        self.output.check(result, "NV12")
+        self.check(result)?;
+        // SAFETY: the adapter filled it.
+        unsafe { frame.set_len(self.bytes) };
+        Ok(frame)
+    }
+
+    fn restart(&mut self) -> Result<(), Error> {
+        progress::enter("video", "restart");
+        // SAFETY: the handle is open.
+        let result = unsafe { rho_pictures_restart(self.handle.as_ptr(), &raw mut self.output) };
+        self.check(result)
     }
 }
 
 impl Drop for Decoder<'_> {
     fn drop(&mut self) {
+        progress::enter("video", "close");
         // SAFETY: the handle is open, and nothing uses it after this.
         unsafe { rho_pictures_close(self.handle.as_ptr()) };
     }
-}
-
-/// Fills `dest` with every shown picture, in the order they are shown.
-pub(super) fn video(movie: &Movie<'_>, dest: &mut [u8], cancel: &AtomicBool) -> Result<(), Error> {
-    let job = Job {
-        cancel,
-        stream: "video",
-    };
-    let mut decoder = Decoder::open(movie, &job)?;
-    let timeline = &movie.timeline;
-    let mut packets = movie.video.iter().zip(&timeline.places);
-    let mut inside = vec![false; timeline.slots.len()];
-    decoder.output.requested = dest.len();
-    loop {
-        checkpoint(cancel)?;
-        match decoder.next()? {
-            Next::Hungry => {
-                let packet = packets.next().map(|(&bytes, &place)| (bytes, place));
-                if let Some((_, place)) = packet {
-                    inside[place] = true;
-                }
-                checkpoint(cancel)?;
-                let before = decoder.output;
-                match decoder.feed(packet) {
-                    Err(_) if packet.is_some_and(|(_, place)| timeline.slots[place] == HIDDEN) => {
-                        decoder.output = before;
-                    }
-                    result => result?,
-                }
-            }
-            Next::Picture(place) => {
-                // Not one that was never fed, nor the same one twice.
-                if !inside.get_mut(place).is_some_and(std::mem::take) {
-                    return decoder.output.wrong(c"picture time");
-                }
-                let slot = timeline.slots[place];
-                if slot != HIDDEN {
-                    let start = slot * decoder.bytes;
-                    decoder.copy(&mut dest[start..start + decoder.bytes])?;
-                    decoder.output.received += decoder.bytes;
-                }
-            }
-            Next::Ended => break,
-        }
-    }
-    // A hidden one may be missing, or fail above: a file cut before a keyframe
-    // can start with pictures that need others it no longer has.
-    if decoder.output.received < dest.len() {
-        return decoder.output.wrong(c"incomplete after drain");
-    }
-    Ok(())
 }
 
 pub(super) fn audio(aac: &Aac<'_>, dest: &mut [i16], cancel: &AtomicBool) -> Result<(), Error> {
@@ -288,16 +251,6 @@ pub(super) fn audio(aac: &Aac<'_>, dest: &mut [i16], cancel: &AtomicBool) -> Res
 }
 
 impl OutputError {
-    /// The decoder did what it was told, but its pictures are wrong. `stage`
-    /// says how, where the adapter names its own too.
-    fn wrong(&mut self, stage: &'static CStr) -> Result<(), Error> {
-        if !self.stage.is_null() {
-            self.stage = stage.as_ptr();
-            self.local = 1;
-        }
-        self.check(FAILED, "NV12")
-    }
-
     fn check(&self, result: i32, stream: &'static str) -> Result<(), Error> {
         if result != 0 && !self.stage.is_null() {
             // SAFETY: the adapter sets this only to static ASCII literals, never input data.

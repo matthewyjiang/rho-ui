@@ -6,7 +6,7 @@ use std::sync::mpsc;
 // Same hang tripwire as the supervisor tests, not an audio timing assertion.
 const WAIT: Duration = Duration::from_secs(10);
 
-fn wait(player: &Playback, state: State) -> usize {
+pub(crate) fn wait(player: &Playback, state: State) -> usize {
     let (control, _) = player
         .0
         .observed
@@ -39,9 +39,9 @@ fn silent_video_plays_without_a_device() {
         result => result.unwrap(),
     };
     assert!(matches!(clip.sound, crate::Sound::Silent));
-    assert!(clip.at(0).unwrap().pcm.iter().all(|&sample| sample == 0));
-    assert_ne!(clip.at(0).unwrap().nv12, clip.at(47_999).unwrap().nv12);
-    assert!(clip.at(48_000).is_none());
+    assert_eq!(clip.pcm(), vec![0; 48_000]);
+    let first = test_decoder::picture(&clip, 0);
+    assert_ne!(first.nv12, test_decoder::picture(&clip, 47_999).nv12);
     let player = Playback::play(clip).unwrap();
     player.pause();
     player.seek(42_137);
@@ -91,7 +91,7 @@ fn supervised_pcm_reaches_the_offline_endpoint_in_order_through_seek_and_replay(
     assert_eq!(crate::reserve().unwrap_err(), crate::Error::Busy);
     player.close();
     assert_eq!(wait(&player, State::Closed), 48_000);
-    assert!(crate::reserve().is_ok());
+    test_decoder::released();
     writeln!(
         std::io::stderr(),
         "Offline AVC/AAC: 48000 samples, seek 42137, replay and retirement verified"
@@ -111,7 +111,7 @@ fn playback_follows_the_longer_track_through_seek_and_replay() {
     };
     // The audio edit rounds down to 15,984 samples, but the last packet
     // carries the tone through sample 15,999.
-    let tail = clip.at(15_984).unwrap().pcm;
+    let tail = &clip.pcm()[15_984..];
     assert!(tail.iter().any(|s| s.unsigned_abs() > 512));
     drop(clip);
 
@@ -121,8 +121,8 @@ fn playback_follows_the_longer_track_through_seek_and_replay() {
     let last = bytes.windows(4).rposition(|tag| tag == b"stts").unwrap() + 24;
     short[last..last + 4].copy_from_slice(&64_u32.to_be_bytes());
     let clip = test_decoder::decode(&short).unwrap();
-    assert_eq!(clip.at(15_424).unwrap().pcm, &[0; 576]);
-    assert!(clip.at(15_999).unwrap().nv12[0] > 220);
+    assert_eq!(&clip.pcm()[15_424..], &[0; 576]);
+    assert!(test_decoder::picture(&clip, 15_999).nv12[0] > 220);
     drop(clip);
 
     // Double the picture rate. The last white frame now starts at 7,000
@@ -134,12 +134,12 @@ fn playback_follows_the_longer_track_through_seek_and_replay() {
     fast[scale..scale + 4].copy_from_slice(&24_576_u32.to_be_bytes());
     fast[edit..edit + 4].copy_from_slice(&167_u32.to_be_bytes());
     let clip = test_decoder::decode(&fast).unwrap();
-    assert!(clip.at(6_999).unwrap().nv12[0] < 30);
-    let white = clip.at(7_000).unwrap().nv12;
-    assert!(white[0] > 220);
-    assert!(std::ptr::eq(white, clip.at(15_999).unwrap().nv12));
-    assert!(clip.at(16_000).is_none());
-    let tail = clip.at(15_520).unwrap().pcm;
+    assert!(test_decoder::picture(&clip, 6_999).nv12[0] < 30);
+    let white = test_decoder::picture(&clip, 7_000);
+    assert!(white.nv12[0] > 220);
+    assert!(Arc::ptr_eq(&white, &test_decoder::picture(&clip, 15_999)));
+    assert_eq!(clip.pcm().len(), 16_000);
+    let tail = &clip.pcm()[15_520..];
     let cycles = tail.windows(2).filter(|p| p[0] < 0 && p[1] >= 0).count();
     assert!(cycles.abs_diff(10) <= 1, "last 10 ms: {cycles} cycles");
     let player = Playback::offline(clip, |_, _| {}).unwrap();
@@ -171,16 +171,8 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
         }
     }
     let _slot = test_decoder::serial();
-    let clip = Arc::new(Clip {
-        video: vec![0; 6],
-        pcm: vec![1, 2, 3, 4],
-        sound: crate::Sound::Recorded,
-        width: 2,
-        height: 2,
-        turn: crate::turn::Turn::default(),
-        starts: vec![0],
-        _permit: crate::reserve().unwrap(),
-    });
+    let clip = Arc::new(Clip::still(vec![1, 2, 3, 4], crate::Sound::Recorded));
+    let held = Arc::downgrade(&clip);
     let (send, opens) = mpsc::channel();
     let player = Playback::start(Arc::clone(&clip), move |_| {
         let (write, writes) = mpsc::channel();
@@ -229,10 +221,10 @@ fn pause_and_close_wait_for_presentation_and_device_loss_is_terminal() {
     player.close();
     advance.send(Ok(0)).unwrap();
     assert_eq!(writes.recv_timeout(WAIT).unwrap(), None);
-    assert_eq!(crate::reserve().unwrap_err(), crate::Error::Busy);
+    assert_eq!(held.strong_count(), 1);
     advance.send(Err(AudioError::Interrupted)).unwrap();
     assert_eq!(wait(&player, State::Failed(AudioError::Interrupted)), 3);
-    assert!(crate::reserve().is_ok());
+    assert_eq!(held.strong_count(), 0);
 }
 
 /// The full window must stop admission until presentation advances, and a
@@ -257,16 +249,8 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
         }
     }
     let _slot = test_decoder::serial();
-    let clip = Arc::new(Clip {
-        video: vec![0; 6],
-        pcm: vec![0; AHEAD + 1],
-        sound: crate::Sound::Recorded,
-        width: 2,
-        height: 2,
-        turn: crate::turn::Turn::default(),
-        starts: vec![0],
-        _permit: crate::reserve().unwrap(),
-    });
+    let clip = Arc::new(Clip::still(vec![0; AHEAD + 1], crate::Sound::Recorded));
+    let owned = Arc::downgrade(&clip);
     let (entered, retiring) = mpsc::channel();
     let (release, held) = mpsc::channel();
     let mut device = Some(Full(0, entered, held));
@@ -283,5 +267,5 @@ fn a_full_queue_waits_for_presentation_and_retirement_before_reopening() {
         wait(&player, State::Failed(AudioError::Interrupted)),
         AHEAD + 1
     );
-    assert!(crate::reserve().is_ok());
+    assert_eq!(owned.strong_count(), 0);
 }

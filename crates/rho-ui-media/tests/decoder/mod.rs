@@ -1,11 +1,11 @@
 //! Decodes clips for this crate's unit tests and `playback.rs` alike, one
 //! test at a time: the process has one decode slot.
-use super::{progress, reserve, Clip, Error};
+use super::{progress, reserve, Clip, Decode, Error, Picture};
 use std::future::Future;
 use std::io::Write as _;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) const BARS: &[u8] = include_bytes!("../bars.mp4");
 
@@ -13,7 +13,40 @@ pub(super) const BARS: &[u8] = include_bytes!("../bars.mp4");
 /// that panics holding this doesn't poison it for the next.
 pub(super) fn serial() -> MutexGuard<'static, ()> {
     static SLOT: Mutex<()> = Mutex::new(());
-    SLOT.lock().unwrap_or_else(PoisonError::into_inner)
+    let serial = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
+    released();
+    serial
+}
+
+/// Only a stuck decoder takes this long: over 5 times the slowest start seen,
+/// 10.3 s on Windows CI.
+pub(super) const STUCK: Duration = Duration::from_secs(60);
+
+/// Returns once `ready` has something: another thread is about to.
+pub(super) fn soon<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        let decoder = progress();
+        // timing-ok: the tripwire itself
+        assert!(start.elapsed() < STUCK, "{what}; decoder: {decoder}");
+        std::thread::yield_now();
+    }
+}
+
+/// The last clip's decoder closes after the clip is dropped.
+pub(super) fn released() {
+    soon("the slot stays taken", || reserve().ok());
+}
+
+/// The picture for `sample`, once it is decoded, after a jump there.
+pub(super) fn picture(clip: &Clip, sample: usize) -> Arc<Picture> {
+    soon("no picture", || {
+        let picture = clip.at(sample, sample).expect("no fault")?;
+        (picture.index == clip.index(sample)).then_some(picture)
+    })
 }
 
 /// Whether a missing decoder or sound library fails the tests. CI sets it, as
@@ -26,9 +59,6 @@ pub(super) fn required() -> bool {
 /// process's first decode loads the system's codecs, which on Windows CI took
 /// all of [`decode`]'s 10 s. Whether there is a decoder is the test's to find.
 pub(super) fn started() -> MutexGuard<'static, ()> {
-    /// Only a stuck decoder takes this long: over 5 times the slowest start
-    /// seen, 10.3 s.
-    const STUCK: Duration = Duration::from_secs(60);
     let serial = serial();
     match decode_within(STUCK, BARS) {
         Ok(_) | Err(Error::Unavailable(_)) => serial,
@@ -59,13 +89,18 @@ pub(super) fn decoded(bytes: &[u8]) -> Option<Arc<Clip>> {
 }
 
 fn decode_within(limit: Duration, bytes: &[u8]) -> Result<Arc<Clip>, Error> {
+    released();
+    settle(limit, reserve()?.decode(bytes.to_vec())?)
+}
+
+pub(super) fn settle(limit: Duration, job: Decode) -> Result<Arc<Clip>, Error> {
     struct Caller(mpsc::Sender<()>);
     impl Wake for Caller {
         fn wake(self: Arc<Self>) {
             let _ = self.0.send(());
         }
     }
-    let mut job = std::pin::pin!(reserve()?.decode(bytes.to_vec())?);
+    let mut job = std::pin::pin!(job);
     let (notify, wake) = mpsc::channel();
     let waker = Waker::from(Arc::new(Caller(notify)));
     let mut cx = Context::from_waker(&waker);

@@ -64,5 +64,7 @@ int rho_pictures_feed(void *decoder, Packet packet, size_t place, OutputError *e
 int rho_pictures_next(void *decoder, size_t *place, OutputError *error);
 // The picture that `next` just gave, as packed width x height NV12.
 int rho_pictures_copy(void *decoder, uint8_t *frame, OutputError *error);
+// Forgets every packet and picture. A keyframe comes next.
+int rho_pictures_restart(void *decoder, OutputError *error);
 void rho_pictures_close(void *decoder);
 }

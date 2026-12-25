@@ -16,6 +16,7 @@ mod native;
 mod progress;
 mod resample;
 mod sound;
+mod stream;
 mod supervisor;
 mod timeline;
 mod turn;
@@ -27,17 +28,19 @@ mod test_decoder;
 pub use progress::progress;
 pub use supervisor::{reserve, Decode, Permit};
 
+use crate::stream::{Plan, Stream};
 use crate::turn::Turn;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 /// Compressed file limit in bytes, also the caller's host read limit.
 /// A 30 s high-motion synthetic clip at 12 Mbit/s took 45.2 MB.
 pub const INPUT_LIMIT: usize = 48 * 1024 * 1024;
 
-// Two seconds of 1080p24 used 149.5 MB including padded AAC. These caps
-// bound our allocations, not codec scratch, process RSS or execution time.
-const DECODED_LIMIT: usize = 160 * 1024 * 1024;
+// With the file limit these bound our own memory to about 160 MiB: 48 of file,
+// 9 of sound and, at 1080p, 101 of pictures (`stream::HELD`). Ordinary files
+// have half as many. The system's decoder has its own memory on top.
 const SECONDS: usize = 30;
 /// Every clip's clock and sound, in samples per second.
 const RATE: u16 = 48_000;
@@ -109,11 +112,9 @@ pub enum Payload {
     Pictures,
     /// Samples at 48 kHz, from start to end.
     Length,
-    /// The decoded pictures and sound, in bytes.
-    Decoded,
 }
 
-/// Why a clip could not be decoded. No partial output is returned.
+/// Why a clip could not be decoded, or stops while it plays.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
     /// Another read, decode or retained clip already holds the slot.
@@ -166,6 +167,8 @@ pub enum Error {
     },
     /// A native decoder failed or returned unexpected output.
     Decode(i32),
+    /// A native decoder gave other pictures than the file has, and how so.
+    Pictures(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -185,6 +188,7 @@ impl fmt::Display for Error {
             Self::Unavailable(component) => write!(f, "{component:?} unavailable"),
             Self::Output { stage, stream, .. } => write!(f, "{stream} decoder failed at {stage}"),
             Self::Decode(code) => write!(f, "system decoder failed ({code})"),
+            Self::Pictures(why) => write!(f, "system decoder failed ({why})"),
         }
     }
 }
@@ -216,7 +220,7 @@ enum Sound {
 /// One contiguous 48 kHz mono timeline, and pictures that each start at
 /// their own sample of it.
 pub struct Clip {
-    video: Vec<u8>,
+    stream: Arc<Stream>,
     pcm: Vec<i16>,
     sound: Sound,
     width: u16,
@@ -224,16 +228,21 @@ pub struct Clip {
     turn: Turn,
     /// The sample each picture starts at: rising, from zero.
     starts: Vec<usize>,
-    _permit: Permit,
 }
 
-/// Borrowed outputs at the same presentation instant.
-pub struct Position<'a> {
+impl Drop for Clip {
+    fn drop(&mut self) {
+        self.stream.close();
+    }
+}
+
+/// A decoded picture.
+pub struct Picture {
+    /// Its number among the clip's shown pictures ([`Clip::index`]).
+    pub index: usize,
     /// Packed NV12 (full Y plane followed by interleaved half-resolution UV),
     /// not turned upright: [`Clip::stored`] says where a shown pixel is.
-    pub nv12: &'a [u8],
-    /// Signed mono samples remaining, zero-filled wherever sound is absent.
-    pub pcm: &'a [i16],
+    pub nv12: Vec<u8>,
 }
 
 impl fmt::Debug for Clip {
@@ -245,82 +254,73 @@ impl fmt::Debug for Clip {
     }
 }
 
-impl fmt::Debug for Position<'_> {
+impl fmt::Debug for Picture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Position")
-            .field("remaining", &self.pcm.len())
+        f.debug_struct("Picture")
+            .field("index", &self.index)
             .finish_non_exhaustive()
     }
 }
 
-fn storage(pixels: usize, frames: usize, sound: usize) -> Result<usize, Error> {
-    let video_size = (pixels + pixels / 2)
-        .checked_mul(frames)
-        .ok_or(Error::Invalid)?;
-    let size = sound
-        .checked_mul(2)
-        .and_then(|n| video_size.checked_add(n))
-        .ok_or(Error::Invalid)?;
-    check(Payload::Decoded, size, DECODED_LIMIT)?;
-    Ok(video_size)
-}
-
-/// At 24 fps this 2.25 s picture sequence fits alone, but the decoder also
-/// needs space for the AAC priming and final padded block.
-#[test]
-fn charges_padded_audio_against_the_same_budget_as_video() {
-    assert_eq!(
-        storage(1920 * 1078, 54, 107 * 1024),
-        Err(Error::Budget {
-            payload: Payload::Decoded,
-            requested: 167_650_560 + 107 * 2048,
-            limit: 160 * 1024 * 1024,
-        })
-    );
-}
-
 // Drop order matters even on a failed spawn or decode: release the compressed
-// storage before admitting another host read. Success moves the permit to Clip.
+// storage before admitting another host read.
 struct Request {
     bytes: Vec<u8>,
-    permit: Permit,
+    _permit: Permit,
 }
 
 impl Request {
-    fn decode(self, cancel: &AtomicBool) -> Result<Clip, Error> {
+    /// Hands over the clip with its first picture, and goes on decoding until
+    /// it is dropped.
+    fn decode(self, cancel: &Arc<AtomicBool>, ready: impl FnOnce(Clip)) -> Result<(), Error> {
         progress::enter("file", "parse");
         let movie = mp4::Movie::parse(&self.bytes, cancel)?;
-        let pixels = usize::from(movie.width) * usize::from(movie.height);
         let duration = movie.duration;
-        let sound = movie.audio.as_ref();
-        let room = sound.map_or(duration, |aac| aac.room(duration));
-        let video_size = storage(pixels, movie.timeline.starts.len(), room)?;
-        checkpoint(cancel)?;
-        let mut video = Vec::new();
-        video
-            .try_reserve_exact(video_size)
-            .map_err(|_| Error::Allocation)?;
-        video.resize(video_size, 0);
-        checkpoint(cancel)?;
-        native::video(&movie, &mut video, cancel)?;
-        checkpoint(cancel)?;
-        let (sound, mut pcm) = match sound {
+        let (sound, mut pcm) = match movie.audio.as_ref() {
             Some(aac) => (Sound::Recorded, aac.samples(duration, cancel)?),
             None => (Sound::Silent, sound::reserve(duration)?),
         };
         checkpoint(cancel)?;
         pcm.resize(duration, 0);
-        progress::enter("clip", "decoded and held");
-        Ok(Clip {
-            _permit: self.permit,
-            video,
+        let stream = Arc::new(Stream::new(Arc::clone(cancel)));
+        let job = native::Job {
+            cancel,
+            stream: "video",
+        };
+        let plan = Plan {
+            packets: &movie.video,
+            keys: &movie.keys,
+            timeline: &movie.timeline,
+        };
+        let open = || native::Decoder::open(&movie, &job);
+        // Not made earlier: dropping it after an error would say it was closed.
+        stream.serve(&plan, open, || {
+            ready(Clip {
+                stream: Arc::clone(&stream),
+                pcm,
+                sound,
+                width: movie.width,
+                height: movie.height,
+                turn: movie.turn,
+                starts: movie.timeline.starts.clone(),
+            });
+        })
+    }
+}
+
+#[cfg(test)]
+impl Clip {
+    /// One that is never decoded.
+    fn still(pcm: Vec<i16>, sound: Sound) -> Self {
+        Self {
+            stream: Arc::new(Stream::new(Arc::default())),
             pcm,
             sound,
-            width: movie.width,
-            height: movie.height,
-            turn: movie.turn,
-            starts: movie.timeline.starts,
-        })
+            width: 2,
+            height: 2,
+            turn: Turn::default(),
+            starts: vec![0],
+        }
     }
 }
 
@@ -330,7 +330,7 @@ impl Clip {
         self.turn.shown(self.width, self.height)
     }
 
-    /// Where in [`Position::nv12`] the pixel shown at `x`, `y` has its luma,
+    /// Where in [`Picture::nv12`] the pixel shown at `x`, `y` has its luma,
     /// and where its pair of chroma values starts.
     #[inline]
     pub fn stored(&self, x: usize, y: usize) -> (usize, usize) {
@@ -340,19 +340,24 @@ impl Clip {
         (row * width + column, pair)
     }
 
-    /// Seek without decoding or mutating a cursor. End of clip yields `None`.
-    pub fn at(&self, sample: usize) -> Option<Position<'_>> {
-        if sample >= self.pcm.len() {
-            return None;
-        }
-        let pixels = usize::from(self.width) * usize::from(self.height);
-        let size = pixels + pixels / 2;
+    /// Its sound, zero wherever there is none: as long as the clip.
+    pub fn pcm(&self) -> &[i16] {
+        &self.pcm
+    }
+
+    /// Which picture belongs to `sample`.
+    pub fn index(&self, sample: usize) -> usize {
         // The first starts at zero, and the last is held to the end.
-        let frame = self.starts.partition_point(|&start| start <= sample) - 1;
-        let begin = frame * size;
-        Some(Position {
-            nv12: &self.video[begin..begin + size],
-            pcm: &self.pcm[sample..],
-        })
+        self.starts.partition_point(|&start| start <= sample) - 1
+    }
+
+    /// Says that the clip stands at `sample`, and returns the newest picture
+    /// for it that is decoded: none from before `from`, where it last jumped
+    /// to. Never waits.
+    ///
+    /// # Errors
+    /// The file turned out to be faulty, or its decoder failed.
+    pub fn at(&self, from: usize, sample: usize) -> Result<Option<Arc<Picture>>, Error> {
+        self.stream.newest(self.index(from), self.index(sample))
     }
 }

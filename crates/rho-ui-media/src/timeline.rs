@@ -2,6 +2,7 @@
 //! are decoded: with B-frames, after an edit or at a variable frame rate that
 //! is not simply one after the other.
 use crate::Error::{self, Invalid};
+use crate::Refusal;
 use std::ops::Range;
 
 /// One packet's picture on the track's own clock, zero at the edit's start.
@@ -32,6 +33,10 @@ pub(super) struct Timeline {
     /// By place: the picture's index in `starts`, or [`HIDDEN`].
     pub slots: Vec<usize>,
 }
+
+/// The most pictures that wait for an earlier one: H.264's own limit. More of
+/// them would let a file fill the memory.
+pub(super) const REORDERED: usize = 16;
 
 /// A picture that is only decoded, as others need it.
 pub(super) const HIDDEN: usize = usize::MAX;
@@ -77,6 +82,17 @@ impl Timeline {
                 starts.push(start);
             }
             slots[place] = starts.len() - 1;
+        }
+        let mut here = vec![false; places.len()];
+        let mut turn = 0;
+        for (before, &place) in places.iter().enumerate() {
+            here[place] = true;
+            while here.get(turn) == Some(&true) {
+                turn += 1;
+            }
+            if before + 1 - turn > REORDERED {
+                return Err(Refusal::Layout.into());
+            }
         }
         // One that starts late is shown from the beginning.
         *starts.first_mut().ok_or(Invalid)? = 0;
@@ -149,6 +165,11 @@ fn places_every_picture_at_its_own_time() {
             (starts, end, frames, needed)
         );
     }
+    // Stored back to front, all wait for the last.
+    let back = |count| (0..count).rev().map(|time| (time, 1)).collect::<Vec<_>>();
+    assert!(timeline(&back(17), 99).is_ok());
+    let error = timeline(&back(18), 99).err();
+    assert_eq!(error, Some(Refusal::Layout.into()));
     // Nothing to see, or more than the clock can count.
     for (time, duration, length) in [
         (-5, 5, 99),

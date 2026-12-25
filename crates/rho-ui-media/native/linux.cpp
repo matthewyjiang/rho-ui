@@ -98,6 +98,8 @@ struct Decoder {
     // Its threads run in this library: it goes last.
     const std::unique_ptr<const Codec> library;
     const Version &version;
+    const Host host;
+    const Packet config;
     const uint16_t width, height; // Zero for sound.
     const Codec &api = *library;
     AVCodecContext *context = nullptr;
@@ -142,7 +144,7 @@ struct Decoder {
             write_sound(field<Picture>(0), track.channels, pcm);
     }
     // The decoder's setup data. FFmpeg copies it into the context itself.
-    int configure(Packet config) const {
+    int configure() const {
         auto *parameters = api.avcodec_parameters_alloc();
         if (!parameters) return failed;
         int rc = api.avcodec_parameters_from_context(parameters, context);
@@ -154,7 +156,7 @@ struct Decoder {
         api.avcodec_parameters_free(&parameters);
         return rc;
     }
-    int open(Packet config, const Host &host) {
+    int open() {
         auto *codec = api.avcodec_find_decoder_by_name(width ? "h264" : "aac");
         // Fedora and openSUSE leave out FFmpeg's own H.264 decoder. Theirs calls
         // Cisco's OpenH264, or a stub of it that fails to open until the person
@@ -168,9 +170,11 @@ struct Decoder {
         // for a 160x90 clip, beyond the coded macroblock width.
         // Without `strict`, a stream that doesn't say how far its pictures are
         // reordered loses the first ones: libavcodec learns it as it goes.
-        if (api.av_opt_set_int(context, "threads", 1, 0) < 0 || api.av_opt_set_int(context, "strict", 1, 0) < 0 ||
+        // A second thread nearly halves a jump, which decodes from a keyframe.
+        // More take memory and gain little.
+        if (api.av_opt_set_int(context, "threads", width ? 2 : 1, 0) < 0 || api.av_opt_set_int(context, "strict", 1, 0) < 0 ||
             (width && api.av_opt_set_int(context, "max_pixels", int64_t((width+63)&~63) * ((height+15)&~15), 0) < 0)) return failed;
-        int rc = configure(config);
+        int rc = configure();
         if (rc) return rc;
         if (host.stopped()) return failed;
         rc = api.avcodec_open2(context, codec, nullptr);
@@ -189,8 +193,8 @@ int open(Packet config, uint16_t width, uint16_t height, const Host &host, std::
         int rc = library->open(version, place);
         if (rc == no_library) continue;
         if (rc == ok) {
-            decoder.reset(new Decoder{std::move(library), version, width, height});
-            rc = decoder->open(config, host);
+            decoder.reset(new Decoder{std::move(library), version, host, config, width, height});
+            rc = decoder->open();
             if (rc != no_avc && rc != no_aac) return rc;
         }
         // A missing decoder says more than a library we had to reject.
@@ -244,6 +248,12 @@ int rho_pictures_copy(void *handle, uint8_t *output, OutputError *) {
     return decoder.intact() && write_picture(decoder.field<Picture>(0), decoder.width, decoder.height, output) ? ok : failed;
 }
 
+int rho_pictures_restart(void *handle, OutputError *) {
+    auto &decoder = *static_cast<Decoder *>(handle);
+    decoder.api.avcodec_free_context(&decoder.context);
+    return decoder.open();
+}
+
 void rho_pictures_close(void *handle) { delete static_cast<Decoder *>(handle); }
 #else
 int rho_sound_decode(const Sound *, int16_t *, OutputError *) { return no_arch; }
@@ -251,5 +261,6 @@ int rho_pictures_open(const Pictures *, void **, OutputError *) { return no_arch
 int rho_pictures_feed(void *, Packet, size_t, OutputError *) { return failed; }
 int rho_pictures_next(void *, size_t *, OutputError *) { return failed; }
 int rho_pictures_copy(void *, uint8_t *, OutputError *) { return failed; }
+int rho_pictures_restart(void *, OutputError *) { return failed; }
 void rho_pictures_close(void *) {}
 #endif

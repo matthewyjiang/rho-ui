@@ -119,11 +119,6 @@ impl Aac<'_> {
         }
     }
 
-    pub(super) fn room(&self, duration: usize) -> usize {
-        let (decoded, converted) = self.buffers(duration);
-        decoded + converted
-    }
-
     /// What there is to play, with room to extend it to `duration`.
     pub(super) fn samples(&self, duration: usize, cancel: &AtomicBool) -> Result<Vec<i16>, Error> {
         let (decoded, converted) = self.buffers(duration);

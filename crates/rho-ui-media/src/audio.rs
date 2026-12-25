@@ -216,7 +216,7 @@ impl Playback {
         self.request(|c| c.pending = Pending::Seek(sample));
     }
 
-    /// Play from the start without another read or decode.
+    /// Play from the start without another read.
     pub fn replay(&self) {
         self.request(|c| {
             c.pending = Pending::Seek(0);
@@ -349,3 +349,5 @@ impl Shared {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::wait;

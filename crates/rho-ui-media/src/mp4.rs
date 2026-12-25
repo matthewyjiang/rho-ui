@@ -18,6 +18,8 @@ pub(super) struct Movie<'a> {
     /// From a keyframe to the last packet a shown picture needs.
     pub video: Vec<&'a [u8]>,
     pub timeline: Timeline,
+    /// The packets of `video` to start at, rising from the first.
+    pub keys: Vec<usize>,
     pub audio: Option<Aac<'a>>,
     pub duration: usize,
 }
@@ -329,16 +331,23 @@ impl<'a> Movie<'a> {
         let mut timeline = timeline(&video_track, scale, video.len(), cancel)?;
         let shown = timeline.shown();
         video.truncate(shown.end);
-        let mut start = None;
+        let mut keys = Vec::new();
         for (i, packet) in video.iter().enumerate() {
             checkpoint(cancel)?;
             let key = avcc.check(packet)?; // Also those after the start.
-            if key && i <= shown.start {
-                start = Some(i);
+            if key {
+                if i <= shown.start {
+                    keys.clear();
+                }
+                keys.push(i);
             }
         }
+        let start = keys.first().copied().filter(|&key| key <= shown.start);
         let start = start.ok_or(Refusal::NoStart)?;
         video.drain(..start);
+        for key in &mut keys {
+            *key -= start;
+        }
         timeline.places.truncate(shown.end);
         timeline.places.drain(..start);
         let audio = if let Some(track) = audio_track {
@@ -363,6 +372,7 @@ impl<'a> Movie<'a> {
             avcc,
             video,
             timeline,
+            keys,
             audio,
             duration,
         })

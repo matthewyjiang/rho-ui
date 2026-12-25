@@ -1,8 +1,8 @@
-//! Reads and decodes a clip whole, then presents the picture at the sound
+//! Reads a clip whole, then presents the newest decoded picture for the sound
 //! output's played-through sample.
 
 use super::{
-    bar::{Now, Stage},
+    bar::{self, Now, Stage},
     Command, Failure, File, Viewer,
 };
 use crate::folders::{self, NoHost, ReadError};
@@ -13,23 +13,33 @@ use gpui_kit::{
 use rho_ui_core::HostFile;
 use rho_ui_media::{
     audio::{AudioError, Playback, State},
-    reserve, Clip, Component, Error, Payload, Permit, Refusal, INPUT_LIMIT,
+    reserve, Clip, Component, Error, Payload, Permit, Picture, Refusal, INPUT_LIMIT,
 };
 use std::sync::Arc;
 use std::time::Duration;
 
-/// A clip decoded whole, and its first picture.
-type Loaded = (Arc<Clip>, Arc<RenderImage>);
+/// A clip, and its first picture.
+type Loaded = (Arc<Clip>, Shown);
+
+pub(super) struct Shown {
+    image: Arc<RenderImage>,
+    index: usize,
+    /// How many pixels either way it was made for. They change with the screen
+    /// and the text size.
+    side: usize,
+}
 
 /// Reserves the one presentation slot, before anything is read.
 pub(super) fn claim() -> Result<Permit, Failure> {
     reserve().map_err(message)
 }
 
-/// Reads and decodes `file`. Dropping this cancels both.
+/// Reads and decodes `file`, for a picture of at most `side` pixels either
+/// way. Dropping this cancels both.
 pub(super) async fn load(
     permit: Permit,
     file: File,
+    side: usize,
     executor: &BackgroundExecutor,
 ) -> Result<Loaded, Failure> {
     let bytes = match folders::read_file(file.host, &file.folder, &file.path, INPUT_LIMIT).await {
@@ -53,7 +63,9 @@ pub(super) async fn load(
         .map_err(message)?
         .await
         .map_err(message)?;
-    let first = frame(&clip, 0, executor).await;
+    let first = clip.at(0, 0).map_err(message)?;
+    let first = first.expect("the first picture stays until the clip moves");
+    let first = frame(&clip, first, side, executor).await;
     Ok((clip, first))
 }
 
@@ -96,6 +108,7 @@ fn message(error: Error) -> Failure {
         Error::Invalid => "Invalid or incomplete MP4.".into(),
         Error::Output { stage, .. } => decode_failure(stage),
         Error::Decode(code) => decode_failure(&format!("error {code}")),
+        Error::Pictures(why) => decode_failure(why),
         Error::Worker => decode_failure(&error.to_string()),
         Error::Allocation => error.to_string().into(),
     })
@@ -144,35 +157,29 @@ fn over(payload: Payload, requested: usize, limit: usize) -> String {
             requested.div_ceil(48_000),
             limit / 48_000
         ),
-        Payload::Decoded => format!(
-            "This video needs {} MiB of memory. The limit is {}.",
-            requested.div_ceil(MIB),
-            limit / MIB
-        ),
     }
 }
 
 pub(super) struct Player {
     clip: Arc<Clip>,
     output: Playback,
-    image: Arc<RenderImage>,
-    sample: usize,
+    shown: Shown,
+    /// Where the clip last jumped to, in samples. The picture stands until
+    /// there is one from there on.
+    from: usize,
+    /// The output has yet to follow that jump. Until then the clip stands
+    /// there, also for the next step of a key that is held.
+    sought: bool,
     pending: bool,
     seek: u64,
-    samples: usize,
 }
 
 impl Player {
     pub(super) fn new(
-        (clip, image): Loaded,
+        (clip, shown): Loaded,
         _: &Window,
         _: &mut Context<'_, Viewer>,
     ) -> Result<Self, Failure> {
-        let samples = clip
-            .at(0)
-            .expect("a supervised clip has a first picture")
-            .pcm
-            .len();
         #[cfg(not(test))]
         let output = Playback::play(Arc::clone(&clip));
         #[cfg(test)]
@@ -181,17 +188,17 @@ impl Player {
         Ok(Self {
             clip,
             output,
-            image,
-            sample: 0,
+            shown,
+            from: 0,
+            sought: false,
             pending: false,
             seek: 0,
-            samples,
         })
     }
 
     /// How long the clip is, in milliseconds.
     pub(super) fn length(&self) -> f32 {
-        milliseconds(self.samples)
+        milliseconds(self.clip.pcm().len())
     }
 
     pub(super) fn control(&mut self, command: Command) {
@@ -199,19 +206,26 @@ impl Player {
             Command::Pause => self.output.pause(),
             Command::Resume => self.output.resume(),
             Command::Replay => {
-                self.seek += 1;
+                self.jump(0);
                 self.output.replay();
             }
             Command::Seek(at) => {
-                self.seek += 1;
-                self.output.seek(sample_at(at));
+                let sample = sample_at(at);
+                self.jump(sample);
+                self.output.seek(sample);
             }
         }
     }
 
+    fn jump(&mut self, sample: usize) {
+        self.seek += 1;
+        self.from = sample.min(self.clip.pcm().len());
+        self.sought = true;
+    }
+
     pub(super) fn close(self, cx: &mut App) {
         self.output.close();
-        cx.drop_image(self.image, None);
+        cx.drop_image(self.shown.image, None);
         let output = self.output;
         cx.spawn(async move |cx| {
             while !matches!(output.snapshot().state, State::Closed | State::Failed(_)) {
@@ -235,25 +249,28 @@ impl Player {
         plays
     }
 
-    fn same_frame(&self, a: usize, b: usize) -> bool {
-        let pixels = |s| self.clip.at(s).expect("clamped to the clip").nv12.as_ptr();
-        pixels(a) == pixels(b)
-    }
-
+    /// Whether the picture for `sample` is the one shown.
     fn update_picture(
         &mut self,
         sample: usize,
         generation: u64,
         w: &Window,
         cx: &mut Context<'_, Viewer>,
-    ) {
-        let sample = sample.min(self.samples - 1);
-        if !self.pending && !self.same_frame(self.sample, sample) {
-            let render = frame(&self.clip, sample, cx.background_executor());
+    ) -> Result<bool, Failure> {
+        let Some(picture) = self.clip.at(self.from, sample).map_err(message)? else {
+            return Ok(false);
+        };
+        let index = picture.index;
+        let side = bar::side(w);
+        if (index, side) == (self.shown.index, self.shown.side) {
+            return Ok(index == self.clip.index(sample));
+        }
+        if !self.pending {
+            let render = frame(&self.clip, picture, side, cx.background_executor());
             self.pending = true;
             let seek = self.seek;
             cx.spawn_in(w, async move |view, cx| {
-                let image = render.await;
+                let shown = render.await;
                 let _ = view.update_in(cx, |view, w, cx| {
                     if !view.valid(generation, cx) {
                         return;
@@ -262,18 +279,12 @@ impl Player {
                         return;
                     };
                     player.pending = false;
-                    let now = player.output.snapshot();
-                    let current = now.sample.min(player.samples - 1);
                     // A slow conversion still advances a playing movie. A seek
                     // retires work for the previous position, even on replay.
-                    if player.seek == seek
-                        && (player.same_frame(current, sample)
-                            || (now.state == State::Playing && sample <= current))
-                    {
-                        player.sample = sample;
-                        let old = std::mem::replace(&mut player.image, image);
+                    if player.seek == seek {
+                        let old = std::mem::replace(&mut player.shown, shown);
                         w.on_next_frame(move |w, _| {
-                            let _ = w.drop_image(old);
+                            let _ = w.drop_image(old.image);
                         });
                     }
                     cx.notify();
@@ -281,6 +292,7 @@ impl Player {
             })
             .detach();
         }
+        Ok(false)
     }
 
     /// Draws the picture for now, and says where the clip stands.
@@ -291,12 +303,6 @@ impl Player {
         cx: &mut Context<'_, Viewer>,
     ) -> Result<Now, Failure> {
         let now = self.output.snapshot();
-        if matches!(now.state, State::Playing | State::Preparing) {
-            w.request_animation_frame();
-        }
-        if now.state != State::Preparing {
-            self.update_picture(now.sample, generation, w, cx);
-        }
         let stage = match now.state {
             State::Ended => Stage::Ended,
             State::Paused => Stage::Paused,
@@ -307,14 +313,20 @@ impl Player {
             State::Failed(why) => return Err(Failure::Refused(why.to_string().into())),
             State::Closed => return Err(Failure::Other("Playback stopped.".into())),
         };
+        self.sought &= now.state == State::Preparing;
+        let sample = if self.sought { self.from } else { now.sample };
+        let still = self.update_picture(sample, generation, w, cx)?;
+        if !still || matches!(now.state, State::Playing | State::Preparing) {
+            w.request_animation_frame();
+        }
         let (width, height) = self.clip.dimensions();
         // Kit has no video element. Keep only the current decoded texture.
-        let picture = img(Arc::clone(&self.image))
+        let picture = img(Arc::clone(&self.shown.image))
             .size_full()
             .object_fit(gpui_kit::ObjectFit::Contain);
         Ok(Now {
             stage,
-            at: milliseconds(now.sample),
+            at: milliseconds(sample),
             length: self.length(),
             picture: picture.into_any_element(),
             ratio: f32::from(width) / f32::from(height),
@@ -342,25 +354,54 @@ fn sample_at(ms: f32) -> usize {
     (ms * 48.).round() as usize
 }
 
-pub(super) fn frame(
+fn frame(
     clip: &Arc<Clip>,
-    sample: usize,
+    picture: Arc<Picture>,
+    side: usize,
     executor: &gpui_kit::BackgroundExecutor,
-) -> gpui_kit::Task<Arc<RenderImage>> {
+) -> gpui_kit::Task<Shown> {
     let clip = Arc::clone(clip);
-    executor.spawn(async move { picture(&clip, sample) })
+    executor.spawn(async move {
+        Shown {
+            image: convert(&clip, &picture.nv12, side),
+            index: picture.index,
+            side,
+        }
+    })
 }
 
+/// For each pixel shown along a `length` when the `longest` one gets at most
+/// `side`, the two stored ones around its middle: the same one twice where
+/// nothing is left out.
+fn fit(length: usize, longest: usize, side: usize) -> Vec<(usize, usize)> {
+    let shown = (length * side.min(longest)).div_ceil(longest);
+    let around = |at: usize| {
+        let middle = (2 * at + 1) * length - shown;
+        (middle / (2 * shown), middle.div_ceil(2 * shown))
+    };
+    (0..shown).map(around).collect()
+}
+
+/// Has at most `side` pixels either way, as the screen has no more room: a
+/// whole 1080p picture takes longer than there is at 60 a second.
+///
 /// Limited-range BT.601: the integer coefficients use eight fractional bits.
 /// A single interleaved UV pair colors a 2×2 block of luma samples.
-fn picture(clip: &Clip, sample: usize) -> Arc<RenderImage> {
+fn convert(clip: &Clip, nv12: &[u8], side: usize) -> Arc<RenderImage> {
     let (width, height) = clip.dimensions();
-    let nv12 = clip.at(sample).expect("a sample inside the clip").nv12;
-    let mut pixels = image::RgbaImage::new(width.into(), height.into());
-    let shown = (0..usize::from(height)).flat_map(|y| (0..usize::from(width)).map(move |x| (x, y)));
-    for ((x, y), pixel) in shown.zip(pixels.pixels_mut()) {
-        let (luma, chroma) = clip.stored(x, y);
-        let c = 298 * (i32::from(nv12[luma]) - 16);
+    let (width, height) = (usize::from(width), usize::from(height));
+    let fit = |length| fit(length, width.max(height), side);
+    let (columns, rows) = (fit(width), fit(height));
+    let count = |line: &[_]| u32::try_from(line.len()).expect("no more than stored");
+    let mut pixels = image::RgbaImage::new(count(&columns), count(&rows));
+    let places = rows
+        .iter()
+        .flat_map(|row| columns.iter().map(move |column| (column, row)));
+    for ((&(left, right), &(above, below)), pixel) in places.zip(pixels.pixels_mut()) {
+        let (_, chroma) = clip.stored(right, below);
+        let luma = |x, y| i32::from(nv12[clip.stored(x, y).0]);
+        let sum = luma(left, above) + luma(right, above) + luma(left, below) + luma(right, below);
+        let c = 298 * (sum - 4 * 16) / 4;
         let u = i32::from(nv12[chroma]) - 128;
         let v = i32::from(nv12[chroma + 1]) - 128;
         let channel = |offset: i32| {
@@ -374,4 +415,19 @@ fn picture(clip: &Clip, sample: usize) -> Arc<RenderImage> {
         ];
     }
     Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fit;
+
+    /// Whichever side is longer, a clip isn't converted larger than shown, and
+    /// a small one keeps each of its pixels.
+    #[test]
+    fn a_picture_fits_the_screen_both_ways() {
+        let (across, down) = (fit(1080, 1920, 768), fit(1920, 1920, 768));
+        assert_eq!((across.len(), down.len()), (432, 768));
+        assert_eq!((down[0], down[767]), ((0, 1), (1918, 1919)));
+        assert_eq!(fit(3, 4, 768), [(0, 0), (1, 1), (2, 2)]);
+    }
 }

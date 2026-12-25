@@ -4,12 +4,14 @@
 //! Encoded locally with libavformat, libx264 (no B frames) and AAC-LC.
 //! `long.mp4`, for `rho-ui`'s tests: 20 s of white in silence, encoded alike.
 #![cfg(any(target_os = "linux", target_os = "macos", windows))]
-use rho_ui_media::{progress, reserve, Clip, Error, Payload, Refusal, INPUT_LIMIT};
+use rho_ui_media::{
+    progress, reserve, Clip, Decode, Error, Payload, Picture, Refusal, INPUT_LIMIT,
+};
 use std::io::Write as _;
 use std::sync::Arc;
 
 mod decoder;
-use decoder::{decode, decoded, serial, started, BARS};
+use decoder::{decode, decoded, picture, released, serial, started, BARS};
 
 /// The slot also bounds the host read and storage retained by playback.
 #[test]
@@ -30,7 +32,7 @@ fn refuses_concurrent_reads_and_releases_after_rejection() {
     let entry = bytes.windows(4).rposition(|name| name == b"avc1").unwrap() + 4;
     bytes[entry + 24..entry + 26].copy_from_slice(&65534u16.to_be_bytes());
     assert_eq!(decode(&bytes).unwrap_err(), Refusal::Size(65534, 96).into());
-    assert!(reserve().is_ok());
+    released();
 }
 
 #[test]
@@ -53,7 +55,7 @@ fn system_avc_aac_timeline_or_diagnosed_missing_component() {
     assert_eq!(reserve().unwrap_err(), Error::Busy);
     assert_timeline(&playback);
     drop(playback);
-    assert!(reserve().is_ok());
+    released();
     writeln!(
         std::io::stderr(),
         "AVC/AAC: 8 NV12 markers and 48000 PCM samples aligned; seeks 4,2,0"
@@ -93,7 +95,7 @@ fn preserves_nv12_chroma_order() {
         return;
     };
     for frame in 0..8 {
-        let uv = &clip.at(frame * 6000).unwrap().nv12[128 * 96..];
+        let uv = &picture(&clip, frame * 6000).nv12[128 * 96..];
         for &[u, v] in uv.as_chunks::<2>().0 {
             assert_eq!((u > 128, v > 128), (frame % 2 == 1, frame % 2 == 0));
         }
@@ -111,7 +113,8 @@ fn packs_visible_rows_of_both_nv12_planes() {
     };
     assert_eq!(clip.dimensions(), (134, 104));
     for frame in 0..3 {
-        let (luma, chroma) = clip.at(frame * 2000).unwrap().nv12.split_at(134 * 104);
+        let picture = picture(&clip, frame * 2000);
+        let (luma, chroma) = picture.nv12.split_at(134 * 104);
         for (y, row) in luma.as_chunks::<134>().0.iter().enumerate() {
             for (x, &value) in row.iter().enumerate() {
                 assert_eq!(value > 128, (x >= 64) != (y >= 64), "Y at {x},{y}");
@@ -143,14 +146,32 @@ fn shows_each_reordered_picture_at_its_own_time() {
         // The last one lasts three ninetieths.
         let end = if n == 19 { 30_400 } else { start(n + 1) };
         for sample in [start(n), end - 1] {
-            let row = &clip.at(sample).expect("inside the clip").nv12[128 * 48..];
+            let row = &picture(&clip, sample).nv12[128 * 48..];
             let shown = (0..8).fold(0, |bits, bar| {
                 bits | usize::from(row[16 * bar + 8] > 128) << bar
             });
             assert_eq!(shown, n, "at sample {sample}");
         }
     }
-    assert!(clip.at(30_400).is_none(), "seek at end");
+    assert_eq!(clip.pcm().len(), 30_400);
+}
+
+/// Nothing is shown then, and the reason stays. Windows' decoder leaves the
+/// picture out without an error.
+#[test]
+fn a_first_picture_that_fails_refuses_the_clip() {
+    let _serial = started();
+    let mut bytes = BARS.to_vec();
+    // The slice of the first packet, behind its length and type.
+    bytes[846..892].fill(1);
+    let error = decode(&bytes).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            Error::Decode(_) | Error::Output { .. } | Error::Pictures(_) | Error::Unavailable(_)
+        ),
+        "{error:?}"
+    );
 }
 
 /// `tones.mp4` has 601 Hz on the left and 2,503 Hz on the right, at 44.1 kHz.
@@ -182,7 +203,7 @@ fn keeps_a_low_rate_as_the_file_has_it() {
 /// each at a quarter of full scale. Both must be in step from start to end:
 /// one sample late already turns a third of the higher one's sine to cosine.
 fn assert_tones(clip: &Clip) {
-    let pcm = clip.at(0).expect("start").pcm;
+    let pcm = clip.pcm();
     assert_eq!(pcm.len(), 48_000, "samples in a second");
     for hertz in [601., 2503.] {
         let mut n = 0.;
@@ -205,21 +226,21 @@ fn assert_tones(clip: &Clip) {
 fn assert_timeline(clip: &Clip) {
     assert_eq!(clip.dimensions(), (128, 96), "coded frame size");
     for k in (0..8).chain([4, 2, 0]) {
-        let position = clip.at(k * 6000).expect("frame boundary");
-        assert_eq!(position.pcm.len(), 48000 - k * 6000, "PCM length");
-        assert_eq!(position.nv12.len(), 128 * 96 * 3 / 2, "packed NV12 length");
+        let (still, pcm) = (picture(clip, k * 6000), &clip.pcm()[k * 6000..]);
+        let nv12 = &still.nv12;
+        assert_eq!(nv12.len(), 128 * 96 * 3 / 2, "packed NV12 length");
         // Both chroma planes are constant neutral gray, even across the bar.
         assert!(
-            position.nv12[128 * 96..].iter().all(|&c| c == 128),
+            nv12[128 * 96..].iter().all(|&c| c == 128),
             "non-neutral chroma at {k}/8 s"
         );
-        let y = &position.nv12[128 * 48..];
+        let y = &nv12[128 * 48..];
         for col in 0..8 {
             assert_eq!(y[16 * col + 8] > 128, col == k, "video frame at {k}/8 s");
         }
         // Count positive crossings away from AAC transients: 2400 samples
         // span exactly 1/20 s. An endpoint crossing can land on either side.
-        let cycles = position.pcm[300..2700]
+        let cycles = pcm[300..2700]
             .windows(2)
             .filter(|p| p[0] < 0 && p[1] >= 0)
             .count();
@@ -228,21 +249,12 @@ fn assert_timeline(clip: &Clip) {
             "audio at {k}/8 s: {cycles}"
         );
         assert!(
-            position.pcm[4000..5000]
-                .iter()
-                .all(|n| n.unsigned_abs() < 1024),
+            pcm[4000..5000].iter().all(|n| n.unsigned_abs() < 1024),
             "quiet half at {k}/8 s"
         );
-        let at = k * 6000 + 5999;
-        let interior = clip.at(at).expect("last sample of frame");
-        assert_eq!(interior.nv12, position.nv12, "seek within frame");
-        assert_eq!(
-            interior.pcm,
-            &clip.at(0).expect("start").pcm[at..],
-            "PCM seek"
-        );
+        assert_eq!(picture(clip, k * 6000 + 5999).index, k, "seek within frame");
     }
-    assert!(clip.at(48000).is_none(), "seek at end");
+    assert_eq!(clip.pcm().len(), 48_000, "PCM length");
 }
 
 /// Flat sample tables must not turn a fragmented movie into a successful prefix.

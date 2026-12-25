@@ -20,14 +20,18 @@ struct Decoder {
     size_t place = 0;
     bool given = false; // `next` has said that `image` is there.
     bool finished = false;
+    OSStatus status = 0; // Of the last packet. The session may be gone, as after a sleep.
 
     explicit Decoder(const Pictures &s) : stream(s) {}
     ~Decoder() {
-        if (session) {
-            VTDecompressionSessionInvalidate(session);
-            CFRelease(session);
-        }
+        close();
         drop();
+    }
+    void close() {
+        if (!session) return;
+        VTDecompressionSessionInvalidate(session);
+        CFRelease(session);
+        session = nullptr;
     }
     void drop() {
         if (image) CFRelease(image);
@@ -36,6 +40,7 @@ struct Decoder {
     static void receive(void *context, void *, OSStatus status, VTDecodeInfoFlags, CVImageBufferRef image, CMTime, CMTime) {
         auto &decoder = *static_cast<Decoder *>(context);
         decoder.drop();
+        decoder.status = status;
         if (!status && image) decoder.image = CVBufferRetain(image);
     }
     int open() {
@@ -45,6 +50,9 @@ struct Decoder {
         if (rc) return rc;
         auto dimensions = CMVideoFormatDescriptionGetDimensions(format.value);
         if (dimensions.width != stream.width || dimensions.height != stream.height) return failed;
+        return start();
+    }
+    int start() {
         Owned<CFMutableDictionaryRef> output{CFDictionaryCreateMutable(nullptr, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks)};
         int nv12 = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         Owned<CFNumberRef> pixel{CFNumberCreate(nullptr, kCFNumberIntType, &nv12)};
@@ -71,7 +79,10 @@ struct Decoder {
         if (rc) return rc;
         place = at;
         given = false;
-        return VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
+        status = 0;
+        rc = VTDecompressionSessionDecodeFrame(session, sample.value, 0, nullptr, nullptr);
+        if (rc) status = rc;
+        return status;
     }
     int copy(uint8_t *dest) const {
         const size_t width = stream.width;
@@ -164,6 +175,16 @@ int rho_pictures_next(void *handle, size_t *place, OutputError *) {
 
 int rho_pictures_copy(void *handle, uint8_t *output, OutputError *) {
     return static_cast<Decoder *>(handle)->copy(output);
+}
+
+int rho_pictures_restart(void *handle, OutputError *) {
+    auto &decoder = *static_cast<Decoder *>(handle);
+    decoder.drop();
+    decoder.finished = false;
+    if (!decoder.status) return ok; // Its next packet is a keyframe.
+    decoder.close();
+    decoder.status = 0;
+    return decoder.start();
 }
 
 void rho_pictures_close(void *handle) { delete static_cast<Decoder *>(handle); }
