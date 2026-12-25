@@ -30,6 +30,7 @@ pub(super) fn soon<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
             return value;
         }
         let decoder = progress();
+        // timing-ok: the tripwire itself
         assert!(start.elapsed() < STUCK, "{what}; decoder: {decoder}");
         std::thread::yield_now();
     }
