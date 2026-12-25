@@ -1401,10 +1401,10 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
         let mut shown = [false; 2];
         ui.act(|window, _| {
             shown = [
-                "Remove override: Compact threshold, node0",
-                "Reset Compact threshold…",
+                "remove-override-compaction.compact_threshold_percent-node0",
+                "setting-compaction.compact_threshold_percent-reset",
             ]
-            .map(|label| window.try_find_by_label(label).is_some());
+            .map(|id| window.try_find(id).is_some());
         });
         shown
     };
