@@ -1401,8 +1401,8 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
         let mut shown = [false; 2];
         ui.act(|window, _| {
             shown = [
-                "remove-override-compaction.compact_threshold_percent-node0",
-                "setting-compaction.compact_threshold_percent-reset",
+                "remove-override-compaction.compact_target_percent-node0",
+                "setting-compaction.compact_target_percent-reset",
             ]
             .map(|id| window.try_find(id).is_some());
         });
@@ -1417,18 +1417,19 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     shots(&mut ui, "reset");
     ui.click("confirm-ok");
     ui.wait_for_daemon("both automatic", |_| compaction(&node0) == [None, None]);
+    ui.settle();
 
     show_machine(&mut ui, "All machines");
     scroll_page(&mut ui, End::Bottom);
-    enter_percent(&mut ui, "Compact threshold", "60");
-    let threshold = SettingChange::Set {
-        key: SettingKey::new(COMPACT_THRESHOLD),
-        value: SettingValue::Integer(60),
+    enter_percent(&mut ui, "Compact target", "30");
+    let target = SettingChange::Set {
+        key: SettingKey::new(COMPACT_TARGET),
+        value: SettingValue::Integer(30),
     };
     // Else it could cross the override.
-    ui.wait_for_daemon("node0 told of the threshold of all", |_| {
+    ui.wait_for_daemon("node0 told of the target of all", |_| {
         matches!(shared_of(&node0, COMPACT_THRESHOLD),
-            Shared::Value(side) if side.value.contains(&threshold))
+            Shared::Value(side) if side.value.contains(&target))
     });
     override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(45));
     says(&mut ui, "Override on node0: 45%");
