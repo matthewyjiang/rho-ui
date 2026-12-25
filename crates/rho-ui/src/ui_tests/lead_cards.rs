@@ -354,8 +354,7 @@ fn open_with(name: &'static str, rems: f32, script: Script) -> Tree {
 /// surface should turn a task with no links into merge progress.
 #[test]
 fn a_leads_progress_follows_links_without_changing_its_work() {
-    use crate::session_list::{Progress, Rollup, Says, Status};
-    use rho_ui_core::session_list::Check;
+    use crate::session_list::{Progress, Status};
     let home = tempfile::tempdir().expect("a rho home");
     let folder = home.path().join("leads/release");
     std::fs::create_dir_all(&folder).expect("the lead's folder");
@@ -390,14 +389,6 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     ui.wait_for_label(rollup, &working);
     let progress = Progress::Merged { merged: 1, of: 2 };
     assert!(!before.contains(&Progress::Merged { merged: 0, of: 1 }.label()));
-    let linked = Rollup {
-        progress: Some(progress),
-        state: None,
-        check: Some(Check::Passed),
-        says: Some(Says::Status(Status::Working(None))),
-        under: None,
-    }
-    .label();
     ui.shot("audit");
 
     let worker = SessionId::from("audit");
@@ -409,7 +400,7 @@ fn a_leads_progress_follows_links_without_changing_its_work() {
     advance_until(&mut ui, Duration::from_secs(60), "both links", |ui| {
         ui.label(activity)
             .is_some_and(|label| label.contains(&progress.label()))
-            && ui.label(rollup).as_deref() == Some(linked.as_str())
+            && ui.label(rollup).as_deref() == Some("1 of 2 merged, checks passing · Working")
     });
     ui.shot("linked");
     ui.fake()

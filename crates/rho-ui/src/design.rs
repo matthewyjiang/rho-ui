@@ -22,8 +22,8 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, font, AnyElement, App, Div, ElementId, FontFeatures, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
-    StyleRefinement, Styled, TextRun, Window,
+    IntoElement, ParentElement as _, Pixels, Rems, Role, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled, TextRun, Window,
 };
 
 /// Space by the relationship it expresses.
@@ -161,6 +161,8 @@ pub(crate) fn notice_row(
     h_flex()
         .id(id)
         .test_support()
+        // GPUI keeps an element with no role out of the accessibility tree.
+        .role(Role::Alert)
         .aria_label(says)
         .w_full()
         .min_w_0()

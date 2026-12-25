@@ -82,6 +82,14 @@ fn the_hooks_notice_trusts_them_once_asked() {
     ui.fake().release(Answers::Reports);
     skips_hooks(&mut ui);
     assert!(stands(&mut ui));
+    let read_out = ui
+        .cx
+        .update_window(ui.window, |_, window, _| {
+            (window.find_all_by_role(gpui_kit::Role::Alert).iter())
+                .any(|alert| alert.label() == Some("Project hooks are off"))
+        })
+        .expect("window is open");
+    assert!(read_out, "a screen reader says why there is a button");
     shots(&mut ui);
 
     ui.click("hooks-notice-trust");

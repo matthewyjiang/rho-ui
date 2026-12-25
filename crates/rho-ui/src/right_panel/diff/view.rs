@@ -1,25 +1,37 @@
 //! A list of changed files, drawn with Kit's diff view, for whoever has
-//! their patch ([`super::DiffSurface`]). It reads nothing itself: it shows
-//! the files it is given ([`ChangesView::set_group`]), and new ones with the
-//! line at the top of the view still there ([`Spot`]), the same files
-//! folded and the same lines selected.
+//! their patches ([`super::DiffSurface`]). It reads nothing itself: it
+//! shows the files it is given ([`ChangesView::set_groups`]), and new ones
+//! with the line at the top of the view still there ([`Spot`]), the same
+//! files folded and the same lines selected.
+//!
+//! Kit has no row between files. A group's heading is a file without lines,
+//! at the group's name, whose header is drawn as the heading.
 
-use std::{cell::RefCell, path::PathBuf, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    rc::Rc,
+};
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    diff::{Diff, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide, DiffState},
+    diff::{
+        Diff, DiffEvent, DiffFile, DiffFileStatus, DiffLinePosition, DiffLineRange, DiffSide,
+        DiffState,
+    },
     h_flex,
     tooltip::Tooltip,
-    ActiveTheme as _, ElementExt as _, StyledExt as _, ThemeStyled as _,
+    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
+use super::group::{split, Group};
 use crate::{
     design::space,
     held_menu::{HeldMenu, HeldMenuExt as _},
@@ -30,29 +42,6 @@ use crate::{
     },
 };
 
-/// The files one patch changes.
-#[derive(Default)]
-pub(super) struct Group {
-    /// The folder their paths are from, the top of their repository.
-    top: PathBuf,
-    files: Vec<DiffFile>,
-}
-
-impl Group {
-    /// The files `patch`, git's, changes in the repository at `top`. An
-    /// 8 MiB patch takes long enough to parse
-    /// ([`PATCH_LIMIT`](super::PATCH_LIMIT)) to do it off the UI thread.
-    ///
-    /// # Errors
-    ///
-    /// Fails, in words for people, if it isn't a patch.
-    pub(super) fn parse(top: PathBuf, patch: &[u8]) -> Result<Self, String> {
-        let files = DiffFile::parse(&String::from_utf8_lossy(patch))
-            .map_err(|error| format!("Couldn't read git's diff: {error}"))?;
-        Ok(Self { top, files })
-    }
-}
-
 /// The file whose header is drawn highest in the view, and where: the one
 /// the view starts in, as Kit pins its header there once it scrolls past.
 type TopHeader = Rc<RefCell<Option<(Pixels, SharedString)>>>;
@@ -62,14 +51,17 @@ pub(super) struct ChangesView {
     links: TabLinks,
     /// The menu open on a file's header.
     menu: Entity<HeldMenu>,
-    /// The folder the files' paths are from.
-    top: PathBuf,
+    groups: Rc<[Group]>,
+    /// The files and headings folded, those [`Self::state`] doesn't have
+    /// included: a folded heading's files are left out of it.
+    folded: HashSet<SharedString>,
     state: Entity<DiffState>,
     top_header: TopHeader,
-    /// The files given until the next render puts them in [`Self::state`].
-    /// Where the reader is comes from how that was last drawn, which may be
-    /// several patches ago behind another tab.
-    unshown: Option<Vec<DiffFile>>,
+    /// Whether [`Self::state`] is behind [`Self::groups`] or the headings
+    /// folded, which the next render mends. Where the reader is comes from
+    /// how the state was last drawn, which may be several patches ago behind
+    /// another tab.
+    stale: bool,
 }
 
 impl ChangesView {
@@ -77,43 +69,83 @@ impl ChangesView {
         Self {
             links,
             menu: cx.new(|_| HeldMenu::default()),
-            top: PathBuf::new(),
+            groups: Rc::default(),
+            folded: HashSet::new(),
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
-            unshown: None,
+            stale: false,
         }
     }
 
-    /// Has the view show `group` in place of what it shows, from where the
+    /// Has the view show `groups` in place of what it shows, from where the
     /// reader is, drawn or behind another tab. It does so even for the same
-    /// files, which highlights them anew: whoever has the patch compares it
-    /// with the last one, and leaves the view alone if nothing changed.
-    pub(super) fn set_group(&mut self, group: Group, cx: &mut Context<'_, Self>) {
-        self.top = group.top;
-        self.unshown = Some(group.files);
+    /// files, which highlights them anew: whoever has the patches compares
+    /// them with the last ones, and leaves the view alone if nothing changed.
+    pub(super) fn set_groups(&mut self, groups: Vec<Group>, cx: &mut Context<'_, Self>) {
+        self.groups = groups.into();
+        self.stale = true;
         cx.notify();
     }
 
-    /// The files given last, drawn yet or not.
-    pub(super) fn files<'a>(&'a self, cx: &'a App) -> &'a [DiffFile] {
-        let shown = self.state.read(cx).files();
-        self.unshown.as_deref().unwrap_or(shown)
+    /// The groups given last, drawn yet or not.
+    pub(super) fn groups(&self) -> &[Group] {
+        &self.groups
     }
 
-    /// Shows `files` in place of the last ones, from the same place, with
+    /// Leaves a heading's files out as it is folded, and brings them back as
+    /// it is opened.
+    fn on_folded(&mut self, _: Entity<DiffState>, event: &DiffEvent, cx: &mut Context<'_, Self>) {
+        if let DiffEvent::FileCollapsed(path) | DiffEvent::FileExpanded(path) = event {
+            if heading(&self.groups, path).is_some() {
+                self.stale = true;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The files and headings folded now, of those still in the list.
+    fn folded(&self, cx: &App) -> HashSet<SharedString> {
+        let state = self.state.read(cx);
+        let shown: HashSet<_> = state.files().iter().map(DiffFile::path).collect();
+        let files = self.groups.iter().flat_map(|group| &group.files);
+        let names = self.groups.iter().filter_map(|group| group.name.as_ref());
+        files
+            .map(DiffFile::path)
+            .chain(names)
+            .filter(|path| {
+                if shown.contains(path) {
+                    state.is_file_collapsed(path)
+                } else {
+                    self.folded.contains(*path)
+                }
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Shows the groups in place of the last ones, from the same place, with
     /// the same files folded and the same lines selected.
     ///
     /// They go in a state of their own: one that has been drawn can only
     /// scroll a line to under the pinned header, which would move the view
     /// by the header's height each time, while a new one puts it at the top.
-    fn show(&mut self, files: Vec<DiffFile>, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let old = self.state.read(cx);
-        let folded: Vec<SharedString> = old
-            .files()
+    fn show(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.folded = self.folded(cx);
+        let files: Vec<DiffFile> = self
+            .groups
             .iter()
-            .map(|file| file.path().clone())
-            .filter(|path| old.is_file_collapsed(path))
+            .flat_map(|group| {
+                let heading = group.name.clone();
+                let open = heading.as_ref().is_none_or(|it| !self.folded.contains(it));
+                let files = group.files.iter().filter(move |_| open).cloned();
+                heading
+                    .map(|name| DiffFile::unchanged(name, ""))
+                    .into_iter()
+                    .chain(files)
+            })
             .collect();
+        let folded = self.folded.clone();
+        let old = self.state.read(cx);
         let selected = old
             .selected_lines()
             .and_then(|range| follow_range(&range, old.files(), &files));
@@ -137,6 +169,7 @@ impl ChangesView {
             }
             state
         });
+        cx.subscribe(&self.state, Self::on_folded).detach();
         if focused {
             window.focus(&self.state.focus_handle(cx), cx);
         }
@@ -157,8 +190,11 @@ impl ChangesView {
                 .find_map(|(at, text)| (at == line).then(|| text.to_string())),
             None => None,
         };
-        let files = self.files(cx).iter().map(DiffFile::path);
-        let folded = files.filter(|path| state.is_file_collapsed(path));
+        let folds = self.folded(cx);
+        let files = self.groups.iter().flat_map(|group| &group.files);
+        let names = self.groups.iter().filter_map(|group| group.name.as_ref());
+        let folded = names.chain(files.map(DiffFile::path));
+        let folded = folded.filter(|path| folds.contains(*path));
         let folded = folded.map(ToString::to_string).collect();
         (top, folded)
     }
@@ -292,27 +328,111 @@ pub(super) fn line_counts(
 struct Header {
     /// Which is drawn above the others, as each notes.
     topmost: TopHeader,
-    /// The repository's top folder, which the files' paths are from.
-    repository: PathBuf,
+    groups: Rc<[Group]>,
+    /// Whether the headers drawn now are the list's rows. The copy Kit pins
+    /// over the list is drawn before them, as the list is laid out.
+    rows: Rc<Cell<bool>>,
     links: TabLinks,
     menu: Entity<HeldMenu>,
     /// The keyboard's place in the changes, which scrolls them.
     changes: FocusHandle,
 }
 
+/// The group whose heading `file` is, as [`ChangesView::show`] lists it.
+fn heading<'a>(groups: &'a [Group], file: &SharedString) -> Option<&'a Group> {
+    groups
+        .iter()
+        .find(|group| group.name.as_ref() == Some(file))
+}
+
+/// The heading over `group`'s files: its name, and the lines its files add
+/// and remove, on a background that sets it over the files' own headers.
+fn group_header(name: SharedString, group: &Group, header: &Header, cx: &App) -> impl IntoElement {
+    let (added, deleted) = lines_changed(&group.files);
+    let theme = cx.theme();
+    h_flex()
+        .id(SharedString::from(format!("diff-group-{name}")))
+        .test_support()
+        .role(Role::Heading)
+        .aria_label(name.clone())
+        .on_prepaint(note_top(&header.topmost, name.clone()))
+        .w_full()
+        .min_w_0()
+        .gap(space::SIBLING)
+        .relative()
+        // All of Kit's bar, which has the chevron before this and room
+        // around it (gpui-component 1.1.0 `diff/mod.rs`, `file_header_bar`).
+        // See-through, as it is drawn over the chevron.
+        .child(
+            div()
+                .absolute()
+                .left(rems(-1.75))
+                .right(rems(-0.75))
+                .top(rems(-0.25))
+                .bottom(rems(-0.25))
+                .bg(theme.foreground.opacity(0.06)),
+        )
+        .child(Icon::new(Lucide::FolderGit2).small())
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_semibold()
+                .child(name),
+        )
+        .when(added + deleted > 0, |this| {
+            this.child(line_counts(added, deleted, cx))
+        })
+}
+
+/// The lines `files` add and remove.
+pub(super) fn lines_changed<'a>(files: impl IntoIterator<Item = &'a DiffFile>) -> (usize, usize) {
+    files.into_iter().fold((0, 0), |(added, deleted), file| {
+        (added + file.additions(), deleted + file.deletions())
+    })
+}
+
+/// Notes in `topmost` a header placed for `path`, if none is above it.
+fn note_top(
+    topmost: &TopHeader,
+    path: SharedString,
+) -> impl FnOnce(Bounds<Pixels>, &mut Window, &mut App) + 'static {
+    let topmost = Rc::clone(topmost);
+    move |bounds, _, _| {
+        let mut top = topmost.borrow_mut();
+        if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
+            *top = Some((bounds.top(), path));
+        }
+    }
+}
+
 /// `file`'s header: its path (old → new for a rename), lines added in
 /// green and removed in red, and how the file changed when it was added,
 /// deleted or renamed. It is a Tab stop, for the keyboard to open its menu.
+/// The one pinned over the list names its group too, whose heading may be
+/// out of view.
 fn file_header(
     file: &DiffFile,
     header: &Header,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let name: SharedString = match (file.original_path(), file.modified_path()) {
-        (Some(old), Some(new)) if old != new => format!("{old} → {new}").into(),
-        _ => file.path().clone(),
+    let (group, path) = split(file.path());
+    let group = header.groups.iter().find(|it| it.name.as_deref() == group);
+    // The paths, as `word` words each.
+    let named = |word: &dyn Fn(&str) -> String| -> SharedString {
+        match (file.original_path(), file.modified_path()) {
+            (Some(old), Some(new)) if old != new => format!("{} → {}", word(old), word(new)),
+            _ => word(file.path()),
+        }
+        .into()
     };
+    let name = named(&|key| split(key).1.to_owned());
+    let whole = named(&|key| match split(key) {
+        (Some(group), path) => format!("{group}/{path}"),
+        (None, path) => path.to_owned(),
+    });
     let status = match file.status() {
         DiffFileStatus::Added => Some("Added"),
         DiffFileStatus::Deleted => Some("Deleted"),
@@ -322,11 +442,12 @@ fn file_header(
         _ => None,
     };
     let counted = file.additions() + file.deletions() > 0;
-    let whole = name.clone();
-    let (top, path) = (Rc::clone(&header.topmost), file.path().clone());
-    let (repository, links) = (header.repository.clone(), header.links.clone());
+    let pinned_in = group.and_then(|group| group.name.clone().filter(|_| !header.rows.get()));
+    let repository = group.map_or_default(|group| group.top.clone());
+    let links = header.links.clone();
     let changes = header.changes.clone();
-    let menu_path = path.clone();
+    let menu_path = path.to_owned();
+    let path = file.path();
     // A file git no longer tracks but that is still there is listed twice:
     // deleted, and added.
     let id = SharedString::from(match file.status() {
@@ -342,7 +463,7 @@ fn file_header(
         .id(id)
         .test_support()
         .role(Role::Group)
-        .aria_label(name.clone())
+        .aria_label(whole.clone())
         .track_focus(&focus)
         .rounded(theme.radius)
         .when(focus.is_focused(window), |this| {
@@ -354,19 +475,27 @@ fn file_header(
             window.focus(&changes, cx);
             window.prevent_default();
         })
-        .on_prepaint(move |bounds, _, _| {
-            let mut top = top.borrow_mut();
-            if top.as_ref().is_none_or(|(y, _)| bounds.top() < *y) {
-                *top = Some((bounds.top(), path));
-            }
-        })
+        .on_prepaint(note_top(&header.topmost, path.clone()))
         .w_full()
         .min_w_0()
         .gap(space::SIBLING)
+        .children(pinned_in.map(|group| {
+            let mut group = div()
+                .id("diff-pinned-group")
+                .test_support()
+                .min_w_0()
+                .truncate()
+                .text_ellipsis_start()
+                .text_color(theme.muted_foreground)
+                .child(format!("{group} ·"));
+            // Where both don't fit, more of the file's name stays.
+            group.style().flex_shrink = Some(3.);
+            group
+        }))
         .child(
             div()
-                .id(name.clone())
-                .flex_1()
+                .id(path.clone())
+                .flex_auto()
                 .min_w_0()
                 .truncate()
                 // Keep the filename and, on a rename, the destination.
@@ -394,30 +523,59 @@ fn file_header(
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        if let Some(files) = self.unshown.take() {
-            self.show(files, window, cx);
+        if std::mem::take(&mut self.stale) {
+            self.show(window, cx);
         }
         // Whatever the files become, their menu is in sight while open.
         let view = div().child(self.menu.clone());
-        if self.files(cx).is_empty() {
+        if self.groups.is_empty() {
             return view;
         }
         let forget = Rc::clone(&self.top_header);
-        let header = Header {
+        let rows = Rc::<Cell<bool>>::default();
+        let laid_out = Rc::clone(&rows);
+        let header = Rc::new(Header {
             topmost: Rc::clone(&self.top_header),
-            repository: self.top.clone(),
+            groups: Rc::clone(&self.groups),
+            rows,
             links: self.links.clone(),
             menu: self.menu.clone(),
             changes: self.state.focus_handle(cx),
-        };
+        });
         view.size_full()
-            // Runs before the headers inside are placed.
-            .on_prepaint(move |_, _, _| *forget.borrow_mut() = None)
+            // Runs before the rows inside are laid out and placed, but after
+            // the header pinned over them is made.
+            .on_prepaint(move |_, _, _| {
+                *forget.borrow_mut() = None;
+                laid_out.set(true);
+            })
             .child(LiveDiff::new(
                 &self.state,
                 Diff::new(&self.state)
                     .soft_wrap(true)
-                    .render_header(move |file, window, cx| file_header(file, &header, window, cx))
+                    .render_header({
+                        let header = Rc::clone(&header);
+                        move |file, window, cx| match heading(&header.groups, file.path()) {
+                            Some(group) => group_header(file.path().clone(), group, &header, cx)
+                                .into_any_element(),
+                            None => file_header(file, &header, window, cx).into_any_element(),
+                        }
+                    })
+                    // Kit says that a heading's file has no changes.
+                    .notice(move |file, _, cx| {
+                        let group = heading(&header.groups, file.path())?;
+                        let note = group.note.clone().map(|note| {
+                            div()
+                                .id(SharedString::from(format!("diff-note-{}", file.path())))
+                                .test_support()
+                                .px_3()
+                                .py_2()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(note)
+                        });
+                        Some(div().children(note))
+                    })
                     .size_full(),
             ))
     }

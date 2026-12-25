@@ -3,13 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use gpui_kit::{assets::IconName, component::Theme, Hsla};
+use gpui_kit::component::Theme;
 use rho_ui_core::{
-    session_list::Check, Kind, LastTurn, MachineId, PullRequestId, PullRequestRollup, RunEnd,
-    SessionSeen,
+    session_list::{Check, Note, Standing},
+    Kind, LastTurn, MachineId, PullRequestId, PullRequestMergeable, PullRequestReview,
+    PullRequestRollup, PullRequestSummary, RunEnd, SessionSeen,
 };
 
 use super::*;
+use crate::pr_mark::{note_shown, state_shown};
 use crate::session_list::{
     Activity, LiveSession, PrState, Rollup, SavedSession, Says, SessionList,
 };
@@ -188,23 +190,68 @@ fn rolled_up(list: &SessionList, subject: &str, pr: Option<PrState>) -> Rollup {
     list.session_rollup(row, pr)
 }
 
+fn summary(state: PullRequestState, rollup: PullRequestRollup) -> PullRequestSummary {
+    let id = PullRequestId::new("github.com", "acme", "widgets", 7);
+    PullRequestSummary::new(id, "", "", state, rollup, "", "")
+}
+
+/// A session at rest says what its pull request's row in the panel notes,
+/// with its words, icon and color, and without a note the state. Only a
+/// draft that nothing blocks says so rather than how its checks stand.
+#[test]
+fn a_session_at_rest_says_what_the_panel_notes() {
+    use PullRequestMergeable as Merge;
+    use PullRequestReview as Review;
+    use PullRequestRollup as Rollup;
+    use PullRequestState::{Closed, Draft, Merged, Open};
+    let theme = Theme::default();
+    let list = family(&[]);
+    for state in [Open, Draft, Merged, Closed] {
+        for checks in [
+            Rollup::Failing,
+            Rollup::Pending,
+            Rollup::Passing,
+            Rollup::None,
+            Rollup::Unknown,
+        ] {
+            for merge in [None, Some(Merge::Clean), Some(Merge::Conflicting)] {
+                for review in [None, Some(Review::None), Some(Review::Required)] {
+                    let mut pr = summary(state, checks);
+                    (pr.mergeable, pr.review) = (merge, review);
+                    let note = Standing::of(Some(&pr), None).note;
+                    let blocked =
+                        matches!(note, Some(Note::Checks(Check::Failing) | Note::Conflicts));
+                    let (word, icon, color) =
+                        note.filter(|_| state != Draft || blocked).map_or_else(
+                            || state_shown(state, &theme),
+                            |note| note_shown(note, &theme),
+                        );
+                    for subject in ["child", "worker"] {
+                        let rollup = rolled_up(&list, subject, Some(PrState::of(7, Some(&pr))));
+                        let says = rollup.says.expect("how it stands");
+                        assert_eq!(
+                            sidebar::says_shown(says, &theme),
+                            (word.into(), icon, color),
+                            "{subject}: {state:?}, {checks:?}, {merge:?}, {review:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A row says its session's status with the sidebar's word, icon and color,
 /// whatever its place in the tree and whatever its pull request says. So it
 /// does what is under its session: instead of how its pull request stands,
 /// or as an icon beside its own status.
 #[test]
 fn every_status_shows_as_in_the_sidebar() {
-    type Look = (String, IconName, Hsla);
     let theme = Theme::default();
-    let failing = PrState {
-        number: 7,
-        state: PullRequestState::Open,
-        checks: PullRequestRollup::Failing,
-    };
-    let merged = PrState {
-        state: PullRequestState::Merged,
-        ..failing
-    };
+    let mut read = summary(PullRequestState::Open, PullRequestRollup::Failing);
+    let failing = PrState::of(7, Some(&read));
+    read.state = PullRequestState::Merged;
+    let merged = PrState::of(7, Some(&read));
     for status in [
         Status::Working(None),
         Status::NeedsYou(None),
@@ -224,12 +271,14 @@ fn every_status_shows_as_in_the_sidebar() {
             let row = list.row(&SessionKey::local(subject)).expect("listed");
             assert_eq!(row.status(), Some(status), "{subject}'s row in the sidebar");
             let (icon, color) = sidebar::status_icon(status, &theme);
-            let want: Look = (status.word().to_string(), icon, color);
+            let want = (SharedString::from(status.word()), icon, color);
             for pr in [None, Some(failing), Some(merged)] {
                 let says = rolled_up(&list, subject, pr).says.expect("a status");
-                let (icon, color) = sidebar::says_icon(says, &theme);
-                let got: Look = (says.word().to_string(), icon, color);
-                assert_eq!(got, want, "{status:?}, {subject}, {pr:?}");
+                assert_eq!(
+                    sidebar::says_shown(says, &theme),
+                    want,
+                    "{status:?}, {subject}, {pr:?}"
+                );
             }
         }
     }

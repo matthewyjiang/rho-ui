@@ -1,62 +1,47 @@
 //! The Diff surface: the uncommitted changes in the repository of the
-//! session its tab belongs to, staged or not, with its untracked files, as
-//! `git` on the session's machine reports them through its daemon
-//! (`rho/git/diff`), listed by a [`ChangesView`].
+//! session its tab belongs to, or in each repository in its folder, staged
+//! or not, with untracked files, as `git` on the session's machine reports
+//! them through its daemon ([`read`]), listed by a [`ChangesView`].
 //! It reads them when it opens, when its session comes back on screen or
 //! its turn ends ([`super::RightPanel`] says when), and on Refresh, and
 //! parses them off the UI thread. A read that fails leaves the last ones
 //! up, under why.
-//! A patch over [`PATCH_LIMIT`] shows the whole files that fit, and says
+//! Of patches over [`PATCH_LIMIT`] it shows the whole files that fit, and says
 //! where it stopped.
 
+mod group;
+mod read;
 mod view;
 
-use std::path::PathBuf;
-
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{button::Button, h_flex, spinner::Spinner, v_flex, ActiveTheme as _};
+use gpui_kit::component::{
+    button::Button, h_flex, spinner::Spinner, tooltip::Tooltip, v_flex, ActiveTheme as _,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, AppContext as _, BackgroundExecutor, Context, Entity, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, Window,
+    div, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window,
 };
 
-use rho_ui_core::{Host, Patch};
-
-use self::view::{line_counts, ChangesView, Group};
+use self::{
+    read::{read, Found, PATCH_LIMIT},
+    view::{line_counts, lines_changed, ChangesView},
+};
 use super::{failed_read, links::TabLinks, message, message_with_action, RefreshAt};
 use crate::{
     design::{space, IconLine, OnIconLine as _},
-    folders::NoHost,
     machines::Place,
     workspaces::Workspaces,
 };
-
-/// The most of the patch the surface parses and shows, in bytes; past it,
-/// the whole files that fit, and the summary says where it stopped.
-/// In a debug build, an 8 MiB patch of 363 new Rust files parsed in 79 ms
-/// off the UI thread, and giving it to Kit's diff view took 26 ms on it,
-/// with 7 ms frames after; 2 MiB took 27 ms and 5 ms.
-const PATCH_LIMIT: u64 = 8 << 20;
-
-/// What a read of the changes found.
-enum Changes {
-    /// The session's folder isn't in a git repository.
-    NotGit,
-    /// The patch, and the files parsed from it.
-    Patch(Patch, Group),
-}
 
 /// What the surface shows.
 enum Status {
     /// Nothing read yet.
     Loading,
-    /// The session's folder isn't in a git repository.
-    NotGit,
     /// The last read failed with no changes to show, and why.
     Failed(SharedString),
-    /// The changes in [`DiffSurface::view`], which may be none; and if the
+    /// What [`DiffSurface::found`] has, which may be nothing; and if the
     /// last read failed since, why, which shows over them.
     Ready { failed: Option<SharedString> },
 }
@@ -69,9 +54,8 @@ pub(super) struct DiffSurface {
     /// The changed files; none unless [`Status::Ready`].
     view: Entity<ChangesView>,
     status: Status,
-    /// The last patch read, so a read that finds the same changes leaves
-    /// the view, and its scroll position, alone.
-    patch: Patch,
+    /// What was last read.
+    found: Found,
     /// The read under way; a newer one replaces it.
     load: Task<()>,
     /// Whether that read hasn't landed yet.
@@ -90,7 +74,7 @@ impl DiffSurface {
             place,
             view: cx.new(|cx| ChangesView::new(links, cx)),
             status: Status::Loading,
-            patch: Patch::default(),
+            found: Found::default(),
             load: Task::ready(()),
             reading: false,
         };
@@ -99,51 +83,60 @@ impl DiffSurface {
     }
 
     /// Reads the session's changes again, keeping what shows until they
-    /// come.
+    /// come. With none to keep, each repository's show as they are read.
     pub(super) fn reload(&mut self, cx: &mut Context<'_, Self>) {
         let place = &self.place;
         let host = self.workspaces.read(cx).host(&place.machine);
-        let cwd = place.path.clone();
+        let folder = place.path.clone();
         let executor = cx.background_executor().clone();
+        let empty = self.view.read(cx).groups().is_empty();
         self.load = cx.spawn(async move |this, cx| {
-            let read = read(host, cwd, executor).await;
+            let landed = |found: &Found| {
+                if empty {
+                    let _ = this.update(cx, |this, cx| this.show(found.clone(), cx));
+                }
+            };
+            let read = read(host, folder, executor, landed).await;
             let _ = this.update(cx, |this, cx| this.loaded(read, cx));
         });
         self.reading = true;
         cx.notify();
     }
 
-    fn loaded(&mut self, read: Result<Changes, String>, cx: &mut Context<'_, Self>) {
+    fn loaded(&mut self, read: Result<Found, String>, cx: &mut Context<'_, Self>) {
         self.reading = false;
-        self.status = match read {
-            Ok(Changes::NotGit) => {
-                self.patch = Patch::default();
-                self.view
-                    .update(cx, |view, cx| view.set_group(Group::default(), cx));
-                Status::NotGit
+        match read {
+            Ok(found) => self.show(found.keeping(&self.found), cx),
+            Err(why) if self.found.repositories.is_empty() => {
+                self.status = Status::Failed(why.into());
             }
-            Ok(Changes::Patch(patch, group)) => {
-                if patch != self.patch {
-                    self.view.update(cx, |view, cx| view.set_group(group, cx));
-                    self.patch = patch;
-                }
-                Status::Ready { failed: None }
-            }
-            Err(why) => match self.status {
-                Status::Ready { .. } => Status::Ready {
+            Err(why) => {
+                self.status = Status::Ready {
                     failed: Some(why.into()),
-                },
-                Status::Loading | Status::NotGit | Status::Failed(_) => Status::Failed(why.into()),
-            },
-        };
+                };
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows `found`. The same changes leave the view, and its scroll
+    /// position, alone.
+    fn show(&mut self, found: Found, cx: &mut Context<'_, Self>) {
+        if !found.lists_as(&self.found) {
+            let groups = found.groups();
+            self.view.update(cx, |view, cx| view.set_groups(groups, cx));
+        }
+        self.found = found;
+        self.status = Status::Ready { failed: None };
         cx.notify();
     }
 
     /// The files changed, for UI tests.
     #[cfg(test)]
     pub(super) fn paths(&self, cx: &gpui_kit::App) -> Vec<String> {
-        let files = self.view.read(cx).files(cx);
-        files.iter().map(|file| file.path().to_string()).collect()
+        let groups = self.view.read(cx).groups().iter();
+        let files = groups.flat_map(|group| &group.files);
+        files.map(|file| file.path().to_string()).collect()
     }
 
     /// The text at the top of the view, and the files folded, for UI tests.
@@ -152,21 +145,27 @@ impl DiffSurface {
         self.view.read(cx).place(cx)
     }
 
-    /// "3 files changed, +12 −4", and Refresh.
+    /// "3 files changed in 2 repositories, +12 −4", and Refresh.
     fn render_summary(&self, window: &Window, cx: &Context<'_, Self>) -> impl IntoElement {
-        let files = self.view.read(cx).files(cx);
-        let (added, deleted) = files.iter().fold((0, 0), |(added, deleted), file| {
-            (added + file.additions(), deleted + file.deletions())
-        });
-        let mut count = match files.len() {
+        let groups = self.view.read(cx).groups();
+        let files = groups.iter().flat_map(|group| &group.files);
+        let (added, deleted) = lines_changed(files.clone());
+        let mut count = match files.count() {
             1 => "1 file changed".to_owned(),
             count => format!("{count} files changed"),
         };
-        if self.patch.truncated {
+        let unread = &self.found.unread;
+        if self.found.truncated() {
             count = format!(
                 "The first {count}: the diff stops at {} MiB",
                 PATCH_LIMIT >> 20
             );
+            if !unread.is_empty() {
+                count = format!("{count}, with {} not read", repositories(unread.len()));
+            }
+        } else if groups.iter().any(|group| group.name.is_some()) {
+            let changed = groups.iter().filter(|group| !group.files.is_empty());
+            count = format!("{count} in {}", repositories(changed.count()));
         }
         let line = IconLine::of(gpui_kit::rems(0.75), window, cx);
         let theme = cx.theme();
@@ -184,10 +183,16 @@ impl DiffSurface {
             .text_color(theme.muted_foreground)
             .child(
                 div()
+                    .id("diff-count")
                     .flex_1()
                     .min_w_0()
-                    .truncate()
                     .on_icon_line(line)
+                    .when(!unread.is_empty(), |this| {
+                        let unread = format!("Not read: {}", unread.join(", "));
+                        this.tooltip(move |window, cx| {
+                            Tooltip::new(unread.clone()).build(window, cx)
+                        })
+                    })
                     .child(count),
             )
             .child(line_counts(added, deleted, cx).on_icon_line(line))
@@ -195,7 +200,12 @@ impl DiffSurface {
     }
 
     fn refresh_button(&self, at: RefreshAt, cx: &Context<'_, Self>) -> Button {
-        super::refresh_button("diff-refresh", at)
+        self.rereads(super::refresh_button("diff-refresh", at), cx)
+    }
+
+    /// `button`, which reads the changes again.
+    fn rereads(&self, button: Button, cx: &Context<'_, Self>) -> Button {
+        button
             .loading(self.reading)
             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
     }
@@ -211,20 +221,32 @@ impl DiffSurface {
                 "Reading the changes…",
                 Some(Spinner::new().into_any_element()),
             ),
-            Status::NotGit => message("This session's folder isn't in a git repository.", None),
             Status::Failed(why) => message_with_action(why.clone(), None, refresh()),
-            Status::Ready { .. } if !self.view.read(cx).files(cx).is_empty() => return None,
-            Status::Ready { .. } => {
-                let text = if self.patch.truncated {
-                    format!(
-                        "The changes are over {} MiB, too large to show here.",
-                        PATCH_LIMIT >> 20
+            Status::Ready { .. } if !self.view.read(cx).groups().is_empty() => return None,
+            Status::Ready { .. } => match self.found.repositories.as_slice() {
+                [] if self.found.cut_short => {
+                    let retry = Button::new("diff-retry").outline().label("Retry");
+                    message_with_action(
+                        "No git repository found: the search ran out of time.",
+                        None,
+                        Some(self.rereads(retry, cx).into_any_element()),
                     )
-                } else {
-                    "No uncommitted changes.".to_owned()
-                };
-                message_with_action(text, None, refresh())
-            }
+                }
+                [] => message("This session's folder isn't in a git repository.", None),
+                [..] if self.found.truncated() => {
+                    let limit = PATCH_LIMIT >> 20;
+                    let text = format!("The changes are over {limit} MiB, too large to show here.");
+                    message_with_action(text, None, refresh())
+                }
+                [one] if one.group.name.is_none() => {
+                    message_with_action("No uncommitted changes.", None, refresh())
+                }
+                several => {
+                    let several = repositories(several.len());
+                    let text = format!("No uncommitted changes in {several}.");
+                    message_with_action(text, None, refresh())
+                }
+            },
         };
         Some(message)
     }
@@ -233,15 +255,13 @@ impl DiffSurface {
 impl Render for DiffSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let failed = match &self.status {
-            Status::Ready { failed } => failed.clone(),
-            Status::Loading | Status::NotGit | Status::Failed(_) => None,
+            Status::Ready { failed: Some(why) } => Some(why.clone()),
+            Status::Ready { .. } if self.found.cut_short && !self.found.repositories.is_empty() => {
+                Some("There may be more repositories: the search ran out of time.".into())
+            }
+            Status::Ready { .. } | Status::Loading | Status::Failed(_) => None,
         };
-        let failed = failed.map(|why| {
-            let retry = cx.listener(|this, _, _, cx| this.reload(cx));
-            failed_read("diff", why, |button| {
-                button.loading(self.reading).on_click(retry)
-            })
-        });
+        let failed = failed.map(|why| failed_read("diff", why, |button| self.rereads(button, cx)));
         let message = self.render_message(cx);
         let listed = message.is_none();
         v_flex()
@@ -258,25 +278,10 @@ impl Render for DiffSurface {
     }
 }
 
-/// Reads the changes at `cwd` through `host`, and parses them on
-/// `executor`.
-async fn read(
-    host: Result<Host, NoHost>,
-    cwd: PathBuf,
-    executor: BackgroundExecutor,
-) -> Result<Changes, String> {
-    let host = host.map_err(|why| why.to_string())?;
-    let patch = host
-        .diff(&cwd, PATCH_LIMIT)
-        .await
-        .map_err(|why| why.to_string())?;
-    let Some(patch) = patch else {
-        return Ok(Changes::NotGit);
-    };
-    executor
-        .spawn(async move {
-            let group = Group::parse(patch.top.clone(), &patch.bytes)?;
-            Ok(Changes::Patch(patch, group))
-        })
-        .await
+/// `count` repositories, in words.
+fn repositories(count: usize) -> String {
+    match count {
+        1 => "1 repository".to_owned(),
+        count => format!("{count} repositories"),
+    }
 }

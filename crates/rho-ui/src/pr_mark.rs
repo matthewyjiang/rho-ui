@@ -8,7 +8,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{div, Div, ElementId, Hsla, ParentElement as _, Styled as _};
-use rho_ui_core::{session_list::Check, PullRequestState};
+use rho_ui_core::{
+    session_list::{Check, Note},
+    PullRequestState,
+};
 
 use crate::design::{pill, Pill as _};
 use crate::pull_requests::Mark;
@@ -23,6 +26,20 @@ pub(crate) fn state_look(state: PullRequestState) -> (&'static str, Lucide, Colo
         PullRequestState::Closed => ("Closed", Lucide::GitPullRequestClosed, ColorName::Red),
         // A state a newer rho sends.
         _ => ("Unknown", Lucide::CircleQuestionMark, ColorName::Gray),
+    }
+}
+
+/// How `note` reads, in a session's row in the Agents tab and in a PR's row
+/// on the Pull request surface: its words, icon and color.
+pub(crate) fn note_shown(note: Note, theme: &Theme) -> (&'static str, Lucide, Hsla) {
+    let muted = theme.muted_foreground;
+    match note {
+        Note::Checks(Check::Failing) => ("CI failing", Lucide::CircleX, theme.danger),
+        Note::Checks(Check::Running) => ("CI running", Lucide::CircleDashed, muted),
+        Note::Checks(Check::Passed) => ("CI passed", Lucide::CircleCheck, theme.success),
+        Note::Checks(Check::Unknown) => ("CI unknown", Lucide::CircleQuestionMark, muted),
+        Note::Conflicts => ("Conflicts", Lucide::TriangleAlert, theme.warning),
+        Note::Ready => ("Ready to merge", Lucide::GitMerge, theme.success),
     }
 }
 
