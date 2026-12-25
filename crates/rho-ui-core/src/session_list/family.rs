@@ -507,7 +507,7 @@ impl SessionList {
     /// A search or filter lists each match with its own rank. Active
     /// leads always rank by what the whole family needs from the person.
     pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
-        if row.is_delegated() {
+        if !row.lists_by_itself() {
             return None;
         }
         let grouped = self.is_grouped();

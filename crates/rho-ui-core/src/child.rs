@@ -30,6 +30,8 @@ pub struct Child {
     /// A started session's title, as its job says it: the only one left
     /// once the session catalog no longer lists it.
     pub(crate) title: Option<String>,
+    /// See [`Self::runs_own_turn`].
+    pub(crate) own_turn: bool,
 }
 
 /// What a job in the daemon's listing is to the sidebar, the one place
@@ -54,6 +56,7 @@ impl Listed {
                 agent: job.child.as_ref().and_then(|child| child.agent.clone()),
                 starter: None,
                 title: None,
+                own_turn: Listed::is_own_turn(job),
             }),
         })
     }
@@ -61,6 +64,27 @@ impl Listed {
     /// Whether [`Self::of`] lists `job`, without building what it is.
     pub(crate) fn lists(job: &JobSummary) -> bool {
         role(job).is_some()
+    }
+
+    /// Whether `job` is of a subagent's session: a run, or its own.
+    pub(crate) fn is_subagents(job: &JobSummary) -> bool {
+        matches!(role(job), Some(Role::Child(ChildRole::Delegated)))
+    }
+
+    /// Whether `job` is under way in a subagent's session: a run, or a turn
+    /// a client prompted there. One that is over still is while a subagent
+    /// it started asks something.
+    pub(crate) fn is_subagent_at_work(job: &JobSummary) -> bool {
+        let asks = job
+            .live
+            .as_ref()
+            .is_some_and(|live| !live.inputs.is_empty());
+        Self::is_subagents(job) && (job.state.in_progress() || asks)
+    }
+
+    /// Whether `job` is what [`Child::runs_own_turn`] says of its session.
+    pub(crate) fn is_own_turn(job: &JobSummary) -> bool {
+        job.kind == JobKind::Session && Self::is_subagent_at_work(job)
     }
 
     /// Whether it is a subagent's job.
@@ -101,6 +125,7 @@ impl Child {
             agent: agent.map(str::to_owned),
             starter: None,
             title: None,
+            own_turn: false,
         }
     }
 
@@ -111,12 +136,20 @@ impl Child {
             agent: Some(agent.to_owned()),
             starter: None,
             title: None,
+            own_turn: false,
         }
     }
 
     /// How it came to be.
     pub fn role(&self) -> ChildRole {
         self.role
+    }
+
+    /// Whether a turn a client prompted is under way in this finished
+    /// subagent's session. No run writes it then, so only a view attached
+    /// to it answers what that turn asks.
+    pub fn runs_own_turn(&self) -> bool {
+        self.own_turn
     }
 
     /// Whether it is a subagent, whose result returns into its parent's
@@ -223,6 +256,7 @@ mod tests {
                 agent: agent.map(str::to_owned),
                 starter: None,
                 title: None,
+                own_turn: false,
             };
             assert_eq!(
                 child.label(runtime),

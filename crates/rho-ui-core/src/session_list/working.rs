@@ -168,9 +168,12 @@ impl SessionList {
 mod tests {
     use std::path::Path;
 
-    use super::super::tests::{ended, here, id, mark, named, rebuild, saved, shown};
+    use super::super::tests::{ended, here, id, job, mark, named, rebuild, saved, shown};
     use super::*;
-    use crate::{session_list::SavedSession, SessionMark};
+    use crate::{
+        session_list::{JobSession, SavedSession},
+        Child, JobActivity, SessionMark,
+    };
 
     /// "a", "b" and "c", last active in that order, "a" latest, at rest.
     fn list() -> SessionList {
@@ -365,6 +368,35 @@ mod tests {
             list.set_saved(&here(), rest.into_iter().chain([top, child]).collect());
             works(&mut list, "child", 60);
             assert_eq!(shown(&list).join(" "), parts);
+        }
+    }
+
+    /// A turn a client prompted in a finished subagent's session moves its
+    /// parent as any work under it does. Without the parent, the subagent's
+    /// own row, which no saved list dates, stays in the active list.
+    #[test]
+    fn a_subagents_own_turn_moves_its_parent_but_not_its_own_row() {
+        for (parent, runs, asks, over) in [
+            ("a", "b c ~ [Working 1]", "a b c", "a b c"),
+            ("gone", "a b c job sub", "job sub a b c", "a b c"),
+        ] {
+            let mut list = list();
+            let mut child = Child::subagent("explorer");
+            child.own_turn = true;
+            list.set_children(&here(), HashMap::from([(id("sub"), child)]));
+            let mut at = |activity: Option<JobActivity>| {
+                let jobs = activity.map(|activity| JobSession {
+                    parent: Some(id(parent)),
+                    ..job("sub", activity, Some(60))
+                });
+                let jobs = jobs.into_iter().collect();
+                list.set_jobs(&here(), jobs, TurnInstant::now(), 40);
+                rebuild(&mut list, 40);
+                shown(&list).join(" ")
+            };
+            assert_eq!(at(Some(JobActivity::Working)), runs, "under {parent}");
+            assert_eq!(at(Some(JobActivity::Waiting)), asks, "under {parent}");
+            assert_eq!(at(None), over, "under {parent}");
         }
     }
 }

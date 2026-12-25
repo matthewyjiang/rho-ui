@@ -101,18 +101,24 @@ impl SessionView {
         self.writer = Writer::Observing { join: false };
     }
 
-    /// Whether a deliberate row click needs an attach now. An outstanding
-    /// observe defers it until the response, successful or not.
-    pub(crate) fn join_restored(&mut self) -> bool {
-        if let Writer::Observing { join } = &mut self.writer {
-            *join = true;
-        } else if self.is_listed() && self.writer == Writer::Observer {
-            if self.failed_to_attach() {
-                self.loading = super::Loading::Attaching;
+    /// Attaches a view that only observes, as a deliberate click on its row
+    /// asks, or on a subagent's whose own turn is under way. Returns whether
+    /// that needs an attach now. An outstanding first observe defers it
+    /// until the response, successful or not.
+    pub(crate) fn join(&mut self) -> bool {
+        match self.writer {
+            Writer::Joining { .. } | Writer::User => return false,
+            Writer::Observing { .. } => {}
+            Writer::Run if self.attachments == 0 && !self.failed_to_attach() => {}
+            Writer::Run | Writer::Observer => {
+                if self.failed_to_attach() {
+                    self.loading = super::Loading::Attaching;
+                }
+                self.writer = Writer::Joining { requested: false };
+                return true;
             }
-            self.writer = Writer::Joining { requested: false };
-            return true;
         }
+        self.writer = Writer::Observing { join: true };
         false
     }
 
@@ -155,10 +161,6 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         self.writer = Writer::Joining { requested: false };
-        // Its events no longer ended for good: the app follows it again.
-        if self.is_subagent() {
-            self.unloaded = false;
-        }
         self.error = None;
         self.outgoing = Some(Outgoing::Waiting(Unsent::new(prompt, cx)));
         cx.emit(SessionEvent::FollowAgain);
@@ -293,7 +295,7 @@ impl SessionView {
                 // own ended. Watched, the view says so while it runs.
                 if let (Role::Subagent(_, subagent), DaemonError::Busy(_)) = (&mut self.role, error)
                 {
-                    subagent.kept = true;
+                    subagent.kept = matches!(self.outgoing, Some(Outgoing::Waiting(_)));
                 } else {
                     self.error = Some(format!("Couldn't follow it up: {error}"));
                 }

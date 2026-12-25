@@ -1506,6 +1506,36 @@ impl FakeDaemon {
             .map_or(0, |session| session.attaches)
     }
 
+    /// Refuses attaches to session `id` as busy, until
+    /// [`Self::take_attaches`].
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn refuse_attaches(&self, id: &UiSessionId) {
+        self.service.lock().session_mut(id).refused_attaches = Some(0);
+    }
+
+    /// Takes attaches to session `id` again.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn take_attaches(&self, id: &UiSessionId) {
+        self.service.lock().session_mut(id).refused_attaches = None;
+    }
+
+    /// How many attaches to session `id` the daemon refused since
+    /// [`Self::refuse_attaches`].
+    pub fn refused_attaches(&self, id: &str) -> usize {
+        self.service
+            .lock()
+            .sessions
+            .get(id)
+            .and_then(|session| session.refused_attaches)
+            .unwrap_or(0)
+    }
+
     /// How many times a client following session `id` again got only the
     /// events after its cursor ([`Replay::Tail`]), not the whole session.
     pub fn tails(&self, id: &str) -> usize {
@@ -2443,6 +2473,12 @@ impl FakeDaemon {
         self.service.lock().folderless.insert(id.to_owned());
     }
 
+    /// Gives back the folder [`Self::take_folder`] took: rho lists the
+    /// session again.
+    pub fn return_folder(&self, id: &str) {
+        self.service.lock().folderless.remove(id);
+    }
+
     /// Stops listing subagent `id`'s run in the job list, as rho does some
     /// time after the run ended.
     ///
@@ -2999,6 +3035,9 @@ struct FakeSession {
     publishers: Vec<deferral::Follower>,
     /// How many times clients attached to it.
     attaches: usize,
+    /// How many it refused, while it refuses them
+    /// ([`FakeDaemon::refuse_attaches`]).
+    refused_attaches: Option<usize>,
     /// Whether it trusts its project's hooks: as the request that opened
     /// it, or reopened it after a restart, did; `None` until one does.
     hook_trust: Option<HookTrust>,
@@ -3031,6 +3070,8 @@ struct FakeSession {
     /// A subagent's session, which its run writes: observed, and attached
     /// to only once the run ended.
     subagent: bool,
+    /// The jobs rho lists for it.
+    jobs: children::SessionJobs,
     /// For a fork, the session it forked.
     fork_of: Option<String>,
     /// The session that started it through session control
@@ -3124,6 +3165,7 @@ impl FakeSession {
             unreplayed: Vec::new(),
             publishers: Vec::new(),
             attaches: 0,
+            refused_attaches: None,
             hook_trust: None,
             opens_from: None,
             tails: 0,
@@ -3141,6 +3183,7 @@ impl FakeSession {
             ended: ended::FakeEnded::default(),
             refused_busy: false,
             subagent: false,
+            jobs: children::SessionJobs::default(),
             fork_of: None,
             parent: None,
             parent_address: None,
@@ -3182,6 +3225,7 @@ impl FakeSession {
         let mut session = Self::new(&cwd.to_string_lossy(), Some(SUBAGENT_TASK), 0);
         session.saved = false;
         session.subagent = true;
+        session.jobs = children::SessionJobs::of_a_run();
         SUBAGENT_AGENT.clone_into(&mut session.agent);
         session.settings.model = model("huge");
         session.settings.reasoning = ReasoningLevel::High;
@@ -3465,6 +3509,7 @@ impl FakeSession {
     /// restart or an unload: at rest, it has saved every turn, and its
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
+        self.jobs.unload();
         // The next request to open it says anew.
         self.hook_trust = None;
         // rho's load saves, and marks the next event live.
@@ -3540,7 +3585,7 @@ impl FakeSession {
             // As rho's daemon does, a session's turn that ends stamps its
             // end, and one that starts or queues clears both times; a
             // subagent's job keeps none.
-            if !self.subagent && state.in_progress() != self.state.in_progress() {
+            if !self.jobs.is_run() && state.in_progress() != self.state.in_progress() {
                 self.seen = if state.in_progress() {
                     rho_protocol::SessionSeen::default()
                 } else {
@@ -3548,7 +3593,8 @@ impl FakeSession {
                 };
             }
             if *state != self.state {
-                self.state_changed = Some(service::unix_ms(SystemTime::now()) / 1000);
+                let now = service::unix_ms(SystemTime::now()) / 1000;
+                self.state_changed = Some(self.jobs.after_resting(now));
             }
             self.state = *state;
             // Only a queued job has a place in line.
