@@ -250,6 +250,8 @@ fn a_change_for_all_spares_an_override_until_it_is_removed() {
     wait_for_line(&mut ui);
     shots_everywhere(&mut ui, "override", End::Top);
     let remove = "remove-override-behavior.permission_mode-node0";
+    let removes = "Remove override…: Permission mode, node0";
+    assert_eq!(ui.label(remove).as_deref(), Some(removes));
     ui.click(remove);
     question(&mut ui);
     assert_eq!(ui.label("confirm-warning").as_deref(), Some(BYPASS_ALLOWS));
@@ -266,6 +268,8 @@ fn a_change_for_all_spares_an_override_until_it_is_removed() {
     ui.wait_until("the override can be removed", |window, _, _| {
         is_usable(window, remove)
     });
+    let removes = "Remove override: Permission mode, node0";
+    assert_eq!(ui.label(remove).as_deref(), Some(removes));
     ui.click(remove);
     wait_for_mode(&mut ui, &node0, "supervised");
     ui.wait_until("nothing left to say", |window, _, _| {
@@ -647,7 +651,7 @@ fn settling_a_conflict_spares_an_override_the_page_cannot_name() {
     shots(&mut ui, "all");
     let mut bypass = None;
     ui.act(|window, _| {
-        let want = Some("Use Bypass, from lab");
+        let want = Some("Use Bypass…, from lab");
         let mut uses = uses.into_iter();
         bypass = uses.find(|id| label_of(window, *id).as_deref() == want);
     });

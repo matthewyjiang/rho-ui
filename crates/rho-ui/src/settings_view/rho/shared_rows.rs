@@ -34,7 +34,7 @@ use super::{
     category_sections, has_control, header_group, keywords, models_failed, problem_text,
     setting_description,
     shared_lines::{
-        differing_text, effects, from_names, lines, read_machine, review_lines, says_all, settles,
+        asks, differing_text, effects, from_names, lines, read_machine, review_lines, settles,
         use_words, Answer, Does, Line, Settles,
     },
     specs, Control, Note, Place, SettingRef, Shows, CONTROL_REMS,
@@ -550,14 +550,8 @@ impl SettingsView {
             return;
         };
         let at = (&setting.scope, &setting.key);
-        let said = says_all(shared, at, row, held, side, &allows);
         let turns_on_bypass = reading.turns_on_bypass(held.local(), &side.value);
-        // Beside the others, the row shows what changes to what.
-        let asks = match does {
-            Does::Review(_) => true,
-            Does::TryAgain(_) => !allows.is_empty() || turns_on_bypass,
-            _ => !said || turns_on_bypass,
-        };
+        let asks = asks(shared, at, does);
         let name = &named.name;
         // A person's own doing is asked about as that; a change from another
         // machine says from which, and can be turned down.
@@ -811,7 +805,7 @@ impl At {
         if let Does::Update(machine) = &answer.does {
             return UpdateRho::new(&id, machine).into_any_element();
         }
-        let name = answer.does.label();
+        let name = answer.label();
         let (at, answer) = (self.clone(), answer.clone());
         Button::new(id)
             .outline()
@@ -836,6 +830,8 @@ struct Choice {
     /// What picking it opens instead, where all it is still to do is to be
     /// approved: the review of the first machine that waits for that.
     review: Option<Answer>,
+    /// Whether picking it opens a question first.
+    asks: bool,
 }
 
 /// Each of `offers` for the group of `row`, whose `lines` have the reviews.
@@ -858,6 +854,7 @@ fn choices(shared: &SharedChanges, row: &Row, offers: Offers, lines: &[Line]) ->
         let review = reviews.first().filter(|_| is_shared && is_only_that);
         Choice {
             text: differing_text(reading, row, &offer.value, &values),
+            asks: review.is_some() || shared.asks_to_pick(&row.item, &offer.value, &offers.on),
             review: review.map(|review| (*review).clone()),
             offer,
         }
@@ -875,7 +872,7 @@ fn offered(at: At, choices: Vec<Choice>, on: Vec<(MachineId, SharedValue)>) -> C
             let (value, on) = (choice.offer.value.clone(), on.clone());
             let review = choice.review.clone();
             let from = choice.offer.from.join(", ");
-            let opens = if review.is_some() { "…" } else { "" };
+            let opens = if choice.asks { "…" } else { "" };
             let name = format!("{}{opens}", use_words(&choice.text));
             let id = format!("setting-{}-use-{ix}", setting.key);
             let button = Button::new(SharedString::from(id))

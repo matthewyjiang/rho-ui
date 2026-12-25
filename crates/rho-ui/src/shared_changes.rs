@@ -884,13 +884,33 @@ impl SharedChanges {
         on: Vec<(MachineId, SharedValue)>,
         cx: &mut Context<'_, Self>,
     ) {
+        let (work, asks) = self.picking(key, value, on);
+        self.send_or_ask(work, asks, cx);
+    }
+
+    /// Whether [`Self::pick`] with these asks first.
+    pub(crate) fn asks_to_pick(
+        &self,
+        key: &SettingKey,
+        value: &SharedValue,
+        on: &[(MachineId, SharedValue)],
+    ) -> bool {
+        self.picking(key, value.clone(), on.to_vec()).1 != Asks::Nothing
+    }
+
+    fn picking(
+        &self,
+        key: &SettingKey,
+        value: SharedValue,
+        on: Vec<(MachineId, SharedValue)>,
+    ) -> (Work, Asks) {
         let work = self.work(&Scope::All, key, Ask::Pick { value, on });
         let asks = if self.turns_on_bypass(&work) {
             Asks::Bypass
         } else {
             Asks::Nothing
         };
-        self.send_or_ask(work, asks, cx);
+        (work, asks)
     }
 
     /// Passes the shared value of `key` on again, for `machine` to have. The

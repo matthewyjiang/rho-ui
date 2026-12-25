@@ -49,6 +49,7 @@ impl Line {
         self.answers.push(Answer {
             does,
             on: listed(&on),
+            asks: false,
         });
         self
     }
@@ -68,6 +69,19 @@ pub(super) struct Answer {
     pub(super) does: Does,
     /// The machines it is about, by name.
     pub(super) on: String,
+    /// Whether it opens a question first, by [`asks`].
+    pub(super) asks: bool,
+}
+
+impl Answer {
+    pub(super) fn label(&self) -> SharedString {
+        let words = self.does.words();
+        if self.asks {
+            format!("{words}…").into()
+        } else {
+            words
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -114,12 +128,12 @@ impl Does {
         }
     }
 
-    pub(super) fn label(&self) -> SharedString {
+    fn words(&self) -> SharedString {
         match self {
             Self::RemoveOverride(_) => "Remove override".into(),
             Self::Use(_, value) => use_words(value).into(),
             Self::KeepSeparate(_) => "Keep separate".into(),
-            Self::Review(_) => "Review…".into(),
+            Self::Review(_) => "Review".into(),
             Self::TryAgain(_) | Self::PassOn(_) => "Retry".into(),
             Self::SignIn(_) => "Sign in…".into(),
             Self::Update(_) => "Update".into(),
@@ -226,6 +240,14 @@ pub(super) fn read_machine<'a>(
 
 /// What the page of `scope` says of setting `key`.
 pub(super) fn lines(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> Vec<Line> {
+    let mut lines = lines_of(shared, scope, key);
+    for answer in lines.iter_mut().flat_map(|line| &mut line.answers) {
+        answer.asks = asks(shared, (scope, key), &answer.does);
+    }
+    lines
+}
+
+fn lines_of(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> Vec<Line> {
     let Some(row) = shared.row(key) else {
         return Vec::new();
     };
@@ -656,12 +678,41 @@ fn classifier_text(classifier: Option<&Classifier>) -> String {
     parts.join(", ")
 }
 
+/// Whether a person is asked before `does`, at a setting, is done: where it
+/// has a machine use a value that allows agents more there than the row says
+/// by itself.
+pub(super) fn asks(shared: &SharedChanges, at: (&Scope, &SettingKey), does: &Does) -> bool {
+    let machine = match does {
+        Does::Review(_) => return true,
+        Does::RemoveOverride(machine) | Does::Use(machine, _) | Does::TryAgain(machine) => machine,
+        Does::KeepSeparate(_) | Does::PassOn(_) | Does::SignIn(_) | Does::Update(_) => {
+            return false;
+        }
+    };
+    let asks = || {
+        let (_, reading) = read_machine(shared, machine)?;
+        let row = shared.row(at.1)?;
+        let held = held_on(row, machine)?;
+        let Shared::Value(side) = &row.shared else {
+            return None;
+        };
+        let allows = effects(held, side)?;
+        let is_unsaid = match does {
+            Does::TryAgain(_) => !allows.is_empty(),
+            // Beside the others, the row shows what changes to what.
+            _ => !says_all(shared, at, row, held, side, &allows),
+        };
+        Some(is_unsaid || reading.turns_on_bypass(held.local(), &side.value))
+    };
+    asks().unwrap_or(false)
+}
+
 /// Whether the page of `scope` says at the setting `key` all of `allows`,
 /// what using `side` allows on `held`'s machine: only a looser mode of `key`
 /// itself, whose old and new value are both on screen beside the button. On
 /// the page of all machines the new one is what the control shows, unless a
 /// person picks between values there.
-pub(super) fn says_all(
+fn says_all(
     shared: &SharedChanges,
     (scope, key): (&Scope, &SettingKey),
     row: &Row,
