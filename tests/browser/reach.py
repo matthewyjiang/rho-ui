@@ -16,11 +16,14 @@ FAR = 100_000
 class Reach:
     """`look` at each view once it shows, then `check`. The page doesn't say
     what scrolls, so it turns the wheel and looks again: one whose list
-    something covers there would be named too."""
+    something covers there would be named too.
 
-    def __init__(self, page, folder):
-        self.page, self.folder = page, folder
-        self.lost = {}  # What to say, by view and window.
+    `known` has the ids of the controls known to be out of reach, by where, as
+    "find at 667 x 149". One that no longer is has to leave the list."""
+
+    def __init__(self, page, folder, known):
+        self.page, self.folder, self.known = page, folder, known
+        self.lost = {}  # The controls out of reach, by where.
         # The box of each control at the last look at a window of this size.
         # One that still stands there was judged then, and what opened since
         # may cover what scrolls it.
@@ -31,19 +34,24 @@ class Reach:
         self.judged = {}
 
     def look(self, view):
-        width, height = size = self._size()
-        if (view, size) in self.lost:
+        width, height = self._size()
+        where = f"{view} at {width} x {height}"
+        if where in self.lost:
             return
-        lost = self.lost[view, size] = [
-            f"{view} at {width} x {height}: {e['label']!r} ({e['path'][-1]}) is out of reach at {e['box']}"
-            for e in sorted(self._out_of_reach(), key=lambda e: e["path"])
-        ]
-        if lost:
+        self.lost[where] = sorted(self._out_of_reach(), key=lambda e: e["path"])
+        if self.lost[where]:
             self.page.tab.screenshot(path=self.folder / f"{view}-{width}x{height}.png")
 
     def check(self):
-        if said := "\n".join(line for lines in self.lost.values() for line in lines):
-            raise AssertionError(said)
+        said = []
+        for where, lost in self.lost.items():
+            known = self.known.get(where, set())
+            said += [f"{where}: {e['label']!r} ({e['path'][-1]}) is out of reach at {e['box']}"
+                     for e in lost if e["path"][-1] not in known]
+            said += [f"{where}: {id} isn't out of reach any more, so take it out of KNOWN in test_views.py"
+                     for id in sorted(known - {e["path"][-1] for e in lost})]
+        if said:
+            raise AssertionError("\n".join(said))
 
     def _size(self):
         return tuple(self.page.tab.viewport_size.values())

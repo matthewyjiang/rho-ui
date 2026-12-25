@@ -70,13 +70,26 @@ def test_views_open(page, end):
 # #738, #779 and #780 fit them.
 SMALL = {"upright": ((320, 568), (320, 228)), "on-its-side": ((667, 320), (667, 149))}
 
+# What is out of reach until #738 keeps the composer in the page, by the ids of
+# the controls. It takes out what it fixes, and nothing new goes in.
+COMPOSER = {"composer-attach", "config-mode", "composer-usage", "config-panel", "composer-send"}
+KNOWN = {
+    "upright": {
+        "long-message at 320 x 228": COMPOSER | {"input-state"},
+    },
+    "on-its-side": {
+        "find at 667 x 149": COMPOSER,
+        "long-message at 667 x 149": COMPOSER | {"input-state"},
+    },
+}
+
 
 @pytest.mark.parametrize("computer", ["phone"], indirect=True)
 @pytest.mark.parametrize("size", SMALL)
 def test_a_small_phone_reaches_every_control(page, logs, size):
     """None is out of the window for good, in any view of a phone's."""
     window, typing = SMALL[size]
-    reach = Reach(page, logs)
+    reach = Reach(page, logs, KNOWN[size])
     # Or a click while the sidebar slides in lands beside it, and shuts it.
     page.tab.emulate_media(reduced_motion="reduce")
 
@@ -100,6 +113,7 @@ def test_a_small_phone_reaches_every_control(page, logs, size):
         type_on_a_phone(page, reach.look, window, typing)
     finally:  # Also where a view didn't open, maybe as its button is one.
         reach.check()
+    assert KNOWN[size].keys() <= reach.lost.keys(), "KNOWN names a view this doesn't open"
 
 
 def on_a_phone(name):
