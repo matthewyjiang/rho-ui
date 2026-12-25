@@ -247,8 +247,12 @@ pub(super) fn lines(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> 
     lines
 }
 
-/// Whether [`lines`] offers to remove an override.
+/// Whether the page of one machine offers to remove its override, which takes
+/// back the same value as a reset. On the page of all, that is another's.
 pub(super) fn offers_removal(shared: &SharedChanges, scope: &Scope, key: &SettingKey) -> bool {
+    if *scope == Scope::All {
+        return false;
+    }
     let lines = lines_of(shared, scope, key);
     let mut answers = lines.iter().flat_map(|line| &line.answers);
     answers.any(|answer| matches!(answer.does, Does::RemoveOverride(_)))

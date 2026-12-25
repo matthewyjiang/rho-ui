@@ -1350,7 +1350,8 @@ fn a_reset_to_bypass_says_what_it_allows() {
 
 /// Machines whose Rho chooses the compaction percentages share that, and one
 /// with numbers of its own says what it would go back to: a reset of both at
-/// once leaves them automatic, though one alone wouldn't.
+/// once leaves them automatic, though one alone wouldn't. Its override can be
+/// removed beside a number of all, which has a reset of its own.
 #[test]
 fn numbers_of_one_machine_say_the_others_are_automatic() {
     const LINE: &str = "setting-compaction.compact_threshold_percent-line-0";
@@ -1396,15 +1397,18 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     });
     ui.settle();
     shots_everywhere(&mut ui, "own", End::Bottom);
-    let mut shown = [false; 2];
-    ui.act(|window, _| {
-        shown = [
-            "Remove override: Compact target, node0",
-            "Reset Compact target…",
-        ]
-        .map(|label| window.try_find_by_label(label).is_some());
-    });
-    assert_eq!(shown, [true, false], "one button takes the number back");
+    let buttons = |ui: &mut Harness| {
+        let mut shown = [false; 2];
+        ui.act(|window, _| {
+            shown = [
+                "Remove override: Compact threshold, node0",
+                "Reset Compact threshold…",
+            ]
+            .map(|label| window.try_find_by_label(label).is_some());
+        });
+        shown
+    };
+    assert_eq!(buttons(&mut ui), [true, false], "both take back one number");
     ui.click("reset");
     let asked = question(&mut ui);
     for change in ["threshold: 40% → Automatic", "target: 6% → Automatic"] {
@@ -1413,6 +1417,22 @@ fn numbers_of_one_machine_say_the_others_are_automatic() {
     shots(&mut ui, "reset");
     ui.click("confirm-ok");
     ui.wait_for_daemon("both automatic", |_| compaction(&node0) == [None, None]);
+
+    show_machine(&mut ui, "All machines");
+    scroll_page(&mut ui, End::Bottom);
+    enter_percent(&mut ui, "Compact threshold", "60");
+    let threshold = SettingChange::Set {
+        key: SettingKey::new(COMPACT_THRESHOLD),
+        value: SettingValue::Integer(60),
+    };
+    // Else it could cross the override.
+    ui.wait_for_daemon("node0 told of the threshold of all", |_| {
+        matches!(shared_of(&node0, COMPACT_THRESHOLD),
+            Shared::Value(side) if side.value.contains(&threshold))
+    });
+    override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(45));
+    says(&mut ui, "Override on node0: 45%");
+    assert_eq!(buttons(&mut ui), [true, true], "each takes back its own");
 }
 
 /// A change no machine took says so at its setting and changes nothing.

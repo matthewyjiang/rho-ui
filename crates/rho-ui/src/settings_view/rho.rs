@@ -780,7 +780,7 @@ impl SettingsView {
 
     /// The control of number setting `spec`: its box, and beside it a
     /// checkbox for no cap if it takes that, or while the file sets one that
-    /// can be automatic, what resets it, unless its row removes an override.
+    /// can be automatic, what resets it, unless [`offers_removal`].
     fn number_control(
         &self,
         spec: &SettingSpec,
