@@ -323,7 +323,7 @@ class Page:
 
     def wait_drawn(self, id):
         """Waits until element `id` is more than one flat color."""
-        self.wait(f"{id} to be drawn", lambda: len(self.picture(id).getcolors(1 << 24)) > 1)
+        self.wait(f"{id} to be drawn", lambda: any(low != high for low, high in self.picture(id).getextrema()))
 
     def clipboard(self):
         return self.tab.evaluate("navigator.clipboard.readText()")
