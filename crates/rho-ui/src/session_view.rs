@@ -663,7 +663,6 @@ impl SessionView {
     ) -> Self {
         let cwd = workspace.read(cx).place().clone();
         let transcript = Transcript::new(&cwd, workspace.table(), cx);
-        let surfaces = Surfaces::new(cwd.clone(), workspace.table().clone());
         let remote = machines.read(cx).upload_label(&cwd.machine);
         let composer = cx.new(|cx| ComposerState::new(remote, window, cx));
         let input = composer.read(cx).input().clone();
@@ -697,6 +696,7 @@ impl SessionView {
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
+            surfaces: Surfaces::new(cwd.clone(), workspace.table().clone()),
             daemon,
             session,
             cwd,
@@ -745,7 +745,6 @@ impl SessionView {
             refused_switch: None,
             failed_turn: None,
             signed_out_turn: None,
-            surfaces,
             plan: Disclosure::default(),
             quote: QuoteOffer::None,
             held_rows: Rc::default(),

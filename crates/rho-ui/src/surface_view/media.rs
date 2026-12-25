@@ -24,7 +24,7 @@ use gpui_kit::{
     Styled as _, StyledImage as _, Window,
 };
 use rho_ui_core::{
-    surface::{ImageFit, ImageSize, Media, MediaKind},
+    surface::{Align, ImageFit, ImageSize, Media, MediaKind},
     Image,
 };
 
@@ -75,7 +75,25 @@ impl Embedded {
 }
 
 impl SurfacePanel {
-    pub(super) fn render_media(&self, media: &Media, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
+    /// Draws `media` where `align`, its column's, puts it. Anywhere but in a
+    /// column that is `Start`, which leaves it as wide as it is.
+    pub(super) fn render_media(
+        &self,
+        media: &Media,
+        align: Align,
+        canvas: &Canvas<'_>,
+        cx: &App,
+    ) -> AnyElement {
+        let shown = self.media(media, align, canvas, cx);
+        match align {
+            Align::Start | Align::Stretch => shown,
+            Align::Center | Align::End => aligned(div().w_full(), align)
+                .child(shown)
+                .into_any_element(),
+        }
+    }
+
+    fn media(&self, media: &Media, align: Align, canvas: &Canvas<'_>, cx: &App) -> AnyElement {
         let id = self.id(Part::Control(&media.target));
         let (icon, what) = match media.kind {
             MediaKind::Image => (Lucide::Image, "Image"),
@@ -98,6 +116,7 @@ impl SurfacePanel {
                 name: name.clone().into(),
                 size: media.size,
                 fit: media.fit,
+                align,
                 in_dialog: canvas.in_dialog,
             };
             if let Some(preview) = self.embedded.get(&media.url) {
@@ -146,6 +165,8 @@ struct Look {
     name: SharedString,
     size: ImageSize,
     fit: ImageFit,
+    /// Where the picture stands in its box, sideways.
+    align: Align,
     in_dialog: bool,
 }
 
@@ -224,8 +245,8 @@ impl Look {
         // proportion: it shows as `scaleDown`, and so does `contain`, which
         // blurs a small one.
         let (fit, place, shown) = match self.fit {
-            ImageFit::Cover => (ObjectFit::Cover, div(), room.full()),
-            ImageFit::None => (ObjectFit::None, div(), room.full()),
+            ImageFit::Cover => (ObjectFit::Cover, div().w_full(), room.full()),
+            ImageFit::None => (ObjectFit::None, div().w_full(), room.full()),
             ImageFit::Contain | ImageFit::Fill | ImageFit::ScaleDown => {
                 #[expect(
                     clippy::disallowed_methods,
@@ -261,7 +282,9 @@ impl Look {
                     .into_any_element()
             }
         };
-        room.full().child(place.child(shown)).into_any_element()
+        aligned(room.full(), self.align)
+            .child(place.child(shown))
+            .into_any_element()
     }
 
     fn reading(&self, cx: &App) -> AnyElement {
@@ -324,6 +347,16 @@ impl Look {
             .rounded(cx.theme().radius)
             .bg(cx.theme().muted)
             .text_color(cx.theme().muted_foreground)
+    }
+}
+
+/// `row` with what it holds at the top, and at the side `align` says.
+fn aligned(row: Div, align: Align) -> Div {
+    let row = row.flex().items_start();
+    match align {
+        Align::Start | Align::Stretch => row,
+        Align::Center => row.justify_center(),
+        Align::End => row.justify_end(),
     }
 }
 

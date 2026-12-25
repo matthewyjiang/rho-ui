@@ -175,7 +175,7 @@ impl SurfacePanel {
                 .items_center()
                 .child(super::icons::status(icon.name.as_deref(), cx))
                 .into_any_element(),
-            Node::Media(media) => self.render_media(media, canvas, cx),
+            Node::Media(media) => self.render_media(media, Align::Start, canvas, cx),
             Node::Divider(Axis::Vertical) => div()
                 .h_full()
                 .min_h_4()
@@ -340,10 +340,10 @@ impl SurfacePanel {
                     };
                     return self.row_child(child, position, canvas, cx);
                 }
-                let item = if let Node::Collapsible(section) = &child.node {
-                    self.render_section(section, &block, canvas, cx)
-                } else {
-                    self.render_node(&child.node, canvas, cx)
+                let item = match &child.node {
+                    Node::Collapsible(section) => self.render_section(section, &block, canvas, cx),
+                    Node::Media(media) => self.render_media(media, stack.align, canvas, cx),
+                    node => self.render_node(node, canvas, cx),
                 };
                 let previous = i.checked_sub(1).map(|prev| &stack.children[prev].node);
                 let gap = match (previous, &child.node) {
@@ -362,11 +362,13 @@ impl SurfacePanel {
                     && is_action(&child.node);
                 div()
                     .min_w_0()
+                    .max_w_full()
                     .when_some(gap, gpui_kit::Styled::pt)
                     .when(child.weight.is_some(), |slot| slot.flex_1().min_h_0())
-                    .when(matches!(child.node, Node::Collapsible(_)), |slot| {
-                        slot.w_full()
-                    })
+                    .when(
+                        matches!(child.node, Node::Collapsible(_) | Node::Media(_)),
+                        gpui_kit::Styled::w_full,
+                    )
                     .when(compact, gpui_kit::Styled::self_start)
                     .when(footer, gpui_kit::Styled::mt_auto)
                     .child(item)

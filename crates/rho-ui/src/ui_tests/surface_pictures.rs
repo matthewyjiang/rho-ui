@@ -214,3 +214,56 @@ fn an_image_keeps_its_height_whatever_comes_of_its_file() {
     });
     assert_eq!(board.ui.bounds_of(control("root")).size, missing);
 }
+
+/// On a phone, an image in a centered column shrinks to it, with no gap
+/// below, as in a column that stretches what it holds. Its picture stands
+/// in the middle, and only a click on it enlarges it.
+#[test]
+fn an_image_stays_within_a_centered_column() {
+    let mut board = Board::open("surface-pictures-centered");
+    scale_window(&mut board.ui, 100, (390., 844.));
+    std::fs::write(board.folder.join("tall.png"), png(100, 400, RED)).expect("write the picture");
+    let image = |id: &str| {
+        json!({"id": id, "component": "Image", "url": "tall.png",
+            "variant": "header"})
+    };
+    let column = |id: &str, align: &str, children: [&str; 2]| json!({"id": id, "component": "Column", "align": align, "children": children});
+    board.show(
+        "ask",
+        &json!([
+            {"id": "root", "component": "Column", "children": ["stretched", "centered"]},
+            column("stretched", "stretch", ["left", "left_below"]),
+            column("centered", "center", ["middle", "middle_below"]),
+            image("left"), image("left_below"), image("middle"), image("middle_below"),
+        ]),
+    );
+    let images = ["left", "left_below", "middle", "middle_below"];
+    board.ui.wait_until("the pictures", |window, _, _| {
+        images.iter().all(|image| shows(window, image, "picture"))
+    });
+    let [left, left_below, middle, middle_below] =
+        images.map(|image| board.ui.bounds_of(control(image)));
+    assert!(left.size.width < px(390.), "it shrinks: {left:?}");
+    assert_eq!((middle.left(), middle.size), (left.left(), left.size));
+    assert_eq!(
+        middle_below.top() - middle.bottom(),
+        left_below.top() - left.bottom()
+    );
+    board.ui.act(|window, _| {
+        let mut picture = |image| window.within(control(image)).find("picture").bounds();
+        assert_eq!(picture("left").left(), left.left());
+        let off = picture("middle").center().x - middle.center().x;
+        assert!(off.abs() < px(1.), "off the middle by {off:?}");
+    });
+
+    let beside = middle.center() - gpui_kit::point(middle.size.width / 4., px(0.));
+    ask_first::click_at(&mut board.ui, beside);
+    board.ui.settle();
+    board.ui.act(|window, _| {
+        assert!(!is_visible(window, "lightbox-picture"), "beside it");
+    });
+    ask_first::click_at(&mut board.ui, middle.center());
+    board.ui.wait_until("the lightbox", |window, _, _| {
+        is_visible(window, "lightbox-picture")
+    });
+}
