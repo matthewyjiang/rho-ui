@@ -1,5 +1,8 @@
-//! A plain launch, as a page's always is, may select one session, on the
-//! first listing of its original connection. Never resolve it through a sidebar alias.
+//! A plain launch, as a page's always is, may select one session: a page as
+//! its original connection opens, the desktop app on that connection's first
+//! listing. Never resolve it through a sidebar alias.
+
+use std::path::PathBuf;
 
 use gpui_kit::{AnyWindowHandle, App, Context, InteractiveElement, Window};
 use rho_ui_core::{DaemonId, SessionListing};
@@ -14,6 +17,10 @@ struct Saved {
     machine: String,
     daemon: DaemonId,
     session: String,
+    /// Where it works, for a view before the list. Only a page keeps it: the
+    /// desktop app only observes, and unless its jobs come before the replay
+    /// ends, a turn the replay shows stays Done.
+    cwd: Option<PathBuf>,
 }
 
 pub(super) struct Pending {
@@ -21,6 +28,7 @@ pub(super) struct Pending {
     key: SessionKey,
     daemon: DaemonId,
     epoch: u64,
+    cwd: Option<PathBuf>,
 }
 
 impl Pending {
@@ -39,6 +47,7 @@ impl Pending {
             key,
             daemon: saved.daemon,
             epoch,
+            cwd: saved.cwd,
         })
     }
 }
@@ -133,6 +142,7 @@ impl RhoApp {
             machine: id.machine.to_string(),
             daemon: identity.id.clone(),
             session: id.id.to_string(),
+            cwd: (self.launch.tab.is_some()).then(|| view.cwd().path.clone()),
         };
         if let Ok(json) = serde_json::to_string(&saved) {
             self.own.set(Key::LastSession, &json);
@@ -174,11 +184,9 @@ impl RhoApp {
         shown.is_some()
     }
 
-    pub(super) fn listed_for_restore(
-        &mut self,
-        machine: &MachineId,
-        list: Option<&SessionListing>,
-    ) -> Option<Pending> {
+    /// Takes the session waiting for `machine`, if it is still on the
+    /// connection the app began with, to the daemon that had it.
+    fn take_restore(&mut self, machine: &MachineId) -> Option<Pending> {
         let pending = self
             .restore
             .take_if(|pending| pending.key.machine == *machine)?;
@@ -186,9 +194,81 @@ impl RhoApp {
         let identity = connection.daemon.as_ref()?.info().identity()?;
         (pending.epoch == connection.epoch
             && pending.daemon == identity.id
-            && connection.redial.is_none()
-            && list?.sessions.iter().any(|row| row.id() == &pending.key.id))
+            && connection.redial.is_none())
         .then_some(pending)
+    }
+
+    pub(super) fn listed_for_restore(
+        &mut self,
+        machine: &MachineId,
+        list: Option<&SessionListing>,
+    ) -> Option<Pending> {
+        self.take_restore(machine).filter(|pending| {
+            list.is_some_and(|list| list.sessions.iter().any(|row| row.id() == &pending.key.id))
+        })
+    }
+
+    /// Whether nothing else was opened, or has the keyboard.
+    fn has_room_to_reopen(&self, window: &Window) -> bool {
+        matches!(self.pane, Pane::Empty)
+            && self.limits.is_none()
+            && self.focus_handle.is_focused(window)
+    }
+
+    /// Opens a page's session as `machine` connects: a big store's list
+    /// takes seconds. The daemon's answer has its title and agent, or
+    /// refuses it ([`Self::reopen_refused`]).
+    pub(super) fn reopen_unlisted(
+        &mut self,
+        machine: &MachineId,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(cwd) = (self.restore.as_ref()).and_then(|pending| pending.cwd.clone()) else {
+            return;
+        };
+        let Some(pending) = self.take_restore(machine) else {
+            return;
+        };
+        if self.has_room_to_reopen(window) {
+            let unknown = (None, super::Kind::Session);
+            let selection = super::Selection::Rejoin;
+            self.select_saved(pending.key, cwd, unknown, selection, window, cx);
+        }
+    }
+
+    /// Closes the session [`Self::reopen_unlisted`] opened, as its daemon
+    /// refused it with `error`. Unless it is deleted, the next list decides
+    /// as for the desktop app: a session it leaves out, as one whose folder
+    /// is gone, stays closed, and any other opens and says why it can't.
+    pub(super) fn reopen_refused(
+        &mut self,
+        attempt: &super::FollowAttempt,
+        daemon: &super::Daemon,
+        error: &super::DaemonError,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let key = attempt.id.clone();
+        let shown = matches!(&self.pane, Pane::Session(view) if view.read(cx).key() == key);
+        self.forget_session(&key, window, cx);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.remove(&key, cx));
+        let machine = key.machine.clone();
+        if let Some(identity) = daemon
+            .info()
+            .identity()
+            .filter(|_| shown && !matches!(error, super::DaemonError::SessionMissing(_)))
+        {
+            self.restore = Some(Pending {
+                window: window.window_handle(),
+                key,
+                daemon: identity.id.clone(),
+                epoch: attempt.epoch,
+                cwd: None,
+            });
+        }
+        self.refresh_sessions(&machine, cx);
     }
 
     pub(super) fn reopen(
@@ -197,10 +277,7 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if !matches!(self.pane, Pane::Empty)
-            || self.limits.is_some()
-            || !self.focus_handle.is_focused(window)
-        {
+        if !self.has_room_to_reopen(window) {
             return;
         }
         let id = pending.key;

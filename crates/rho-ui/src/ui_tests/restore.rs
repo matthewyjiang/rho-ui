@@ -70,32 +70,62 @@ fn the_last_session_replays_without_joining() {
     assert_eq!(local.prompts("old"), 0);
 }
 
+/// A page of the tab `own` is the database of, on `daemon`.
+fn page(daemon: &FakeDaemon, own: &StateDb, shared: &StateDb) -> Harness {
+    let machines = Machines {
+        dir: Some(LaunchDir::Default(None)),
+        tab: Some(page_update::browser_tab(own.clone()).0),
+        ..Machines::default()
+    };
+    Harness::open_on("reload", daemon.target(), None, machines, shared.clone())
+}
+
+/// Closes `ui`, a page of the tab `own` with session `old` on screen, once
+/// its daemon knows that nothing follows that session.
+fn close_page(mut ui: Harness, daemon: &FakeDaemon, own: &StateDb) {
+    let last = own.get(Key::LastSession).expect("the session on screen");
+    ui.click("session-local-s1");
+    ui.wait_until("nothing follows it", |_, _, _| daemon.followers("old") == 0);
+    drop(ui);
+    own.set(Key::LastSession, &last);
+}
+
+/// Has another page delete session `old`, which nothing follows.
+fn delete_in_another_page(daemon: &FakeDaemon, shared: &StateDb) {
+    let mut other = page(daemon, &StateDb::in_memory(), shared);
+    delete_elsewhere(&mut other, "old");
+}
+
 /// A page that reloads is as it was, from its tab's own database: with the
-/// session on screen and what was typed there, then with the draft on
-/// screen. Nothing of it is sent, reaches the database the page shares, or
-/// shows in another tab.
+/// session on screen and what was typed there, before the sessions are
+/// listed, then with the draft on screen. Nothing of it is sent, reaches the
+/// database the page shares, or shows in another tab.
 #[test]
 fn a_page_that_reloads_is_as_it_was() {
     let daemon = machine();
+    keep(&daemon, &["s1"]);
     let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
-    let page = |own: &StateDb| {
-        let machines = Machines {
-            dir: Some(LaunchDir::Default(None)),
-            tab: Some(page_update::browser_tab(own.clone()).0),
-            ..Machines::default()
-        };
-        Harness::open_on("reload", daemon.target(), None, machines, shared.clone())
-    };
+    let page = |own: &StateDb| page(&daemon, own, &shared);
     let mut ui = page(&tab);
     ui.click("session-local-old");
     ui.wait_for_session("its history", |session| session.entries().len() > 20);
     ui.type_in("typed in a session");
     drop(ui);
 
+    daemon.hold(Answers::SessionLists);
     let mut ui = page(&tab);
     ui.wait_for_session("its history again", |session| session.entries().len() > 20);
+    ui.wait_until("the list still to come", |_, _, app| {
+        daemon.waiting(Answers::SessionLists) != 0 && app.reads_sessions()
+    });
     assert_eq!(ui.composer_text(), "typed in a session");
-    assert_eq!(daemon.attaches("old"), 2, "it goes on in the session");
+    ui.shot("before-the-list");
+    daemon.release(Answers::SessionLists);
+    ui.wait_until("the list", |window, _, app| {
+        !app.reads_sessions() && is_visible(window, "session-local-s1")
+    });
+    assert_eq!(ui.composer_text(), "typed in a session");
+    assert_eq!(daemon.attaches("old"), 2, "it goes on in the session, once");
     ui.click("new-session");
     ui.wait_until("a draft", |_, _, app| app.draft().is_some());
     ui.type_in("typed in a draft");
@@ -128,6 +158,141 @@ fn a_page_that_reloads_is_as_it_was() {
     });
     assert_eq!(kept, Vec::<String>::new());
     assert_eq!(shared.get(Key::LastSession), None);
+}
+
+/// A page that reloads opens nothing, and says nothing of it, once its
+/// session is gone, its folder is, or another daemon answers.
+#[test]
+fn a_page_leaves_a_session_it_should_not_reopen() {
+    for case in ["deleted", "no folder", "another daemon"] {
+        let daemon = machine();
+        keep(&daemon, &["s1"]);
+        let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+        let mut ui = page(&daemon, &tab, &shared);
+        ui.click("session-local-old");
+        ui.wait_for_session("its history", |session| session.entries().len() > 20);
+        close_page(ui, &daemon, &tab);
+        if case == "deleted" {
+            delete_in_another_page(&daemon, &shared);
+        }
+        if case == "no folder" {
+            daemon.take_folder("old");
+        }
+        if case == "another daemon" {
+            daemon.set_identity(rho_ui_core::DaemonIdentity::new(
+                machine().daemon_id(),
+                "replacement".to_owned(),
+            ));
+        }
+
+        daemon.hold(Answers::SessionLists);
+        let mut ui = page(&daemon, &tab, &shared);
+        ui.wait_until(case, |window, _, app| {
+            daemon.waiting(Answers::SessionLists) != 0
+                && app.active_session().is_none()
+                && !is_visible(window, "session-local-old")
+        });
+        daemon.release(Answers::SessionLists);
+        ui.wait_until("the list", |window, _, app| {
+            !app.reads_sessions() && is_visible(window, "session-local-s1")
+        });
+        let app = ui.app.clone();
+        ui.cx
+            .update(|cx| assert!(app.read(cx).active_session().is_none(), "{case}"));
+        let attaches = usize::from(case != "deleted");
+        assert_eq!(daemon.attaches("old"), attaches, "{case}");
+    }
+}
+
+/// A session its daemon refuses to load, but lists, opens and says why once
+/// the list is in, as a click on its row would.
+#[test]
+fn a_page_says_why_a_listed_session_cannot_reopen() {
+    let daemon = machine();
+    keep(&daemon, &["s1"]);
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let mut ui = page(&daemon, &tab, &shared);
+    ui.click("session-local-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    close_page(ui, &daemon, &tab);
+
+    daemon.hold(Answers::Attaches);
+    daemon.hold(Answers::SessionLists);
+    let mut ui = page(&daemon, &tab, &shared);
+    ui.wait_until("both asked", |_, _, _| {
+        daemon.waiting(Answers::Attaches) == 1 && daemon.waiting(Answers::SessionLists) != 0
+    });
+    // The list under way was read before, so it still has the session.
+    daemon.take_folder("old");
+    daemon.release(Answers::Attaches);
+    ui.wait_until("the refusal", |_, _, app| app.active_session().is_none());
+    daemon.release(Answers::SessionLists);
+    ui.wait_until("why it can't open", |window, _, _| {
+        is_visible(window, "attach-error-notice")
+    });
+}
+
+/// A key pressed before the machine connects keeps the page as it is, though
+/// the session could open at once.
+#[cfg(unix)]
+#[test]
+fn a_key_pressed_before_the_connection_keeps_a_page_as_it_is() {
+    let (local, remote) = (machine(), machine());
+    let home = tempfile::tempdir().expect("the box's home");
+    reconnect::install_rho(home.path(), &remote);
+    let sshd = rho_ui_core::fake_sshd::FakeSshd::start(home.path());
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let page = || {
+        let mut settings = Settings::default();
+        settings.machines = vec![RemoteMachine::new("box")];
+        let machines = Machines {
+            settings,
+            remote_ssh: vec![("box".to_owned(), sshd.target())],
+            dir: Some(LaunchDir::Default(None)),
+            tab: Some(page_update::browser_tab(tab.clone()).0),
+            ..Machines::default()
+        };
+        Harness::open_on("reload-key", local.target(), None, machines, shared.clone())
+    };
+    let mut ui = page();
+    ui.click("session-box-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    drop(ui);
+    for pressed in [false, true] {
+        sshd.hold_sessions();
+        let mut ui = page();
+        if pressed {
+            ui.act(|window, cx| window.press("escape", cx));
+        }
+        sshd.confirm_sessions();
+        ui.wait_until("the box's list", |window, _, app| {
+            !app.reads_sessions() && is_visible(window, "session-box-old")
+        });
+        let app = ui.app.clone();
+        let opened = ui.cx.update(|cx| app.read(cx).active_session().is_some());
+        assert_eq!(opened, !pressed);
+    }
+}
+
+/// What was typed in a session deleted meanwhile isn't lost with it as the
+/// page reloads: the session stays, says why, and has the text.
+#[test]
+fn a_page_keeps_what_was_typed_in_a_session_deleted_meanwhile() {
+    let daemon = machine();
+    keep(&daemon, &["s1"]);
+    let (shared, tab) = (StateDb::in_memory(), StateDb::in_memory());
+    let mut ui = page(&daemon, &tab, &shared);
+    ui.click("session-local-old");
+    ui.wait_for_session("its history", |session| session.entries().len() > 20);
+    ui.type_in("not sent yet");
+    close_page(ui, &daemon, &tab);
+    delete_in_another_page(&daemon, &shared);
+
+    let mut ui = page(&daemon, &tab, &shared);
+    ui.wait_until("why it can't open", |window, _, _| {
+        is_visible(window, "attach-error-notice")
+    });
+    assert_eq!(ui.composer_text(), "not sent yet");
 }
 
 /// A late listing must not replace a new draft, even if it has no text.

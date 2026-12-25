@@ -358,6 +358,26 @@ fn keep(daemon: &FakeDaemon, ids: &[&str]) {
     }
 }
 
+/// Has another client of `ui`'s daemon delete session `id`.
+fn delete_elsewhere(ui: &mut Harness, id: &'static str) {
+    let (target, deleted) = (ui.target.clone(), Rc::new(Cell::new(false)));
+    let done = Rc::clone(&deleted);
+    ui.cx.update(|cx| {
+        cx.spawn(async move |_| {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("the other client connects");
+            daemon
+                .delete_session(&SessionId::from(id))
+                .await
+                .expect("the other client deletes it");
+            done.set(true);
+        })
+        .detach();
+    });
+    ui.wait_until("the session deleted", |_, _, _| deleted.get());
+}
+
 /// One app window and its context.
 struct Harness {
     cx: HeadlessAppContext,
@@ -1722,22 +1742,7 @@ fn a_session_that_fails_to_open_closes_its_composer() {
     ui.type_in("hello");
     // Deleted by another client before the attach answers, which then
     // finds no session.
-    let (target, deleted) = (ui.target.clone(), Rc::new(Cell::new(false)));
-    let done = Rc::clone(&deleted);
-    ui.cx.update(|cx| {
-        cx.spawn(async move |_| {
-            let (daemon, _events) = Daemon::connect(target)
-                .await
-                .expect("the other client connects");
-            daemon
-                .delete_session(&SessionId::from("old"))
-                .await
-                .expect("the other client deletes it");
-            done.set(true);
-        })
-        .detach();
-    });
-    ui.wait_until("the session deleted", |_, _, _| deleted.get());
+    delete_elsewhere(&mut ui, "old");
     ui.fake().release(Answers::Attaches);
     ui.wait_until("why, and the composer closed", |window, _, _| {
         is_visible(window, "attach-error-notice")
