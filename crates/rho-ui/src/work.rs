@@ -965,7 +965,7 @@ fn details_body(step: Step<'_>, state: StepState<'_>, cx: &App) -> AnyElement {
 
 /// How tall a part of a step's details may grow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Height {
+pub(crate) enum Height {
     /// Up to [`MAX_DETAILS_REMS`], scrolling past it.
     Capped,
     /// All of it, as while it holds find's current match: the transcript
@@ -979,7 +979,13 @@ enum Height {
 /// `height` lets it grow. Kit's scroll area, not a raw `overflow_y_scroll`:
 /// the transcript takes every wheel event no scroll area inside it claims,
 /// and only Kit's areas claim them.
-fn part(name: &str, ix: Ix, height: Height, content: AnyElement, cx: &App) -> impl IntoElement {
+pub(crate) fn part(
+    name: &str,
+    ix: Ix,
+    height: Height,
+    content: AnyElement,
+    cx: &App,
+) -> impl IntoElement {
     div()
         .id(SharedString::from(format!("{name}-{ix}")))
         .test_support()

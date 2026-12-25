@@ -11,7 +11,7 @@ use gpui_kit::{
     div, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     ParentElement as _, SharedString, Styled as _, Subscription, Window,
 };
-use rho_ui_core::{Prompt, Recovery, RunState, Runtime, TurnId};
+use rho_ui_core::{CutShort, Prompt, Recovery, RunState, Runtime, TurnId};
 
 use super::{Link, Loading, SessionView};
 use crate::agent_sign_in;
@@ -97,18 +97,20 @@ impl SessionView {
         });
         let buttons = Vec::from_iter(sign_in.into_iter().chain(recover));
         let id = "turn-error-alert";
+        // A refusal or a limit is no fault.
+        let (title, alert): (_, fn(_, SharedString) -> Alert) = match self.session.cut_short() {
+            None | Some(CutShort::Failed { .. }) => ("The turn failed", Alert::error),
+            Some(_) => ("The turn stopped early", Alert::warning),
+        };
         let (shown, alert) = match agent {
             Some((runtime, SignIn::Done)) => {
                 let agent = runtime.name();
                 let now = format!("{agent} was signed out. It is signed in now.");
                 ("turn-signed-in", Alert::info(id, SharedString::from(now)))
             }
-            _ => (
-                "turn-error",
-                Alert::error(id, SharedString::from(why.clone())),
-            ),
+            _ => ("turn-error", alert(id, why.clone().into())),
         };
-        let alert = alert.title("The turn failed").small();
+        let alert = alert.title(title).small();
         let buttons = match &self.failed_turn {
             Some(failed) => {
                 // After a reconnect, not until it is checked again.

@@ -122,7 +122,7 @@ impl Transcript {
         let turn = self.timeline.turn_of(row);
         lines.extend(
             turn.filter(|&turn| {
-                self.timeline.turns().get(turn) == Some(&row) && self.has_line(turn)
+                self.timeline.turns().get(turn) == Some(&row) && self.has_line(turn, entries)
             })
             .map(|turn| Action::Worked { turn }),
         );

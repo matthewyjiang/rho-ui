@@ -2142,6 +2142,12 @@ impl SessionView {
                 self.transcript.truncate(from, self.session.entries(), cx);
             }
             let feed = if replaying { Feed::Replay } else { Feed::Live };
+            let failed = matches!(
+                self.session.state(),
+                RunState::Failed(_) | RunState::Unauthenticated(_) | RunState::NotRestored(_)
+            );
+            let cut = self.session.cut_short().filter(|_| failed);
+            self.transcript.set_boxed(cut);
             self.transcript.sync(self.session.entries(), feed, cx);
             self.sync_older(cx);
             if replaced {
