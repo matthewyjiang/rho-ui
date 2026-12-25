@@ -26,7 +26,7 @@ use rho_ui_core::{
     LocalNetwork, RestartCost, RhoInstall,
 };
 #[cfg(not(target_family = "wasm"))]
-use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget};
+use rho_ui_core::{BridgeRoute, BridgeTarget, Keychain, SshTarget, TokenAccount};
 use web_time::{Instant, SystemTime};
 
 use crate::{machine_icon::MachineIcon, settings::Settings, workspaces::reads_here};
@@ -42,6 +42,7 @@ mod link_all;
 mod links;
 mod presence;
 mod setup;
+pub(crate) mod token;
 pub(crate) use add::{AddAttempt, AddError, Verified};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use client_id::ClientId;
@@ -110,7 +111,7 @@ pub(crate) enum Reach {
         rho: String,
     },
     /// Over its daemon's WebSocket bridge (`rho daemon serve --http`),
-    /// with a token the keychain keeps ([`MachineId::token_account`]).
+    /// with a token the keychain keeps ([`rho_ui_core::TokenAccount`]).
     Bridge {
         address: BridgeAddress,
         /// The private networks, not loopback or Tailscale, the user
@@ -169,6 +170,21 @@ impl RemoteMachine {
         self.id.clone()
     }
 
+    /// Its bridge's address, if it is reached over one.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn bridge_address(&self) -> Option<&BridgeAddress> {
+        match &self.reach {
+            Reach::Bridge { address, .. } => Some(address),
+            Reach::Ssh { .. } => None,
+        }
+    }
+
+    /// What the keychain keeps its token as, if it is reached over a bridge.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn token_account(&self) -> Option<TokenAccount> {
+        Some(self.id.token_account(self.bridge_address()?))
+    }
+
     /// The host it is reached at: its ssh destination, or its bridge's.
     pub(crate) fn host(&self) -> String {
         match &self.reach {
@@ -188,6 +204,7 @@ impl RemoteMachine {
 
     /// Reaches it at bridge `address` from now on. Moving to another host
     /// forgets the networks trusted to reach it.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn set_address(&mut self, address: BridgeAddress) {
         if let Reach::Bridge {
             address: was,
@@ -240,7 +257,7 @@ impl RemoteMachine {
             }
             Reach::Bridge { address, trusted } => {
                 let route = BridgeRoute::new(address.clone()).trusting(trusted.clone());
-                let target = BridgeTarget::new(route, self.id.token_account(), keychain.clone());
+                let target = BridgeTarget::new(route, &self.id, keychain.clone());
                 Targets {
                     daemon: DaemonTarget::Bridge(target),
                     rho: None,
@@ -256,30 +273,6 @@ impl RemoteMachine {
 pub(crate) fn hostname() -> String {
     let name = gethostname::gethostname().to_string_lossy().into_owned();
     name.split('.').next().unwrap_or_default().to_owned()
-}
-
-/// Keeps `token` as bridge machine `id`'s in the keychain, off the UI
-/// thread. Fails with why, for the user.
-#[cfg(not(target_family = "wasm"))]
-pub(crate) fn keep_token(
-    id: &MachineId,
-    token: String,
-    cx: &App,
-) -> Task<Result<(), rho_ui_core::KeychainError>> {
-    let account = id.token_account();
-    AppKeychain::run(cx, move |keychain| keychain.set(&account, &token))
-}
-
-/// A browser keeps no token: it doesn't reach a machine over its bridge.
-#[cfg(target_family = "wasm")]
-pub(crate) fn keep_token(
-    _: &MachineId,
-    _: String,
-    _: &App,
-) -> gpui_kit::Task<Result<(), rho_ui_core::KeychainError>> {
-    gpui_kit::Task::ready(Err(rho_ui_core::KeychainError::Failed(
-        "a browser can't reach a machine over its bridge".to_owned(),
-    )))
 }
 
 /// Where the bridge machines' tokens are kept ([`crate::app::LaunchConfig`]),
@@ -316,14 +309,25 @@ impl AppKeychain {
         let keychain = this.keychain.clone();
         // Dropped as `call` ends, or with the task if it never runs.
         let (ending, ended) = futures::channel::oneshot::channel::<()>();
+        let earlier = before.clone();
         let task = cx.background_spawn(async move {
             before.await;
             let result = call(&keychain);
             drop(ending);
             result
         });
-        *this.last.borrow_mut() = ended.map(|_| ()).boxed().shared();
+        // For those before it too: a call dropped as it waits ends before them.
+        let ended = earlier.then(|()| ended.map(|_| ()));
+        *this.last.borrow_mut() = ended.boxed().shared();
         task
+    }
+
+    /// Has the calls asked from now on wait until the sender is dropped.
+    #[cfg(test)]
+    pub(crate) fn hold(cx: &App) -> futures::channel::oneshot::Sender<()> {
+        let (held, let_go) = futures::channel::oneshot::channel();
+        *cx.global::<Self>().last.borrow_mut() = let_go.map(|_| ()).boxed().shared();
+        held
     }
 }
 

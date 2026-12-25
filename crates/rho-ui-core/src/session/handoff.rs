@@ -139,6 +139,7 @@ impl Session {
         if arrival.live().is_some() && in_turn && moves.from == moves.to {
             self.turn.compacts = true;
         }
+        self.compacts_between_turns();
         self.entries.push(Entry::Handoff(Handoff {
             moves,
             state: HandoffState::Running,

@@ -256,6 +256,13 @@ impl FakeBridge {
             .pairing
     }
 
+    /// Whether it takes `token`.
+    pub fn takes(&self, token: &str) -> bool {
+        lock(&self.tokens)
+            .device_of(&format!("Bearer {token}"))
+            .is_some()
+    }
+
     /// Lets every code minted so far and not yet redeemed expire.
     pub fn expire_codes(&self) {
         lock(&self.tokens).expire_codes();

@@ -36,7 +36,7 @@ use gpui_kit::{
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
-use self::bridge::{forget_token, BridgeFields};
+use self::bridge::BridgeFields;
 use self::devices::DeviceFields;
 use self::link_inspector::GrantPickers;
 use self::links::LinkFields;
@@ -106,7 +106,7 @@ pub(super) struct MachineFields {
     /// The graph's view, with the inspector below it.
     view_scroll: ScrollHandle,
     reveal: bool,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 /// How the Machines page shows the machines.
@@ -394,6 +394,7 @@ impl MachineFields {
             this.sync_local_name(window, cx);
         });
         let view = cx.observe_global::<MachinesView>(|_, cx| cx.notify());
+        let moves = cx.observe_global::<machines::token::Moves>(|_, cx| cx.notify());
         Self {
             inspected: None,
             filter,
@@ -417,6 +418,7 @@ impl MachineFields {
                 machines,
                 server,
                 view,
+                moves,
             ],
         }
     }
@@ -511,7 +513,7 @@ impl SettingsView {
             if let Some(fields) = self
                 .machines
                 .remote
-                .iter()
+                .iter_mut()
                 .find(|fields| fields.id == machine.id)
             {
                 fields.name.update(cx, |input, cx| {
@@ -521,9 +523,9 @@ impl SettingsView {
                     input.set_placeholder(machine.host(), window, cx);
                 });
                 if let (Reached::Bridge(bridge), Reach::Bridge { address, .. }) =
-                    (&fields.reached, &machine.reach)
+                    (&mut fields.reached, &machine.reach)
                 {
-                    bridge.show_address(address, window, cx);
+                    bridge.follow(address, window, cx);
                 }
                 continue;
             }
@@ -1234,11 +1236,11 @@ fn is_bridge(id: &MachineId, cx: &App) -> bool {
 
 /// Removes machine `id`, and its bridge token from the keychain.
 fn remove_machine(id: &MachineId, cx: &mut App) {
-    let bridge = is_bridge(id, cx);
+    let removed = cx.global::<Settings>().machine(id.as_str()).cloned();
     update(cx, |settings| {
         settings.machines.retain(|machine| machine.id != *id);
     });
-    if bridge {
-        forget_token(id, cx);
+    if let Some(removed) = removed {
+        crate::machines::token::forget(&removed, cx);
     }
 }

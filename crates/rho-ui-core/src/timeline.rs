@@ -11,6 +11,8 @@
 
 use std::{collections::HashSet, ops::Range, path::Path, time::Duration};
 
+use chrono::{DateTime, Utc};
+
 use crate::{CutShort, Entry, Message, SessionId, ToolCall, ToolKind, ToolStatus};
 
 /// An entry a work row holds.
@@ -197,15 +199,20 @@ impl Timeline {
 
     /// How long `turn` worked, by the daemon's clock: from when it began, as
     /// its prompt or wake says, to the last time the daemon sent of its
-    /// replies, thoughts or calls, or to when it was cut short
-    /// ([`Self::cut_short`]). Live and replayed alike, whoever began the turn
-    /// and whichever client watched it; a replay's times are to the second.
+    /// replies, thoughts or calls, or to when it ended, if this client saw
+    /// that or the daemon says how long the turn ran. Live and replayed alike,
+    /// whoever began the turn and whichever client watched it.
     /// `None` when the daemon said no time for its start, as one from before
     /// it timed its events does in a replay.
     #[must_use]
     pub fn worked(&self, turn: usize, entries: &[Entry]) -> Option<Duration> {
         let opener = self.opener(turn, entries)?;
         let began = opener.began()?;
+        let end = opener.end();
+        let took = |until: DateTime<Utc>| (until - began).to_std().unwrap_or_default();
+        if let Some(at) = end.and_then(|end| end.at) {
+            return Some(took(at));
+        }
         let rows = self.rows.get(self.turn_rows(turn))?;
         let until = rows
             .iter()
@@ -214,20 +221,19 @@ impl Timeline {
                 Row::Work(run) => run.clone(),
             })
             .filter_map(|ix| entries.get(ix)?.worked_until())
-            .chain(opener.cut().and_then(|cut| cut.at))
             .max()
             // One cut short out of sight, before any output: when, no one
             // says.
-            .or_else(|| opener.cut().is_none().then_some(began))?;
-        Some((until - began).to_std().unwrap_or_default())
+            .or_else(|| end.is_none_or(|end| end.cut.is_none()).then_some(began))?;
+        Some(took(until))
     }
 
     /// Why `turn` ended short of its answer, if it did and the session
-    /// knows: it saw the turn end, or the daemon's replay said so, which it
-    /// does of the latest turn alone.
+    /// knows: it saw the turn end, or the daemon's replay said so. A rho from
+    /// before 3.33 says so of the latest turn alone.
     #[must_use]
-    pub fn cut_short(&self, turn: usize, entries: &[Entry]) -> Option<CutShort> {
-        Some(self.opener(turn, entries)?.cut()?.why)
+    pub fn cut_short<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<&'a CutShort> {
+        self.opener(turn, entries)?.end()?.cut.as_ref()
     }
 
     /// Whether `row` of `turn` folds behind the turn's line once the

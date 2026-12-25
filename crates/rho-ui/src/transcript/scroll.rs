@@ -820,6 +820,7 @@ impl Transcript {
     /// jump goes on, and nothing they opened is held.
     pub(crate) fn moves_on(&self) {
         self.call_off_jump();
+        self.videos.stay();
         self.let_go();
     }
 

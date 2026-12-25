@@ -42,7 +42,7 @@ pub enum Family {
 /// says what moves its row offers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FamilyMarks {
-    rank: Rank,
+    pub(super) rank: Rank,
     /// Any session of it is busy, which keeps it active.
     pub busy: bool,
     /// A session under the starter works, waits or watches a pull request,
@@ -145,7 +145,7 @@ impl Row {
             return;
         };
         marks.busy |= session.busy();
-        if super::slot(session.shelf) < super::slot(self.shelf) {
+        if session.shelf < self.shelf {
             self.shelf = session.shelf;
             marks.movable = false;
         }
@@ -498,13 +498,19 @@ impl SessionList {
         self.on_screen() == Some(&row.id) || self.representative.as_ref() == Some(&row.id)
     }
 
+    /// Whether a session represents the sessions it started, as without a
+    /// search and filter.
+    pub(super) fn is_grouped(&self) -> bool {
+        self.query.is_empty() && self.filter.is_empty()
+    }
+
     /// A search or filter lists each match with its own rank. Active
     /// leads always rank by what the whole family needs from the person.
     pub(super) fn rank(&self, row: &Row) -> Option<Rank> {
         if row.is_delegated() {
             return None;
         }
-        let grouped = self.query.is_empty() && self.filter.is_empty();
+        let grouped = self.is_grouped();
         match row.family {
             Family::Hidden => None,
             Family::Started { .. } if grouped => None,
@@ -567,7 +573,7 @@ mod tests {
     use crate::{
         session_list::{
             tests::{ended, here, id, job, mark, rebuild, rebuild_watching, saved, shown},
-            Filter, JobSession, SavedSession, Section,
+            Filter, JobSession, Part, SavedSession, Section,
         },
         Child, JobActivity, LastTurn, MachineId, Place, RunEnd, SessionMark,
     };
@@ -737,7 +743,7 @@ mod tests {
         mark(&mut list, "solo", SessionMark::Done { at: 10 });
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["Other", "~", "[Settled 2]"]);
-        list.toggle(Shelf::Settled);
+        list.toggle(Part::Settled);
         rebuild(&mut list, 10);
         // Newer than Solo by its newest session, though Lead itself isn't.
         assert_eq!(shown(&list)[3..], ["Lead", "Solo"]);
@@ -844,7 +850,7 @@ mod tests {
         // Test merges again, and Lead settles.
         mark(&mut list, "w2", SessionMark::Done { at: 300 });
         mark(&mut list, "lead", SessionMark::Done { at: 300 });
-        list.toggle(Shelf::Settled);
+        list.toggle(Part::Settled);
         rebuild(&mut list, 300);
         assert_eq!(shown(&list)[2..], ["[Settled 1]", "Lead"]);
         list.set_query("test");
@@ -906,7 +912,7 @@ mod tests {
             "[Settled 1]",
         ];
         assert_eq!(shown(&list), listed);
-        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.count(Part::Active), 1);
         let counts = list.family_counts(|_, _, _| Vec::new());
         assert_eq!(counts.machines[&here()], 5, "filters list each match");
 
@@ -1103,7 +1109,12 @@ mod tests {
             _ => ("srv", Path::new("/srv")),
         };
         let relist = |list: &mut SessionList| {
-            list.rebuild(10, &HashSet::new(), super::super::tests::named(roots));
+            list.rebuild(
+                10,
+                TurnInstant::now(),
+                &HashSet::new(),
+                super::super::tests::named(roots),
+            );
         };
         let counts = list.family_counts(super::super::tests::named(roots));
         assert_eq!(counts.projects[&Place::new(here(), "/w")], 3);
@@ -1112,7 +1123,7 @@ mod tests {
         list.set_query("write");
         relist(&mut list);
         assert_eq!(shown(&list), ["Write the parser"]);
-        assert_eq!(list.count(Shelf::Active), 1);
+        assert_eq!(list.count(Part::Active), 1);
 
         list.set_query("plan");
         relist(&mut list);

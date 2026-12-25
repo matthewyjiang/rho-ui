@@ -49,6 +49,8 @@ mod hang_point;
 mod held_menu;
 mod in_view;
 mod input_card;
+#[cfg(test)]
+mod key_watch;
 mod keys;
 mod kinetic;
 mod lightbox;

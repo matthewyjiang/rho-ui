@@ -66,6 +66,14 @@ impl TurnInstant {
             .min(wall)
     }
 
+    /// The later of now and `duration` after it: the moment a timer set for
+    /// `duration` then goes off.
+    #[must_use]
+    pub fn after(self, duration: Duration) -> Self {
+        let due = self.checked_add(duration).unwrap_or(self);
+        due.checked_add(due.elapsed()).unwrap_or(due)
+    }
+
     /// The moment `duration` after it, if the clocks reach that far.
     #[must_use]
     pub(crate) fn checked_add(self, duration: Duration) -> Option<Self> {

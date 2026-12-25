@@ -4,7 +4,8 @@
 //! active sessions, the leads ([`Kind::Lead`]) first, then the others, each
 //! part under a header that folds it ([`Section`]) when there are leads,
 //! and ranked as an inbox by what they want of the user (`Attention`), a
-//! gap, then each shelf's header and, when it's open, its newest
+//! gap, then the header of those at work without the user (`working`) and
+//! each shelf's, and, when it's open, its newest
 //! [`SHELF_PAGE`] sessions, then a Show more that adds as many again. A
 //! session represents the sessions it started (`family`) until a search or
 //! filter lists each match separately. A [`Filter`] hides machines and
@@ -39,6 +40,7 @@ mod pr_tree;
 mod remote;
 mod seen;
 pub mod shelf;
+mod working;
 
 use family::{Agents, Families, Rank};
 pub use family::{Audience, Counts, Family, FamilyMarks, Fold};
@@ -658,16 +660,16 @@ pub enum Item {
     Draft(usize),
     /// An active session, drawn in full. An index into the rows.
     Session(usize),
-    /// A snoozed or settled session, drawn as one line.
+    /// A working, snoozed or settled session, drawn as one line.
     Shelved(usize),
-    /// A shelf's header, with its count; it opens and folds the shelf.
-    Header(Shelf),
+    /// A part's header, with its count; it opens and folds the part.
+    Header(Part),
     /// The header over a section of the active shelf; it folds and opens
     /// the section.
     Section(SectionLine),
-    /// Under an open shelf that holds back sessions: shows
+    /// Under an open part that holds back sessions: shows
     /// [`SHELF_PAGE`] more.
-    More(Shelf),
+    More(Part),
     /// The gap above the shelves. The sidebar stretches it to fill the
     /// space the list leaves, so folded shelves sit at the bottom and
     /// only rise as opened shelves fill it. Search results have none: they
@@ -675,6 +677,56 @@ pub enum Item {
     Gap,
     /// An active lead representing its tree. An index into the rows.
     Lead(usize),
+}
+
+/// Where a session's row is drawn: its shelf, which says what rho and the
+/// user made of the session, but for an active one that works and needs
+/// nothing of the user, which has a part of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// The active list, which shows each session in full.
+    Active,
+    /// At work without the user, or so when its machine's daemon went away.
+    Working,
+    /// Snoozed until a time.
+    Snoozed,
+    /// Settled.
+    Settled,
+}
+
+impl Part {
+    /// All of them, in the list's order.
+    const ALL: [Self; 4] = [Self::Active, Self::Working, Self::Snoozed, Self::Settled];
+
+    /// Its place in [`Self::ALL`], and in what the list keeps of each.
+    fn slot(self) -> usize {
+        match self {
+            Part::Active => 0,
+            Part::Working => 1,
+            Part::Snoozed => 2,
+            Part::Settled => 3,
+        }
+    }
+
+    /// Its name, as its header says it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Part::Active => "Active",
+            Part::Working => "Working",
+            Part::Snoozed => "Snoozed",
+            Part::Settled => "Settled",
+        }
+    }
+}
+
+impl From<Shelf> for Part {
+    fn from(shelf: Shelf) -> Self {
+        match shelf {
+            Shelf::Active => Part::Active,
+            Shelf::Snoozed => Part::Snoozed,
+            Shelf::Settled => Part::Settled,
+        }
+    }
 }
 
 /// A part of the active shelf with a header of its own while there are
@@ -740,6 +792,9 @@ pub struct SessionList {
     /// The machines whose jobs it heard since they connected: work new in
     /// their next listing began since the last one.
     heard: HashSet<MachineId>,
+    /// The machines whose daemon went away and hasn't listed its jobs since:
+    /// see [`Self::jobs_lost`].
+    lost: HashSet<MachineId>,
     /// What each child session is to the session that started it, as the
     /// daemon's jobs say, at work or at rest.
     children: HashMap<SessionKey, Child>,
@@ -747,10 +802,10 @@ pub struct SessionList {
     seen: Seen,
     /// What the list shows, filtered by the search.
     items: Vec<Item>,
-    /// Matching session rows on each shelf, indexed by [`slot`].
-    counts: [usize; 3],
-    /// Which shelves show their sessions; both start folded.
-    open: [bool; 3],
+    /// Matching session rows in each [`Part`].
+    counts: [usize; 4],
+    /// Which parts show their sessions under their header; all start folded.
+    open: [bool; 4],
     /// The sections the user folded under their headers.
     folded: HashSet<Section>,
     /// The active leads under their header, by row, drawn or folded, as of
@@ -758,8 +813,11 @@ pub struct SessionList {
     leads: Vec<usize>,
     /// See [`Self::lead_left_out`]; the lead by row.
     left_out: HashMap<SessionKey, usize>,
-    /// How many times each shelf's Show more was pressed since it opened.
-    more: [usize; 3],
+    /// How many times each part's Show more was pressed since it opened.
+    more: [usize; 4],
+    spots: working::Spots,
+    /// The rows the user acts on: see [`Self::set_in_use`].
+    in_use: HashSet<SessionKey>,
     query: String,
     filter: Filter,
     /// The actual open session and, when hidden, its visible starter.
@@ -827,15 +885,6 @@ struct Sifted<'r> {
 
 /// How many rows an opened shelf shows, and how many each Show more adds,
 pub const SHELF_PAGE: usize = 25;
-
-/// A shelf's index into per-shelf arrays.
-fn slot(shelf: Shelf) -> usize {
-    match shelf {
-        Shelf::Active => 0,
-        Shelf::Snoozed => 1,
-        Shelf::Settled => 2,
-    }
-}
 
 impl SessionList {
     /// Replaces the saved sessions of `machine`, whose daemon listed
@@ -1125,6 +1174,7 @@ impl SessionList {
         now_unix: i64,
     ) {
         let heard = !self.heard.insert(machine.clone());
+        self.lost.remove(machine);
         let before: HashMap<_, _> = self
             .jobs
             .extract_if(|id, _| id.machine == *machine)
@@ -1238,6 +1288,14 @@ impl SessionList {
     /// finds under way may have begun while nothing listened.
     pub fn jobs_unheard(&mut self, machine: &MachineId) {
         self.heard.remove(machine);
+    }
+
+    /// `machine`'s daemon went away, and with it what says which sessions
+    /// work there. Until it lists its jobs again, its rows stay where they
+    /// are drawn.
+    pub fn jobs_lost(&mut self, machine: &MachineId, now: TurnInstant, now_unix: i64) {
+        self.set_jobs(machine, Vec::new(), now, now_unix);
+        self.lost.insert(machine.clone());
     }
 
     /// Replaces the listed drafts. Returns whether anything changed.
@@ -1375,9 +1433,9 @@ impl SessionList {
 
     /// Opens a folded shelf or folds an open one. Either way it shows its
     /// first [`SHELF_PAGE`] sessions next time.
-    pub fn toggle(&mut self, which: Shelf) {
-        self.open[slot(which)] ^= true;
-        self.more[slot(which)] = 0;
+    pub fn toggle(&mut self, which: Part) {
+        self.open[which.slot()] ^= true;
+        self.more[which.slot()] = 0;
     }
 
     /// Folds `section` under its header, or opens it.
@@ -1399,31 +1457,33 @@ impl SessionList {
     }
 
     /// Shows [`SHELF_PAGE`] more of `which`'s sessions.
-    pub fn show_more(&mut self, which: Shelf) {
-        self.more[slot(which)] += 1;
+    pub fn show_more(&mut self, which: Part) {
+        self.more[which.slot()] += 1;
     }
 
     /// How many session rows `which` shows at most.
-    fn limit(&self, which: Shelf) -> usize {
+    fn limit(&self, which: Part) -> usize {
         match which {
-            Shelf::Active => usize::MAX,
-            Shelf::Snoozed | Shelf::Settled => SHELF_PAGE * (self.more[slot(which)] + 1),
+            Part::Active => usize::MAX,
+            Part::Working | Part::Snoozed | Part::Settled => {
+                SHELF_PAGE * (self.more[which.slot()] + 1)
+            }
         }
     }
 
     /// How many matching rows `which` holds back.
-    pub fn held_back(&self, which: Shelf) -> usize {
+    pub fn held_back(&self, which: Part) -> usize {
         self.count(which).saturating_sub(self.limit(which))
     }
 
     /// Whether `which` shows its sessions under its header. The active
     /// shelf has none, and always shows; its sections fold instead
     /// ([`SectionLine::fold`]).
-    pub fn shelf_fold(&self, which: Shelf) -> Fold {
+    pub fn shelf_fold(&self, which: Part) -> Fold {
         match which {
-            Shelf::Active => Fold::Showing,
-            Shelf::Snoozed | Shelf::Settled if self.open[slot(which)] => self.fold_from(Fold::Open),
-            Shelf::Snoozed | Shelf::Settled => self.fold_from(Fold::Closed),
+            Part::Active => Fold::Showing,
+            _ if self.open[which.slot()] => self.fold_from(Fold::Open),
+            _ => self.fold_from(Fold::Closed),
         }
     }
 
@@ -1448,10 +1508,12 @@ impl SessionList {
     /// what under it wants the person ([`FamilyMarks`]). An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
     /// session stands for its family unless searching or filtering, when
-    /// matching sessions appear separately.
+    /// matching sessions appear separately. A session at work moves to its
+    /// own part once its turn, by `clock`, has run a while ([`working`]).
     pub fn rebuild<'a>(
         &mut self,
         now: i64,
+        clock: TurnInstant,
         watching: &HashSet<SessionKey>,
         named: impl Fn(Kind, Option<usize>, &[usize]) -> Named<'a>,
     ) {
@@ -1459,6 +1521,7 @@ impl SessionList {
         self.index_unlisted_workers();
         let families = Families::of(&self.rows);
         self.shelve(&families, now, watching);
+        self.place(&families, clock);
         let waiting = self.waiting_for_starters(&families);
         let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
@@ -1479,13 +1542,14 @@ impl SessionList {
                 })
                 .map(|(ix, _)| Item::Draft(ix)),
         );
-        let mut counts = [0; 3];
-        for shelf in [Shelf::Active, Shelf::Snoozed, Shelf::Settled] {
+        let grouped = self.is_grouped();
+        let mut counts = [0; 4];
+        for part in Part::ALL {
             let mut shown: Vec<_> = self
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|&(ix, row)| row.shelf == shelf && !waits(ix))
+                .filter(|&(ix, _)| self.part_of(&families, ix) == part && !waits(ix))
                 .filter_map(|(ix, row)| {
                     let rank = self.rank(row)?;
                     let sifted = Sifted {
@@ -1499,38 +1563,49 @@ impl SessionList {
                     self.sift(&sifted, &named).then_some((ix, rank))
                 })
                 .collect();
-            // The active by pin, then by what presses most; each shelf's
-            // ties by the newest activity in the family, a lead's own.
-            match shelf {
-                Shelf::Active => shown.sort_by_key(|&(ix, marks)| {
-                    let pinned = Reverse(self.rows[ix].pinned);
-                    (pinned, marks.attention, Reverse(marks.updated))
-                }),
-                Shelf::Snoozed | Shelf::Settled => {
-                    shown.sort_by_key(|&(_, marks)| Reverse(marks.updated));
-                }
-            }
-            if shelf == Shelf::Active {
-                counts[slot(shelf)] = self.push_active(&mut items, &families, shown);
+            // The active by pin, then by what presses most; each part's
+            // ties by the newest activity in the family, a lead's own. One
+            // at work sorts as it did before, to not move meanwhile, unless
+            // a search or filter lists each match with its own rank.
+            shown.sort_by_key(|&(ix, marks)| {
+                let held = self.held_rank(ix).filter(|_| grouped);
+                let sorts = held.unwrap_or(marks);
+                let presses = (part == Part::Active)
+                    .then_some((Reverse(self.rows[ix].pinned), sorts.attention));
+                (presses, Reverse(sorts.updated))
+            });
+            if part == Part::Active {
+                counts[part.slot()] = self.push_active(&mut items, &families, shown);
                 continue;
             }
             let count = shown.len();
-            counts[slot(shelf)] = count;
-            // An emptied shelf folds, so it comes back folded.
+            counts[part.slot()] = count;
+            // An emptied shelf folds, so it comes back folded. Working, which
+            // empties many times a day, stays open.
             if count == 0 && self.query.is_empty() {
-                self.open[slot(shelf)] = false;
-                self.more[slot(shelf)] = 0;
+                self.open[part.slot()] &= part == Part::Working;
+                self.more[part.slot()] = 0;
             }
             if count > 0 {
-                items.push(Item::Header(shelf));
+                items.push(Item::Header(part));
             }
-            if self.shelf_fold(shelf) == Fold::Closed {
+            if self.shelf_fold(part) == Fold::Closed {
+                // As a folded section, it keeps the row on screen, and one
+                // the user acts on.
+                let kept = |&ix: &usize| part == Part::Working && self.stays_shown(&families, ix);
+                items.extend(
+                    shown
+                        .iter()
+                        .map(|(ix, _)| *ix)
+                        .filter(kept)
+                        .map(Item::Shelved),
+                );
                 continue;
             }
-            let limit = self.limit(shelf);
+            let limit = self.limit(part);
             items.extend(shown.iter().take(limit).map(|&(ix, _)| Item::Shelved(ix)));
             if count > limit {
-                items.push(Item::More(shelf));
+                items.push(Item::More(part));
             }
         }
         let first_header = items
@@ -1772,8 +1847,8 @@ impl SessionList {
 
     /// The session rows on `which`, including any held back by paging.
     /// The active shelf lists its leads apart and never holds those back.
-    pub fn count(&self, which: Shelf) -> usize {
-        self.counts[slot(which)]
+    pub fn count(&self, which: Part) -> usize {
+        self.counts[which.slot()]
     }
 
     /// What it searches for.
@@ -2170,7 +2245,12 @@ mod tests {
     /// [`rebuild`], with the agents of `watching` watching a pull request.
     pub(super) fn rebuild_watching(list: &mut SessionList, now: i64, watching: &[&str]) {
         let watching = watching.iter().map(|text| id(text)).collect();
-        list.rebuild(now, &watching, named(|_| ("atlas", Path::new("/w"))));
+        list.rebuild(
+            now,
+            TurnInstant::now(),
+            &watching,
+            named(|_| ("atlas", Path::new("/w"))),
+        );
     }
 
     pub(super) fn mark(list: &mut SessionList, text: &str, mark: SessionMark) {
@@ -2290,7 +2370,7 @@ mod tests {
             today,
         );
         rebuild(&mut list, today);
-        assert_eq!(shown(&list), ["older"]);
+        assert_eq!(shown(&list), ["~", "[Working 1]"]);
         let began = now
             .checked_sub(Duration::from_secs(90))
             .expect("uptime over 90 s");
@@ -2504,7 +2584,7 @@ mod tests {
         list.set_saved(&here(), vec![saved("a", Some("a"), 10)]);
         mark(&mut list, "a", SessionMark::Done { at: 20 });
         rebuild(&mut list, 30);
-        assert_eq!(list.count(Shelf::Settled), 1);
+        assert_eq!(list.count(Part::Settled), 1);
 
         let started = TurnInstant::now();
         list.set_live(
@@ -2514,11 +2594,11 @@ mod tests {
             40,
         );
         rebuild(&mut list, 40);
-        assert_eq!(list.count(Shelf::Active), 1, "busy shows as active");
+        assert_eq!(list.count(Part::Active), 1, "busy shows as active");
 
         list.set_live(live("a", None, Activity::Idle), 0, None, 50);
         rebuild(&mut list, 50);
-        assert_eq!(list.count(Shelf::Active), 1, "the turn is new activity");
+        assert_eq!(list.count(Part::Active), 1, "the turn is new activity");
     }
 
     /// A turn's end leaves a session above one the daemon dates earlier,
@@ -2591,11 +2671,12 @@ mod tests {
     }
 
     /// The active list reads as an inbox: under the pins, a session that
-    /// asks comes first, then the Done ones, then those at rest, and the
-    /// ones that run by themselves last; newest first within each. A pin
-    /// holds its row on top whatever the session does. A session whose
-    /// agent watches a pull request runs by itself, Done or not, while it
-    /// is active: a settled one's watch isn't kept current.
+    /// asks comes first, then the Done ones, then those at rest, a turn just
+    /// begun among them, newest first within each, and the ones that run by
+    /// themselves in their own part. A pin holds its row on top whatever the
+    /// session does. A session whose agent watches a pull request runs by
+    /// itself, Done or not, while it is active: a settled one's watch isn't
+    /// kept current.
     #[test]
     fn the_active_list_ranks_sessions_as_an_inbox() {
         let now = TurnInstant::now();
@@ -2622,7 +2703,15 @@ mod tests {
         rebuild(&mut list, 20);
         assert_eq!(
             shown(&list),
-            ["pinned", "asking", "done", "idle", "working", "background"]
+            [
+                "pinned",
+                "asking",
+                "done",
+                "working",
+                "idle",
+                "~",
+                "[Working 1]"
+            ]
         );
 
         // Its turn over, a session rises to the Done ones, newest first.
@@ -2631,14 +2720,30 @@ mod tests {
         rebuild(&mut list, 21);
         assert_eq!(
             shown(&list),
-            ["pinned", "asking", "working", "done", "idle", "background"]
+            [
+                "pinned",
+                "asking",
+                "working",
+                "done",
+                "idle",
+                "~",
+                "[Working 1]"
+            ]
         );
 
         // Its agent watches a PR: it will wake by itself, so it isn't Done.
         rebuild_watching(&mut list, 21, &["working"]);
         assert_eq!(
             shown(&list),
-            ["pinned", "asking", "done", "idle", "working", "background"]
+            [
+                "pinned",
+                "asking",
+                "done",
+                "idle",
+                "working",
+                "~",
+                "[Working 1]"
+            ]
         );
         // Unless a person waits on the turn that ended.
         let mut turns = ended(&["done", "working"]);
@@ -2649,7 +2754,15 @@ mod tests {
         rebuild_watching(&mut list, 21, &["working"]);
         assert_eq!(
             shown(&list),
-            ["pinned", "asking", "working", "done", "idle", "background"]
+            [
+                "pinned",
+                "asking",
+                "working",
+                "done",
+                "idle",
+                "~",
+                "[Working 1]"
+            ]
         );
         // Settled, nothing keeps its watch current: the row doesn't say.
         mark(&mut list, "working", SessionMark::Done { at: 21 });
@@ -2781,7 +2894,7 @@ mod tests {
             ["Fix boot", "~", "[Snoozed 1]", "[Settled 1]"]
         );
 
-        list.toggle(Shelf::Settled);
+        list.toggle(Part::Settled);
         rebuild(&mut list, 5);
         assert_eq!(
             shown(&list),
@@ -2808,7 +2921,7 @@ mod tests {
         list.set_query("work");
         rebuild(&mut list, 5);
         assert_eq!(shown(&list), ["[Snoozed 1]", "Old work"]);
-        assert_eq!(list.shelf_fold(Shelf::Snoozed), Fold::Showing);
+        assert_eq!(list.shelf_fold(Part::Snoozed), Fold::Showing);
         list.set_query("DESIGN");
         rebuild(&mut list, 5);
         assert_eq!(shown(&list), ["[Settled 1]", "Design the UI"]);
@@ -2876,7 +2989,7 @@ mod tests {
         let mut filter = Filter::default();
         filter.toggle_project(&Place::new(here(), "/srv"));
         list.set_filter(filter);
-        list.rebuild(5, &HashSet::new(), named(roots));
+        list.rebuild(5, TurnInstant::now(), &HashSet::new(), named(roots));
         let shows = |list: &SessionList| {
             let mut titles: Vec<String> = shown(list)
                 .into_iter()
@@ -2889,10 +3002,10 @@ mod tests {
 
         list.set_filter(Filter::default());
         list.set_query("srv");
-        list.rebuild(5, &HashSet::new(), named(roots));
+        list.rebuild(5, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(shows(&list), ["Given", "Plain"]);
         list.set_query("fix-it");
-        list.rebuild(5, &HashSet::new(), named(roots));
+        list.rebuild(5, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(
             shows(&list),
             Vec::<String>::new(),
@@ -2990,37 +3103,37 @@ mod tests {
             0 => ("atlas", Path::new("/w")),
             _ => ("srv", Path::new("/srv")),
         };
-        list.rebuild(4, &HashSet::new(), named(roots));
+        list.rebuild(4, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["here a", "there a", "here b"]);
 
         // Unchanged answers mustn't move tied sessions under the pointer.
         let tied = || vec![theirs("b", 3), theirs("a", 3)];
         for (machine, sessions) in [(&there, tied()), (&here(), ours()), (&there, tied())] {
             list.set_saved(machine, sessions);
-            list.rebuild(4, &HashSet::new(), named(roots));
+            list.rebuild(4, TurnInstant::now(), &HashSet::new(), named(roots));
             assert_eq!(shown(&list), ["here a", "there b", "there a", "here b"]);
         }
         assert!(list.is_usual(&here()), "of two each, this one");
         list.set_saved(&here(), vec![saved("a", Some("here a"), 3)]);
-        list.rebuild(4, &HashSet::new(), named(roots));
+        list.rebuild(4, TurnInstant::now(), &HashSet::new(), named(roots));
         assert!(list.is_usual(&there), "most are there");
         list.set_saved(&here(), ours());
 
         // A newer answer from one machine replaces only its rows.
         list.set_saved(&there, vec![theirs("a", 5)]);
-        list.rebuild(6, &HashSet::new(), named(roots));
+        list.rebuild(6, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["there a", "here a", "here b"]);
 
         let mut filter = Filter::default();
         filter.toggle_machine(&there);
         list.set_filter(filter.clone());
-        list.rebuild(6, &HashSet::new(), named(roots));
+        list.rebuild(6, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["here a", "here b"]);
 
         filter.toggle_machine(&there);
         filter.toggle_project(&Place::new(there.clone(), "/srv"));
         list.set_filter(filter.clone());
-        list.rebuild(6, &HashSet::new(), named(roots));
+        list.rebuild(6, TurnInstant::now(), &HashSet::new(), named(roots));
         assert_eq!(shown(&list), ["there a"]);
 
         // What the menu no longer offers stops filtering, so nothing stays

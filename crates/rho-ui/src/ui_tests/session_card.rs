@@ -100,6 +100,15 @@ fn every_state(home: &Path) -> Harness {
     let ids = plain.map(|(id, _)| id);
     keep(fake, &ids);
     keep(fake, &["mcp", "s1"]);
+    // Far enough from the next hour for however long the test takes.
+    let ago = Duration::from_mins(150);
+    let under = [
+        "agent", "l-asks", "l-works", "l-failed", "l-yours", "l-links",
+    ];
+    for id in ids.into_iter().chain(under).chain(["mcp", "lead"]) {
+        fake.active_ago(id, ago);
+    }
+    fake.ran_for("works", Duration::from_mins(5));
     fake.set_mark("pinned", &NewSessionMark::Pinned);
     let until = u64::try_from(crate::time::now_unix()).expect("after 1970") + 3 * 86400 + 3600;
     fake.set_mark("snoozed", &NewSessionMark::Snoozed { until });
@@ -110,6 +119,7 @@ fn every_state(home: &Path) -> Harness {
     };
     let mut ui = Harness::open_with("session-card", daemon.target(), Some(daemon), machines);
     ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.open_working();
     ui.wait_for_label("session-local-tui-1-status", "Waiting");
     advance_until(&mut ui, Duration::from_secs(1), "every state", |ui| {
         ui.label("session-local-watches-status").as_deref() == Some("Watching")
@@ -118,6 +128,14 @@ fn every_state(home: &Path) -> Harness {
     });
     ui.click("toggle-snoozed");
     ui
+}
+
+/// `text` without how long a turn has run, which goes on during the test.
+fn without_clock(text: String) -> String {
+    match text.rsplit_once("Working ") {
+        Some((before, ran)) if ran.ends_with('m') => format!("{before}Working a while"),
+        _ => text,
+    }
 }
 
 /// Whatever is known of a session's state, place and origin is on its row
@@ -130,8 +148,16 @@ fn every_state_is_on_its_row_or_in_its_card() {
     ui.shot("all");
     // A row, what it says, and what its card does.
     let table: [(&str, &str, &[&str]); 15] = [
-        ("rest", "At rest, atlas, now", &["Active just now", "atlas"]),
-        ("works", "Working, atlas, Working", &["Working", "atlas"]),
+        (
+            "rest",
+            "At rest, atlas, 2h",
+            &["Active 2 hours ago", "atlas"],
+        ),
+        (
+            "works",
+            "Working, atlas, Working a while",
+            &["Working a while", "atlas"],
+        ),
         (
             "asks",
             "Asking the user, atlas, Needs you",
@@ -150,39 +176,39 @@ fn every_state_is_on_its_row_or_in_its_card() {
         (
             "failed",
             "Failed, atlas, Failed",
-            &["Failed just now", "atlas"],
+            &["Failed 2 hours ago", "atlas"],
         ),
-        ("done", "Done, atlas, Done", &["Done just now", "atlas"]),
+        ("done", "Done, atlas, Done", &["Done 2 hours ago", "atlas"]),
         (
             "pinned",
-            "Pinned, atlas, now",
-            &["Active just now", "Pinned", "atlas"],
+            "Pinned, atlas, 2h",
+            &["Active 2 hours ago", "Pinned", "atlas"],
         ),
         (
             "snoozed",
             "Snoozed, atlas, wakes in 3d",
-            &["Active just now", "Wakes in 3d", "atlas"],
+            &["Active 2 hours ago", "Wakes in 3d", "atlas"],
         ),
         (
             "claude",
-            "On Claude, atlas, now",
-            &["Active just now", "atlas", "Claude Code"],
+            "On Claude, atlas, 2h",
+            &["Active 2 hours ago", "atlas", "Claude Code"],
         ),
         (
             "linked",
-            "With a failing pull request, atlas, now, #7, checks failing",
-            &["Active just now", "atlas", "#7 · Open · CI failing"],
+            "With a failing pull request, atlas, 2h, #7, checks failing",
+            &["Active 2 hours ago", "atlas", "#7 · Open · CI failing"],
         ),
         (
             "starter",
             "With agents, atlas, Working",
-            &["Active just now", "1 agent · 1 working", "atlas"],
+            &["Active 2 hours ago", "1 agent · 1 working", "atlas"],
         ),
         (
             "mcp",
-            "Started over MCP, a, now",
+            "Started over MCP, a, 2h",
             &[
-                "Active just now",
+                "Active 2 hours ago",
                 "a",
                 "Started from another machine · grok",
             ],
@@ -196,7 +222,7 @@ fn every_state_is_on_its_row_or_in_its_card() {
             "lead",
             "Lead, atlas, 1 needs you",
             &[
-                "Active just now",
+                "Active 2 hours ago",
                 "Run cargo publish?",
                 "1 working",
                 "1 failed",
@@ -209,13 +235,11 @@ fn every_state_is_on_its_row_or_in_its_card() {
     let mut wrong = Vec::new();
     for (id, says, card) in table {
         let row = format!("session-local-{id}");
-        let got = (
-            ui.label(SharedString::from(row.clone()))
-                .unwrap_or_default(),
-            facts(&mut ui, &row),
-        );
-        if got.0 != says || got.1 != card {
-            wrong.push((id, got));
+        let label = ui.label(SharedString::from(row.clone()));
+        let label = without_clock(label.unwrap_or_default());
+        let facts = Vec::from_iter(facts(&mut ui, &row).into_iter().map(without_clock));
+        if label != says || facts != card {
+            wrong.push((id, label, facts));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
@@ -229,7 +253,7 @@ fn only_at_times(ui: &mut Harness) {
     let row = "session-local-l-yours";
     ui.wait_for_label(row, "l-yours, lead, Failed, from Lead");
     let card = facts(ui, row);
-    assert_eq!(card, ["Failed just now", "lead", "From Lead"]);
+    assert_eq!(card, ["Failed 2 hours ago", "lead", "From Lead"]);
     ui.search_sidebar("");
     let (draft, _) = leave_a_draft(ui, "Sort the layers");
     assert_eq!(facts(ui, &draft)[0], "Draft");

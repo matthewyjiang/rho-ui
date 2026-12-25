@@ -1,7 +1,7 @@
 //! What the page of the browser test (`tests/browser`) and the desktop app
 //! it is compared with both run on.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use rho_protocol::{
     JobState, ListedTrigger, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime,
@@ -52,6 +52,8 @@ impl FakeDaemon {
             "Check the counts",
             super::Started::Working,
         );
+        // Long enough for its starter's row to be under Working from the start.
+        fake.ran_for("counts", Duration::from_secs(60));
         fake.save_session("tally", folder, "Count the words");
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);

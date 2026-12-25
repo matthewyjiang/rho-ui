@@ -82,10 +82,11 @@ impl MachineId {
         &*self.0 == LOCAL
     }
 
-    /// What the keychain keeps the bridge token of the machine as.
-    #[cfg(not(target_family = "wasm"))]
-    pub fn token_account(&self) -> String {
-        format!("bridge-token/{}", self.0)
+    /// What the keychain keeps the token as that the bridge at `address`,
+    /// the machine's, takes.
+    #[cfg(keychain)]
+    pub fn token_account(&self, address: &crate::BridgeAddress) -> crate::TokenAccount {
+        crate::TokenAccount::new(self, address)
     }
 }
 

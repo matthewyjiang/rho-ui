@@ -80,6 +80,7 @@ mod approvals;
 mod ask_first;
 mod back;
 mod bridge;
+mod bridge_keys;
 mod browser;
 mod browser_notifications;
 mod cards;
@@ -225,6 +226,7 @@ mod versions;
 mod views;
 mod waiting;
 mod worked_for;
+mod working_section;
 mod worktree_project;
 mod worktrees;
 
@@ -1019,6 +1021,15 @@ impl Harness {
             is_usable(window, id)
         });
         self.act(|window, cx| window.click(id, cx));
+    }
+
+    /// Opens Working in the sidebar, once a session is there.
+    fn open_working(&mut self) {
+        self.wait_until("sessions at work", |window, _, _| {
+            is_visible(window, "toggle-working")
+        });
+        self.click("toggle-working");
+        self.frame();
     }
 
     /// Types into the sidebar search even with a transcript open, where
@@ -6174,6 +6185,7 @@ fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
         says(window, "session-local-tui-1", "Working")
     });
     ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.open_working();
     ui.wait_for_label("session-local-tui-1-status", "Waiting");
     ui.fake()
         .finish_background_held(&SessionId::from(TUI_SESSION), 0);
@@ -6201,6 +6213,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
     });
     ui.blur();
     ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
+    ui.open_working();
     ui.wait_for_label("session-local-tui-1-status", "Waiting");
     // The burst's wait, on the test's clock.
     ui.cx.advance_clock(Duration::from_secs(2));
@@ -6219,7 +6232,7 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
         &mut ui,
         rho_ui_core::JobFeed::POLL,
         "the turn that reads the result",
-        |ui| ui.label("session-local-tui-1-status").as_deref() == Some("Working"),
+        |ui| ui.label("session-local-tui-1-ran").is_some(),
     );
     ui.send_from_elsewhere(TUI_SESSION, "That's all.", Send::Steer);
     ui.wait_for_label("session-local-tui-1-status", "Done");
@@ -8206,6 +8219,8 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     ui.wait_until("the second session's PR", |window, _, _| {
         is_visible(window, "pull-request-check-1")
     });
+    // Off screen, each waits on its process there.
+    ui.open_working();
     for (session, other) in [(&first, &second), (&second, &first), (&first, &second)] {
         let asked = shows(&ui, session).len();
         let row = SharedString::from(format!("session-{session}"));

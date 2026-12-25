@@ -208,7 +208,8 @@
 //!   replayed ([`Replay::Reset`]), which replays the calls with their
 //!   surfaces, and, as rho's saved transcripts hold none, the turn starts
 //!   and ends only of the latest turn on, and none once the session
-//!   reloaded. Each run of the daemon, from a restart on, has a stream of
+//!   reloaded. How each saved turn ended comes after its last event, as
+//!   from rho 3.33 (`past_turn_end`). Each run of the daemon, from a restart on, has a stream of
 //!   its own, as rho's does, and so does each load of a session after
 //!   [`FakeDaemon::unload`].
 //! - A prompt sent again with the idempotency key of the session's latest
@@ -444,6 +445,7 @@ mod configured;
 mod deferral;
 mod devices;
 mod ended;
+mod past_ends;
 pub use ended::{AWAY_PROCESS, LOST_PROCESS};
 pub mod export;
 mod forge;
@@ -2866,13 +2868,15 @@ struct Turn {
     /// withdrawn.
     delivered: Vec<SteerId>,
     began: Instant,
+    /// How long it had run by then: [`FakeDaemon::ran_for`].
+    ran: Duration,
 }
 
 impl Turn {
     /// How long the turn has run, as the daemon reports it: it grows from
     /// one answer to the next.
     fn elapsed_ms(&self) -> u64 {
-        u64::try_from(self.began.elapsed().as_millis()).unwrap_or(u64::MAX)
+        u64::try_from((self.ran + self.began.elapsed()).as_millis()).unwrap_or(u64::MAX)
     }
 }
 
@@ -2971,6 +2975,8 @@ struct FakeSession {
     /// before it says the turn ended, or all of them once it reloaded. A
     /// reset replays the turn starts and ends after them alone.
     saved_events: usize,
+    /// How each saved turn ended, oldest first.
+    past_ends: Vec<past_ends::PastEnd>,
     /// Where each save left `saved_events`, oldest first: the saved
     /// entries it marks in its stream, one per save, as `e{n}`. rho marks
     /// one per saved row; a client can't tell, as it compares none.
@@ -3104,6 +3110,7 @@ impl FakeSession {
             turn: None,
             history: Vec::new(),
             saved_events: 0,
+            past_ends: Vec::new(),
             saves: Vec::new(),
             mark_next: None,
             unreplayed: Vec::new(),
@@ -3147,6 +3154,7 @@ impl FakeSession {
         );
         fork.history.clone_from(&self.history);
         fork.saves.clone_from(&self.saves);
+        fork.past_ends.clone_from(&self.past_ends);
         // rho opens a fork from its file, which marks no turns.
         let _ = fork.save();
         fork.unreplayed.clone_from(&self.unreplayed);
@@ -3377,7 +3385,7 @@ impl FakeSession {
                     }
                     _ => {}
                 }
-                sent
+                (ix, sent)
             });
         let source = self
             .started_source
@@ -3388,7 +3396,7 @@ impl FakeSession {
             .chain([started])
             .map(|event| StreamEvent::new(Seq(0), event))
             .collect();
-        let conversation = history.collect();
+        let conversation = past_ends::told(history, &self.past_ends);
         SavedReplay {
             state,
             conversation,
@@ -3842,7 +3850,7 @@ impl FakeSession {
         let Some(turn) = self.turn.take() else {
             return;
         };
-        self.save_and_mark();
+        self.save_turn(&turn, &outcome);
         let listed = self.background.len();
         self.background.retain(|work| work.status.is_running());
         if self.background.len() != listed {
@@ -4766,13 +4774,7 @@ impl State {
     /// Adds the session a TUI has open, with its turn under way.
     fn run_tui_turn(&mut self) {
         let mut session = FakeSession::new("/w/a", Some("from the tui"), 1_767_398_400);
-        let mut turn = self.next_turn();
-        // Under way for a minute and a half when the test starts.
-        turn.began = turn
-            .began
-            .checked_sub(Duration::from_secs(90))
-            .expect("the machine has been up for 90 s");
-        session.turn = Some(turn);
+        session.turn = Some(self.next_turn());
         session.state(JobState::Running);
         session.publish(user_message("tui-u1", "refactor the parser"));
         session.say("tui-m1", "Reading the parser.");
@@ -4854,6 +4856,7 @@ impl State {
             queued: Vec::new(),
             delivered: Vec::new(),
             began: Instant::now(),
+            ran: Duration::ZERO,
         }
     }
 

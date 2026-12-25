@@ -131,9 +131,11 @@ pub use jobs::{
 pub use join::{
     add_through, add_through_checked, AddFailure, Added, Join, JoinRow, JoinStep, NotAdded,
 };
-#[cfg(keychain)]
-pub use keychain::Keychain;
 pub use keychain::KeychainError;
+#[cfg(all(keychain, feature = "test-support"))]
+pub use keychain::KeychainMoment;
+#[cfg(keychain)]
+pub use keychain::{Keychain, TokenAccount};
 pub use leads::Kind;
 pub use link::Link;
 pub use machine::{MachineId, Place, SessionKey, LOCAL};
