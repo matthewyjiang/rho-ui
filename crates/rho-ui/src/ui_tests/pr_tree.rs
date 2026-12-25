@@ -221,7 +221,11 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
     for fold in ["pr-unread", "pr-drafts", "pr-ended-local-orch"] {
         ui.click(fold);
     }
-    ui.click("pr-search");
+    // It shows once the list is longer than the panel, and stays while what
+    // is found is not.
+    ui.act(|window, _| assert!(!is_visible(window, "pr-search")));
+    scale_window(&mut ui, 100, (1200., 420.));
+    click_pr_search(&mut ui);
     ui.act(|window, cx| window.input("integers", cx));
     ui.wait_until("the merged PR alone", |window, _, _| {
         is_visible(window, row(4)) && !is_visible(window, row(3))
@@ -230,9 +234,12 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         window.press("secondary-a", cx);
         window.press("backspace", cx);
     });
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.act(|window, _| assert!(is_visible(window, "pr-search")));
 
     // On the board, the merged lane folds.
-    ui.click("pr-layout");
+    ui.click("pr-more");
+    click_menu_item(&mut ui, "Show as board");
     ui.wait_until("the open lane", |window, _, _| {
         is_visible(window, "pr-board") && is_visible(window, row(3)) && !is_visible(window, row(4))
     });
@@ -244,7 +251,8 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
 
     super::pr_overview::resize(&mut ui, 2000.);
     shots(&mut ui, "board-narrow");
-    ui.click("pr-layout");
+    ui.click("pr-more");
+    click_menu_item(&mut ui, "Show as list");
     ui.wait_until("the list again", |window, _, _| {
         !is_visible(window, "pr-board") && is_visible(window, row(8))
     });
@@ -572,15 +580,20 @@ fn deleting_a_worker_closes_its_pr() {
     });
 }
 
-/// Only the rows in view are drawn, yet Tab goes through all of them, and
-/// each comes into view as it does.
+/// Only the rows in view are drawn, each as tall as its title makes it, yet
+/// Tab goes through all of them, and each comes into view as it does. Back
+/// returns to the one it opened.
 #[test]
 fn tab_goes_through_a_list_longer_than_the_panel() {
     const ALL: u32 = 40;
     let home = tempfile::tempdir().expect("a rho home");
     let daemon = a_lead(&home);
     let open = |number| {
-        let title = format!("Part {number}");
+        // One line, or more than two.
+        let title = match number % 3 {
+            0 => format!("Part {number} of the parser, told at such length ").repeat(3),
+            _ => format!("Part {number}"),
+        };
         linked_pr("github.com", number, &title, PullRequestLinkOrigin::Agent)
     };
     links(&daemon, "w1", (1..=ALL).map(open).collect());
@@ -594,11 +607,7 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
     ui.act(|window, _| {
         assert!(window.try_find(row(ALL / 2)).is_none(), "it is out of view");
     });
-    ui.click("pr-search");
-    // Past the filter and the layout, to the first row.
-    for _ in 0..2 {
-        ui.act(|window, cx| window.press("tab", cx));
-    }
+    click_pr_search(&mut ui);
     let page = ui.bounds_of("pr-results");
     for number in 1..=ALL {
         ui.act(|window, cx| window.press("tab", cx));
@@ -608,11 +617,28 @@ fn tab_goes_through_a_list_longer_than_the_panel() {
             at.top() >= page.top() && at.bottom() <= page.bottom(),
             "#{number} is in view, at {at:?}"
         );
+        if number > 1 {
+            let gap = at.top() - ui.bounds_of(row(number - 1)).bottom();
+            assert!(
+                gap.abs() < px(1.),
+                "#{number} is {gap:?} under #{}",
+                number - 1
+            );
+        }
     }
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_for_daemon("the last one read", |fake| {
         let shown = fake.pull_requests_shown(&"w1".into());
         shown.iter().flatten().any(|id| id.number == ALL)
+    });
+    ui.act(|window, _| assert!(is_visible(window, "pull-request-title")));
+    ui.click("pr-back");
+    ui.wait_until("the list, at its end", |window, _, _| {
+        is_visible(window, row(ALL))
+    });
+    ui.act(|window, cx| window.press("enter", cx));
+    ui.wait_until("the same one again", |window, _, _| {
+        is_visible(window, "pull-request-title")
     });
 }
 

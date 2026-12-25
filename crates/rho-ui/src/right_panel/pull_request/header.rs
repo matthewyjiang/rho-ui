@@ -117,10 +117,14 @@ impl PullRequestSurface {
                     .accessibility_label("Back to pull requests")
                     .tooltip("Back to pull requests")
                     .on_click(cx.listener(|this, _, window, cx| {
+                        let Some(shown) = &this.selected else {
+                            return;
+                        };
+                        let pr = shown.pr.id().clone();
                         this.back(cx);
-                        this.overview
-                            .get_or_insert_with(|| super::overview::Overview::new(window, cx))
-                            .focus(window, cx);
+                        this.pr_list
+                            .get_or_insert_with(|| super::list::ListPage::new(window, cx))
+                            .return_from(&pr);
                     })),
             )
             .child(

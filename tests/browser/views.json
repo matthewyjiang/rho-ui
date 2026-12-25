@@ -4,6 +4,7 @@
   "checks-menu": { "from": "start", "open": ["toggle-working"], "menu": "session-local-checks", "shows": "popup-menu" },
   "checks-agents": { "from": "checks-menu", "open": ["Open Agents"], "shows": "agents-item-local-counts" },
   "checks-pull-requests": { "from": "checks-agents", "open": ["panel-surfaces", "Pull requests"], "shows": "pr-github.com/acme/widgets#12" },
+  "pull-requests-menu": { "from": "checks-pull-requests", "open": ["pr-more"], "shows": "popup-menu" },
   "pull-request": { "from": "checks-pull-requests", "open": ["pr-github.com/acme/widgets#12"], "shows": "pull-request-check-0" },
   "pull-request-conversation": { "from": "pull-request", "open": ["Conversation"], "shows": "pull-request-post-r1" },
   "pull-request-menu": { "from": "pull-request-conversation", "open": ["pull-request-more"], "shows": "popup-menu" },

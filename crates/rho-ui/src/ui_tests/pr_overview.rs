@@ -14,7 +14,8 @@ pub(super) fn resize(ui: &mut Harness, to: f32) {
 }
 
 /// An overview update must not open a detail. The same number in another
-/// repository must survive both filters and open exactly that PR.
+/// repository must survive both filters and open exactly that PR, and Back
+/// keeps them.
 #[test]
 fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     let (mut ui, key) = open_pr_session("pr-overview", None, |_, _| {});
@@ -39,44 +40,51 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
         is_visible(window, OTHER) && is_visible(window, WIDGET)
     });
     ui.shot("list-narrow");
-    ui.click("pr-search");
+    ui.act(|window, _| assert!(!is_visible(window, "pr-search")));
+    // Too low for them all.
+    scale_window(&mut ui, 100, (1200., 420.));
+    click_pr_search(&mut ui);
     ui.act(|window, cx| window.input("no match", cx));
     ui.wait_for_label("pr-no-match", "No matching pull requests");
     ui.shot("no-match");
     ui.act(|window, cx| {
         window.press("secondary-a", cx);
         window.press("backspace", cx);
-        window.press("tab", cx);
     });
-    ui.act(|window, cx| window.press("tab", cx));
-    ui.act(|window, cx| window.press("space", cx));
-    ui.wait_for_label("pr-layout", "Switch to list view");
-    ui.shot("board-narrow");
-    resize(&mut ui, 0.);
-    ui.shot("board");
-    ui.click("pr-layout");
-    ui.shot("list");
+    scale_window(&mut ui, 100, (1200., 800.));
+
+    // The menu, from the keyboard.
     ui.act(|window, cx| window.press("shift-tab", cx));
     ui.act(|window, cx| window.press("enter", cx));
-    ui.wait_until("PR filters", |window, _, _| {
-        menu_labels(window).contains(&"Open".to_owned())
+    ui.wait_until("the list's menu", |window, _, _| {
+        let labels = menu_labels(window);
+        ["Open", "Show as board", "Link a pull request"]
+            .iter()
+            .all(|&label| labels.contains(&label.to_owned()))
     });
     ui.shot("menu");
     check_agent_filter(&mut ui);
+    click_menu_item(&mut ui, "Show as board");
+    ui.wait_until("the board", |window, _, _| is_visible(window, "pr-board"));
+    ui.shot("board-narrow");
+    resize(&mut ui, 0.);
+    ui.shot("board");
+    ui.click("pr-more");
+    click_menu_item(&mut ui, "Show as list");
+    ui.wait_until("the list", |window, _, _| !is_visible(window, "pr-board"));
+    ui.shot("list");
+    ui.click("pr-more");
     click_menu_item(&mut ui, "Open");
-    ui.click("pr-layout");
     ui.wait_until("only open PRs", |window, _, _| {
         is_visible(window, OTHER) && !is_visible(window, "pr-github.com/acme/widgets#19")
     });
-    ui.click("pr-search");
+    click_pr_search(&mut ui);
     ui.act(|window, cx| window.input("TOOLS#12", cx));
     ui.wait_until("just tools", |window, _, _| {
         is_visible(window, OTHER) && !is_visible(window, WIDGET)
     });
     assert_eq!(shows(&ui, &key), []);
-    for _ in 0..3 {
-        ui.act(|window, cx| window.press("tab", cx));
-    }
+    ui.act(|window, cx| window.press("tab", cx));
     ui.act(|window, cx| window.press("enter", cx));
     ui.wait_until("the tools PR", |window, _, _| {
         shows_pr(window, "Update the toolchain")
@@ -87,22 +95,11 @@ fn linked_prs_open_by_identity_and_back_keeps_the_search() {
     });
     ui.shot("detail");
     ui.click("pr-back");
-    ui.wait_for_label("pr-filter", "Filter pull requests (active)");
+    ui.wait_for_label("pr-more", "Filter and more (filtered)");
     ui.act(|window, _| {
-        assert!(
-            is_visible(window, "pr-board")
-                && is_visible(window, OTHER)
-                && !is_visible(window, WIDGET)
-        );
+        assert!(is_visible(window, OTHER) && !is_visible(window, WIDGET));
     });
     ui.shot("back");
-    ui.act(|window, cx| {
-        window.press("secondary-a", cx);
-        window.input("widgets", cx);
-    });
-    ui.wait_until("Back focused search", |window, _, _| {
-        is_visible(window, WIDGET) && !is_visible(window, OTHER)
-    });
 }
 
 /// Detail has its own scroll; opening a lower result must not reset the list.
@@ -177,10 +174,10 @@ fn check_agent_filter(ui: &mut Harness) {
     ui.wait_until("only agent links", |window, _, _| {
         is_visible(window, OTHER) && !is_visible(window, WIDGET)
     });
-    ui.click("pr-filter");
+    ui.click("pr-more");
     click_menu_item(ui, "Clear filters");
     ui.wait_until("manual link restored", |window, _, _| {
         is_visible(window, WIDGET)
     });
-    ui.click("pr-filter");
+    ui.click("pr-more");
 }

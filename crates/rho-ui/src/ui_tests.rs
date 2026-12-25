@@ -7689,6 +7689,16 @@ fn show_pr_tab(ui: &mut Harness, label: &str) {
     });
 }
 
+/// Puts the keyboard in the PR list's search, which shows a frame after the
+/// list is drawn longer than its panel.
+fn click_pr_search(ui: &mut Harness) {
+    ui.frame();
+    ui.act(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    ui.click("pr-search");
+}
+
 /// Picks `label` in the PR's menu.
 fn click_pr_menu_item(ui: &mut Harness, label: &str) {
     ui.click("pull-request-more");

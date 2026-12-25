@@ -17,7 +17,7 @@ mod conversation;
 mod diagrams;
 mod header;
 mod link;
-mod overview;
+mod list;
 mod parts;
 mod rows;
 mod scroll;
@@ -85,7 +85,7 @@ pub(super) struct PullRequestSurface {
     session: SessionKey,
     links: TabLinks,
     sidebar: Entity<super::SidebarView>,
-    overview: Option<overview::Overview>,
+    pr_list: Option<list::ListPage>,
     selected: Option<Picked>,
     /// Whether it is on screen: the tab shown in a panel that shows.
     visibility: Visibility,
@@ -244,7 +244,7 @@ impl PullRequestSurface {
             session,
             links,
             sidebar,
-            overview: None,
+            pr_list: None,
             selected: None,
             visibility: Visibility::Hidden,
             texts: HashMap::new(),
@@ -778,7 +778,7 @@ impl PullRequestSurface {
         };
         // A refused unlink is asked again from the menu.
         let was_read = reading.trouble.as_ref() == Some(&why);
-        let retry = (was_read && said.is_none_or(overview::retry_helps)).then(|| {
+        let retry = (was_read && said.is_none_or(list::retry_helps)).then(|| {
             Button::new("pull-request-retry")
                 .outline()
                 .with_size(TOOL)
@@ -832,7 +832,7 @@ fn add_forge_button(machine: &MachineId, host: &str) -> impl IntoElement {
 impl Render for PullRequestSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let Some(shown) = self.shown() else {
-            return self.overview(window, cx);
+            return self.list_page(window, cx);
         };
         self.ensure_comment_box(window, cx);
         self.find_sought(cx);
