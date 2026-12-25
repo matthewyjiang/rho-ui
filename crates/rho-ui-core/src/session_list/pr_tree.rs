@@ -410,7 +410,7 @@ pub struct EndedPrs<'a> {
 
 impl<'a> PrList<'a> {
     /// Lays out `prs`, as [`PrTree::pull_requests`] of `tree` orders them.
-    /// The folds of ended ones follow the order of `tree`.
+    /// The folds of ended ones follow the order of `tree`, the folders' last.
     pub fn of(prs: Vec<TreePr<'a>>, tree: &PrTree, fold: FoldEnded) -> Self {
         let mut list = Self::default();
         let mut ended: HashMap<EndedOf, Vec<TreePr<'a>>> = HashMap::new();

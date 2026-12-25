@@ -214,7 +214,7 @@ impl PullRequestSurface {
             let open = drawn.is_open(&key);
             v_flex()
                 .child(stream_line(&key, ended, drawn, cx))
-                // Its line names the workstream for all.
+                // Its line says whose they are for all.
                 .when(open, |this| {
                     this.child(self.pr_rows(&ended.prs, |_| None, drawn, window, cx))
                 })
