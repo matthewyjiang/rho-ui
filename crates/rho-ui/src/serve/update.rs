@@ -41,6 +41,21 @@ impl Count {
         self.0.send_modify(|count| *count += 1);
         Counted(Arc::clone(&self.0))
     }
+
+    #[cfg(test)]
+    pub(super) fn now(&self) -> usize {
+        *self.0.borrow()
+    }
+
+    /// Resolves once none is left.
+    #[cfg(test)]
+    pub(super) async fn none(&self) {
+        let mut count = self.0.subscribe();
+        count
+            .wait_for(|count| *count == 0)
+            .await
+            .expect("it counts");
+    }
 }
 
 /// One of a [`Count`].

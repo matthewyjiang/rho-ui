@@ -3,16 +3,19 @@
 
 use gpui_kit::{App, AppContext as _, Task};
 use rho_ui_core::{
-    server::wire::{HostKeyOffer, SshProblem},
+    server::{
+        wire::{HostKeyOffer, LinkedAsk, LinkedProblem, SshProblem},
+        LinkedError,
+    },
     BridgePaste, BridgeToken, Daemon, DaemonError, DaemonId, DaemonTarget, SshFailure,
 };
 
 use super::super::bridge::{self, Note, Unkept};
 use super::AddFields;
 use crate::app::ProbeRemote;
-use crate::machines::{RemoteMachine, Targets, Verified};
+use crate::keys::in_page;
+use crate::machines::{MachineId, PageServer, RemoteMachine, Targets, Verified};
 use crate::settings::Settings;
-use crate::web_gaps::Gap;
 
 #[derive(Clone)]
 pub(super) enum Problem {
@@ -64,7 +67,14 @@ pub(super) struct Candidate {
     pub join: bool,
 }
 
-type Probe = Task<(Result<Candidate, Problem>, Unkept)>;
+/// Where a machine that answered is added.
+pub(super) enum Found {
+    Here(Candidate),
+    /// The page's server connects to it, and adds it as it does.
+    OnServer(Task<Result<MachineId, LinkedError>>),
+}
+
+type Probe = Task<(Result<Found, Problem>, Unkept)>;
 
 impl AddFields {
     pub(super) fn probe(&self, action: Action, cx: &App) -> Result<Probe, Problem> {
@@ -78,17 +88,18 @@ impl AddFields {
                 id: settings.new_machine_id(&host),
                 ..RemoteMachine::new(&host)
             };
-            let targets = (cx.global::<ProbeRemote>().0)(&machine)
-                .ok_or_else(|| Note::says("Can't reach this machine."))?;
+            let targets = (cx.global::<ProbeRemote>().0)(&machine);
             let unkept = self.unkept.clone();
             return Ok(cx.background_spawn(async move {
-                let answer = ssh(&host, targets, action).await.map(|daemon| Candidate {
-                    verified: Verified {
-                        machine,
-                        daemon,
-                        token: None,
-                    },
-                    join: false,
+                let answer = ssh(&host, targets, action).await.map(|daemon| {
+                    Found::Here(Candidate {
+                        verified: Verified {
+                            machine,
+                            daemon,
+                            token: None,
+                        },
+                        join: false,
+                    })
                 });
                 (answer, unkept)
             }));
@@ -96,6 +107,16 @@ impl AddFields {
         let paste = bridge::read_paste(&self.paste, cx)
             .ok_or_else(|| Note::says("Paste the pairing string."))?
             .map_err(Note::says)?;
+        if in_page(cx) && !matches!(paste, BridgePaste::Code { .. }) {
+            return Err(bridge::problem_note(&LinkedProblem::NotACode, None).into());
+        }
+        let ask = LinkedAsk::Add {
+            pairing: self.paste.read(cx).value().to_string(),
+            trust: self.trusted.last().cloned(),
+        };
+        if let Some(asked) = PageServer::ask(ask, cx) {
+            return Ok(Task::ready((Ok(Found::OnServer(asked)), Unkept::default())));
+        }
         let (address, name) = match &paste {
             BridgePaste::Pairing { address, name, .. }
             | BridgePaste::Code { address, name, .. } => (address.clone(), name.clone()),
@@ -128,16 +149,16 @@ impl AddFields {
                 label: name,
                 ..RemoteMachine::bridge(id, address, trusted)
             };
-            let answer = bridge_hello(&machine, token.clone())
-                .await
-                .map(|daemon| Candidate {
+            let answer = bridge_hello(&machine, token.clone()).await.map(|daemon| {
+                Found::Here(Candidate {
                     verified: Verified {
                         machine,
                         daemon,
                         token: Some(token),
                     },
                     join,
-                });
+                })
+            });
             (answer, unkept)
         }))
     }
@@ -156,7 +177,6 @@ async fn ssh(host: &str, targets: Targets, action: Action) -> Result<Option<Daem
         DaemonTarget::Server(server) => {
             server.ssh(trust).await.map_err(Problem::Ssh)?;
         }
-        #[cfg(not(target_family = "wasm"))]
         _ => {}
     }
     if let Some(rho) = &targets.rho {
@@ -201,7 +221,7 @@ async fn bridge_hello(
     token: BridgeToken,
 ) -> Result<Option<DaemonId>, Problem> {
     let crate::machines::Reach::Bridge { address, trusted } = &machine.reach else {
-        return Err(Note::says(Gap::Bridge.why()).into());
+        return Err(Note::says("Not a bridge.").into());
     };
     let route = rho_ui_core::BridgeRoute::new(address.clone()).trusting(trusted.clone());
     let target = rho_ui_core::BridgeTarget::with_token(route, token);
@@ -215,5 +235,5 @@ fn bridge_hello(
     _: &RemoteMachine,
     _: BridgeToken,
 ) -> std::future::Ready<Result<Option<DaemonId>, Problem>> {
-    std::future::ready(Err(Note::says(Gap::Bridge.why()).into()))
+    std::future::ready(Err(Note::says("This page has no server.").into()))
 }

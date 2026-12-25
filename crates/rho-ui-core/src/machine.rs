@@ -3,12 +3,15 @@
 
 use std::{fmt, path::PathBuf, sync::Arc};
 
+use serde::{Deserialize, Serialize};
+
 use crate::{DaemonId, SessionId};
 
 /// Names a machine in the settings and the state database: [`LOCAL`] for
 /// this one, else the ID the settings give a remote machine, which stays
 /// as its address changes. An ssh machine's is its host when added.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(from = "String", into = "String")]
 pub struct MachineId(Arc<str>);
 
 /// The ID of this machine. No remote machine may use it.
@@ -87,6 +90,18 @@ impl MachineId {
     #[cfg(keychain)]
     pub fn token_account(&self, address: &crate::BridgeAddress) -> crate::TokenAccount {
         crate::TokenAccount::new(self, address)
+    }
+}
+
+impl From<String> for MachineId {
+    fn from(id: String) -> Self {
+        Self(id.into())
+    }
+}
+
+impl From<MachineId> for String {
+    fn from(id: MachineId) -> Self {
+        id.0.as_ref().to_owned()
     }
 }
 

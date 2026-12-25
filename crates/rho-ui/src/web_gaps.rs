@@ -1,16 +1,12 @@
 //! What the page of `rho-ui serve` lacks beside the desktop app: one list,
 //! which the guide's "What a browser can't do" repeats.
 //!
-//! Where nothing in the page does a control's job, the control stays and
-//! says why ([`Gap`]). Else the page leaves it out (`LEFT_OUT`). CI fails
+//! Where nothing in the page does a control's job, the page says why in its
+//! place ([`Gap`]). Else the page leaves it out (`LEFT_OUT`). CI fails
 //! when the page lacks any other control the desktop app has, in the views
 //! of `tests/browser/views.json`.
 
-use gpui_kit::{App, Window};
-
-use crate::{failure, keys::in_page};
-
-/// Names each gap with its sentence, for its notice and the guide.
+/// Names each gap with its sentence, for the page and the guide.
 macro_rules! gaps {
     ($($gap:ident => $why:literal,)+) => {
         /// A control that works only in the desktop app.
@@ -35,20 +31,7 @@ macro_rules! gaps {
 
 gaps! {
     Pdf => "PDF previews work only in the desktop app.",
-    Bridge => "Machines reached over a WebSocket bridge work only in the desktop app, which keeps their tokens in your keychain.",
     BridgeAddress => "Change a WebSocket bridge's address in the desktop app on the server's machine.",
-}
-
-impl Gap {
-    /// Whether this is the page, where a click on the control says why
-    /// instead of doing what it does.
-    pub(crate) fn stops(self, window: &mut Window, cx: &mut App) -> bool {
-        if !in_page(cx) {
-            return false;
-        }
-        failure::explain(self.why(), window, cx);
-        true
-    }
 }
 
 /// What the page leaves out: why, and the controls' ids or labels.
@@ -69,6 +52,10 @@ pub(crate) const LEFT_OUT: &[(&str, &[&str])] = &[
             "customize-theme",
             "Open in your editor",
         ],
+    ),
+    (
+        "A browser adds a machine by a one-time pairing code or over SSH, not by its address and token.",
+        &["Add by address…", "add-advanced"],
     ),
     (
         "Scrolling follows your browser and system, so Settings has no Smooth scrolling.",

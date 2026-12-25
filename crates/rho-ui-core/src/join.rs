@@ -263,7 +263,7 @@ async fn redeem(
         })
 }
 
-/// A browser reaches no bridge.
+/// A page redeems no code: its server does ([`crate::server::wire::LINKED`]).
 #[cfg(target_family = "wasm")]
 #[expect(clippy::unused_async, reason = "awaited as the native redeem is")]
 async fn redeem(
@@ -273,9 +273,7 @@ async fn redeem(
     _: &DeviceClientId,
     _: &[LocalNetwork],
 ) -> Result<BridgeToken, Redeemed> {
-    Err(Redeemed::Failed(
-        "a browser can't pair with a bridge".to_owned(),
-    ))
+    Err(Redeemed::Failed("a page redeems no code itself".to_owned()))
 }
 
 /// Where one machine of a [`Join`] is.

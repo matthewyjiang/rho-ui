@@ -182,6 +182,9 @@ pub enum SharedNews {
     /// Why the page's last changes aren't saved, in words for people, as
     /// "couldn't write …"; `None` once they are.
     Unsaved(Option<String>),
+    /// Why the server never takes a change of the page's settings, in words
+    /// for people. The settings without it follow as [`Self::Settings`].
+    Refused(String),
     /// The custom theme files, which changed.
     Themes(Vec<ThemeFile>),
     /// It said something that doesn't read, and why; the page connects
@@ -635,7 +638,15 @@ async fn save(
 /// to know of it.
 fn heard(news: StateNews, outbox: &mut Outbox, tell: &mpsc::UnboundedSender<SharedNews>) {
     let news = match news {
-        StateNews::Answer { unsaved } => outbox.answered(unsaved),
+        StateNews::Answer {
+            unsaved: Some(why),
+            refused: true,
+        } => {
+            let _ = tell.unbounded_send(SharedNews::Refused(why));
+            // The page is done with it, as with a saved one.
+            outbox.answered(None)
+        }
+        StateNews::Answer { unsaved, .. } => outbox.answered(unsaved),
         // Else it lacks a change of the page's. The server sends it again
         // after that.
         StateNews::Settings { text } => outbox.saved.is_none().then_some(SharedNews::Settings {

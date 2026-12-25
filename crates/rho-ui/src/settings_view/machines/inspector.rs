@@ -42,7 +42,6 @@ use crate::{
     rho_install::{render_install, Offer},
     settings::{update, Settings},
     updates::UpdateRho,
-    web_gaps::Gap,
 };
 
 /// The machine the inspector shows, with the fields the page keeps for it.
@@ -251,8 +250,8 @@ impl SettingsView {
             .outline()
             .small()
             .label("Use pairing code")
-            .on_click(move |_, window, cx| {
-                let _ = view.update(cx, |this, cx| this.pair_bridge_machine(window, cx));
+            .on_click(move |_, _, cx| {
+                let _ = view.update(cx, Self::pair_bridge_machine);
             })
     }
 
@@ -323,13 +322,9 @@ impl SettingsView {
 }
 
 /// Asks before removing machine `id`, saying what goes with it; Remove
-/// does it. The page can't reach the keychain a bridge machine's token is
-/// in, so only the desktop app removes one, and its token with it.
+/// does it.
 fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
     let bridge = is_bridge(id, cx);
-    if bridge && Gap::Bridge.stops(window, cx) {
-        return;
-    }
     let lost = if bridge {
         "its settings, projects, drafts, unsaved file edits and pairing, and closes its \
          terminals. You'll need to pair it again to add it back"
@@ -344,7 +339,9 @@ fn confirm_removal(id: &MachineId, window: &mut Window, cx: &mut App) {
         consequence: format!("Rho UI forgets {lost}. Its sessions stay on the machine.").into(),
         confirm: "Remove".into(),
     }
-    .ask(window, cx, move |_, cx| remove_machine(&id, cx));
+    .ask(window, cx, move |window, cx| {
+        remove_machine(&id, window, cx);
+    });
 }
 
 /// Machine `id`'s icon and name, with how it is doing and how it is
@@ -433,7 +430,7 @@ pub(super) fn unreached(
     cx: &App,
 ) -> Option<AnyElement> {
     let known = machines.read(cx);
-    let Unreached { title, why } = known.unreached(id)?;
+    let Unreached { title, why } = known.unreached(id, cx)?;
     let asleep = known
         .presence(id, KnownDaemons::of(id, cx).as_ref())
         .is_asleep();

@@ -94,22 +94,15 @@ impl SettingsView {
         if peers.is_empty() {
             if let Some(id) = only {
                 if let Some((_, name)) = self.mesh(cx).peers.iter().find(|(peer, _)| peer == id) {
-                    let mut rows = vec![div().text_sm().child("Unlinked").into_any_element()];
-                    if !in_page(cx) {
-                        rows.push(
-                            h_flex()
-                                .child(
-                                    Button::new("peer-pair")
-                                        .outline()
-                                        .small()
-                                        .label("Use pairing code")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.pair_bridge_machine(window, cx);
-                                        })),
-                                )
-                                .into_any_element(),
-                        );
-                    }
+                    let pair = Button::new("peer-pair")
+                        .outline()
+                        .small()
+                        .label("Use pairing code")
+                        .on_click(cx.listener(|this, _, _, cx| this.pair_bridge_machine(cx)));
+                    let rows = vec![
+                        div().text_sm().child("Unlinked").into_any_element(),
+                        h_flex().child(pair).into_any_element(),
+                    ];
                     return vec![section("unlinked-peer", Some(name.clone().into()), rows)
                         .into_any_element()];
                 }
@@ -163,7 +156,7 @@ impl SettingsView {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Add linked machines in the desktop app, or over SSH here.")
+                    .child("Add linked machines with a pairing code.")
                     .into_any_element(),
             );
         }

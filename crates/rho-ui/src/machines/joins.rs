@@ -156,7 +156,7 @@ impl JoinToast {
     /// round, with what it waits on; `None` when it added none.
     #[cfg_attr(
         target_family = "wasm",
-        expect(dead_code, reason = "a browser pairs with no bridge, so joins none")
+        expect(dead_code, reason = "a page redeems no code, so joins none")
     )]
     fn added(via: &MachineId, label: &str, join: &Join, added: &[String]) -> Option<Self> {
         if added.is_empty() {
@@ -672,7 +672,7 @@ fn add(
     .detach();
 }
 
-/// A browser pairs with no bridge, so starts no join.
+/// A page redeems no code, so starts no join.
 #[cfg(target_family = "wasm")]
 fn add(
     _: &MachineId,

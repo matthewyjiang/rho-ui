@@ -33,6 +33,7 @@ use gpui_kit::{
     IntoElement as _, ParentElement as _, Pixels, Rems, ScrollHandle, SharedString, Size, Stateful,
     StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
 };
+use rho_ui_core::server::wire::LinkedAsk;
 use rho_ui_widgets::graph::{GraphModel, GraphState};
 
 use self::add::AddFields;
@@ -45,7 +46,8 @@ use self::setup::SetupFields;
 use super::{update, SettingsView, CONTROL_REMS, MIN_HEIGHT_REMS};
 use crate::{
     design::space,
-    machines::{self, MachineId, Machines, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
+    keys::in_page,
+    machines::{self, MachineId, Machines, PageServer, Reach, RemoteMachine, DEFAULT_REMOTE_RHO},
     menus::DropdownMenu as _,
     rho_settings::RhoSettings,
     segmented,
@@ -223,7 +225,7 @@ enum Reached {
         host_problem: Option<SharedString>,
         rho: Entity<InputState>,
     },
-    Bridge(BridgeFields),
+    Bridge(Box<BridgeFields>),
 }
 
 /// The page's title.
@@ -887,8 +889,8 @@ impl SettingsView {
     }
 
     /// The toolbar's Advanced: Link machines… while a machine's Rho links
-    /// machines, from the one the inspector shows, then Add by address… and
-    /// Copy settings….
+    /// machines, from the one the inspector shows, then Add by address…,
+    /// which a page lacks, and Copy settings….
     fn advanced_menu(
         &self,
         size: ButtonSize,
@@ -908,7 +910,9 @@ impl SettingsView {
             .with_size(size)
             .label("Advanced")
             .dropdown_caret(true)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
+                // A page's server takes no address but a code's.
+                let by_address = !in_page(cx);
                 let (link, address, copy) = (view.clone(), view.clone(), view.clone());
                 let from = from.clone();
                 menu.when(links, |menu| {
@@ -920,13 +924,15 @@ impl SettingsView {
                             }),
                     )
                 })
-                .item(
-                    PopupMenuItem::new("Add by address…")
-                        .icon(Icon::new(Lucide::Globe))
-                        .on_click(move |_, window, cx| {
-                            let _ = address.update(cx, |this, cx| this.add_by_address(window, cx));
-                        }),
-                )
+                .when(by_address, |menu| {
+                    menu.item(
+                        PopupMenuItem::new("Add by address…")
+                            .icon(Icon::new(Lucide::Globe))
+                            .on_click(move |_, _, cx| {
+                                let _ = address.update(cx, Self::add_by_address);
+                            }),
+                    )
+                })
                 .item(
                     PopupMenuItem::new("Copy settings…")
                         .icon(Icon::new(Lucide::Copy))
@@ -1069,9 +1075,13 @@ fn reached_fields(
                 rho,
             }
         }
-        Reach::Bridge { address, .. } => {
-            Reached::Bridge(BridgeFields::new(address, id, subscriptions, window, cx))
-        }
+        Reach::Bridge { address, .. } => Reached::Bridge(Box::new(BridgeFields::new(
+            address,
+            id,
+            subscriptions,
+            window,
+            cx,
+        ))),
     }
 }
 
@@ -1234,8 +1244,25 @@ fn is_bridge(id: &MachineId, cx: &App) -> bool {
         .is_some_and(|machine| matches!(machine.reach, Reach::Bridge { .. }))
 }
 
-/// Removes machine `id`, and its bridge token from the keychain.
-fn remove_machine(id: &MachineId, cx: &mut App) {
+/// Removes machine `id`, and its bridge token from the keychain. A page's
+/// server does both for a bridge machine, and the page says why if it can't.
+fn remove_machine(id: &MachineId, window: &mut Window, cx: &mut App) {
+    let bridge = is_bridge(id, cx);
+    let ask = LinkedAsk::Remove { id: id.clone() };
+    if let Some(asked) = bridge.then(|| PageServer::ask(ask, cx)).flatten() {
+        let title = format!("Couldn't remove {}", list::spoken_label(id, cx));
+        window
+            .spawn(cx, async move |cx| {
+                if let Err(why) = asked.await {
+                    let _ = cx.update(|window, cx| {
+                        let why = bridge::linked_note(&why, cx).text;
+                        crate::failure::tell(title, why, window, cx);
+                    });
+                }
+            })
+            .detach();
+        return;
+    }
     let removed = cx.global::<Settings>().machine(id.as_str()).cloned();
     update(cx, |settings| {
         settings.machines.retain(|machine| machine.id != *id);

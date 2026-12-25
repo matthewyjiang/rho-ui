@@ -2,7 +2,7 @@
 //! which reaches the server's machine through the server, as the desktop
 //! app reaches a remote machine over ssh (`rho_ui_core::server`). That
 //! machine is the one rho-ui calls this machine. The remote machines the
-//! settings list, the server reaches over ssh for the page.
+//! settings list, the server reaches for the page, over ssh or their bridges.
 //!
 //! A browser has no fonts GPUI can read, so the page's fonts come from the
 //! server, at `/fonts/` (`cargo xtask web` puts them there), before
@@ -263,6 +263,7 @@ const DIALOG_LOOK: Duration = Duration::from_millis(500);
 /// says when the server can't save the page's, for as long as the page is
 /// open. The settings leave an open dialog alone until it closes: its boxes
 /// hold what is typed, and the theme picker shows a theme that isn't saved.
+/// Only the linked machines don't wait ([`Settings::take_linked`]).
 /// The themes don't wait, as on the desktop.
 async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut AsyncApp) {
     let mut held: Option<(String, u64)> = None;
@@ -284,6 +285,13 @@ async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut A
                 settings.unsaved = why.map(Into::into);
                 cx.set_global(settings);
             }),
+            Some(Some(SharedNews::Refused(why))) => cx.update(|cx| {
+                if let Some(window) = cx.windows().into_iter().next() {
+                    let _ = window.update(cx, |_, window, cx| {
+                        crate::failure::tell("Change not saved", why, window, cx);
+                    });
+                }
+            }),
             Some(Some(SharedNews::Themes(files))) => cx.update(|cx| themes::take_over(files, cx)),
             Some(Some(SharedNews::Garbled(why))) => {
                 log::error!("rho-ui: the server said something that doesn't read: {why}");
@@ -291,7 +299,16 @@ async fn follow_others(mut news: mpsc::UnboundedReceiver<SharedNews>, cx: &mut A
             None => {}
         }
         cx.update(|cx| {
-            if held.is_none() || dialog_is_open(cx) {
+            if held.is_none() {
+                return;
+            }
+            if dialog_is_open(cx) {
+                if let Some((text, _)) = held
+                    .as_ref()
+                    .filter(|(_, writes)| !cx.global::<Settings>().wrote_since(*writes))
+                {
+                    Settings::take_linked(text, cx);
+                }
                 return;
             }
             // Else newer news follows, with what the page wrote.

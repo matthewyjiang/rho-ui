@@ -2488,7 +2488,7 @@ impl SidebarView {
                 alert_with("unreachable", Alert::error(id, why.clone()), Vec::new())
             }
             MachineStatus::Offline(_) | MachineStatus::Failed(_) | MachineStatus::Refused(_) => {
-                let Unreached { title, why } = self.machines.read(cx).unreached(machine)?;
+                let Unreached { title, why } = self.machines.read(cx).unreached(machine, cx)?;
                 error("unreachable", title, why.into(), vec![reconnect()])
             }
             MachineStatus::Stopped => h_flex()
