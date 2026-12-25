@@ -1583,7 +1583,7 @@ impl RhoApp {
         self.drop_sessions(|open, _| open.id.machine == *machine, cx);
         // Once dropped: a save while a session is open keeps its message.
         for id in &moved {
-            self.forget_unsent(id);
+            self.unsent.kept.remove_message(id);
         }
         for (_, kept) in untaken.into_iter().filter(|(id, _)| !moved.contains(id)) {
             self.list_kept(kept, window, cx);

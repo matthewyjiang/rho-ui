@@ -41,7 +41,7 @@ use serde_json::Value;
 
 pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
-pub(crate) use host::{Left, Surfaces};
+pub(crate) use host::{Left, Surfaces, Unkept};
 use media::Embedded;
 
 use crate::pictures::{PictureRead, Pictures};

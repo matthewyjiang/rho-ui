@@ -328,17 +328,15 @@ impl Builder<'_> {
             }
             _ => None,
         };
-        let mut sends = Vec::new();
-        if let Some(Action::Event(event)) = &action {
-            for expr in iter::once(&event.context).chain(&event.user_message) {
-                bindings(expr, &target.scope, &mut sends);
-            }
+        let mut places = Vec::new();
+        if let Some(action) = &action {
+            sends(action, &target.scope, &mut places);
         }
         Node::Button(Button {
             accessible_name: accessible_name(resolved, &label),
             target,
             label,
-            sends,
+            sends: places,
             variant: properties.choice_or_default("variant"),
             sends_input: action
                 .as_ref()
@@ -506,6 +504,16 @@ impl Builder<'_> {
             return None;
         };
         place(path, &target.scope)
+    }
+}
+
+/// Adds to `found` the places in the data model that the context and message
+/// of the event `action` sends are bound to in `scope`.
+pub(super) fn sends(action: &Action, scope: &Scope, found: &mut Vec<Pointer>) {
+    if let Action::Event(event) = action {
+        for expr in iter::once(&event.context).chain(&event.user_message) {
+            bindings(expr, scope, found);
+        }
     }
 }
 

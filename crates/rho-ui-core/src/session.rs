@@ -28,7 +28,7 @@ mod output;
 mod switch;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -60,7 +60,7 @@ use crate::{
     prompt::{Attachment, Image, Prompt},
     runtime::Engine,
     streamed_reply::{MissingReply, StreamedReply},
-    surface::{PlacedSurface, SurfaceRef},
+    surface::{PlacedSurface, Sent, SurfaceRef},
     tool_card::ToolCard,
     tool_diff,
     turn_clock::TurnInstant,
@@ -1320,6 +1320,10 @@ pub struct Session {
     /// The surfaces placed since [`Self::take_placed_surfaces`], with
     /// their messages.
     placed_surfaces: Vec<PlacedSurface>,
+    /// The surfaces shown since a replay cut short by a window: the daemon
+    /// sends any other whole with the first call that shows it. `None` after
+    /// any other replay.
+    shown_since_cut: Option<HashSet<String>>,
     /// The newest saved entry before the ones shown, from a reset that
     /// opened with only the newest: see [`Self::prepend_history`].
     earlier: Option<Earlier>,
@@ -1452,6 +1456,7 @@ impl Session {
             seq: Seq(0),
             saved: None,
             placed_surfaces: Vec::new(),
+            shown_since_cut: None,
             fetched: output::Fetched::new(),
             split: history::SplitCalls::default(),
             earlier: None,
@@ -1476,11 +1481,13 @@ impl Session {
     pub fn attached(&mut self, attached: Attached) -> Continuity {
         let answer = *attached.answer;
         let followed = self.stream.is_some();
+        self.shown_since_cut = None;
         let rewind = match answer.start() {
             ReplayStart::Tail => None,
             ReplayStart::AfterEntry(entry) => Some(self.saved_through(entry)),
             ReplayStart::Reset { earlier } => {
                 self.earlier = earlier.cloned().map(Earlier::new);
+                self.shown_since_cut = self.earlier.is_some().then(HashSet::new);
                 Some(Mark::start())
             }
         };
@@ -3148,6 +3155,8 @@ impl Session {
         if placed {
             return;
         }
+        let first =
+            (self.shown_since_cut.as_mut()).is_some_and(|shown| shown.insert(surface.clone()));
         let shown = SurfaceRef {
             call: call.to_owned(),
             surface,
@@ -3155,6 +3164,11 @@ impl Session {
         self.placed_surfaces.push(PlacedSurface {
             shown: shown.clone(),
             messages,
+            sent: if first && matches!(self.sync, Sync::Live) {
+                Sent::MaybeWhole
+            } else {
+                Sent::AsCalled
+            },
         });
         self.entries.push(Entry::Surface(shown));
     }

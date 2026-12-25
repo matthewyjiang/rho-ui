@@ -164,7 +164,7 @@ use crate::{
     settings::Settings,
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
-    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces},
+    surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
     title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Feed, Handlers, HandoffRetry, ItemContent,
@@ -3114,7 +3114,7 @@ impl SessionView {
                 action,
                 carries,
             } => {
-                let acted = self.surfaces.act(&surface, target, action, *carries);
+                let (acted, unkept) = self.surfaces.act(&surface, target, action, *carries);
                 if let Some(error) = acted.error {
                     self.error = Some(format!("Couldn't run the form's action: {error}"));
                 }
@@ -3123,7 +3123,13 @@ impl SessionView {
                     if matches!(carries, Carries::Input) && !self.awaiting_join() {
                         secret_over(cx);
                     }
-                    self.send_surface_action(action, target, panel.downgrade(), window, cx);
+                    self.send_surface_action(
+                        action,
+                        (target, unkept),
+                        panel.downgrade(),
+                        window,
+                        cx,
+                    );
                 }
                 for url in acted.open {
                     self.open_url(url, cx);
@@ -3141,21 +3147,22 @@ impl SessionView {
         }
     }
 
-    /// Sends `action` to the session. A session that no longer has the
+    /// Sends `action`, of the button `target`, to the session. It took
+    /// `unkept` along. A session that no longer has the
     /// surface refuses it: unless a later call showed the surface since,
     /// it then says it is out of date, with what the daemon said, and
     /// takes no more.
     fn send_surface_action(
         &mut self,
         action: SurfaceAction,
-        target: &SurfaceTarget,
+        (target, unkept): (&SurfaceTarget, Unkept),
         panel: WeakEntity<SurfacePanel>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         if self.awaiting_join() {
             self.surfaces.finished(&self.session, cx);
-            self.surfaces.unsent(&action);
+            self.surfaces.failed(&action, unkept);
             self.error =
                 Some("Select this session in the sidebar before submitting the form.".into());
             return;
@@ -3176,13 +3183,13 @@ impl SessionView {
                 this.surfaces.finished(&this.session, cx);
                 let _ = panel.update(cx, |_, cx| cx.notify());
                 match sent {
-                    Ok(()) => (),
+                    Ok(()) => this.surfaces.taken(&action),
                     Err(SurfaceActionError::Stale(said)) => {
                         this.surfaces.mark_stale(&action, said);
                         this.surfaces.redraw(window, cx);
                     }
                     Err(SurfaceActionError::Failed(error)) => {
-                        this.surfaces.unsent(&action);
+                        this.surfaces.failed(&action, unkept);
                         this.error = Some(format!("Couldn't send the form's action: {error}"));
                     }
                 }
