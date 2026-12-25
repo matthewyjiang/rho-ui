@@ -244,6 +244,10 @@ impl Unsent {
             .retain(|(of, _), kept| of != surface || !gone(kept));
     }
 
+    pub(super) fn forget_at(&mut self, surface: &str, place: &Pointer) {
+        self.forget(surface, |kept| kept.entered.place == *place);
+    }
+
     pub(super) fn forget_all(&mut self, surface: &str) {
         self.forget(surface, |_| true);
     }

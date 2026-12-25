@@ -357,10 +357,14 @@ impl SurfaceStore {
         };
         self.unsent.forget_rewritten(surface, &agent, shown.data());
         // One value can bring up the control of another, or more of its
-        // choices. Each round writes one. None undoes another's: no value is for
-        // a part of another's, and controls that share a place show the same.
-        let rounds = self.unsent.all().count();
-        for _ in 0..=rounds {
+        // choices, so this goes on until none is missing. Each round writes
+        // one, or drops one that can't stay: the data refuses it, or its writes
+        // never settle, as with two whose places overlap. Else only the first
+        // write of each value changes which controls there are, so none is
+        // written more than once after each of those and once before.
+        let most = self.unsent.all().count() + 1;
+        let mut writes: HashMap<Pointer, usize> = HashMap::new();
+        loop {
             let controls = tree.as_ref().and_then(Controls::read);
             let (Some(controls), Some(shown)) = (controls, processors.drawn.surface_mut(surface))
             else {
@@ -368,12 +372,16 @@ impl SurfaceStore {
                 return;
             };
             let missing = (self.unsent).missing(surface, &controls, &agent, shown.data());
-            let written =
-                missing.is_some_and(|(place, value)| shown.set_data(&place, value).is_ok());
-            if !written {
+            let Some((place, value)) = missing else {
                 self.unsent.settle(surface, &controls, &agent);
                 return;
+            };
+            let before = writes.entry(place.clone()).or_default();
+            if *before == most || shown.set_data(&place, value).is_err() {
+                self.unsent.forget_at(surface, &place);
+                continue;
             }
+            *before += 1;
             self.changed.insert(surface.to_owned());
             tree = build::build(&processors.drawn, surface);
         }
