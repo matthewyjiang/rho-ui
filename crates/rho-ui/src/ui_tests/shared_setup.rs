@@ -182,15 +182,15 @@ fn machines_are_compared_then_sync_then_stop() {
     ui.wait_until("the machines compared", |window, _, _| {
         tick(window, "sync-machine-node0") == (Some(true), true)
             && tick(window, "sync-machine-lab-gpu") == (Some(false), true)
-    });
-    ui.act(|window, _| {
-        for (gone, says) in [
-            ("sync-machine-old-nuc", "old-nuc, Rho update required"),
-            ("sync-machine-mac", "mac, Asleep"),
-        ] {
-            assert_eq!(tick(window, gone), (Some(false), false), "{gone}");
-            assert_eq!(label_of(window, gone).as_deref(), Some(says));
-        }
+            && [
+                ("sync-machine-old-nuc", "old-nuc, Rho update required"),
+                ("sync-machine-mac", "mac, Asleep"),
+            ]
+            .into_iter()
+            .all(|(gone, says)| {
+                tick(window, gone) == (Some(false), false)
+                    && label_of(window, gone).as_deref() == Some(says)
+            })
     });
     ui.settle();
     shots(&mut ui, "compare");
@@ -376,8 +376,10 @@ fn lose_node0_during_the_stop(name: &'static str) -> (Harness, FakeDaemon) {
     node0.pass_settings_to(&local);
     let mut ui = open(name, local, &[("node0", Some(&node0))]);
     open_experimental(&mut ui);
-    ui.wait_until("both syncing", |window, _, _| {
+    // One names the other, but only a machine that was read is asked to stop.
+    ui.wait_until("both read", |window, cx, _| {
         label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+            && all_read(cx)
     });
     node0.hold(Answers::SharedStops);
     ui.click("experimental-sync");
@@ -497,9 +499,10 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     let others = [("node0", Some(&node0)), ("lab-gpu", Some(&lab))];
     let mut ui = open("shared-setup-again", local, &others);
     open_experimental(&mut ui);
-    ui.wait_until("all three", |window, _, _| {
+    ui.wait_until("all three read", |window, cx, _| {
         label_of(window, "sync-settings-status").as_deref()
             == Some("Synced: workstation, node0, lab-gpu")
+            && all_read(cx)
     });
     lab.stop();
     ui.wait_until("lab-gpu stopped", |_, cx, app| {
@@ -535,15 +538,8 @@ fn a_machine_stopped_in_its_sleep_is_not_in_the_next_setup() {
     let says = format!("These machines are already in Bypass. {BYPASS_ALLOWS}");
     assert_eq!(ui.label("sync-bypass"), Some(says));
     ui.click("sync-settings-confirm");
-    ui.wait_until("the machines synced again", |window, _, _| {
-        is_visible(window, "sync-settings-status")
-    });
-    ui.settle();
-    ui.act(|window, _| {
-        assert_eq!(
-            label_of(window, "sync-settings-status").as_deref(),
-            Some("Synced: workstation, node0")
-        );
+    ui.wait_until("the two synced again", |window, _, _| {
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
     });
 }
 
@@ -588,7 +584,8 @@ fn machines_another_app_set_up_show_the_switch_on() {
     ui.settle();
     ui.click("sync-settings-confirm");
     ui.wait_until("the machines synced", |window, _, _| {
-        is_usable(window, "sync-settings-restore")
+        label_of(window, "sync-settings-status").as_deref() == Some("Synced: workstation, node0")
+            && is_usable(window, "sync-settings-restore")
     });
 
     ui.cx.update(|cx| {
@@ -630,6 +627,16 @@ fn machines_another_app_set_up_show_the_switch_on() {
         setting(&node0, COMPACT_THRESHOLD),
         Some(SettingValue::Integer(60))
     );
+}
+
+/// Whether every machine has said if it syncs, or can't, once Settings has
+/// opened.
+pub(super) fn all_read(cx: &App) -> bool {
+    SharedSetup::opened(cx).is_some_and(|setup| {
+        let overview = setup.overview(cx);
+        let mut machines = overview.machines().iter();
+        machines.all(|machine| machine.reach != Reach::Loading)
+    })
 }
 
 /// Whether restoring may turn Bypass on, once Settings has opened: also while
@@ -798,8 +805,10 @@ fn a_restore_warns_of_bypass_while_the_mode_is_changing() {
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Rho");
     let plan = "setting-behavior.permission_mode-plan";
-    ui.wait_until("the mode of all machines", |window, _, _| {
-        is_visible(window, "setting-behavior.permission_mode-menu") && is_usable(window, plan)
+    ui.wait_until("the mode of all machines", |window, cx, _| {
+        is_visible(window, "setting-behavior.permission_mode-menu")
+            && is_usable(window, plan)
+            && may_restore_bypass(cx) == Some(false)
     });
     for fake in [ui.fake(), &node0] {
         fake.hold(Answers::SharedWrites);
