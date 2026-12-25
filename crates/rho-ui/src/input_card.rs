@@ -1283,6 +1283,7 @@ impl Render for InputCard {
                     .on_click(cx.listener(|this, _, window, cx| this.save_secret(window, cx)));
                 let decline = self.buttons(std::slice::from_ref(decline), Emphasis::None, cx);
                 let row = h_flex()
+                    .flex_wrap()
                     .gap(space::SIBLING)
                     .child(
                         div().flex_1().min_w(rems(TEXT_BOX_MIN_REMS)).child(
