@@ -153,6 +153,7 @@ fn a_request_that_takes_the_keyboard_is_opened_for_it() {
 /// the keyboard.
 #[track_caller]
 fn assert_opened(ui: &mut Harness, what: &str, field: Option<&'static str>) {
+    ui.wait_until(what, |window, _, _| is_visible(window, "questions-toggle"));
     ui.settle();
     ui.act(|window, cx| {
         // The button's label tells the request's shape.
@@ -189,6 +190,7 @@ fn a_requests_box_is_in_view_while_typed_in() {
 
 #[track_caller]
 fn assert_in_view(ui: &mut Harness, field: &'static str) {
+    ui.wait_until(field, |window, _, _| window.try_find(field).is_some());
     ui.settle();
     ui.shot("typing");
     let (at, middle) = (ui.bounds_of(field), ui.bounds_of("input-card-body"));
