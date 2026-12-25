@@ -25,7 +25,7 @@ use gpui_kit::{
 use rho_ui_core::{ListedTrigger, TriggerTarget};
 
 use super::{
-    controls::delete_menu, machine_picker, outdated_item, unreachable_item, value, Destination,
+    controls::delete_menu, machine_picker, outdated_item, unreachable_section, value, Destination,
     Section, SettingsView, Tone,
 };
 use crate::{
@@ -117,8 +117,8 @@ impl SettingsView {
             &machine,
             cx.entity().downgrade(),
         ));
-        if let Some(status) = unreachable_item(machines, &machine) {
-            return page.group(Section::new().item(status));
+        if let Some(status) = unreachable_section(machines, &machine) {
+            return page.group(status);
         }
         let fields = &self.triggers;
         let state = fields.triggers.read(cx);
@@ -126,7 +126,7 @@ impl SettingsView {
             Section::new().item(SettingItem::new("Status", value(text, Tone::Muted)))
         };
         page.group(match state.listing(&machine) {
-            Some(Listing::Reading) | None => said("Loading…".to_owned()),
+            Some(Listing::Reading) | None => said("Loading…".to_owned()).while_reading(true),
             Some(Listing::Failed(why)) => said(format!("Couldn't read: {why}")),
             Some(Listing::TooOld) => {
                 let on = pull_requests::on(&machine);

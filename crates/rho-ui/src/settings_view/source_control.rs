@@ -37,7 +37,7 @@ use rho_ui_core::{
 };
 
 use super::{
-    described, machine_picker, outdated_item, status_mark, unreachable_item, value, Mark,
+    described, machine_picker, outdated_item, status_mark, unreachable_section, value, Mark,
     SettingsView, Tone,
 };
 use crate::{
@@ -113,8 +113,8 @@ impl SettingsView {
         let machines = self.machine_list.read(cx);
         let page = Destination::new("Source control", Lucide::GitBranch);
         let scope = machine_picker(machines, &machine, view);
-        if let Some(status) = unreachable_item(machines, &machine) {
-            return page.tools(scope).group(Section::new().item(status));
+        if let Some(status) = unreachable_section(machines, &machine) {
+            return page.tools(scope).group(status);
         }
         let forges = self.source_control.forges.read(cx);
         if forges.too_old(&machine, cx) {
@@ -137,7 +137,7 @@ impl SettingsView {
                 (page.group(why), None)
             }
             Some(Listing::Older { .. }) | None => {
-                return page.group(status("Checking…".to_owned()));
+                return page.group(status("Checking…".to_owned()).while_reading(true));
             }
         };
         let (page, entries) = match forges.entries(&machine) {

@@ -405,6 +405,35 @@ fn open_agent_numbers(name: &'static str) -> Harness {
     ui
 }
 
+/// A search typed before a slow machine's settings are read stays on the
+/// Rho page, which then shows its matches, though a later page has some at
+/// once.
+#[test]
+fn a_search_typed_before_the_settings_are_read_keeps_its_page() {
+    let fake = FakeDaemon::start(Script::default());
+    keep(&fake, &["s1", "old"]);
+    fake.hold(Answers::ConfigReads);
+    let target = fake.target();
+    let mut ui = Harness::open("settings-early", target, Some(fake), Projects::default());
+    open_settings(&mut ui);
+    // Plugins, whose paths hold "agents", is read already.
+    open_settings_page(&mut ui, "Plugins");
+    ui.wait_until("the plugins", |window, _, _| {
+        window.try_find_by_label("fmt: Loaded").is_some()
+    });
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("agent", cx));
+    ui.settle();
+    ui.shot("reading");
+
+    ui.fake().release(Answers::ConfigReads);
+    ui.wait_until("the page's own match", |window, _, _| {
+        window.try_find_by_label("Concurrent agents").is_some()
+    });
+    shots(&mut ui, "read");
+}
+
 /// A number of one's own goes back to automatic from beside its box. Each
 /// box follows what the other's change has Rho make of it, with the page
 /// open, and only a number the file sets has something to reset.

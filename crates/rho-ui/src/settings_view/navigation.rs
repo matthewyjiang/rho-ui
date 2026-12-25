@@ -25,6 +25,8 @@ pub(super) struct Section {
     items: Vec<SettingItem>,
     /// What the search finds it by in place of its page's title.
     subject: Option<&'static str>,
+    /// Whether it stands in for what is still being read.
+    is_reading: bool,
 }
 
 impl Section {
@@ -34,15 +36,26 @@ impl Section {
             icon: None,
             items: Vec::new(),
             subject: None,
+            is_reading: false,
         }
+    }
+
+    /// Says with `item` that the page's contents are still being read. A
+    /// search can't tell yet whether they match, so it stays on the page.
+    pub(super) fn reading(item: SettingItem) -> Self {
+        Self::new().item(item).while_reading(true)
+    }
+
+    /// [`Self::reading`], if `is_reading`.
+    pub(super) fn while_reading(mut self, is_reading: bool) -> Self {
+        self.is_reading = is_reading;
+        self
     }
 
     pub(super) fn named(title: impl Into<SharedString>) -> Self {
         Self {
             title: Some(title.into()),
-            icon: None,
-            items: Vec::new(),
-            subject: None,
+            ..Self::new()
         }
     }
 
@@ -64,12 +77,17 @@ impl Section {
         front: Front,
         page: &'static str,
         scope: &[&'static str],
+        search: Option<&SharedString>,
     ) -> SettingGroup {
+        // Kit leaves a page without a match for good, so what is being read
+        // matches any search until it is there.
+        let search = search.filter(|_| self.is_reading);
         // Scope lives outside Kit's search surface now. A search for a
         // target should still lead to the settings it controls.
         for item in &mut self.items {
             let (SettingItem::Item { keywords, .. } | SettingItem::Element { keywords, .. }) = item;
             keywords.extend(scope.iter().copied().map(SharedString::from));
+            keywords.extend(search.cloned());
         }
         let title = self.title;
         let heading = title.map(|title| heading(title, self.icon, &self.items));
@@ -165,7 +183,14 @@ impl Destination {
         self
     }
 
-    pub(super) fn finish(self, front: Front, panel: &Entity<SettingsState>) -> SettingPage {
+    /// The page as Kit draws it. `search` is what is typed in the search,
+    /// for the selected page alone, which stays selected while it is read.
+    pub(super) fn finish(
+        self,
+        front: Front,
+        panel: &Entity<SettingsState>,
+        search: Option<&SharedString>,
+    ) -> SettingPage {
         let mut page = front.page(self.page);
         let below = self.tools.is_some() && front == Front::Page;
         if below {
@@ -176,7 +201,7 @@ impl Destination {
             if let Some(title) = &section.title {
                 links.push((index, title.clone()));
             }
-            page = page.group(section.into_group(front, self.name, self.scope));
+            page = page.group(section.into_group(front, self.name, self.scope, search));
         }
         let panel = panel.clone();
         page.title_suffix(move |window, cx| {

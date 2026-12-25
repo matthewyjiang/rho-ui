@@ -108,6 +108,11 @@ impl SettingsView {
 }
 
 impl Quota {
+    /// Whether its first answer is on its way, until when it has no section.
+    pub(super) fn is_first_read(&self) -> bool {
+        self.reading.is_none() && self.task.is_some()
+    }
+
     pub(super) fn section(&self, view: &WeakEntity<SettingsView>) -> Option<Section> {
         let section = Section::named("CLIProxyAPI quota");
         if self.failed {
