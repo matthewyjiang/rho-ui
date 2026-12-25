@@ -2925,6 +2925,8 @@ impl SettingsService for Fake {
     }
 
     async fn shared_start(&self, _: SharedStartParams) -> Result<SharedSetup, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedStarts).arrive();
+        hold::released(wait).await?;
         self.lock().shared_start()
     }
 

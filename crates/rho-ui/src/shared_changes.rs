@@ -366,7 +366,8 @@ impl SharedChanges {
     /// syncs, so that a change to it could be an override unawares.
     pub(crate) fn is_reading(&self, machine: &MachineId, cx: &App) -> bool {
         let loading = |machine: &Machine| matches!(machine.reach, Reach::Loading);
-        SharedSetup::shows_on(&self.overview, cx) && self.machine(machine).is_some_and(loading)
+        self.setup.read(cx).shows_on(&self.overview, cx)
+            && self.machine(machine).is_some_and(loading)
     }
 
     /// Whether `machine` has answered if it syncs, or can't.
@@ -419,7 +420,7 @@ impl SharedChanges {
     /// could be an override unawares.
     pub(crate) fn unreadable(&self, machine: &MachineId, cx: &App) -> Option<&str> {
         let known = self.machine(machine)?;
-        let may_sync = SharedSetup::shows_on(&self.overview, cx);
+        let may_sync = self.setup.read(cx).shows_on(&self.overview, cx);
         match &known.reach {
             Reach::Unreadable(why) if may_sync => Some(why),
             _ => None,

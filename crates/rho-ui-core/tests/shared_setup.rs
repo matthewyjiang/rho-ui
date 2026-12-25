@@ -8,8 +8,8 @@ use rho_ui_core::{
     },
     shared_setup::{
         sync, use_on, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges, Left,
-        Machine, Moved, NotSynced, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped,
-        Trouble, Wanted,
+        Machine, Moved, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped, Trouble,
+        Wanted, WhyNot,
     },
     Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
@@ -366,7 +366,8 @@ fn a_change_after_the_question_is_asked_about_again() {
                 None => second.break_file_on_start(),
             }
             let synced = sync(&fleet.machines, &fleet.daemons, &agreed).await;
-            assert_eq!(synced, Err(NotSynced::Changed), "{answer:?}, {now:?}");
+            let why = synced.map_err(|not| not.why);
+            assert_eq!(why, Err(WhyNot::Changed), "{answer:?}, {now:?}");
             assert!(!first.shares_settings() && !second.shares_settings());
             assert_eq!(
                 second.agent_setting(COMPACT_THRESHOLD),

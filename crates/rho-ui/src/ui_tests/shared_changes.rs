@@ -317,6 +317,39 @@ fn a_change_for_all_is_pending_on_a_machine_that_is_away() {
     assert!(!later.contains("Compact threshold"), "{asked}");
 }
 
+/// A machine that hangs keeps nobody from a change for all: the question
+/// names it, and it hears of the change from the others. What that allows
+/// there waits for a person all the same.
+#[test]
+fn a_change_for_all_reaches_an_unread_machine_through_the_others() {
+    let (local, node0) = two_that_sync();
+    node0.pass_settings_to(&local);
+    node0.hold(Answers::SharedReads);
+    let mut ui = open("shared-hangs", local, &[("node0", Some(&node0))]);
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.wait_until("the settings of all machines", |window, _, _| {
+        is_visible(window, MODE_MENU) && is_visible(window, "rho-settings-notes")
+    });
+    ui.settle();
+    ui.click(BYPASS);
+    let asked = question(&mut ui);
+    let names = "node0 can't be read now. It may also get this.";
+    assert!(asked.contains(names), "{asked}");
+    shots(&mut ui, "ask");
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
+    ui.fake().pass_settings_to(&node0);
+    node0.release(Answers::SharedReads);
+    ui.wait_until("the change waits", |window, _, _| is_usable(window, REVIEW));
+    assert_eq!(
+        node0.agent_setting(PERMISSION_MODE),
+        Some(mode("supervised"))
+    );
+}
+
 /// A machine that joined with another value is a question, not an override,
 /// until a person has it keep that value. Until then no one value is on
 /// screen, so an override that goes to a looser one asks first.

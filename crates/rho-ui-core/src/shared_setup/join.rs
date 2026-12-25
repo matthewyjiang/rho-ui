@@ -13,9 +13,19 @@ use super::{
 };
 use crate::{Daemon, DaemonError, MachineId};
 
-/// Why machines didn't start to sync. No setting has changed then.
+/// Machines didn't start to sync. No setting has changed then.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NotSynced {
+pub struct NotSynced {
+    /// Why.
+    pub why: WhyNot,
+    /// Whether any was asked to start. It was stopped again, but may sync if
+    /// it didn't answer.
+    pub asked: bool,
+}
+
+/// Why machines didn't start to sync.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WhyNot {
     /// What the person agreed to isn't what holds now: compare again.
     Changed,
     /// This machine couldn't be asked.
@@ -55,14 +65,16 @@ pub async fn sync(
     daemons: &Daemons,
     agreed: &Comparison,
 ) -> Result<Vec<Unfinished>, NotSynced> {
-    let before = read(machines, daemons, agreed).await?;
-    let started = start(&before, daemons).await?;
+    let before = read(machines, daemons, agreed).await;
+    let before = before.map_err(|why| NotSynced { why, asked: false })?;
+    let undone = |why| NotSynced { why, asked: true };
+    let started = start(&before, daemons).await.map_err(undone)?;
     // With the names they sync under, which every change needs.
     match read(machines, daemons, agreed).await {
         Ok(now) => Ok(settle_all(&now, daemons, agreed).await),
         Err(why) => {
             stop(started).await;
-            Err(why)
+            Err(undone(why))
         }
     }
 }
@@ -72,16 +84,16 @@ async fn read(
     machines: &[(MachineId, String)],
     daemons: &Daemons,
     agreed: &Comparison,
-) -> Result<Overview, NotSynced> {
+) -> Result<Overview, WhyNot> {
     let read = machines.iter().map(|(id, name)| async move {
-        let failed = |error| NotSynced::Failed {
+        let failed = |error| WhyNot::Failed {
             machine: id.clone(),
             error,
         };
         let daemon = daemons.get(id).ok_or_else(|| failed(DaemonError::Closed))?;
         let reading = daemon.shared_setup().await.map_err(failed)?;
         if reading.trouble().is_some() {
-            return Err(NotSynced::Changed);
+            return Err(WhyNot::Changed);
         }
         Ok(Machine {
             id: id.clone(),
@@ -97,7 +109,7 @@ async fn read(
     if comparison == *agreed {
         Ok(overview)
     } else {
-        Err(NotSynced::Changed)
+        Err(WhyNot::Changed)
     }
 }
 
@@ -106,7 +118,7 @@ async fn read(
 async fn start<'a>(
     overview: &Overview,
     daemons: &'a Daemons,
-) -> Result<Vec<(&'a Daemon, SharedWriter)>, NotSynced> {
+) -> Result<Vec<(&'a Daemon, SharedWriter)>, WhyNot> {
     let joining = overview.machines().iter().filter_map(|machine| {
         let syncs = machine.reach.reading()?.is_syncing();
         let daemon = daemons.get(&machine.id)?;
@@ -122,7 +134,7 @@ async fn start<'a>(
         match writer {
             Ok(writer) => started.push((daemon, writer)),
             Err(error) => {
-                failed.get_or_insert_with(|| NotSynced::Failed {
+                failed.get_or_insert_with(|| WhyNot::Failed {
                     machine: machine.clone(),
                     error,
                 });

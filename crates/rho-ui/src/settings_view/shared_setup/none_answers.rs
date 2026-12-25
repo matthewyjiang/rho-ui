@@ -1,5 +1,5 @@
-//! What the Experimental page says while machines sync and none of them
-//! answers.
+//! What the Experimental page says when machines can't be stopped or
+//! restored because some of them don't answer.
 
 use gpui_kit::component::{notification::NotificationType, WindowExt as _};
 use gpui_kit::{App, SharedString, Window};
@@ -128,7 +128,14 @@ impl Away {
     }
 }
 
-/// Says `why` the switch can't stop them, in place of what it said before.
+/// Why nothing can be stopped or restored while the machines `names` are
+/// still to say whether they sync; `None` if none is.
+pub(super) fn unread(names: &[SharedString]) -> Option<SharedString> {
+    let away = NoneAnswers(vec![(Away::Unread(None), names.to_vec())]);
+    (!names.is_empty()).then(|| away.why())
+}
+
+/// Says `why` they can't be stopped or restored now, in place of what it said before.
 pub(super) fn tell(why: &SharedString, window: &mut Window, cx: &mut App) {
     let notice = closed_by_tap(NotificationType::Info, why.clone(), None, |_, _| None);
     window.push_notification(notice.id::<NoneAnswers>(), cx);
