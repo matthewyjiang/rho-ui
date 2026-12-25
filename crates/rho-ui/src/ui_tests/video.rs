@@ -409,7 +409,8 @@ fn video_on_a_bridge() {
     let bridge = FakeBridge::set_up(&remote, token);
     let id = MachineId::remote("studio");
     let keys = Keychain::memory();
-    keys.set(&id.token_account(), token).unwrap();
+    keys.keep_token(&id.token_account(&bridge.address()), token)
+        .unwrap();
     let mut settings = Settings::default();
     settings.machines = vec![RemoteMachine::bridge(id, bridge.address(), Vec::new())];
     let mut ui = Harness::open_with(

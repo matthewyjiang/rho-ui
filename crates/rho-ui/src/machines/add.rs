@@ -8,7 +8,7 @@ use futures::{channel::oneshot, lock::Mutex};
 use gpui_kit::{App, Global, Task};
 use rho_ui_core::{BridgeToken, DaemonId, KeychainError};
 
-use super::{KnownDaemons, MachineId, RemoteMachine};
+use super::{token, KnownDaemons, MachineId, Reach, RemoteMachine};
 use crate::settings::{update, Settings};
 
 #[derive(Default)]
@@ -91,48 +91,35 @@ impl Verified {
 
     async fn commit(mut self, cx: &mut gpui_kit::AsyncApp) -> Result<MachineId, AddError> {
         let id = self.machine.id();
-        let credential = self.token.take();
-        if let Some(token) = &credential {
+        // Only a bridge's machine has a token.
+        let kept = match (self.token.take(), &self.machine.reach) {
+            (Some(token), Reach::Bridge { address, .. }) => Some((token, address.clone())),
+            _ => None,
+        };
+        if let Some((token, address)) = &kept {
             let keep = cx
                 .update(|cx| {
                     self.available(cx)
-                        .then(|| super::keep_token(&id, token.secret().to_owned(), cx))
+                        .then(|| token::keep(&id, address, token.secret().to_owned(), cx))
                 })
                 .ok_or(AddError::Duplicate)?;
             keep.await.map_err(AddError::Keychain)?;
         }
         let saved = cx.update(|cx| {
-            if !self.available(cx) {
-                return false;
+            // An existing machine's first hello can reveal a duplicate while
+            // the keychain is open.
+            let available = self.available(cx);
+            if available {
+                update(cx, |settings| settings.machines.push(self.machine));
+                KnownDaemons::set(&id, self.daemon.as_ref(), cx);
             }
-            update(cx, |settings| settings.machines.push(self.machine));
-            KnownDaemons::set(&id, self.daemon.as_ref(), cx);
-            true
+            if let Some((_, address)) = kept.as_ref().filter(|_| !available) {
+                token::discard(&id, address, cx);
+            }
+            available
         });
         if saved {
             return Ok(id);
-        }
-        // An existing machine's first hello can reveal a duplicate while
-        // the keychain is open. Never delete another owner's token.
-        #[cfg(not(target_family = "wasm"))]
-        if let Some(token) = credential {
-            let cleanup = cx.update(|cx| {
-                let account = id.token_account();
-                cx.global::<Settings>()
-                    .machine(id.as_str())
-                    .is_none()
-                    .then(|| {
-                        super::AppKeychain::run(cx, move |keys| {
-                            if keys.get(&account)?.as_deref() == Some(token.secret()) {
-                                keys.delete(&account)?;
-                            }
-                            Ok(())
-                        })
-                    })
-            });
-            if let Some(cleanup) = cleanup {
-                cleanup.await.map_err(AddError::Keychain)?;
-            }
         }
         Err(AddError::Duplicate)
     }

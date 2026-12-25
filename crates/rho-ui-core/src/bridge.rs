@@ -114,7 +114,7 @@ impl BridgeAddress {
 /// checks.
 impl From<BridgeUrl> for BridgeAddress {
     fn from(url: BridgeUrl) -> Self {
-        Self(Url::parse(url.as_str()).expect("rho's BridgeUrl is a URL"))
+        Self::parse(url.as_str()).expect("rho's BridgeUrl is a bridge's address")
     }
 }
 
@@ -460,14 +460,14 @@ mod native {
     #[cfg(lan_trust)]
     use super::{lan, LocalNetwork};
     use super::{BridgeAddress, BridgeRefusal, BridgeToken, CertificateProblem, Network};
-    #[cfg(keychain)]
-    use crate::keychain::Keychain;
     use crate::{
         connection::CONNECT_TIMEOUT,
         daemon::{handshake, DaemonError, Machine, Reach, MACHINE_DEADLINE},
         exec,
         heartbeat::{self, Beating, Clock, Monitored, Pulse},
     };
+    #[cfg(keychain)]
+    use crate::{Keychain, MachineId, TokenAccount};
 
     /// Where a bridge is, and what may carry a secret there: which private
     /// networks `ws://` may cross, and for tests, which certificate
@@ -544,27 +544,22 @@ mod native {
         /// The keychain keeps it, as `account`, and is read as each
         /// connection opens.
         #[cfg(keychain)]
-        Kept { keychain: Keychain, account: String },
+        Kept {
+            keychain: Keychain,
+            account: TokenAccount,
+        },
         /// The app keeps it, and handed it in.
         Given(BridgeToken),
     }
 
     impl BridgeTarget {
-        /// The bridge `route` leads to, whose token `keychain` keeps as
-        /// `account`.
+        /// The bridge of the machine `id`, which `route` leads to, with the
+        /// token `keychain` keeps for it there.
         #[cfg(keychain)]
-        pub fn new(
-            route: impl Into<BridgeRoute>,
-            account: impl Into<String>,
-            keychain: Keychain,
-        ) -> Self {
-            Self::taking(
-                route.into(),
-                Token::Kept {
-                    keychain,
-                    account: account.into(),
-                },
-            )
+        pub fn new(route: impl Into<BridgeRoute>, id: &MachineId, keychain: Keychain) -> Self {
+            let route = route.into();
+            let account = id.token_account(&route.address);
+            Self::taking(route, Token::Kept { keychain, account })
         }
 
         /// The bridge `route` leads to, which takes `token`: for an app
@@ -721,7 +716,7 @@ mod native {
             #[cfg(keychain)]
             Token::Kept { keychain, account } => {
                 let (keychain, account) = (keychain.clone(), account.clone());
-                let read = tokio::task::spawn_blocking(move || keychain.get(&account))
+                let read = tokio::task::spawn_blocking(move || keychain.token(&account))
                     .await
                     .map_err(|error| {
                         DaemonError::Unreachable(format!("the keychain failed: {error}"))
