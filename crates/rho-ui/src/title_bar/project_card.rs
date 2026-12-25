@@ -1,5 +1,6 @@
 //! The card of the title bar's projects: each one's branch, where the
-//! session works on it, and its repository's web page.
+//! session works on it, and its repository's web page. A folder in no
+//! repository is followed by those it holds, each as a project shows there.
 //!
 //! The pointer resting on the projects shows it. A key
 //! ([`crate::ShowProject`]) and a finger's tap open the same card as a Kit
@@ -37,6 +38,7 @@ use crate::{
     design::{space, CHROME, TOOL},
     desktop::{self, Handed},
     hang_point::HangPoint,
+    in_view::InView,
     machines::MachineTag,
     menus::fit_popover,
     repo::{self, Head},
@@ -84,6 +86,12 @@ pub(crate) struct ProjectCard {
     was_held: bool,
     /// The first button's, which takes the keyboard as the card opens.
     first: FocusHandle,
+    /// Those of the buttons after it.
+    others: Vec<FocusHandle>,
+    /// Where each project is, to scroll to the one whose button has the
+    /// keyboard: the last that did is `at`.
+    projects_in_view: InView<usize>,
+    at: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -154,7 +162,28 @@ impl ProjectCard {
             card: None,
             was_held: false,
             first: cx.focus_handle(),
+            others: Vec::new(),
+            projects_in_view: InView::default(),
+            at: None,
         }
+    }
+
+    /// The handles of the buttons of the projects `with_page`, in their
+    /// order. Scrolls to the one the keyboard came to since the last frame.
+    fn buttons(&mut self, with_page: &[usize], window: &Window, cx: &App) -> Vec<FocusHandle> {
+        while self.others.len() + 1 < with_page.len() {
+            self.others.push(cx.focus_handle());
+        }
+        let handles = std::iter::once(&self.first).chain(&self.others);
+        let handles: Vec<_> = handles.take(with_page.len()).cloned().collect();
+        let mut buttons = with_page.iter().zip(&handles);
+        let at = buttons.find(|(_, handle)| handle.is_focused(window));
+        let at = at.map(|(&ix, _)| ix);
+        if let Some(at) = at.filter(|_| at != self.at) {
+            self.projects_in_view.reveal(&at);
+        }
+        self.at = at;
+        handles
     }
 
     /// Opens the card for the keyboard, or closes it.
@@ -176,6 +205,7 @@ impl ProjectCard {
         self.due = None;
         let was = mem::replace(&mut self.shown, shown);
         if mem::discriminant(&was) != mem::discriminant(&shown) {
+            self.projects_in_view.scroll_to_top();
             cx.notify();
         }
     }
@@ -464,10 +494,14 @@ fn follow_pointer(card: Entity<ProjectCard>) -> impl IntoElement {
 
 impl RenderOnce for Body {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let facts = self.facts.iter().enumerate();
+        let with_page = facts.filter(|(_, facts)| facts.page.is_some());
+        let with_page: Vec<usize> = with_page.map(|(ix, _)| ix).collect();
+        let buttons = (self.card).update(cx, |card, cx| card.buttons(&with_page, window, cx));
+        let mut buttons = buttons.into_iter();
         let card = self.card.read(cx);
         let touch = card.shown == Shown::Held(By::Touch);
-        // Until a project's button takes it.
-        let mut first = Some(card.first.clone());
+        let scroll = card.projects_in_view.scroll.clone();
         let (size, name_height) = if touch {
             (CHROME, NAME_TOUCH_REMS)
         } else {
@@ -483,17 +517,17 @@ impl RenderOnce for Body {
                 let open = facts.page.clone().map(|page| {
                     self.open_button(format!("{id}-open"), facts, page)
                         .with_size(size)
-                        .when_some(first.take(), |button, first| button.track_focus(&first))
+                        .when_some(buttons.next(), |button, handle| button.track_focus(&handle))
                 });
-                v_flex()
+                let project = v_flex()
                     .id(SharedString::from(id.clone()))
                     .test_support()
                     .gap(space::PART)
                     .child(name_line(facts, name_height, open))
                     .children(facts.lines(&id, cx))
                     // One project's machine is a line of its own facts.
-                    .when(!several, |project| project.children(self.machine_line(cx)))
-                    .into_any_element()
+                    .when(!several, |project| project.children(self.machine_line(cx)));
+                card.projects_in_view.note(project, ix).into_any_element()
             })
             .collect();
         let start = self.click.as_ref().filter(|_| touch);
@@ -511,6 +545,7 @@ impl RenderOnce for Body {
                     .id("project-card-projects")
                     .max_h(PROJECTS_MOST)
                     .overflow_y_scroll()
+                    .track_scroll(&scroll)
                     // Room for a button's focus ring, which scrolling clips.
                     .m(-space::PART)
                     .p(space::PART)

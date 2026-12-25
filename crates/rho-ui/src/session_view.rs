@@ -4191,6 +4191,33 @@ impl SessionView {
         added.chain([self.workspace.index()]).collect()
     }
 
+    /// The folder the session itself works in, as one of
+    /// [`Self::folders`].
+    pub(crate) fn folder(&self, cx: &App) -> usize {
+        self.parent()
+            .map_or(self.workspace.index(), |parent| parent.read(cx).folder(cx))
+    }
+
+    /// The repositories the session's folder holds, for the title bar's
+    /// card; none if the bar doesn't name the folder.
+    fn held_repositories<'a>(&self, cx: &'a App) -> Vec<&'a Workspace> {
+        let workspaces = self.workspace.table().read(cx);
+        let folder = self.folder(cx);
+        let projects = self.projects(cx);
+        let own = workspaces.get(folder).place();
+        if projects.first().is_none_or(|first| first.place() != own) {
+            return Vec::new();
+        }
+        let mut held = workspaces.held(folder);
+        // One added to the session as well is named as its project.
+        held.retain(|repo| {
+            projects
+                .iter()
+                .all(|project| project.place() != repo.place())
+        });
+        held
+    }
+
     /// How much of the title bar shows.
     #[cfg(test)]
     pub(crate) fn title_step(&self, cx: &App) -> crate::title_bar::Step {
@@ -4231,6 +4258,7 @@ impl SessionView {
         }
         let machine = self.machines.read(cx).tag(&self.cwd.machine);
         let mut bar = TitleBar::new(&self.projects(cx), self.title(), machine)
+            .holding(&self.held_repositories(cx))
             .runtime(self.session.engine().external());
         let this = cx.entity().downgrade();
         if let Some(back) = self.back(cx) {

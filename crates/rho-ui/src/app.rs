@@ -3846,6 +3846,9 @@ impl RhoApp {
             .and_then(|view| view.read(cx).visible_root(cx));
         if !matches!(&self.pane, Pane::Session(view) if Some(view) == session.as_ref()) {
             self.leave_session(cx);
+            let folder = session.as_ref().map(|view| view.read(cx).folder(cx));
+            self.workspaces
+                .update(cx, |workspaces, cx| workspaces.show(folder, cx));
         }
         let left = std::mem::replace(&mut self.pane, pane);
         self.remember_session(cx);

@@ -12,7 +12,7 @@ fn row(number: u32) -> SharedString {
     format!("pr-github.com/acme/widgets#{number}").into()
 }
 
-fn link(
+pub(super) fn link(
     number: u32,
     title: &str,
     state: PullRequestState,
@@ -25,7 +25,11 @@ fn link(
 }
 
 /// An open PR whose checks passed and that needs no review, `mergeable` so.
-fn passed(number: u32, title: &str, mergeable: PullRequestMergeable) -> LinkedPullRequest {
+pub(super) fn passed(
+    number: u32,
+    title: &str,
+    mergeable: PullRequestMergeable,
+) -> LinkedPullRequest {
     let (state, rollup) = (PullRequestState::Open, PullRequestRollup::Passing);
     let mut link = link(number, title, state, rollup);
     let summary = link.summary.as_mut().expect("read");
@@ -41,14 +45,14 @@ fn unread(number: u32) -> LinkedPullRequest {
     link
 }
 
-fn links(daemon: &FakeDaemon, session: &str, linked: Vec<LinkedPullRequest>) {
+pub(super) fn links(daemon: &FakeDaemon, session: &str, linked: Vec<LinkedPullRequest>) {
     daemon.edit_pull_requests(&session.into(), |set| set.linked = linked);
 }
 
 /// This machine's daemon, the workstation: "lead" runs "orch", whose
 /// workers are "w1", "gone" without a worktree, and "deleted"; and it
 /// started a second lead. The lead's folder lasts as long as `home`.
-fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
+pub(super) fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
     let folder = home.path().join("leads").join("lead");
     std::fs::create_dir_all(&folder).expect("the lead's folder");
     let daemon = FakeDaemon::start(Script::default());
@@ -67,7 +71,7 @@ fn a_lead(home: &tempfile::TempDir) -> FakeDaemon {
     daemon
 }
 
-fn open_panel(ui: &mut Harness, session: &'static str) {
+pub(super) fn open_panel(ui: &mut Harness, session: &'static str) {
     ui.click(session);
     ui.click("show-commands");
     ui.act(|window, cx| window.input("Pull requests", cx));

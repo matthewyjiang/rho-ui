@@ -5,7 +5,7 @@ use gpui_kit::{point, Point};
 use rho_ui_core::{fake_daemon::Pose, GitHead};
 
 use super::*;
-use crate::desktop::Handed;
+use crate::{desktop::Handed, local::test::git};
 
 /// The remote machine of the test that needs one.
 const HOST: &str = "node0";
@@ -412,4 +412,105 @@ fn a_branch_switched_in_a_turn_shows_as_it_ends() {
             .try_find("project-card-0-branch")
             .is_some_and(|line| line.label() == Some("Branch feat/one"))
     });
+}
+
+/// `folder/name`, a repository on `branch` of `acme/<name>`, on the test's
+/// disk, where the daemon looks for the repositories a folder holds.
+fn repository(folder: &Path, name: &str, branch: &str) {
+    let dir = folder.join(name);
+    std::fs::create_dir_all(&dir).expect("a folder");
+    git(&dir, &["init", "-q", "-b", branch]);
+    let origin = format!("https://github.com/acme/{name}.git");
+    git(&dir, &["remote", "add", "origin", &origin]);
+}
+
+/// The names in the card, below the first, sorted: the daemon has the last
+/// used first.
+fn held(ui: &mut Harness) -> Vec<String> {
+    let mut names = Vec::new();
+    ui.act(|window, _| {
+        let at = |ix| SharedString::from(format!("project-card-{ix}-open"));
+        let labels = (1..).map(|ix| label_of(window, at(ix)));
+        names = labels.map_while(|label| label).collect();
+    });
+    names.sort();
+    names
+}
+
+/// The card of a folder that holds repositories shows the folder, then each
+/// of them, while the bar goes on naming the folder. A turn's end finds one
+/// cloned and a branch switched in it; the clock stands still, so no timed
+/// read does. Tab brings a button past the card's end into view.
+#[test]
+fn the_card_names_the_repositories_a_folder_holds() {
+    let dir = tempfile::tempdir().expect("a folder");
+    let folder = platform::canonicalize(dir.path())
+        .expect("a folder")
+        .join("work");
+    let names = ["app", "billing", "docs", "icons", "site", "tools"];
+    for name in names {
+        repository(&folder, name, "main");
+    }
+    // One of the same name that holds nothing.
+    let empty = dir.path().join("empty/work");
+    std::fs::create_dir_all(&empty).expect("a folder");
+    let daemon = FakeDaemon::start(Script::default());
+    daemon.save_session("one", &folder, "Round to the cent");
+    daemon.save_session("empty", &empty, "Round to the cent");
+    keep(&daemon, &["one", "empty"]);
+    let mut ui = Harness::open_with(
+        "project-card-folder",
+        daemon.target(),
+        Some(daemon),
+        Machines::default(),
+    );
+    ui.click("session-local-empty");
+    ui.wait_for_label(NAMES, "work");
+    ui.settle();
+    let title = ui.bounds_of("session-title");
+    ui.click("session-local-one");
+    ui.wait_for_label(NAMES, "work");
+    hover_card(&mut ui);
+    let labels = |names: &[&str]| -> Vec<String> {
+        let label = |name: &&str| format!("Open {name}’s repository");
+        names.iter().map(label).collect()
+    };
+    ui.wait_until("the repositories, read", |window, _, _| {
+        is_visible(window, "project-card-1-branch")
+    });
+    assert_eq!(held(&mut ui), labels(&names));
+    assert_eq!(
+        ui.bounds_of("session-title"),
+        title,
+        "the bar has the folder"
+    );
+    let (lines, button) = says(&mut ui, 0);
+    assert_eq!((lines.len(), button), (1, false), "the folder: {lines:?}");
+    let (lines, _) = says(&mut ui, 1);
+    assert_eq!(lines[0], "Branch main");
+    shots(&mut ui, "many");
+
+    ui.fake().pose("one", Pose::Working);
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    ui.frame();
+    repository(&folder, "api", "feat/refunds");
+    ui.fake().finish("one");
+    ui.wait_until("the clone", |window, _, _| {
+        (1..=7).any(|ix| {
+            let branch = SharedString::from(format!("project-card-{ix}-branch"));
+            label_of(window, branch).as_deref() == Some("Branch feat/refunds")
+        })
+    });
+    assert_eq!(held(&mut ui).len(), 7);
+    assert_eq!(ui.label(NAMES).as_deref(), Some("work"));
+    leave(&mut ui);
+
+    ui.act(|window, cx| window.press("secondary-i", cx));
+    ui.settle();
+    ui.act(|window, _| assert!(!is_visible(window, "project-card-7-open")));
+    for _ in 0..6 {
+        ui.act(|window, cx| window.press("tab", cx));
+    }
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "project-card-7-open")));
 }

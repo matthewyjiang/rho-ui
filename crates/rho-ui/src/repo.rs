@@ -65,6 +65,11 @@ impl Head {
 }
 
 impl Repo {
+    /// Whether it was read as a git repository, or a folder in one.
+    pub(crate) fn is_repository(&self) -> bool {
+        self.head.is_some() || self.origin.is_some()
+    }
+
     /// The project of `dir`, as its machine's daemon read it: named
     /// after the origin remote's repository, else its project's folder,
     /// so a linked worktree isn't named after its own.

@@ -13,6 +13,7 @@ use gpui_kit::{Anchor, FocusHandle, WeakEntity};
 use rho_ui_core::{
     session_list::{Check, Naming, Note, TreePr, Urgency},
     set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+    SessionPullRequests,
 };
 
 use super::{
@@ -54,6 +55,8 @@ pub(super) enum ListFold {
     /// The merged and closed ones of a workstream, by the session that
     /// heads it, or of all.
     Ended(SessionKey),
+    /// Those of a lead's list that only folders have.
+    EndedInFolder,
     /// A board's lane.
     Lane(StatusGroup),
 }
@@ -187,7 +190,7 @@ impl ListPage {
     }
 
     pub(super) fn new(window: &mut Window, cx: &mut Context<'_, PullRequestSurface>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a linked PR"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Find a PR"));
         let events = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -290,7 +293,7 @@ impl ListPage {
                 this.child(
                     div().id("pr-search").test_support().px(inset).pb_2().child(
                         Input::new(&self.search)
-                            .aria_label("Find a linked PR")
+                            .aria_label("Find a PR")
                             .small()
                             .prefix(Icon::new(IconName::Search).small())
                             .cleanable(true),
@@ -332,12 +335,12 @@ impl PullRequestSurface {
         let top = pr_list.page.back_to_top(window, cx);
         let query = pr_list.query(cx);
         let prs = self.prs.read(cx);
-        let reading = prs.reading(&Shown {
-            session: self.session.clone(),
-            which: Which::Branch,
-        });
+        let reading = prs.listing(&self.session);
+        let set = prs.of(&self.session);
         let tree = self.tree(cx);
-        let found = if tree.is_lone() {
+        // A folder's pull requests are listed as a tree's: most pressing
+        // first, each naming its repository, with those that ended folded.
+        let found = if tree.is_lone() && !holds_repos(set) {
             self.own_list(&pr_list, &query, window, cx)
         } else {
             self.tree_list(&pr_list, &tree, &query, window, cx)
@@ -365,6 +368,7 @@ impl PullRequestSurface {
                 .flex_1()
                 .child(empty(
                     why,
+                    set,
                     &reading,
                     &self.session.machine,
                     (is_empty && links).then(|| link_button(cx)),
@@ -890,8 +894,16 @@ pub(super) fn board(
         .into_any_element()
 }
 
+/// Whether a session with `set` works in a folder that holds repositories.
+fn holds_repos(set: Option<&SessionPullRequests>) -> bool {
+    set.is_some_and(|set| !set.repos.is_empty())
+}
+
+/// What shows in place of rows, for `why`, in the panel of a session with
+/// `set`.
 fn empty(
     why: Nothing,
+    set: Option<&SessionPullRequests>,
     reading: &crate::pull_requests::Reading<'_>,
     machine: &MachineId,
     link: Option<AnyElement>,
@@ -907,6 +919,10 @@ fn empty(
                 ("pr-unavailable", "Pull requests unavailable".into())
             }
             Seen::Looking => ("pr-looking", "Looking for a pull request…".into()),
+            Seen::Pr(_) | Seen::Nothing(_) if holds_repos(set) => (
+                "pr-empty",
+                "No pull requests on the branches of this folder's repositories.".into(),
+            ),
             Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", "No linked pull requests".into()),
         }
     } else {
@@ -922,6 +938,8 @@ fn empty(
         .gap_2()
         .px_3()
         .text_sm()
+        // Its sentence takes two lines.
+        .when(holds_repos(set), gpui_kit::Styled::text_center)
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)

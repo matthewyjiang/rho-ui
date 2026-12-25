@@ -10,9 +10,10 @@ use std::{
 };
 
 use crate::{
-    pr_set::set_prs, LinkedPullRequest, PrKey, PullRequestId, PullRequestLinkOrigin,
-    PullRequestMergeable, PullRequestReview, PullRequestRollup, PullRequestState,
-    PullRequestSummary, PullRequestTrouble, SessionKey, SessionPullRequests, SetPr,
+    pr_set::{set_prs, PrFrom},
+    LinkedPullRequest, PrKey, PullRequestId, PullRequestLinkOrigin, PullRequestMergeable,
+    PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble,
+    SessionKey, SessionPullRequests, SetPr,
 };
 
 use super::{lead_tree::read_priority, plain_title, Row, SessionList, UNTITLED};
@@ -65,8 +66,11 @@ pub struct TreePr<'a> {
     pub id: &'a PullRequestId,
     /// The newest read of it any session of the tree has.
     pub summary: Option<&'a PullRequestSummary>,
-    /// Its session's link to it; `None` for one only its branch finds.
+    /// Its session's link to it; `None` for one only a branch finds.
     pub link: Option<&'a LinkedPullRequest>,
+    /// Whether only the repositories in some folders have it, so it is no
+    /// session's: its owner is just the nearest that works in one.
+    pub in_folder: bool,
     /// How it stands.
     pub standing: Standing,
 }
@@ -75,13 +79,17 @@ impl<'a> TreePr<'a> {
     /// `pr`, of the tree's member `owner`.
     pub fn new(owner: usize, pr: SetPr<'a>) -> Self {
         let SetPr {
-            id, summary, link, ..
+            id,
+            summary,
+            link,
+            from,
         } = pr;
         Self {
             owner,
             id,
             summary,
             link,
+            in_folder: matches!(from, PrFrom::Repo(_)),
             standing: Standing::of(summary, link.and_then(|link| link.trouble.as_ref())),
         }
     }
@@ -240,9 +248,30 @@ impl Standing {
     }
 }
 
-/// How strongly a session claims a pull request, strongest last: it is its
-/// branch's, then the deeper session, then the earlier link.
-type Claim = (bool, usize, Reverse<u64>);
+/// How strongly a session claims a pull request, strongest last.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Claim {
+    /// Its folder holds a repository on the pull request's branch, which
+    /// makes it no session's: the one least deep has it.
+    Folder(Reverse<usize>),
+    /// It links it: the deeper session, then the earlier link.
+    Link(usize, Reverse<u64>),
+    /// It is its branch's: likewise.
+    Branch(usize, Reverse<u64>),
+}
+
+impl Claim {
+    /// That of a session `depth` under the panel's to `pr`.
+    fn of(pr: &SetPr<'_>, depth: usize) -> Self {
+        let linked_at = Reverse(pr.link.map_or(u64::MAX, |link| link.linked_at));
+        let for_branch = (pr.link).is_some_and(|link| link.origin == PullRequestLinkOrigin::Branch);
+        match pr.from {
+            PrFrom::Repo(_) => Self::Folder(Reverse(depth)),
+            PrFrom::Link if !for_branch => Self::Link(depth, linked_at),
+            PrFrom::Link | PrFrom::Branch => Self::Branch(depth, linked_at),
+        }
+    }
+}
 
 impl PrTree {
     /// Whether the session is alone: nothing is under it, and it started
@@ -253,10 +282,11 @@ impl PrTree {
 
     /// Every pull request of the tree once, most pressing first, each under
     /// the session whose branch it is, else the one deepest in the tree,
-    /// else the one that linked it first. Those that ended come last, the
-    /// one that changed last first; others that tie keep the order of their
-    /// sessions, the panel's own first. `sets` gives each session's pull
-    /// requests, once known.
+    /// else the one that linked it first; one that only the repositories in
+    /// some folders have, under the session nearest the panel's. Those that
+    /// ended come last, the one that changed last first; others that tie
+    /// keep the order of their sessions, the panel's own first. `sets` gives
+    /// each session's pull requests, once known.
     pub fn pull_requests<'a>(
         &self,
         sets: impl Fn(&SessionKey) -> Option<&'a SessionPullRequests>,
@@ -265,14 +295,7 @@ impl PrTree {
         let mut found: Vec<(Claim, usize, SetPr<'a>)> = Vec::new();
         for (owner, member) in self.members.iter().enumerate() {
             for pr in sets(&member.id).into_iter().flat_map(set_prs) {
-                let claim = (
-                    pr.of_branch
-                        || pr
-                            .link
-                            .is_some_and(|link| link.origin == PullRequestLinkOrigin::Branch),
-                    member.depth,
-                    Reverse(pr.link.map_or(u64::MAX, |link| link.linked_at)),
-                );
+                let claim = Claim::of(&pr, member.depth);
                 let ix = *at.entry(PrKey::of(pr.id)).or_insert(found.len());
                 let Some(kept) = found.get_mut(ix) else {
                     found.push((claim, owner, pr));
@@ -338,7 +361,7 @@ impl Naming {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FoldEnded {
     /// One fold for each child of the panel's session, as a lead's
-    /// workstreams, and one for its own.
+    /// workstreams, one for its own, and one for those in folders alone.
     ByStream,
     /// One fold for all.
     Together,
@@ -359,13 +382,26 @@ pub struct PrList<'a> {
     pub loading: bool,
 }
 
+/// Whose the merged and closed pull requests of one fold are, in the order
+/// the folds go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum EndedOf {
+    /// All of them, folded [together](FoldEnded::Together).
+    Tree,
+    /// The panel's session's own.
+    Own,
+    /// Those of a child of the panel's session and the sessions under it,
+    /// as an index into [`PrTree::members`].
+    Stream(usize),
+    /// No session's ([`TreePr::in_folder`]).
+    Folder,
+}
+
 /// The merged and closed pull requests that fold into one line.
 #[derive(Clone, Debug)]
 pub struct EndedPrs<'a> {
-    /// The child of the panel's session they are under, as an index into
-    /// [`PrTree::members`], or 0 for the panel's own;
-    /// 0 too when all fold [together](FoldEnded::Together).
-    pub stream: usize,
+    /// Whose they are.
+    pub of: EndedOf,
     /// The pull requests.
     pub prs: Vec<TreePr<'a>>,
     /// Whether summaries that may add to them are still on their way.
@@ -374,15 +410,17 @@ pub struct EndedPrs<'a> {
 
 impl<'a> PrList<'a> {
     /// Lays out `prs`, as [`PrTree::pull_requests`] of `tree` orders them.
-    /// The folds of ended ones follow the order of `tree`.
+    /// The folds of ended ones follow the order of `tree`, the folders' last.
     pub fn of(prs: Vec<TreePr<'a>>, tree: &PrTree, fold: FoldEnded) -> Self {
         let mut list = Self::default();
-        let mut ended: HashMap<usize, Vec<TreePr<'a>>> = HashMap::new();
+        let mut ended: HashMap<EndedOf, Vec<TreePr<'a>>> = HashMap::new();
         let mut loading = HashSet::new();
         for pr in prs {
-            let stream = match fold {
-                FoldEnded::ByStream => tree.members[pr.owner].stream.unwrap_or(0),
-                FoldEnded::Together => 0,
+            let of = match (fold, tree.members[pr.owner].stream) {
+                (FoldEnded::Together, _) => EndedOf::Tree,
+                (FoldEnded::ByStream, _) if pr.in_folder => EndedOf::Folder,
+                (FoldEnded::ByStream, Some(stream)) => EndedOf::Stream(stream),
+                (FoldEnded::ByStream, None) => EndedOf::Own,
             };
             match pr.standing.urgency {
                 Urgency::Failing
@@ -395,20 +433,20 @@ impl<'a> PrList<'a> {
                 Urgency::Draft => list.drafts.push(pr),
                 Urgency::Unread => list.unread.push(pr),
                 Urgency::Loading => {
-                    loading.insert(stream);
+                    loading.insert(of);
                 }
-                Urgency::Ended => ended.entry(stream).or_default().push(pr),
+                Urgency::Ended => ended.entry(of).or_default().push(pr),
             }
         }
         list.ended = ended
             .into_iter()
-            .map(|(stream, prs)| EndedPrs {
-                stream,
+            .map(|(of, prs)| EndedPrs {
+                of,
                 prs,
-                loading: loading.contains(&stream),
+                loading: loading.contains(&of),
             })
             .collect();
-        list.ended.sort_by_key(|ended| ended.stream);
+        list.ended.sort_by_key(|ended| ended.of);
         list.loading = !loading.is_empty();
         list
     }
@@ -488,7 +526,7 @@ mod tests {
             tests::{here, id, rebuild, saved},
             Child, SavedSession,
         },
-        BranchLookup, BranchPullRequest, Kind,
+        BranchLookup, BranchPullRequest, HostPath, Kind, RepoPullRequest,
     };
 
     use super::*;
@@ -599,6 +637,15 @@ mod tests {
         SessionPullRequests::new(None, links)
     }
 
+    fn found(pr: &PullRequestSummary) -> BranchPullRequest {
+        let pull_request = Box::new(pr.clone());
+        BranchPullRequest::new(None, BranchLookup::Found { pull_request }, None)
+    }
+
+    fn branch(pr: &PullRequestSummary) -> SessionPullRequests {
+        SessionPullRequests::new(Some(found(pr)), Vec::new())
+    }
+
     /// A pull request several sessions have shows once: under the one whose
     /// branch it is, else the deepest, else the first to link it. It shows
     /// as the newest read of it says, whoever's that is, and of two as new
@@ -610,13 +657,6 @@ mod tests {
         let tree = list().pr_tree(&id("lead"));
         let pr = summary("widgets", 1, Open, Passing, "2026-01-01T00:00:00Z");
         let merged = summary("Widgets", 1, Merged, Passing, "2026-01-02T00:00:00Z");
-        let branch = |pr: &PullRequestSummary| {
-            let found = BranchLookup::Found {
-                pull_request: Box::new(pr.clone()),
-            };
-            let branch = BranchPullRequest::new(None, found, None);
-            SessionPullRequests::new(Some(branch), Vec::new())
-        };
         let mut of_branch = link_at(&pr, 9);
         of_branch.origin = PullRequestLinkOrigin::Branch;
         let cases = [
@@ -692,6 +732,67 @@ mod tests {
                 assert_eq!(urgency, want, "{case:?}");
             }
         }
+    }
+
+    /// A pull request that repositories in a session's folder have on their
+    /// branches is any session's before it is that one's, and of several such
+    /// sessions the panel's own, else the nearest to it. Ended, it is in
+    /// none's fold but one for folders, last.
+    #[test]
+    fn a_folder_claims_a_pull_request_last() {
+        let tree = list().pr_tree(&id("lead"));
+        let (state, rollup) = (PullRequestState::Open, PullRequestRollup::Passing);
+        let pr = summary("widgets", 1, state, rollup, "");
+        // Two clones have it checked out.
+        let holding = || {
+            let repo = |folder| RepoPullRequest::new(HostPath::new(folder), found(&pr));
+            linking(Vec::new()).with_repos(vec![repo("/w/a"), repo("/w/b")], 0, false)
+        };
+        let repos = holding().repos;
+        // Not read yet itself.
+        let mut linked = linking(vec![link_at(&pr, 1)]).with_repos(repos, 0, false);
+        linked.linked[0].summary = None;
+        let cases = [
+            (
+                vec![("lead", holding()), ("orch", linked), ("helper", holding())],
+                "orch",
+            ),
+            (vec![("lead", holding()), ("helper", branch(&pr))], "helper"),
+            (vec![("lead", holding()), ("worker", holding())], "lead"),
+            (vec![("helper", holding()), ("solo", holding())], "solo"),
+        ];
+        for (sets, owner) in cases {
+            let sets: HashMap<_, _> = sets
+                .into_iter()
+                .map(|(text, set)| (id(text), set))
+                .collect();
+            let prs = tree.pull_requests(|session| sets.get(session));
+            let owners: Vec<usize> = prs.iter().map(|pr| pr.owner).collect();
+            assert_eq!(owners, [owner_of(&tree, owner)], "{owner}");
+            assert!(prs[0].summary.is_some(), "{owner}");
+        }
+
+        let merged = |number| summary("widgets", number, PullRequestState::Merged, rollup, "");
+        let both = |linked, held| {
+            let repo = RepoPullRequest::new(HostPath::new("/w/a"), found(&merged(held)));
+            linking(vec![link_at(&merged(linked), 1)]).with_repos(vec![repo], 0, false)
+        };
+        let sets = HashMap::from([(id("lead"), both(1, 2)), (id("solo"), both(3, 4))]);
+        let prs = tree.pull_requests(|session| sets.get(session));
+        let folds = PrList::of(prs, &tree, FoldEnded::ByStream).ended;
+        let folds: Vec<(EndedOf, Vec<u32>)> = folds
+            .iter()
+            .map(|fold| (fold.of, fold.prs.iter().map(|pr| pr.id.number).collect()))
+            .collect();
+        let solo = EndedOf::Stream(owner_of(&tree, "solo"));
+        assert_eq!(
+            folds,
+            [
+                (EndedOf::Own, vec![1]),
+                (solo, vec![3]),
+                (EndedOf::Folder, vec![2, 4]),
+            ]
+        );
     }
 
     /// A row says one thing, what stops its pull request first, and only
@@ -851,19 +952,17 @@ mod tests {
             let ended: Vec<_> = list
                 .ended
                 .iter()
-                .map(|ended| {
-                    let stream = tree.members[ended.stream].title.to_string();
-                    (stream, numbers(&ended.prs), ended.loading)
-                })
+                .map(|ended| (ended.of, numbers(&ended.prs), ended.loading))
                 .collect();
             ended
         };
+        let stream = |text| EndedOf::Stream(owner_of(&tree, text));
         assert_eq!(
             folds(FoldEnded::ByStream),
             [
-                ("Lead".to_owned(), vec![2], false),
-                ("orch".to_owned(), vec![7, 6], false),
-                ("solo".to_owned(), vec![10], true),
+                (EndedOf::Own, vec![2], false),
+                (stream("orch"), vec![7, 6], false),
+                (stream("solo"), vec![10], true),
             ]
         );
         let together = folds(FoldEnded::Together);
@@ -889,6 +988,7 @@ mod tests {
                     id,
                     summary: None,
                     link: None,
+                    in_folder: false,
                     standing: Standing::of(None, None),
                 })
                 .collect();
