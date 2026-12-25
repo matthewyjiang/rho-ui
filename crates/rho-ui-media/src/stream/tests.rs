@@ -189,6 +189,7 @@ fn a_decoder_that_falls_behind_costs_no_sound() {
     let _slot = test_decoder::serial();
     let (go, gate) = mpsc::channel();
     let (clip, fed) = clip(30, 10, &[], Some(gate));
+    wait_fed(&fed, 2);
     let heard = Arc::new(Mutex::new(Vec::new()));
     let samples = Arc::clone(&heard);
     let player = Playback::offline(Arc::clone(&clip), move |first, pcm| {
@@ -241,6 +242,7 @@ fn skipping_ahead_still_shows_something() {
     let _slot = test_decoder::serial();
     let (go, gate) = mpsc::channel();
     let (clip, fed) = clip(30, 1, &[], Some(gate));
+    wait_fed(&fed, 2);
     for (due, count) in [(5, 3), (8, 4)] {
         clip.at(0, due * EVERY).unwrap();
         go.send(()).unwrap();
@@ -272,13 +274,15 @@ fn a_jump_that_is_taken_back_leaves_no_gap() {
     let (go, gate) = mpsc::channel();
     let (clip, fed) = clip(124, 124, &[], Some(gate));
     // All that is wanted for the first picture, then ten more.
-    for (place, packets) in [(0, 17), (123, 10)] {
-        clip.at(place * EVERY, place * EVERY).unwrap();
-        for _ in 0..packets {
-            go.send(()).unwrap();
-        }
-        wait_fed(&fed, if place == 0 { 18 } else { 29 });
+    for _ in 0..17 {
+        go.send(()).unwrap();
     }
+    wait_rest();
+    clip.at(123 * EVERY, 123 * EVERY).unwrap();
+    for _ in 0..10 {
+        go.send(()).unwrap();
+    }
+    wait_fed(&fed, 29);
     clip.at(0, 0).unwrap();
     clip.at(0, EVERY).unwrap();
     go.send(()).unwrap();
