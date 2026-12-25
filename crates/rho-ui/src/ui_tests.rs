@@ -1026,10 +1026,13 @@ impl Harness {
         self.act(|window, cx| window.click(id, cx));
     }
 
-    /// Opens Working in the sidebar, once a session is there.
+    /// Opens Working in the sidebar, once a session is there. Each rebuild
+    /// of the sidebar works out by the real clock how long a turn has left
+    /// before its row moves, and starts a timer for it on the test's. So one
+    /// fixed advance can fall short: this advances until the row is there.
     fn open_working(&mut self) {
-        self.wait_until("sessions at work", |window, _, _| {
-            is_visible(window, "toggle-working")
+        advance_until(self, Duration::from_millis(500), "sessions at work", |ui| {
+            ui.label("toggle-working").is_some()
         });
         self.click("toggle-working");
         self.frame();
