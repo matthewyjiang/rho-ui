@@ -37,9 +37,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, point, rems, AnyElement, AppContext as _, Context, Entity, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, Task, WeakEntity,
-    Window,
+    IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window,
 };
 
 use rho_ui_core::{Files, HostFile};
@@ -54,9 +53,9 @@ use super::{
     links::TabLinks,
     message, message_with_action, RefreshAt,
 };
+use crate::decoded::{self, Shape};
 use crate::design::space;
 use crate::{
-    decoded,
     design::{IconLine, OnIconLine as _, TOOL},
     download,
     folders::{self, ReadError},
@@ -769,9 +768,8 @@ impl FilesSurface {
                     .aria_label(preview.label())
                     .size_full()
                     .p_3()
-                    .child(decoded::playing(&preview.image(), |img| {
-                        img.object_fit(ObjectFit::Contain)
-                            .with_fallback(|| message("Could not decode this image.", None))
+                    .child(decoded::playing(&preview.image(), Shape::default(), || {
+                        message("Could not decode this image.", None)
                     }))
                     .into_any_element()
             }

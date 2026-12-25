@@ -696,6 +696,7 @@ impl SessionView {
         subscriptions.extend(Self::follow_transcript(&transcript, window, cx));
         let mut view = Self {
             added_dirs: Self::listed_dirs(&daemon, &session, &workspace, window, cx),
+            surfaces: Surfaces::new(cwd.clone(), workspace.table().clone()),
             daemon,
             session,
             cwd,
@@ -744,7 +745,6 @@ impl SessionView {
             refused_switch: None,
             failed_turn: None,
             signed_out_turn: None,
-            surfaces: Surfaces::default(),
             plan: Disclosure::default(),
             quote: QuoteOffer::None,
             held_rows: Rc::default(),

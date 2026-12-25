@@ -20,7 +20,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, img, point, px, size, AnyElement, App, AppContext as _, Bounds, Context,
-    ElementId, FocusHandle, Img, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point,
     Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
     StyledImage as _, Window,
@@ -28,7 +28,7 @@ use gpui_kit::{
 
 use self::drawing::{Drawing, Sharp};
 use crate::attachments::ImagePreview;
-use crate::decoded;
+use crate::decoded::{self, Shape};
 use crate::design::{space, TOOL};
 use crate::download;
 use crate::keys::{in_page, main_modifier};
@@ -338,12 +338,15 @@ impl Lightbox {
             (stage.width - shown.width) / 2. + self.offset.x,
             (stage.height - shown.height) / 2. + self.offset.y,
         );
-        let filled = |img: Img| img.size_full().object_fit(ObjectFit::Fill);
         let picture = match self.picture.clone() {
-            Picture::Image(image) => decoded::playing(&image.image(), filled).into_any_element(),
-            Picture::Drawing(drawing) => {
-                filled(img(self.drawn(&drawing, shown, window, cx))).into_any_element()
+            Picture::Image(image) => {
+                decoded::playing(&image.image(), Shape::default(), decoded::broken)
+                    .into_any_element()
             }
+            Picture::Drawing(drawing) => img(self.drawn(&drawing, shown, window, cx))
+                .size_full()
+                .object_fit(ObjectFit::Fill)
+                .into_any_element(),
         };
         div()
             .id("lightbox-picture")
@@ -514,33 +517,45 @@ impl Render for Lightbox {
 /// `child`, a picture's thumbnail, with `id`, opening `picture` in the
 /// lightbox with `caption` when clicked, or on Enter or Space at its Tab
 /// stop. Screen readers name it as what it is, such as "PNG image,
-/// 1920 × 1080".
+/// 1920 × 1080", or as [`Thumbnail::labelled`] says.
 pub(crate) fn opens(
     id: impl Into<ElementId>,
     picture: impl Into<Picture>,
     caption: SharedString,
     child: impl IntoElement,
-) -> impl IntoElement {
+) -> Thumbnail {
+    let picture = picture.into();
     Thumbnail {
         id: id.into(),
-        picture: picture.into(),
+        label: picture.label(),
+        picture,
         caption,
         child: child.into_any_element(),
     }
 }
 
+/// What [`opens`] draws.
 #[derive(IntoElement)]
-struct Thumbnail {
+pub(crate) struct Thumbnail {
     id: ElementId,
+    label: SharedString,
     picture: Picture,
     caption: SharedString,
     child: AnyElement,
+}
+
+impl Thumbnail {
+    /// Has screen readers name it `label`.
+    pub(crate) fn labelled(self, label: SharedString) -> Self {
+        Self { label, ..self }
+    }
 }
 
 impl RenderOnce for Thumbnail {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
             id,
+            label,
             picture,
             caption,
             child,
@@ -550,7 +565,7 @@ impl RenderOnce for Thumbnail {
         });
         let focus = focus.read(cx).clone();
         gpui_kit::base::Button::new(id)
-            .accessibility_label(picture.label())
+            .accessibility_label(label)
             .track_focus(&focus)
             // Kit's centers its content and sets its lines tight; a
             // thumbnail lays out as it would without the button.

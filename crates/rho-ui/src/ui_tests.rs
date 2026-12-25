@@ -209,6 +209,7 @@ mod stale_lists;
 mod started_leads;
 mod started_reasoning;
 mod streaming;
+mod surface_pictures;
 mod surfaces;
 mod sync;
 mod tab_row;

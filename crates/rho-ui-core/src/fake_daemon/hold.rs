@@ -90,6 +90,9 @@ pub enum Answers {
     /// once released, as a big file's do over a slow link: the read is
     /// partway meanwhile.
     FileStreams,
+    /// `rho/fs/read`, read as it is asked but answered once released, as over
+    /// a slow link: it says what was so when it was asked.
+    FileReads,
     /// `rho/fs/write`, written at once and answered once released, as over
     /// a slow link.
     FileWrites,
