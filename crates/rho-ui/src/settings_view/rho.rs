@@ -932,9 +932,14 @@ fn problem_text(
     Some(text.into_any_element())
 }
 
-/// The button that takes `setting`, called `label`, out of the file, as
-/// emptying its box does.
-fn reset_button(label: &str, view: WeakEntity<SettingsView>, setting: SettingRef) -> Button {
+/// The button that resets `setting`, called `label`, once a person confirms,
+/// as the page's own reset does.
+fn reset_button(
+    label: &SharedString,
+    view: WeakEntity<SettingsView>,
+    setting: SettingRef,
+) -> Button {
+    let label = label.clone();
     Button::new(SharedString::from(format!("setting-{}-reset", setting.key)))
         .outline()
         .small()
@@ -942,8 +947,7 @@ fn reset_button(label: &str, view: WeakEntity<SettingsView>, setting: SettingRef
         .accessibility_label(format!("Reset {label}"))
         .on_click(move |_, window, cx| {
             let _ = view.update(cx, |this, cx| {
-                let at = (setting.scope.clone(), setting.key.clone());
-                this.commit_rho_input(&at, "", window, cx);
+                this.offer_reset(label.clone(), setting.clone(), window, cx);
             });
         })
 }

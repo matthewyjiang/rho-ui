@@ -450,8 +450,10 @@ fn own_compaction_numbers_reset_beside_their_boxes() {
     shots(&mut ui, "own-numbers");
 
     ui.act(|window, cx| window.click(RESETS[0], cx));
+    ui.click("confirm-ok");
     shows(&mut ui, ["85", "6"], [false, true]);
     ui.act(|window, cx| window.click(RESETS[1], cx));
+    ui.click("confirm-ok");
     shows(&mut ui, ["", ""], [false, false]);
     let own = [COMPACT_THRESHOLD, COMPACT_TARGET].map(|key| ui.fake().agent_setting(key));
     assert_eq!(own, [None, None]);

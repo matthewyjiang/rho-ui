@@ -487,7 +487,11 @@ pub(super) fn settles(shared: &SharedChanges, key: &SettingKey) -> Settles {
     if offers.values.iter().skip(1).any(says) {
         Settles::Between(offers)
     } else {
-        Settles::Same(member_text(reading, key, first, &[]).unwrap_or_default())
+        let text = |value| member_text(reading, key, value, &[]).unwrap_or_default();
+        let same = text(first);
+        // Left unset in all of them, but automatic only in some.
+        let differs = offers.values.iter().any(|offer| text(&offer.value) != same);
+        Settles::Same(if differs { NOT_SET.to_owned() } else { same })
     }
 }
 

@@ -4,8 +4,8 @@
 use rho_ui_core::{
     agent_settings::{no_cap, SettingValue},
     fake_daemon::{
-        AgentCap, Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies,
-        KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+        AgentCap, Answers, Compaction, FakeDaemon, GlobalFiles, OtherWriter, Script,
+        StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
     },
     sync::{
         self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
@@ -167,6 +167,31 @@ fn a_cap_syncs_only_to_a_rho_that_takes_it() {
         });
         assert_eq!(target.agent_setting(CAP), Some(kept), "{agent_cap:?}");
     }
+}
+
+/// A number Rho worked out from another setting isn't copied: the target's
+/// file would then hold one that nobody chose.
+#[test]
+fn a_number_rho_worked_out_stays_out_of_the_targets_file() {
+    const THRESHOLD: &str = "compaction.compact_threshold_percent";
+    let start = || {
+        FakeDaemon::start(Script {
+            compaction: Compaction::Automatic,
+            ..Script::default()
+        })
+    };
+    let (laptop, target) = (start(), start());
+    laptop.edit_agent_setting(THRESHOLD, SettingValue::Integer(40));
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        let rows: Vec<&str> = diff.rows().map(|row| row.key.id.as_str()).collect();
+        assert_eq!(rows, [THRESHOLD]);
+        sync_all(&from, &to, &sync_id()).await;
+    });
+    let own = [THRESHOLD, "compaction.compact_target_percent"].map(|key| target.agent_setting(key));
+    assert_eq!(own, [Some(SettingValue::Integer(40)), None]);
 }
 
 /// A retried row overwrites what the target holds when it is retried, not

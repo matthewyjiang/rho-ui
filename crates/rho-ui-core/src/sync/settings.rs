@@ -147,6 +147,11 @@ fn row(spec: &SettingSpec, source: &Side, target: &Side) -> Option<Row> {
     if from == to {
         return None;
     }
+    // Neither person chose a number, and copying one would.
+    let is_automatic = target.settings.can_be_automatic(key) && !target.settings.is_set(key);
+    if is_automatic && !source.settings.is_set(key) {
+        return None;
+    }
     let after = Held {
         value: from.cloned(),
         set: source.settings.is_set(key) || tspec.default.as_ref() != from,
