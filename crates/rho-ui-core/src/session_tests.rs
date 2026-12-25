@@ -2840,12 +2840,19 @@ fn turn_fails(id: &str) -> SessionUpdate {
         "outcome": {"type": "failed", "error": {"kind": "provider", "message": "overloaded"}}}))
 }
 
+/// How a turn that [`turn_fails`] ended was cut short.
+fn failed() -> CutShort {
+    CutShort::Failed {
+        reason: Some("overloaded".into()),
+    }
+}
+
 /// How each of the session's turns was cut short.
 fn cuts(session: &Session) -> Vec<Option<CutShort>> {
     let mut timeline = Timeline::default();
     timeline.sync(session.entries());
     (0..timeline.turns().len())
-        .map(|turn| timeline.cut_short(turn, session.entries()))
+        .map(|turn| timeline.cut_short(turn, session.entries()).cloned())
         .collect()
 }
 
@@ -2868,7 +2875,7 @@ fn a_turn_cut_short_stays_so_through_later_turns_and_a_replay() {
     session.apply(asked("u3", "three"));
     session.apply(update(json!({"type": "turn_ended", "turn": "t3",
         "outcome": {"type": "answered", "text": "", "stop": "end_turn"}})));
-    let ended = [Some(CutShort::Stopped), Some(CutShort::Failed), None];
+    let ended = [Some(CutShort::Stopped), Some(failed()), None];
     assert_eq!(cuts(&session), ended);
 
     let Continuity::Replaced { shown, .. } = session.attached(attach_response(JobState::Idle, 3))
@@ -2878,7 +2885,7 @@ fn a_turn_cut_short_stays_so_through_later_turns_and_a_replay() {
     for (id, text) in [("u1", "one"), ("u2", "two"), ("u3", "three")] {
         session.apply(asked(id, text));
     }
-    assert_eq!(cuts(&session), [None; 3]);
+    assert_eq!(cuts(&session), [None, None, None]);
     assert_eq!(session.keep_arrivals(&shown), 3, "nothing changed");
     assert_eq!(cuts(&session), ended);
 }
@@ -2905,7 +2912,7 @@ fn a_failure_finds_its_turn_or_no_turn() {
         None,
     );
     session.prepend_history(HistoryPage::from_wire(through, page));
-    assert_eq!(cuts(&session), [None, Some(CutShort::Failed)]);
+    assert_eq!(cuts(&session), [None, Some(failed())]);
 
     session.apply(turn_starts("t2"));
     session.apply(asked("u2", "two"));
@@ -2916,7 +2923,7 @@ fn a_failure_finds_its_turn_or_no_turn() {
         "outcome": {"type": "answered", "text": "done", "stop": "end_turn"}})));
     session.apply(turn_starts("t3"));
     session.apply(turn_fails("t3"));
-    assert_eq!(cuts(&session), [None, Some(CutShort::Failed), None]);
+    assert_eq!(cuts(&session), [None, Some(failed()), None]);
     assert_eq!(
         session.recovery(),
         Some(Recovery::Continue),
@@ -2954,12 +2961,396 @@ fn a_turn_end_marks_no_turn_but_its_own() {
         "plain": "", "tone": "neutral"}),
     ));
     session.apply(turn_fails("t3"));
-    let ended = [Some(CutShort::Stopped), Some(CutShort::Failed)];
+    let ended = [Some(CutShort::Stopped), Some(failed())];
     assert_eq!(cuts(&session), ended);
     assert!(matches!(session.recovery(), Some(Recovery::Retry(_))));
 }
 
-/// A session the daemon loads again tells of its last turn's end alone,
+/// `event` as sent at `second` of a minute.
+fn at_second(second: u32, event: serde_json::Value) -> SessionUpdate {
+    let at = format!("2026-12-24T15:00:{second:02}Z");
+    SessionUpdate {
+        at: Some(at.parse().expect("a time")),
+        ..update(event)
+    }
+}
+
+fn prompt_at(second: u32, id: &str) -> SessionUpdate {
+    at_second(
+        second,
+        json!({"type": "user_message", "message": id, "content": [{"type": "text", "text": id}]}),
+    )
+}
+
+fn reply_at(second: u32, id: &str) -> SessionUpdate {
+    at_second(
+        second,
+        json!({"type": "agent_message_chunk", "message": id, "text": "So,"}),
+    )
+}
+
+/// The saved turn before it ended as `end`, which holds what
+/// `past_turn_end` does beside its type; its last row is of `second`.
+fn told_at(second: u32, end: &serde_json::Value) -> SessionUpdate {
+    let mut event = json!({"type": "past_turn_end"});
+    event
+        .as_object_mut()
+        .expect("an object")
+        .extend(end.as_object().expect("an object").clone());
+    at_second(second, event)
+}
+
+/// How each of the session's turns was cut short, and how many
+/// milliseconds it ran.
+fn ends(session: &Session) -> Vec<(Option<CutShort>, Option<u128>)> {
+    let mut timeline = Timeline::default();
+    timeline.sync(session.entries());
+    let worked = |turn| timeline.worked(turn, session.entries());
+    (cuts(session).into_iter().enumerate())
+        .map(|(turn, cut)| (cut, worked(turn).map(|worked| worked.as_millis())))
+        .collect()
+}
+
+/// A page of history through where `session` starts, after entry `earlier`,
+/// if any.
+fn prepend(session: &mut Session, events: Vec<SessionUpdate>, earlier: Option<&str>) {
+    let through = session.earlier().cloned().expect("older history");
+    let events = events.into_iter().map(|sent| {
+        let mut event = HistoryEvent::new(sent.event);
+        event.at = (sent.at).and_then(|at| u64::try_from(at.timestamp_millis()).ok());
+        event
+    });
+    let earlier = earlier.map(rho_protocol::EntryId::new);
+    let page = SessionHistoryResponse::new(events.collect(), earlier);
+    session
+        .prepend_history(HistoryPage::from_wire(through, page))
+        .expect("the page goes before");
+}
+
+/// Each saved turn says how it ended and how long it ran, also one whose
+/// prompt comes with an older page than its last row, and only as much as
+/// the daemon knows of it.
+#[test]
+fn a_replay_and_its_pages_tell_how_each_turn_ended() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 8));
+    session.earlier = Some(Earlier::new(rho_protocol::EntryId::new("e2")));
+    for sent in [
+        // Of a turn that opens before the window.
+        reply_at(30, "m3"),
+        told_at(30, &json!({"end": "token_limit", "duration_ms": 6400})),
+        prompt_at(40, "u4"),
+        reply_at(42, "m4"),
+        told_at(42, &json!({"end": "from_a_newer_rho", "duration_ms": 2100})),
+        // The daemon died in it.
+        prompt_at(50, "u5"),
+        reply_at(53, "m5"),
+        told_at(53, &json!({"end": "stopped"})),
+    ] {
+        session.apply(sent);
+    }
+    let newest = [(None, Some(2100)), (Some(CutShort::Stopped), Some(3000))];
+    assert_eq!(ends(&session), newest);
+
+    // The page ends a turn that opens before it too.
+    prepend(
+        &mut session,
+        vec![
+            reply_at(10, "m1"),
+            told_at(
+                10,
+                &json!({"end": "failed", "duration_ms": 9000,
+                "error": {"kind": "provider", "message": "overloaded"}}),
+            ),
+            prompt_at(20, "u2"),
+            told_at(20, &json!({"end": "refused", "duration_ms": 900})),
+            prompt_at(25, "u3"),
+        ],
+        Some("e0"),
+    );
+    let mut all = vec![
+        (Some(CutShort::Refused), Some(900)),
+        (Some(CutShort::TokenLimit), Some(6400)),
+    ];
+    all.extend(newest);
+    assert_eq!(ends(&session), all);
+
+    // One an older rho saved, without why.
+    let first = [
+        prompt_at(1, "u0"),
+        told_at(1, &json!({"end": "failed"})),
+        prompt_at(2, "u1"),
+    ];
+    prepend(&mut session, first.to_vec(), None);
+    let unsaid = CutShort::Failed { reason: None };
+    all.splice(0..0, [(Some(unsaid), None), (Some(failed()), Some(9000))]);
+    assert_eq!(ends(&session), all);
+}
+
+/// Once the replay told the saved turns' ends, a `turn_ended` of a turn it
+/// didn't start says how the session stands, and marks no turn: it may be
+/// of one that saved nothing. A turn from an older rho, which has no end,
+/// says nothing, and lends the next one's its start no more than the time
+/// between them.
+#[test]
+fn a_turn_that_saved_nothing_marks_none_before_it() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 6));
+    session.apply(prompt_at(1, "u1"));
+    session.apply(reply_at(2, "m1"));
+    session.apply(prompt_at(20, "u2"));
+    session.apply(told_at(
+        21,
+        &json!({"end": "answered", "duration_ms": 1500}),
+    ));
+    session.apply(prompt_at(30, "u3"));
+    let signed_out = json!({"type": "turn_ended", "turn": "t9", "outcome": {"type": "failed",
+        "error": {"kind": "authentication", "message": "Log in to Anthropic"}}});
+    session.apply(at_second(40, signed_out));
+    let state = RunState::Unauthenticated("Log in to Anthropic".into());
+    assert_eq!(*session.state(), state);
+    assert_eq!(session.recovery(), Some(Recovery::Continue));
+    let ends_told = [(None, Some(1000)), (None, Some(1500)), (None, Some(0))];
+    assert_eq!(ends(&session), ends_told);
+}
+
+/// A turn that was steered and one the daemon began itself after a stopped
+/// one read back as they did live, and the turn under way isn't ended by
+/// what a replay tells of those before it.
+#[test]
+fn turns_read_back_as_they_ended_live() {
+    let ends_at = |second, turn: &str, outcome: serde_json::Value| {
+        at_second(
+            second,
+            json!({"type": "turn_ended", "turn": turn, "outcome": outcome}),
+        )
+    };
+    let mut steer = prompt_at(5, "u2");
+    if let SessionEvent::UserMessage { steer, .. } = &mut steer.event {
+        *steer = Some(rho_protocol::SteerId::new("a"));
+    }
+    let mut live = Session::new(SessionId::from("s1"));
+    live.attached(attach_response(JobState::Idle, 0));
+    for sent in [
+        turn_starts("t1"),
+        prompt_at(1, "u1"),
+        reply_at(3, "m1"),
+        steer,
+        reply_at(6, "m2"),
+        ends_at(9, "t1", json!({"type": "cancelled"})),
+        turn_starts("t2"),
+        reply_at(12, "m3"),
+        ends_at(
+            14,
+            "t2",
+            json!({"type": "failed",
+            "error": {"kind": "provider", "message": "overloaded"}}),
+        ),
+        turn_starts("t3"),
+        prompt_at(20, "u4"),
+        reply_at(22, "m4"),
+    ] {
+        live.apply(sent);
+    }
+    let ended = [
+        (None, Some(2000)),
+        (Some(CutShort::Stopped), Some(4000)),
+        (Some(failed()), Some(2000)),
+        (None, Some(2000)),
+    ];
+    assert_eq!(ends(&live), ended);
+
+    let saved = [
+        prompt_at(1, "u1"),
+        reply_at(3, "m1"),
+        prompt_at(5, "u2"),
+        reply_at(6, "m2"),
+        told_at(6, &json!({"end": "stopped", "duration_ms": 8000})),
+        reply_at(12, "m3"),
+        told_at(
+            12,
+            &json!({"end": "failed", "duration_ms": 2000,
+            "error": {"kind": "provider", "message": "overloaded"}}),
+        ),
+        turn_starts("t3"),
+        prompt_at(20, "u4"),
+        reply_at(22, "m4"),
+    ];
+    let mut opened = Session::new(SessionId::from("s1"));
+    let events = u64::try_from(saved.len()).expect("a few events");
+    opened.attached(attach_response(JobState::Running, events));
+    for sent in saved.clone() {
+        opened.apply(sent);
+    }
+    assert_eq!(ends(&opened), ended);
+
+    // Replayed whole to the client that watched, nothing changes.
+    let Continuity::Replaced { shown, .. } =
+        live.attached(attach_response(JobState::Running, events))
+    else {
+        panic!("a reset replays the whole conversation");
+    };
+    for sent in saved {
+        live.apply(sent);
+    }
+    assert_eq!(live.keep_arrivals(&shown), shown.len(), "nothing changed");
+    assert_eq!(ends(&live), ended);
+    for session in [&mut live, &mut opened] {
+        session.apply(ends_at(25, "t3", json!({"type": "cancelled"})));
+        assert_eq!(ends(session)[3], (Some(CutShort::Stopped), Some(5000)));
+    }
+}
+
+/// A steer in a page that starts in its turn isn't taken for the turn's
+/// prompt, which is in a page still older.
+#[test]
+fn a_steer_alone_does_not_say_how_long_its_turn_ran() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 2));
+    session.earlier = Some(Earlier::new(rho_protocol::EntryId::new("e2")));
+    session.apply(reply_at(50, "m3"));
+    session.apply(told_at(
+        50,
+        &json!({"end": "stopped", "duration_ms": 49_000}),
+    ));
+    let page = vec![reply_at(29, "m1"), prompt_at(30, "u2"), reply_at(35, "m2")];
+    prepend(&mut session, page, Some("e1"));
+    assert_eq!(ends(&session), [(Some(CutShort::Stopped), Some(20_000))]);
+}
+
+/// What rho did between turns opens none: a `/compact`, of whose turn only
+/// the compaction is saved, whether it comes with the turn before it or
+/// that comes with a page, and a handoff, whose reply a replay still has.
+#[test]
+fn a_command_after_a_told_turn_opens_no_wake() {
+    let compaction = || {
+        let counts = json!({"previous_messages": 9, "current_messages": 2,
+            "previous_tokens": 900, "current_tokens": 100});
+        update(json!({"type": "compaction", "id": "k1",
+            "status": {"type": "completed", "counts": counts}}))
+    };
+    let answered = || {
+        vec![
+            prompt_at(1, "u1"),
+            reply_at(2, "m1"),
+            told_at(2, &json!({"end": "answered", "duration_ms": 1500})),
+        ]
+    };
+    let kinds = |session: &Session| -> Vec<_> {
+        texts(session).into_iter().map(|(kind, _)| kind).collect()
+    };
+
+    let mut whole = Session::new(SessionId::from("s1"));
+    whole.attached(attach_response(JobState::Idle, 5));
+    for sent in answered()
+        .into_iter()
+        .chain([compaction(), reply_at(5, "says it again")])
+    {
+        whole.apply(sent);
+    }
+    assert_eq!(kinds(&whole), ["user", "agent", "compaction", "agent"]);
+    assert_eq!(ends(&whole).len(), 1);
+
+    let mut paged = Session::new(SessionId::from("s1"));
+    paged.attached(attach_response(JobState::Idle, 1));
+    paged.earlier = Some(Earlier::new(rho_protocol::EntryId::new("e1")));
+    paged.apply(compaction());
+    prepend(&mut paged, answered(), None);
+    assert_eq!(kinds(&paged), ["user", "agent", "compaction"]);
+
+    // A result that comes after one still wakes the agent, though the turn
+    // before was stopped at work.
+    let tool = json!({"type": "tool_call", "id": "c1", "title": "read", "kind": "read"});
+    let stopped = vec![
+        prompt_at(1, "u1"),
+        at_second(2, tool),
+        told_at(2, &json!({"end": "stopped", "duration_ms": 1500})),
+    ];
+    let woken = vec![
+        compaction(),
+        at_second(
+            5,
+            json!({"type": "card", "title": "Done", "markdown": "", "plain": "",
+            "tone": "neutral"}),
+        ),
+        reply_at(7, "m2"),
+    ];
+    let failure = json!({"end": "failed", "duration_ms": 3000,
+        "error": {"kind": "provider", "message": "overloaded"}});
+    let ended = [
+        (Some(CutShort::Stopped), Some(1500)),
+        (Some(failed()), Some(3000)),
+    ];
+    for paged in [false, true] {
+        let mut session = Session::new(SessionId::from("s1"));
+        let mut events = woken.clone();
+        events.push(told_at(7, &failure));
+        if !paged {
+            events.splice(0..0, stopped.clone());
+        }
+        let count = u64::try_from(events.len()).expect("a few events");
+        session.attached(attach_response(JobState::Idle, count));
+        session.earlier = paged.then(|| Earlier::new(rho_protocol::EntryId::new("e1")));
+        for sent in events {
+            session.apply(sent);
+        }
+        if paged {
+            prepend(&mut session, stopped.clone(), None);
+        }
+        assert_eq!(ends(&session), ended, "paged: {paged}");
+    }
+}
+
+/// A resume after a saved entry tells the ends of the turns saved since,
+/// once each, and the turn under way, whose start a replay may have lost,
+/// still ends as its own.
+#[test]
+fn a_resume_tells_the_ends_it_missed() {
+    let mut session = Session::new(SessionId::from("s1"));
+    session.attached(attach_response(JobState::Idle, 0));
+    session.apply(turn_starts("t1"));
+    session.apply(prompt_at(1, "u1"));
+    session.apply(at_second(
+        3,
+        json!({"type": "turn_ended", "turn": "t1", "outcome": {"type": "cancelled"}}),
+    ));
+    session.apply(SessionUpdate {
+        after_entry: Some(EntryId::new("e1")),
+        ..turn_starts("t2")
+    });
+    session.apply(prompt_at(10, "u2"));
+
+    session.reattach().expect("events arrived");
+    let replay = [
+        prompt_at(10, "u2"),
+        reply_at(12, "m2"),
+        told_at(12, &json!({"end": "token_limit", "duration_ms": 4000})),
+        prompt_at(20, "u3"),
+        reply_at(21, "m3"),
+    ];
+    let events = u64::try_from(replay.len()).expect("a few events");
+    let mut resumed = attach_response(JobState::Running, events);
+    resumed.answer.response.replay = Replay::Tail;
+    resumed.answer.resumed_after = Some(EntryId::new("e1"));
+    session.attached(resumed);
+    for sent in replay {
+        session.apply(sent);
+    }
+    let mut ended = vec![
+        (Some(CutShort::Stopped), Some(2000)),
+        (Some(CutShort::TokenLimit), Some(4000)),
+        (None, Some(1000)),
+    ];
+    assert_eq!(ends(&session), ended);
+    session.apply(at_second(
+        25,
+        json!({"type": "turn_ended", "turn": "t3", "outcome": {"type": "cancelled"}}),
+    ));
+    ended[2] = (Some(CutShort::Stopped), Some(5000));
+    assert_eq!(ends(&session), ended);
+}
+
+/// A session that a rho before 3.33 loads again tells of its last turn's end alone,
 /// with when it was loaded, and leaves out a prompt it never saved, such as
 /// a failed `/compact`: an answered turn isn't said to have failed, and no
 /// turn is said to have run until now.
@@ -2975,8 +3366,8 @@ fn a_replayed_turn_end_claims_only_what_it_can_tell() {
     let reply = json!({"type": "agent_message_chunk", "message": "m1", "text": "Done."});
     let cases = [
         ("answered", Some(reply), None, Some(4)),
-        ("at work", Some(tool), Some(CutShort::Failed), Some(4)),
-        ("just asked", None, Some(CutShort::Failed), None),
+        ("at work", Some(tool), Some(failed()), Some(4)),
+        ("just asked", None, Some(failed()), None),
     ];
     for (case, last, cut, worked) in cases {
         let mut session = Session::new(SessionId::from("s1"));
@@ -3061,12 +3452,12 @@ fn a_shorter_replay_keeps_how_turns_ended() {
     let cut: Vec<_> = (session.entries().iter())
         .map(|entry| {
             (
-                entry.cut().map(|cut| cut.why),
+                entry.end().and_then(|end| end.cut.clone()),
                 matches!(entry, Entry::User(m) if m.is_steer()),
             )
         })
         .collect();
-    assert_eq!(cut, [(None, false), (Some(CutShort::Failed), true)]);
+    assert_eq!(cut, [(None, false), (Some(failed()), true)]);
 }
 
 /// The prompt of a failed turn goes again whole, unless that could repeat

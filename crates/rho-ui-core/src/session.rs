@@ -555,8 +555,8 @@ pub struct UserMessage {
     steer: bool,
     arrived: Option<DateTime<Utc>>,
     origin: Option<Origin>,
-    /// How its turn was cut short, if it was.
-    cut: Option<ending::Cut>,
+    /// How its turn ended, if it did and this client knows.
+    end: Option<ending::TurnEnd>,
 }
 
 /// Who wrote a user message the person did not, as the daemon says. A
@@ -1233,9 +1233,13 @@ pub struct Session {
     /// attach's idle state clears that before its catch-up's turn end.
     reply: StreamedReply,
     state: RunState,
+    /// See [`Self::cut_short`].
+    cut: Option<CutShort>,
     /// What the session saw of how the turn under way opened, or the next.
     start: ending::Start,
     last_turn: ending::LastTurn,
+    /// How the turn ended whose opener is in older history not loaded yet.
+    older_end: Option<ending::ToldEnd>,
     usage: Option<Usage>,
     options: Option<SessionOptions>,
     /// The agent the session runs as, by id, as the daemon last said.
@@ -1408,8 +1412,10 @@ impl Session {
             turn: LiveTurn::default(),
             reply: StreamedReply::default(),
             state: RunState::Idle,
+            cut: None,
             start: ending::Start::Unseen,
             last_turn: ending::LastTurn::Unknown,
+            older_end: None,
             usage: None,
             options: None,
             agent: None,
@@ -1640,6 +1646,7 @@ impl Session {
             // Until the replay ends a turn: the conversation may have moved
             // to before the one that failed.
             self.last_turn = ending::LastTurn::Nothing;
+            self.older_end = None;
         }
         self.inputs.clear();
         // A view draws placements only once caught up: those the entries
@@ -1669,7 +1676,7 @@ impl Session {
     /// the later of the two. The first that differs keeps its twin's time
     /// too if it is the same message, such as a reply that went on
     /// streaming. What else a replay leaves out, whether a message was a
-    /// steer and how a turn was cut short, each user message keeps wherever
+    /// steer and when a turn ended, each user message keeps wherever
     /// the replay has it. Call it once the replay caught up.
     pub fn keep_arrivals(&mut self, shown: &[Entry]) -> usize {
         self.keep_unreplayed(shown);
@@ -1677,7 +1684,7 @@ impl Session {
             let replayed = entry.stamps();
             entry.set_stamps(was.stamps());
             if let (Entry::Wake(wake), Entry::Wake(was)) = (&mut *entry, was) {
-                wake.cut = was.cut.or(wake.cut);
+                wake.end = was.end.clone().or(wake.end.take());
             }
             let same = entry == was;
             if same || entry.is_same_message(was) {
@@ -1698,7 +1705,7 @@ impl Session {
     fn keep_unreplayed(&mut self, shown: &[Entry]) {
         let known: HashMap<&str, &UserMessage> = (shown.iter())
             .filter_map(|entry| match entry {
-                Entry::User(was) if was.steer || was.cut.is_some() => Some((&*was.id, was)),
+                Entry::User(was) if was.steer || was.end.is_some() => Some((&*was.id, was)),
                 _ => None,
             })
             .collect();
@@ -1706,7 +1713,7 @@ impl Session {
             if let Entry::User(message) = entry {
                 if let Some(was) = known.get(&*message.id) {
                     message.steer |= was.steer;
-                    message.cut = was.cut.or(message.cut);
+                    message.end = was.end.clone().or(message.end.take());
                 }
             }
         }
@@ -1735,6 +1742,9 @@ impl Session {
     /// for a session at rest: a refusal says nothing about a turn another
     /// client has under way.
     pub fn fail(&mut self, error: String) {
+        self.cut = Some(CutShort::Failed {
+            reason: Some(error.clone()),
+        });
         self.state = RunState::Failed(error);
         self.prompt_returned();
     }
@@ -1803,6 +1813,12 @@ impl Session {
     /// Whether rho is working.
     pub fn state(&self) -> &RunState {
         &self.state
+    }
+
+    /// Why the turn that last ended was cut short, if it was: it tells a
+    /// refusal or a limit from an error, which [`RunState::Failed`] doesn't.
+    pub fn cut_short(&self) -> Option<&CutShort> {
+        self.cut.as_ref()
     }
 
     /// Whether the attach that follows the session has yet to answer.
@@ -2220,10 +2236,7 @@ impl Session {
         }
         if caught_up {
             self.settle_remembered();
-            // At rest, whatever comes next opens a turn of its own.
-            if !self.state.is_busy() {
-                self.start = ending::Start::Unopened;
-            }
+            self.start.caught_up(&self.state);
         }
         changed
     }
@@ -2342,7 +2355,7 @@ impl Session {
                     steer: is_steer,
                     arrived,
                     origin,
-                    cut: None,
+                    end: None,
                 }))
             }
             SessionEvent::AgentMessageChunk { .. } if self.turn.compacts => None,
@@ -2373,7 +2386,7 @@ impl Session {
                 // A result delivered after the agent answered starts model
                 // work of its own: the next turn, or the rest of this one
                 // once the model reads it, which a replay can't tell apart.
-                if self.answered() {
+                if self.answered() || self.is_between_told_turns() {
                     self.unopen(arrived);
                 }
                 // Joined to its child's card, it changes that card.
@@ -2388,6 +2401,7 @@ impl Session {
             SessionEvent::TurnEnded { turn, outcome } => {
                 self.end_turn(&turn, outcome, missing, arrival.live())
             }
+            event @ SessionEvent::PastTurnEnd { .. } => self.close_told(event, arrived),
             event @ (SessionEvent::Plan { .. }
             | SessionEvent::OptionsChanged { .. }
             | SessionEvent::TitleChanged { .. }
@@ -2397,6 +2411,7 @@ impl Session {
             | SessionEvent::StartedSessionsSource(_)
             | SessionEvent::Engine { .. }
             | SessionEvent::RuntimeOptions { .. }
+            | SessionEvent::Browser { .. }
             | SessionEvent::Usage { .. }) => {
                 self.track_settings(event);
                 None
@@ -2408,10 +2423,6 @@ impl Session {
             | SessionEvent::InputTimeoutStarted { .. }) => self.track_input(event, arrived),
             SessionEvent::Background { work } => {
                 self.set_background(work);
-                None
-            }
-            SessionEvent::Browser { browser } => {
-                self.browser = Some(*browser);
                 None
             }
             SessionEvent::SteeringDelivered { id } => self.steer_delivered(&id),
@@ -2430,7 +2441,8 @@ impl Session {
 
     /// Keeps what the session says of itself beside its transcript: its
     /// plan, options, title, agent, activity, the choice for the sessions
-    /// it starts, what runs it and its agent's options, and its usage.
+    /// it starts, what runs it and its agent's options, its browser, and its
+    /// usage.
     fn track_settings(&mut self, event: SessionEvent) {
         match event {
             SessionEvent::Plan { entries } => {
@@ -2454,6 +2466,7 @@ impl Session {
                 capabilities,
             } => self.engine = Engine::from_wire(engine, &capabilities),
             SessionEvent::RuntimeOptions { options } => self.runtime_options = Some(options),
+            SessionEvent::Browser { browser } => self.browser = Some(*browser),
             SessionEvent::Usage {
                 used_tokens,
                 window_tokens,
@@ -2619,6 +2632,9 @@ impl Session {
         if matches!(event, SessionEvent::Compaction { id, .. } if self.handoff_of(id).is_some()) {
             return;
         }
+        if opening == Opening::Compaction && self.compacts_between_turns() {
+            return;
+        }
         if let Some(wake) = self.open(opening, arrived) {
             self.entries.push(Entry::Wake(wake));
         }
@@ -2666,7 +2682,7 @@ impl Session {
             TurnOpening::Unopened { returned, since } if opening != Opening::Prompt => Some(Wake {
                 returned,
                 began: since.or(at),
-                cut: None,
+                end: None,
             }),
             _ => None,
         };
@@ -2766,7 +2782,7 @@ impl Session {
         self.settle(state);
         // The attach may have said already that the turn runs. A replay's
         // saved conversation carries no states, so one starts a turn.
-        let unseen = matches!(self.start, ending::Start::Unseen);
+        let unseen = self.start.is_saved();
         let runs = matches!(state, JobState::Running | JobState::Queued);
         if self.state.is_busy() != was_busy || (unseen && runs) {
             self.start = ending::Start::Unopened;
@@ -2824,24 +2840,6 @@ impl Session {
         woke.unwrap_or(shown)
     }
 
-    /// Marks the entry that opened `turn`, which just ended, at `at`, if it
-    /// was cut short, and returns its index.
-    fn cut_turn(
-        &mut self,
-        turn: &rho_protocol::TurnId,
-        at: Option<DateTime<Utc>>,
-    ) -> Option<usize> {
-        let why = match self.state {
-            RunState::Cancelled => Some(CutShort::Stopped),
-            RunState::Failed(_) | RunState::Unauthenticated(_) | RunState::NotRestored(_) => {
-                Some(CutShort::Failed)
-            }
-            RunState::Idle | RunState::Running | RunState::NeedsAction => None,
-        };
-        let cut = why.map(|why| ending::Cut { why, at });
-        self.close_turn(&TurnId::from_wire(turn), cut)
-    }
-
     /// Turn `turn` ended with `outcome`, `at` if this client saw it, its
     /// answer saying `missing` that its chunks didn't. Returns the first
     /// entry that changed.
@@ -2853,10 +2851,19 @@ impl Session {
         at: Option<DateTime<Utc>>,
     ) -> Option<usize> {
         let again = self.answered.as_ref() == Some(&TurnId::from_wire(turn));
+        // A saved turn's answer is in the saved conversation.
+        let missing = missing.filter(|_| !self.start.is_told());
         let shown = self.answer(turn, missing, at);
+        let end = ending::TurnEnd {
+            cut: CutShort::from_outcome(&outcome),
+            at,
+        };
+        self.cut.clone_from(&end.cut);
         self.settle_outcome(outcome);
         // Ended again, it is marked already.
-        let cut = (!again).then(|| self.cut_turn(turn, at)).flatten();
+        let cut = (!again)
+            .then(|| self.close_turn(&TurnId::from_wire(turn), end))
+            .flatten();
         shown.or(cut)
     }
 
@@ -2916,7 +2923,7 @@ impl Session {
         if let Some(at) = found {
             if let Entry::User(was) = &self.entries[at] {
                 message.arrived = was.arrived.or(message.arrived);
-                message.cut = was.cut;
+                message.end.clone_from(&was.end);
             }
             self.entries[at] = Entry::User(message);
             at

@@ -1,20 +1,22 @@
 //! What a finished turn leaves behind: a line under its prompt that sums up
 //! its steps and folds them, if it took any, or says that it was cut short.
+//! Opened, it says whole why the turn failed.
 
-use std::{ops::Range, rc::Rc};
+use std::{borrow::Cow, ops::Range, rc::Rc};
 
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, ActiveTheme as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
     Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
 };
 use rho_ui_core::{presentation, CutShort, Entry, Row};
 
-use super::{Action, ActionHandler, Feed, Transcript};
+use super::{reason, Action, ActionHandler, Feed, Transcript};
 use crate::design::{space, tabular};
 use crate::fold::Folding;
-use crate::work::{self, Disclosure};
+use crate::work::{self, Disclosure, Height};
 
 /// How a finished turn's working shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +59,82 @@ impl Working {
     }
 }
 
+/// How a turn was cut short, as its line says it.
+struct Cut<'a> {
+    word: &'static str,
+    failed: bool,
+    why: Option<Cow<'a, str>>,
+}
+
+impl<'a> Cut<'a> {
+    /// `reason` is why it failed, where the line says so.
+    fn new(cut: &CutShort, reason: Option<&'a str>) -> Self {
+        let stopped = |why: &'static str| Self {
+            word: "Stopped",
+            failed: false,
+            why: Some(why.into()),
+        };
+        match cut {
+            CutShort::Stopped => Self {
+                word: "Stopped",
+                failed: false,
+                why: None,
+            },
+            CutShort::Refused => stopped("content filter"),
+            CutShort::TokenLimit => stopped("token limit"),
+            CutShort::StepLimit => stopped("step limit"),
+            CutShort::TimedOut => stopped("time limit"),
+            CutShort::Failed { .. } => Self {
+                word: "Failed",
+                failed: true,
+                why: reason.map(reason::in_short),
+            },
+        }
+    }
+
+    fn render(self, cx: &App) -> gpui_kit::Div {
+        let theme = cx.theme();
+        let color = if self.failed {
+            theme.danger
+        } else {
+            theme.muted_foreground
+        };
+        let word = match self.why {
+            Some(_) => format!("{}:", self.word),
+            None => self.word.to_owned(),
+        };
+        let mut said = h_flex().min_w_0().gap_1();
+        // The reason gives way before what the turn did.
+        said.style().flex_shrink = Some(1000.);
+        said.child(div().flex_shrink_0().text_color(color).child(word))
+            .children((self.why).map(|why| div().min_w_0().truncate().child(why.into_owned())))
+    }
+}
+
+/// The accessible name of a turn's line: all of it, with why it failed whole
+/// and the time, which shows with the steps.
+fn name(
+    cut: Option<&Cut<'_>>,
+    reason: Option<&str>,
+    did: Option<&str>,
+    took: Option<&str>,
+) -> String {
+    let cut = cut.map(|cut| match reason.or(cut.why.as_deref()) {
+        Some(why) => format!("{}: {why}", cut.word),
+        None => cut.word.to_owned(),
+    });
+    let said: Vec<&str> = cut.as_deref().into_iter().chain(did).collect();
+    let took = took.map_or_else(String::new, |took| format!(", took {took}"));
+    format!("{}{took}", said.join(" · "))
+}
+
 impl Transcript {
+    /// The box over the composer says how the latest turn was `cut` short, or
+    /// there is none.
+    pub(crate) fn set_boxed(&mut self, cut: Option<&CutShort>) {
+        self.boxed = cut.cloned();
+    }
+
     /// `turn` finished: its working folds, unless the person reads there.
     pub(super) fn finish(&mut self, turn: usize, entries: &[Entry], cx: &mut App) {
         let rows = self.timeline.turn_rows(turn);
@@ -124,11 +201,27 @@ impl Transcript {
         })
     }
 
-    /// Whether `turn` has a line that opens its working.
-    pub(super) fn has_line(&self, turn: usize) -> bool {
+    /// Whether `turn` has a line that opens its working, or why it failed.
+    pub(super) fn has_line(&self, turn: usize, entries: &[Entry]) -> bool {
         self.clock.is_finished(turn)
             && self.worked[turn].is_said()
-            && self.timeline.working(turn).is_some()
+            && (self.timeline.working(turn).is_some() || self.reason(turn, entries).is_some())
+    }
+
+    /// Whether `turn`'s line is open.
+    pub(super) fn is_unfolded(&self, turn: usize) -> bool {
+        let working = self.worked[turn];
+        // What a turn without working opens is the reason alone, which only
+        // the person opens.
+        working == Working::Open || (working.is_open() && self.timeline.working(turn).is_some())
+    }
+
+    /// Why `turn` failed, if it did and the daemon says.
+    pub(super) fn reason<'a>(&self, turn: usize, entries: &'a [Entry]) -> Option<&'a str> {
+        match self.timeline.cut_short(turn, entries)? {
+            CutShort::Failed { reason } => reason.as_deref().filter(|why| !why.trim().is_empty()),
+            _ => None,
+        }
     }
 
     /// What `turn` did, summed up from its steps: "Ran 2 commands and read 4
@@ -181,64 +274,93 @@ impl Transcript {
     fn finished_line(
         &self,
         turn: usize,
-        cut: Option<CutShort>,
+        cut: Option<&CutShort>,
         entries: &[Entry],
         act: &ActionHandler,
         cx: &App,
     ) -> AnyElement {
         let theme = cx.theme();
-        let cut = cut.map(|cut| match cut {
-            CutShort::Stopped => ("Stopped", theme.muted_foreground),
-            CutShort::Failed => ("Failed", theme.danger),
-        });
+        let reason = self.reason(turn, entries);
         let did = self.did(turn, entries);
-        let took = (self.timeline.worked(turn, entries)).map(presentation::running);
-        let said = match (cut, &did) {
-            (Some((cut, _)), Some(did)) => format!("{cut} · {did}"),
-            (Some((cut, _)), None) => cut.to_owned(),
-            (None, did) => did.clone().unwrap_or_default().to_string(),
-        };
-        // The time shows with the steps; its name always has it.
-        let name = match &took {
-            Some(took) => format!("{said}, took {took}"),
-            None => said,
-        };
         let has_working = did.is_some();
-        let working = self.worked[turn];
+        let opens = has_working || reason.is_some();
+        let is_open = self.is_unfolded(turn);
+        // Open for the person, the line leaves the reason to the text under
+        // it, and the latest turn's to the box over the composer.
+        let says_whole = self.worked[turn] == Working::Open;
+        let boxed = turn + 1 == self.timeline.turns().len() && cut == self.boxed.as_ref();
+        let why = reason.filter(|_| !says_whole && !boxed);
+        let cut = cut.map(|cut| Cut::new(cut, why));
+        let took = (self.timeline.worked(turn, entries)).map(presentation::running);
+        let name = name(cut.as_ref(), reason, did.as_deref(), took.as_deref());
+        let dot = (cut.is_some() && has_working).then_some("·");
         let label = h_flex()
             .min_w_0()
             .gap(space::PART)
-            .children(cut.map(|(cut, color)| div().flex_shrink_0().text_color(color).child(cut)))
-            .children((cut.is_some() && has_working).then_some("·"))
+            .children(cut.map(|cut| cut.render(cx)))
+            .children(dot)
             .children(did.map(|did| div().min_w_0().truncate().child(did)));
-        let time = took
-            .filter(|_| has_working && working.is_open())
-            .map(|took| {
-                div()
-                    .flex_shrink_0()
-                    .font_features(tabular())
-                    .child(format!("· {took}"))
-                    .into_any_element()
-            });
-        let fold = has_working.then_some(working.disclosure());
-        let line = work::line(None, label.into_any_element(), time, fold, cx)
-            .id(SharedString::from(format!("worked-{}", self.turn_ix(turn))))
-            .test_support()
-            .aria_label(name);
-        let line = if has_working {
+        let time = took.filter(|_| has_working && is_open).map(|took| {
+            div()
+                .flex_shrink_0()
+                .font_features(tabular())
+                .child(format!("· {took}"))
+                .into_any_element()
+        });
+        let shows = if is_open {
+            Disclosure::Open
+        } else {
+            Disclosure::Folded
+        };
+        let id = self.turn_ix(turn);
+        let line = work::line(
+            None,
+            label.into_any_element(),
+            time,
+            opens.then_some(shows),
+            cx,
+        )
+        .id(SharedString::from(format!("worked-{id}")))
+        .test_support()
+        .aria_label(name);
+        let whole = reason.map(|reason| SharedString::from(reason.trim().to_owned()));
+        let line = if opens {
             let act = Rc::clone(act);
             let action = Action::Worked { turn };
             let line = line
-                .aria_expanded(working.is_open())
+                .aria_expanded(is_open)
                 .w_auto()
                 .max_w_full()
                 .mx(-space::SIBLING)
                 .px(space::SIBLING)
+                .when_some(whole.clone().filter(|_| !says_whole), |line, whole| {
+                    line.tooltip(reason::tooltip(whole))
+                })
                 .on_click(move |_, window, cx| act(action, window, cx));
             self.keys.mark(line, action, cx).into_any_element()
         } else {
             line.into_any_element()
         };
-        div().pt_3().flex().child(line).into_any_element()
+        let whole = whole.map(|whole| {
+            let shows = if says_whole {
+                Disclosure::Open
+            } else {
+                Disclosure::Folded
+            };
+            let color = theme.muted_foreground;
+            Folding::new(
+                SharedString::from(format!("turn-reason-{id}")),
+                shows,
+                move |_, cx| {
+                    let text = div().text_color(color).child(whole).into_any_element();
+                    work::part("why", id, Height::Capped, text, cx).into_any_element()
+                },
+            )
+        });
+        div()
+            .pt_3()
+            .child(div().flex().child(line))
+            .children(whole)
+            .into_any_element()
     }
 }

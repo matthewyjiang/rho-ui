@@ -175,7 +175,7 @@ impl Session {
         if let Some(wake) = older.wake_before(&self.entries) {
             older.entries.push(Entry::Wake(wake));
         }
-        self.place_cut(&mut older.entries);
+        self.place_older_end(&mut older);
         self.join_calls(&mut older);
         self.fetched = std::mem::take(&mut older.fetched);
         let added = older.entries.len();
@@ -273,9 +273,12 @@ impl Session {
     fn wake_before(&mut self, shown: &[Entry]) -> Option<Wake> {
         for entry in shown {
             match entry {
-                Entry::Notice(notice) if notice.card && self.answered() => {
+                Entry::Notice(notice)
+                    if notice.card && (self.answered() || self.is_between_told_turns()) =>
+                {
                     self.unopen(notice.arrived);
                 }
+                Entry::Compaction(_) | Entry::Handoff(_) if self.compacts_between_turns() => {}
                 // A handoff ran between turns, so opens none.
                 Entry::Notice(_) | Entry::Handoff(_) => {}
                 Entry::Agent(_) | Entry::Thought(_) | Entry::Tool(_) | Entry::Compaction(_) => {
