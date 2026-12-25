@@ -139,7 +139,6 @@ fn a_moments_drop_changes_nothing_on_screen() {
             .all(|mark| labels.iter().any(|label| label == mark))
     });
     ui.wait_for_label("session-box-s1-status", "Working");
-    ui.cx.advance_clock(Duration::from_secs(21));
     ui.wait_for_label("toggle-working", "Working · 1");
     ui.settle();
     let before = on_screen(&mut ui);
