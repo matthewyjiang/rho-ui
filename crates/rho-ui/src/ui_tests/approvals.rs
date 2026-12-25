@@ -1,6 +1,8 @@
 //! The cards that wait for the user to let a turn go on, with the keyboard
 //! and at any length: an approval, a plan and a questionnaire.
 
+use std::path::Path;
+
 use rho_ui_core::fake_daemon::{FakeControl, Pose};
 
 use super::{panel_focus::composer_focused, *};
@@ -101,7 +103,11 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
         (320., 420.),
         (667., 310.),
     ] {
-        let mut ui = Harness::start("long-prompt", Script::default());
+        let daemon = FakeDaemon::start(Script::default());
+        daemon.save_session("importer", Path::new("/w/atlas"), "Port the importer");
+        keep(&daemon, &["s1", "importer"]);
+        let target = daemon.target();
+        let mut ui = Harness::open("long-prompt", target, Some(daemon), Projects::default());
         ui.wait_until("saved sessions", |window, _, _| {
             is_visible(window, "session-local-s1")
         });
@@ -112,7 +118,7 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
             "s1",
             Pose::Control(FakeControl {
                 action: "prompt",
-                session: Some("old"),
+                session: Some("importer"),
                 workspace: "/w/atlas",
                 text: Some(&prompt),
                 reason: RHO,
@@ -155,11 +161,23 @@ fn a_long_prompt_leaves_rhos_line_and_the_answers_in_view() {
         ui.act(|window, _| {
             let card = window.find("input-card").label().map(str::to_owned);
             let card = card.expect("a name");
+            assert!(
+                card.starts_with("Prompt “Port the importer” in /w/atlas?"),
+                "the session's title: {card}"
+            );
             let (rho, agent) = card.split_once("From the agent:").expect("both parts");
             assert_eq!(rho.matches(RHO).count(), 1);
             assert_eq!(agent.trim_start(), prompt);
         });
-        for _ in 0..100 {
+        let start = ui.bounds_of("approval-text").top();
+        ui.act(|window, cx| window.press("pagedown", cx));
+        let moved = start - ui.bounds_of("approval-text").top();
+        let shown = ui.bounds_of("approval-text-scroll").size.height;
+        assert!(
+            moved <= shown,
+            "a page skips words at {size:?}: {moved:?} of {shown:?}"
+        );
+        for _ in 0..200 {
             ui.act(|window, cx| window.press("pagedown", cx));
         }
         ui.wait_until("its end", |window, _, _| {

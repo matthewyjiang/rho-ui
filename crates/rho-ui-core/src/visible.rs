@@ -26,6 +26,12 @@ pub(crate) fn visible(text: &str) -> String {
     shown
 }
 
+/// [`visible`] on one line, so what it holds can't look like a line of the
+/// app's or of rho's.
+pub(crate) fn visible_line(text: &str) -> String {
+    visible(text).replace('\n', r"\n").replace('\t', r"\t")
+}
+
 /// Whether `c` shows nothing itself, or changes how others are shown: the
 /// list rho's terminal UI has (`control_chars.rs`), with the blank Braille
 /// pattern.

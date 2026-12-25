@@ -29,9 +29,9 @@ use std::{
 };
 
 use crate::{
-    visible::visible, Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId,
-    MachineStarter, Place, QueuePlace, RunEnd, Runtime, SessionAddress, SessionControl, SessionKey,
-    SessionMark, TurnInstant,
+    session_control::Whereabouts, visible::visible_line, Child, DaemonId, InputRequest,
+    JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace, RunEnd, Runtime,
+    SessionAddress, SessionControl, SessionKey, SessionMark, TurnInstant,
 };
 
 mod family;
@@ -1910,12 +1910,13 @@ impl SessionList {
     /// if one is listed with a title. One on another machine, whose name there
     /// needn't be this app's, is found by its ID alone, which no two share.
     pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
-        let session = control.session.as_ref()?;
-        let far = control.folder.to_string_lossy().starts_with('@');
-        let row = (self.rows.iter())
-            .find(|row| row.id.id == *session && (row.id.machine == *machine) != far)?;
+        let (session, whereabouts) = control.acts_on()?;
+        let row = self.rows.iter().find(|row| {
+            let here = row.id.machine == *machine;
+            row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
+        })?;
         let title: &str = row.title.as_ref()?;
-        Some(visible(&plain_title(title.to_owned())))
+        Some(visible_line(&plain_title(title.to_owned())))
     }
 
     /// Where session `id`'s own row is, which its daemon's listings, live
@@ -2283,6 +2284,42 @@ mod tests {
             &watching,
             named(|_| ("atlas", Path::new("/w"))),
         );
+    }
+
+    /// A request names the session it acts on where that is, on the asking
+    /// machine or, with an `@` folder, on another.
+    #[test]
+    fn a_request_names_the_session_it_acts_on() {
+        let far = MachineId::from("box");
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![saved("near", Some("# Near"), 1), saved("new", None, 1)],
+        );
+        let mut there = saved("far", Some("Far"), 1);
+        there.id = SessionKey::new(far.clone(), "far".into());
+        list.set_saved(&far, vec![there]);
+        rebuild(&mut list, 2);
+        for (session, folder, title) in [
+            ("near", "/w", Some("Near")),
+            ("box:near", "@box:/w", None),
+            ("box:far", "@box:/w", Some("Far")),
+            ("far", "/w", None),
+            ("new", "/w", None),
+        ] {
+            let operation = rho_protocol::Operation::ControlSession {
+                action: rho_protocol::SessionControlAction::Prompt,
+                session: Some(rho_protocol::SessionId::new(session)),
+                workspace: folder.into(),
+                text: None,
+            };
+            let control = SessionControl::of(&operation).expect("it acts on a session");
+            assert_eq!(
+                list.title_acted_on(&here(), &control).as_deref(),
+                title,
+                "{session} in {folder}"
+            );
+        }
     }
 
     pub(super) fn mark(list: &mut SessionList, text: &str, mark: SessionMark) {

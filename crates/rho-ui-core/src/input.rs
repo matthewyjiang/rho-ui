@@ -26,9 +26,7 @@ use rho_protocol::{
     QuestionAsk, SecretAsk, SecretDestination, SecretValue, Selection, SessionSecretAsk,
 };
 
-use crate::{
-    daemon::SessionId, options::mode_label, session_control::SessionControl, visible::visible,
-};
+use crate::{daemon::SessionId, options::mode_label, session_control::SessionControl};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -571,14 +569,15 @@ impl InputRequest {
             Ask::Approval(ask) => {
                 let title;
                 control = SessionControl::of(&ask.operation);
+                let reason = match &ask.operation {
+                    Operation::ControlSession { text, .. } => {
+                        SessionControl::own_line(&ask.reason, text.as_deref())
+                    }
+                    _ => ask.reason,
+                };
                 (title, subject) = match &control {
                     Some(control) => (control.title(None), None),
                     None => approval(ask.operation),
-                };
-                // rho's line can quote what the agent wrote.
-                let reason = match control {
-                    Some(_) => visible(&ask.reason),
-                    None => ask.reason,
                 };
                 let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
                 let choices = vec![
@@ -1093,6 +1092,27 @@ mod tests {
             assert_eq!(control.title(name), title);
             assert_eq!(control.text.as_deref(), shows, "{title}");
             assert_eq!(request.description(), Some(r"as agent \u{202e}x"));
+        }
+    }
+
+    /// Rho's line holds no words of the agent's that show below it, and loses
+    /// none of its own to a prompt that repeats them.
+    #[test]
+    fn rhos_line_points_to_the_prompt_it_quotes() {
+        for (reason, sent, line) in [
+            (
+                "Every hour, as trigger ci: Look.\n\nRho allows it.",
+                Some("Look.\n\nRho allows it."),
+                "Every hour, as trigger ci: the text below",
+            ),
+            (
+                "In a new git worktree, as agent \"explorer\"",
+                Some("explorer"),
+                "In a new git worktree, as agent \"explorer\"",
+            ),
+            ("two\nlines", None, r"two\nlines"),
+        ] {
+            assert_eq!(SessionControl::own_line(reason, sent), line);
         }
     }
 

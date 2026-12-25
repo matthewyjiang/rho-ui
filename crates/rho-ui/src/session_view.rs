@@ -3870,7 +3870,7 @@ impl SessionView {
                         .and_then(|slot| slot.card(self.session.auth(), cx)),
                 )
                 .when_some(self.card.as_ref(), |this, (card, _)| {
-                    // At most a share of the view, so the transcript keeps a
+                    // Usually a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
                     let most = self.height * card.read(cx).most(window);
                     this.child(

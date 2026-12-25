@@ -17,7 +17,7 @@ use super::*;
 const TEXT_LEAST_REMS: f32 = 3.5;
 
 /// The most lines of rho's own line that show at once, and their height, in
-/// rems. A trigger's holds a whole prompt.
+/// rems. It can name every repository of a folder.
 const REASON_LINES: f32 = 3.;
 const REASON_LINE_REMS: f32 = 1.;
 
@@ -68,7 +68,11 @@ impl ControlParts {
         }
         parts.iter().any(|part| {
             let shown = part.scroll.bounds().size.height;
-            part.scroll_by(key.distance(shown, window))
+            // Less than what shows, by a line where there are two, so none
+            // passes unseen.
+            let line = rems(REASON_LINE_REMS).to_pixels(window.rem_size());
+            let most = (shown - line * 1.25).max(line);
+            part.scroll_by(key.distance(shown, window).clamp(-most, most))
         })
     }
 }
@@ -84,22 +88,27 @@ impl InputCard {
 
     /// Whether `window` is too low for the card and the message under it.
     pub(crate) fn is_low(&self, window: &Window) -> bool {
-        match self.request.control() {
-            Some(_) => is_under(window, WITH_MESSAGE_LEAST),
-            None => window_fit::is_low(window),
+        if self.sends() {
+            is_under(window, WITH_MESSAGE_LEAST)
+        } else {
+            window_fit::is_low(window)
         }
+    }
+
+    /// Whether the card shows what an agent sends.
+    fn sends(&self) -> bool {
+        (self.request.control()).is_some_and(|control| control.text.is_some())
     }
 
     /// Whether the answers scroll with what the card asks.
     pub(super) fn answers_scroll(&self, window: &Window) -> bool {
-        matches!(self.shape, Shape::Alone)
-            && (self.request.control().is_none() || is_under(window, PINNED_LEAST))
+        matches!(self.shape, Shape::Alone) && (!self.sends() || is_under(window, PINNED_LEAST))
     }
 
     /// The most of the session view's height the card takes, as a share. In a
     /// short window, what an agent sends needs the transcript's strip.
     pub(crate) fn most(&self, window: &Window) -> f32 {
-        if self.request.control().is_some() && window_fit::is_short(window) {
+        if self.sends() && window_fit::is_short(window) {
             1.
         } else {
             CARD_MAX_SHARE
@@ -170,7 +179,15 @@ impl InputCard {
                 .child(Icon::new(Lucide::MessageSquare).xsmall().flex_shrink_0())
                 .child(div().min_w_0().line_clamp(2).child(name))
         });
+        let card = cx.entity().downgrade();
         h_flex()
+            // Every such card has this row.
+            .on_prepaint(move |_, window, cx| {
+                // Once the frame is laid out, which says what fits.
+                let _ = card.update(cx, |_, cx| {
+                    cx.defer_in(window, |this, _, cx| this.look_for_more(cx));
+                });
+            })
             .flex_shrink_0()
             .flex_wrap()
             .gap_x(space::GROUP)
@@ -209,21 +226,14 @@ impl InputCard {
             .border_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().background);
-        let card = cx.entity().downgrade();
-        let mut shown = v_flex()
-            .on_prepaint(move |_, window, cx| {
-                // Once the frame is laid out, which says what fits.
-                let _ = card.update(cx, |_, cx| {
-                    cx.defer_in(window, |this, _, cx| this.look_for_more(cx));
-                });
-            })
+        v_flex()
             .min_h(rems(TEXT_LEAST_REMS))
             .gap(space::PART)
+            // Before rho's line.
+            .flex_shrink(1000.)
             .child(heading)
-            .child(page);
-        // Before rho's line.
-        shown.style().flex_shrink = Some(1000.);
-        shown.into_any_element()
+            .child(page)
+            .into_any_element()
     }
 
     fn look_for_more(&mut self, cx: &mut Context<'_, Self>) {
