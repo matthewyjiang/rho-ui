@@ -60,10 +60,10 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     container_query, deferred, div, px, relative, rems, Action, AnyElement, App, AppContext as _,
-    Autocapitalize, ClipboardEntry, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, ParentElement as _,
-    Pixels, Rems, RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, TextInputAction, Window,
+    Autocapitalize, ClipboardEntry, ClipboardItem, Context, Div, Entity, ExternalPaths,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke,
+    ParentElement as _, Pixels, Rems, RenderOnce, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, TextInputAction, Window,
 };
 use rho_ui_core::{
     check_attachment_total, ArgumentValue, Attachment, CommandInfo, CommandKind, Completion, Kind,
@@ -81,6 +81,7 @@ use crate::{
     updates::UpdateRho,
     usage::UsageRing,
     view_focus::secret_over,
+    window_fit,
 };
 
 /// Grows from one line to this many before it scrolls: enough for a short
@@ -156,6 +157,8 @@ pub(crate) struct ComposerState {
     /// Why the session's runtime takes no attachments, as the daemon says:
     /// Attach stays off, and each file or image is refused with it.
     attach_refused: Option<SharedString>,
+    /// How many lines of text show before it scrolls.
+    rows: usize,
     /// Where the box's top was last drawn: the room over it is the most the
     /// completion menu takes.
     top: Option<Pixels>,
@@ -364,7 +367,17 @@ impl ComposerState {
             _subscriptions: [typed, send_key, left],
             remote,
             attach_refused: None,
+            rows: MAX_ROWS,
             top: None,
+        }
+    }
+
+    /// Has the text scroll past `rows` lines.
+    fn set_rows(&mut self, rows: usize, cx: &mut Context<'_, Self>) {
+        if self.rows != rows {
+            self.rows = rows;
+            self.input
+                .update(cx, |input, cx| input.set_auto_grow(1, rows, cx));
         }
     }
 
@@ -754,7 +767,7 @@ impl ComposerState {
 
     /// Whether the text box has more lines than it shows.
     pub(crate) fn text_scrolls(&self, cx: &App) -> bool {
-        self.input.read(cx).display_map().wrap_row_count() > MAX_ROWS
+        self.input.read(cx).display_map().wrap_row_count() > self.rows
     }
 
     /// Whether there is a message to send: more than whitespace, a quote,
@@ -1202,6 +1215,10 @@ const FOCUS_RING: Pixels = px(3.);
 /// chat in the right panel at its default width 325px.
 const LABELED_LEAST: Rems = Rems(403. / 16.);
 
+/// What a long model name or a queued switch leaves the message in the row of
+/// the controls: some ten letters.
+const LEAST_TEXT: Rems = Rems(8.);
+
 /// How much the footer's controls say, by its width. The model's name gives
 /// way in either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1503,6 +1520,20 @@ impl Composer {
         )
     }
 
+    /// The text box, which shows up to `rows` lines, with what takes its
+    /// suggestion.
+    fn render_text(&self, rows: usize, window: &mut Window, cx: &mut App) -> Div {
+        let suggestion = self.shown_suggestion(cx);
+        self.state.update(cx, |state, cx| {
+            state.word(suggestion.as_ref(), window, cx);
+            state.set_rows(rows, cx);
+        });
+        div()
+            .relative()
+            .child(self.render_text_box(suggestion.clone(), cx))
+            .children(suggestion.map(|text| self.render_take(text, cx)))
+    }
+
     /// The text box. An open completion menu takes its keys before the box
     /// sees them, and the box passes Backspace on only when it has nothing
     /// to delete.
@@ -1721,16 +1752,17 @@ impl RenderOnce for Composer {
         let refusal = self.render_refusal(cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
-        let suggestion = self.shown_suggestion(cx);
-        self.state
-            .update(cx, |state, cx| state.word(suggestion.as_ref(), window, cx));
-        let text_box = div()
-            .relative()
-            .child(self.render_text_box(suggestion.clone(), cx))
-            .children(suggestion.map(|text| self.render_take(text, cx)));
         let attach = self.render_attach(cx);
         let steer = self.render_steer(cx);
         let action = self.render_action(cx);
+        // Send beside Stop takes a button and a gap more.
+        let labeled = match steer {
+            Some(_) => LABELED_LEAST + FOOTER_HEIGHT + space::SIBLING,
+            None => LABELED_LEAST,
+        };
+        // A strip that is wide enough has the text in its controls' row.
+        let one_row = window_fit::is_strip(window)
+            && window.viewport_size().width >= labeled.to_pixels(window.rem_size());
         let drop_into = self.state.clone();
         // Kit's remove control rides 6px, 0.375 rem at the default rem,
         // above and right of each card, in room the card keeps for it. When
@@ -1738,18 +1770,19 @@ impl RenderOnce for Composer {
         // padding.
         let top = if quotes.is_none() && attachments.is_some() {
             rems(0.375)
+        } else if one_row {
+            space::PART
         } else {
             rems(0.75)
         };
+        let rows = if one_row { 1 } else { MAX_ROWS };
+        let mut text_box = Some(self.render_text(rows, window, cx));
         let (leading, trailing) = (self.leading, self.trailing);
         let (status, usage) = (self.status, self.usage);
-        // Send beside Stop takes a button and a gap more.
-        let labeled = match steer {
-            Some(_) => LABELED_LEAST + FOOTER_HEIGHT + space::SIBLING,
-            None => LABELED_LEAST,
-        };
+        let inline = text_box.take_if(|_| one_row);
         let footer = container_query(move |size, window, cx| {
-            let (fit, gap) = if size.width < labeled.to_pixels(window.rem_size()) {
+            let narrow = size.width < labeled.to_pixels(window.rem_size());
+            let (fit, gap) = if narrow || inline.is_some() {
                 (FooterFit::Compact, space::PART)
             } else {
                 (FooterFit::Labeled, space::SIBLING)
@@ -1762,9 +1795,10 @@ impl RenderOnce for Composer {
                 // ones give way instead.
                 .child(
                     h_flex()
-                        .flex_1()
+                        .when(inline.is_none(), Styled::flex_1)
                         .children(leading.map(|draw| draw(fit, cx))),
                 )
+                .children(inline.map(|text| text.flex_1().min_w(LEAST_TEXT)))
                 .child(
                     // Clipped, so what has no room left never lies under
                     // Stop, past the room a focus ring takes.
@@ -1790,7 +1824,7 @@ impl RenderOnce for Composer {
             .gap(space::SIBLING)
             .pt(top)
             .px_3()
-            .pb_2()
+            .pb(if one_row { space::PART } else { space::SIBLING })
             .rounded(theme.radius_2xl())
             .border_1()
             .border_color(
@@ -1818,7 +1852,7 @@ impl RenderOnce for Composer {
             .children(menu)
             .children(quotes)
             .children(attachments)
-            .child(text_box)
+            .children(text_box)
             .child(footer);
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }

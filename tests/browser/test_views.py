@@ -93,10 +93,7 @@ KNOWN = {
     "upright": {
         "long-message at 320 x 228": COMPOSER | {"input-state"},
     },
-    "on-its-side": {
-        "find at 667 x 149": COMPOSER,
-        "long-message at 667 x 149": COMPOSER | {"input-state"},
-    },
+    "on-its-side": {},
 }
 
 

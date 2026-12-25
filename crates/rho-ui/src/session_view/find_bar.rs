@@ -14,9 +14,9 @@ use gpui_kit::component::{
     ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use gpui_kit::{
-    div, rems, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window,
+    div, rems, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
+    IntoElement, ParentElement as _, Rems, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window,
 };
 
 use super::older::Progress;
@@ -83,6 +83,10 @@ impl FindBar {
             input.focus(window, cx);
             input.select_all(window, cx);
         });
+    }
+
+    pub(super) fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.input.focus_handle(cx).is_focused(window)
     }
 
     /// The bar, given what the transcript found, and how far back it

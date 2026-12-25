@@ -19,7 +19,7 @@ const FOOTER: [&str; 3] = ["composer-attach", "config-mode", "config-panel"];
 
 /// A session whose footer holds all it can: the widest mode, a long model
 /// name, the MCP mark and the context ring.
-fn full_footer(name: &'static str) -> Harness {
+pub(super) fn full_footer(name: &'static str) -> Harness {
     let script = Script {
         mcp: McpStartup::Connecting,
         ..Script::default()
@@ -258,7 +258,7 @@ fn assert_pane_fits(window: &Window) {
 
 /// Asserts the controls of the composer right of `from` sit in order inside
 /// it, none over the next: [`FOOTER`], then `last`.
-fn footer_fits(window: &Window, from: Pixels, last: &str) {
+pub(super) fn footer_fits(window: &Window, from: Pixels, last: &str) {
     let find = |id: &str| {
         right_of(window, from, id).unwrap_or_else(|| panic!("no {id} right of {from:?}"))
     };
