@@ -95,12 +95,14 @@ pub(super) fn settings_of<'a>(
     shared: &'a SharedChanges,
     settings: &'a RhoSettings,
 ) -> Option<&'a AgentSettings> {
-    let own = || match scope {
-        Scope::One(machine) => match settings.loaded(machine)? {
-            Loaded::Ready(settings) => Some(settings),
-            Loaded::Reading | Loaded::Failed(_) => None,
-        },
-        Scope::All => None,
+    let own = || -> Option<&'a AgentSettings> {
+        match scope {
+            Scope::One(machine) => match settings.loaded(machine)? {
+                Loaded::Ready(settings) => Some(settings),
+                Loaded::Reading | Loaded::Failed(_) => None,
+            },
+            Scope::All => None,
+        }
     };
     shared.settings(scope).or_else(own)
 }

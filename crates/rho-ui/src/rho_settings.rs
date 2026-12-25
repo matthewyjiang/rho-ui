@@ -65,7 +65,7 @@ fn model(settings: &AgentSettings, key: &str) -> Model {
 pub(crate) enum Loaded {
     /// Being read.
     Reading,
-    Ready(AgentSettings),
+    Ready(Box<AgentSettings>),
     /// Couldn't be read, in the daemon's words.
     Failed(SharedString),
 }
@@ -487,7 +487,7 @@ impl RhoSettings {
                 entry.loaded = match read {
                     Ok(mut settings) => {
                         show_queued(&entry.queued, &mut settings);
-                        Loaded::Ready(settings)
+                        Loaded::Ready(Box::new(settings))
                     }
                     Err(error) => Loaded::Failed(error.to_string().into()),
                 };
