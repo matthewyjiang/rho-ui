@@ -1,17 +1,22 @@
 //! Settings kept the same on several machines, against fake daemons that
 //! follow the rules of rho's own store.
 
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
-        FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
+        Answers, FakeDaemon, FileTrouble, MeshMethods, Script, SharedSettings, COMPACT_THRESHOLD,
     },
     shared_setup::{
         sync, use_on, Allows, Answer, Comparison, Daemons, Effect, Later, LaterChanges, Left,
         Machine, Moved, Obstacle, Overview, Pending, Reach, Refusal, Standing, Stopped, Trouble,
         Wanted, WhyNot,
     },
-    Daemon, DaemonEvent, Folders, Grant, LinkState, MachineId,
+    Daemon, DaemonError, DaemonEvent, Folders, Grant, LinkState, MachineId,
 };
 use smol::block_on;
 
@@ -179,6 +184,50 @@ fn a_stop_reaches_a_machine_that_was_asleep() {
 
         first.pass_settings_to(&mac);
         assert!(!mac.shares_settings());
+    });
+}
+
+/// `daemon`, which gives up at once each answer it asks for while `gives_up`
+/// says so, and else none.
+fn impatient(daemon: &Daemon, gives_up: &Arc<AtomicBool>) -> Daemon {
+    let gives_up = Arc::clone(gives_up);
+    daemon.answering_within(move || {
+        let waits = !gives_up.load(Ordering::Relaxed);
+        async move {
+            if waits {
+                std::future::pending::<()>().await;
+            }
+        }
+    })
+}
+
+/// Once a machine left one call of a run unanswered it is asked nothing
+/// more, though it would answer again, but to stop.
+#[test]
+fn a_machine_that_missed_an_answer_is_only_asked_to_stop() {
+    block_on(async {
+        let fake = fake();
+        let daemon = connect(&fake).await;
+        let gives_up = Arc::new(AtomicBool::new(true));
+        let limited = impatient(&daemon, &gives_up);
+        fake.hold(Answers::SharedReads);
+        assert_eq!(
+            limited.shared_setup().await.err(),
+            Some(DaemonError::NoAnswer)
+        );
+        assert!(limited.missed_answer() && !daemon.missed_answer());
+
+        gives_up.store(false, Ordering::Relaxed);
+        fake.release(Answers::SharedReads);
+        let started = limited.start_sharing().await;
+        assert_eq!(started, Err(DaemonError::NoAnswer));
+        assert!(!fake.shares_settings());
+
+        daemon.start_sharing().await.expect("it starts");
+        let all = Overview::new(vec![read("node0", &daemon).await]);
+        let (_, params) = all.stops(&[]).swap_remove(0);
+        let stopped = limited.stop_sharing(&params).await;
+        assert_eq!(stopped, Ok(Stopped::Now { kept: Vec::new() }));
     });
 }
 

@@ -49,7 +49,7 @@ use crate::{
     rho_settings::RhoSettings,
     session_settings::BYPASS_ALLOWS,
     settings::update,
-    shared_setup::{Late, Leftover, RestoreQuestion, SharedSetup},
+    shared_setup::{Late, Leftover, RestoreQuestion, Run, SharedSetup},
     updates::UpdateRho,
     window_fit,
     words::{counted, listed},
@@ -292,10 +292,12 @@ impl SettingsView {
     fn sync_items(&self, front: Front, cx: &Context<'_, Self>) -> Vec<SettingItem> {
         let overview = self.overview(cx);
         let setup = self.shared_setup.setup.read(cx);
-        let busy = setup.is_busy();
+        let running = setup.running();
+        let busy = running.is_some();
         let on = setup.shows_on(&overview, cx);
         let syncing = overview.syncing();
-        let none_answers = NoneAnswers::of(&syncing, &overview, self.machine_list.read(cx), cx);
+        let none_answers =
+            NoneAnswers::of(&syncing, &overview, setup, self.machine_list.read(cx), cx);
         let several = overview.machines().len() > 1;
         let any_unread = !names_unread(setup, &overview, |_| true).is_empty();
         let view = cx.weak_entity();
@@ -369,7 +371,7 @@ impl SettingsView {
             .keywords(["preview", "share", "all machines"])
             .layout(axis(front));
         let mut items = vec![entry];
-        if !syncing.is_empty() || (on && any_unread) {
+        if busy || !syncing.is_empty() || (on && any_unread) {
             items.push(self.syncing_item(&overview, &syncing, none_answers.as_ref(), cx));
         } else if on && !several {
             items.push(alone_item(view));
@@ -386,7 +388,8 @@ impl SettingsView {
         items
     }
 
-    /// Which machines sync, or are still to say so, and what gives them back what they had.
+    /// What machines are being made to do, or else which sync or are still to
+    /// say so; and what gives them back what they had.
     fn syncing_item(
         &self,
         overview: &Overview,
@@ -395,15 +398,19 @@ impl SettingsView {
         cx: &Context<'_, Self>,
     ) -> SettingItem {
         let shared = self.shared_setup.setup.read(cx);
-        let busy = shared.is_busy();
+        let running = shared.running();
+        let busy = running.is_some();
         // One that syncs would be missing from those named.
         let unread = names_unread(shared, overview, |id| !syncs(overview, id));
         let names: Vec<&str> = syncing.iter().map(|m| m.name.as_str()).collect();
-        let is_synced = none_answers.is_none() && unread.is_empty();
-        let text = match none_answers {
-            Some(none) => none.status(),
-            None if !unread.is_empty() => format!("{}: Reading…", listed(&unread)),
-            None => format!("Synced: {}", names.join(", ")),
+        let is_synced = !busy && none_answers.is_none() && unread.is_empty();
+        let text = match (running, none_answers) {
+            (Some(Run::Sync), _) => "Syncing…".to_owned(),
+            (Some(Run::Stop), _) => "Stopping…".to_owned(),
+            (Some(Run::Restore), _) => "Restoring…".to_owned(),
+            (None, Some(none)) => none.status(),
+            (None, None) if !unread.is_empty() => format!("{}: Reading…", listed(&unread)),
+            (None, None) => format!("Synced: {}", names.join(", ")),
         };
         let restorable = !overview.restorable().is_empty();
         let setup = self.shared_setup.setup.clone();
