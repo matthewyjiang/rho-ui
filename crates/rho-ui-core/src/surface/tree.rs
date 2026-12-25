@@ -197,6 +197,8 @@ pub enum Axis {
 /// `List`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stack {
+    /// Which component this is, for a `List`.
+    pub list: Option<Target>,
     /// Which way it runs.
     pub axis: Axis,
     /// The children, in order.
