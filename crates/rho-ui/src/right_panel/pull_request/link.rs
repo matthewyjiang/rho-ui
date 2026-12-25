@@ -1,8 +1,8 @@
 //! Linking PRs to a session by hand, for those the branch doesn't find: a
 //! fork's, one from another branch, or one in another repository. The
 //! session's daemon keeps each link, the agent's too, until it is
-//! unlinked, and the overview lists them. Unlinking, from the panel's
-//! session or one under it, is the toolbar's alone: closing the tab never
+//! unlinked, and the list shows them. Unlinking, from the panel's
+//! session or one under it, is the PR's menu's alone: closing the tab never
 //! unlinks. A refusal shows on the surface.
 
 use gpui_kit::assets::IconName as Lucide;
@@ -120,7 +120,7 @@ impl PullRequestSurface {
                 match result {
                     Ok(id) => {
                         this.link_form = None;
-                        this.pick(&id, cx);
+                        this.pick(&id.into(), cx);
                     }
                     Err(why) => {
                         if let Some(form) = &mut this.link_form {
@@ -140,7 +140,7 @@ impl PullRequestSurface {
     }
 
     /// Asks `session`'s daemon to unlink the PR on screen from it. The
-    /// overview returns if the PR shows as that session's; a refusal shows
+    /// list returns if the PR shows as that session's; a refusal shows
     /// as its trouble.
     pub(super) fn unlink(
         &mut self,
@@ -174,7 +174,7 @@ impl PullRequestSurface {
                 },
             };
         };
-        Self::follow(id, failed, unlinked, land, window, cx);
+        Self::follow(id, None, failed, unlinked, land, window, cx);
         cx.notify();
     }
 
@@ -233,7 +233,7 @@ impl PullRequestSurface {
         let form = v_flex()
             .flex_shrink_0()
             .gap(space::PART)
-            .px_4()
+            .px(self.inset(cx))
             .py_2()
             .border_b_1()
             .border_color(theme.border)

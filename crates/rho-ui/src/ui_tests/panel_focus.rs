@@ -29,6 +29,7 @@ fn terminal_focused(ui: &mut Harness) -> bool {
 
 /// Puts the keyboard in the PR's comment box, at the page's end.
 fn into_comment_box(ui: &mut Harness) {
+    show_pr_tab(ui, "Conversation");
     ui.act(|window, cx| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
         window.scroll("pull-request-body", down, cx);

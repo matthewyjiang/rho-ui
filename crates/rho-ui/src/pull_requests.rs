@@ -27,6 +27,7 @@ use rho_ui_core::{
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
+pub(crate) use self::link::{PrLink, PrPart};
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 
 use crate::{
@@ -39,6 +40,7 @@ use crate::{
 };
 
 mod avatars;
+mod link;
 mod reading;
 
 /// How often the PR on screen is shown again: the protocol asks for `show`
@@ -858,9 +860,7 @@ impl PullRequests {
         self.machines.get(machine).map(|entry| entry.serving)
     }
 
-    /// Whether a show is on its way, or waits for the one on its way: a
-    /// test that counts the daemon's shows waits for none before it counts.
-    #[cfg(test)]
+    /// Whether a show is on its way, or waits for the one on its way.
     pub(crate) fn is_showing(&self) -> bool {
         self.show.is_running()
     }
@@ -970,15 +970,19 @@ impl PullRequests {
 
     /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
     /// Pull request surface, and any other in the browser.
-    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PullRequestId> {
-        let at = |other: &str| web_link::same_page(other, url);
+    pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PrLink> {
+        let (page, part) = PrPart::split(url);
+        let at = |other: &str| web_link::same_page(other, page);
         self.of_tree(tree)
             .into_iter()
             .find(|pr| {
                 pr.link.is_some_and(|link| at(&link.url))
                     || pr.summary.is_some_and(|summary| at(&summary.url))
             })
-            .map(|pr| pr.id.clone())
+            .map(|pr| PrLink {
+                id: pr.id.clone(),
+                part,
+            })
     }
 
     /// The session of `tree` that PR `id` shows under, if it is one of the
@@ -1078,6 +1082,21 @@ impl PullRequests {
         cx: &'a App,
     ) -> Option<&'a str> {
         self.forges.read(cx).login(machine, host)
+    }
+
+    /// The page of the PR of `summary` that shows its changes, on GitHub:
+    /// other forges have theirs at addresses of their own.
+    pub(crate) fn changes_page(
+        &self,
+        machine: &MachineId,
+        summary: &PullRequestSummary,
+        cx: &App,
+    ) -> Option<String> {
+        let host = &summary.id.host;
+        let is_github =
+            host.eq_ignore_ascii_case("github.com") || self.forges.read(cx).is_gh(machine, host);
+        let page = web_link::web_url(&summary.url).filter(|_| is_github)?;
+        Some(format!("{}/files", page.trim_end_matches('/')))
     }
 
     /// The forge whose pictures PR `shown` shows, and how its machine signs
@@ -1242,6 +1261,8 @@ impl PullRequests {
             let _ = this.update(cx, |this, cx| {
                 let again = this.show.finish();
                 this.showed(&shown, asked, answer, cx);
+                // Whatever it answered, who waits for its end hears of it.
+                cx.notify();
                 // What it answered may have started the next.
                 if again && !this.show.is_running() {
                     this.show_now(cx);

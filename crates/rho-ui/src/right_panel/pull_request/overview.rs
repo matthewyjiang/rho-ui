@@ -391,7 +391,7 @@ impl PullRequestSurface {
         let land = move |this: &mut Self, _, _: &mut Window, _: &mut Context<'_, Self>| {
             this.pr_mut(&of).retrying = false;
         };
-        Self::follow(id, failed, read, land, window, cx);
+        Self::follow(id, None, failed, read, land, window, cx);
         cx.notify();
     }
 }
@@ -482,7 +482,7 @@ fn title<'a>(pr: &TreePr<'a>) -> &'a str {
 
 /// Whether reading a link again may end `trouble`: not a pause, which ends
 /// by itself, nor one a newer rho sends.
-fn retry_helps(trouble: &PullRequestTrouble) -> bool {
+pub(super) fn retry_helps(trouble: &PullRequestTrouble) -> bool {
     matches!(
         trouble,
         PullRequestTrouble::NotInstalled

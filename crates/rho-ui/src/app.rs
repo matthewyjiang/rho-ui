@@ -1758,7 +1758,12 @@ impl RhoApp {
                 self.open_listed_showing(id, &agents, window, cx);
             }
             SidebarEvent::PullRequest { id, pr } => {
-                self.open_listed_showing(id, &PanelRequest::PullRequest(pr.clone()), window, cx);
+                self.open_listed_showing(
+                    id,
+                    &PanelRequest::PullRequest(pr.clone().into()),
+                    window,
+                    cx,
+                );
             }
             SidebarEvent::NewSession => self.new_session(window, cx),
             SidebarEvent::NewLead => self.new_lead(window, cx),

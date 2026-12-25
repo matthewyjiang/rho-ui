@@ -5,7 +5,7 @@
 //! It is Kit's `overflow_y_scrollbar` (`Scrollable`) taken apart, as that
 //! keeps its scroll handle to itself, and the button and the keys need it.
 
-use std::time::Duration;
+use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use gpui_kit::base::{
     motion::{transition, Transition},
@@ -14,12 +14,12 @@ use gpui_kit::base::{
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     scroll::ScrollableElement as _,
-    ActiveTheme as _, Disableable as _, IconName, StyledExt as _,
+    ActiveTheme as _, Disableable as _, ElementExt as _, IconName, StyledExt as _,
 };
 use gpui_kit::{
     actions, div, AnyElement, App, Div, ElementId, EntityId, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, ParentElement as _, Pixels, Point, Rems, ScrollHandle, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    IntoElement, KeyBinding, ParentElement, Pixels, Point, Rems, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window,
 };
 
 use crate::{design::floating_button, keys::mac_keys};
@@ -37,6 +37,10 @@ actions!(
 /// The key context of the page.
 const CONTEXT: &str = "PullRequest";
 
+/// The key context of the PR's tabs, which go to the first and the last of
+/// them with Home and End, also where they scroll with the page.
+pub(super) const TABS_CONTEXT: &str = "PullRequestTabs";
+
 /// How long the button back to the top takes to show or go: Kit's Jump
 /// to latest's (`message_scroller.rs`, `JUMP_BUTTON_TRANSITION`).
 const FADE: Duration = Duration::from_millis(200);
@@ -51,7 +55,8 @@ const INSET: Rems = Rems(1.);
 /// keeps them: its context is deeper, and Kit's text fields bind the same
 /// keys, the Ctrl ones except on macOS too (`input/base/state.rs`).
 pub(crate) fn bind_pull_request_keys(cx: &mut App) {
-    let context = Some(CONTEXT);
+    let context = format!("{CONTEXT} && !{TABS_CONTEXT}");
+    let context = Some(context.as_str());
     cx.bind_keys([
         KeyBinding::new("home", ScrollToTop, context),
         KeyBinding::new("end", ScrollToEnd, context),
@@ -71,6 +76,26 @@ pub(super) struct PageScroll {
     pub(super) scroll: ScrollHandle,
     /// The page's, which a click on it takes.
     focus: FocusHandle,
+    goal: Rc<RefCell<Option<Goal>>>,
+    extent: Extent,
+}
+
+/// Whether all a page shows has its height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Extent {
+    Whole,
+    /// Some of its text isn't read or parsed yet.
+    Partial,
+}
+
+/// Where the page goes once all on it is as tall as it will be: until its
+/// text is read and parsed, what is above has no height yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Goal {
+    /// Where the user left it.
+    Offset(Pixels),
+    /// The part a link leads to.
+    Part(SharedString),
 }
 
 impl PageScroll {
@@ -79,7 +104,70 @@ impl PageScroll {
             view,
             scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
+            goal: Rc::default(),
+            extent: Extent::Partial,
         }
+    }
+
+    /// One that starts `offset` down.
+    pub(super) fn at(offset: Pixels, view: EntityId, cx: &mut App) -> Self {
+        let page = Self::new(view, cx);
+        page.goal.replace(Some(Goal::Offset(offset)));
+        page
+    }
+
+    /// How far down it is, or will be.
+    pub(super) fn offset(&self) -> Pixels {
+        match &*self.goal.borrow() {
+            Some(Goal::Offset(offset)) => *offset,
+            Some(Goal::Part(_)) | None => self.scroll.offset().y,
+        }
+    }
+
+    /// Has it go to what [`Self::part`] draws as `part`.
+    pub(super) fn seek(&self, part: SharedString) {
+        self.goal.replace(Some(Goal::Part(part)));
+    }
+
+    /// Follows the page's `extent`, before it is drawn. A whole page goes to
+    /// where it is to be; one that isn't keeps its place, which it would lose
+    /// by being shorter.
+    pub(super) fn follow(&mut self, extent: Extent) {
+        self.extent = extent;
+        let mut goal = self.goal.borrow_mut();
+        match &*goal {
+            None if extent == Extent::Partial => *goal = Some(Goal::Offset(self.scroll.offset().y)),
+            &Some(Goal::Offset(y)) if extent == Extent::Whole => {
+                self.scroll.set_offset(Point {
+                    y,
+                    ..Point::default()
+                });
+                *goal = None;
+            }
+            _ => {}
+        }
+    }
+
+    /// `element`, which the page scrolls to if it is what it
+    /// [seeks](Self::seek) and all has its height.
+    pub(super) fn part<E: ParentElement>(&self, element: E, part: &str) -> E {
+        let sought = matches!(&*self.goal.borrow(), Some(Goal::Part(goal)) if goal == part);
+        if !sought || self.extent == Extent::Partial {
+            return element;
+        }
+        let (scroll, goal, view) = (self.scroll.clone(), Rc::clone(&self.goal), self.view);
+        element.on_prepaint(move |bounds, window, _| {
+            goal.replace(None);
+            let mut offset = scroll.offset();
+            offset.y += scroll.bounds().top() - bounds.top();
+            scroll.set_offset(offset);
+            window.on_next_frame(move |_, cx| cx.notify(view));
+        })
+    }
+
+    /// Gives it the keyboard.
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
     }
 
     /// The button back to the top, while the page is scrolled down: Kit's

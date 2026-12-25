@@ -42,10 +42,11 @@ use rho_ui_core::{
     ForgeSource, ForgeState, Form, GhAccount, GhAuth, GhFoundBy, HeartbeatClock, HostPath,
     InputRequest, Keychain, Kind, LinkedPullRequest, ListedForge, ModelRef, NewSessionMark,
     PermissionMode, ProcessStream, PromptKey, PullRequestId, PullRequestLinkOrigin,
-    PullRequestMergeMethod, PullRequestRead, PullRequestRollup, PullRequestState,
-    PullRequestSummary, PullRequestTrouble, ReasoningLevel, ReportError, RestartCost, RetryReason,
-    RhoInstall, RunState, Session, SessionId, SessionMark, SessionOptions, SessionPullRequests,
-    SessionSeen, StartedMode, StartedSessionDefaults, ToolStatus, WorktreeVerdict, LEAD_AGENT,
+    PullRequestMergeMethod, PullRequestMergeable, PullRequestRead, PullRequestReview,
+    PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTrouble, ReasoningLevel,
+    ReportError, RestartCost, RetryReason, RhoInstall, RunState, Session, SessionId, SessionMark,
+    SessionOptions, SessionPullRequests, SessionSeen, StartedMode, StartedSessionDefaults,
+    ToolStatus, WorktreeVerdict, LEAD_AGENT,
 };
 
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
@@ -7665,8 +7666,33 @@ fn show_branch_pr(ui: &mut Harness) {
     });
     ui.click("pr-github.com/acme/widgets#12");
     ui.wait_until("the PR and its checks", |window, _, _| {
-        is_visible(window, "pull-request-check-1")
+        is_visible(window, "pull-request-check-0")
     });
+}
+
+/// Shows the PR's tab `label`.
+fn show_pr_tab(ui: &mut Harness, label: &str) {
+    let tab = |window: &Window| {
+        window
+            .find_all_by_role(gpui_kit::Role::Tab)
+            .into_iter()
+            .find(|tab| tab.visible() && tab.label() == Some(label))
+            .map(|tab| tab.bounds().center())
+    };
+    ui.wait_until(&format!("the tab {label}"), |window, _, _| {
+        tab(window).is_some()
+    });
+    ui.act(|window, cx| {
+        let at = tab(window).expect("the tab shows");
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+}
+
+/// Picks `label` in the PR's menu.
+fn click_pr_menu_item(ui: &mut Harness, label: &str) {
+    ui.click("pull-request-more");
+    click_menu_item(ui, label);
 }
 
 /// The Pull request surface shows the PR the daemon found on the session's
@@ -7797,7 +7823,7 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
     let (widget, icon, missing) = (row("![The widget"), row("<img"), row("![A missing"));
     let tracker = row("![A tracker");
     // The comment's image is the description's icon.
-    let post = SharedString::from("pull-request-post-0");
+    let post = SharedString::from("pull-request-post-c1");
     // Whether each `(within, element)` is drawn.
     let drawn = |ui: &mut Harness, wanted: &[(&SharedString, &'static str)]| {
         ui.frame();
@@ -7817,11 +7843,10 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
         (&missing, "picture-retry"),
         // On a host rho doesn't fetch from: a link alone.
         (&tracker, "picture-link"),
-        (&post, "picture"),
     ];
     ui.poll(
         WAIT,
-        "the description's and the comment's images",
+        "the description's images",
         |ui| drawn(ui, &wanted),
         Harness::labels_seen,
     );
@@ -7880,6 +7905,14 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
     ui.act(|window, cx| window.within(missing.clone()).click("picture-link", cx));
     let page = crate::desktop::Handed::Page(format!("{}/gone.png", pictures.address));
     assert_eq!(ui.handed.borrow().last(), Some(&page));
+
+    show_pr_tab(&mut ui, "Conversation");
+    ui.poll(
+        WAIT,
+        "the comment's image",
+        |ui| drawn(ui, &[(&post, "picture")]),
+        Harness::labels_seen,
+    );
 }
 
 /// A row marks its session's PR while its checks fail, for a session
@@ -8036,7 +8069,7 @@ fn shows_pr(window: &Window, title: &str) -> bool {
 fn pull_requests_link_by_hand() {
     let (mut ui, key) = open_pr_surface("pull-request-link", None);
     let link = |ui: &mut Harness, text: &str| {
-        ui.click("pull-request-link");
+        click_pr_menu_item(ui, "Link another pull request");
         ui.act(|window, cx| {
             window.press("secondary-a", cx);
             window.input(text, cx);
@@ -8095,7 +8128,7 @@ fn pull_requests_link_by_hand() {
     assert_eq!(pr_tab_label(&mut ui).as_deref(), Some("#14"));
     ui.shot("watched");
 
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink and end the agent's watch");
     ui.wait_until("the remaining PRs", |window, _, _| {
         is_visible(window, "pr-github.com/acme/widgets#12")
             && !is_visible(window, "pr-github.com/acme/widgets#14")
@@ -8194,7 +8227,7 @@ fn a_refused_unlink_shows_on_its_pr() {
         shows_pr(window, "Widgets elsewhere")
     });
     ui.act(|window, _| assert!(!is_visible(window, "pull-request-trouble")));
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink");
     ui.wait_until("the refusal", |window, _, _| {
         is_visible(window, "pull-request-trouble")
     });
@@ -8224,7 +8257,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     });
     ui.click_into_panel("title-pr");
     ui.wait_until("the second session's PR", |window, _, _| {
-        is_visible(window, "pull-request-check-1")
+        is_visible(window, "pull-request-check-0")
     });
     // Off screen, each waits on its process there.
     ui.open_working();
@@ -8236,7 +8269,7 @@ fn sessions_on_one_branch_each_watch_their_pr() {
             fake.pull_request_shows(&session.id).len() > asked
         });
         ui.wait_until("its PR on screen", |window, _, _| {
-            is_visible(window, "pull-request-check-1")
+            is_visible(window, "pull-request-check-0")
         });
         assert_eq!(&active_key(&mut ui), session);
 
@@ -8252,35 +8285,31 @@ fn sessions_on_one_branch_each_watch_their_pr() {
     }
 }
 
-/// The PR's conversation: its comments and reviews, its threads on the
-/// code, open ones open and resolved ones closed until clicked; and a
+/// The PR's conversation: its comments and reviews, and its threads on the
+/// code, a line each until clicked, the resolved ones in one line. What was
+/// opened and typed stays while the daemon looks for the PR again; and a
 /// comment posted through the session machine's daemon, which is
 /// then asked to read the PR afresh.
 #[test]
 fn a_pull_request_conversation_takes_a_comment() {
     let gh = StubGh::new();
     let (mut ui, key) = open_pr_surface("pull-request-conversation", Some(&gh));
-    // Once the description's diagram replaces its code.
+    ui.click("pull-request-open-threads");
     ui.wait_until("the approval", |window, _, _| {
-        is_visible(window, "pull-request-post-1")
+        is_visible(window, "pull-request-post-r1")
     });
     ui.act(|window, _| {
-        assert!(
-            is_visible(window, "pull-request-thread-0-0"),
-            "an open thread shows"
-        );
-        assert!(
-            !is_visible(window, "pull-request-thread-1-0"),
-            "a resolved one waits"
-        );
+        assert!(is_visible(window, "pull-request-thread-t1"));
+        assert!(!is_visible(window, "pull-request-post-t1"));
+        assert!(!is_visible(window, "pull-request-thread-t2"));
     });
     let to_the_end = |window: &mut Window, cx: &mut App| {
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
         window.scroll("pull-request-body", down, cx);
     };
-    ui.act(to_the_end);
-    ui.click("pull-request-thread-1");
-    ui.act(|window, _| assert!(is_visible(window, "pull-request-thread-1-0")));
+    ui.click("pull-request-resolved");
+    ui.click("pull-request-thread-t2");
+    ui.act(|window, _| assert!(is_visible(window, "pull-request-post-t2")));
 
     ui.act(to_the_end);
     ui.click("pull-request-comment-box");
@@ -8313,6 +8342,7 @@ fn a_pull_request_conversation_takes_a_comment() {
         },
         Harness::labels_seen,
     );
+    ui.act(|window, _| assert!(window.try_find("pull-request-post-t2").is_some()));
     let fresh = fresh_shows(ui.fake(), &key);
     ui.click("pull-request-comment");
     ui.wait_for_daemon("the comment", |fake| last_action(fake).is_some());
@@ -8327,15 +8357,21 @@ fn a_pull_request_conversation_takes_a_comment() {
     });
 }
 
-/// An open PR merges the way its repository and the viewer prefer, once
-/// confirmed, guarded by the head shown; then the daemon is asked to read it afresh, and
-/// Merge takes no click until that read lands.
+/// An open PR whose checks failed doesn't offer to merge, but its menu does,
+/// in the ways its repository allows. Once confirmed, it merges, guarded by
+/// the head shown; then the daemon is asked to read it afresh, and Merge
+/// takes no click until that read lands. Once its checks passed, the page
+/// offers it.
 #[test]
 fn a_pull_request_merges_once_confirmed() {
     let gh = StubGh::new();
     let (mut ui, key) = open_pr_surface("pull-request-merge", Some(&gh));
+    ui.wait_for_label("pull-request-status", "Open · CI failing");
+    ui.act(|window, _| assert!(!is_visible(window, "pull-request-merge")));
     ui.shot("open");
-    ui.click("pull-request-merge");
+    // The confirmation is Overview's, wherever it is asked for.
+    show_pr_tab(&mut ui, "Conversation");
+    click_pr_menu_item(&mut ui, "Squash and merge");
     ui.wait_until("the confirmation", |window, _, _| {
         is_visible(window, "pull-request-merge-confirm")
     });
@@ -8364,7 +8400,16 @@ fn a_pull_request_merges_once_confirmed() {
     ui.shot("merging");
     // The fake's PR stays open, as one in a merge queue does.
     ui.fake().release(Answers::PullRequestShows);
-    ui.wait_until("Merge back", |window, _, _| {
+    ui.wait_until("nothing to do next", |window, _, _| {
+        !is_visible(window, "pull-request-merge")
+    });
+    ui.fake().edit_pull_requests(&key.id, |set| {
+        let pr = branch_pr(set);
+        pr.rollup = PullRequestRollup::Passing;
+        pr.mergeable = Some(PullRequestMergeable::Clean);
+        pr.review = Some(PullRequestReview::Approved);
+    });
+    ui.wait_until("Merge", |window, _, _| {
         is_usable(window, "pull-request-merge")
     });
 }
@@ -8390,7 +8435,7 @@ fn a_turn_end_reads_the_pr_afresh_and_refresh_lists_forges() {
         fresh_shows(fake, &key) > fresh
     });
 
-    ui.click("pull-request-refresh");
+    click_pr_menu_item(&mut ui, "Refresh");
     ui.wait_for_daemon("the forges listed again", |fake| fake.forge_lists() > lists);
     ui.wait_until("their answer", |_, cx, app| listed(cx, app));
     assert_eq!(

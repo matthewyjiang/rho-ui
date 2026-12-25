@@ -2,7 +2,7 @@
 //! workstreams and their workers, on this machine and another.
 
 use gpui_kit::{Modifiers, MouseButton, Pixels, Point};
-use rho_ui_core::{DaemonId, DaemonIdentity, PullRequestMergeable, PullRequestReview};
+use rho_ui_core::{DaemonId, DaemonIdentity};
 
 use super::{select_past_view::clicks_at, *};
 use crate::desktop::Handed;
@@ -189,12 +189,14 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         shown.iter().flatten().any(|id| id.number == 12)
     });
     ui.wait_for_label("pull-request-owner", "Lex numbers");
-    ui.click("pull-request-unlink");
+    ui.click("pull-request-more");
     ui.wait_until("whom to unlink it from", |window, _, _| {
-        menu_labels(window) == ["Lex numbers", "This session"]
+        let labels = menu_labels(window);
+        labels.contains(&"Unlink from “Lex numbers”".to_owned())
+            && labels.contains(&"Unlink from this session".to_owned())
     });
     shots(&mut ui, "unlink");
-    click_menu_item(&mut ui, "This session");
+    click_menu_item(&mut ui, "Unlink from this session");
     ui.wait_for_daemon("the lead's link gone", |fake| {
         linked_numbers(fake, &SessionKey::local("lead")) == [1]
     });
@@ -202,7 +204,6 @@ fn a_leads_panel_lists_and_acts_on_its_whole_tree() {
         linked_numbers(ui.fake(), &SessionKey::local("w1")),
         [2, 3, 4, 12]
     );
-    ui.wait_for_label("pull-request-unlink", "Unlink from “Lex numbers”");
 
     ui.click("pr-back");
     ui.wait_until("the list as it was", |window, _, _| {
@@ -288,7 +289,7 @@ fn a_workers_pr_on_another_machine_goes_through_its_rho() {
     ui.wait_until("the mac's PR", |window, _, _| is_visible(window, row(8)));
     click_row(&mut ui, 8);
     ui.wait_for_label("pull-request-owner", "Lex on macOS");
-    ui.click("pull-request-unlink");
+    click_pr_menu_item(&mut ui, "Unlink from “Lex on macOS”");
     let far = SessionKey::local("far");
     ui.poll(
         WAIT,
@@ -402,6 +403,35 @@ fn a_replys_link_to_a_workers_pr_opens_in_the_panel() {
     assert_eq!(ui.session().id().as_str(), "lead");
 }
 
+/// A link to a part of a PR goes to that part, opened if it was folded, from
+/// either tab.
+fn links_lead_to_parts(ui: &mut Harness) {
+    let widgets = serve_pictures();
+    ui.fake().open_pull_request(&"orch".into(), &widgets);
+    ui.wait_for_panel();
+    for (what, part, shows) in [
+        ("a comment", "#c1", "pull-request-post-c1"),
+        ("its checks", "/checks", "pull-request-check-0"),
+        ("a resolved thread's comment", "#t2", "pull-request-post-t2"),
+        ("an open thread's comment", "#t1", "pull-request-post-t1"),
+        ("a check", "/checks?check_run_id=7", "pull-request-check-0"),
+    ] {
+        open_link(ui, &format!("acme/widgets/pull/12{part}"));
+        ui.wait_until(what, |window, _, _| is_visible(window, shows));
+    }
+    // One said since the PR was read, which its link has read again.
+    ui.fake().edit_pull_request_details(|detail| {
+        if let Some(mut post) = detail.posts.first().cloned() {
+            post.url = post.url.replace("#c1", "#c2");
+            detail.posts.push(post);
+        }
+    });
+    open_link(ui, "acme/widgets/pull/12#c2");
+    ui.wait_until("a comment not read yet", |window, _, _| {
+        is_visible(window, "pull-request-post-c2")
+    });
+}
+
 /// Which PRs a link opens in the panel, and whose they show as there: any of
 /// the lead's tree, however deep, settled, without its folder or on another
 /// machine, under the session the list names. Any other goes to the browser.
@@ -481,8 +511,11 @@ fn a_link_opens_any_pr_of_the_tree_in_the_panel() {
             shows_pr(window, title) && named.as_ref().and_then(|named| named.label()) == owner
         });
     }
+    links_lead_to_parts(&mut ui);
+    assert_eq!(*ui.handed.borrow(), []);
     for (what, path) in [
         ("another page of a worker's", "widgets/pull/3/files"),
+        ("its changes' new page", "widgets/pull/3/changes"),
         ("another repository's", "tools/pull/3"),
         ("one nobody has", "widgets/pull/99"),
     ] {
