@@ -4,7 +4,7 @@
 use gpui_kit::component::{
     button::ButtonVariants as _,
     h_flex,
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     Selectable as _,
 };
 use gpui_kit::Anchor;
@@ -12,6 +12,7 @@ use rho_ui_core::PullRequestState;
 
 use super::*;
 use crate::design::CHROME;
+use crate::menus::DropdownMenu as _;
 use crate::session_list::Status;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

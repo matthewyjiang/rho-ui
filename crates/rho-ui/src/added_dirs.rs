@@ -41,6 +41,7 @@ use crate::{
     folders::Typed,
     hang_point::HangPoint,
     machines::{MachineId, Place},
+    menus,
     project_picker::{project_row, ROW_REMS},
     project_stack::session_projects,
     projects::Projects,
@@ -426,6 +427,7 @@ impl AddedDirs {
         let dirs = this_entity.read(cx);
         v_flex()
             .w(rems(26.))
+            .max_w_full()
             .gap(space::SIBLING)
             .child(section(heading(dirs.kind), dirs.render_listed(cx), cx))
             .when_some(dirs.refused.clone(), |content, why| {
@@ -614,21 +616,21 @@ fn to_offer<'a>(
 }
 
 impl Render for AddedDirs {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         if !self.shows() {
             return div().into_any_element();
         }
         let this = cx.entity().downgrade();
         let focus = self.form.as_ref().map(|form| form.input.focus_handle(cx));
         let asked = std::mem::take(&mut self.show_asked);
-        Popover::new("added-dirs")
+        menus::fit_popover(Popover::new("added-dirs"), window)
             .anchor(Anchor::TopRight)
             .when(asked, |popover| popover.open(true))
             .when_some(focus, |popover, focus| popover.track_focus(&focus))
             // The ⋯ button's bottom right corner, where the title bar places
             // this view: its menu opens the list.
             .trigger(HangPoint)
-            .content(move |_, _, cx| Self::render_content(&this, cx))
+            .content(move |_, _, cx| menus::scrolled(Self::render_content(&this, cx)))
             .into_any_element()
     }
 }

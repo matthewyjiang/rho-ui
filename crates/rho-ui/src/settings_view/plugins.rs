@@ -23,7 +23,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     description_list::DescriptionList,
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     setting::{RenderOptions, SettingField, SettingItem},
     spinner::Spinner,
     switch::Switch,
@@ -45,6 +45,7 @@ use super::{
 use crate::{
     configured::{short, Answer, Change, ChangeState, Configured, Outcome, UpdateAllState},
     design::space,
+    menus::DropdownMenu as _,
     workspaces::tilde,
 };
 

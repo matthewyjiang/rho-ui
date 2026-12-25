@@ -14,7 +14,7 @@ use gpui_kit::component::{
     button::{Button, ButtonCustomVariant, ButtonVariants as _},
     h_flex,
     input::{Escape, Input, InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     tooltip::Tooltip,
     ActiveTheme as _, Disableable as _, Icon, Placement, Sizable as _, Size, StyleSized as _,
 };
@@ -31,6 +31,7 @@ use super::{takes_address, BrowserSurface};
 use crate::{
     design::{self, space, IconLine, OnIconLine as _, TOOL},
     keys,
+    menus::DropdownMenu as _,
 };
 
 /// The narrowest the address gets before the toolbar's other parts give

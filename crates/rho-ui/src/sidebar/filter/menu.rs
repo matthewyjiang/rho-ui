@@ -102,6 +102,7 @@ pub(super) fn render(
         .id("sidebar-filter-menu")
         .test_support()
         .w_64()
+        .min_h_0()
         .gap_1()
         .text_sm()
         .child(header(filter, view))

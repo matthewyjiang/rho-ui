@@ -9,7 +9,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     setting::RenderOptions,
     spinner::Spinner,
     ActiveTheme as _, Sizable as _,
@@ -20,7 +20,7 @@ use gpui_kit::{
 };
 
 use super::{status_mark, Mark, CONTROL_REMS};
-use crate::{design::space, window_fit::Room};
+use crate::{design::space, menus::DropdownMenu as _, window_fit::Room};
 
 /// Opens a dialog.
 pub(super) type Open = Rc<dyn Fn(&mut Window, &mut App)>;

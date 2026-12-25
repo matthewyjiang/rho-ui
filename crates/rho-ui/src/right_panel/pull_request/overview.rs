@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     input::{Input, InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenu, PopupMenuItem},
+    menu::{PopupMenu, PopupMenuItem},
     Icon, IconName, Selectable as _,
 };
 use gpui_kit::{Anchor, FocusHandle, Focusable as _, WeakEntity};
@@ -19,6 +19,7 @@ use super::{header::full_name, rows::RowKeys, *};
 use crate::{
     design::{CHROME, TOOL},
     machines::MachineId,
+    menus::DropdownMenu as _,
     pr_mark::{note_shown, state_shown},
     pull_requests::link_trouble,
     session_list::{Row, Status},

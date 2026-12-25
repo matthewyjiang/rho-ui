@@ -8,7 +8,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
@@ -24,6 +24,7 @@ use crate::design::space;
 use crate::{
     design::{pill, IconLine, OnIconLine, Pill as _, TOOL},
     machines::SessionKey,
+    menus::DropdownMenu as _,
     pictures::Pictures,
     pr_mark::state_look,
     pull_requests::{site_name, PullRequests, Reading, Seen, Which},
