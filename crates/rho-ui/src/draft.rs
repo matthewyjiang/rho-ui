@@ -74,12 +74,12 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, rems, AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable as _, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{
-    Attached, Capability, Checkout, Daemon, DaemonError, HookTrust, Kind, ModelRef, OpenWith,
-    PermissionMode, Prompt, ReasoningLevel, Runtime, Session, SessionOptions, SessionUpdate,
-    StartedSessionDefaults,
+    Attached, Capability, Checkout, Daemon, DaemonError, HookTrust, Kind, MissingHook, ModelRef,
+    OpenWith, PermissionMode, Prompt, ReasoningLevel, Runtime, Session, SessionOptions,
+    SessionUpdate, StartedSessionDefaults,
 };
 use serde::{Deserialize, Serialize};
 
@@ -87,8 +87,10 @@ use crate::design::{problem_line, quiet, space, CONTENT_WIDTH};
 use crate::{
     auths::Auths,
     composer::{self, Composer, ComposerMode, ComposerState},
+    configured::Configured,
     folders::ReadError,
     machines::{MachineId, Machines, Place, SessionKey},
+    missing_hooks::{self, Says},
     no_project::Root,
     onboarding::{self, StuckAgents},
     project_picker::{Pick, PickerEvent, ProjectPicker, Start},
@@ -237,6 +239,12 @@ pub(crate) struct DraftView {
     /// Every machine's rho settings, for the model the sessions its
     /// session starts take by default; see [`Self::with_rho_settings`].
     rho_settings: Option<Entity<RhoSettings>>,
+    /// The hooks its first message's session would run without, by the
+    /// hooks files as last read; `None` before that.
+    missing_hooks: Option<Vec<MissingHook>>,
+    /// The missing hooks the notice was closed on: others bring it back.
+    closed_missing: Vec<MissingHook>,
+    hooks_read: Task<()>,
     workspaces: Entity<Workspaces>,
     /// `cwd`'s; `None` in no project until its session opens.
     workspace: Option<WorkspaceRef>,
@@ -357,6 +365,82 @@ impl DraftView {
         self
     }
 
+    /// Reads which hooks a session would run without again as a hooks file
+    /// is changed in Settings, which reads them into `configured`.
+    pub(crate) fn with_hooks(
+        self,
+        configured: &Entity<Configured>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
+        cx.observe(configured, |this, _, cx| {
+            this.recheck_missing_hooks(cx);
+        })
+        .detach();
+        self
+    }
+
+    /// Reads them again if some are missing, as their file may have been
+    /// fixed elsewhere.
+    pub(crate) fn recheck_missing_hooks(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.shown_missing_hooks().is_empty() {
+            self.read_hooks(cx);
+        }
+    }
+
+    /// Reads which hooks a session opened now where the draft works would
+    /// run without.
+    fn read_hooks(&mut self, cx: &mut Context<'_, Self>) {
+        let SessionState::Open { daemon, .. } = &self.state else {
+            return;
+        };
+        if !daemon.says_missing_hooks() {
+            return;
+        }
+        let daemon = daemon.clone();
+        // A lead, or a session in no project, works in a folder of its own,
+        // which has no hooks file.
+        let in_project = self.kind == Kind::Session && !self.in_no_project(cx);
+        let workspace = in_project.then(|| self.cwd.path.clone());
+        self.hooks_read = cx.spawn(async move |this, cx| {
+            let Ok(Some(list)) = daemon.configured_hooks(workspace.as_deref()).await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                this.missing_hooks = Some(missing_hooks::listed(list));
+                cx.notify();
+            });
+        });
+    }
+
+    /// The missing hooks to tell of: by their files, or until those are
+    /// read, as the draft's session said.
+    fn shown_missing_hooks(&self) -> &[MissingHook] {
+        match (&self.missing_hooks, &self.state) {
+            (Some(missing), _) => missing,
+            (None, SessionState::Open { session, .. }) => session.missing_hooks(),
+            (None, _) => &[],
+        }
+    }
+
+    /// The notice of hooks the first message's session would run without.
+    fn render_missing_hooks(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let missing = self.shown_missing_hooks();
+        let home = self.workspaces.read(cx).home(&self.cwd.machine);
+        let says = Says::of(missing, home.as_deref())?;
+        if !says.may_block() && self.closed_missing == missing {
+            return None;
+        }
+        let close = Button::new("missing-hooks-close").on_click(cx.listener(|this, _, _, cx| {
+            this.closed_missing = this.shown_missing_hooks().to_vec();
+            cx.notify();
+        }));
+        let fix = says.fix(&self.cwd.machine);
+        Some(
+            says.row(&self.cwd.machine, fix, close, cx)
+                .into_any_element(),
+        )
+    }
+
     /// Whether a session opened now on its machine trusts its project's
     /// hooks, once known.
     fn hook_trust(&self, cx: &App) -> Option<HookTrust> {
@@ -434,6 +518,9 @@ impl DraftView {
             machines: machines.clone(),
             auths,
             rho_settings: None,
+            missing_hooks: None,
+            closed_missing: Vec::new(),
+            hooks_read: Task::ready(()),
             workspaces: workspaces.clone(),
             workspace,
             composer,
@@ -841,6 +928,8 @@ impl DraftView {
         if let SessionState::Open { settings, .. } = &self.state {
             self.kept = Kept::of(settings.read(cx));
         }
+        self.missing_hooks = None;
+        self.hooks_read = Task::ready(());
         let_go(
             std::mem::replace(&mut self.state, SessionState::Opening),
             cx,
@@ -1162,6 +1251,7 @@ impl DraftView {
             let why = "The new session opened with other settings. Check them, then send again.";
             self.error = Some(why.to_owned().into());
         }
+        self.read_hooks(cx);
         self.resume_send(cx);
         cx.notify();
     }
@@ -1511,11 +1601,14 @@ impl DraftView {
         let local = self.in_checkout || destination.checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
         // The trust in projects' hooks changed since the draft's session
-        // opened, or wasn't known then.
+        // opened, or wasn't known then; or a hook it runs without was fixed.
         let outdated = matches!(
             &self.state,
-            SessionState::Open { hook_trust, .. }
+            SessionState::Open { hook_trust, session, .. }
                 if self.hook_trust(cx).is_some_and(|now| *hook_trust != Some(now))
+                    || self.missing_hooks.as_ref().is_some_and(|now| {
+                        missing_hooks::runs_more(session.missing_hooks(), now)
+                    })
         );
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including
@@ -1878,7 +1971,12 @@ impl Render for DraftView {
         });
         let missing =
             ProjectPicker::missing_warning(&self.picker, cx).map(IntoElement::into_any_element);
-        let above: Vec<AnyElement> = error.into_iter().chain(sign_in).chain(missing).collect();
+        let hooks = self.render_missing_hooks(cx);
+        let above: Vec<AnyElement> = (error.into_iter())
+            .chain(sign_in)
+            .chain(missing)
+            .chain(hooks)
+            .collect();
         if let Some(settings) = &settings {
             composer =
                 composer.trailing(SessionSettings::render_panel_button(settings, window, cx));

@@ -1353,6 +1353,14 @@ impl RightPanel {
                 if let Some(set) = self.sets.get(session) {
                     read_hooks(&set.view, &hooks, Why::Again, cx);
                 }
+                // The notice over the composer says what is missing too.
+                let session = session.clone();
+                cx.subscribe(&hooks, move |this, _, _: &hooks::Reloaded, cx| {
+                    if let Some(set) = this.sets.get(&session) {
+                        let _ = set.view.update(cx, SessionView::read_hooks);
+                    }
+                })
+                .detach();
                 Tab::Hooks(hooks)
             }
             Surface::History => {

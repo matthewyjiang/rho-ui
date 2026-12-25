@@ -85,6 +85,7 @@ use crate::{
     forge::Forges,
     machines::{unreachable_note, MachineId, MachineStatus, Machines, Place},
     menus::DropdownMenu as _,
+    missing_hooks::{self, OpenHooksFile},
     projects::Projects,
     rho_install::Installs,
     rho_settings::RhoSettings,
@@ -103,7 +104,7 @@ use crate::{
 use agents::AgentsFields;
 use bot::BotFields;
 pub(crate) use configured::ask_to_trust_hooks;
-use configured::ConfiguredFields;
+use configured::{ConfiguredFields, Reveal};
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
 use machines::{MachineFields, SyncFields};
@@ -154,6 +155,8 @@ pub(crate) enum Start {
     HookTrust,
     /// The bot, on whichever machine it lives.
     Bot,
+    /// A hooks file with something wrong in it, on MCP & hooks.
+    HooksFile(OpenHooksFile),
     /// The page to add a machine, on Machines.
     AddMachine,
     /// Add forge… on Source control, over the page.
@@ -174,10 +177,19 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
         Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
         Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
     }
+    if let Start::HooksFile(asked) = &start {
+        app.machine = Some(asked.machine.clone());
+        // A project's file: that project, whichever is on screen.
+        let home = app.workspaces.read(cx).home(&asked.machine);
+        if let Some(root) = missing_hooks::project_of(&asked.path, home.as_deref()) {
+            app.project = Some(Place::new(asked.machine.clone(), root.to_path_buf()));
+        }
+    }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
-        match start {
-            Start::HookTrust => view.reveal_hook_trust(cx),
+        match &start {
+            Start::HookTrust => view.reveal_hooks(Reveal::Trust, cx),
+            Start::HooksFile(asked) => view.reveal_hooks(Reveal::File(asked.path.clone()), cx),
             Start::AddMachine => view.start_add_machine(cx),
             Start::Bot => {
                 view.bot.list();
@@ -1271,7 +1283,7 @@ impl Render for SettingsView {
         let extensions: [_; EXTENSION_PAGES] =
             [configured, triggers, plugins, skills, prompts, agents];
         let first_extension = app.len() + by_machine.len();
-        self.keep_hook_trust_revealed(first_extension, cx);
+        self.keep_hooks_revealed(first_extension, cx);
         let panel = self.panel.read(cx);
         let (selected, query) = (panel.selected_index().page_ix, panel.query(cx));
         // `first` is where the first of `pages` is among all of them.

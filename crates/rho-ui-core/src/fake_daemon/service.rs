@@ -78,6 +78,7 @@ use rho_protocol::{
     BrowserWatchParams, BrowserWatchResponse,
 };
 
+use super::hooks_files::Observers;
 use super::{
     auth::FakeAuth,
     bedrock::{AWS_KEY, AWS_LOGIN},
@@ -191,6 +192,10 @@ impl Fake {
                 publisher.close(DetachReason::Restarting);
             }
             session.reload();
+        }
+        // The TUI attaches again at once.
+        if let Some(session) = state.sessions.get_mut(super::TUI_SESSION) {
+            session.at_restart = super::TurnAtRestart::Kept;
         }
         drop(state);
         self.restarted.send_modify(|restarts| *restarts += 1);
@@ -1965,8 +1970,23 @@ impl Service for Fake {
                 format!("session {} is busy", params.session),
             ));
         }
+        let opens_with = session.hook_trust.unwrap_or(trust);
+        if !loaded {
+            let cwd = session.cwd.clone();
+            let missing = state.hooks_files.missing(&cwd, opens_with);
+            // As rho refuses it where nobody would see the warning.
+            if let Some(hook) = missing.iter().find(|it| query.unattended && it.may_block) {
+                return Err(RpcError::new(
+                    ErrorCode::SessionOpenFailed,
+                    format!("could not open session: {}", hook.error),
+                ));
+            }
+            state.session(&params.session)?.missing_hooks = missing;
+        }
+        let session = state.session(&params.session)?;
         session.attaches += 1;
-        session.hook_trust.get_or_insert(trust);
+        session.at_restart = super::TurnAtRestart::Kept;
+        session.hook_trust = Some(opens_with);
         let (response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             params.after.as_ref(),
@@ -1993,7 +2013,7 @@ impl Service for Fake {
         // A session observed unloaded has no stream: it resumes after a
         // saved entry, or replays whole.
         let after = params.after.as_ref().filter(|_| loaded);
-        let (response, follower, subscription) = session.follow(
+        let (mut response, follower, subscription) = session.follow(
             self.stream(session.stream_generation),
             after,
             query.after_entry.as_ref(),
@@ -2005,6 +2025,14 @@ impl Service for Fake {
         } else {
             follower.close(DetachReason::NotLoaded);
         }
+        let (cwd, trust) = (session.cwd.clone(), session.hook_trust);
+        response.missing = match state.hooks_files.observers {
+            Observers::Told if loaded => {
+                let trust = trust.unwrap_or(crate::HookTrust::Untrusted);
+                state.hooks_files.missing(&cwd, trust)
+            }
+            Observers::Told | Observers::Untold => Vec::new(),
+        };
         Ok((response, subscription))
     }
 
@@ -2831,10 +2859,19 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         })
     };
     let listed = (state.sessions.iter()).filter(|(id, _)| !state.unlisted.contains(*id));
+    let is_cut_short = |session: &FakeSession| session.at_restart == super::TurnAtRestart::CutShort;
+    // rho follows a subagent's run only while it is under way.
+    let is_followed = |session: &FakeSession| {
+        !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
+    };
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
         kind: session.jobs.kind(),
-        state: session.state,
+        state: if is_cut_short(session) {
+            JobState::Interrupted
+        } else {
+            session.state
+        },
         workspace: session.cwd.clone(),
         // A session another started runs under that session's job.
         parent: session.parent.as_ref().map(|p| job_id(p, 0)),
@@ -2862,8 +2899,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
         waiting: None,
-        // rho follows a subagent's run only while it is under way.
-        live: (!session.jobs.is_run() || session.state.in_progress()).then(|| JobLive {
+        live: is_followed(session).then(|| JobLive {
             title: session.title.clone(),
             model: session.settings.model.clone(),
             turn_elapsed_ms: session.turn.as_ref().map(Turn::elapsed_ms),

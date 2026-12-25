@@ -304,6 +304,17 @@ struct JobClock {
     asks: Vec<InputRequest>,
 }
 
+impl JobClock {
+    /// Whether a turn of the session runs, waits or is in line, so rho has
+    /// it open. Background work may be another session's that it started.
+    fn is_under_way(&self) -> bool {
+        matches!(
+            self.activity,
+            Activity::Working(_) | Activity::Waiting(_) | Activity::Asking | Activity::Queued(_)
+        )
+    }
+}
+
 /// The title of a saved session the agent hasn't named.
 pub const UNTITLED: &str = "Untitled";
 /// The title of a session the agent hasn't saved or named yet.
@@ -854,6 +865,9 @@ pub struct SessionList {
     /// Sessions with work under way in the daemon. An open session's own
     /// view knows better, so `live` wins over these.
     jobs: HashMap<SessionKey, JobClock>,
+    /// Sessions rho didn't open again off screen, until the person opens
+    /// them: see [`Self::set_put_off`].
+    put_off: HashSet<SessionKey>,
     /// The machines whose jobs it heard since they connected: work new in
     /// their next listing began since the last one.
     heard: HashSet<MachineId>,
@@ -1094,6 +1108,7 @@ impl SessionList {
         added: Option<Vec<usize>>,
         now: i64,
     ) -> bool {
+        self.put_off.remove(&live.id);
         let open = Open {
             live: live.clone(),
             added: added.clone(),
@@ -1161,6 +1176,7 @@ impl SessionList {
                 Some(waiting @ Activity::Waiting(_)),
             ) => waiting,
             (Some(activity), _) => activity,
+            (None, _) if self.put_off.contains(id) => Activity::Waiting(None),
             (None, job) => job.unwrap_or_default(),
         }
     }
@@ -1309,6 +1325,12 @@ impl SessionList {
             };
             (job.id.clone(), clock)
         }));
+        // Someone opened it, here or elsewhere: once its turn is over, it
+        // needs nobody.
+        let jobs_now = &self.jobs;
+        self.put_off.retain(|id| {
+            id.machine != *machine || !jobs_now.get(id).is_some_and(JobClock::is_under_way)
+        });
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         for job in jobs {
             // Looked up each time: a row inserted below moves the rest.
@@ -1373,6 +1395,7 @@ impl SessionList {
     /// work there. Until it lists its jobs again, its rows stay where they
     /// are drawn.
     pub fn jobs_lost(&mut self, machine: &MachineId, now: TurnInstant, now_unix: i64) {
+        self.put_off.retain(|id| id.machine != *machine);
         self.set_jobs(machine, Vec::new(), now, now_unix);
         self.lost.insert(machine.clone());
     }
@@ -1390,6 +1413,7 @@ impl SessionList {
     /// stops following the session: its row shows what the daemon's jobs
     /// say again, until the view follows it again and catches up.
     pub fn forget_live(&mut self, id: &SessionKey) {
+        self.put_off.remove(id);
         let settled = self
             .live
             .iter()
@@ -1401,6 +1425,22 @@ impl SessionList {
             self.jobs.remove(id);
         }
         if let Some(ix) = self.rows.iter().position(|row| row.id == *id) {
+            self.rows[ix].activity = self.activity(id);
+        }
+    }
+
+    /// Session `id`, off screen and no longer followed, waits for the person
+    /// to open it, as rho wouldn't without them: a hook that blocks tools
+    /// may be missing. It needs them until its view says again what it does
+    /// ([`Self::set_live`]), or its job says that it was opened elsewhere.
+    pub fn set_put_off(&mut self, id: &SessionKey) {
+        // Jobs heard before a restart don't say what it does now.
+        let heard = self.heard.contains(&id.machine);
+        if heard && self.jobs.get(id).is_some_and(JobClock::is_under_way) {
+            return;
+        }
+        self.put_off.insert(id.clone());
+        if let Some(ix) = self.own_row(id) {
             self.rows[ix].activity = self.activity(id);
         }
     }
@@ -1463,6 +1503,7 @@ impl SessionList {
         self.rows.retain(|row| row.id != *id);
         self.live.retain(|open| open.live.id != *id);
         self.jobs.remove(id);
+        self.put_off.remove(id);
         self.children.remove(id);
     }
 
@@ -1474,6 +1515,7 @@ impl SessionList {
         }
         self.live.retain(|open| open.live.id.machine != *machine);
         self.jobs.retain(|id, _| id.machine != *machine);
+        self.put_off.retain(|id| id.machine != *machine);
         self.heard.remove(machine);
         self.children.retain(|id, _| id.machine != *machine);
         self.rows
@@ -2498,6 +2540,65 @@ mod tests {
         assert!(list.list_refused(&here()));
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["job late"]);
+    }
+
+    /// A session put off needs the person only until it is opened, here or
+    /// anywhere: its job at work says what it does, and the sign stays away
+    /// after. Nor does the sign outlive the connection to its machine.
+    #[test]
+    fn a_session_put_off_needs_the_person_until_it_is_opened_anywhere() {
+        let now = TurnInstant::now();
+        let needs_you = |list: &SessionList| {
+            list.row(&id("old")).and_then(Row::status) == Some(Status::NeedsYou(None))
+        };
+        let put_off = || {
+            let mut list = SessionList::default();
+            list.set_saved(&here(), vec![saved("old", None, 1)]);
+            list.set_jobs(&here(), Vec::new(), now, 0);
+            list.set_put_off(&id("old"));
+            assert!(needs_you(&list));
+            list.set_jobs(&here(), Vec::new(), now, 0);
+            assert!(needs_you(&list), "nothing opened it");
+            list
+        };
+        for activity in [
+            JobActivity::Working,
+            JobActivity::Queued(None),
+            JobActivity::Asking,
+            JobActivity::Waiting,
+        ] {
+            let mut list = put_off();
+            list.set_jobs(&here(), vec![job("old", activity, None)], now, 0);
+            if activity == JobActivity::Working {
+                let status = list.row(&id("old")).and_then(Row::status);
+                assert!(matches!(status, Some(Status::Working(_))), "{status:?}");
+            }
+            list.set_jobs(&here(), Vec::new(), now, 0);
+            assert!(!needs_you(&list), "after {activity:?}");
+        }
+
+        // The jobs had it at work before the refusal was known here.
+        let mut list = SessionList::default();
+        list.set_saved(&here(), vec![saved("old", None, 1)]);
+        let works = || vec![job("old", JobActivity::Working, None)];
+        list.set_jobs(&here(), works(), now, 0);
+        list.set_put_off(&id("old"));
+        list.set_jobs(&here(), Vec::new(), now, 0);
+        assert!(!needs_you(&list), "opened elsewhere first");
+
+        // They are from before a restart, which ended that work.
+        list.set_jobs(&here(), works(), now, 0);
+        list.jobs_unheard(&here());
+        list.set_put_off(&id("old"));
+        assert!(needs_you(&list), "before the new jobs");
+        list.set_jobs(&MachineId::remote("workstation"), Vec::new(), now, 0);
+        assert!(needs_you(&list), "another machine's jobs don't say");
+        list.set_jobs(&here(), Vec::new(), now, 0);
+        assert!(needs_you(&list), "after them");
+
+        let mut list = put_off();
+        list.jobs_lost(&here(), now, 0);
+        assert!(!needs_you(&list), "the machine is gone");
     }
 
     /// A turn another client runs makes its long quiet session active, and

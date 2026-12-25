@@ -152,7 +152,8 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
 }
 
 /// A notice in a row, tinted in the color of its `mark`: what it `says`,
-/// drawn as `text`, an action, and `close`, which this makes a cross. Kit's
+/// drawn as `text`, an action, and `close`, which this makes a cross, if it
+/// can be closed. Kit's
 /// Alert takes no action beside its close.
 pub(crate) fn notice_row(
     id: impl Into<ElementId>,
@@ -160,7 +161,7 @@ pub(crate) fn notice_row(
     says: SharedString,
     text: impl IntoElement,
     action: Option<impl IntoElement>,
-    close: Button,
+    close: Option<Button>,
     cx: &App,
 ) -> impl Styled + IntoElement {
     h_flex()
@@ -181,13 +182,13 @@ pub(crate) fn notice_row(
         .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
         .child(div().flex_1().min_w_0().text_sm().child(text))
         .children(action)
-        .child(
+        .children(close.map(|close| {
             close
                 .ghost()
                 .xsmall()
                 .icon(IconName::X)
-                .accessibility_label("Close"),
-        )
+                .accessibility_label("Close")
+        }))
 }
 
 /// The line under a field saying why what it holds won't do, in the

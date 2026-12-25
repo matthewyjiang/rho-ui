@@ -162,7 +162,7 @@ fn a_hook_of_an_untrusted_project_turns_off_and_back_on() {
     assert_eq!(checked(&mut ui), Some(true), "the switch says on");
 }
 
-/// A user file that doesn't load stops every hook; Edit file… shows it as
+/// A user file that doesn't load says so; Edit file… shows it as
 /// text, says why rho refuses it as it is, and saves it once it's fixed.
 #[test]
 fn an_invalid_user_file_is_fixed_as_text() {
@@ -207,9 +207,8 @@ fn an_invalid_user_file_is_fixed_as_text() {
     ui.wait_for_label("hook-user:notify", "user:notify: Active");
 }
 
-/// A user's hooks file with a hook that runs on no event.
-const BROKEN: &str =
-    "version = 1\n\n[[hook]]\nid = \"notify\"\ncommand = [\"notify-send\"]\ntimeout = \"5s\"\n";
+/// A user's hooks file that isn't TOML.
+const BROKEN: &str = "version = 1\n\n[[hook]]\nid\n";
 
 /// [`BROKEN`], fixed.
 const FIXED: &str = "version = 1\n\n[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\

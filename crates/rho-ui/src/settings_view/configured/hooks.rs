@@ -22,7 +22,7 @@ use gpui_kit::component::{
     setting::{RenderOptions, SettingItem},
     Disableable as _, Sizable as _,
 };
-use gpui_kit::{rems, App, Entity, ParentElement as _, Styled as _, Window};
+use gpui_kit::{rems, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::{
     HookContract, HookEvent, HooksConfigGetResponse, HooksConfigScope, HooksFile, HooksFileScope,
     HooksFileStatus, HooksListResponse,
@@ -35,6 +35,11 @@ use crate::{
     settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
 };
+
+/// The id of the row of the hooks file at `path`, to show it by.
+pub(super) fn file_row(path: &Path) -> SharedString {
+    format!("hooks-row-{}", path.display()).into()
+}
 
 /// What the hooks need of the page.
 pub(super) struct HooksPage<'a> {
@@ -118,10 +123,19 @@ pub(super) fn hooks_groups(
         return Vec::new();
     };
     let edit = edit::Where::of(list, page);
+    let files = list.files.iter().flat_map(|file| {
+        let item = file_item(file, page).id(file_row(&file.path));
+        let wrong = file
+            .missing
+            .iter()
+            .enumerate()
+            .map(|(ix, hook)| row::missing_item(ix, hook, file, page, edit.as_ref(), cx));
+        std::iter::once(item).chain(wrong).collect::<Vec<_>>()
+    });
     let group = group
         .items(edit.clone().map(edit::item))
         .items(broken(list, page.shown))
-        .items(list.files.iter().map(|file| file_item(file, page)));
+        .items(files);
     let hooks: Vec<(&HooksFile, &HookContract)> = list
         .files
         .iter()
@@ -155,19 +169,19 @@ fn known(event: HookEvent) -> HookEvent {
     }
 }
 
-/// The warning of a hooks file that doesn't load. A session stops at the
-/// first file it can't load, the user's then the project's, and runs no
-/// hooks: the user's stops every session on the machine, the project's
-/// only those in the project.
+/// Whether a session runs without something of `file`.
+fn is_wrong(file: &HooksFile) -> bool {
+    matches!(file.status, HooksFileStatus::Invalid { .. }) || !file.missing.is_empty()
+}
+
+/// The warning of a hooks file that doesn't load.
 fn broken(list: &HooksListResponse, shown: &Shown<'_>) -> Option<SettingItem> {
     let file = list
         .files
         .iter()
         .find(|file| matches!(file.status, HooksFileStatus::Invalid { .. }))?;
-    let text = match file.scope {
-        HooksFileScope::User => format!("Sessions on {} run no hooks.", shown.place()),
-        _ => "Sessions in this project run no hooks.".to_owned(),
-    };
+    let path = tilde(&file.path, shown.home);
+    let text = format!("Hooks in {path} on {} don't run.", shown.place());
     Some(SettingItem::render(move |_, _, _| {
         alerted("hooks-broken", AlertVariant::Warning, None, text.clone())
     }))
@@ -183,7 +197,7 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
         _ => "other",
     };
     let title = tilde(&file.path, shown.home);
-    let status = file_status(&file.status);
+    let status = file_status(file);
     let lines = file_lines(file, shown);
     if file.scope != HooksFileScope::User {
         return status_item(format!("hooks-file-{scope}"), title, status, lines);
@@ -221,8 +235,9 @@ fn file_item(file: &HooksFile, page: &HooksPage<'_>) -> SettingItem {
     DetailedRow::new("hooks-file-user-details", title, lines, [], controls).item()
 }
 
-fn file_status(status: &HooksFileStatus) -> (Mark, &'static str) {
-    match status {
+fn file_status(file: &HooksFile) -> (Mark, &'static str) {
+    match file.status {
+        HooksFileStatus::Loaded if is_wrong(file) => (Mark::Warn, "Loaded"),
         HooksFileStatus::Absent => (Mark::Off, "No file"),
         HooksFileStatus::Loaded => (Mark::On, "Loaded"),
         HooksFileStatus::Untrusted { .. } => (Mark::Warn, "Untrusted"),

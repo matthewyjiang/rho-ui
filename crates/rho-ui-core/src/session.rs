@@ -42,7 +42,7 @@ use rho_protocol::display::{
 };
 use rho_protocol::{
     AnswerStop, CardTone, CompactionId, CompactionStatus, CompactionTrigger, DaemonId,
-    DiscordMessage, EntryId, JobState, MessageOrigin, ReplayStart, Resolution, Seq,
+    DiscordMessage, EntryId, JobState, MessageOrigin, MissingHook, ReplayStart, Resolution, Seq,
     SessionActivity, SessionAttachAnswer, SessionBackgroundEndedResponse, SessionCall,
     SessionEvent, SessionEventEnvelope, SessionOptions as WireOptions, SessionPullRequests,
     StreamId, ToolCallUpdate, TurnErrorKind, TurnOutcome,
@@ -286,9 +286,17 @@ pub struct Attached {
     /// from a daemon that keeps it (`ended_background`); `None` from an
     /// earlier one.
     pub(crate) ended: Option<SessionBackgroundEndedResponse>,
+    /// Whether it only watches the session, whose answer may then lack what
+    /// the session runs without.
+    pub(crate) observed: bool,
 }
 
 impl Attached {
+    /// Whether the answer names hooks the session runs without.
+    pub fn says_missing_hooks(&self) -> bool {
+        !self.answer.missing.is_empty()
+    }
+
     /// The directory the session works in: in its worktree, for one that
     /// has one.
     pub fn workspace(&self) -> &Path {
@@ -1460,6 +1468,8 @@ pub struct Session {
     /// The directory the session works in, once attached. Diffs name their
     /// files relative to it.
     workspace: Option<PathBuf>,
+    /// What it runs without; see [`Self::missing_hooks`].
+    missing_hooks: Vec<MissingHook>,
     /// A late attach reply still settles replay, but cannot revive a
     /// subscription the daemon has already ended. Survives draft promotion.
     detached: bool,
@@ -1606,6 +1616,7 @@ impl Session {
             answered: None,
             opening: TurnOpening::Opened,
             workspace: None,
+            missing_hooks: Vec::new(),
             detached: false,
             sync: Sync::Attaching(Early::default()),
             stream: None,
@@ -1647,6 +1658,11 @@ impl Session {
                 Some(Mark::start())
             }
         };
+        // An observe says it only from a daemon that tells who watches, and
+        // of a session at work: its hooks report has the last word.
+        if !attached.observed || !answer.missing.is_empty() {
+            self.missing_hooks = answer.missing;
+        }
         let response = answer.response;
         let continuity = match rewind {
             None => Continuity::Kept,
@@ -1958,6 +1974,18 @@ impl Session {
         self.workspace
             .as_deref()
             .filter(|_| !self.detached && !self.is_replaying())
+    }
+
+    /// The hooks the session, or one it started, runs without because
+    /// something in a hooks file is wrong, as its attach or its latest
+    /// hooks report said; none from a daemon older than the list.
+    pub fn missing_hooks(&self) -> &[MissingHook] {
+        &self.missing_hooks
+    }
+
+    /// Takes the [`Self::missing_hooks`] of a hooks report read since.
+    pub fn set_missing_hooks(&mut self, missing: Vec<MissingHook>) {
+        self.missing_hooks = missing;
     }
 
     /// rho's title for the session, once it has one.

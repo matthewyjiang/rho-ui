@@ -10,9 +10,16 @@ use rho_protocol::{
     McpListResponse,
 };
 
-use super::{Daemon, DaemonError};
+use super::{reports::at_least, Daemon, DaemonError};
 
 impl Daemon {
+    /// Whether it says what a session runs without
+    /// ([`crate::Session::missing_hooks`]), as rho 3.35 and later do. In an
+    /// earlier one, a wrong hook stops all of them.
+    pub fn says_missing_hooks(&self) -> bool {
+        at_least(self.info().version(), (3, 35))
+    }
+
     /// The MCP servers a session in `workspace` would configure: those of
     /// the daemon's `config.toml`, then those of the plugins that apply,
     /// including disabled and invalid ones. Without a workspace, as for a
