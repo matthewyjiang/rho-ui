@@ -41,6 +41,7 @@ use std::{
 
 use web_time::Instant;
 
+use futures::future::RemoteHandle;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
@@ -221,6 +222,9 @@ pub(crate) struct LaunchConfig {
     pub(crate) dir: LaunchDir,
     /// How to reach this machine's daemon and rho.
     pub(crate) local: Targets,
+    /// The connect to `local`'s daemon, where it began before the app did, as
+    /// a page's does. The first dial takes it.
+    pub(crate) connecting: Option<RemoteHandle<link::Connected>>,
     /// How to reach a remote machine's: [`RemoteMachine::targets`],
     /// except in tests, which reach fake daemons, and in a browser, which
     /// reaches it through the server ([`RemoteMachine::server_targets`]);
@@ -1130,9 +1134,18 @@ impl RhoApp {
         let Some(epoch) = self.renew(machine, cx) else {
             return;
         };
+        let begun = if machine.is_local() {
+            self.launch.connecting.take()
+        } else {
+            None
+        };
         let id = machine.clone();
         let task = cx.spawn_in(window, async move |this, cx| {
-            let events = match link::connect(target, start).await {
+            let connected = match begun {
+                Some(begun) => begun.await,
+                None => link::connect(target, start).await,
+            };
+            let events = match connected {
                 Ok((daemon, events)) => {
                     let stored = this.update_in(cx, |this, window, cx| {
                         this.connected(&id, &daemon, window, cx);
