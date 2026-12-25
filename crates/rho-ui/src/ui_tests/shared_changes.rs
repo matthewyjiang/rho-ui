@@ -16,7 +16,7 @@ use rho_ui_core::{
 
 use super::ask_first::question;
 use super::configured::{scroll_page, End};
-use super::shared_setup::{machine, mode, open, PERMISSION_MODE};
+use super::shared_setup::{all_read, machine, mode, open, PERMISSION_MODE};
 use super::*;
 use crate::{machines::DaemonAction, session_settings::BYPASS_ALLOWS};
 
@@ -125,13 +125,14 @@ fn edit_elsewhere(fake: &FakeDaemon, key: &str, value: SettingValue) {
     });
 }
 
-/// Settings → Rho, once it shows all machines.
+/// Settings → Rho, once it shows all machines and each has said what it has.
 fn open_all(ui: &mut Harness) {
     open_settings(ui);
     open_settings_page(ui, "Rho");
-    ui.wait_until("the settings of all machines", |window, _, _| {
+    ui.wait_until("the settings of all machines", |window, cx, _| {
         label_of(window, "machine-picker-machine").as_deref() == Some("Machine: All machines")
             && is_visible(window, MODE_MENU)
+            && all_read(cx)
     });
     ui.settle();
 }
@@ -231,10 +232,9 @@ fn a_change_for_all_spares_an_override_until_it_is_removed() {
     );
     agree_to_bypass(&mut ui, BYPASS, "bypass");
     wait_for_mode(&mut ui, &node0, "bypass");
-    assert_eq!(
-        ui.fake().agent_setting(PERMISSION_MODE),
-        Some(mode("bypass"))
-    );
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
 
     add_override(&mut ui, "node0");
     ui.click(PLAN);
@@ -571,8 +571,9 @@ fn a_conflict_is_settled_by_the_value_picked() {
     scroll_page(&mut ui, End::Bottom);
     ui.click(second);
     ui.wait_until("it settled", |window, _, _| !is_visible(window, second));
-    ui.settle();
-    assert_eq!(threshold(ui.fake()), threshold(&node0));
+    ui.wait_for_daemon("one value on both", |fake| {
+        threshold(fake) == threshold(&node0)
+    });
     assert!([here, there].contains(&threshold(&node0)));
 }
 
@@ -607,9 +608,11 @@ fn a_conflict_also_offers_what_a_machine_joined_with() {
     ui.click(labs);
     ui.wait_until("it settled", |window, _, _| !is_visible(window, labs));
     let want = Some(SettingValue::Integer(60));
-    for fake in [ui.fake(), &node0, &lab] {
-        assert_eq!(fake.agent_setting(COMPACT_THRESHOLD), want);
-    }
+    ui.wait_for_daemon("lab's value on all three", |fake| {
+        [fake, &node0, &lab]
+            .iter()
+            .all(|fake| fake.agent_setting(COMPACT_THRESHOLD) == want)
+    });
 }
 
 /// An override is safe from a conflict between others, also if it equals one
@@ -660,10 +663,9 @@ fn settling_a_conflict_spares_an_override_the_page_cannot_name() {
     ui.wait_until("node0's override", |window, _, _| is_usable(window, remove));
     ui.settle();
     shots(&mut ui, "settled");
-    assert_eq!(
-        ui.fake().agent_setting(PERMISSION_MODE),
-        Some(mode("bypass"))
-    );
+    ui.wait_for_daemon("workstation in Bypass", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("bypass"))
+    });
     assert_eq!(node0.agent_setting(PERMISSION_MODE), Some(mode("plan")));
 }
 
@@ -924,7 +926,9 @@ fn a_separate_setting_asks_before_it_is_shared() {
     pick_plan(&mut ui);
     ui.click("confirm-ok");
     wait_for_mode(&mut ui, &node0, "plan");
-    assert_eq!(ui.fake().agent_setting(PERMISSION_MODE), Some(mode("plan")));
+    ui.wait_for_daemon("workstation in Plan", |fake| {
+        fake.agent_setting(PERMISSION_MODE) == Some(mode("plan"))
+    });
 }
 
 /// Two machines that keep the compaction group separately, as they start
@@ -1292,6 +1296,10 @@ fn a_value_kept_while_the_question_is_open_is_not_shared() {
     scroll_page(&mut ui, End::Bottom);
     type_target(&mut ui, "40");
     override_elsewhere(ui.fake(), COMPACT_THRESHOLD, SettingValue::Integer(60));
+    ui.wait_until("the override read", |window, _, _| {
+        let line = window.try_find_by_label("Override on workstation: 60%");
+        line.is_some()
+    });
     ui.settle();
     ui.click("confirm-ok");
     ui.wait_until("why not", |window, _, _| {
