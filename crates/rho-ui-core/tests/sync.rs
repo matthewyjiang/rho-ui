@@ -2,10 +2,10 @@
 //! what a plan writes over rho-protocol, and in what order.
 
 use rho_ui_core::{
-    agent_settings::{no_cap, SettingValue},
+    agent_settings::{no_cap, SettingKey, SettingValue},
     fake_daemon::{
-        AgentCap, Answers, FakeDaemon, GlobalFiles, OtherWriter, Script, StoredSecretCopies,
-        KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
+        AgentCap, Answers, Compaction, FakeDaemon, GlobalFiles, OtherWriter, Script,
+        StoredSecretCopies, KEY_AUTH, LOGIN_AUTH, SAVED_KEY,
     },
     sync::{
         self, Action, Diff, GroupKind, Journal, LeftBecause, Machines, Offer, Pass, RevertReview,
@@ -167,6 +167,66 @@ fn a_cap_syncs_only_to_a_rho_that_takes_it() {
         });
         assert_eq!(target.agent_setting(CAP), Some(kept), "{agent_cap:?}");
     }
+}
+
+const THRESHOLD: &str = "compaction.compact_threshold_percent";
+const TARGET: &str = "compaction.compact_target_percent";
+
+/// A rho that chooses the compaction percentages no one sets.
+fn automatic_compaction() -> FakeDaemon {
+    FakeDaemon::start(Script {
+        compaction: Compaction::Automatic,
+        ..Script::default()
+    })
+}
+
+/// A number Rho worked out from another setting isn't copied: the target's
+/// file would then hold one that nobody chose.
+#[test]
+fn a_number_rho_worked_out_stays_out_of_the_targets_file() {
+    let (laptop, target) = (automatic_compaction(), automatic_compaction());
+    laptop.edit_agent_setting(THRESHOLD, SettingValue::Integer(40));
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        let rows: Vec<&str> = diff.rows().map(|row| row.key.id.as_str()).collect();
+        assert_eq!(rows, [THRESHOLD]);
+        sync_all(&from, &to, &sync_id()).await;
+        let settings = to.agent_settings().await.expect("the fake reads");
+        let is_set = [THRESHOLD, TARGET].map(|key| settings.is_set(&SettingKey::new(key)));
+        assert_eq!(is_set, [true, false]);
+    });
+}
+
+/// One percentage copied alone has Rho work out a number for it, which isn't
+/// an edit that holds Revert back.
+#[test]
+fn revert_takes_a_number_rho_worked_out_for_no_edit() {
+    let (laptop, target) = (automatic_compaction(), automatic_compaction());
+    target.edit_agent_setting(THRESHOLD, SettingValue::Integer(40));
+    target.edit_agent_setting(TARGET, SettingValue::Integer(6));
+    block_on(async {
+        let (from, _from_events) = connect(&laptop).await;
+        let (to, _to_events) = connect(&target).await;
+        let diff = diffed(&from, &to).await;
+        let mut rows = diff.initially_checked();
+        rows.retain(|key| key.id == THRESHOLD);
+        let written = sync::apply(machines(&from, &to), diff.plan(&rows), &sync_id()).await;
+        assert_eq!(
+            target.agent_setting(THRESHOLD),
+            Some(SettingValue::Integer(85))
+        );
+
+        let snapshot =
+            Snapshot::after(None, Pass::Sync, &written, &sync_id(), 0).expect("the sync landed");
+        let review = sync::review_revert(&snapshot, &read("box", &to).await, &Journal::none());
+        sync::apply(reverting(&to), review.plan(&BTreeSet::new()), &sync_id()).await;
+        assert_eq!(
+            target.agent_setting(THRESHOLD),
+            Some(SettingValue::Integer(40))
+        );
+    });
 }
 
 /// A retried row overwrites what the target holds when it is retried, not

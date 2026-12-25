@@ -75,12 +75,7 @@ impl Daemon {
             self.mesh(),
         )?;
         let identity = self.info.identity().map(|identity| identity.id.clone());
-        Ok(Reading::new(
-            setup,
-            schema.schema.settings,
-            identity,
-            mesh.links,
-        ))
+        Ok(Reading::new(setup, schema, identity, mesh.links))
     }
 
     async fn shared_get(&self) -> Result<SharedSetup, DaemonError> {

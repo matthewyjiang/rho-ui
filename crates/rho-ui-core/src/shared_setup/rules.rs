@@ -35,19 +35,23 @@ const SCREEN_MODEL: &str = "internal_agents.permission-classifier-screen";
 
 /// What one machine's Rho says its settings are.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Specs(pub(super) Vec<SettingSpec>);
+pub(super) struct Specs {
+    pub(super) settings: Vec<SettingSpec>,
+    /// Those Rho chooses the value of while they are unset.
+    pub(super) automatic: Vec<SettingKey>,
+}
 
 impl Specs {
     pub(super) fn spec(&self, key: &SettingKey) -> Option<&SettingSpec> {
-        self.0.iter().find(|spec| spec.key == *key)
+        self.settings.iter().find(|spec| spec.key == *key)
     }
 
     /// Where Rho lists `key`; a setting it doesn't know comes last.
     pub(super) fn place(&self, key: &SettingKey) -> usize {
-        self.0
+        self.settings
             .iter()
             .position(|spec| spec.key == *key)
-            .unwrap_or(self.0.len())
+            .unwrap_or(self.settings.len())
     }
 
     /// The setting's label, or its key when this Rho doesn't list it.
@@ -71,7 +75,7 @@ impl Specs {
     /// Whether `a` and `b`, two values of one group, do the same, as one
     /// that names a default and one that resets to it do.
     pub(super) fn same(&self, a: &SharedValue, b: &SharedValue) -> bool {
-        same_shared_effect(a, b, &self.0)
+        same_shared_effect(a, b, &self.settings)
     }
 
     /// Whether Rho asks a person before it uses `after` in place of
@@ -98,6 +102,17 @@ impl Specs {
         value: &SharedValue,
         others: &[&SharedValue],
     ) -> String {
+        self.text_of(item, value, value, others)
+    }
+
+    /// [`Self::text`] of `part` alone, some of the settings of `value`.
+    pub(super) fn text_of(
+        &self,
+        item: &SettingKey,
+        part: &SharedValue,
+        value: &SharedValue,
+        others: &[&SharedValue],
+    ) -> String {
         let theirs = |key: &SettingKey| {
             others
                 .iter()
@@ -105,7 +120,7 @@ impl Specs {
                 .filter_map(|change| self.effect(change))
                 .collect::<Vec<_>>()
         };
-        let one = |change: &SettingChange| self.one(change, &theirs(change.key()));
+        let one = |change: &SettingChange| self.one(change, value, &theirs(change.key()));
         let differs = |change: &SettingChange| {
             others.iter().any(|other| {
                 other
@@ -115,13 +130,15 @@ impl Specs {
             })
         };
         let group = self.label(item);
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(leading) = value.iter().find(|change| change.key() == item) {
-            parts.push(one(leading));
-        }
-        for change in value
+        let leading = part.iter().find(|change| change.key() == item);
+        let mut parts: Vec<String> = leading.map(one).into_iter().collect();
+        // One word says it of the settings that go with it too.
+        let is_automatic = leading.is_some() && self.unset_text(item, value) == AUTOMATIC;
+        let is_said =
+            |key: &SettingKey| key == item || is_automatic && self.automatic.contains(key);
+        for change in part
             .iter()
-            .filter(|change| change.key() != item && differs(change))
+            .filter(|change| !is_said(change.key()) && differs(change))
         {
             let label = member_label(&group, &self.label(change.key()));
             parts.push(format!("{label} {}", one(change)));
@@ -129,9 +146,19 @@ impl Specs {
         parts.join(", ")
     }
 
-    fn one(&self, change: &SettingChange, others: &[&SettingValue]) -> String {
+    /// How setting `key` reads where `whole`, its group's value, leaves it
+    /// unset.
+    fn unset_text(&self, key: &SettingKey, whole: &SharedValue) -> &'static str {
+        unset_text(key, &self.automatic, |other| {
+            let mut members = whole.iter();
+            members.any(|member| member.key() == other && self.effect(member).is_some())
+        })
+    }
+
+    /// `change`, one of the group's value `whole`, in words.
+    fn one(&self, change: &SettingChange, whole: &SharedValue, others: &[&SettingValue]) -> String {
         let Some(value) = self.effect(change) else {
-            return NOT_SET.to_owned();
+            return self.unset_text(change.key(), whole).to_owned();
         };
         let kind = self.spec(change.key()).map(|spec| &spec.kind);
         let text = match (value, kind) {
@@ -208,6 +235,24 @@ fn member_label(group: &str, label: &str) -> String {
 
 /// How a setting left unset, without a default, reads.
 pub const NOT_SET: &str = "Not set";
+
+/// How a setting reads that Rho chooses the value of.
+const AUTOMATIC: &str = "Automatic";
+
+/// How setting `key` reads while it has no value to show. Rho chooses the
+/// values of the settings `automatic`, but not freely while a person set one
+/// that goes with it, of which `is_set` tells.
+pub(crate) fn unset_text(
+    key: &SettingKey,
+    automatic: &[SettingKey],
+    is_set: impl Fn(&SettingKey) -> bool,
+) -> &'static str {
+    if automatic.contains(key) && !automatic.iter().any(is_set) {
+        AUTOMATIC
+    } else {
+        NOT_SET
+    }
+}
 
 /// `text`, which another machine wrote, on one line, without the characters
 /// that would reorder what stands beside it.

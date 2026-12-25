@@ -23,6 +23,7 @@ use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
+    button::Button,
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputEvent, InputState, MaskPattern, NumberInput, NumberStep},
@@ -50,7 +51,7 @@ use self::{
     setting::{
         settings_of, typed_change, BoxText, Place, SettingInput, SettingRef, TextKind, Typed,
     },
-    shared_lines::{reset_lines, settles, Settles},
+    shared_lines::{offers_removal, reset_lines, settles, Settles},
 };
 use super::model_picker::{ModelPickers, ModelSelect};
 use super::shared_setup::later_words;
@@ -530,7 +531,7 @@ impl SettingsView {
             // What a default lets agents do there is part of the question.
             let mut extras = Extras::default();
             for setting in &settings {
-                let (lines, warning) = reset_lines(setting, cx);
+                let (lines, warning) = reset_lines(setting, &settings, cx);
                 extras.warning = extras.warning.or(warning.map(Into::into));
                 for line in lines {
                     consequence.push('\n');
@@ -693,7 +694,7 @@ impl SettingsView {
             unset: if separate {
                 shared_rows::SEPARATE
             } else {
-                "Not set"
+                settings.unset_text(&spec.key)
             },
         };
         let control: Control = match &spec.kind {
@@ -778,7 +779,8 @@ impl SettingsView {
     }
 
     /// The control of number setting `spec`: its box, and beside it a
-    /// checkbox for no cap if it takes that.
+    /// checkbox for no cap if it takes that, or while the file sets one that
+    /// can be automatic, what resets it, unless [`offers_removal`].
     fn number_control(
         &self,
         spec: &SettingSpec,
@@ -793,6 +795,7 @@ impl SettingsView {
         let state = self.input_for(&setting)?;
         let unit = unit.and_then(unit_label);
         let takes_no_cap = settings.takes_no_cap(&spec.key);
+        let can_be_automatic = settings.can_be_automatic(&spec.key);
         let view = self.rho.view.clone();
         Some(Box::new(move |options, _, cx| {
             let uncapped = setting.has_no_cap(cx);
@@ -800,9 +803,10 @@ impl SettingsView {
                 .accessibility_label(label.clone())
                 .with_size(options.size())
                 .disabled(uncapped)
-                .placeholder(setting.unset(cx))
                 .w_full();
-            let input = match unit {
+            // A unit goes with a number, not with the word instead of one.
+            let says_word = can_be_automatic && state.read(cx).value().is_empty();
+            let input = match unit.filter(|_| !says_word) {
                 Some(unit) => input.suffix(unit),
                 None => input,
             };
@@ -825,12 +829,17 @@ impl SettingsView {
                         });
                     })
             });
+            let resets = can_be_automatic
+                && setting.is_set(cx)
+                && !offers_removal(setting.shared.read(cx), &setting.scope, &setting.key);
+            let reset = resets.then(|| reset_button(&label, view.clone(), setting.clone()));
             match column {
                 Some(width) => v_flex()
                     .w(rems(width))
                     .gap(space::PART)
                     .child(field.w_full())
                     .children(no_cap)
+                    .children(reset)
                     .into_any_element(),
                 None => h_flex()
                     .w(rems(CONTROL_REMS))
@@ -838,6 +847,7 @@ impl SettingsView {
                     .gap(space::GROUP)
                     .child(field.flex_1().min_w_0())
                     .children(no_cap)
+                    .children(reset)
                     .into_any_element(),
             }
         }))
@@ -918,6 +928,29 @@ fn problem_text(
     Some(text.into_any_element())
 }
 
+/// The button that resets `setting`, called `label`, once a person confirms,
+/// as the page's own reset does.
+fn reset_button(
+    label: &SharedString,
+    view: WeakEntity<SettingsView>,
+    setting: SettingRef,
+) -> Button {
+    let label = label.clone();
+    Button::new(SharedString::from(format!("setting-{}-reset", setting.key)))
+        .outline()
+        .small()
+        .label("Reset…")
+        .accessibility_label(format!("Reset {label}…"))
+        .on_click(move |_, window, cx| {
+            let _ = view.update(cx, |this, cx| {
+                this.offer_reset(label.clone(), setting.clone(), window, cx);
+            });
+        })
+}
+
+/// What stands under the name of `spec`: why the file's value isn't used, how
+/// Rho chooses one while it is unset, in Rho's words, and when a change
+/// applies.
 fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
     let timing = match spec.applies {
         Applies::NextTurn => Some("Next turn"),
@@ -925,8 +958,11 @@ fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<S
         Applies::Restart => Some("After Rho restarts"),
         _ => None,
     };
+    let rule = settings.can_be_automatic(&spec.key);
+    let rule = rule.then(|| spec.help.clone());
     let lines: Vec<String> = file_problem(spec, settings)
         .into_iter()
+        .chain(rule.filter(|rule| !rule.is_empty()))
         .chain(timing.map(str::to_owned))
         .collect();
     (!lines.is_empty()).then(|| lines.join("\n"))

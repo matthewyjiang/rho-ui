@@ -65,7 +65,7 @@ fn model(settings: &AgentSettings, key: &str) -> Model {
 pub(crate) enum Loaded {
     /// Being read.
     Reading,
-    Ready(AgentSettings),
+    Ready(Box<AgentSettings>),
     /// Couldn't be read, in the daemon's words.
     Failed(SharedString),
 }
@@ -114,6 +114,14 @@ struct Write {
     /// Who waits to hear how it went, who then says so instead of a
     /// [`Problem`].
     answer: Option<Answer>,
+}
+
+/// Shows in `settings`, as the daemon has them, the changes of `queued` it
+/// doesn't know of yet, except those shown only once they land.
+fn show_queued(queued: &[Write], settings: &mut AgentSettings) {
+    for write in queued.iter().filter(|write| write.answer.is_none()) {
+        settings.change(&write.change);
+    }
 }
 
 /// How a write went: why it didn't land, if it didn't.
@@ -478,11 +486,8 @@ impl RhoSettings {
                 entry.take_leads(&leads);
                 entry.loaded = match read {
                     Ok(mut settings) => {
-                        // Still on their way, so still shown.
-                        for write in entry.queued.iter().filter(|write| write.answer.is_none()) {
-                            settings.change(&write.change);
-                        }
-                        Loaded::Ready(settings)
+                        show_queued(&entry.queued, &mut settings);
+                        Loaded::Ready(Box::new(settings))
                     }
                     Err(error) => Loaded::Failed(error.to_string().into()),
                 };
@@ -509,6 +514,8 @@ impl RhoSettings {
         let is_read = entry.read_task.is_ready();
         if let Loaded::Ready(settings) = &mut entry.loaded {
             settings.apply(changed);
+            // Rho's own number for one setting can follow from another.
+            show_queued(&entry.queued, settings);
             self.drop_moot(machine);
             cx.notify();
         }

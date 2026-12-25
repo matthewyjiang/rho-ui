@@ -95,12 +95,14 @@ pub(super) fn settings_of<'a>(
     shared: &'a SharedChanges,
     settings: &'a RhoSettings,
 ) -> Option<&'a AgentSettings> {
-    let own = || match scope {
-        Scope::One(machine) => match settings.loaded(machine)? {
-            Loaded::Ready(settings) => Some(settings),
-            Loaded::Reading | Loaded::Failed(_) => None,
-        },
-        Scope::All => None,
+    let own = || -> Option<&'a AgentSettings> {
+        match scope {
+            Scope::One(machine) => match settings.loaded(machine)? {
+                Loaded::Ready(settings) => Some(settings),
+                Loaded::Reading | Loaded::Failed(_) => None,
+            },
+            Scope::All => None,
+        }
     };
     shared.settings(scope).or_else(own)
 }
@@ -270,10 +272,11 @@ impl SettingRef {
     /// What its control says while it has no value to show.
     pub(super) fn unset(&self, cx: &App) -> &'static str {
         if self.lacks_one_value(cx) {
-            shared_rows::SEPARATE
-        } else {
-            ""
+            return shared_rows::SEPARATE;
         }
+        let settings = self.agent_settings(cx);
+        let automatic = settings.filter(|settings| settings.can_be_automatic(&self.key));
+        automatic.map_or("", |settings| settings.unset_text(&self.key))
     }
 }
 

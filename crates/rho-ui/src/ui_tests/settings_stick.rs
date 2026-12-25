@@ -1,6 +1,9 @@
 //! Settings that don't save say so, and Settings keeps one machine.
 
-use rho_ui_core::{fake_daemon::Answers, HookTrust, Prompt};
+use rho_ui_core::{
+    fake_daemon::{Answers, Compaction, COMPACT_TARGET, COMPACT_THRESHOLD},
+    HookTrust, Prompt,
+};
 
 use super::*;
 
@@ -344,19 +347,10 @@ fn press_step(ui: &mut Harness, label: &str, button: &'static str) {
 /// that holds a number does.
 #[test]
 fn an_empty_number_box_does_not_step() {
-    const KEY: &str = "compaction.compact_threshold_percent";
-    const LABEL: &str = "Compact at";
+    const KEY: &str = COMPACT_THRESHOLD;
+    const LABEL: &str = "Compact threshold";
     const OTHER: &str = "Concurrent agents";
-    let mut ui = Harness::start("settings-empty-number", Script::default());
-    // GPUI tells a field it lost the keyboard only in an active window.
-    ui.act(|window, _| window.activate_window());
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("agent", cx));
-    ui.wait_until("both number boxes", |window, _, _| {
-        [LABEL, OTHER].map(|label| window.try_find_by_label(label).is_some()) == [true, true]
-    });
+    let mut ui = open_agent_numbers("settings-empty-number");
 
     // The other number saves after whatever leaving the empty box saves.
     let step_empty = |ui: &mut Harness, other: u64| {
@@ -392,6 +386,77 @@ fn an_empty_number_box_does_not_step() {
     ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
     ui.act(|window, cx| window.press("backspace", cx));
     step_empty(&mut ui, 30);
+}
+
+/// The agent's number boxes, of a Rho that chooses the two compaction
+/// percentages.
+fn open_agent_numbers(name: &'static str) -> Harness {
+    let script = Script {
+        compaction: Compaction::Automatic,
+        ..Script::default()
+    };
+    let mut ui = Harness::start(name, script);
+    // GPUI tells a field it lost the keyboard only in an active window.
+    ui.act(|window, _| window.activate_window());
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Rho");
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input("agent", cx));
+    ui.wait_until("the number boxes", |window, _, _| {
+        let boxes = ["Compact threshold", "Compact target", "Concurrent agents"];
+        boxes.map(|label| window.try_find_by_label(label).is_some()) == [true; 3]
+    });
+    ui
+}
+
+/// A number of one's own goes back to automatic from beside its box. Each
+/// box follows what the other's change has Rho make of it, with the page
+/// open, and only a number the file sets has something to reset.
+#[test]
+fn own_compaction_numbers_reset_beside_their_boxes() {
+    const BOXES: [&str; 2] = ["Compact threshold", "Compact target"];
+    const RESETS: [&str; 2] = [
+        "setting-compaction.compact_threshold_percent-reset",
+        "setting-compaction.compact_target_percent-reset",
+    ];
+    let mut ui = open_agent_numbers("settings-automatic");
+    let shows = |ui: &mut Harness, numbers: [&str; 2], resets: [bool; 2]| {
+        ui.poll(
+            WAIT,
+            "both boxes as Rho has them",
+            |ui| {
+                ui.frame();
+                let boxes = BOXES.map(|label| boxed(ui, label).unwrap_or_default());
+                let mut shown = [false; 2];
+                ui.act(|window, _| shown = RESETS.map(|id| is_visible(window, id)));
+                boxes == numbers && shown == resets
+            },
+            Harness::labels_seen,
+        );
+    };
+    shows(&mut ui, ["", ""], [false, false]);
+    shots(&mut ui, "both-automatic");
+
+    for (label, number) in BOXES.into_iter().zip(["40", "6"]) {
+        click_label(&mut ui, label);
+        retype(&mut ui, number);
+        ui.act(|window, cx| window.press("enter", cx));
+        if number == "40" {
+            shows(&mut ui, ["40", "20"], [true, false]);
+            shots(&mut ui, "one-alone");
+        }
+    }
+    shows(&mut ui, ["40", "6"], [true, true]);
+    shots(&mut ui, "own-numbers");
+
+    ui.act(|window, cx| window.click(RESETS[0], cx));
+    ui.click("confirm-ok");
+    shows(&mut ui, ["85", "6"], [false, true]);
+    ui.act(|window, cx| window.click(RESETS[1], cx));
+    ui.click("confirm-ok");
+    shows(&mut ui, ["", ""], [false, false]);
+    let own = [COMPACT_THRESHOLD, COMPACT_TARGET].map(|key| ui.fake().agent_setting(key));
+    assert_eq!(own, [None, None]);
 }
 
 const SHELL_PROBLEM: &str = "setting-tools.shell-problem";

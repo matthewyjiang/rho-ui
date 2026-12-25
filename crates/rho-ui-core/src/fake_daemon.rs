@@ -264,8 +264,8 @@
 //!   (seconds, 1 to 3600) and `tools.shell` (text). "Agent" holds
 //!   `behavior.agent_concurrency`, a number that also takes no cap, unless
 //!   [`Script::agent_cap`] makes it rho 3.28's,
-//!   `compaction.compact_threshold_percent` (percent, 1 to 100), with no
-//!   default and unset at first, and, where
+//!   [`COMPACT_THRESHOLD`] and [`COMPACT_TARGET`] (percent, 1 to 100), unset
+//!   at first, which are what [`Script::compaction`] says then, and, where
 //!   [`Script::permission_classifier`] lists it, [`PERMISSION_CLASSIFIER`]
 //!   (a model), unset at first. Revisions count the
 //!   writes: "r0", "r1", ... A write against an older revision is refused
@@ -504,7 +504,7 @@ pub use auth::{
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
 pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF};
 use config::FakeConfig;
-pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
+pub use config::{AgentCap, Compaction, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;
 use configured::FakeConfigured;
 pub use configured::{
@@ -857,6 +857,8 @@ pub struct Script {
     /// Whether rho's cap on concurrent agents can be turned off, or the
     /// daemon is from before that.
     pub agent_cap: AgentCap,
+    /// What the two compaction percentages are while they are unset.
+    pub compaction: Compaction,
     /// Whether rho's settings list the permission classifier's model, which
     /// Auto then needs.
     pub permission_classifier: PermissionClassifier,

@@ -6,7 +6,7 @@
 use rho_ui_core::{
     agent_settings::{SettingChange, SettingKey, SettingValue},
     fake_daemon::{
-        FileTrouble, MeshMethods, PermissionClassifier, SharedSettings, COMPACT_TARGET,
+        Compaction, FileTrouble, MeshMethods, PermissionClassifier, SharedSettings, COMPACT_TARGET,
         COMPACT_THRESHOLD, PERMISSION_CLASSIFIER,
     },
     shared_setup::{
@@ -1346,6 +1346,94 @@ fn a_reset_to_bypass_says_what_it_allows() {
         fake.release(Answers::SharedWrites);
     }
     wait_for_mode(&mut ui, &node0, "plan");
+}
+
+/// Machines whose Rho chooses the compaction percentages share that, and one
+/// with numbers of its own says what it would go back to: a reset of both at
+/// once leaves them automatic, though one alone wouldn't. Its override can be
+/// removed beside a number of all, which has a reset of its own.
+#[test]
+fn numbers_of_one_machine_say_the_others_are_automatic() {
+    const LINE: &str = "setting-compaction.compact_threshold_percent-line-0";
+    let automatic = || {
+        FakeDaemon::start(Script {
+            mesh: MeshMethods::JoinOnce,
+            shared_settings: SharedSettings::Served,
+            compaction: Compaction::Automatic,
+            ..Script::default()
+        })
+    };
+    let (local, node0) = (automatic(), automatic());
+    local.link_with(&node0);
+    node0.link_with(&local);
+    let fleet = [("workstation", &local), ("node0", &node0)];
+    sync_all(&fleet, Answer::Use(0));
+    let mut ui = open("shared-automatic", local, &[("node0", Some(&node0))]);
+    open_all(&mut ui);
+    scroll_page(&mut ui, End::Bottom);
+    shots(&mut ui, "all");
+    let says = |ui: &mut Harness, line: &'static str| {
+        ui.wait_until(line, |window, _, _| {
+            label_of(window, LINE).as_deref() == Some(line)
+        });
+        ui.settle();
+    };
+    override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(40));
+    says(&mut ui, "Override on node0: 40%");
+    shots_everywhere(&mut ui, "override", End::Bottom);
+
+    show_machine(&mut ui, "node0");
+    scroll_page(&mut ui, End::Bottom);
+    says(&mut ui, "All machines: Automatic");
+    ui.click("reset");
+    let asked = question(&mut ui);
+    assert!(asked.contains("threshold: 40% → Automatic"), "{asked}");
+    ui.click("confirm-cancel");
+    ui.settle();
+
+    enter_percent(&mut ui, "Compact target", "6");
+    ui.wait_for_daemon("the target saved", |_| {
+        compaction(&node0) == percents(40, 6)
+    });
+    ui.settle();
+    shots_everywhere(&mut ui, "own", End::Bottom);
+    let buttons = |ui: &mut Harness| {
+        let mut shown = [false; 2];
+        ui.act(|window, _| {
+            shown = [
+                "remove-override-compaction.compact_target_percent-node0",
+                "setting-compaction.compact_target_percent-reset",
+            ]
+            .map(|id| window.try_find(id).is_some());
+        });
+        shown
+    };
+    assert_eq!(buttons(&mut ui), [true, false], "both take back one number");
+    ui.click("reset");
+    let asked = question(&mut ui);
+    for change in ["threshold: 40% → Automatic", "target: 6% → Automatic"] {
+        assert!(asked.contains(change), "{asked}");
+    }
+    shots(&mut ui, "reset");
+    ui.click("confirm-ok");
+    ui.wait_for_daemon("both automatic", |_| compaction(&node0) == [None, None]);
+    ui.settle();
+
+    show_machine(&mut ui, "All machines");
+    scroll_page(&mut ui, End::Bottom);
+    enter_percent(&mut ui, "Compact target", "30");
+    let target = SettingChange::Set {
+        key: SettingKey::new(COMPACT_TARGET),
+        value: SettingValue::Integer(30),
+    };
+    // Else it could cross the override.
+    ui.wait_for_daemon("node0 told of the target of all", |_| {
+        matches!(shared_of(&node0, COMPACT_THRESHOLD),
+            Shared::Value(side) if side.value.contains(&target))
+    });
+    override_elsewhere(&node0, COMPACT_THRESHOLD, SettingValue::Integer(45));
+    says(&mut ui, "Override on node0: 45%");
+    assert_eq!(buttons(&mut ui), [true, true], "each takes back its own");
 }
 
 /// A change no machine took says so at its setting and changes nothing.

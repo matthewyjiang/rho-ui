@@ -30,7 +30,7 @@ use rho_protocol::{
         SharedSettings, SharedSetup, SharedStatus, SharedStopParams, SharedUnavailable,
         SharedWriter,
     },
-    SettingChange, SettingKey, SettingSpec, SettingValue,
+    ConfigSchemaAnswer, SettingChange, SettingKey, SettingSpec, SettingValue,
 };
 
 pub use crate::daemon::{Refusal, Stopped};
@@ -46,6 +46,7 @@ pub use rho_protocol::methods::{
     SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedMoved as Moved,
     SharedValue,
 };
+pub(crate) use rules::unset_text;
 use rules::{current, Specs};
 pub use rules::{plain, NOT_SET};
 pub use settle::{use_on, Daemons, Left, Settled, Wanted};
@@ -62,13 +63,16 @@ pub struct Reading {
 impl Reading {
     pub(crate) fn new(
         setup: SharedSetup,
-        settings: Vec<SettingSpec>,
+        schema: ConfigSchemaAnswer,
         daemon: Option<DaemonId>,
         links: Vec<MachineLink>,
     ) -> Self {
         Self {
             setup,
-            specs: Specs(settings),
+            specs: Specs {
+                settings: schema.schema.settings,
+                automatic: schema.automatic,
+            },
             daemon,
             links,
         }
@@ -114,6 +118,18 @@ impl Reading {
     /// `85%, target 50%`.
     pub fn text(&self, item: &SettingKey, value: &SharedValue, others: &[&SharedValue]) -> String {
         self.specs.text(item, value, others)
+    }
+
+    /// [`Self::text`] of `part` alone, some of the settings of `value`. What
+    /// one left unset reads depends on the others.
+    pub fn text_of(
+        &self,
+        item: &SettingKey,
+        part: &SharedValue,
+        value: &SharedValue,
+        others: &[&SharedValue],
+    ) -> String {
+        self.specs.text_of(item, part, value, others)
     }
 
     /// The value `value`, one of a whole group, gives setting `key`; `None`
