@@ -247,9 +247,7 @@ fn a_setting_reset_from_its_own_box_stays_reset() {
     let timeout_is =
         |seconds| fake.agent_setting("tools.shell_timeout") == Some(SettingValue::Integer(seconds));
     open_settings(&mut ui);
-    open_settings_page(&mut ui, "Rho");
-    ui.act(|window, cx| window.press("secondary-f", cx));
-    ui.act(|window, cx| window.input("shell timeout", cx));
+    search_rho_settings(&mut ui, "shell timeout");
     click_label(&mut ui, "Shell timeout");
     ui.act(|window, cx| window.press(key("ctrl-a", "cmd-a"), cx));
     ui.act(|window, cx| window.input("90", cx));

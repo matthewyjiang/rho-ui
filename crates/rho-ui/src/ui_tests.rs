@@ -3971,6 +3971,18 @@ fn open_settings_page(ui: &mut Harness, page: &str) {
     });
 }
 
+/// Shows Settings → Rho and types `words` in the search. It waits for the
+/// machine's settings first: until they are read the page has nothing to
+/// find, so the search moves to a page that has, and stays there.
+fn search_rho_settings(ui: &mut Harness, words: &str) {
+    open_settings_page(ui, "Rho");
+    ui.wait_until("Rho's settings", |window, _, _| {
+        is_visible(window, "setting-general.auto_compact")
+    });
+    ui.act(|window, cx| window.press("secondary-f", cx));
+    ui.act(|window, cx| window.input(words, cx));
+}
+
 /// How long the active session's turn `turn` took, as its line shows;
 /// `None` while it runs.
 fn turn_took(ui: &mut Harness, turn: usize) -> Option<Duration> {
