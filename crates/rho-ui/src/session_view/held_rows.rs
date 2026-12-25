@@ -281,7 +281,6 @@ impl SessionView {
 
     /// Begins `drag`, from the anchor there is, if any.
     fn press(&self, mut drag: Drag, cx: &Context<'_, Self>) {
-        let is_over = pressed_in(cx) == Some(cx.entity_id());
         let end = self.end_at(drag.pointer, cx);
         let old = self.held_rows.borrow_mut().extended.take();
         // Kit forgets an anchor whose text isn't drawn any more. One that isn't
@@ -305,9 +304,7 @@ impl SessionView {
                 // A step's text is longer than what of it shows, so this may
                 // be a press on the line of the step after.
                 Began::Text if self.transcript.may_clip(&cursor.text) => Began::Blank,
-                Began::Blank if is_inside && is_over && !self.transcript.may_clip(&cursor.text) => {
-                    Began::Text
-                }
+                Began::Blank if is_inside && !self.transcript.may_clip(&cursor.text) => Began::Text,
                 began => began,
             };
             let (anchor, began) =
@@ -632,7 +629,7 @@ impl SessionView {
         }
         let rows = self.held_rows.borrow();
         let ends = rows.ends.as_ref()?;
-        if ends.began == Began::Elsewhere || pressed_in(cx).is_some_and(|it| it != cx.entity_id()) {
+        if ends.began == Began::Elsewhere {
             return None;
         }
         let (anchor, cursor) = (ends.anchor.position(cx), ends.cursor.position(cx));
