@@ -10,7 +10,7 @@ use rho_ui_core::{
     PullRequestLinkOrigin, RunState, Session, SessionId, Urgency,
 };
 
-use super::{is_visible, linked_pr, select_past_view::clicks_at, Harness};
+use super::{advance_until, is_visible, linked_pr, select_past_view::clicks_at, Harness, GATHER};
 use crate::{
     desktop::Handed,
     machines::{MachineId, SessionKey},
@@ -220,9 +220,12 @@ fn check_childs_chip(ui: &mut Harness) {
         .start_session("old", "child", "Fix the review", Started::Idle);
     ui.fake()
         .edit_pull_requests(&child.id, |set| set.linked.push(link));
-    ui.wait_until("the child's PR", |_, cx, app| {
-        let prs = app.pull_requests().read(cx);
-        prs.of(&child).is_some_and(|set| !set.linked.is_empty())
+    let app = ui.app.clone();
+    advance_until(ui, GATHER, "the child's PR", |ui| {
+        ui.cx.update(|cx| {
+            let prs = app.read(cx).pull_requests().read(cx);
+            prs.of(&child).is_some_and(|set| !set.linked.is_empty())
+        })
     });
     ui.click("card-n-pr-103-chip-0");
     ui.wait_for_label("pull-request-owner", "Fix the review");

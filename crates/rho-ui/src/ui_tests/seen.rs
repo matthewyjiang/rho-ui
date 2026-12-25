@@ -24,9 +24,7 @@ fn open_the_other(ui: &mut Harness) {
 
 fn the_other_works(ui: &mut Harness) {
     ui.fake().pose("old", Pose::Working);
-    ui.wait_until("the other session's turn", |window, _, _| {
-        says(window, "session-local-old", "Working")
-    });
+    wait_for_row_working(ui, "old");
 }
 
 fn come_back(ui: &mut Harness) {
@@ -48,7 +46,7 @@ fn each_look_at_a_session_is_told_once() {
         ui.fake().stream(&s1, StreamPart::Reply("more "));
         the_other_works(&mut ui);
         ui.fake().finish("old");
-        ui.wait_until("the other session's end", |window, _, _| {
+        wait_for_jobs(&mut ui, "the other session's end", |window| {
             !says(window, "session-local-old", "Working")
         });
         assert_eq!(ui.fake().sights("s1"), 1, "after part {part}");

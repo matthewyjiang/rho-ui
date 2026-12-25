@@ -110,7 +110,7 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
     });
     for child in ["sub-1", AGENTS_SESSION] {
         let status = card_of(&mut ui, child, "-status").expect("its card");
-        ui.wait_until("its card to say it works", |window, _, _| {
+        wait_for_jobs(&mut ui, "its card to say it works", |window| {
             label_of(window, status.clone()).as_deref() == Some("Working")
         });
     }
@@ -126,10 +126,10 @@ fn a_childs_card_shows_what_it_returned_and_opens_it() {
         });
     let started = card_of(&mut ui, AGENTS_SESSION, "").expect("its card");
     let started_pr = card_of(&mut ui, AGENTS_SESSION, "-pr").expect("its card");
-    ui.wait_for_label(
-        Box::leak(started_pr.to_string().into_boxed_str()),
-        "#19, checks passing",
-    );
+    // The next list of the pull requests, up to a minute later.
+    advance_until(&mut ui, Duration::from_secs(5), "its PR", |ui| {
+        ui.label(started_pr.clone()).as_deref() == Some("#19, checks passing")
+    });
     // The finished turn's working folds away, and the two cards share a
     // box, which counts them. Opened, the working parts them again.
     ui.frame();
@@ -225,7 +225,14 @@ pub(super) fn start_a_subagent(ui: &mut Harness) -> SessionId {
     ui.wait_for_session("the turn to end with its subagent running", |session| {
         session.state() == &RunState::Idle && !session.background().is_empty()
     });
+    advance_until(ui, GATHER, "the subagent at work", its_job_runs);
     ui.session().id().clone()
+}
+
+/// Whether the app knows from the daemon's jobs that the subagent works.
+fn its_job_runs(ui: &mut Harness) -> bool {
+    let (app, child) = (ui.app.clone(), SessionKey::local("sub-1"));
+    ui.cx.update(|cx| app.read(cx).listed_busy(&child, cx))
 }
 
 /// Opens the subagent's session from the list above its parent's
@@ -238,10 +245,11 @@ pub(super) fn open_the_subagent(ui: &mut Harness) {
 }
 
 /// Ends the subagent's run, and waits for the daemon to end the observe of
-/// its session, as it unloads it.
+/// its session, as it unloads it, and for the app to know that it ended.
 pub(super) fn end_its_run(ui: &mut Harness, parent: &SessionId) {
     ui.fake().finish_subagent(parent);
     end_of_observe(ui);
+    advance_until(ui, GATHER, "its run over", |ui| !its_job_runs(ui));
 }
 
 /// Waits for the daemon to end the observe of the subagent's session on
@@ -366,7 +374,9 @@ fn a_prompted_subagent_nests_and_can_still_be_answered() {
     ui.fake().return_folder(PARENT);
     // A new session has the app read the list again.
     ui.fake().start_session("s1", "next", "Next", Started::Idle);
-    ui.wait_until("the parent's row", |window, _, _| is_visible(window, TOP));
+    wait_for_jobs(&mut ui, "the parent's row", |window| {
+        is_visible(window, TOP)
+    });
     ui.click(TOP);
     ui.wait_for_session("the parent", |session| *session.id() == parent);
     open_from_card(&mut ui);
@@ -514,7 +524,7 @@ fn a_refused_attach_waits_for_a_click_or_the_next_turn() {
         } else {
             ui.fake().finish("s1");
         }
-        ui.wait_until("the changed job list", |window, _, _| {
+        wait_for_jobs(&mut ui, "the changed job list", |window| {
             says(window, "session-local-s1", "Working") == busy
         });
         observed(&mut ui);
@@ -527,7 +537,7 @@ fn a_refused_attach_waits_for_a_click_or_the_next_turn() {
     ui.fake().finish("sub-1");
     // Later in the same job list, so its turn is known to be over.
     ui.fake().finish("s1");
-    ui.wait_until("the turns over", |window, _, _| {
+    wait_for_jobs(&mut ui, "the turns over", |window| {
         !says(window, "session-local-s1", "Working")
     });
     ui.fake().prompt_from_starter("sub-1", "look once more");
@@ -573,9 +583,10 @@ fn a_refused_follow_up_waits_out_the_parents() {
     ui.fake().follow_up_subagent(&child);
 
     ui.send("look further");
-    ui.wait_until(
+    wait_for_jobs(
+        &mut ui,
         "word that its parent's run holds the message back",
-        |window, _, _| is_visible(window, "subagent-kept"),
+        |window| is_visible(window, "subagent-kept"),
     );
     assert_eq!(
         ui.session().state(),
@@ -595,7 +606,7 @@ fn a_refused_follow_up_waits_out_the_parents() {
     ui.shot("refused");
 
     ui.fake().end_subagent_follow_up(&child);
-    ui.wait_until("it to take the follow-up again", |window, _, _| {
+    wait_for_jobs(&mut ui, "it to take the follow-up again", |window| {
         is_visible(window, "composer-attach")
     });
     assert_eq!(ui.composer_text(), "look further", "the message is back");

@@ -8,7 +8,7 @@ While Rho UI's window doesn't have the focus, a session sends a desktop notifica
 - A child session's turn that only agents prompted doesn't notify: its starter reads the result.
 - A main session, one listed directly in the sidebar, also notifies when a turn that only a child session's report or a watched pull request started ends, if the turn failed or no session under it still works, waits or watches a pull request.
 - When a child session needs you, its main session notifies, and clicking opens the session that asks. A [question its starter can answer](./child-session-questions) waits until it passes to you. A lead another session started is a main session, so it notifies for itself.
-- Sessions that notify within two seconds of each other share one notification. Clicking it opens one of them, preferring any that needs you.
+- Sessions that notify within three seconds of each other share one notification. Clicking it opens one of them, preferring any that needs you.
 - Sessions on remote machines notify the same way.
 - The window's title counts the main sessions that want you for any of these, or have a child session that does, as `(2) Rho`, so a taskbar or window switcher shows it. On macOS the Dock icon also shows the count, and bounces once with each notification. On Windows the taskbar button flashes, and on X11 the window is marked urgent until you focus it.
 - **Settings → Notifications** turns them off, or keeps them to sessions that need you.

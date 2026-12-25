@@ -90,6 +90,9 @@ mod unsent;
 pub(crate) mod views;
 
 use attention::Attention;
+#[cfg(test)]
+pub(crate) use attention::COALESCE;
+pub(crate) use jobs::GATHER;
 use relist::relist_after;
 #[cfg(test)]
 pub(crate) use relist::RELIST;

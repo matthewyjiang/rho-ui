@@ -571,7 +571,7 @@ fn stall_after_a_subagent(
     });
     let child = ui.session().id().as_str().to_owned();
     remote.finish_subagent(&parent);
-    ui.wait_until("it to take a follow-up", |window, _, _| {
+    wait_for_jobs(&mut ui, "it to take a follow-up", |window| {
         is_visible(window, "composer-attach")
     });
     sshd.unreachable();
