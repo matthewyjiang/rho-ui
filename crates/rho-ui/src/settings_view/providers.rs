@@ -35,7 +35,8 @@ use gpui_kit::{
     ParentElement as _, SharedString, Styled as _, Subscription, WeakEntity, Window,
 };
 use rho_ui_core::{
-    AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus, StoreSelectedBy,
+    is_aws_login, AuthKind, AuthStatus, AuthSummary, CredentialStoreKind, CredentialStoreStatus,
+    StoreSelectedBy,
 };
 
 use super::{
@@ -45,6 +46,7 @@ use super::{
 };
 use crate::{
     auths::{Auths, Login, Profiles},
+    bedrock_form::asks_region,
     confirm::{Confirmation, Stakes},
     design::space,
     machines::{MachineId, Machines},
@@ -101,7 +103,15 @@ impl KeyInput {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let auths = this.providers.auths.clone();
                     // The row's Save, greyed while empty or busy, says why.
-                    let _ = sign_in::save_key(&auths, &saved_machine, &saved_auth, key, window, cx);
+                    let _ = sign_in::save_key(
+                        &auths,
+                        &saved_machine,
+                        &saved_auth,
+                        key,
+                        None,
+                        window,
+                        cx,
+                    );
                 }
             },
         );
@@ -172,7 +182,8 @@ impl SettingsView {
     }
 
     /// Lists `profile` of `machine`, picked from Add provider, to be signed
-    /// in: an API key's box takes the keyboard, and a login starts.
+    /// in: an API key's box takes the keyboard, and a login starts, unless it
+    /// asks for a region first.
     fn add_provider(
         &mut self,
         machine: &MachineId,
@@ -180,14 +191,16 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let key = if profile.kind == AuthKind::ApiKey {
+        let key = if asks_region(profile) {
+            None
+        } else if profile.kind == AuthKind::ApiKey {
             let key = KeyInput::new(machine, &profile.auth, window, cx);
             key.state.update(cx, |input, cx| input.focus(window, cx));
             Some(key)
         } else {
-            self.providers
-                .auths
-                .update(cx, |auths, cx| auths.login_to(machine, &profile.auth, cx));
+            self.providers.auths.update(cx, |auths, cx| {
+                auths.login_to(machine, &profile.auth, None, cx);
+            });
             None
         };
         self.providers.adding.push(Adding {
@@ -441,7 +454,13 @@ impl SettingsView {
             .find(|adding| adding.auth == profile.auth)
             .and_then(|adding| adding.key.as_ref())
             .map(|key| key.state.clone());
-        let full_width = logging_in || key.is_some();
+        let full_width = logging_in || key.is_some() || asks_region(profile);
+        // Sign in again beside Sign out takes more.
+        let width = if is_aws_login(profile) {
+            CONTROL_REMS + 4.
+        } else {
+            CONTROL_REMS
+        };
         let (auths, machine, profile, view) = (
             auths.clone(),
             machine.clone(),
@@ -450,7 +469,7 @@ impl SettingsView {
         );
         let field = SettingField::render(move |options, _, cx| {
             let size = options.size();
-            let controls = if profile.status == AuthStatus::SignedIn {
+            let controls = if profile.status == AuthStatus::SignedIn && !logging_in {
                 signed_in(&ids, &auths, &machine, &profile, size, cx)
             } else {
                 let controls =
@@ -479,6 +498,8 @@ impl SettingsView {
                 });
                 h_flex()
                     .gap(space::SIBLING)
+                    // Beside the boxes, not between them and their names.
+                    .when(asks_region(&profile), gpui_kit::Styled::items_end)
                     .child(controls.flex_1().min_w_0())
                     .children(remove)
                     .into_any_element()
@@ -487,7 +508,7 @@ impl SettingsView {
                 .id(SharedString::from(ids.clone()))
                 .test_support()
                 .gap_1()
-                .when(!full_width, |this| this.w(rems(CONTROL_REMS)).max_w_full())
+                .when(!full_width, |this| this.w(rems(width)).max_w_full())
                 .child(controls)
                 .when_some(note.as_ref(), |this, note| {
                     this.child(sign_in::note_line(&ids, note, cx))
@@ -593,8 +614,8 @@ fn profile_keyword(profile: &AuthSummary) -> SharedString {
     SharedString::from(format!("{} {}", profile.provider, profile.auth))
 }
 
-/// A signed-in profile's row: that it is, and Sign out at `size`, which
-/// asks before it deletes an API key: a login is easy to redo.
+/// A signed-in profile's row: that it is, Sign in again for an AWS login,
+/// and Sign out, at `size`, which asks before it deletes an API key: a login is easy to redo.
 fn signed_in(
     ids: &str,
     auths: &Entity<Auths>,
@@ -606,6 +627,12 @@ fn signed_in(
     let busy = auths.read(cx).is_busy(machine, &profile.auth);
     // Signing out deletes a saved key, which signing in needs again.
     let asks = profile.kind == AuthKind::ApiKey;
+    // It may have expired: rho can't tell.
+    let again = is_aws_login(profile).then(|| {
+        sign_in::login_button(ids, auths, machine, profile, cx)
+            .ghost()
+            .with_size(size)
+    });
     let (auths, machine, profile) = (auths.clone(), machine.clone(), profile.clone());
     let label = format!("Sign out of {}", profile.label);
     h_flex()
@@ -618,6 +645,7 @@ fn signed_in(
             "Signed in",
             cx,
         ))
+        .children(again)
         .child(
             Button::new(SharedString::from(format!("{ids}-logout")))
                 .ghost()

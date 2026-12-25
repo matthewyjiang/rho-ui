@@ -80,6 +80,7 @@ use rho_protocol::{
 
 use super::{
     auth::FakeAuth,
+    bedrock::{AWS_KEY, AWS_LOGIN},
     browser::BrowserCall,
     devices::DeviceMethods,
     hold::{self, Answers},
@@ -328,7 +329,7 @@ pub(super) fn start_prompt(
     let claude_lacks = state.claude_lacks();
     let turn_id = turn.id.clone();
     let engine = state.session(&params.session)?.engine();
-    let signed_out = state.agent_logins.fails_turn(engine);
+    let signed_out = state.fails_signed_out(&params.session, engine);
     let session = state.session(&params.session)?;
     if session.turn.is_some() {
         return Err(busy());
@@ -2333,16 +2334,18 @@ impl Service for Fake {
             &mut state.failed_provider_lists,
             "could not load config: expected `=`",
         )?;
-        Ok(ProviderListResponse::new(FakeAuth::providers()))
+        let mut providers = FakeAuth::providers();
+        // Behind "More", first.
+        providers.splice(1..1, state.bedrock_provider());
+        Ok(ProviderListResponse::new(providers))
     }
 
     async fn list_auths(&self, _: AuthListParams) -> Result<AuthListResponse, RpcError> {
         let (auths, wait) = {
             let mut state = self.lock();
-            (
-                state.auth.list(),
-                state.answer_holds.of(Answers::AuthLists).arrive(),
-            )
+            let mut auths = state.auth.list();
+            auths.extend(state.bedrock_profiles());
+            (auths, state.answer_holds.of(Answers::AuthLists).arrive())
         };
         hold::released(wait).await?;
         Ok(AuthListResponse { auths })
@@ -2350,20 +2353,32 @@ impl Service for Fake {
 
     async fn save_auth_key(&self, params: AuthKeyParams) -> Result<AuthKeyResponse, RpcError> {
         let mut state = self.lock();
+        if params.auth == AWS_KEY {
+            state.save_bedrock_key(&params.key)?;
+            return Ok(AuthKeyResponse::default());
+        }
         let saved = state.auth.save_key(&params)?;
         state.signed_in();
         Ok(saved)
     }
 
     async fn logout_auth(&self, params: AuthLogoutParams) -> Result<AuthLogoutResponse, RpcError> {
-        Ok(self.lock().auth.logout(&params))
+        let mut state = self.lock();
+        if [AWS_KEY, AWS_LOGIN].contains(&params.auth.as_str()) {
+            state.log_out_of_bedrock();
+        }
+        Ok(state.auth.logout(&params))
     }
 
     async fn login(
         &self,
         params: AuthLoginParams,
     ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
-        self.lock().auth.login(&params)
+        let mut state = self.lock();
+        if params.auth == AWS_LOGIN {
+            return state.log_in_to_bedrock(&params);
+        }
+        state.auth.login(&params)
     }
 
     async fn cancel_login(

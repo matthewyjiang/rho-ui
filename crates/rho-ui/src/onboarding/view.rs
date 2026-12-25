@@ -27,13 +27,14 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-use rho_ui_core::{provider_mark, Mark as Logo, ModelRef, PermissionMode, Runtime};
+use rho_ui_core::{provider_mark, AuthKind, Mark as Logo, ModelRef, PermissionMode, Runtime};
 
 use super::machine::{
     Agent, Connect, ConnectFailed, Event, Install, Login, Method, MethodKind, Picked, Presence,
     Provider, Save, Scope, SignIn, Step,
 };
 use super::{Choice, Listing, Onboarding};
+use crate::bedrock_form;
 use crate::design::space;
 use crate::logos;
 use crate::machines::{self, DaemonAction, MachineId};
@@ -564,13 +565,18 @@ impl Ui {
             }
             SignIn::Login(Login::Idle { failed }) => v_flex()
                 .gap(rems(1.25))
+                .children(self.aws_boxes(method, AuthKind::Login, Form::Open(None), cx))
                 .when_some(failed.clone(), |this, why| this.child(problem(why, cx)))
-                .child(
-                    actions().child(
-                        self.primary("Continue in browser", cx)
-                            .child(Icon::new(Lucide::ArrowUpRight).small()),
-                    ),
-                )
+                .child(actions().child(if method.asks_region() {
+                    // It needs no browser while the AWS CLI is signed in.
+                    self.primary("Continue", cx)
+                        .when(self.lacks_region(method, cx), |button| {
+                            button.disabled(true)
+                        })
+                } else {
+                    self.primary("Continue in browser", cx)
+                        .child(Icon::new(Lucide::ArrowUpRight).small())
+                }))
                 .into_any_element(),
             SignIn::Login(Login::Starting) => waiting("Starting…", cx).into_any_element(),
             SignIn::Login(Login::Prompted(prompt)) => v_flex()
@@ -597,7 +603,36 @@ impl Ui {
             .into_any_element()
     }
 
-    /// The boxes `method` takes, a server's address and then a key, with
+    /// The boxes for Bedrock's region, and the profile of an AWS login, if
+    /// `method` is one of its ways to sign in.
+    fn aws_boxes(
+        &self,
+        method: &Method,
+        kind: AuthKind,
+        form: Form<'_>,
+        cx: &App,
+    ) -> Vec<gpui_kit::Div> {
+        let aws = self.onboarding.read(cx).aws(&self.machine);
+        let Some(aws) = aws.filter(|_| method.asks_region()) else {
+            return Vec::new();
+        };
+        let boxes = aws.read(cx).boxes("onboarding", kind, Size::Large);
+        boxes
+            .into_iter()
+            .map(|(input, name)| {
+                bedrock_form::named(name, input.disabled(matches!(form, Form::Busy)))
+            })
+            .collect()
+    }
+
+    /// Whether `method` needs a region that isn't there.
+    fn lacks_region(&self, method: &Method, cx: &App) -> bool {
+        let aws = self.onboarding.read(cx).aws(&self.machine);
+        method.asks_region()
+            && aws.is_none_or(|aws| aws.read(cx).setup(AuthKind::Login, cx).is_none())
+    }
+
+    /// The boxes `method` takes, a server's address or a region and then a key, with
     /// why the last try failed under them, and Continue, busy while they
     /// are on their way.
     fn form(&self, method: &Method, form: Form<'_>, cx: &App) -> AnyElement {
@@ -612,7 +647,9 @@ impl Ui {
         let takes_address = matches!(method.kind, MethodKind::Endpoint { .. });
         let takes_key = method.takes_key();
         let blank = |input: &Entity<InputState>| input.read(cx).value().trim().is_empty();
-        let empty = (takes_address && blank(address)) || (takes_key && blank(key));
+        let empty = (takes_address && blank(address))
+            || (takes_key && blank(key))
+            || self.lacks_region(method, cx);
         v_flex()
             .gap(space::GROUP)
             .when(takes_address, |this| {
@@ -626,14 +663,19 @@ impl Ui {
                         .input(Input::new(address).id("onboarding-address")),
                 )
             })
+            .children(self.aws_boxes(method, AuthKind::ApiKey, form, cx))
             .when(takes_key, |this| {
-                this.child(
-                    Input::new(key)
-                        .id("onboarding-key")
-                        .large()
-                        .mask_toggle()
-                        .disabled(busy),
-                )
+                let key = Input::new(key)
+                    .id("onboarding-key")
+                    .large()
+                    .mask_toggle()
+                    .disabled(busy);
+                // Named as the region above it is.
+                if method.asks_region() {
+                    this.child(bedrock_form::named("API key", key))
+                } else {
+                    this.child(key)
+                }
             })
             .when_some(form.failed(), |this, why| {
                 this.child(problem(why.to_owned(), cx))

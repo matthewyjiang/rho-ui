@@ -85,6 +85,7 @@ mod agents_tab;
 mod approvals;
 mod ask_first;
 mod back;
+mod bedrock;
 mod bridge;
 mod bridge_keys;
 mod browser;

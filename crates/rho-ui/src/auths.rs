@@ -30,14 +30,15 @@
 //! hears or is given ([`Auths::complete_mcp`]).
 
 pub(crate) mod agents;
+mod bedrock;
 
 use std::collections::{BTreeMap, HashMap};
 
 use gpui_kit::{App, Context, EventEmitter, SharedString, Task};
 use rho_ui_core::{
-    AuthSummary, CredentialStoreKind, CredentialStoreStatus, Daemon, DaemonError, LoginId,
-    LoginOutcome, LoginPrompt, McpLogin, McpLoginError, McpReturn, ProviderEntry, Runtime,
-    UncheckedKey,
+    AuthSummary, BedrockEntry, BedrockSetup, CredentialStoreKind, CredentialStoreStatus, Daemon,
+    DaemonError, LoginId, LoginOutcome, LoginPrompt, McpLogin, McpLoginError, McpReturn,
+    ModelListRefresh, ProviderChange, ProviderEntry, Runtime, UncheckedKey,
 };
 
 use crate::{machines::MachineId, mcp_return};
@@ -327,6 +328,12 @@ struct MachineAuths {
     /// Profiles with a key save or a sign-out on its way to the daemon.
     busy: Vec<String>,
     notes: BTreeMap<String, Note>,
+    /// Bedrock's region and profile, once read; none on a rho without
+    /// Bedrock.
+    bedrock: Option<BedrockEntry>,
+    /// Whether Bedrock's AWS login was made from here since a turn last
+    /// failed for want of it.
+    aws_signed_in_since: bool,
     /// Why the last change of credential store didn't land.
     store_problem: Option<SharedString>,
     store_write: Option<StoreWrite>,
@@ -334,14 +341,25 @@ struct MachineAuths {
 
 /// Every connected machine's sign-ins. A machine that isn't connected has
 /// none: [`crate::machines::Machines`] says why.
-#[derive(Default)]
 pub(crate) struct Auths {
     machines: Vec<MachineAuths>,
+    /// What a sign-in to Bedrock that hasn't succeeded changed in a
+    /// machine's config, to put back. It outlives the connection, which the
+    /// change may have been lost with.
+    unsettled: HashMap<MachineId, ProviderChange>,
 }
 
 impl EventEmitter<AuthsEvent> for Auths {}
 
 impl Auths {
+    pub(crate) fn new(cx: &mut Context<'_, Self>) -> Self {
+        cx.on_app_quit(Self::put_back_all).detach();
+        Self {
+            machines: Vec::new(),
+            unsettled: HashMap::new(),
+        }
+    }
+
     fn entry(&self, machine: &MachineId) -> Option<&MachineAuths> {
         self.machines.iter().find(|entry| entry.id == *machine)
     }
@@ -440,9 +458,12 @@ impl Auths {
             agents: HashMap::new(),
             busy: Vec::new(),
             notes: BTreeMap::new(),
+            bedrock: None,
+            aws_signed_in_since: false,
             store_problem: None,
             store_write: None,
         });
+        self.put_back_lost(machine, cx);
         self.refresh(machine, cx);
         self.read_providers(machine, cx);
     }
@@ -568,15 +589,21 @@ impl Auths {
         let id = machine.clone();
         cx.spawn(async move |this, cx| {
             let profiles = daemon.auths().await;
+            let bedrock = bedrock::read(&daemon, &profiles).await;
             let store = daemon.credential_store().await;
             this.update(cx, |this, cx| {
+                let unsettled = this.unsettled.get(&id).cloned();
                 let Some(entry) = this.entry_on(&id, &daemon) else {
                     return false;
                 };
                 if entry.store_choices != choices {
                     return false;
                 }
-                let profiles = Profiles::of(profiles);
+                let mut profiles = Profiles::of(profiles);
+                match unsettled {
+                    None => entry.bedrock = bedrock,
+                    Some(change) => bedrock::not_yet(&change, &mut profiles),
+                }
                 if !matches!(entry.profiles, Profiles::Reading)
                     && (entry.profiles != profiles
                         || store
@@ -597,20 +624,29 @@ impl Auths {
     }
 
     /// Saves `key` for API-key profile `auth` on `machine`; the daemon
-    /// trims it.
+    /// trims it. For Bedrock's, `setup` is set first, and put back if the
+    /// key isn't saved.
     pub(crate) fn save_key(
         &mut self,
         machine: &MachineId,
         auth: &str,
         key: String,
+        setup: Option<BedrockSetup>,
         cx: &mut Context<'_, Self>,
     ) {
+        let setting = self.setting(machine, setup, cx);
         self.request(
             machine,
             auth,
             Request::SaveKey,
             cx,
-            async move |daemon, auth| daemon.save_key(&auth, &key).await,
+            async move |daemon, auth| {
+                let save = async || daemon.save_key(&auth, &key).await;
+                match setting {
+                    Some(mut setting) => setting.around(save).await,
+                    None => save().await,
+                }
+            },
         );
     }
 
@@ -690,19 +726,29 @@ impl Auths {
 
     /// Starts `auth`'s login on `machine`, unless one is under way there,
     /// as one cancelled still is until it ends: that ends this one, to be
-    /// tried again.
-    pub(crate) fn login_to(&mut self, machine: &MachineId, auth: &str, cx: &mut Context<'_, Self>) {
+    /// tried again. For Bedrock's, `setup` is set first, and put back
+    /// unless it signs in; without one it signs in to what is set.
+    pub(crate) fn login_to(
+        &mut self,
+        machine: &MachineId,
+        auth: &str,
+        setup: Option<BedrockSetup>,
+        cx: &mut Context<'_, Self>,
+    ) {
         let auth = auth.to_owned();
+        let setting = self.setting(machine, setup, cx);
         self.start_login(
             machine,
             LoginOf::Provider(auth.clone()),
             cx,
             async move |daemon| {
-                daemon
-                    .login(&auth)
-                    .await
-                    .map(Begun::Login)
-                    .map_err(Ended::from)
+                let login = async || daemon.login(&auth).await;
+                let started = match setting {
+                    // Its end settles what this set.
+                    Some(mut setting) => setting.before(login).await,
+                    None => login().await,
+                };
+                started.map(Begun::Login).map_err(Ended::from)
             },
         );
     }
@@ -923,40 +969,92 @@ impl Auths {
         cx.notify();
     }
 
-    /// `machine`'s login `login` ended.
+    /// `machine`'s login `login` ended, and its daemon then fetched the
+    /// model lists `refreshed`.
     pub(crate) fn login_finished(
         &mut self,
         machine: &MachineId,
-        login: &LoginId,
+        login: LoginId,
         outcome: LoginOutcome,
+        refreshed: &[ModelListRefresh],
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (result, note) = match outcome {
+            LoginOutcome::Succeeded => (Ok(()), bedrock::unlisted(refreshed)),
+            LoginOutcome::Failed { message } => {
+                let why = SharedString::from(message);
+                (Err(Ended::Failed(why.clone())), Some(Note::Failed(why)))
+            }
+            LoginOutcome::Cancelled => (Err(Ended::Cancelled), None),
+            _ => (Err(Ended::Failed("The sign-in ended.".into())), None),
+        };
+        self.end_login(machine, login, result, note, cx);
+    }
+
+    /// Closes `machine`'s login `login`, which ended with `result`, leaving
+    /// `note` beside its profile: once what it set is put back, if it
+    /// didn't sign in.
+    fn end_login(
+        &mut self,
+        machine: &MachineId,
+        login: LoginId,
+        result: Result<(), Ended>,
+        note: Option<Note>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(entry) = self.entry(machine) else {
+            return;
+        };
+        if !Self::is_current(entry, &login) {
+            return;
+        }
+        if entry.signs_in_to_bedrock() && self.unsettled.contains_key(machine) {
+            if result.is_ok() {
+                self.unsettled.remove(machine);
+            } else {
+                let (machine, daemon) = (machine.clone(), entry.daemon.clone());
+                cx.spawn(async move |this, cx| {
+                    let back = bedrock::put_back(&this, &daemon, &machine, cx).await;
+                    let _ = this.update(cx, |this, cx| {
+                        let note = match back {
+                            Ok(()) => note,
+                            Err(error) => Some(bedrock::left(&error)),
+                        };
+                        this.close_login(&machine, &login, result, note, cx);
+                    });
+                })
+                .detach();
+                return;
+            }
+        }
+        self.close_login(machine, &login, result, note, cx);
+    }
+
+    /// [`Self::end_login`], with nothing left to put back.
+    fn close_login(
+        &mut self,
+        machine: &MachineId,
+        login: &LoginId,
+        result: Result<(), Ended>,
+        note: Option<Note>,
         cx: &mut Context<'_, Self>,
     ) {
         let Some(entry) = self.entry_mut(machine) else {
             return;
         };
-        if !Self::is_current(entry, login) {
+        let to_bedrock = entry.signs_in_to_bedrock();
+        let Some(ended) = entry.login.take_if(|under_way| under_way.is(login)) else {
             return;
+        };
+        if result.is_ok() {
+            entry.aws_signed_in_since |= to_bedrock;
+            if let LoginOf::Agent(runtime) = ended.of {
+                entry.agents.entry(runtime).or_default().signed_in();
+            }
         }
-        let Some(ended) = entry.login.take() else {
-            return;
-        };
-        let result = match outcome {
-            LoginOutcome::Succeeded => {
-                if let LoginOf::Agent(runtime) = ended.of {
-                    entry.agents.entry(runtime).or_default().signed_in();
-                }
-                Ok(())
-            }
-            LoginOutcome::Failed { message } => {
-                let why = SharedString::from(message);
-                if let LoginOf::Provider(auth) = &ended.of {
-                    entry.notes.insert(auth.clone(), Note::Failed(why.clone()));
-                }
-                Err(Ended::Failed(why))
-            }
-            LoginOutcome::Cancelled => Err(Ended::Cancelled),
-            _ => Err(Ended::Failed("The sign-in ended.".into())),
-        };
+        if let (LoginOf::Provider(auth), Some(note)) = (&ended.of, note) {
+            entry.notes.insert(auth.clone(), note);
+        }
         if result.is_err() {
             self.check_after(machine, &ended.of, cx);
         }
@@ -1026,13 +1124,8 @@ fn stop(daemon: &Daemon, machine: &MachineId, login: LoginId, cx: &mut Context<'
                 if let Some(entry) = this.entry_on(&machine, &daemon) {
                     // Not one started since, still unnamed.
                     if entry.login.as_ref().is_some_and(|l| l.is_exactly(&login)) {
-                        if let Some(ended) = entry.login.take() {
-                            let why = Ended::Failed("The sign-in ended.".into());
-                            this.check_after(&machine, &ended.of, cx);
-                            emit_ended(&machine, ended.of, Err(why), cx);
-                        }
-                        this.refresh(&machine, cx);
-                        cx.notify();
+                        let why = Ended::Failed("The sign-in ended.".into());
+                        this.end_login(&machine, login, Err(why), None, cx);
                     }
                 }
             });

@@ -285,13 +285,22 @@ impl FakeAuth {
         params: &AuthLoginParams,
     ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
         let auth = Self::profile(&params.auth, AuthKind::Login)?;
+        self.start_login(auth, params.flow)
+    }
+
+    /// [`Self::login`] to profile `auth`, one of these or Bedrock's.
+    pub(super) fn start_login(
+        &mut self,
+        auth: &'static str,
+        flow: Option<LoginFlow>,
+    ) -> Result<(AuthLoginResponse, LoginStream), RpcError> {
         if self.login.is_some() {
             return Err(RpcError::new(ErrorCode::LoginBusy, "a login is under way"));
         }
         self.logins += 1;
         let id = LoginId::new(format!("login-{}", self.logins));
         let (relay, stream) = login_relay();
-        let device = params.flow == Some(LoginFlow::DeviceCode);
+        let device = flow == Some(LoginFlow::DeviceCode);
         relay.prompt(LoginPrompt {
             url: LOGIN_URL.to_owned(),
             user_code: device.then(|| LOGIN_CODE.to_owned()),
@@ -324,12 +333,13 @@ impl FakeAuth {
     }
 
     /// The provider approves the login under way: its profile is signed
-    /// in, and the login succeeds.
-    pub(super) fn approve(&mut self) {
+    /// in, and the login succeeds. Returns the profile.
+    pub(super) fn approve(&mut self) -> &'static str {
         let login = self.login.take().expect("a login under way");
         self.credentials
             .insert(login.auth.to_owned(), Credential::Login);
         login.relay.finish(LoginOutcome::Succeeded);
+        login.auth
     }
 
     pub(super) fn choose_store(&mut self, store: CredentialStoreKind) -> CredentialStoreStatus {

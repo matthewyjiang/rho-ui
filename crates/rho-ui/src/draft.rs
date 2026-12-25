@@ -1819,7 +1819,10 @@ impl Render for DraftView {
                 sign_in,
                 session,
                 ..
-            } => (Some(settings.clone()), sign_in.card(session.auth(), cx)),
+            } => (
+                Some(settings.clone()),
+                sign_in.card(session.auth(), session.state(), cx),
+            ),
             SessionState::Asleep(_)
             | SessionState::Opening
             | SessionState::Failed

@@ -3823,7 +3823,7 @@ impl SessionView {
                 .children(
                     self.sign_in
                         .as_ref()
-                        .and_then(|slot| slot.card(self.session.auth(), cx)),
+                        .and_then(|slot| slot.card(self.session.auth(), self.session.state(), cx)),
                 )
                 .when_some(self.card.as_ref(), |this, (card, _)| {
                     // At most a share of the view, so the transcript keeps a

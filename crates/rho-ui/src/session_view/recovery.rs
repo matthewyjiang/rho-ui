@@ -168,20 +168,23 @@ impl SessionView {
     }
 
     /// The last turn failed: reads the sign-ins again, as a sign-out
-    /// elsewhere may be why, and marks its agent signed out where the
-    /// daemon says that is why.
+    /// elsewhere may be why, and marks its agent signed out, or its AWS
+    /// login expired, where the daemon says that is why.
     pub(super) fn refresh_sign_ins(&self, cx: &mut Context<'_, Self>) {
         let Some(slot) = &self.sign_in else {
             return;
         };
         slot.refresh(cx);
-        if let (RunState::Unauthenticated(_), Some(runtime)) =
-            (self.session.state(), self.session.engine().external())
-        {
+        if !matches!(self.session.state(), RunState::Unauthenticated(_)) {
+            return;
+        }
+        if let Some(runtime) = self.session.engine().external() {
             let (auths, machine) = slot.auths();
             auths.update(cx, |auths, cx| {
                 auths.agent_signed_out(machine, runtime, cx);
             });
+        } else {
+            slot.refused(self.session.auth(), cx);
         }
     }
 

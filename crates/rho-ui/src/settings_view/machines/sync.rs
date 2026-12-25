@@ -27,6 +27,7 @@ use rho_ui_core::{AuthStatus, AuthSummary};
 
 use super::rows::{section, Row};
 use super::SettingsView;
+use crate::bedrock_form::asks_region;
 use crate::design::space;
 use crate::settings_view::{status_mark, MachineDropdown, Mark, Tone};
 use crate::words::{leading, listed};
@@ -582,7 +583,7 @@ fn sign_in_row(row: &SyncRow, profile: &AuthSummary, target: &Target<'_>, cx: &A
         .when_some(note.as_ref(), |this, note| {
             this.child(sign_in::note_line(&ids, note, cx))
         });
-    Row::new(row.label.clone(), control).when(logging_in, Row::vertical)
+    Row::new(row.label.clone(), control).when(logging_in || asks_region(profile), Row::vertical)
 }
 
 /// What a row says under its label: what syncing it changes, and what
