@@ -1,6 +1,7 @@
 //! A line of the transcript's own that is clicked stays where it is as it
 //! opens and shuts: a turn's, a step's, a card's.
 
+use gpui_kit::{InputEvent as _, MouseDownEvent, MouseUpEvent};
 use rho_ui_core::fake_daemon::StreamPart::{Reply, Thought, Tool};
 
 use super::{
@@ -66,61 +67,50 @@ fn a_turn_opens_and_shuts_under_a_still_line() {
     assert!(follows(&mut ui));
 }
 
-/// While a turn runs, a step's line stays as it opens: with the end still in
-/// view the reply is followed on, and with the end out of view it isn't.
+/// While a turn runs, a step's line stays as it opens. With the end out of
+/// view then, the reply isn't followed; with the end still in view, it is.
 #[test]
 fn a_running_turn_is_followed_on_only_with_its_end_in_view() {
     let mut ui = Harness::start("clicked-running", Script::default());
     new_session_with(&mut ui, "stream");
     ui.wait_for_session("streaming", |session| session.state().is_busy());
     let id = SessionId::from("new-1");
-    let reply = |ui: &mut Harness, text: &str| {
-        let was = ui.session();
-        let len = |session: &Session| match session.entries().last() {
-            Some(Entry::Agent(reply)) => reply.text().len(),
-            _ => 0,
-        };
-        let was = len(&was);
-        ui.fake().stream(&id, Reply(text));
-        ui.wait_for_session("the reply", |session| len(session) > was);
-        ui.settle();
-    };
-    ui.fake().work("new-1", 1);
-    let steps = "work-summary";
-    ui.wait_until("the steps", |window, _, _| is_visible(window, steps));
-    ui.settle();
-    let was = ui.bounds_of(steps).top();
-    ui.click(steps);
-    ui.settle();
-    assert_stays(&mut ui, steps, was, "the end in view");
-    assert!(follows(&mut ui));
-    reply(&mut ui, &"A line of the reply.\n\n".repeat(100));
-    assert!(follows(&mut ui), "the reply is followed");
-
-    // A thought long enough to be parsed in the background opens empty.
+    // Long enough to be parsed in the background: it opens empty.
     let thought = "Every file is read twice.\n\n".repeat(400);
     ui.fake().stream(&id, Thought(&thought));
-    let last = ui.session().entries().len();
-    ui.wait_for_session("the thought", |session| {
-        session.entries().len() >= last
-            && matches!(session.entries().last(), Some(Entry::Thought(_)))
-    });
-    ui.settle();
-    let thought = ui.session().entries().len() - 1;
-    let step = SharedString::from(format!("step-{thought}"));
-    let details = SharedString::from(format!("details-{thought}"));
-    let was = ui.bounds_of(step.clone()).top();
-    let click = step.clone();
-    ui.act(|window, cx| window.within(click).click("step-line", cx));
+    let step = "step-line";
+    ui.wait_until("the thought", |window, _, _| is_visible(window, step));
+    scale_window(&mut ui, 100, (1200., 420.));
+    let was = ui.bounds_of(step).top();
+    ui.click(step);
     ui.wait_until("its text", |window, _, _| {
-        let details = window.try_find(details.clone());
+        let details = window.try_find("details-1");
         details.is_some_and(|details| details.bounds().size.height > px(100.))
     });
     ui.settle();
-    assert_stays(&mut ui, step.clone(), was, "the end out of view");
+    assert_stays(&mut ui, step, was, "the end out of view");
     assert!(!follows(&mut ui));
-    reply(&mut ui, "One more line.\n\n");
-    assert_stays(&mut ui, step, was, "as the reply goes on");
+    let reply = |ui: &mut Harness, lines: usize| {
+        let lines = "A line of the reply.\n\n".repeat(lines);
+        ui.fake().stream(&id, Reply(&lines));
+        ui.wait_for_session("the reply", |session| {
+            matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().ends_with(lines.trim_end()))
+        });
+        ui.settle();
+    };
+    reply(&mut ui, 1);
+    assert_stays(&mut ui, step, was, "as the reply begins");
+
+    scale_window(&mut ui, 100, (1200., 1600.));
+    let was = ui.bounds_of(step).top();
+    for _ in 0..2 {
+        ui.click(step);
+        ui.settle();
+        assert_stays(&mut ui, step, was, "the end in view");
+        assert!(follows(&mut ui));
+    }
+    reply(&mut ui, 100);
+    assert!(follows(&mut ui), "the reply is followed");
 }
 
 /// A file in an open step's diff opens under its still header too.
@@ -142,7 +132,23 @@ fn a_diffs_file_opens_under_its_still_header() {
     ui.settle();
     let was = ui.bounds_of(file).top();
     assert!(follows(&mut ui), "shut, the end is in view");
-    ui.click(file);
+    // Kit says so in an event, which comes before the next frame, but after
+    // the one its click helper draws itself.
+    let position = ui.bounds_of(file).center();
+    ui.act(|window, cx| {
+        let down = MouseDownEvent {
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        };
+        let up = MouseUpEvent {
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        };
+        window.dispatch_event(down.to_platform_input(), cx);
+        window.dispatch_event(up.to_platform_input(), cx);
+    });
     ui.settle();
     assert_stays(&mut ui, file, was, "the file's header");
     assert!(!follows(&mut ui), "open, it isn't");
@@ -165,7 +171,7 @@ fn a_tap_on_a_phone_moves_no_cards_title() {
     ui.wait_for_session("the replayed cards", |session| {
         !session.is_replaying() && matches!(session.entries().last(), Some(Entry::Agent(_)))
     });
-    for (percent, width) in [(100, 320.), (100, 360.), (100, 390.), (130, 390.)] {
+    for (percent, width) in [(100, 320.), (100, 360.), (100, 390.), (125, 390.)] {
         scale_window(&mut ui, percent, (width, 1600.));
         for card in ["card-n-test-line-0", "card-n-question-line-0"] {
             let was = ui.bounds_of(card);

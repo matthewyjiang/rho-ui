@@ -154,12 +154,16 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     let mut ui = working("live-line-output");
     ui.click("work-summary");
     ui.settle();
+    ui.click("jump-to-latest");
+    ui.settle();
     let command =
         |entry: &Entry| matches!(entry, Entry::Tool(tool) if tool.label().contains("walk("));
     let command = ui.session().entries().iter().rposition(command);
     let command = command.expect("a command");
     let step = ui.entry_id("step", command);
     ui.act(|window, cx| window.within(step).click("step-line", cx));
+    ui.settle();
+    ui.click("jump-to-latest");
     ui.settle();
     wheel(&mut ui, 60.);
     let output = ui.entry_id("output", command);

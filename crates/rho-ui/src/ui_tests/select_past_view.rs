@@ -772,9 +772,13 @@ fn a_press_on_a_steps_line_adds_no_message() {
     ui.act(|window, cx| window.within("step-3").click("step-line", cx));
     ui.wait_until("its text", |window, _, _| is_visible(window, "details-3"));
     ui.settle();
-    ui.act(|window, cx| window.within("step-4").click("step-line", cx));
-    ui.wait_until("the edit", |window, _, _| is_visible(window, "details-4"));
+    ui.click("jump-to-latest");
     ui.settle();
+    ui.act(|window, cx| window.within("step-4").click("step-line", cx));
+    ui.settle();
+    ui.click("jump-to-latest");
+    ui.settle();
+    ui.wait_until("the edit", |window, _, _| is_visible(window, "details-4"));
     let edit = ui.bounds_of("details-4");
     let from = letter_below(&mut ui, edit.origin + point(px(60.), px(60.)));
     click_at(&mut ui, from, Modifiers::none());
@@ -821,8 +825,10 @@ fn a_selection_dropped_at_once_leaves_no_anchor() {
         .stream(&SessionId::from("new-1"), StreamPart::Tool);
     ui.wait_until("its step", |window, _, _| is_visible(window, "step-3"));
     ui.act(|window, cx| window.within("step-3").click("step-line", cx));
-    ui.wait_until("the edit", |window, _, _| is_visible(window, "details-3"));
     ui.settle();
+    ui.click("jump-to-latest");
+    ui.settle();
+    ui.wait_until("the edit", |window, _, _| is_visible(window, "details-3"));
     wheel_until(&mut ui, 100., |ui| {
         let mut asked = None;
         ui.act(|window, _| asked = window.try_find("user-2").map(|it| it.bounds().origin));
