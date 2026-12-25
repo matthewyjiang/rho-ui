@@ -460,15 +460,10 @@ impl super::FakeDaemon {
                 session.cancelled(&super::ToolCallId::new(format!("read-{turn}")));
             }
             StreamPart::Done(text) => session.answered(text, rho_protocol::AnswerStop::EndTurn),
-            StreamPart::Failed => session.end_turn(
-                TurnOutcome::Failed {
-                    error: rho_protocol::TurnError {
-                        kind: rho_protocol::TurnErrorKind::Other,
-                        message: "Interrupted".into(),
-                    },
-                },
-                JobState::Failed,
-            ),
+            StreamPart::Failed => session.failed("Interrupted"),
+            StreamPart::FailedWith(reason) => session.failed(reason),
+            StreamPart::Refused => session.answered("", rho_protocol::AnswerStop::Refusal),
+            StreamPart::TokenLimit => session.answered("", rho_protocol::AnswerStop::MaxTokens),
         }
     }
 }
@@ -492,6 +487,12 @@ pub enum StreamPart<'a> {
     Done(&'a str),
     /// End without an answer.
     Failed,
+    /// The same, as this says why.
+    FailedWith(&'a str),
+    /// End as the model refuses.
+    Refused,
+    /// End at the output token limit.
+    TokenLimit,
 }
 
 /// How long after its turn began a prompt is answered, from
@@ -2893,6 +2894,8 @@ impl SettingsService for Fake {
     }
 
     async fn shared_set(&self, params: SharedSetParams) -> Result<SharedItem, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedWrites).arrive();
+        hold::released(wait).await?;
         self.lock().shared_set(params)
     }
 

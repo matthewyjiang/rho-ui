@@ -25,14 +25,21 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
+    div, point, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window,
 };
 use rho_ui_core::Host;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
-use super::video_block;
+use super::{find::CLEAR, scroll::Scroll, video_block};
 use crate::{
     design::space,
     folders::NoHost,
@@ -76,6 +83,10 @@ pub(super) struct Source {
     links: Entity<PathLinks>,
     binding: Entity<Binding>,
     viewers: Entity<Viewers>,
+    scroll: Entity<Scroll>,
+    /// Whether the clip that opens, one at a time, is to come into view.
+    /// Atomic only as Kit's plugins must be [`Sync`].
+    coming: Arc<AtomicBool>,
 }
 
 impl Source {
@@ -83,9 +94,12 @@ impl Source {
         place: &Place,
         workspaces: &Entity<Workspaces>,
         links: &Entity<PathLinks>,
+        scroll: Scroll,
         cx: &mut App,
     ) -> Self {
         Self {
+            scroll: cx.new(|_| scroll),
+            coming: Arc::default(),
             place: place.clone(),
             workspaces: workspaces.clone(),
             links: links.clone(),
@@ -128,6 +142,11 @@ impl Source {
             viewers.insert(block, viewer.downgrade());
             viewer
         })
+    }
+
+    /// The user goes elsewhere: no clip comes into view by itself.
+    pub(super) fn stay(&self) {
+        self.coming.store(false, Ordering::Relaxed);
     }
 
     fn bind(&self, epoch: Option<u64>, cx: &mut App) {
@@ -336,13 +355,27 @@ impl Viewer {
         }
     }
 
-    /// Pauses it once `bounds`, where it is drawn, are out of view: a row that
-    /// a selection ends in is drawn there too
-    /// ([`crate::session_view::held_rows`]).
-    fn pause_unseen(&mut self, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut Context<'_, Self>) {
+    /// It is drawn at `bounds`. Brings it into view as it opens, and later
+    /// pauses it once it is out of view: a row that a selection ends in is
+    /// drawn there too ([`crate::session_view::held_rows`]).
+    fn drawn(&mut self, bounds: Bounds<Pixels>, w: &mut Window, cx: &mut Context<'_, Self>) {
         let State::Showing(player, _) = &self.state else {
             return;
         };
+        if self.source.coming.swap(false, Ordering::Relaxed) {
+            let scroll = self.source.scroll.read(cx).clone();
+            w.defer(cx, move |w, cx| {
+                if scroll.follows(cx) {
+                    return;
+                }
+                // Of one taller than the view, the end with the bar.
+                let room = scroll.view().size.height - CLEAR.to_pixels(w.rem_size()) * 2.;
+                let top = bounds.top().max(bounds.bottom() - room);
+                let shown = Bounds::from_corners(point(bounds.left(), top), bounds.bottom_right());
+                scroll.show(shown, w, cx);
+            });
+            return;
+        }
         if !bounds.intersects(&w.content_mask().bounds) && player.pause() {
             // A notification from here is dropped, as it is being drawn.
             cx.on_next_frame(w, |_, _, cx| cx.notify());
@@ -399,6 +432,7 @@ impl Viewer {
         };
         let (cancel, stop) = oneshot::channel();
         self.state = State::Opening(cancel);
+        self.source.coming.store(true, Ordering::Relaxed);
         self.resize(cx);
         let generation = self.generation;
         let side = bar::side(w);
@@ -539,7 +573,7 @@ impl Render for Viewer {
                         w,
                         cx,
                     ))
-                    .on_prepaint(cx.processor(Self::pause_unseen))
+                    .on_prepaint(cx.processor(Self::drawn))
                     .into_any_element(),
                 Err(why) => {
                     self.fail(why, cx);

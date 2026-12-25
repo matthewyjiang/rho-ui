@@ -24,8 +24,8 @@ use rho_ui_core::surface::{
 };
 
 use super::{
-    answers::Status, collapsible::Block, emit, icons::lucide, Carries, Handle, Part, SurfaceEvent,
-    SurfacePanel,
+    answers::Status, collapsible::Block, emit, icons::lucide, pointer::Does, Carries, Handle, Part,
+    SurfaceEvent, SurfacePanel,
 };
 use crate::{
     design::{self, space},
@@ -56,8 +56,13 @@ pub(super) fn button_width(label: &Label, window: &Window) -> Pixels {
     } else {
         CHECK_ROOM
     };
-    let around = (rems(1.25) + beside).to_pixels(window.rem_size()) + BORDERS;
-    design::text_width(&label.text, rems(0.875), window) + around.ceil()
+    width_around(&label.text, rems(1.25) + beside, window)
+}
+
+/// How wide a button draws `label` with `around` of padding and marks.
+pub(super) fn width_around(label: &str, around: Rems, window: &Window) -> Pixels {
+    let around = around.to_pixels(window.rem_size()) + BORDERS;
+    design::text_width(label, rems(0.875), window) + around.ceil()
 }
 
 /// A button's left and right border.
@@ -451,7 +456,8 @@ impl SurfacePanel {
         fit: Fit,
         cx: &App,
     ) -> AnyElement {
-        let control = &self.buttons[&button.target];
+        let control = &self.controls[&button.target];
+        let press = &control.presses[0];
         let status = control.status.get();
         let busy = status == Some(Status::Sending);
         let sent = status == Some(Status::Sent);
@@ -460,7 +466,7 @@ impl SurfacePanel {
         let kit = Button::new(self.id(Part::Control(&button.target)))
             .with_size(design::FIELD)
             .when(fit == Fit::Share, share_room)
-            .track_focus(&control.focus)
+            .track_focus(&press.focus)
             .accessibility_label(if sent {
                 format!("{}, sent", button.accessible_name)
             } else {
@@ -511,21 +517,9 @@ impl SurfacePanel {
                 })
             })
             .when_some(pressed, |kit, (target, action)| {
-                let original = Rc::clone(control);
+                let (original, press) = (Rc::clone(control), Rc::clone(press));
                 kit.on_click(move |event, _, cx| {
-                    if matches!(event, gpui_kit::ClickEvent::Mouse(_)) && !original.down.take() {
-                        return;
-                    }
-                    // A second event can arrive before the disabled button paints.
-                    if original.status.get().is_some()
-                        || !panel.upgrade().is_some_and(|panel| {
-                            panel
-                                .read(cx)
-                                .buttons
-                                .get(&target)
-                                .is_some_and(|current| Rc::ptr_eq(current, &original))
-                        })
-                    {
+                    if !press.counts(event) || !original.is_open(&panel, &target, cx) {
                         return;
                     }
                     let event = SurfaceEvent::Act {
@@ -536,6 +530,8 @@ impl SurfacePanel {
                     emit(&panel, event, cx);
                 })
             });
-        self.pointer.guard(kit, control).into_any_element()
+        self.pointer
+            .guard(kit, press, Does::Sends)
+            .into_any_element()
     }
 }

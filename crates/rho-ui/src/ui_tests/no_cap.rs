@@ -87,12 +87,13 @@ fn a_cap_found_off_goes_back_to_its_default() {
     // Changed by hand, which this app has yet to hear.
     ui.fake().move_agent_settings_revision();
     ui.act(|window, cx| window.press("space", cx));
-    ui.wait_until("why, at the setting", |window, _, _| {
+    // The box goes back once the settings are read again, after it says why.
+    ui.wait_until("why, and the box with its number", |window, _, _| {
         is_visible(window, "setting-behavior.agent_concurrency-problem")
+            && window.find(NO_CAP).checked() == Some(false)
     });
     ui.settle();
     shots(&mut ui, "phone-refused");
-    assert_eq!(checked(&mut ui), Some(false));
     // Its text, tried again, is the number.
     click_label(&mut ui, LABEL);
     ui.act(|window, cx| window.press("enter", cx));

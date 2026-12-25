@@ -84,24 +84,45 @@ pub(in crate::settings_view) fn field(
     selection: Option<(SharedString, Layout)>,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> SettingField<SharedString> {
-    SettingField::render(control(id, label, machine, items, selection, pick))
+    let look = Look::default();
+    SettingField::render(control(id, label, machine, items, selection, look, pick))
+}
+
+/// How a [`control`] looks where it isn't a page's usual one.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    /// Its width, in rems.
+    pub(super) width: Option<f32>,
+    /// What it says with nothing chosen.
+    pub(super) unset: &'static str,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            width: None,
+            unset: "Not set",
+        }
+    }
 }
 
 /// `None` for an action picker (Add provider) that never keeps a selection.
+/// `of` is whose value it picks, which its state goes with.
 pub(super) fn control(
     id: SharedString,
     label: SharedString,
-    machine: &crate::machines::MachineId,
+    of: &impl std::fmt::Display,
     items: Vec<Choice>,
     selection: Option<(SharedString, Layout)>,
+    look: Look,
     pick: impl Fn(&SharedString, &mut Window, &mut App) + Clone + 'static,
 ) -> impl Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement {
-    let key = SharedString::from(format!("{id}-picker-{machine}"));
+    let key = SharedString::from(format!("{id}-picker-{of}"));
     move |options, window, cx| {
-        let width = rems(if options.layout().is_vertical() {
-            PICKER_REMS
-        } else {
-            CONTROL_REMS
+        let width = rems(match look.width {
+            Some(width) => width,
+            None if options.layout().is_vertical() => PICKER_REMS,
+            None => CONTROL_REMS,
         });
         if let Some((current, Layout::Inline | Layout::Stacked)) = &selection {
             return segmented::group(
@@ -169,7 +190,7 @@ pub(super) fn control(
             .placeholder(if current.is_none() {
                 label.clone()
             } else {
-                "Not set".into()
+                look.unset.into()
             })
             .with_size(options.size())
             .w(width)

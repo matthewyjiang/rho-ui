@@ -2,7 +2,7 @@
 //! keyboard.
 
 use gpui_kit::{point, InputEvent as _, MouseMoveEvent, ScrollDelta};
-use rho_ui_core::fake_daemon::export::Exports;
+use rho_ui_core::fake_daemon::{export::Exports, Pose};
 
 use super::*;
 
@@ -57,6 +57,34 @@ fn a_menu_fits_a_short_window() {
             ui.settle();
         }
     }
+}
+
+/// The card at the head of a row's menu scrolls away to its last item, long
+/// as it is.
+#[test]
+fn a_rows_menu_fits_a_short_window_under_its_card() {
+    let mut ui = start("card-room");
+    for id in ["n1", "n2", "n3"] {
+        ui.fake().start_session("old", id, id, Started::Idle);
+        ui.fake().pose(
+            id,
+            Pose::Question("Which of the two importers should stay?"),
+        );
+    }
+    ui.toggle_pane("toggle-sidebar");
+    ui.wait_for_label("session-local-old-status", "3 need you");
+    ui.act(|window, cx| window.right_click("session-local-old", cx));
+    ui.settle();
+    shots(&mut ui, "head");
+    assert!(is_whole(&mut ui, "popup-menu"));
+    assert!(!last_is_whole(&mut ui, "popup-menu"), "it scrolls");
+    ui.act(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-1000.)));
+        window.scroll("popup-menu", down, cx);
+    });
+    ui.settle();
+    shots(&mut ui, "end");
+    assert!(last_is_whole(&mut ui, "popup-menu"));
 }
 
 /// A capped menu still opens a submenu under a mouse, beside it.

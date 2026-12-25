@@ -89,7 +89,7 @@ use crate::{
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
-        DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, RemoteSession, Row,
+        DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, RemoteSession, Row,
         SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
     },
     settings::{self, Settings},
@@ -529,11 +529,16 @@ pub(crate) struct SidebarView {
     /// and returns: its card would lie on what the click opened.
     clicked: Option<RowId>,
     scroll: VirtualListScrollHandle,
+    /// The rows in view while the list is scrolled, and how far down it
+    /// each is: see [`Self::hold_view`].
+    in_view: Vec<(RowId, Pixels)>,
     /// The list's height in the last frame, which the gap above the
     /// shelves fills up to.
     viewport: Pixels,
     _subscriptions: [Subscription; 7],
     _tick: Task<()>,
+    /// Rebuilds once the next turn has run long enough to move its row.
+    moves: Option<Task<()>>,
     /// Every second while a machine's link is down, counts it for the
     /// outage ([`Machines::count_outages`]) and redraws, for how long its
     /// line says it has been.
@@ -681,9 +686,11 @@ impl SidebarView {
             key_card: KeyCard::default(),
             clicked: None,
             scroll: VirtualListScrollHandle::new(),
+            in_view: Vec::new(),
             viewport: Pixels::ZERO,
             _subscriptions: subscriptions,
             _tick: tick,
+            moves: None,
             _outage_tick: outage_tick,
         }
     }
@@ -873,6 +880,14 @@ impl SidebarView {
     /// `machine` connects anew: see [`SessionList::jobs_unheard`].
     pub(crate) fn jobs_unheard(&mut self, machine: &MachineId) {
         self.list.jobs_unheard(machine);
+    }
+
+    /// `machine`'s daemon went away: see [`SessionList::jobs_lost`].
+    pub(crate) fn jobs_lost(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
+        self.list.set_children(machine, HashMap::new());
+        self.list
+            .jobs_lost(machine, TurnInstant::now(), time::now_unix());
+        self.rebuild(cx);
     }
 
     /// Replaces how the last turn of each of `machine`'s sessions stands,
@@ -1225,9 +1240,23 @@ impl SidebarView {
     }
 
     fn rebuild(&mut self, cx: &mut Context<'_, Self>) {
+        self.rebuild_at(TurnInstant::now(), cx);
+    }
+
+    fn rebuild_at(&mut self, clock: TurnInstant, cx: &mut Context<'_, Self>) {
         let watching = self.prs.read(cx).watching();
         let named = named(self.workspaces.read(cx), self.projects.read(cx));
-        self.list.rebuild(time::now_unix(), &watching, named);
+        let in_use = self.in_use(cx);
+        self.list.set_in_use(in_use);
+        (self.list).rebuild(time::now_unix(), clock, &watching, named);
+        self.moves = self.list.moves_in().map(|wait| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(wait).await;
+                // At least `wait` has gone by, whatever this clock says: one
+                // behind the timer's, as a test's is, would find no row due.
+                let _ = this.update(cx, |this, cx| this.rebuild_at(clock.after(wait), cx));
+            })
+        });
         self.follow_rows();
         let active = self.list.on_active_shelf();
         // The panel of the session on screen lists those under it too.
@@ -1272,7 +1301,7 @@ impl SidebarView {
         cx.notify();
     }
 
-    fn toggle(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
+    fn toggle(&mut self, which: Part, cx: &mut Context<'_, Self>) {
         self.list.toggle(which);
         self.rebuild(cx);
     }
@@ -1283,7 +1312,7 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
-    fn show_more(&mut self, which: Shelf, cx: &mut Context<'_, Self>) {
+    fn show_more(&mut self, which: Part, cx: &mut Context<'_, Self>) {
         self.list.show_more(which);
         self.rebuild(cx);
     }
@@ -1720,7 +1749,7 @@ impl SidebarView {
                 Item::Shelved(ix) => {
                     self.render_shelved(self.list.row_at(ix), age_width, clock, cx)
                 }
-                Item::Header(which) => self.render_shelf_header(which, cx),
+                Item::Header(which) => self.render_part_header(which, cx),
                 Item::Section(line) => self.render_section_header(line, cx),
                 Item::More(which) => self.render_show_more(which, cx),
                 Item::Gap => div().into_any_element(),
@@ -1878,6 +1907,21 @@ impl SidebarView {
         }
     }
 
+    /// The sessions whose rows the user acts on: renames one, has its menu
+    /// open or is at it with the arrow keys. One that moved meanwhile would
+    /// cut that off, or take the next key press for another session.
+    fn in_use(&self, cx: &App) -> HashSet<SessionKey> {
+        let at = self.cursor.at().filter(|_| self.cursor.has_keyboard());
+        let rows = self.menu_row(cx).into_iter().chain(at);
+        rows.filter_map(|row| match row {
+            RowId::Session(id) => Some(id),
+            _ => None,
+        })
+        .chain(self.renames.iter().map(|renaming| &renaming.id))
+        .cloned()
+        .collect()
+    }
+
     /// The row a menu is open on. It alone is lit meanwhile, as another may
     /// have moved under the pointer.
     fn menu_row(&self, cx: &App) -> Option<&RowId> {
@@ -2019,9 +2063,10 @@ impl SidebarView {
         })
     }
 
-    /// A snoozed or settled session on one line: badge, title, and when it
-    /// wakes or how old it is, in a column `age_width` wide so titles end
-    /// together. Hovering it swaps that for Restore.
+    /// A working, snoozed or settled session on one line: badge, title, and
+    /// how long it has worked, when it wakes or how old it is, in a column at
+    /// least `age_width` wide, so that most titles end together. Hovering it
+    /// swaps that for Restore.
     fn render_shelved(
         &self,
         row: &Row,
@@ -2033,9 +2078,13 @@ impl SidebarView {
         let projects = &self.projects_of(row.kind, Some(row.workspace), &row.added, cx);
         let state = self.row_state(row, cx);
         let wakes = clock.wakes(row);
-        let says = match &wakes {
-            Some(wakes) => Some(format!("wakes in {wakes}").into()),
-            None => inbox::state_words(self.list.headline(row), row, clock),
+        // How long its turn has run, so that a stuck one shows.
+        let since = self.list.turn_since(row, clock.instant);
+        let ran = since.map(|since| clock.ran(since).unwrap_or_else(|| "<1m".to_owned()));
+        let says = match (&wakes, &ran) {
+            (Some(wakes), _) => Some(format!("wakes in {wakes}").into()),
+            (None, Some(ran)) => Some(format!("Working {ran}").into()),
+            (None, None) => inbox::state_words(self.list.headline(row), row, clock),
         };
         let words = inbox::spoken([
             Some(row.title().into()),
@@ -2043,15 +2092,21 @@ impl SidebarView {
             says,
         ]);
         let actions = state.hovered.then(|| Self::icon_actions(row, cx)).flatten();
-        let right = match (actions, wakes) {
-            (Some(actions), _) => actions,
-            (None, Some(wakes)) => h_flex()
+        let right = match (actions, wakes, ran) {
+            (Some(actions), ..) => actions,
+            (None, Some(wakes), _) => h_flex()
                 .gap_1()
                 .text_color(theme.blue)
                 .child(Icon::new(Lucide::AlarmClock).xsmall())
                 .child(wakes)
                 .into_any_element(),
-            (None, None) => self.state_mark(row, clock, cx),
+            (None, None, Some(ran)) => div()
+                .id(SharedString::from(format!("{}-ran", row.element_id)))
+                .test_support()
+                .aria_label(ran.clone())
+                .child(ran)
+                .into_any_element(),
+            (None, None, None) => self.state_mark(row, clock, cx),
         };
         let line = h_flex()
             .id(SharedString::from(&row.element_id))
@@ -2089,18 +2144,19 @@ impl SidebarView {
         self.row_frame(row, rems(SHELVED_ROW_REMS), state, words, line, cx)
     }
 
-    /// "Snoozed 1 ⌄": the shelf's name and how many families it holds, a
+    /// "Snoozed 1 ⌄": the part's name and how many families it holds, a
     /// session and those it started counting once; a click opens or folds
     /// it, unless a search holds it open.
-    fn render_shelf_header(&self, which: Shelf, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_part_header(&self, which: Part, cx: &Context<'_, Self>) -> AnyElement {
         let id = match which {
-            Shelf::Snoozed => "toggle-snoozed",
-            Shelf::Settled | Shelf::Active => "toggle-settled",
+            Part::Working => "toggle-working",
+            Part::Snoozed => "toggle-snoozed",
+            Part::Settled | Part::Active => "toggle-settled",
         };
         let fold = self.list.shelf_fold(which);
         let count = self.list.count(which);
         let label = which.label();
-        let row = RowId::Shelf(which);
+        let row = RowId::Part(which);
         let header = fold_header(id, label, count, Vec::new(), fold, row.clone(), cx)
             .aria_label(format!("{label} · {count}"));
         header_slot(self.cursor.mark(header, &row, cx))
@@ -2144,12 +2200,13 @@ impl SidebarView {
         header_slot(self.cursor.mark(header, &row, cx))
     }
 
-    /// "Show 25 more" under a shelf that holds back sessions, or as many as
+    /// "Show 25 more" under a part that holds back sessions, or as many as
     /// it holds back when fewer.
-    fn render_show_more(&self, which: Shelf, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_show_more(&self, which: Part, cx: &Context<'_, Self>) -> AnyElement {
         let id = match which {
-            Shelf::Snoozed => "more-snoozed",
-            Shelf::Settled | Shelf::Active => "more-settled",
+            Part::Working => "more-working",
+            Part::Snoozed => "more-snoozed",
+            Part::Settled | Part::Active => "more-settled",
         };
         let more = self.list.held_back(which).min(SHELF_PAGE);
         let label = SharedString::from(format!("Show {more} more"));
@@ -2210,7 +2267,40 @@ impl SidebarView {
         )
     }
 
-    fn render_list(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// Keeps the rows in view where they are as others come and go above
+    /// them, which a list scrolled to its top shows instead. One in view may
+    /// itself have moved, so it goes by the row that moved least.
+    fn hold_view(&mut self, sizes: &[gpui_kit::Size<Pixels>]) {
+        let last = std::mem::take(&mut self.in_view);
+        let mut offset = self.scroll.offset();
+        if offset.y >= Pixels::ZERO {
+            return;
+        }
+        let mut below = Pixels::ZERO;
+        let rows: Vec<_> = (self.list.items().iter().zip(sizes))
+            .filter_map(|(&item, size)| {
+                let top = below;
+                below += size.height;
+                Some((self.row_id(item)?, top, below))
+            })
+            .collect();
+        let moved = last.iter().filter_map(|(row, was)| {
+            let (_, top, _) = rows.iter().find(|(id, ..)| id == row)?;
+            Some(*top - *was)
+        });
+        if let Some(moved) = moved.min_by_key(Pixels::abs) {
+            offset.y -= moved;
+            self.scroll.set_offset(offset);
+        }
+        let view = -offset.y..self.viewport - offset.y;
+        self.in_view = rows
+            .into_iter()
+            .filter(|(_, top, bottom)| *bottom > view.start && *top < view.end)
+            .map(|(row, top, _)| (row, top))
+            .collect();
+    }
+
+    fn render_list(&mut self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         if self.list.is_empty() {
             let message = if !self.list.query().is_empty() || !self.list.filter().is_empty() {
                 "No matching sessions"
@@ -2245,6 +2335,7 @@ impl SidebarView {
             let rows: Pixels = sizes.iter().map(|size| size.height).sum();
             sizes[gap].height = (self.viewport - rows).max(Pixels::ZERO);
         }
+        self.hold_view(&sizes);
         let view = cx.entity().downgrade();
         // Kit's list doesn't report its height, so a canvas behind it
         // measures it and redraws the sidebar when it changes.
@@ -3470,9 +3561,12 @@ mod tests {
             };
             list.set_live(live, 0, None, 1);
         }
-        list.rebuild(1, &HashSet::new(), |_, _, _: &[usize]| {
-            vec![("w", Path::new("/w"))]
-        });
+        list.rebuild(
+            1,
+            TurnInstant::now(),
+            &HashSet::new(),
+            |_, _, _: &[usize]| vec![("w", Path::new("/w"))],
+        );
         for id in ["busy", "w1", "w2", "lead", "fresh"] {
             let row = list.row(&SessionKey::local(id)).expect("listed");
             assert_eq!(ShelfAction::for_row(row), [], "{id}");

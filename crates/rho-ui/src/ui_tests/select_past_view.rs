@@ -113,7 +113,7 @@ fn turn_wheel(pixels: f32, window: &mut Window, cx: &mut App) {
 }
 
 /// Turns the wheel by `pixels` until `there` is in view.
-fn wheel_until(
+pub(super) fn wheel_until(
     ui: &mut Harness,
     pixels: f32,
     there: impl Fn(&mut Harness) -> Option<Point<Pixels>>,

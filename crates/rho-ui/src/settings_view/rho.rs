@@ -15,7 +15,9 @@
 //!
 //! Every machine has its own `config.toml`: the page shows that of the
 //! machine picked for all of Settings. One that can't be reached says so
-//! instead of showing settings.
+//! instead of showing settings. While machines keep settings the same, the
+//! page also shows those of all of them ([`Scope::All`]), and says beside a
+//! setting where a machine differs ([`shared_rows`]).
 
 use crate::settings_view::{Destination, Section};
 use gpui_kit::assets::IconName as Lucide;
@@ -38,97 +40,76 @@ use gpui_kit::{
 use rho_ui_core::{
     agent_settings::{
         no_cap, selection_name, unit_label, Applies, ConfigCategory, IntegerUnit, ListedModels,
-        SettingChange, SettingKey, SettingKind, SettingSpec, SettingValue,
+        SettingChoice, SettingKey, SettingKind, SettingSpec, SettingValue,
     },
+    shared_setup::plain,
     AgentSettings,
 };
 
-use super::model_picker::ModelPickers;
+use self::{
+    setting::{
+        settings_of, typed_change, BoxText, Place, SettingInput, SettingRef, TextKind, Typed,
+    },
+    shared_lines::{reset_lines, settles, Settles},
+};
+use super::model_picker::{ModelPickers, ModelSelect};
+use super::shared_setup::later_words;
 use super::{
-    machine_picker, narrow::menu_width, reverting, unreachable_item, SettingsView, CONTROL_REMS,
+    narrow::menu_width, reverting, unreachable_item, SettingsView, CONTROL_REMS, RHO_PAGE,
 };
 use crate::{
     brand,
-    confirm::{Confirmation, Stakes},
+    confirm::{Confirmation, Extras, Stakes},
     design::space,
-    machines::{MachineId, Machines},
-    rho_settings::{Loaded, Problem, RhoSettings, Tried},
+    machines::Machines,
+    rho_settings::{Loaded, RhoSettings, Tried},
+    shared_changes::{syncs, Scope, SharedChanges},
     window_fit::Room,
     words::listed,
 };
 
 pub(super) mod choices;
 mod models;
+mod setting;
+mod shared_lines;
+mod shared_rows;
 
 /// The rho page's own state: the text boxes of the shown machine's text and
 /// number settings, and the pickers of its model settings.
 pub(super) struct RhoFields {
     pub(super) settings: Entity<RhoSettings>,
+    /// The settings that machines keep the same.
+    shared: Entity<SharedChanges>,
+    shows: Shows,
     inputs: Vec<SettingInput>,
-    models: ModelPickers<SettingKey>,
-    /// The machine whose settings `inputs` and `models` hold.
-    controls_for: Option<MachineId>,
+    models: ModelPickers<(Scope, SettingKey)>,
+    /// Whose settings `inputs` and `models` hold.
+    controls_for: Option<Scope>,
     /// The settings the reset button was just pressed for, by label, until
     /// [`SettingsView::offer_reset`] asks about them.
     resetting: Vec<(SharedString, SettingRef)>,
     /// The page these are for.
     view: WeakEntity<SettingsView>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
-/// The text box of one text or number setting.
-struct SettingInput {
-    key: SettingKey,
-    state: Entity<InputState>,
-    /// What the page last put in it: anything else was typed.
-    shown: SharedString,
-    /// The last number it showed, which a setting with no cap goes back to:
-    /// a new box, as for a machine picked again, starts from the default.
-    number: Option<u64>,
-    _subscription: Subscription,
-}
-
-impl SettingInput {
-    fn is_typed_in(&self, cx: &App) -> bool {
-        self.state.read(cx).value() != self.shown
-    }
-
-    /// Puts what its setting holds in the box.
-    fn show(&mut self, saved: BoxText, window: &mut Window, cx: &mut App) {
-        let text = match self.number {
-            Some(number) if saved.no_cap => number.to_string().into(),
-            _ => saved.text,
-        };
-        self.number = text.parse().ok().or(self.number);
-        if self.state.read(cx).value() != text {
-            let text = text.clone();
-            self.state
-                .update(cx, |state, cx| state.set_value(text, window, cx));
-        }
-        self.shown = text;
-    }
-}
-
-/// What the box of one text or number setting shows.
-struct BoxText {
-    key: SettingKey,
-    kind: TextKind,
-    /// The setting's value, or what the user typed that didn't save. With no
-    /// cap, the default number, for a box that has shown none.
-    text: SharedString,
-    /// Whether it is a number setting with no cap, whose box is off.
-    no_cap: bool,
+/// Which settings the page shows while machines sync.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Shows {
+    /// All machines' while any of them answers, as nobody picked yet.
+    #[default]
+    Unpicked,
+    /// What it opened on, all machines' or not, until another page shows: it
+    /// doesn't turn under a person as machines come and go.
+    Opened { all: bool },
+    /// All machines', as a person picked.
+    All,
+    /// Those of the machine picked for all of Settings.
+    One,
 }
 
 /// Draws one setting's control.
 type Control = Box<dyn Fn(&RenderOptions, &mut Window, &mut App) -> AnyElement>;
-
-/// What a text box holds.
-#[derive(Clone, Copy)]
-enum TextKind {
-    Integer { min: u64, max: Option<u64> },
-    Text,
-}
 
 impl RhoFields {
     pub(super) fn new(
@@ -137,6 +118,9 @@ impl RhoFields {
         window: &mut Window,
         cx: &mut Context<'_, SettingsView>,
     ) -> Self {
+        let shared = SharedChanges::shared(machines, &settings, cx);
+        // One that a page which closed left is about what was on it.
+        shared.update(cx, |shared, _| shared.take_question());
         let subscriptions = [
             // A change from this page, another client, or a hand edit.
             cx.observe_in(&settings, window, |this, _, window, cx| {
@@ -145,9 +129,18 @@ impl RhoFields {
             }),
             // A machine connecting, failing, or leaving the list.
             cx.observe(machines, |_, _, cx| cx.notify()),
+            cx.observe_in(&shared, window, |this, shared, window, cx| {
+                this.sync_rho_controls(window, cx);
+                if let Some(question) = shared.update(cx, |shared, _| shared.take_question()) {
+                    shared_rows::ask(question, &shared, window, cx);
+                }
+                cx.notify();
+            }),
         ];
         Self {
             settings,
+            shared,
+            shows: Shows::default(),
             inputs: Vec::new(),
             models: ModelPickers::default(),
             controls_for: None,
@@ -155,69 +148,6 @@ impl RhoFields {
             view: cx.weak_entity(),
             _subscriptions: subscriptions,
         }
-    }
-}
-
-/// One setting on one machine, for its control's closures.
-#[derive(Clone)]
-struct SettingRef {
-    settings: Entity<RhoSettings>,
-    machine: MachineId,
-    key: SettingKey,
-}
-
-impl SettingRef {
-    fn read<R>(&self, cx: &App, read: impl FnOnce(&AgentSettings) -> R) -> Option<R> {
-        match self.settings.read(cx).loaded(&self.machine)? {
-            Loaded::Ready(settings) => Some(read(settings)),
-            Loaded::Reading | Loaded::Failed(_) => None,
-        }
-    }
-
-    fn value(&self, cx: &App) -> Option<SettingValue> {
-        self.read(cx, |settings| settings.value(&self.key).cloned())
-            .flatten()
-    }
-
-    fn has_no_cap(&self, cx: &App) -> bool {
-        self.read(cx, |settings| settings.has_no_cap(&self.key))
-            .unwrap_or_default()
-    }
-
-    fn is_set(&self, cx: &App) -> bool {
-        self.read(cx, |settings| settings.is_set(&self.key))
-            .unwrap_or_default()
-    }
-
-    fn set(&self, value: SettingValue, cx: &mut App) {
-        let key = self.key.clone();
-        self.change(SettingChange::Set { key, value }, cx);
-    }
-
-    fn reset(&self, cx: &mut App) {
-        let key = self.key.clone();
-        self.change(SettingChange::Reset { key }, cx);
-    }
-
-    fn change(&self, change: SettingChange, cx: &mut App) {
-        self.settings.update(cx, |settings, cx| {
-            settings.change(&self.machine, change, cx);
-        });
-    }
-
-    /// Why the user's last change to it didn't land as made.
-    fn problem(&self, cx: &App) -> Option<SharedString> {
-        let settings = self.settings.read(cx);
-        Some(settings.problem(&self.machine, &self.key)?.why.clone())
-    }
-
-    /// Gives up on what was typed in its box but isn't saved, and returns
-    /// what the box shows then.
-    fn give_up(&self, cx: &mut App) -> SharedString {
-        self.settings.update(cx, |settings, cx| {
-            settings.give_up(&self.machine, &self.key, cx);
-        });
-        value_text(self.value(cx).as_ref())
     }
 }
 
@@ -242,34 +172,132 @@ impl SettingsView {
     /// controls of settings that are gone. Called as the settings change,
     /// and as the page draws a machine it hasn't yet.
     pub(super) fn sync_rho_controls(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        let machine = self.machine(cx);
-        if self.rho.controls_for.as_ref() != Some(&machine) {
+        let scope = self.rho_scope(cx);
+        if self.rho.controls_for.as_ref() != Some(&scope) {
             self.rho.inputs.clear();
             self.rho.models = ModelPickers::default();
-            self.rho.controls_for = Some(machine.clone());
+            self.rho.controls_for = Some(scope.clone());
         }
-        self.sync_text_boxes(&machine, window, cx);
-        self.sync_model_pickers(&machine, window, cx);
+        self.sync_text_boxes(&scope, window, cx);
+        self.sync_model_pickers(&scope, window, cx);
+    }
+
+    /// Whose settings the page shows: those of all machines while any that
+    /// syncs answers, unless a person picked.
+    fn rho_scope(&self, cx: &App) -> Scope {
+        let shared = self.rho.shared.read(cx);
+        let shows_all = match self.rho.shows {
+            Shows::One | Shows::Opened { all: false } => false,
+            Shows::All | Shows::Opened { all: true } => shared.has_page_of_all(),
+            Shows::Unpicked => shared.is_any_awake(),
+        };
+        if shows_all {
+            Scope::All
+        } else {
+            Scope::One(self.machine(cx))
+        }
+    }
+
+    /// Keeps the page on what it opened on from when that shows settings,
+    /// and lets it follow the machines again once another page is picked.
+    fn keep_open(&mut self, cx: &App) {
+        let panel = self.panel.read(cx);
+        // A search shows settings of any page.
+        let is_shown =
+            panel.selected_index().page_ix == RHO_PAGE || !panel.query(cx).trim().is_empty();
+        self.rho.shows = match self.rho.shows {
+            Shows::Opened { .. } if !is_shown => Shows::Unpicked,
+            Shows::Unpicked if is_shown => {
+                let scope = self.rho_scope(cx);
+                let shared = self.rho.shared.read(cx);
+                let is_known = match &scope {
+                    Scope::All => true,
+                    Scope::One(machine) => shared.knows(machine),
+                };
+                if !is_known || self.settings_of(&scope, cx).is_none() {
+                    return;
+                }
+                Shows::Opened {
+                    all: scope == Scope::All,
+                }
+            }
+            shows => shows,
+        };
+    }
+
+    fn setting(&self, scope: &Scope, key: &SettingKey) -> SettingRef {
+        SettingRef {
+            settings: self.rho.settings.clone(),
+            shared: self.rho.shared.clone(),
+            scope: scope.clone(),
+            key: key.clone(),
+        }
+    }
+
+    /// The settings of `scope`, once they are read.
+    fn settings_of<'a>(&self, scope: &Scope, cx: &'a App) -> Option<&'a AgentSettings> {
+        settings_of(scope, self.rho.shared.read(cx), self.rho.settings.read(cx))
+    }
+
+    /// Each setting the page of `scope` has a control for, and whose: a
+    /// setting of one machine has one for each on the page of all. One a
+    /// person must settle first has none.
+    fn controls<'a>(&self, scope: &Scope, cx: &'a App) -> Vec<(SettingRef, &'a SettingSpec)> {
+        let shared = self.rho.shared.read(cx);
+        let Some(settings) = self.settings_of(scope, cx) else {
+            return Vec::new();
+        };
+        if *scope != Scope::All {
+            return specs(settings)
+                .map(|spec| (self.setting(scope, &spec.key), spec))
+                .collect();
+        }
+        let mut controls = Vec::new();
+        for spec in specs(settings) {
+            if syncs(spec) {
+                if matches!(settles(shared, &spec.key), Settles::Control) {
+                    controls.push((self.setting(scope, &spec.key), spec));
+                }
+                continue;
+            }
+            controls.extend(shared.syncing().filter_map(|machine| {
+                let one = Scope::One(machine.id.clone());
+                let spec = self.settings_of(&one, cx)?.spec(&spec.key)?;
+                Some((self.setting(&one, &spec.key), spec))
+            }));
+        }
+        controls
+    }
+
+    /// The text and number settings the page shows for `scope`, each with
+    /// what its box shows. None while they aren't read.
+    fn box_texts(&self, scope: &Scope, cx: &App) -> Vec<BoxText> {
+        let controls = self.controls(scope, cx).into_iter();
+        controls
+            .filter_map(|(setting, spec)| setting.box_text(spec, cx))
+            .collect()
     }
 
     /// The text boxes of [`Self::sync_rho_controls`]: each shows its
     /// setting's value, or what was typed that didn't save, unless the user
     /// is typing in it.
-    fn sync_text_boxes(
-        &mut self,
-        machine: &MachineId,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let wanted = text_settings(self.rho.settings.read(cx), machine);
+    fn sync_text_boxes(&mut self, scope: &Scope, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let wanted = self.box_texts(scope, cx);
         self.rho
             .inputs
-            .retain(|input| wanted.iter().any(|saved| saved.key == input.key));
+            .retain(|input| wanted.iter().any(|saved| saved.at == input.at));
         for saved in wanted {
             let mut inputs = self.rho.inputs.iter_mut();
-            if let Some(input) = inputs.find(|input| input.key == saved.key) {
+            if let Some(input) = inputs.find(|input| input.at == saved.at) {
                 let focused = input.state.focus_handle(cx).is_focused(window);
                 // Escape put `text` back itself, so it is shown again.
+                let empty = saved.empty;
+                if input.empty != empty {
+                    input.empty = empty;
+                    input
+                        .state
+                        .update(cx, |state, cx| state.set_placeholder(empty, window, cx));
+                }
                 let holds = input.state.read(cx).value() == saved.text;
                 if !focused || holds || saved.no_cap || !input.is_typed_in(cx) {
                     input.show(saved, window, cx);
@@ -277,11 +305,17 @@ impl SettingsView {
                 continue;
             }
             let BoxText {
-                key, kind, text, ..
+                at,
+                kind,
+                text,
+                empty,
+                ..
             } = saved;
             let shown = text.clone();
             let state = cx.new(|cx| {
-                let input = InputState::new(window, cx).default_value(text);
+                let input = InputState::new(window, cx)
+                    .placeholder(empty)
+                    .default_value(text);
                 match kind {
                     TextKind::Integer { min, max } => {
                         // Bounds for its steps only: with its number mask
@@ -298,7 +332,7 @@ impl SettingsView {
                     TextKind::Text => input,
                 }
             });
-            let (on, typed) = (machine.clone(), key.clone());
+            let typed = at.clone();
             let subscription = cx.subscribe_in(
                 &state,
                 window,
@@ -310,64 +344,60 @@ impl SettingsView {
                         // waits for Enter to try again.
                         InputEvent::Blur => {
                             let mut inputs = this.rho.inputs.iter();
-                            inputs.any(|input| input.key == typed && input.is_typed_in(cx))
+                            inputs.any(|input| input.at == typed && input.is_typed_in(cx))
                         }
                         InputEvent::Change | InputEvent::Focus => false,
                     };
                     if commits {
-                        this.commit_rho_input(&on, &typed, &text, window, cx);
+                        this.commit_rho_input(&typed, &text, window, cx);
                     }
                 },
             );
             self.rho.inputs.push(SettingInput {
-                key,
+                at,
                 state,
                 number: shown.parse().ok(),
                 shown,
+                empty,
                 _subscription: subscription,
             });
         }
     }
 
-    /// Writes what the box of `machine`'s setting `key` holds, if the
-    /// setting takes it and it changes something. Text it doesn't take stays
-    /// in the box; a number past its bounds is clamped to them. The setting
-    /// says why, either way.
+    /// Writes what the box of setting `at` holds, if the setting takes it
+    /// and it changes something. Text it doesn't take stays in the box; a
+    /// number past its bounds is clamped to them. The setting says why,
+    /// either way.
     fn commit_rho_input(
         &mut self,
-        machine: &MachineId,
-        key: &SettingKey,
+        at: &(Scope, SettingKey),
         text: &str,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
         let text = text.trim();
-        self.rho.settings.update(cx, |settings, cx| {
-            let typed = match settings.loaded(machine) {
-                Some(Loaded::Ready(loaded)) => {
-                    let unsaved = settings.problem(machine, key).and_then(Problem::unsaved);
-                    typed_change(loaded, key, text, unsaved)
-                }
-                _ => return,
-            };
-            match typed {
-                Typed::Refused(why) => {
-                    let tried = Tried::Text(text.to_owned().into());
-                    settings.set_problem(machine, key.clone(), why.into(), tried, cx);
-                }
-                Typed::Takes { change, clamped } => {
-                    match change {
-                        Some(change) => settings.change(machine, change, cx),
-                        None => settings.give_up(machine, key, cx),
-                    }
-                    if let Some((kept, why)) = clamped {
-                        let tried = Tried::Clamped(kept);
-                        settings.set_problem(machine, key.clone(), why.into(), tried, cx);
-                    }
+        let setting = self.setting(&at.0, &at.1);
+        let Some(typed) = typed_change(&setting, text, cx) else {
+            return;
+        };
+        match typed {
+            Typed::Refused(why) => {
+                setting.set_problem(why.into(), Tried::Text(text.to_owned().into()), cx);
+            }
+            Typed::Takes { change, clamped } => {
+                let made = if let Some(change) = change {
+                    setting.change(change, cx)
+                } else {
+                    setting.give_up(cx);
+                    true
+                };
+                // A question names the number it became.
+                if let Some((kept, why)) = clamped.filter(|_| made) {
+                    setting.set_problem(why.into(), Tried::Clamped(kept), cx);
                 }
             }
-        });
-        self.show_saved(machine, |shown| shown == key, window, cx);
+        }
+        self.show_saved(|shown| shown == at, window, cx);
     }
 
     /// rho's settings page for the shown machine: the machine picker and
@@ -378,29 +408,40 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Destination {
+        self.keep_open(cx);
         let machine = self.machine(cx);
+        let scope = self.rho_scope(cx);
         // The controls follow the machine picked since the last draw.
-        if self.rho.controls_for.as_ref() != Some(&machine) {
+        if self.rho.controls_for.as_ref() != Some(&scope) {
             self.sync_rho_controls(window, cx);
         }
-        let view = cx.entity().downgrade();
         let machines = self.machine_list.read(cx);
         let label = machines.label(&machine);
-        let page = rho_page().tools(machine_picker(machines, &machine, view));
+        let page = rho_page().tools(self.rho_picker(&scope, cx));
+        if scope == Scope::All {
+            return self.all_machines_page(page, window, cx);
+        }
         if let Some(item) = unreachable_item(machines, &machine) {
             return page.groups([Section::new().item(item)]);
         }
         let rho_settings = self.rho.settings.read(cx);
         let mut notes: Vec<Note> = Vec::new();
+        let reading = || format!("Reading Rho's settings on {label}…");
+        let failed = |why: &str| Err(format!("Couldn't read Rho's settings on {label}: {why}"));
+        let shared = self.rho.shared.read(cx);
         let settings = match rho_settings.loaded(&machine) {
-            Some(Loaded::Ready(settings)) => Ok(settings),
-            Some(Loaded::Failed(why)) => {
-                Err(format!("Couldn't read Rho's settings on {label}: {why}"))
-            }
-            Some(Loaded::Reading) | None => Err(format!("Reading Rho's settings on {label}…")),
+            // Whether it syncs says what a change here does.
+            Some(_) if shared.is_reading(&machine, cx) => Err(reading()),
+            Some(Loaded::Ready(settings)) => match shared.unreadable(&machine, cx) {
+                Some(why) => failed(why),
+                None => Ok(settings),
+            },
+            Some(Loaded::Failed(why)) => failed(why),
+            Some(Loaded::Reading) | None => Err(reading()),
         };
         let settings = match settings {
-            Ok(settings) => settings,
+            // With what is on its way to the machine.
+            Ok(settings) => self.settings_of(&scope, cx).unwrap_or(settings),
             Err(why) => {
                 notes.push(Note::Status(why));
                 return page.groups(header_group(notes));
@@ -413,8 +454,7 @@ impl SettingsView {
             .map(|category| {
                 let shown: Vec<&SettingSpec> = settings
                     .settings(&category.id)
-                    // One changed another way has its place elsewhere.
-                    .filter(|spec| has_control(&spec.kind) && !spec.read_only)
+                    .filter(|spec| has_control(spec))
                     .collect();
                 (category, shown)
             })
@@ -422,61 +462,30 @@ impl SettingsView {
             .collect();
         notes.extend(file_notes(settings, &categories));
         if let ListedModels::Failed(why) = settings.models() {
-            notes.push(Note::Warning(format!(
-                "Couldn't list the models Rho runs: {why}"
-            )));
+            notes.push(models_failed(why));
         }
         if categories.is_empty() && notes.is_empty() {
             notes.push(Note::Status(format!("No supported settings on {label}.")));
         }
+        if self.rho.shared.read(cx).settings(&scope).is_some() {
+            notes.insert(
+                0,
+                Note::Status(format!("Changes here apply to {label} only.")),
+            );
+            let groups = self.syncing_groups(&scope, settings, window, cx);
+            return page.groups(header_group(notes)).groups(groups);
+        }
         let groups = categories
             .into_iter()
             .flat_map(|(category, shown)| {
-                self.category_groups(category, shown, settings, &machine, window, cx)
+                category_sections(category, shown, |spec, heading| {
+                    let setting = self.setting(&scope, &spec.key);
+                    let item = self.setting_item(spec, settings, setting, window, cx)?;
+                    Some(item.keywords(keywords(spec, heading)))
+                })
             })
             .collect::<Vec<_>>();
         page.groups(header_group(notes)).groups(groups)
-    }
-
-    /// Jump destinations for `category`: settings outside a section
-    /// first, then each section under its heading, in the order the schema
-    /// first names it.
-    fn category_groups(
-        &self,
-        category: &ConfigCategory,
-        shown: Vec<&SettingSpec>,
-        settings: &AgentSettings,
-        machine: &MachineId,
-        window: &Window,
-        cx: &App,
-    ) -> Vec<Section> {
-        let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
-        for spec in shown {
-            let section = spec.section.as_deref();
-            match sections.iter_mut().find(|(name, _)| *name == section) {
-                Some((_, specs)) => specs.push(spec),
-                None => sections.push((section, vec![spec])),
-            }
-        }
-        sections
-            .into_iter()
-            .filter(|(_, specs)| !specs.is_empty())
-            .map(|(section, specs)| {
-                let title = match section {
-                    Some(name) => format!("{} · {name}", category.label),
-                    None => category.label.clone(),
-                };
-                Section::named(title.clone()).items(specs.into_iter().filter_map(|spec| {
-                    let setting = SettingRef {
-                        settings: self.rho.settings.clone(),
-                        machine: machine.clone(),
-                        key: spec.key.clone(),
-                    };
-                    let item = self.setting_item(spec, settings, setting, window, cx)?;
-                    Some(item.keywords([title.clone(), spec.help.clone(), spec.key.to_string()]))
-                }))
-            })
-            .collect()
     }
 
     /// Asks before resetting `setting`, called `label`. Kit's reset button
@@ -500,50 +509,83 @@ impl SettingsView {
         cx.defer_in(window, |this, window, cx| {
             let (labels, settings): (Vec<_>, Vec<_>) =
                 std::mem::take(&mut this.rho.resetting).into_iter().unzip();
+            // Where machines sync: which ones this is about.
+            let shared = this.rho.shared.read(cx);
+            let on = match settings.first().map(|setting| &setting.scope) {
+                Some(Scope::All) => " on all machines".to_owned(),
+                Some(scope @ Scope::One(machine)) => shared
+                    .settings(scope)
+                    .and_then(|_| shared.machine(machine))
+                    .map_or_else(String::new, |machine| format!(" on {}", machine.name)),
+                None => String::new(),
+            };
             let (title, go) = match labels.as_slice() {
-                [label] => (format!("Reset {label}?"), "goes back to its default"),
+                [label] => (format!("Reset {label}{on}?"), "goes back to its default"),
                 labels => (
-                    format!("Reset {} settings?", labels.len()),
+                    format!("Reset {} settings{on}?", labels.len()),
                     "go back to their defaults",
                 ),
             };
+            let mut consequence = format!("{} {go}.", listed(&labels));
+            // What a default lets agents do there is part of the question.
+            let mut extras = Extras::default();
+            for setting in &settings {
+                let (lines, warning) = reset_lines(setting, cx);
+                extras.warning = extras.warning.or(warning.map(Into::into));
+                for line in lines {
+                    consequence.push('\n');
+                    consequence.push_str(&line);
+                }
+            }
+            let for_all = settings
+                .iter()
+                .filter(|setting| setting.scope == Scope::All);
+            let for_all: Vec<SettingKey> = for_all.map(|setting| setting.key.clone()).collect();
+            for later in this.rho.shared.read(cx).resets_later(&for_all) {
+                consequence.push('\n');
+                consequence.push_str(&later_words(&later));
+            }
+            let resets: Vec<_> = settings.iter().map(|setting| setting.reset(cx)).collect();
             let view = cx.weak_entity();
             Confirmation {
                 icon: Lucide::Undo2,
                 stakes: Stakes::Loss,
                 title: title.into(),
-                consequence: format!("{} {go}.", listed(&labels)).into(),
+                consequence: consequence.into(),
                 confirm: "Reset".into(),
             }
-            .ask(window, cx, move |window, cx| {
-                for setting in &settings {
-                    setting.reset(cx);
+            .ask_with(extras, window, cx, move |window, cx| {
+                for reset in resets {
+                    reset(cx);
                 }
                 let _ = view.update(cx, |this, cx| {
-                    let reset = |key: &SettingKey| settings.iter().any(|it| it.key == *key);
-                    this.show_saved(&this.machine(cx), reset, window, cx);
+                    let reset = |(scope, key): &(Scope, SettingKey)| {
+                        settings
+                            .iter()
+                            .any(|it| it.scope == *scope && it.key == *key)
+                    };
+                    this.show_saved(reset, window, cx);
                 });
             });
         });
     }
 
-    /// Shows `machine`'s settings as they are in the text boxes of those
-    /// `which` picks, even in the one with the keyboard: it would write its
-    /// old text back as it loses it.
+    /// Shows the settings as they are in the text boxes of those `which`
+    /// picks, even in the one with the keyboard: it would write its old text
+    /// back as it loses it.
     fn show_saved(
         &mut self,
-        machine: &MachineId,
-        which: impl Fn(&SettingKey) -> bool,
+        which: impl Fn(&(Scope, SettingKey)) -> bool,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.rho.controls_for.as_ref() != Some(machine) {
+        let Some(scope) = self.rho.controls_for.clone() else {
             return;
-        }
-        for saved in text_settings(self.rho.settings.read(cx), machine) {
+        };
+        for saved in self.box_texts(&scope, cx) {
             let mut inputs = self.rho.inputs.iter_mut();
-            let input = inputs.find(|input| input.key == saved.key);
-            if let Some(input) = input.filter(|_| which(&saved.key)) {
+            let input = inputs.find(|input| input.at == saved.at);
+            if let Some(input) = input.filter(|_| which(&saved.at)) {
                 input.show(saved, window, cx);
             }
         }
@@ -557,16 +599,17 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let at = (setting.scope.clone(), setting.key.clone());
         let mut inputs = self.rho.inputs.iter();
         let number = inputs
-            .find(|input| input.key == setting.key)
+            .find(|input| input.at == at)
             .and_then(|input| input.number);
         let value = match number {
             Some(number) if setting.has_no_cap(cx) => SettingValue::Integer(number),
             _ => no_cap(),
         };
         setting.set(value, cx);
-        self.show_saved(&setting.machine, |key| *key == setting.key, window, cx);
+        self.show_saved(|shown| *shown == at, window, cx);
     }
 
     /// Whether the user's file sets `setting`, called `label`, and what
@@ -603,19 +646,11 @@ impl SettingsView {
     ) -> Option<SettingItem> {
         let (is_set, reset) = self.resets(&spec.label, &setting);
         let said = setting.clone();
-        let (control, axis) = self.control(spec, settings, setting, window, cx)?;
+        let (control, axis) =
+            self.control(spec, settings, setting, Place::row(spec), window, cx)?;
         let problem_id = SharedString::from(format!("setting-{}-problem", spec.key));
         let field = SettingField::render(move |options, window, cx| {
-            let problem = said.problem(cx).map(|why| {
-                div()
-                    .id(problem_id.clone())
-                    .test_support()
-                    .aria_label(why.clone())
-                    .max_w(rems(CONTROL_REMS))
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(why)
-            });
+            let problem = problem_text(&said, problem_id.clone(), CONTROL_REMS, cx);
             v_flex()
                 .gap(space::PART)
                 // A switch stays at the end, over a wider note, or in a narrow
@@ -641,13 +676,44 @@ impl SettingsView {
         spec: &SettingSpec,
         settings: &AgentSettings,
         setting: SettingRef,
+        place: Place,
         window: &Window,
         cx: &App,
     ) -> Option<(Control, Axis)> {
         let mut axis = Axis::Horizontal;
-        let id = SharedString::from(format!("setting-{}", spec.key));
-        let label = SharedString::from(spec.label.clone());
+        let Place {
+            id,
+            name: label,
+            column,
+        } = place;
+        let width = rems(column.unwrap_or(CONTROL_REMS));
+        let separate = setting.lacks_one_value(cx);
+        let look = choices::Look {
+            width: column,
+            unset: if separate {
+                shared_rows::SEPARATE
+            } else {
+                "Not set"
+            },
+        };
         let control: Control = match &spec.kind {
+            // A switch is on or off, which machines that differ aren't.
+            SettingKind::Bool if separate => {
+                let items = ["On", "Off"].map(|name| choices::Choice {
+                    value: name.into(),
+                    label: name.into(),
+                });
+                let scope = setting.scope.clone();
+                Box::new(choices::control(
+                    id,
+                    label,
+                    &scope,
+                    items.into(),
+                    Some((SharedString::default(), choices::Layout::Search)),
+                    look,
+                    move |value, _, cx| setting.set(SettingValue::Bool(value == "On"), cx),
+                ))
+            }
             SettingKind::Bool => Box::new(move |options, _, cx| {
                 let on = matches!(setting.value(cx), Some(SettingValue::Bool(true)));
                 let setting = setting.clone();
@@ -659,72 +725,52 @@ impl SettingsView {
                     .into_any_element()
             }),
             SettingKind::Choice { choices } => {
-                let current = match settings.value(&spec.key) {
-                    Some(SettingValue::Text(value)) => value.clone().into(),
+                let current = match setting.value(cx) {
+                    Some(SettingValue::Text(value)) => value.into(),
                     _ => SharedString::default(),
                 };
-                let items: Vec<_> = choices
-                    .iter()
-                    .map(|choice| choices::Choice {
-                        value: choice.value.clone().into(),
-                        label: choice.label.clone().into(),
-                    })
-                    .collect();
-                let layout = choices::layout(&items, window, cx);
+                let items = choice_items(choices, setting.is_shared(cx).then_some(&current));
+                let layout = if separate || column.is_some() {
+                    choices::Layout::Search
+                } else {
+                    choices::layout(&items, window, cx)
+                };
                 if layout == choices::Layout::Stacked {
                     axis = Axis::Vertical;
                 }
                 Box::new(choices::control(
                     id,
                     label,
-                    &setting.machine.clone(),
+                    &setting.scope.clone(),
                     items,
                     Some((current, layout)),
+                    look,
                     move |value, _, cx| setting.set(SettingValue::Text(value.to_string()), cx),
                 ))
             }
             SettingKind::Integer { unit, .. } => {
-                self.number_control(spec, *unit, settings, setting)?
+                let place = Place {
+                    id,
+                    name: label,
+                    column,
+                };
+                self.number_control(spec, *unit, settings, setting, place)?
             }
             SettingKind::Text => {
-                let state = self.input_for(&spec.key)?;
+                let state = self.input_for(&setting)?;
                 Box::new(move |options, _, _| {
                     let input = Input::new(&state)
                         .aria_label(label.clone())
                         .with_size(options.size())
-                        .w(rems(CONTROL_REMS))
+                        .w(width)
                         .max_w_full();
                     let setting = setting.clone();
                     reverting(&state, move |cx| setting.give_up(cx), input).into_any_element()
                 })
             }
             SettingKind::Model { .. } => {
-                match self.model_picker_for(&spec.key) {
-                    Some(state) => Box::new(move |options, window, _| {
-                        Select::new(&state)
-                            .id(id.clone())
-                            .with_size(options.size())
-                            .accessibility_label(label.clone())
-                            .placeholder("Not set")
-                            .w(rems(CONTROL_REMS))
-                            .max_w_full()
-                            .menu_width(menu_width(20., window))
-                            .into_any_element()
-                    }),
-                    // A daemon that can't list the models: the model only
-                    // shows here.
-                    None => Box::new(move |_, _, cx| {
-                        div()
-                            .id(id.clone())
-                            .test_support()
-                            .w(rems(CONTROL_REMS))
-                            .max_w_full()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(model_name(setting.value(cx).as_ref()))
-                            .into_any_element()
-                    }),
-                }
+                let state = self.model_picker_for(&setting);
+                model_control(state, (id, label), setting, look)
             }
             _ => return None,
         };
@@ -739,10 +785,12 @@ impl SettingsView {
         unit: Option<IntegerUnit>,
         settings: &AgentSettings,
         setting: SettingRef,
+        place: Place,
     ) -> Option<Control> {
-        let id = SharedString::from(format!("setting-{}-no-cap", spec.key));
-        let label = SharedString::from(spec.label.clone());
-        let state = self.input_for(&spec.key)?;
+        let id = SharedString::from(format!("{}-no-cap", place.id));
+        let label = place.name;
+        let column = place.column;
+        let state = self.input_for(&setting)?;
         let unit = unit.and_then(unit_label);
         let takes_no_cap = settings.takes_no_cap(&spec.key);
         let view = self.rho.view.clone();
@@ -752,6 +800,7 @@ impl SettingsView {
                 .accessibility_label(label.clone())
                 .with_size(options.size())
                 .disabled(uncapped)
+                .placeholder(setting.unset(cx))
                 .w_full();
             let input = match unit {
                 Some(unit) => input.suffix(unit),
@@ -776,25 +825,97 @@ impl SettingsView {
                         });
                     })
             });
-            h_flex()
-                .w(rems(CONTROL_REMS))
-                .max_w_full()
-                .gap(space::GROUP)
-                .child(field.flex_1().min_w_0())
-                .children(no_cap)
-                .into_any_element()
+            match column {
+                Some(width) => v_flex()
+                    .w(rems(width))
+                    .gap(space::PART)
+                    .child(field.w_full())
+                    .children(no_cap)
+                    .into_any_element(),
+                None => h_flex()
+                    .w(rems(CONTROL_REMS))
+                    .max_w_full()
+                    .gap(space::GROUP)
+                    .child(field.flex_1().min_w_0())
+                    .children(no_cap)
+                    .into_any_element(),
+            }
         }))
     }
 
-    /// The text box of setting `key`, once [`Self::sync_rho_controls`]
+    /// The text box of `setting`, once [`Self::sync_rho_controls`]
     /// made it.
-    fn input_for(&self, key: &SettingKey) -> Option<Entity<InputState>> {
+    fn input_for(&self, setting: &SettingRef) -> Option<Entity<InputState>> {
         self.rho
             .inputs
             .iter()
-            .find(|input| input.key == *key)
+            .find(|input| input.at.0 == setting.scope && input.at.1 == setting.key)
             .map(|input| input.state.clone())
     }
+}
+
+/// Every setting of `settings`, in the daemon's order.
+fn specs(settings: &AgentSettings) -> impl Iterator<Item = &SettingSpec> {
+    settings
+        .categories()
+        .iter()
+        .flat_map(|category| settings.settings(&category.id))
+}
+
+/// Jump destinations for `category`: the settings `shown` outside a section
+/// first, then each section under its heading, in the order the schema first
+/// names it. `item` draws one, if this app can, given its heading, which
+/// the search finds it by too ([`keywords`]).
+fn category_sections(
+    category: &ConfigCategory,
+    shown: Vec<&SettingSpec>,
+    item: impl Fn(&SettingSpec, &str) -> Option<SettingItem>,
+) -> Vec<Section> {
+    let mut sections: Vec<(Option<&str>, Vec<&SettingSpec>)> = vec![(None, Vec::new())];
+    for spec in shown {
+        let section = spec.section.as_deref();
+        match sections.iter_mut().find(|(name, _)| *name == section) {
+            Some((_, specs)) => specs.push(spec),
+            None => sections.push((section, vec![spec])),
+        }
+    }
+    sections
+        .into_iter()
+        .filter(|(_, specs)| !specs.is_empty())
+        .map(|(section, specs)| {
+            let title = match section {
+                Some(name) => format!("{} · {name}", category.label),
+                None => category.label.clone(),
+            };
+            let items = specs.into_iter().filter_map(|spec| item(spec, &title));
+            Section::named(title.clone()).items(items.collect::<Vec<_>>())
+        })
+        .collect()
+}
+
+/// What the search finds `spec`, under `heading`, by besides its label.
+fn keywords(spec: &SettingSpec, heading: &str) -> [String; 3] {
+    [heading.to_owned(), spec.help.clone(), spec.key.to_string()]
+}
+
+/// Why the last change to `setting` didn't land as made, as element `id`,
+/// under its control of `width` rems.
+fn problem_text(
+    setting: &SettingRef,
+    id: SharedString,
+    width: f32,
+    cx: &App,
+) -> Option<AnyElement> {
+    let why = setting.problem(cx)?.why.clone();
+    let text = div()
+        .id(id)
+        .test_support()
+        .aria_label(why.clone())
+        .max_w(rems(width))
+        .text_xs()
+        .text_color(cx.theme().danger)
+        .child(why);
+    Some(text.into_any_element())
 }
 
 fn setting_description(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
@@ -841,16 +962,18 @@ fn rho_page() -> Destination {
     Destination::new("Rho", brand::mark())
 }
 
-/// Whether this app has a control for settings of `kind`.
-fn has_control(kind: &SettingKind) -> bool {
-    matches!(
-        kind,
+/// Whether the Rho page has a control for `spec`. One changed another way
+/// has its place elsewhere.
+fn has_control(spec: &SettingSpec) -> bool {
+    let is_known = matches!(
+        spec.kind,
         SettingKind::Bool
             | SettingKind::Choice { .. }
             | SettingKind::Integer { .. }
             | SettingKind::Text
             | SettingKind::Model { .. }
-    )
+    );
+    is_known && !spec.read_only
 }
 
 /// Notices above the machine’s settings, when present.
@@ -878,6 +1001,31 @@ fn header_group(notes: Vec<Note>) -> Option<Section> {
     })))
 }
 
+/// The choices of a setting, whose value `shared` is if machines share it. A newer Rho
+/// may share one this one doesn't list. It is on screen all the same: what is
+/// approved beside it counts on that.
+fn choice_items(choices: &[SettingChoice], shared: Option<&SharedString>) -> Vec<choices::Choice> {
+    let known = choices.iter().map(|choice| choices::Choice {
+        value: choice.value.clone().into(),
+        label: choice.label.clone().into(),
+    });
+    let mut items: Vec<_> = known.collect();
+    if let Some(shared) = shared.filter(|shared| !shared.is_empty()) {
+        if !items.iter().any(|item| item.value == *shared) {
+            items.push(choices::Choice {
+                value: shared.clone(),
+                label: plain(shared).into(),
+            });
+        }
+    }
+    items
+}
+
+fn models_failed(why: &str) -> Note {
+    let why = plain(why);
+    Note::Warning(format!("Couldn't list the models Rho runs: {why}"))
+}
+
 /// Why the file's value of `spec` isn't used, if it isn't.
 fn file_problem(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> {
     let problems: Vec<&str> = settings
@@ -889,137 +1037,47 @@ fn file_problem(spec: &SettingSpec, settings: &AgentSettings) -> Option<String> 
     (!problems.is_empty()).then(|| format!("The file's value isn't used: {}", problems.join("; ")))
 }
 
-/// A model setting's value as rho names it.
-fn model_name(value: Option<&SettingValue>) -> SharedString {
+/// The control of a model setting: `picker`, or the model alone from a
+/// daemon that can't list them.
+fn model_control(
+    picker: Option<ModelSelect>,
+    (id, label): (SharedString, SharedString),
+    setting: SettingRef,
+    look: choices::Look,
+) -> Control {
+    let width = rems(look.width.unwrap_or(CONTROL_REMS));
+    match picker {
+        Some(state) => Box::new(move |options, window, _| {
+            Select::new(&state)
+                .id(id.clone())
+                .with_size(options.size())
+                .accessibility_label(label.clone())
+                .placeholder(look.unset)
+                .w(width)
+                .max_w_full()
+                .menu_width(menu_width(20., window))
+                .into_any_element()
+        }),
+        None => Box::new(move |_, _, cx| {
+            div()
+                .id(id.clone())
+                .test_support()
+                .w(width)
+                .max_w_full()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(model_name(setting.value(cx).as_ref(), look.unset))
+                .into_any_element()
+        }),
+    }
+}
+
+/// A model setting's value as rho names it, or `unset`.
+fn model_name(value: Option<&SettingValue>, unset: &'static str) -> SharedString {
     match value {
-        Some(SettingValue::Model(model)) => selection_name(model).into(),
-        Some(SettingValue::Text(text)) => text.clone().into(),
-        _ => "Not set".into(),
-    }
-}
-
-/// What a text or number setting's box shows for `value`.
-fn value_text(value: Option<&SettingValue>) -> SharedString {
-    match value {
-        Some(SettingValue::Integer(number)) => number.to_string().into(),
-        Some(SettingValue::Text(text)) => text.clone().into(),
-        _ => SharedString::default(),
-    }
-}
-
-/// `machine`'s text and number settings, each with what its box shows. None
-/// while they aren't read.
-fn text_settings(rho: &RhoSettings, machine: &MachineId) -> Vec<BoxText> {
-    let Some(Loaded::Ready(settings)) = rho.loaded(machine) else {
-        return Vec::new();
-    };
-    settings
-        .categories()
-        .iter()
-        .flat_map(|category| settings.settings(&category.id))
-        .filter_map(|spec| {
-            let kind = match &spec.kind {
-                SettingKind::Integer { min, max, .. } => TextKind::Integer {
-                    min: *min,
-                    max: *max,
-                },
-                SettingKind::Text => TextKind::Text,
-                _ => return None,
-            };
-            let uncapped = settings.has_no_cap(&spec.key);
-            let text = match (kind, &spec.default) {
-                (TextKind::Integer { .. }, Some(SettingValue::Integer(number))) if uncapped => {
-                    number.to_string().into()
-                }
-                (TextKind::Integer { min, .. }, _) if uncapped => min.to_string().into(),
-                _ => rho
-                    .problem(machine, &spec.key)
-                    // Turning the cap off isn't typed in the box.
-                    .filter(|problem| {
-                        let off = SettingChange::Set {
-                            key: spec.key.clone(),
-                            value: no_cap(),
-                        };
-                        !settings.takes_no_cap(&spec.key) || problem.unsaved() != Some(&off)
-                    })
-                    .and_then(Problem::typed)
-                    .unwrap_or_else(|| value_text(settings.value(&spec.key))),
-            };
-            Some(BoxText {
-                key: spec.key.clone(),
-                kind,
-                text,
-                no_cap: uncapped,
-            })
-        })
-        .collect()
-}
-
-/// What typing in a setting's box does.
-enum Typed {
-    /// The setting takes it: the change that makes, if any, and for a
-    /// number clamped to the setting's bounds, what it became and why.
-    Takes {
-        change: Option<SettingChange>,
-        clamped: Option<(SettingValue, String)>,
-    },
-    /// The setting doesn't take it, and why.
-    Refused(String),
-}
-
-/// What typing `text` in setting `key`'s box does. Empty resets the
-/// setting. The change that is `unsaved`, if any, is made again though the
-/// settings may still show it.
-fn typed_change(
-    settings: &AgentSettings,
-    key: &SettingKey,
-    text: &str,
-    unsaved: Option<&SettingChange>,
-) -> Typed {
-    let takes = |change| Typed::Takes {
-        change,
-        clamped: None,
-    };
-    let Some(spec) = settings.spec(key) else {
-        return takes(None);
-    };
-    // Its box is off, but may still have the keyboard.
-    if settings.has_no_cap(key) {
-        return takes(None);
-    }
-    if text.is_empty() {
-        let reset = SettingChange::Reset { key: key.clone() };
-        return takes((settings.is_set(key) || unsaved == Some(&reset)).then_some(reset));
-    }
-    let (value, clamped) = match &spec.kind {
-        SettingKind::Integer { min, max, .. } => {
-            let bounds = match max {
-                Some(max) => format!("from {min} to {max}"),
-                None => format!("of at least {min}"),
-            };
-            // Signed, as a negative number is clamped to the bounds too.
-            let Ok(number) = text.parse::<i128>() else {
-                return Typed::Refused(format!("Not saved: takes a whole number {bounds}."));
-            };
-            let bounded = number
-                .max((*min).into())
-                .min(max.unwrap_or(u64::MAX).into());
-            let kept = u64::try_from(bounded).unwrap_or(*min);
-            let clamped = (bounded != number).then(|| {
-                let why = format!("Takes a number {bounds}, so {number} became {kept}.");
-                (SettingValue::Integer(kept), why)
-            });
-            (SettingValue::Integer(kept), clamped)
-        }
-        SettingKind::Text => (SettingValue::Text(text.to_owned()), None),
-        _ => return takes(None),
-    };
-    let held = settings.value(key) == Some(&value);
-    let key = key.clone();
-    let set = SettingChange::Set { key, value };
-    Typed::Takes {
-        change: (!held || unsaved == Some(&set)).then_some(set),
-        clamped,
+        Some(SettingValue::Model(model)) => plain(&selection_name(model)).into(),
+        Some(SettingValue::Text(text)) => plain(text).into(),
+        _ => unset.into(),
     }
 }
 

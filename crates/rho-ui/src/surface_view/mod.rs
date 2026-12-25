@@ -10,6 +10,7 @@
 //! ([`SurfacePanel::show`]), so checks and bindings follow each edit.
 
 mod answers;
+mod choice_button;
 mod collapsible;
 mod controls;
 mod fields;
@@ -127,7 +128,7 @@ pub(crate) struct SurfacePanel {
     /// Why the app could not show some of the surface's messages.
     refused: Vec<String>,
     call: Option<String>,
-    buttons: HashMap<Target, Rc<answers::Button>>,
+    controls: HashMap<Target, Rc<answers::Control>>,
     pointer: Rc<pointer::PointerIntent>,
     dialogs: HashMap<Target, (gpui_kit::component::dialog::DialogId, SharedString)>,
     /// The controls of its text and date fields.
@@ -160,7 +161,7 @@ impl SurfacePanel {
             stale: None,
             refused: Vec::new(),
             call: None,
-            buttons: HashMap::new(),
+            controls: HashMap::new(),
             dialogs: HashMap::new(),
             pointer,
             fields: HashMap::new(),
@@ -236,7 +237,7 @@ impl SurfacePanel {
         self.pictures.keep(&images, cx);
         let previous = std::mem::replace(&mut self.tree, tree);
         self.sync_dialogs(call, window, cx);
-        self.sync_buttons(call, window, cx);
+        self.sync_controls(call, window, cx);
         cx.notify();
         previous
     }

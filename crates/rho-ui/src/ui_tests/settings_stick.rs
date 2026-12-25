@@ -295,7 +295,7 @@ fn find_shell_settings(ui: &mut Harness) {
 }
 
 /// Closes Settings with one Escape.
-fn close_settings(ui: &mut Harness) {
+pub(super) fn close_settings(ui: &mut Harness) {
     ui.act(|window, cx| window.press("escape", cx));
     ui.settle();
     ui.wait_until("Settings closed", |window, _, _| {

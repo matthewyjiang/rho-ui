@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ToggleGroup;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     collapsible::Collapsible,
@@ -10,13 +11,18 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, rems, AnyElement, App, Context, Div, FocusHandle, IntoElement, Length,
-    ParentElement as _, Pixels, Rems, Styled as _, Window,
+    div, relative, rems, AnyElement, App, Context, Div, FocusHandle, InteractiveElement as _,
+    IntoElement, Length, ParentElement as _, Pixels, Rems, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
-use rho_ui_core::surface::{Child, Collapsible as Details, Node, SurfaceTree, Target};
+use rho_ui_core::surface::{
+    Child, ChoiceStyle, Choices, Collapsible as Details, Node, SurfaceTree, Target,
+};
 
 use super::{
+    choice_button::{name_or, Mark},
     emit, icons,
+    inputs::Checks,
     render::{button_width, Canvas, Fit},
     title::Title,
     Part, SurfaceEvent, SurfacePanel, SURFACE_WIDTH,
@@ -60,17 +66,49 @@ impl Block {
     }
 }
 
-/// How wide `actions` are side by side, each as wide as the widest.
+/// How wide `actions` are side by side, each place as wide as the widest.
 fn needed(actions: &[Child], window: &Window, cx: &App) -> Pixels {
     let widest = (actions.iter())
         .map(|action| width(&action.node, window, cx))
         .max()
         .unwrap_or_default();
-    let gaps = space::PART.to_pixels(window.rem_size()) * actions.len().saturating_sub(1);
-    widest * actions.len() + gaps
+    let places = actions.iter().map(|action| places(&action.node)).sum();
+    side_by_side(widest, places, window)
 }
 
-/// How wide `action` is where nothing holds it in.
+fn side_by_side(width: Pixels, places: usize, window: &Window) -> Pixels {
+    let gaps = space::PART.to_pixels(window.rem_size()) * places.saturating_sub(1);
+    width * places + gaps
+}
+
+/// `node` as a picker whose options stand among the buttons, each like one of
+/// them. A list, or a picker that says something itself, stands alone.
+fn chips(node: &Node) -> Option<&Choices> {
+    match node {
+        Node::Choices(choices) => {
+            (matches!(choices.style, ChoiceStyle::OneChip | ChoiceStyle::Chips)
+                && choices.input.label.is_empty()
+                && !choices.options.is_empty())
+            .then_some(choices)
+        }
+        _ => None,
+    }
+}
+
+/// How many buttons' places `action` takes.
+fn places(action: &Node) -> usize {
+    chips(action).map_or(1, |choices| choices.options.len())
+}
+
+fn widest_option(choices: &Choices, window: &Window) -> Pixels {
+    (choices.options.iter())
+        .map(|option| Mark::Dot.width(&option.label, window))
+        .max()
+        .unwrap_or_default()
+}
+
+/// How wide `action`, or the widest option of a picker, is where nothing
+/// holds it in.
 fn width(action: &Node, window: &Window, cx: &App) -> Pixels {
     match action {
         Node::Button(button) => button_width(&button.label, window),
@@ -80,6 +118,8 @@ fn width(action: &Node, window: &Window, cx: &App) -> Pixels {
             let mono = &cx.theme().mono_font_family;
             Title::parse(&text.text).width(rems(0.875), mono, window)
         }
+        Node::CheckBox(checkbox) => Mark::Square.width(&checkbox.input.label, window),
+        Node::Choices(choices) if chips(action).is_some() => widest_option(choices, window),
         // It can't be told, so it gets a line of its own.
         _ => SURFACE_WIDTH.to_pixels(window.rem_size()),
     }
@@ -241,16 +281,11 @@ impl SurfacePanel {
             )
             .when(!details.actions.is_empty(), |row| {
                 let actions = details.actions.iter().map(|action| {
-                    let control = match &action.node {
-                        Node::Button(button) => {
-                            self.render_button(button, canvas.panel, Fit::Share, cx)
-                        }
-                        Node::Modal(modal) => {
-                            self.render_modal(modal, canvas.panel, Fit::Share, cx)
-                        }
-                        node => self.render_node(node, canvas, cx),
-                    };
-                    share(needed).text_center().child(control)
+                    let share = share(needed).text_center();
+                    match chips(&action.node) {
+                        Some(choices) => self.render_picker(share, choices, details, canvas, cx),
+                        None => share.child(self.render_action(&action.node, details, canvas, cx)),
+                    }
                 });
                 let line = h_flex()
                     .gap(space::PART)
@@ -270,6 +305,18 @@ impl SurfacePanel {
             .gap(space::PART)
             .open(section.open)
             .child(line)
+            .children(details.actions.iter().filter_map(|action| {
+                let messages = match &action.node {
+                    Node::CheckBox(checkbox) => {
+                        self.messages(&checkbox.input, None, Checks::Show, cx)
+                    }
+                    node => chips(node).and_then(|choices| {
+                        let checks = self.choice_checks(choices);
+                        self.messages(&choices.input, None, checks, cx)
+                    }),
+                };
+                Some(messages?.pl(indent(details.icon.as_deref())))
+            }))
             .when(section.open, |group| {
                 group.when_some(details.content.as_deref(), |group, body| {
                     let indent = indent(details.icon.as_deref());
@@ -277,6 +324,65 @@ impl SurfacePanel {
                 })
             })
             .into_any_element()
+    }
+
+    /// One of the section's actions as wide as its share.
+    fn render_action(
+        &self,
+        action: &Node,
+        details: &Details,
+        canvas: &Canvas<'_>,
+        cx: &App,
+    ) -> AnyElement {
+        let panel = canvas.panel;
+        match action {
+            Node::Button(button) => self.render_button(button, panel, Fit::Share, cx),
+            Node::Modal(modal) => self.render_modal(modal, panel, Fit::Share, cx),
+            Node::CheckBox(checkbox) => {
+                let title = &self.sections[&details.target].title.text;
+                self.render_checkbox_button(checkbox, title, panel, cx)
+            }
+            // Its labels stand beside its controls, not in the middle.
+            Node::Choices(_) | Node::Field(_) | Node::Slider(_) => div()
+                .text_left()
+                .child(self.render_node(action, canvas, cx))
+                .into_any_element(),
+            node => self.render_node(node, canvas, cx),
+        }
+    }
+
+    /// The picker `choices` in its `share`, with a share for each option.
+    ///
+    /// A picker beside other actions takes the room of as many of them as it
+    /// has options, and of the gaps between those. The padding asks for the
+    /// gaps, and the options' margin takes them back.
+    fn render_picker(
+        &self,
+        share_of_row: Div,
+        choices: &Choices,
+        details: &Details,
+        canvas: &Canvas<'_>,
+        cx: &App,
+    ) -> Div {
+        let (input, count) = (&choices.input, choices.options.len());
+        let needed = side_by_side(widest_option(choices, canvas.window), count, canvas.window);
+        let count = f32::from(u16::try_from(count).unwrap_or(u16::MAX));
+        let gaps = rems(space::PART.0 * (count - 1.));
+        let title = &self.sections[&details.target].title.text;
+        let options = self.render_option_buttons(choices, canvas.panel, cx);
+        let group = ToggleGroup::new(self.id(Part::Control(&input.target)))
+            .aria_label(name_or(input, title))
+            .flex()
+            .flex_wrap()
+            .gap(space::PART)
+            .children(options.map(|option| share(needed).child(option)));
+        // Not the share itself: its padding reaches far over what stands
+        // before it, and a press there would focus the picker.
+        let group = div()
+            .mr(rems(-gaps.0))
+            .track_focus(self.choice_focus(&input.target))
+            .child(group);
+        share_of_row.flex_grow(count).pr(gaps).child(group)
     }
 
     /// The button that is the section's title.

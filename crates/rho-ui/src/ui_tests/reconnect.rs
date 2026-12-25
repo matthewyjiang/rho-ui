@@ -9,7 +9,7 @@ use super::live_line::{is_seen, long, wheel};
 use super::*;
 use crate::machines::{MachineId, MachineStatus, RemoteMachine};
 use rho_ui_core::{
-    fake_daemon::{Answers, StreamPart},
+    fake_daemon::{Answers, Pose, StreamPart},
     fake_sshd::FakeSshd,
     REDIAL_WAIT,
 };
@@ -122,6 +122,8 @@ fn a_moments_drop_changes_nothing_on_screen() {
     // Its agent watches the pull request, as its row says while it is
     // active.
     keep(&remote, &["old"]);
+    // Another's turn moves it to Working.
+    remote.pose("s1", Pose::Working);
     remote.edit_pull_requests(&old, |set| {
         let pr = branch_pr(set).clone();
         let origin = PullRequestLinkOrigin::Agent;
@@ -136,6 +138,9 @@ fn a_moments_drop_changes_nothing_on_screen() {
             .iter()
             .all(|mark| labels.iter().any(|label| label == mark))
     });
+    ui.wait_for_label("session-box-s1-status", "Working");
+    ui.cx.advance_clock(Duration::from_secs(21));
+    ui.wait_for_label("toggle-working", "Working · 1");
     ui.settle();
     let before = on_screen(&mut ui);
     let unchanged = |ui: &mut Harness, when: &str| {

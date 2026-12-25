@@ -62,9 +62,10 @@ const WASM_TARGET: &str = "wasm32-unknown-unknown";
 /// v3.5.1, with the icons shell prompts draw), both OFL: the default UI
 /// and code fonts (`settings.rs`), in the styles rho-ui draws, as the page
 /// loads them (`web.rs`). A browser has no fonts GPUI can read.
-const FONTS: [(&str, &str); 8] = [
+const FONTS: [(&str, &str); 9] = [
     (NOTO, "f3961a9cde016d41a4879aecda1474d3a36d6bf54fa0e4643de029cc2248b0e8 NotoSans-Regular.ttf"),
     (NOTO, "87cb2d84472a7d66da659ee47b6cdb9552326e8c128245231f191b6ac72529d9 NotoSans-Bold.ttf"),
+    (NOTO, "220e74546aee1b9a17cd50025dd917a064d0224e653f562287446c2328e4160b NotoSans-Medium.ttf"),
     (NOTO, "678288f868807d4d64a6f3b51466871d117d915780381ce9d0ed4b3bcbd06d37 NotoSans-Italic.ttf"),
     (NOTO, "3d367743f371f28671d2764e911a53d7c20ec9b6aa8791d059e7090389fc52a5 NotoSans-BoldItalic.ttf"),
     (MONO, "1c680e8cde9fcf8b88a5605ce8d1fb94dd3fb15841f7ca7bf4c55664855e5611 JetBrainsMonoNerdFont-Regular.ttf"),

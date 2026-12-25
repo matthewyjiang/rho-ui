@@ -351,8 +351,22 @@ pub struct Button {
     /// Whether what pressing it sends can hold what the user entered. A
     /// Cancel's event usually holds none.
     pub sends_input: bool,
+    /// The places in the data model its event's context and message are
+    /// bound to.
+    pub(super) sends: Vec<Pointer>,
     /// Its checks that fail.
     pub failures: Vec<Failure>,
+}
+
+impl Button {
+    /// Whether its event carries `input`: it is bound to the input's place in
+    /// the data model, to one that holds it, or to a part of its value, as
+    /// `/store/0` is of a picker's.
+    pub fn carries(&self, input: &Input) -> bool {
+        (input.binding.as_ref()).is_some_and(|place| {
+            (self.sends.iter()).any(|sent| sent.is_prefix_of(place) || place.is_prefix_of(sent))
+        })
+    }
 }
 
 /// How a button looks.
@@ -450,6 +464,8 @@ pub struct Slider {
     pub input: Input,
     /// Its value, within its range.
     pub value: f64,
+    /// Whether it has a value at all: `value` is a number either way.
+    pub is_set: bool,
     /// Where it can be set.
     pub range: SliderRange,
 }

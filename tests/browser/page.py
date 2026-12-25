@@ -305,10 +305,15 @@ class Page:
             return
         self.tab.keyboard.press(keys.replace("Mod", "Meta" if self.mac else "Control"))
 
-    def scroll(self, box, down):
-        """Turns the wheel over the middle of `box`, by `down` pixels."""
+    def scroll(self, box, down=0, right=0):
+        """Turns the wheel over the middle of `box`, `down` and to the
+        `right` by so many pixels."""
         self.tab.mouse.move(*middle(box))
-        self.tab.mouse.wheel(0, down)
+        self.tab.mouse.wheel(right, down)
+
+    def resize(self, width, height):
+        self.tab.set_viewport_size({"width": width, "height": height})
+        self.wait(f"the page at {width} x {height}", lambda: self.find("page-and-sides", lambda e: e["box"][2:] == [width, height]))
 
     def picture(self, id):
         """The pixels of element `id`."""

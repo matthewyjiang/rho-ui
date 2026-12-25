@@ -34,6 +34,7 @@ mod keys;
 pub(crate) mod moves;
 mod older;
 mod outputs;
+mod reason;
 mod scroll;
 mod scrollbar;
 pub(crate) mod streaming;
@@ -85,9 +86,9 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription, Window,
 };
 use rho_ui_core::{
-    surface::SurfaceRef, ChildCall, Compaction, Entry, Handoff, HandoffState, ModelChoice,
-    ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent, TurnChange,
-    TurnClock, TurnInstant, TurnState, UserMessage,
+    surface::SurfaceRef, ChildCall, Compaction, CutShort, Entry, Handoff, HandoffState,
+    ModelChoice, ModelOptions, ModelRef, ProviderEntry, Row, SessionId, Timeline, ToolContent,
+    TurnChange, TurnClock, TurnInstant, TurnState, UserMessage,
 };
 
 use crate::design::{space, CONTENT_WIDTH, PROSE_WIDTH};
@@ -453,6 +454,8 @@ pub(crate) struct Transcript {
     leads: RefCell<HashMap<String, SharedString>>,
     /// Per turn: how its working shows once it finished.
     worked: Vec<Working>,
+    /// How the turn was cut short that the box over the composer is about.
+    boxed: Option<CutShort>,
     /// The running turn, and since when. A finished turn's time is the
     /// daemon's ([`Timeline::worked`]).
     clock: TurnClock,
@@ -536,7 +539,7 @@ impl Transcript {
         let scroll = Scroll::new(scroller.clone());
         let links = cx.new(|_| PathLinks::new(cwd.clone(), workspaces.clone()));
         Self {
-            videos: video::Source::new(cwd, workspaces, &links, cx),
+            videos: video::Source::new(cwd, workspaces, &links, scroll.clone(), cx),
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links,
             sessions: HashMap::new(),
@@ -556,6 +559,7 @@ impl Transcript {
             excerpts: RefCell::default(),
             leads: RefCell::default(),
             worked: Vec::new(),
+            boxed: None,
             clock: TurnClock::default(),
             followed_again: None,
             browsing: Browsing::default(),
@@ -1523,7 +1527,10 @@ impl Transcript {
                 row..row + 1
             }
             Action::Worked { turn } => {
-                if self.worked.get(turn)?.is_open() {
+                // Steps kept open as the turn failed don't say yet why.
+                let says_less = *self.worked.get(turn)? == Working::Kept
+                    && self.reason(turn, entries).is_some();
+                if self.is_unfolded(turn) && !says_less {
                     self.worked[turn] = Working::Folded;
                 } else {
                     self.open_working(turn);

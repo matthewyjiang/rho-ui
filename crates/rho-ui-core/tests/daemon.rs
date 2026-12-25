@@ -1475,6 +1475,8 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
         tui_job: TuiJob::Running,
         ..Script::default()
     });
+    let ran = Duration::from_secs(90);
+    fake.ran_for(TUI_SESSION, ran);
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
         let jobs = daemon.jobs().await.unwrap().active;
@@ -1484,7 +1486,6 @@ fn a_job_another_client_started_is_listed_attached_and_steered() {
         assert_eq!(job.session().as_str(), TUI_SESSION);
         assert_eq!(job.title(), Some("from the tui"));
         assert_eq!(job.activity(), JobActivity::Working);
-        let ran = Duration::from_secs(90);
         assert!(job.turn_elapsed() >= Some(ran), "{:?}", job.turn_elapsed());
 
         let mut session = Session::new(job.session().clone());

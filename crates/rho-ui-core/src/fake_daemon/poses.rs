@@ -4,6 +4,7 @@
 //! [`FakeDaemon::set_prompted_by`] and [`FakeDaemon::set_agent`].
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use rho_protocol::{
     ApprovalAsk, ApprovalSource, Ask, InputAsker, InputRequest, InputRequestId, JobState,
@@ -111,6 +112,35 @@ impl FakeDaemon {
             request: Box::new(request),
         });
         session.state(JobState::WaitingForInput);
+    }
+
+    /// Session `id` was last active, and its state last changed, `ago`: what
+    /// its row says of that stays the same however long a test takes.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`: the test has a bug.
+    pub fn active_ago(&self, id: &str, ago: Duration) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        session.updated_at = super::unix_now() - ago.as_secs();
+        if session.state_changed.is_some() {
+            session.state_changed = Some(session.updated_at);
+        }
+    }
+
+    /// Session `id`'s turn has run for `ran` by now.
+    ///
+    /// # Panics
+    ///
+    /// If the daemon has no session `id`, or no turn of it runs: the test
+    /// has a bug.
+    pub fn ran_for(&self, id: &str, ran: Duration) {
+        let mut state = self.service.lock();
+        let session = state.sessions.get_mut(id).expect("a session of the test's");
+        let turn = session.turn.as_mut().expect("a turn runs");
+        // No instant is from before the machine started, on Windows.
+        (turn.began, turn.ran) = (Instant::now(), ran);
     }
 
     /// Ends session `id`'s turn that `pose(Pose::Working)` started,

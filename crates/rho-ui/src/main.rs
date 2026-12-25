@@ -49,6 +49,8 @@ mod hang_point;
 mod held_menu;
 mod in_view;
 mod input_card;
+#[cfg(test)]
+mod key_watch;
 mod keys;
 mod kinetic;
 mod lightbox;
@@ -99,6 +101,7 @@ mod session_view;
 mod settings;
 mod settings_sync;
 mod settings_view;
+mod shared_changes;
 mod shared_setup;
 mod sidebar;
 mod sign_in;

@@ -412,7 +412,8 @@ fn video_on_a_bridge() {
     let bridge = FakeBridge::set_up(&remote, token);
     let id = MachineId::remote("studio");
     let keys = Keychain::memory();
-    keys.set(&id.token_account(), token).unwrap();
+    keys.keep_token(&id.token_account(&bridge.address()), token)
+        .unwrap();
     let mut settings = Settings::default();
     settings.machines = vec![RemoteMachine::bridge(id, bridge.address(), Vec::new())];
     let mut ui = Harness::open_with(
@@ -551,4 +552,47 @@ fn a_video_plays_from_the_keyboard() {
     ui.click("video-close");
     released(&mut ui);
     assert!(panel_focus::composer_focused(&mut ui));
+}
+
+/// A clip opened low in the view comes into view with its bar, but not if the
+/// user scrolls while it loads.
+#[test]
+fn a_video_comes_into_view_as_it_opens() {
+    let _turn = turn();
+    start_decoder();
+    let dir = tempfile::tempdir().unwrap();
+    let folder = rho_ui_core::platform::canonicalize(dir.path()).unwrap();
+    std::fs::write(folder.join("bars.mp4"), BARS).unwrap();
+    let lines = "A line.\n\n".repeat(60);
+    let reply = format!("{lines}{REPLY}\n\n{lines}");
+    let mut ui = replied("video-in-view", &folder, reply.trim_end());
+    let end = ui.bounds_of("transcript").bottom();
+    for scrolls in [false, true] {
+        // Scrolling up, it comes in at the top.
+        select_past_view::wheel_until(&mut ui, 50., |ui| {
+            let mut play = None;
+            ui.act(|w, _| play = w.try_find("video-play").map(|play| play.bounds().origin));
+            play.filter(|play| play.y > end - px(150.))
+        });
+        ui.click("video-play");
+        if scrolls {
+            select_past_view::wheel(&mut ui, 10.);
+        }
+        wait_playback(&mut ui);
+        if unavailable(&mut ui) {
+            return;
+        }
+        ui.settle();
+        ui.shot(if scrolls { "left" } else { "shown" });
+        ui.act(|w, _| {
+            let bar = w.find("video-bar");
+            let whole = bar.visible() && bar.bounds().bottom() <= end;
+            assert_eq!(whole, !scrolls, "{:?} in a view to {end:?}", bar.bounds());
+            assert!(is_visible(w, "video-frame"));
+        });
+        // Out of view the button takes no click.
+        select_past_view::wheel(&mut ui, -400.);
+        ui.click("video-close");
+        released(&mut ui);
+    }
 }

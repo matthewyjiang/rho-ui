@@ -8,7 +8,7 @@ use gpui_kit::{App, Context, EntityId, ScrollStrategy, Task, Window};
 use super::{SidebarEvent, SidebarView};
 use crate::machines::SessionKey;
 use crate::row_keys::RowKey;
-use crate::session_list::{shelf::Shelf, Fold, Item, Section};
+use crate::session_list::{Fold, Item, Part, Section};
 
 /// How long the pointer or the keyboard is at a row before its card shows,
 /// so that going through the list shows none: Kit's own wait for a card
@@ -34,16 +34,16 @@ pub(super) enum RowId {
     Session(SessionKey),
     /// The header that folds a section.
     Section(Section),
-    /// A shelf's header.
-    Shelf(Shelf),
-    /// Show more, under a shelf.
-    More(Shelf),
+    /// A part's header.
+    Part(Part),
+    /// Show more, under a part.
+    More(Part),
 }
 
 impl SidebarView {
     /// `item`'s row, but for a header with nothing to fold, as every one is
     /// while a search holds them open.
-    fn row_id(&self, item: Item) -> Option<RowId> {
+    pub(super) fn row_id(&self, item: Item) -> Option<RowId> {
         let folds = |fold| fold != Fold::Showing;
         match item {
             Item::Draft(ix) => Some(RowId::Draft(self.list.draft_at(ix).id)),
@@ -51,9 +51,7 @@ impl SidebarView {
                 Some(RowId::Session(self.list.row_at(ix).id.clone()))
             }
             Item::Section(line) => folds(line.fold).then_some(RowId::Section(line.section)),
-            Item::Header(which) => {
-                folds(self.list.shelf_fold(which)).then_some(RowId::Shelf(which))
-            }
+            Item::Header(which) => folds(self.list.shelf_fold(which)).then_some(RowId::Part(which)),
             Item::More(which) => Some(RowId::More(which)),
             Item::Gap => None,
         }
@@ -180,11 +178,11 @@ impl SidebarView {
         cx.notify();
     }
 
-    /// An arrow brought the highlight to a row, whose card shows after a
-    /// while.
+    /// An arrow brought the highlight to a row, whose card, if it has one,
+    /// shows after a while.
     fn stopped(&mut self, cx: &Context<'_, Self>) {
         self.reveal_highlight();
-        let Some(row) = self.cursor.at().cloned() else {
+        let Some(row @ (RowId::Draft(_) | RowId::Session(_))) = self.cursor.at().cloned() else {
             return;
         };
         self.key_card = KeyCard::Soon(cx.spawn(async move |this, cx| {
@@ -220,7 +218,7 @@ impl SidebarView {
                 self.open(id, cx);
             }
             RowId::Section(section) => self.toggle_section(*section, cx),
-            RowId::Shelf(which) => self.toggle(*which, cx),
+            RowId::Part(which) => self.toggle(*which, cx),
             RowId::More(which) => self.show_more(*which, cx),
         }
     }

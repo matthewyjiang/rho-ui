@@ -721,6 +721,15 @@ impl FakeDaemon {
         state.config.tell_shared();
     }
 
+    /// Has the machine share its settings, as another client would.
+    ///
+    /// # Panics
+    ///
+    /// If its script serves no shared settings, or no mesh.
+    pub fn share_settings(&self) {
+        (self.service.lock().shared_start()).expect("it serves shared settings");
+    }
+
     /// Forgets whether `other`, which was unlinked, shares.
     pub(super) fn forget_shared_of(&self, other: &Self) {
         let id = other.daemon_id();

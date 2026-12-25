@@ -95,8 +95,8 @@ pub struct Wake {
     /// delivered came, or with none, its first model output. A replay of
     /// saved turns marks no turn starts, so live reads the same.
     pub(super) began: Option<DateTime<Utc>>,
-    /// How it was cut short, if it was.
-    pub(super) cut: Option<super::ending::Cut>,
+    /// How it ended, if it did and this client knows.
+    pub(super) end: Option<super::ending::TurnEnd>,
 }
 
 impl Wake {
