@@ -7469,6 +7469,7 @@ fn acted(action: ForgePullRequestAction) -> Acted {
     Acted {
         pull_request: PullRequestId::new("github.com", "acme", "widgets", 12),
         action,
+        seen: None,
     }
 }
 

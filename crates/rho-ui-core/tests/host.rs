@@ -7,12 +7,14 @@ use std::{
     time::Duration,
 };
 
+use rho_protocol::PullRequestCustomAction;
 #[cfg(unix)]
 use rho_ui_core::{fake_daemon::HostMethods, MAX_SHELLS};
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, Script},
-    Daemon, DaemonError, DaemonEvents, ForgeFetchError, FsWriteOver, Host, HostError, HostFile,
-    HostWrite, Shells,
+    fake_daemon::{Answers, FakeDaemon, Script, WIDGETS_HEAD},
+    Daemon, DaemonError, DaemonEvents, ForgeActParams, ForgeFetchError, ForgeKind,
+    ForgePullRequestAction, ForgeSource, ForgeState, FsWriteOver, Host, HostError, HostFile,
+    HostPath, HostWrite, ListedForge, PullRequestId, Shells,
 };
 use smol::block_on;
 
@@ -509,3 +511,50 @@ fn a_shell_ends_with_its_terminal_or_its_connection() {
 #[cfg(unix)]
 #[path = "host/bounds.rs"]
 mod bounds;
+
+/// A pinned custom action, like a merge, is done only with the head and the
+/// `seen` its summary has now; one that isn't pinned needs neither.
+#[test]
+fn a_pinned_action_sends_what_the_person_saw() {
+    let fake = FakeDaemon::start(Script::default());
+    fake.set_forges(vec![ListedForge::new(
+        "github.com",
+        "Forge",
+        ForgeKind::Adapter {
+            program: HostPath::new("/stub/forge"),
+        },
+        ForgeSource::Config,
+        ForgeState::Ready { version: None },
+    )]);
+    fake.open_pull_request(&"s1".into(), "");
+    fake.edit_pull_request_details(|detail| {
+        let mut pinned = PullRequestCustomAction::new("queue", "Queue");
+        pinned.pinned = true;
+        detail.custom_actions = vec![pinned, PullRequestCustomAction::new("rebase", "Rebase")];
+        detail.summary.seen = Some("heads-2".to_owned());
+    });
+    let custom = |id: &str, head: Option<&str>, seen: Option<&str>| {
+        let action = ForgePullRequestAction::Custom {
+            id: id.to_owned(),
+            head_oid: head.map(str::to_owned),
+        };
+        let pr = PullRequestId::new("github.com", "acme", "widgets", 12);
+        ForgeActParams::new(pr, action).with_seen(seen.map(str::to_owned))
+    };
+    let head = Some(WIDGETS_HEAD);
+    block_on(async {
+        let (_daemon, _events, host) = connect(&fake).await;
+        for (act, done) in [
+            (custom("queue", head, Some("heads-2")), true),
+            (custom("queue", head, Some("heads-1")), false),
+            (custom("queue", head, None), false),
+            (custom("rebase", None, None), true),
+        ] {
+            let result = host.act_on_pull_request(&act).await;
+            assert_eq!(result.is_ok(), done, "{act:?}: {result:?}");
+        }
+        let done = fake.pull_request_actions();
+        let seen: Vec<_> = done.iter().map(|acted| acted.seen.as_deref()).collect();
+        assert_eq!(seen, [Some("heads-2"), None]);
+    });
+}
