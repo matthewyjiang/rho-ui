@@ -133,15 +133,17 @@ fn tick(window: &Window, id: &'static str) -> (Option<bool>, bool) {
     (ticked, is_usable(window, id))
 }
 
-/// Ticks machine `id` or not, once it is compared.
-fn set_tick(ui: &mut Harness, id: &'static str, wanted: bool) {
-    ui.wait_until("it compared", |window, _, _| tick(window, id).1);
-    ui.settle();
-    let mut ticked = None;
-    ui.act(|window, _| ticked = tick(window, id).0);
-    if ticked != Some(wanted) {
-        ui.click(id);
+/// Ticks each machine as `wanted`, once it is compared.
+fn set_ticks(ui: &mut Harness, wanted: &[(&'static str, bool)]) {
+    for &(id, wanted) in wanted {
+        ui.wait_until("it compared", |window, _, _| tick(window, id).1);
         ui.settle();
+        let mut ticked = None;
+        ui.act(|window, _| ticked = tick(window, id).0);
+        if ticked != Some(wanted) {
+            ui.click(id);
+            ui.settle();
+        }
     }
 }
 
@@ -990,13 +992,12 @@ fn machines_just_synced_are_not_forgotten_while_unread() {
     ui.settle();
     ui.click("sync-settings-open");
     // workstation is linked to neither, so only the person ticks machines.
-    for (id, wanted) in [
+    let ticks = [
         ("sync-machine-local", false),
         ("sync-machine-node0", true),
         ("sync-machine-lab-gpu", true),
-    ] {
-        set_tick(&mut ui, id, wanted);
-    }
+    ];
+    set_ticks(&mut ui, &ticks);
     sync_unread(&mut ui, &[&node0, &lab]);
     wait_for_status(&mut ui, "node0 and lab-gpu: Reading…");
     ui.click("experimental-sync");
@@ -1286,9 +1287,8 @@ fn what_a_machine_may_still_do_stays_said_as_the_switch_goes_on() {
     }
     ui.wait_for_daemon("lab-gpu stopped late", |_| !lab.shares_settings());
     ui.click("sync-settings-open");
-    for id in ["sync-machine-local", "sync-machine-lab-gpu"] {
-        set_tick(&mut ui, id, true);
-    }
+    let ticks = [("sync-machine-local", true), ("sync-machine-lab-gpu", true)];
+    set_ticks(&mut ui, &ticks);
     scroll_page(&mut ui, End::Bottom);
     ui.click("sync-settings-sync");
     ui.settle();
