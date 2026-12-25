@@ -37,7 +37,7 @@ impl SettingsView {
         self.providers.auths.read(cx).daemon(machine)
     }
 
-    /// Whether what CLIProxyAPI adds to the page, which comes after the
+    /// Whether what `CLIProxyAPI` adds to the page, which comes after the
     /// sign-ins, is still being read: its setup, or its quota's first answer.
     pub(super) fn is_reading_proxy(&self) -> bool {
         let providers = &self.providers;
