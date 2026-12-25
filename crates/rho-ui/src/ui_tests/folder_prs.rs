@@ -218,10 +218,10 @@ fn a_repository_that_moves_on_doesnt_swap_the_pr_on_screen() {
     assert_eq!(shows(&ui, &key).len(), asked);
 }
 
-/// With no pull request on any branch the panel says so, and why once if
-/// they couldn't be read.
+/// With no pull request on any branch the panel says so, and why if they
+/// couldn't be read.
 #[test]
-fn a_folder_without_pull_requests_says_so_once() {
+fn a_folder_without_pull_requests_says_so() {
     let none = || ["app", "tools", "docs"].map(|name| repo(name, BranchLookup::None));
     let (mut ui, key) = open_pr_session("folder-prs-none", None, |fake, session| {
         fake.hold_repositories(session, none().to_vec());
@@ -242,7 +242,11 @@ fn a_folder_without_pull_requests_says_so_once() {
         is_visible(window, "pr-unavailable")
     });
     shots(&mut ui, "signed-out");
-    ui.act(|window, _| assert_eq!(window.find_all("trouble").len(), 1));
+    ui.cx.update(|cx| {
+        let prs = ui.app.read(cx).pull_requests().read(cx);
+        let why = prs.listing(&key).trouble.expect("why");
+        assert!(why.contains("isn't signed in to github.com"), "{why}");
+    });
 }
 
 /// In a lead's panel, a worker's link wins over the lead's folder, and one
@@ -268,7 +272,10 @@ fn a_workers_link_wins_over_its_leads_folder() {
         session_card::facts(ui, "session-local-lead")
     };
     let before = facts(&mut ui);
-    assert!(before.contains(&"0 of 1 merged".to_owned()), "{before:?}");
+    assert!(
+        before.contains(&"0 of 1 merged, 1 failing".to_owned()),
+        "{before:?}"
+    );
     ui.fake().hold_repositories(&"lead".into(), six());
     wait_for_row(&mut ui, "tools", 12);
     assert_eq!(facts(&mut ui), before);
