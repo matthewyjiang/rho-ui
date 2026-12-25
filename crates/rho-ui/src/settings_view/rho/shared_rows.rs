@@ -13,7 +13,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     label::Label,
-    menu::{DropdownMenu as _, PopupMenuItem},
+    menu::PopupMenuItem,
     setting::{RenderOptions, SelectIndex, SettingItem},
     tag::Tag,
     v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _,
@@ -43,6 +43,7 @@ use crate::{
     confirm::{Chosen, Confirmation, Extras, Stakes},
     design::space,
     machines::MachineId,
+    menus::{self, DropdownMenu as _},
     rho_settings::Loaded,
     session_settings::BYPASS_ALLOWS,
     settings_view::{
@@ -923,7 +924,8 @@ fn override_menu(
             .accessibility_label(format!("More: {label}"))
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, window, cx| {
                 let (view, key, machines) = (view.clone(), key.clone(), machines.clone());
-                menu.submenu("Add override…", window, cx, move |menu, _, _| {
+                menu.submenu("Add override…", window, cx, move |menu, window, _| {
+                    let menu = menus::fit(menu, window);
                     machines.iter().fold(menu, |menu, (machine, name, awake)| {
                         let (view, key, machine) = (view.clone(), key.clone(), machine.clone());
                         menu.item(PopupMenuItem::new(name.clone()).disabled(!awake).on_click(
