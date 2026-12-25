@@ -15,8 +15,9 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    PullRequestActionKind, PullRequestCheckStatus, PullRequestDetail, PullRequestId,
-    PullRequestMergeMethod, PullRequestMergeable, PullRequestRollup, PullRequestState,
+    ForgeActParams, ForgePullRequestAction, PullRequestActionKind, PullRequestCheckStatus,
+    PullRequestDetail, PullRequestId, PullRequestMergeMethod, PullRequestMergeable,
+    PullRequestRollup, PullRequestState, PullRequestSummary,
 };
 
 use super::{header::full_name, PrState, PullRequestSurface};
@@ -24,33 +25,41 @@ use crate::{
     design::{space, TOOL},
     updates::UpdateRho,
 };
-use rho_ui_core::ForgePullRequestAction;
 
 /// Where an action on the PR stands.
 #[derive(Default)]
 pub(super) enum Acting {
     #[default]
     Idle,
-    /// A merge this way was asked for, of the head commit then on screen;
-    /// a second click does it.
-    Confirming {
-        method: PullRequestMergeMethod,
-        head: String,
-    },
+    /// This merge was asked for, of the heads then on screen; a second
+    /// click does it.
+    Confirming(ForgeActParams),
     /// Doing it, until the PR was read again after.
     Running(ForgePullRequestAction),
     /// It wasn't done, and why.
     Failed(SharedString),
 }
 
+/// `action` on the PR as `summary`, on screen, has it: what is pinned to
+/// the heads the user saw is refused once one moved, in any repository.
+pub(super) fn as_seen(
+    summary: &PullRequestSummary,
+    action: ForgePullRequestAction,
+) -> ForgeActParams {
+    ForgeActParams::new(summary.id.clone(), action).with_seen(summary.seen.clone())
+}
+
+/// A merge `method`'s way of the PR as `summary` has it.
+fn merge_as_seen(summary: &PullRequestSummary, method: PullRequestMergeMethod) -> ForgeActParams {
+    let head_oid = summary.head_oid.clone();
+    as_seen(summary, ForgePullRequestAction::Merge { method, head_oid })
+}
+
 impl PullRequestSurface {
-    /// Does `action` to the PR on screen.
-    fn act(&mut self, action: ForgePullRequestAction, window: &Window, cx: &mut Context<'_, Self>) {
-        let Some(id) = self.shown_pr(cx) else {
-            return;
-        };
-        self.pr_mut(&id).acting = Acting::Running(action.clone());
-        self.act_on(id, action, window, cx, |pr, result, _, _| {
+    /// Does `act` to its PR, the one on screen.
+    pub(super) fn act(&mut self, act: ForgeActParams, window: &Window, cx: &mut Context<'_, Self>) {
+        self.pr_mut(&act.pull_request).acting = Acting::Running(act.action.clone());
+        self.act_on(act, window, cx, |pr, result, _, _| {
             pr.acting = match result {
                 Ok(()) => Acting::Idle,
                 Err(why) => Acting::Failed(why),
@@ -58,20 +67,18 @@ impl PullRequestSurface {
         });
     }
 
-    /// Does `action` to PR `id`, the one on screen, [following](Self::follow)
+    /// Does `act` to its PR, the one on screen, [following](Self::follow)
     /// it; `land` puts its result in what is under way on that PR.
     pub(super) fn act_on(
         &self,
-        id: PullRequestId,
-        action: ForgePullRequestAction,
+        act: ForgeActParams,
         window: &Window,
         cx: &mut Context<'_, Self>,
         land: impl FnOnce(&mut PrState, Result<(), SharedString>, &mut Window, &mut App) + 'static,
     ) {
-        let failed = failed(&action, &id);
-        let done = self
-            .prs
-            .update(cx, |prs, cx| prs.act(id.clone(), action, cx));
+        let id = act.pull_request.clone();
+        let failed = failed(&act.action, &id);
+        let done = self.prs.update(cx, |prs, cx| prs.act(act, cx));
         let of = id.clone();
         let land =
             move |this: &mut Self, result, window: &mut Window, cx: &mut Context<'_, Self>| {
@@ -83,13 +90,14 @@ impl PullRequestSurface {
 
     /// Asks to confirm a merge `method`'s way of the head of the PR on
     /// screen as last read whole, whose checks show: the merge is of that
-    /// commit only.
+    /// commit only, and of the heads then in any other repositories.
     fn confirm_merge(&mut self, method: PullRequestMergeMethod, cx: &mut Context<'_, Self>) {
         let Some(detail) = self.shown_detail(cx) else {
             return;
         };
-        let (id, head) = (detail.summary.id.clone(), detail.summary.head_oid.clone());
-        self.pr_mut(&id).acting = Acting::Confirming { method, head };
+        let act = merge_as_seen(&detail.summary, method);
+        let pr = self.pr_mut(&act.pull_request);
+        pr.acting = Acting::Confirming(act);
         cx.notify();
     }
 
@@ -117,7 +125,7 @@ impl PullRequestSurface {
         let acting = &self.pr()?.acting;
         let running = match acting {
             Acting::Running(action) => Some(action),
-            Acting::Idle | Acting::Confirming { .. } | Acting::Failed(_) => None,
+            Acting::Idle | Acting::Confirming(_) | Acting::Failed(_) => None,
         };
         let off = running.is_some();
         let merge = can(PullRequestActionKind::Merge);
@@ -130,15 +138,22 @@ impl PullRequestSurface {
                     .label("Ready for review")
                     .loading(running == Some(&ForgePullRequestAction::Ready))
                     .disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.act(ForgePullRequestAction::Ready, window, cx);
+                    .on_click(cx.listener({
+                        let ready = as_seen(&detail.summary, ForgePullRequestAction::Ready);
+                        move |this, _, window, cx| this.act(ready.clone(), window, cx)
                     })),
             ),
-            // One asked of a commit since replaced is asked again.
-            (PullRequestState::Open, Acting::Confirming { method, head })
-                if merge && *head == detail.summary.head_oid =>
-            {
-                confirm(*method, head, detail, cx)
+            // One asked of a head since moved is asked again.
+            (
+                PullRequestState::Open,
+                Acting::Confirming(
+                    act @ ForgeActParams {
+                        action: ForgePullRequestAction::Merge { method, .. },
+                        ..
+                    },
+                ),
+            ) if merge && *act == merge_as_seen(&detail.summary, *method) => {
+                confirm(*method, act, detail, cx)
             }
             (PullRequestState::Open, _) if merge || draft => h_flex()
                 .flex_wrap()
@@ -151,8 +166,9 @@ impl PullRequestSurface {
                         .label("Convert to draft")
                         .loading(running == Some(&ForgePullRequestAction::Draft))
                         .disabled(off)
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.act(ForgePullRequestAction::Draft, window, cx);
+                        .on_click(cx.listener({
+                            let draft = as_seen(&detail.summary, ForgePullRequestAction::Draft);
+                            move |this, _, window, cx| this.act(draft.clone(), window, cx)
                         }))
                 })),
             // Merged, closed, or a state a newer rho sends: nothing to do.
@@ -167,7 +183,7 @@ impl PullRequestSurface {
         let off = conflicts.then(|| format!("It conflicts with {}.", base_name(detail)).into());
         let failed = match acting {
             Acting::Failed(why) => Some(why.clone()),
-            Acting::Idle | Acting::Confirming { .. } | Acting::Running(_) => None,
+            Acting::Idle | Acting::Confirming(_) | Acting::Running(_) => None,
         };
         Some(
             v_flex()
@@ -332,11 +348,11 @@ fn base_name(detail: &PullRequestDetail) -> &str {
     }
 }
 
-/// Asks to confirm a merge `method`'s way of commit `head`, and says which
-/// checks it would go over.
+/// Asks to confirm `merge`, `method`'s way, and says which checks it would
+/// go over.
 fn confirm(
     method: PullRequestMergeMethod,
-    head: &str,
+    merge: &ForgeActParams,
     detail: &PullRequestDetail,
     cx: &Context<'_, PullRequestSurface>,
 ) -> gpui_kit::Div {
@@ -357,15 +373,8 @@ fn confirm(
                 .primary()
                 .label("Confirm")
                 .on_click(cx.listener({
-                    let head = head.to_owned();
-                    move |this, _, window, cx| {
-                        let head_oid = head.clone();
-                        this.act(
-                            ForgePullRequestAction::Merge { method, head_oid },
-                            window,
-                            cx,
-                        );
-                    }
+                    let merge = merge.clone();
+                    move |this, _, window, cx| this.act(merge.clone(), window, cx)
                 })),
         )
         .child(
@@ -384,7 +393,7 @@ fn confirm(
 
 #[cfg(test)]
 mod tests {
-    use rho_ui_core::{PullRequestCheck, PullRequestSummary};
+    use rho_ui_core::PullRequestCheck;
 
     use super::*;
 

@@ -499,7 +499,7 @@ pub use auth::{
     UNCHECKED_KEY,
 };
 pub use browser::{BrowserCall, SeenWatch, BROWSE_TITLE, BROWSE_URL, PAGE_HEADER};
-pub use cards::{FakeCard, FakeSubject, CARDS};
+pub use cards::{FakeCard, FakeSubject, CARDS, HOOKS_OFF};
 use config::FakeConfig;
 pub use config::{AgentCap, PermissionClassifier, PERMISSION_CLASSIFIER};
 use config_files::FakeConfigFiles;

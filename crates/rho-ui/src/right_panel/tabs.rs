@@ -57,7 +57,7 @@ pub(super) enum Tab {
     Files(Entity<FilesSurface>),
     /// The session's agents, and a lead's PRs.
     Agents(Entity<AgentsSurface>),
-    /// A lead's `brief.md`.
+    /// A lead's `BRIEF.md`.
     Brief(Entity<BriefSurface>),
     /// The session's browser.
     Browser(Entity<BrowserSurface>),

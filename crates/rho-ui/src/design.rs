@@ -17,11 +17,12 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::ButtonCustomVariant, h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
+    button::{Button, ButtonCustomVariant, ButtonVariants as _},
+    h_flex, ActiveTheme as _, Icon, Sizable as _, Size, Theme,
 };
 use gpui_kit::{
-    div, font, AnyElement, App, Div, ElementId, FontFeatures, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
+    div, font, AnyElement, App, Div, ElementId, FontFeatures, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, TextRun, Window,
 };
 
@@ -143,6 +144,43 @@ pub(crate) fn quiet(cx: &App) -> ButtonCustomVariant {
     ghost_on_secondary(cx)
         .foreground(theme.muted_foreground)
         .hover_foreground(theme.foreground)
+}
+
+/// A notice in a row, tinted in the color of its `mark`: what it `says`,
+/// drawn as `text`, an action, and `close`, which this makes a cross. Kit's
+/// Alert takes no action beside its close.
+pub(crate) fn notice_row(
+    id: impl Into<ElementId>,
+    (icon, color): (IconName, Hsla),
+    says: SharedString,
+    text: impl IntoElement,
+    action: Option<impl IntoElement>,
+    close: Button,
+    cx: &App,
+) -> impl Styled + IntoElement {
+    h_flex()
+        .id(id)
+        .test_support()
+        .aria_label(says)
+        .w_full()
+        .min_w_0()
+        .gap(space::SIBLING)
+        .px_3()
+        .py_2()
+        .rounded(cx.theme().radius)
+        .border_1()
+        .border_color(color.opacity(0.35))
+        .bg(color.opacity(0.08))
+        .child(Icon::new(icon).small().flex_shrink_0().text_color(color))
+        .child(div().flex_1().min_w_0().text_sm().child(text))
+        .children(action)
+        .child(
+            close
+                .ghost()
+                .xsmall()
+                .icon(IconName::X)
+                .accessibility_label("Close"),
+        )
 }
 
 /// The line under a field saying why what it holds won't do, in the

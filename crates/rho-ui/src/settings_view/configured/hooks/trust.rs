@@ -9,13 +9,14 @@ use gpui_kit::component::{
     switch::Switch,
     v_flex, Disableable as _, Sizable as _,
 };
-use gpui_kit::{div, rems, App, Entity, ParentElement as _, SharedString, Styled as _};
+use gpui_kit::{div, rems, App, Entity, ParentElement as _, SharedString, Styled as _, Window};
 use rho_ui_core::HookTrust;
 
 use super::super::Shown;
 use crate::{
     confirm::{Confirmation, Stakes},
     design::problem_line,
+    machines::MachineId,
     rho_settings::{HookSwitch, RhoSettings},
     settings_view::{outdated_item, space, CONTROL_REMS},
 };
@@ -37,6 +38,7 @@ pub(in crate::settings_view) fn item(
             let text = format!("Update Rho on {place} to trust projects' hooks.");
             return Some(outdated_item("hook-trust-too-old", text, machine).id(ROW));
         }
+        HookSwitch::Unset => (HookTrust::Untrusted, false),
         HookSwitch::Chosen(trust) => (trust, false),
         HookSwitch::ByEnvironment(trust) => (trust, true),
     };
@@ -55,26 +57,20 @@ pub(in crate::settings_view) fn item(
     let place = SharedString::from(place);
     let field = SettingField::<SharedString>::render(move |options, _, cx| {
         let problem = settings.read(cx).hook_trust_problem(&machine);
-        let choose = {
-            let (machine, settings) = (machine.clone(), settings.clone());
-            move |trust, cx: &mut App| {
-                settings.update(cx, |settings, cx| {
-                    settings.set_hook_trust(&machine, trust, cx);
-                });
-            }
-        };
-        let place = place.clone();
+        let (machine, settings, place) = (machine.clone(), settings.clone(), place.clone());
         let switch = Switch::new("hook-trust-switch")
             .accessibility_label(TITLE)
             .checked(trust == HookTrust::Trusted)
             .with_size(options.size())
             .disabled(held)
             .on_click(move |on: &bool, window, cx| {
+                let (machine, settings) = (machine.clone(), settings.clone());
                 if *on {
-                    let choose = choose.clone();
-                    question(&place).ask(window, cx, move |_, cx| choose(HookTrust::Trusted, cx));
+                    ask(&place, machine, settings, window, cx);
                 } else {
-                    choose(HookTrust::Untrusted, cx);
+                    settings.update(cx, |settings, cx| {
+                        settings.set_hook_trust(&machine, HookTrust::Untrusted, cx);
+                    });
                 }
             });
         v_flex()
@@ -97,7 +93,22 @@ pub(in crate::settings_view) fn item(
 
 const TITLE: &str = "Trust projects' hooks";
 
-/// What turning the switch on asks.
+/// Asks whether to trust projects' hooks on `machine`, which a sentence
+/// names `place`, and trusts them if so.
+pub(crate) fn ask(
+    place: &str,
+    machine: MachineId,
+    settings: Entity<RhoSettings>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    question(place).ask(window, cx, move |_, cx| {
+        settings.update(cx, |settings, cx| {
+            settings.set_hook_trust(&machine, HookTrust::Trusted, cx);
+        });
+    });
+}
+
 fn question(place: &str) -> Confirmation {
     Confirmation {
         icon: Lucide::TriangleAlert,
@@ -106,7 +117,7 @@ fn question(place: &str) -> Confirmation {
         consequence: format!(
             "Any project on {place}, including ones cloned later, can then run its hooks' \
              commands as you, without asking. This covers every session on {place}, also from \
-             the terminal and linked machines. Open sessions change once they reopen."
+             the terminal and linked machines. Sessions open now run without them until they reopen."
         )
         .into(),
         confirm: "Trust hooks".into(),

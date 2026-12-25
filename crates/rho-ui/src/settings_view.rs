@@ -95,6 +95,7 @@ use crate::{
     worktrees::Worktrees,
 };
 use agents::AgentsFields;
+pub(crate) use configured::ask_to_trust_hooks;
 use configured::ConfiguredFields;
 #[cfg(test)]
 pub(crate) use machines::{graph_element_id, graph_link_element_id, GraphItem};
