@@ -2,7 +2,7 @@
 title: Sync settings
 ---
 
-Sync settings keeps Rho's settings the same on several machines: change one on any of them, and the others follow. It is a preview, and needs [Rho 3.33](./versions) on every machine that takes part.
+Sync settings keeps Rho's settings the same on several machines: change one for all of them, and each follows. It is a preview, and needs [Rho 3.33](./versions) on every machine that takes part.
 
 Switch it on under [**Settings → Experimental**](./settings#experimental), then choose **Set up…**. To copy settings from one machine to another once instead, see [Copying settings](./machines#copying-settings).
 
@@ -19,9 +19,15 @@ Everything on the **Rho** page of Settings, but for what belongs to one machine,
 
 Machines pass changes on to each other directly, so they must be [linked](./linked-machines). A change waits for a machine that is asleep. Rho UI doesn't have to be running.
 
+## Changing a setting
+
+While machines sync, the **Rho** page of Settings opens on **All machines**, where a change is for all of them. On the page of one machine, a change is an **override**: that machine keeps it, whatever changes for the others, until you remove it.
+
+When a setting was changed on two machines that couldn't reach each other, that is a **conflict**. Each keeps what it has until you pick a value.
+
 ## When a machine doesn't follow
 
-- **Approval required.** A change that lets agents do more, such as a looser permission mode, waits on each other machine until you approve it there.
+- **Approval required.** A change that lets agents do more, such as a looser permission mode, waits on each other machine until you approve it for that machine.
 - **Not signed in.** A model waits until the machine is signed in to its provider.
 - **Rho update required.** The machine's Rho is too old for the setting.
 - **A setting changed on that machine alone**, as in its `config.toml`, stays as it is there.

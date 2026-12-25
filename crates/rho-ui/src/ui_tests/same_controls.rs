@@ -26,6 +26,9 @@ const TALL: (f32, f32) = (1200., 1600.);
 struct View {
     /// The view it opens from, once that one shows.
     from: Option<String>,
+    /// Whether another client has the machine sync its settings first.
+    #[serde(default)]
+    syncs: bool,
     /// What to click there, by id as text or by label.
     open: Vec<String>,
     /// What to right-click then.
@@ -88,6 +91,10 @@ fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, out: &Path
         walk(ui, views, from, out);
     } else {
         scale_window(ui, 100, view.window.unwrap_or(TALL));
+    }
+    if view.syncs {
+        let fake = ui.daemon.as_ref().expect("the views' daemon");
+        fake.share_settings();
     }
     let within = view.within.as_deref();
     if !view.open.is_empty() || view.menu.is_some() {

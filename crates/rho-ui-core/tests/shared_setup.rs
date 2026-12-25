@@ -91,9 +91,9 @@ fn an_override_is_for_one_machine_as_it_was_seen() {
             fake.agent_setting(COMPACT_THRESHOLD),
             Some(SettingValue::Integer(60))
         );
-        // With nothing shared yet, there is nothing it differs from.
+        // Also with nothing shared yet, so that no one shares it unasked.
         let now = Overview::new(vec![read("workstation", &daemon).await]);
-        assert_eq!(standings(&now), [Standing::Separate]);
+        assert_eq!(standings(&now), [Standing::Override]);
 
         fake.edit_agent_setting(COMPACT_THRESHOLD, SettingValue::Integer(65));
         let stale = daemon.override_setting(&own).await;

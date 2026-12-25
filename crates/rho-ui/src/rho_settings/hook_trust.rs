@@ -68,7 +68,8 @@ impl RhoSettings {
 
     /// Why the last [`Self::set_hook_trust`] on `machine` didn't land.
     pub(crate) fn hook_trust_problem(&self, machine: &MachineId) -> Option<SharedString> {
-        let problem = self.problem(machine, &SettingKey::new(HookTrust::SETTING))?;
+        let key = SettingKey::new(HookTrust::SETTING);
+        let problem = self.problems.get(machine, &key)?;
         Some(problem.why.clone())
     }
 
@@ -81,7 +82,7 @@ impl RhoSettings {
         cx: &mut Context<'_, Self>,
     ) {
         let key = SettingKey::new(HookTrust::SETTING);
-        self.drop_problem(machine, &key);
+        self.problems.drop(machine, &key);
         cx.notify();
         let Some(daemon) = self.daemon(machine) else {
             return;

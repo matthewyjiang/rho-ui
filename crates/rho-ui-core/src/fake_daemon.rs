@@ -859,6 +859,8 @@ pub struct Script {
     /// Whether rho's settings list the permission classifier's model, which
     /// Auto then needs.
     pub permission_classifier: PermissionClassifier,
+    /// The permission mode rho's settings default to, instead of Auto.
+    pub default_mode: Option<&'static str>,
     /// How many `rho/provider/list` requests fail before one answers, as
     /// when the daemon's config won't load.
     pub failed_provider_lists: usize,

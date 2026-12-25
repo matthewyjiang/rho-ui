@@ -335,6 +335,12 @@ impl FakeConfig {
         if script.permission_classifier != PermissionClassifier::Unlisted {
             schema.settings.push(permission_classifier());
         }
+        if let Some(mode) = script.default_mode {
+            let mut specs = schema.settings.iter_mut();
+            let spec = specs.find(|spec| spec.key.as_str() == "behavior.permission_mode");
+            spec.expect("the schema has the mode").default =
+                Some(SettingValue::Text(mode.to_owned()));
+        }
         if script.shared_settings == SharedSettings::Served {
             // As rho 3.33 has it, with a default.
             let threshold = SettingKey::new(COMPACT_THRESHOLD);

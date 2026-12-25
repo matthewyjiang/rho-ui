@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use rho_protocol::{methods::SharedValue, SettingKey};
 
-use super::{Allows, Machine, Overview, Reach, Reading, Row, Shared, Side, Specs, Standing};
+use super::{Allows, Held, Machine, Overview, Reach, Reading, Row, Shared, Side, Specs, Standing};
 use crate::MachineId;
 
 /// Several machines' settings, compared.
@@ -108,6 +108,9 @@ pub enum Later {
     Gets,
     /// It lets agents do more there, so the machine asks once it wakes.
     Asks,
+    /// Nothing was shared before: if it has another value, a person says
+    /// which it should have.
+    Chooses,
     /// The machine's settings can't be read, so it may use it or not.
     Unread,
 }
@@ -119,7 +122,19 @@ pub struct LaterChanges {
     pub machines: Vec<String>,
     /// How the changes reach them.
     pub how: Later,
-    /// The settings' labels, at least one.
+    /// The settings' labels; none where [`NewValue::settings`] has none.
+    pub settings: Vec<String>,
+}
+
+/// A value to share for a setting, or for a group that changes together.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewValue {
+    /// The setting's key, or the one that leads its group.
+    pub item: SettingKey,
+    /// The value, of the whole group.
+    pub value: SharedValue,
+    /// The labels of the settings it changes; none where what is said beside
+    /// [`LaterChanges`] names them already.
     pub settings: Vec<String>,
 }
 
@@ -134,7 +149,12 @@ impl Comparison {
                 .machines()
                 .iter()
                 .zip(&row.machines)
-                .filter(|(_, held)| held.standing != Standing::Override)
+                .filter(|(_, held)| match held.standing {
+                    Standing::Override => false,
+                    // It may keep its own, which it can't say now.
+                    Standing::Pending(_) => row.shared != Shared::Separate,
+                    _ => true,
+                })
                 .filter_map(|(machine, held)| {
                     Some((machine, machine.reach.reading()?, held.local()?))
                 })
@@ -280,42 +300,7 @@ impl Comparison {
     /// `overview` has them: asleep, or with settings that can't be read. One
     /// not read in this run counts as having what is shared.
     pub fn changes_later(&self, overview: &Overview) -> Vec<LaterChanges> {
-        let among = overview.only_syncing();
-        let chosen = self.published(&among);
-        let mut later: Vec<LaterChanges> = Vec::new();
-        for syncing in overview.syncing() {
-            let mut machines = overview.machines().iter();
-            let machine = machines.find(|machine| Some(&machine.id) == syncing.machine.as_ref());
-            let reading = machine.and_then(|machine| machine.reach.reading());
-            let reading = reading.filter(|reading| reading.trouble().is_none());
-            let can_be_read = match machine.map(|machine| &machine.reach) {
-                Some(Reach::Read(_)) if reading.is_some() => continue,
-                None | Some(Reach::Asleep(_)) => true,
-                Some(_) => false,
-            };
-            let mut changes: BTreeMap<Later, Vec<String>> = BTreeMap::new();
-            for published in &chosen {
-                let known = machine.zip(reading);
-                if let Some(how) = published.lands_on(known) {
-                    let how = if can_be_read { how } else { Later::Unread };
-                    let settings = changes.entry(how).or_default();
-                    settings.push(published.label.to_owned());
-                }
-            }
-            for (how, settings) in changes {
-                let alike =
-                    |known: &&mut LaterChanges| known.how == how && known.settings == settings;
-                match later.iter_mut().find(alike) {
-                    Some(known) => known.machines.push(syncing.name.clone()),
-                    None => later.push(LaterChanges {
-                        machines: vec![syncing.name.clone()],
-                        how,
-                        settings,
-                    }),
-                }
-            }
-        }
-        later
+        changes_later(overview, &self.published(&overview.only_syncing()))
     }
 
     /// The answers that make a new shared value where machines share one
@@ -331,7 +316,7 @@ impl Comparison {
                 let row = syncing.row(&difference.item);
                 let mut readings = syncing.machines().iter().filter_map(|m| m.reach.reading());
                 let published = Published {
-                    label: &difference.label,
+                    settings: vec![difference.label.clone()],
                     value: &difference.choices.get(chosen)?.value,
                     specs: &readings
                         .find(|reading| reading.spec(&row.item).is_some())?
@@ -344,9 +329,69 @@ impl Comparison {
     }
 }
 
+impl Overview {
+    /// What sharing `values` changes on machines that sync but don't answer
+    /// now, as [`Comparison::changes_later`] says it.
+    pub fn changes_later(&self, values: &[NewValue]) -> Vec<LaterChanges> {
+        let among = self.only_syncing();
+        let published = values.iter().filter_map(|new| {
+            let mut readings = among.machines().iter().filter_map(|m| m.reach.reading());
+            let published = Published {
+                settings: new.settings.clone(),
+                row: among.row(&new.item),
+                value: &new.value,
+                specs: &readings
+                    .find(|reading| reading.spec(&new.item).is_some())?
+                    .specs,
+            };
+            let is_new = published.sides().is_empty() || !published.is_shared();
+            is_new.then_some(published)
+        });
+        changes_later(self, &published.collect::<Vec<_>>())
+    }
+}
+
+/// What `chosen` changes on the machines of `overview` that sync but don't
+/// answer, or whose settings can't be read.
+fn changes_later(overview: &Overview, chosen: &[Published<'_>]) -> Vec<LaterChanges> {
+    let mut later: Vec<LaterChanges> = Vec::new();
+    for syncing in overview.syncing() {
+        let mut machines = overview.machines().iter();
+        let machine = machines.find(|machine| Some(&machine.id) == syncing.machine.as_ref());
+        let reading = machine.and_then(|machine| machine.reach.reading());
+        let reading = reading.filter(|reading| reading.trouble().is_none());
+        let can_be_read = match machine.map(|machine| &machine.reach) {
+            Some(Reach::Read(_)) if reading.is_some() => continue,
+            None | Some(Reach::Asleep(_)) => true,
+            Some(_) => false,
+        };
+        let mut changes: BTreeMap<Later, Vec<String>> = BTreeMap::new();
+        for published in chosen {
+            let known = machine.zip(reading);
+            if let Some(how) = published.lands_on(known) {
+                let how = if can_be_read { how } else { Later::Unread };
+                let settings = changes.entry(how).or_default();
+                settings.extend(published.settings.iter().cloned());
+            }
+        }
+        for (how, settings) in changes {
+            let alike = |known: &&mut LaterChanges| known.how == how && known.settings == settings;
+            match later.iter_mut().find(alike) {
+                Some(known) => known.machines.push(syncing.name.clone()),
+                None => later.push(LaterChanges {
+                    machines: vec![syncing.name.clone()],
+                    how,
+                    settings,
+                }),
+            }
+        }
+    }
+    later
+}
+
 /// One answer that makes a new shared value.
 struct Published<'a> {
-    label: &'a str,
+    settings: Vec<String>,
     row: Row,
     value: &'a SharedValue,
     /// What a machine that knows the setting says of it.
@@ -373,6 +418,15 @@ impl Published<'_> {
     /// What the value does on a machine that takes it later; `None` when
     /// nothing. `machine` is `None` for one whose settings aren't known.
     fn lands_on(&self, machine: Option<(&Machine, &Reading)>) -> Option<Later> {
+        if self.sides().is_empty() {
+            let mut machines = self.row.machines.iter();
+            let held =
+                machine.and_then(|(machine, _)| machines.find(|held| held.machine == machine.id));
+            let keeps = held.is_some_and(|held| held.standing == Standing::Override);
+            let local = held.and_then(Held::local);
+            let has = keeps || local.is_some_and(|local| self.specs.same(local, self.value));
+            return (!has).then_some(Later::Chooses);
+        }
         let asks = if let Some((machine, reading)) = machine {
             let mut machines = self.row.machines.iter();
             let held = machines.find(|held| held.machine == machine.id)?;

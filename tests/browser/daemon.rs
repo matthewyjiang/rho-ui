@@ -60,6 +60,11 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
             fake.finish(id);
             Value::Null
         }
+        // Has the machine sync its settings, as another client would.
+        ["share_settings"] => {
+            fake.share_settings();
+            Value::Null
+        }
         // How many terminals' shells run.
         ["running_shells"] => json!(fake.running_shells()),
         // Whether an export waits for `send_export`, which answers it with

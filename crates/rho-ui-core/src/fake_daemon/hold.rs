@@ -177,6 +177,9 @@ pub enum Answers {
     /// `rho/shared/get`, read and answered once released, as over a slow
     /// link: whether the machine syncs isn't known meanwhile.
     SharedReads,
+    /// `rho/shared/set`, carried out and answered once released, as by a
+    /// daemon slow to get to it.
+    SharedWrites,
     /// `rho/shared/stop`, carried out once released, as over a slow link.
     SharedStops,
     /// The answers to `rho/skills/delete`, whose skill is already gone.

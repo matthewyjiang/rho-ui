@@ -2894,6 +2894,8 @@ impl SettingsService for Fake {
     }
 
     async fn shared_set(&self, params: SharedSetParams) -> Result<SharedItem, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::SharedWrites).arrive();
+        hold::released(wait).await?;
         self.lock().shared_set(params)
     }
 

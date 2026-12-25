@@ -39,15 +39,15 @@ use crate::{
 };
 pub use compare::{
     Answer, Change, Choice, Comparison, Difference, Later, LaterChanges, MachineChanges,
-    MachineValue,
+    MachineValue, NewValue,
 };
 pub use join::{sync, NotSynced, Unfinished};
 pub use rho_protocol::methods::{
     SharedClassifier as Classifier, SharedEffect as Effect, SharedItem, SharedMoved as Moved,
     SharedValue,
 };
-pub use rules::plain;
 use rules::{current, Specs};
+pub use rules::{plain, NOT_SET};
 pub use settle::{use_on, Daemons, Left, Settled, Wanted};
 
 /// What one machine said of its settings and its links, at one time.
@@ -127,6 +127,12 @@ impl Reading {
         self.specs.effect(change)
     }
 
+    /// Whether `a` and `b`, two values of one group, do the same here, as
+    /// [`Overview::rows`] tells them apart.
+    pub fn same(&self, a: &SharedValue, b: &SharedValue) -> bool {
+        self.specs.same(a, b)
+    }
+
     /// Whether `value`, one of a whole group, has this machine in Bypass, in
     /// which nothing asks a person first. A value may leave the mode at its
     /// default, which is Bypass in Rho.
@@ -134,6 +140,12 @@ impl Reading {
         let mode = self.value_of(value, &SettingKey::new(PERMISSION_MODE));
         matches!(mode, Some(SettingValue::Text(mode))
             if PermissionMode::from_slug(mode) == Some(PermissionMode::Bypass))
+    }
+
+    /// Whether going from `before`, if that is known, to `after` puts this
+    /// machine in Bypass, so that a person must read what that allows first.
+    pub fn turns_on_bypass(&self, before: Option<&SharedValue>, after: &SharedValue) -> bool {
+        self.is_bypass(after) && !before.is_some_and(|before| self.is_bypass(before))
     }
 
     /// Whether this machine is in Bypass now.
@@ -252,7 +264,8 @@ impl Machine {
         matches!(&self.reach, Reach::Read(reading) if reading.is_in_bypass())
     }
 
-    fn daemon(&self) -> Option<&DaemonId> {
+    /// Its Rho, as [`Side::from`] names it, once that is known.
+    pub fn daemon(&self) -> Option<&DaemonId> {
         let read = self.reach.reading().and_then(|read| read.daemon.as_ref());
         read.or(self.daemon.as_ref())
     }
@@ -634,9 +647,10 @@ pub struct Held {
 pub enum Standing {
     /// It has the shared value.
     Synced,
-    /// Nothing is shared, so it has its own.
+    /// Nothing is shared, so it has its own, which nobody chose to keep.
     Separate,
-    /// It has a value of its own beside the shared one, which someone chose.
+    /// It has a value of its own beside the shared one, which someone chose,
+    /// also before there is a shared one.
     Override,
     /// It joined with another value than the shared one, and nobody has said
     /// yet which it should have: a question to settle, not an override.
@@ -771,7 +785,14 @@ fn standing(
 ) -> Standing {
     // Rho counts one value chosen twice as a conflict.
     let agreed = match sides {
-        [] => return Standing::Separate,
+        [] => {
+            return match &item.status {
+                SharedStatus::Separate => Standing::Separate,
+                // Kept there before any machine shared one, or not known not
+                // to be.
+                status => pending(status).map_or(Standing::Override, Standing::Pending),
+            };
+        }
         [side] => Some(side),
         _ => None,
     };
@@ -789,6 +810,8 @@ fn standing(
         // What it says is of an older change.
         _ if !has_every_change => Standing::Pending(Pending::NotThere),
         _ if agreed.is_none() => Standing::Conflict,
+        // It may keep the value it has as its own, also one that is the same.
+        SharedStatus::Invalid { message } => Standing::Pending(Pending::Refused(plain(message))),
         _ if has_shared => Standing::Synced,
         SharedStatus::ApprovalRequired => Standing::ApprovalRequired,
         // One value written two ways, which this machine doesn't have; or a
@@ -813,10 +836,18 @@ pub(crate) fn pending(status: &SharedStatus) -> Option<Pending> {
 /// What `value` would let agents do on the machine that says `item`.
 fn allows(item: &SharedItem, value: &SharedValue) -> Allows {
     let choice = item.choices.iter().find(|choice| choice.value == *value);
+    // Those a person can be told of; any other, also one that rho-protocol
+    // names since, needs a newer Rho UI.
+    let is_known = |effect: &Effect| {
+        matches!(
+            effect,
+            Effect::Mode { .. } | Effect::Classifier { .. } | Effect::Endpoint { .. }
+        )
+    };
     match choice.and_then(|choice| choice.allows.as_ref()) {
         None => Allows::Unknown,
-        Some(effects) if effects.contains(&Effect::Unknown) => Allows::UpdateRequired,
-        Some(effects) => Allows::Effects(effects.clone()),
+        Some(effects) if effects.iter().all(is_known) => Allows::Effects(effects.clone()),
+        Some(_) => Allows::UpdateRequired,
     }
 }
 
