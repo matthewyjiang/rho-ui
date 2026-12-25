@@ -15,7 +15,7 @@
 //! place; the others open one.
 //! Agents lists the session's children, the subagents it runs and the
 //! sessions it started, and a lead's pull requests below them. Brief is a
-//! lead's alone ([`rho_ui_core::Kind`]): its `brief.md`. Context shows how full the session's
+//! lead's alone ([`rho_ui_core::Kind`]): its `BRIEF.md`. Context shows how full the session's
 //! context window is and what fills it, and opens from the context ring in
 //! its composer ([`RightPanel::show_context`]). Browser shows the
 //! session's browser as its agent drives it, and opens by itself the first
@@ -168,7 +168,7 @@ pub(crate) enum Surface {
     /// The session's agents: the subagents it runs and the sessions it
     /// started, and a lead's PRs.
     Agents,
-    /// A lead's `brief.md`, which it keeps current and rereads after compaction.
+    /// A lead's `BRIEF.md`, which it keeps current and rereads after compaction.
     Brief,
     /// How full the session's context window is, and what fills it.
     Context,

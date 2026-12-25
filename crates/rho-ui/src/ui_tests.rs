@@ -3219,8 +3219,8 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
 /// folded under a header that counts them until it opens them; it lists
 /// no pull requests of its own. A session's row opens that session, whose
 /// panel offers Agents but not Brief. Coming back, the finished part is as
-/// the user left it. Brief reads the lead's `brief.md` again as its turn
-/// ends.
+/// the user left it. Brief reads the lead's brief again as its turn
+/// ends, here from `brief.md`, as an older lead has no `BRIEF.md`.
 #[test]
 fn a_leads_panel_shows_its_agents_and_brief() {
     let (mut ui, _rho_home) = start_lead("lead-view");
