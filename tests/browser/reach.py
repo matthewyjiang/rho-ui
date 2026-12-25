@@ -24,6 +24,7 @@ class Reach:
     def __init__(self, page, folder, known):
         self.page, self.folder, self.known = page, folder, known
         self.lost = {}  # The controls out of reach, by where.
+        self.drawn = {}  # The ids of all there were, by where.
         # The box of each control at the last look at a window of this size.
         # One that still stands there was judged then, and what opened since
         # may cover what scrolls it.
@@ -38,7 +39,9 @@ class Reach:
         where = f"{view} at {width} x {height}"
         if where in self.lost:
             return
-        self.lost[where] = sorted(self._out_of_reach(), key=lambda e: e["path"])
+        lost, drawn = self._out_of_reach(self.known.get(where, set()))
+        self.lost[where] = sorted(lost, key=lambda e: e["path"])
+        self.drawn[where] = {path[-1] for path in drawn}
         if self.lost[where]:
             self.page.tab.screenshot(path=self.folder / f"{view}-{width}x{height}.png")
 
@@ -48,8 +51,9 @@ class Reach:
             known = self.known.get(where, set())
             said += [f"{where}: {e['label']!r} ({e['path'][-1]}) is out of reach at {e['box']}"
                      for e in lost if e["path"][-1] not in known]
-            said += [f"{where}: {id} isn't out of reach any more, so take it out of KNOWN in test_views.py"
-                     for id in sorted(known - {e["path"][-1] for e in lost})]
+            for id in sorted(known - {e["path"][-1] for e in lost}):
+                now = "is in reach" if id in self.drawn[where] else "isn't there"
+                said.append(f"{where}: {id} {now} now. If that is meant, take it out of KNOWN in test_views.py")
         if said:
             raise AssertionError("\n".join(said))
 
@@ -68,8 +72,9 @@ class Reach:
     def _still(self):
         return self.page.wait_still("the page to stand still", self._controls)
 
-    def _out_of_reach(self):
-        """The controls past an edge of the window however far it scrolls."""
+    def _out_of_reach(self, known):
+        """The controls past an edge of the window however far it scrolls, and
+        the paths of all it saw. Judges those `known` by id every time."""
         width, height = size = self._size()
         judged = self.judged.get(size, {})
         # How far a box is past each edge, and the way to scroll there.
@@ -79,7 +84,8 @@ class Reach:
         up = (lambda box: -box[1]), {"down": -FAR}
 
         def past(edge):
-            return {path: e for path, e in self._controls().items() if edge(e["box"]) > BORDER and judged.get(path) != e["box"]}
+            return {path: e for path, e in self._controls().items()
+                    if edge(e["box"]) > BORDER and (path[-1] in known or judged.get(path) != e["box"])}
 
         looked_at = set(self._still())
         stuck, turned = {}, []
@@ -98,7 +104,7 @@ class Reach:
             self.page.scroll(box, down=-FAR, right=-FAR)
             self.page.frame()
         self.judged[size] = {path: e["box"] for path, e in self._still().items() if path in looked_at}
-        return stuck.values()
+        return stuck.values(), looked_at
 
     def _beside(self, path):
         """The part in the window of what is nearest to `path` in the page,

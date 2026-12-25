@@ -139,6 +139,7 @@ def type_on_a_phone(page, look, window, typing):
     page.resize(*window)
     page.click("approval-decline")
     page.wait("the reply", lambda: page.says("you declined"))
+    page.wait("the turn's end", lambda: page.find("composer-send"))
 
     page.press("Mod+f")
     page.wait("find", lambda: page.find("find-bar"))
