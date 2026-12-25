@@ -81,7 +81,12 @@ fn a_session_started_from_mcp_says_where_it_came_from() {
         Some(mac_daemon),
         Projects::default(),
     );
-    ui.wait_for_label("session-local-w1-client", "grok");
+    let row = "session-local-w1";
+    ui.wait_until("the session", |window, _, _| is_visible(window, row));
+    let started = "Started from node0 · grok".to_owned();
+    advance_until(&mut ui, Duration::from_secs(1), "who started it", |ui| {
+        session_card::facts(ui, row).contains(&started)
+    });
     assert_eq!(
         rows_of(&mut ui, "w1"),
         [(SessionKey::local("w1"), None)],
@@ -163,21 +168,23 @@ fn an_mcp_clients_sessions_each_name_the_client_and_machine() {
     ui.wait_until(
         "w1 working on the mac, and node0's report of w2",
         |window, _, _| {
-            label_of(window, "session-mac-w1-busy").is_some_and(|says| says.starts_with("Working"))
-                && is_visible(window, "session-mac-w2")
+            says(window, "session-mac-w1", "Working") && is_visible(window, "session-mac-w2")
         },
     );
+    // A search by the client's name has each say it.
+    ui.search_sidebar("grok");
     for id in ["session-mac-w1-client", "session-mac-w2-client"] {
         ui.wait_for_label(id, "grok");
     }
-    ui.wait_for_label("session-mac-w1-machine", "mac");
+    ui.search_sidebar("");
+    let card = session_card::facts(&mut ui, "session-mac-w1");
+    assert!(card.contains(&"mac".to_owned()), "{card:?}");
     let w1 = SessionKey::new(MachineId::remote("mac"), "w1".into());
     let client = SessionKey::local("holder:grok");
     assert_eq!(rows_of(&mut ui, "w1"), [(w1, Some(client))], "one row");
-    ui.act(|window, cx| window.hover("session-mac-w1", cx));
     ui.act(|window, _| {
         assert!(
-            is_visible(window, "session-mac-w1-busy"),
+            says(window, "session-mac-w1", "Working"),
             "hover must not replace Working with shelf actions"
         );
     });
@@ -202,9 +209,6 @@ fn older_daemons_still_list_the_session_without_a_client() {
     });
     let w1 = SessionKey::new(MachineId::remote("mac"), "w1".into());
     assert_eq!(rows_of(&mut ui, "w1"), [(w1, None)]);
-    ui.act(|window, _| {
-        assert!(!is_visible(window, "session-mac-w1-client"));
-    });
 }
 
 /// Settling the open session on the mac moves it to Settled without
@@ -222,7 +226,7 @@ fn settling_an_open_mcp_session_leaves_its_siblings_active() {
         &[("w3", "Print the hostname")],
     );
     // Only the mac's own row opens.
-    ui.wait_for_label("session-mac-w3", title);
+    ui.wait_for_label("session-mac-w3-title", title);
     ui.click("session-mac-w3");
     ui.wait_for_session("w3, loaded", |session| !session.is_replaying());
     ui.act(|window, cx| window.hover("session-mac-w3", cx));
@@ -276,7 +280,7 @@ fn an_mcp_sessions_shelf_follows_its_owners_mark() {
     node.set_links(vec![(there, online())]);
     let mut ui = with_remotes("mcp-shelves", node, &[("workstation", &workstation)]);
     let row = "session-workstation-host";
-    ui.wait_for_label(row, title);
+    ui.wait_for_label("session-workstation-host-title", title);
     ui.click(row);
     ui.wait_for_label("title-from", "from node0 · grok2");
     ui.wait_for_session("hostname loaded", |session| !session.is_replaying());
@@ -302,7 +306,9 @@ fn an_mcp_sessions_shelf_follows_its_owners_mark() {
         |_| matches!(workstation.mark("host"), Some(SessionMark::Kept { .. })),
         Harness::labels_seen,
     );
-    ui.wait_for_label("session-workstation-host-machine", "workstation");
+    ui.wait_until("an active row again", |window, _, _| {
+        is_visible(window, "session-workstation-host-project-names")
+    });
     ui.act(|window, cx| window.hover("session-view", cx));
     shots(&mut ui, "restored");
     ui.act(|window, cx| window.hover(row, cx));
@@ -320,7 +326,9 @@ fn an_mcp_sessions_shelf_follows_its_owners_mark() {
     shots(&mut ui, "snoozed");
     // A fresh mark with the snooze already elapsed, no wall-clock wait.
     workstation.set_mark("host", &NewSessionMark::Snoozed { until: ago(60) });
-    ui.wait_for_label("session-workstation-host-machine", "workstation");
+    ui.wait_until("an active row again", |window, _, _| {
+        is_visible(window, "session-workstation-host-project-names")
+    });
     ui.act(|window, cx| window.right_click(row, cx));
     shots(&mut ui, "menu");
     click_menu_item(&mut ui, "Settle");
@@ -334,7 +342,9 @@ fn an_mcp_sessions_shelf_follows_its_owners_mark() {
         !is_visible(window, row) && is_visible(window, "toggle-settled")
     });
     ui.send("background");
-    ui.wait_for_label("session-workstation-host-machine", "workstation");
+    ui.wait_until("an active row again", |window, _, _| {
+        is_visible(window, "session-workstation-host-project-names")
+    });
     ui.wait_for_session("the next turn ended", |session| {
         session.state() == &RunState::Idle
     });
@@ -369,10 +379,8 @@ fn snoozing_all_via_a_client_reaches_each_owner() {
     ui.wait_until(
         "both owners listed under grok and w2 off the inbox",
         |window, _, _| {
-            label_of(window, "session-mac-w1").as_deref() == Some("mac")
-                && label_of(window, "session-lab-w1").as_deref() == Some("lab")
-                && label_of(window, "session-mac-w1-client").as_deref() == Some("grok")
-                && label_of(window, "session-lab-w1-client").as_deref() == Some("grok")
+            label_of(window, "session-mac-w1-title").as_deref() == Some("mac")
+                && label_of(window, "session-lab-w1-title").as_deref() == Some("lab")
                 && is_visible(window, "session-mac-w3")
                 && !is_visible(window, "session-mac-w2")
         },

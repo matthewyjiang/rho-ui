@@ -188,6 +188,7 @@ mod secret_ask;
 mod seen;
 mod select_past_view;
 mod server_link;
+mod session_card;
 mod sessions_steps;
 mod settings_stick;
 mod setup_agents;
@@ -1504,6 +1505,11 @@ fn label_of(window: &Window, id: impl Into<ElementId>) -> Option<String> {
         .and_then(|element| element.label().map(str::to_owned))
 }
 
+/// Whether session row `row` of the sidebar says `word` of its state.
+fn says(window: &Window, row: &str, word: &str) -> bool {
+    label_of(window, SharedString::from(format!("{row}-status"))).as_deref() == Some(word)
+}
+
 /// Where a visible element is drawn.
 fn bounds(window: &Window, id: &'static str) -> Option<Bounds<Pixels>> {
     window
@@ -1538,7 +1544,7 @@ fn new_session_runs_a_turn_through_an_approval() {
     ui.act(|window, _| {
         assert_eq!(window.find("session-title").label(), Some("list files"));
         assert_eq!(
-            window.find("session-local-new-1").label(),
+            window.find("session-local-new-1-title").label(),
             Some("list files")
         );
         assert!(
@@ -2842,7 +2848,7 @@ fn the_row_menu_renames_pins_and_copies_a_session() {
         window.input("never saved", cx);
         window.press("escape", cx);
     });
-    assert_eq!(ui.label("session-local-s1").as_deref(), Some("first"));
+    assert_eq!(ui.label("session-local-s1-title").as_deref(), Some("first"));
 
     ui.act(|window, cx| window.right_click("session-local-old", cx));
     click_label(&mut ui, "Rename…");
@@ -2853,7 +2859,7 @@ fn the_row_menu_renames_pins_and_copies_a_session() {
         fake.title("old").as_deref() == Some("Parser work")
     });
     assert_eq!(
-        ui.label("session-local-old").as_deref(),
+        ui.label("session-local-old-title").as_deref(),
         Some("Parser work")
     );
     assert_eq!(ui.fake().title("s1").as_deref(), Some("first"));
@@ -2928,7 +2934,7 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     assert_eq!(ui.fake().title("old"), before);
     ui.fake().pose("old", Pose::Working);
     ui.wait_until("its work on its row", |window, _, _| {
-        is_visible(window, "session-local-old-busy")
+        says(window, "session-local-old", "Working")
     });
 
     ui.click(BOX);
@@ -2954,7 +2960,7 @@ fn a_rename_that_fails_opens_again_with_its_title() {
     ui.wait_for_daemon("back", |fake| fake.hellos() > hellos);
     // Listed at work again, the row has gone below the one at rest.
     ui.wait_until("its work again", |window, _, _| {
-        is_visible(window, "session-local-old-busy")
+        says(window, "session-local-old", "Working")
     });
     // The row's menu, as the keyboard opens too, goes on with that title.
     ui.act(|window, cx| window.right_click("session-local-old", cx));
@@ -3016,8 +3022,14 @@ fn a_starters_activity_opens_its_agents() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("started", target, Some(fake), Projects::default());
-    ui.wait_for_label("session-local-s1-agents", "4 agents · 1 working");
-    ui.click("session-local-s1-agents");
+    ui.wait_for_label("session-local-s1-status", "Working");
+    let card = session_card::facts(&mut ui, "session-local-s1");
+    assert!(
+        card.contains(&"4 agents · 1 working".to_owned()),
+        "{card:?}"
+    );
+    ui.act(|window, cx| window.right_click("session-local-s1", cx));
+    click_menu_item(&mut ui, "Open Agents");
     ui.wait_for_session("the starter open", |session| session.id().as_str() == "s1");
     ui.settle();
     ui.wait_for_label("agents-finished", "Finished · 3");
@@ -3061,7 +3073,7 @@ fn a_started_session_settles_and_restores_independently() {
     keep(&fake, &["s1", "old"]);
     let target = fake.target();
     let mut ui = Harness::open("child-settle", target, Some(fake), Projects::default());
-    ui.wait_for_label("session-local-s1-agents", "3 agents · 1 working");
+    ui.wait_for_label("session-local-s1-status", "Working");
     ui.shot("summary");
     ui.search_sidebar("parser");
     ui.wait_until("only the matching sessions", |window, _, _| {
@@ -3296,7 +3308,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     // Its turn ends after the brief is written, which the panel reads.
     ui.wait_until("the lead's own approval", |window, _, _| {
         is_visible(window, "approval-allow-once")
-            && label_of(window, "session-local-new-2-busy")
+            && label_of(window, "session-local-new-2-status")
                 .is_some_and(|label| label.starts_with("Needs you"))
     });
     ui.click("approval-allow-once");
@@ -3326,8 +3338,7 @@ fn a_leads_panel_shows_its_agents_and_brief() {
     ui.wait_for_label("agents-item-local-w1-rollup", "Working");
     ui.wait_for_label("agents-finished", "Finished · 1");
     ui.wait_until("the active worker on the lead row", |window, _, _| {
-        label_of(window, "session-local-new-2-activity")
-            .is_some_and(|label| label.starts_with("1 working"))
+        label_of(window, "session-local-new-2-status").is_some_and(|label| label == "Working")
     });
     ui.shot("agents");
 
@@ -3449,7 +3460,8 @@ fn a_draft_left_with_a_message_waits_in_the_sidebar() {
     });
     let (first, session) = leave_a_draft(&mut ui, "fix the flaky test");
     assert_eq!(
-        ui.label(first.clone()).as_deref(),
+        ui.label(SharedString::from(format!("{first}-title")))
+            .as_deref(),
         Some("fix the flaky test")
     );
     let (second, _) = leave_a_draft(&mut ui, "rename the crate");
@@ -5959,12 +5971,12 @@ fn the_sidebar_follows_pushed_jobs_without_asking_again() {
     };
     let mut ui = Harness::start_with("jobs-pushed", script, &[]);
     ui.wait_until("the running job", |window, _, _| {
-        is_visible(window, "session-local-tui-1-busy")
+        says(window, "session-local-tui-1", "Working")
     });
     ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
     ui.wait_until(
         "the turn over, on a clock that hasn't moved",
-        |window, _, _| is_visible(window, "session-local-tui-1-done"),
+        |window, _, _| says(window, "session-local-tui-1", "Done"),
     );
     ui.cx.advance_clock(crate::app::UPGRADE_POLL * 2);
     ui.frame();
@@ -5986,11 +5998,11 @@ fn the_sidebar_polls_a_daemon_that_pushes_no_jobs() {
     };
     let mut ui = Harness::start_with("jobs-polled", script, &[]);
     ui.wait_until("the running job", |window, _, _| {
-        is_visible(window, "session-local-tui-1-busy")
+        says(window, "session-local-tui-1", "Working")
     });
     ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
     advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the turn over", |ui| {
-        ui.label("session-local-tui-1-done").is_some()
+        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });
     assert!(ui.fake().job_lists() > 1, "the list asked for again");
 }
@@ -6091,13 +6103,13 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
     ui.wait_until("the running job among the sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
             && window
-                .try_find("session-local-tui-1-busy")
+                .try_find("session-local-tui-1-status")
                 .and_then(|status| status.label().map(|label| label.starts_with("Working")))
                 .unwrap_or(false)
     });
     let ended_unseen = |ui: &Harness| ui.fake().seen(TUI_SESSION).ended_unseen();
     ui.send_from_elsewhere(TUI_SESSION, "wrap up", Send::Steer);
-    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.wait_for_label("session-local-tui-1-status", "Done");
     assert!(ended_unseen(&ui), "the daemon holds it Done");
     ui.shot("done");
     // Collapsed, the sidebar still shows it.
@@ -6112,7 +6124,7 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
         fake.seen(TUI_SESSION).seen_at_ms.is_some()
     });
     ui.wait_until("the session open, its row not Done", |window, _, app| {
-        app.active_session().is_some() && !is_visible(window, "session-local-tui-1-done")
+        app.active_session().is_some() && !says(window, "session-local-tui-1", "Done")
     });
 
     // Off screen again, another turn ends: Done until another client sees
@@ -6120,22 +6132,22 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
     ui.click("new-session");
     ui.wait_until("the draft", |window, _, _| is_visible(window, "draft-view"));
     ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
-    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.wait_for_label("session-local-tui-1-status", "Done");
     ui.see_from_elsewhere(TUI_SESSION);
     ui.wait_until("Done gone with the session unopened", |window, _, app| {
-        app.active_session().is_none() && !is_visible(window, "session-local-tui-1-done")
+        app.active_session().is_none() && !says(window, "session-local-tui-1", "Done")
     });
     assert!(!ended_unseen(&ui), "the daemon holds it seen");
 
     // Done once more, then a new turn clears it.
     ui.send_from_elsewhere(TUI_SESSION, "report", Send::Prompt);
-    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.wait_for_label("session-local-tui-1-status", "Done");
     ui.send_from_elsewhere(TUI_SESSION, "once more", Send::Prompt);
     ui.wait_until("the new turn asks, its row not Done", |window, _, _| {
         let asks = window
-            .try_find("session-local-tui-1-busy")
+            .try_find("session-local-tui-1-status")
             .and_then(|status| status.label().map(|label| label.starts_with("Needs you")));
-        asks.unwrap_or(false) && !is_visible(window, "session-local-tui-1-done")
+        asks.unwrap_or(false) && !says(window, "session-local-tui-1", "Done")
     });
     assert_eq!(
         ui.fake().seen(TUI_SESSION),
@@ -6156,17 +6168,14 @@ fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
     };
     let mut ui = Harness::start("background-held", script);
     ui.wait_until("the running job", |window, _, _| {
-        is_visible(window, "session-local-tui-1-busy")
+        says(window, "session-local-tui-1", "Working")
     });
     ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
-    ui.wait_for_label(
-        "session-local-tui-1-background",
-        "Waiting on background work",
-    );
+    ui.wait_for_label("session-local-tui-1-status", "Waiting");
     ui.fake()
         .finish_background_held(&SessionId::from(TUI_SESSION), 0);
     advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the wait over", |ui| {
-        ui.label("session-local-tui-1-done").is_some()
+        ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });
 }
 
@@ -6183,16 +6192,13 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
     let mut ui = Harness::start("background-off-screen", script);
     ui.wait_until("the job at work", |window, _, _| {
         window
-            .try_find("session-local-tui-1-busy")
+            .try_find("session-local-tui-1-status")
             .and_then(|status| status.label().map(|label| label.starts_with("Working")))
             .unwrap_or(false)
     });
     ui.blur();
     ui.send_from_elsewhere(TUI_SESSION, "background", Send::Steer);
-    ui.wait_for_label(
-        "session-local-tui-1-background",
-        "Waiting on background work",
-    );
+    ui.wait_for_label("session-local-tui-1-status", "Waiting");
     // The burst's wait, on the test's clock.
     ui.cx.advance_clock(Duration::from_secs(2));
     ui.frame();
@@ -6210,10 +6216,10 @@ fn a_turn_that_leaves_a_process_running_waits_on_it_off_screen() {
         &mut ui,
         rho_ui_core::JobFeed::POLL,
         "the turn that reads the result",
-        |ui| ui.label("session-local-tui-1-busy").is_some(),
+        |ui| ui.label("session-local-tui-1-status").as_deref() == Some("Working"),
     );
     ui.send_from_elsewhere(TUI_SESSION, "That's all.", Send::Steer);
-    ui.wait_for_label("session-local-tui-1-done", "Done");
+    ui.wait_for_label("session-local-tui-1-status", "Done");
     ui.cx.advance_clock(Duration::from_secs(2));
     ui.wait_until("one notification", |_, _, _| posted.borrow().len() == 1);
 }
@@ -6239,8 +6245,8 @@ fn a_turn_that_leaves_only_a_service_running_does_not_wait_on_it() {
         serves
             && session.state() == &RunState::Idle
             && is_visible(window, "session-local-new-1")
-            && !is_visible(window, "session-local-new-1-busy")
-            && !is_visible(window, "session-local-new-1-background")
+            && !says(window, "session-local-new-1", "Working")
+            && !is_visible(window, "session-local-new-1-status")
     });
     ui.shot("serving");
 }
@@ -6279,7 +6285,7 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
     );
     ui.wait_until("the box's job at work", |window, _, _| {
         window
-            .try_find("session-box-tui-1-busy")
+            .try_find("session-box-tui-1-status")
             .and_then(|status| status.label().map(|label| label.starts_with("Working")))
             .unwrap_or(false)
     });
@@ -6295,14 +6301,14 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
             ui.cx
                 .update_window(ui.window, |_, window, _| {
                     is_visible(window, "session-box-tui-1")
-                        && !is_visible(window, "session-box-tui-1-busy")
+                        && !says(window, "session-box-tui-1", "Working")
                 })
                 .expect("window is open")
         },
         Harness::labels_seen,
     );
     remote.release(Answers::SessionLists);
-    ui.wait_for_label("session-box-tui-1-done", "Done");
+    ui.wait_for_label("session-box-tui-1-status", "Done");
     let count = |ui: &mut Harness| ui.cx.update(|cx| ui.app.read(cx).attention_count());
     assert_eq!(count(&mut ui), 1, "the title counts the Done session");
     // The burst's wait, on the test's clock.
@@ -6322,7 +6328,7 @@ fn a_turn_finished_in_the_background_notifies_and_opens_on_a_click() {
         app.active_session()
             .is_some_and(|view| view.read(cx).key().id.as_str() == TUI_SESSION)
             && window.is_window_active()
-            && !is_visible(window, "session-box-tui-1-done")
+            && !says(window, "session-box-tui-1", "Done")
     });
     assert_eq!(count(&mut ui), 0, "nothing is left to count");
 
@@ -7853,7 +7859,7 @@ fn a_pull_requests_images_show_and_open_in_the_lightbox() {
     assert_eq!(ui.handed.borrow().last(), Some(&page));
 }
 
-/// A row marks its session's PR, failing checks and all, for a session
+/// A row marks its session's PR while its checks fail, for a session
 /// rho-ui lists but doesn't follow, so no event tells of it: listing
 /// finds it, and listing again within a minute finds its change. Once
 /// its agent watches the PR, the row says so, as the session will wake by
@@ -7897,7 +7903,7 @@ fn a_sidebar_row_marks_its_pr() {
         &mut ui,
         Duration::from_secs(60),
         "the checks passing",
-        |ui| ui.label(mark.clone()).as_deref() == Some("#12, checks passing"),
+        |ui| ui.label(mark.clone()).is_none(),
     );
     let rollup = ui.cx.update(|cx| {
         let prs = ui.app.read(cx).pull_requests().read(cx);
@@ -7921,9 +7927,9 @@ fn a_sidebar_row_marks_its_pr() {
     };
     ui.fake().edit_pull_requests(&old.id, watch);
     ui.fake().edit_pull_requests(&settled.id, watch);
-    let status = SharedString::from(format!("session-{old}-watching"));
+    let status = SharedString::from(format!("session-{old}-status"));
     advance_until(&mut ui, Duration::from_secs(60), "the row's watch", |ui| {
-        ui.label(status.clone()).is_some()
+        ui.label(status.clone()).as_deref() == Some("Watching")
     });
     let (watching, marked) = ui.cx.update(|cx| {
         let prs = ui.app.read(cx).pull_requests().read(cx);
@@ -11149,7 +11155,7 @@ fn a_compaction_shows_as_a_divider() {
 }
 
 /// Two machines list their sessions side by side, though their daemons
-/// issue the same session IDs, and remote rows name their machine. A session
+/// issue the same session IDs, and rows off the usual machine name theirs. A session
 /// opens from the daemon it is on, and a new session starts on the machine
 /// its project is on. A project with a checkout on each machine lists
 /// once, at the chosen machine's checkout, and choosing the other machine
@@ -11201,9 +11207,9 @@ fn machines_list_side_by_side() {
     });
     ui.act(|window, _| {
         assert!(
-            is_visible(window, "session-workstation-s1-machine")
-                && !is_visible(window, "session-local-s1-machine"),
-            "only the remote row needs its machine's name"
+            is_visible(window, "session-local-s1-machine")
+                && !is_visible(window, "session-workstation-s1-machine"),
+            "most sessions are on the workstation, so the others name theirs"
         );
         assert!(
             !is_visible(window, "session-local-tui-1"),

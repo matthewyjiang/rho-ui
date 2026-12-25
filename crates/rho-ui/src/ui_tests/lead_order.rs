@@ -58,8 +58,8 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     // A worker under lead A's orchestrator works and reports, then one lead
     // A started itself; rho marks the orchestrator Done.
     let working = |ui: &mut Harness| {
-        ui.label("session-local-lead-a-activity")
-            .is_some_and(|label| label.starts_with("1 working"))
+        ui.label("session-local-lead-a-status")
+            .is_some_and(|label| label == "Working")
     };
     for worker in ["w-a", "s-a"] {
         ui.fake().pose(worker, Pose::Working);
@@ -73,7 +73,7 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     ui.fake().retitle("lead-a", "Ship the sidebar, reported");
     ui.fake().pose("w-b", Pose::Working);
     advance_until(&mut ui, step, "the list after the reports", |ui| {
-        ui.label("session-local-lead-a").as_deref() == Some("Ship the sidebar, reported")
+        ui.label("session-local-lead-a-title").as_deref() == Some("Ship the sidebar, reported")
     });
     ui.shot("after-reports");
     assert!(above(&mut ui, "lead-b", "lead-a"), "lead A stays put");
@@ -81,7 +81,7 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     // Lead A's own turn: it moves up, Done, once that ends.
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work", |ui| {
-        ui.label("session-local-lead-a-busy").is_some()
+        ui.label("session-local-lead-a-status").as_deref() == Some("Working")
     });
     ui.fake().finish("lead-a");
     advance_until(&mut ui, step, "lead A over lead B", |ui| {
@@ -92,8 +92,8 @@ fn only_a_leads_own_turns_and_questions_move_it() {
     ui.fake().retitle("lead-a", "Ship the sidebar, again");
     ui.fake().pose("lead-a", Pose::Working);
     advance_until(&mut ui, step, "lead A at work again", |ui| {
-        ui.label("session-local-lead-a").as_deref() == Some("Ship the sidebar, again")
-            && ui.label("session-local-lead-a-busy").is_some()
+        ui.label("session-local-lead-a-title").as_deref() == Some("Ship the sidebar, again")
+            && ui.label("session-local-lead-a-status").as_deref() == Some("Working")
     });
     assert!(above(&mut ui, "lead-a", "lead-b"), "lead A stays on top");
 

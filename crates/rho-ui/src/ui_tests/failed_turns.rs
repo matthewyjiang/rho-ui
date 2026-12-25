@@ -1,5 +1,5 @@
 //! A session whose last turn failed says so wherever it is listed: its
-//! row, the rail, and for a lead's worker the lead's row and Agents tab.
+//! row, the rail, and for a lead's worker the lead's card and Agents tab.
 
 use rho_ui_core::fake_daemon::{Pose, StreamPart};
 
@@ -7,9 +7,10 @@ use super::*;
 
 const STEP: Duration = Duration::from_secs(1);
 
-/// A failed worker says Failed in its lead's row and Agents tab, over what
+/// A failed worker says Failed in its lead's card and Agents tab, over what
 /// its pull request says, until its next turn: opening it, which clears a
-/// plain session's Failed, doesn't.
+/// plain session's Failed, doesn't. The lead's row doesn't say it: the lead
+/// prompted that turn, and handles it.
 #[test]
 fn a_failed_turn_shows_until_it_is_dealt_with() {
     let home = tempfile::tempdir().expect("a rho home");
@@ -43,25 +44,26 @@ fn a_failed_turn_shows_until_it_is_dealt_with() {
     for id in sessions {
         ui.fake().pose(id, Pose::Working);
     }
-    let activity = "session-local-lead-activity";
-    advance_until(&mut ui, STEP, "the turns", |ui| {
-        ui.label(activity)
-            .is_some_and(|says| says.starts_with("3 working"))
-    });
+    let has = |ui: &mut Harness, fact: &str| {
+        let facts = session_card::facts(ui, "session-local-lead");
+        facts.iter().any(|says| says == fact)
+    };
+    advance_until(&mut ui, STEP, "the turns", |ui| has(ui, "3 working"));
     ui.blur();
     for id in ["w-fail", "w-pr", "s1"] {
         ui.fake().stream(&SessionId::from(id), StreamPart::Failed);
     }
-    advance_until(&mut ui, STEP, "the failures in the lead's row", |ui| {
-        ui.label(activity).as_deref() == Some("1 working · 2 failed · 0 of 1 merged")
+    advance_until(&mut ui, STEP, "the failures in the lead's card", |ui| {
+        has(ui, "1 working") && has(ui, "2 failed") && has(ui, "0 of 1 merged")
     });
+    ui.wait_for_label("session-local-lead-status", "Working");
     let rollup = |ui: &mut Harness, id: &str| ui.label(format!("agents-item-local-{id}-rollup"));
     assert_eq!(rollup(&mut ui, "w-fail").as_deref(), Some("Failed"));
     assert_eq!(
         rollup(&mut ui, "w-pr").as_deref(),
         Some("#307, checks passing · Failed")
     );
-    ui.wait_for_label("session-local-s1-failed", "Failed");
+    ui.wait_for_label("session-local-s1-status", "Failed");
     shots(&mut ui, "failed");
 
     // Only the main session calls, as failed.
@@ -90,17 +92,13 @@ fn a_failed_turn_shows_until_it_is_dealt_with() {
     ui.click("session-local-s1");
     ui.wait_for_daemon("s1 seen", |fake| fake.seen("s1").seen_at_ms.is_some());
     ui.wait_until("its row without Failed", |window, _, _| {
-        is_visible(window, "session-local-s1") && !is_visible(window, "session-local-s1-failed")
+        is_visible(window, "session-local-s1") && !says(window, "session-local-s1", "Failed")
     });
-    let says = ui.label(activity);
-    assert_eq!(
-        says.as_deref(),
-        Some("1 working · 2 failed · 0 of 1 merged")
-    );
+    assert!(has(&mut ui, "2 failed"));
     for id in ["w-fail", "w-pr"] {
         ui.fake().pose(id, Pose::Working);
     }
     advance_until(&mut ui, STEP, "the next turns", |ui| {
-        ui.label(activity).as_deref() == Some("3 working · 0 of 1 merged")
+        has(ui, "3 working") && !has(ui, "2 failed")
     });
 }

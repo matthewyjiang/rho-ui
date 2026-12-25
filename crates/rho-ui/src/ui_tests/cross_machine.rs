@@ -80,12 +80,12 @@ fn a_worker_on_another_machine_counts_once() {
             ..Machines::default()
         },
     );
-    ui.wait_for_label("session-local-s1-agents", "1 agent · 1 working");
+    ui.wait_for_label("session-local-s1-status", "Working");
     ui.shot("summary");
     ui.search_sidebar("Swift");
     ui.wait_until("the worker on the mac, working", |window, _, _| {
         is_visible(window, "session-mac-worker-machine")
-            && label_of(window, "session-mac-worker-busy")
+            && label_of(window, "session-mac-worker-status")
                 .is_some_and(|says| says.starts_with("Working"))
     });
     let worker = SessionKey::new(MachineId::remote("mac"), "worker".into());
@@ -249,4 +249,10 @@ fn a_detached_worker_says_so_on_a_machine_rho_ui_doesnt_reach() {
     let app = ui.app.clone();
     let opened = ui.cx.update(|cx| app.read(cx).active_session().is_some());
     assert!(!opened, "no daemon rho-ui reaches has the session");
+
+    // On a phone its card is all it has to show.
+    scale_window(&mut ui, 100, narrow_window::PHONE);
+    ui.toggle_pane("toggle-sidebar");
+    narrow_window::finger(&mut ui, row, Duration::from_millis(700));
+    ui.wait_for_label("session-card-2", "mac, detached");
 }
