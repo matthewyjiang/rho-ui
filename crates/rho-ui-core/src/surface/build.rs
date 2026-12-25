@@ -192,25 +192,29 @@ impl Builder<'_> {
             "Video" => media(target, MediaKind::Video, properties),
             "AudioPlayer" => media(target, MediaKind::Audio, properties),
             "Divider" => Node::Divider(properties.choice("axis").unwrap_or(Axis::Horizontal)),
-            "Row" => self.stack(
+            "Row" => Node::Stack(self.stack(
                 Axis::Horizontal,
                 properties.choice_or_default("justify"),
                 properties,
                 depth,
-            ),
-            "Column" => self.stack(
+            )),
+            "Column" => Node::Stack(self.stack(
                 Axis::Vertical,
                 properties.choice_or_default("justify"),
                 properties,
                 depth,
-            ),
+            )),
             // A list lines its items up from the start.
-            "List" => self.stack(
-                properties.choice("direction").unwrap_or(Axis::Vertical),
-                Justify::Start,
-                properties,
-                depth,
-            ),
+            "List" => {
+                let mut stack = self.stack(
+                    properties.choice("direction").unwrap_or(Axis::Vertical),
+                    Justify::Start,
+                    properties,
+                    depth,
+                );
+                stack.list = Some(target);
+                Node::Stack(stack)
+            }
             "Card" => match self.child_at(properties, "child", depth) {
                 Some(child) => Node::Card(Card {
                     target,
@@ -276,13 +280,14 @@ impl Builder<'_> {
         justify: Justify,
         properties: &Properties<'_>,
         depth: usize,
-    ) -> Node {
-        Node::Stack(Stack {
+    ) -> Stack {
+        Stack {
+            list: None,
             axis,
             children: self.nodes_of(properties.children("children"), depth),
             justify,
             align: properties.choice_or_default("align"),
-        })
+        }
     }
 
     fn modal(

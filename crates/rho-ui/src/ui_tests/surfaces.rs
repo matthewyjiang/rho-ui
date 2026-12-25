@@ -32,7 +32,7 @@ fn is_drawn(window: &Window, id: &SharedString) -> bool {
 }
 
 /// Whether button `id` is drawn and can be pressed.
-fn is_enabled(window: &Window, id: &SharedString) -> bool {
+pub(super) fn is_enabled(window: &Window, id: &SharedString) -> bool {
     window
         .try_find(id.clone())
         .is_some_and(|button| button.disabled() != Some(true))
@@ -61,12 +61,12 @@ fn scroll_to_top(ui: &mut Harness) {
 
 /// Scrolls the transcript to its end, so the foot of a surface taller than
 /// the window is in view.
-fn scroll_to_end(ui: &mut Harness) {
+pub(super) fn scroll_to_end(ui: &mut Harness) {
     scroll(ui, MessageScrollerState::scroll_to_end);
 }
 
 /// Scrolls the transcript as `by` does.
-fn scroll(
+pub(super) fn scroll(
     ui: &mut Harness,
     by: impl FnOnce(&mut MessageScrollerState, &mut gpui_kit::Context<'_, MessageScrollerState>),
 ) {
@@ -560,7 +560,7 @@ fn point_at(ui: &mut Harness, position: Point<Pixels>) {
 }
 
 /// Rests the pointer at `position` until nothing asks for another frame.
-fn rest_at(ui: &mut Harness, position: Point<Pixels>) {
+pub(super) fn rest_at(ui: &mut Harness, position: Point<Pixels>) {
     point_at(ui, position);
     ui.poll(
         WAIT,
@@ -643,7 +643,7 @@ fn shown(ui: &mut Harness) -> LiveSession {
 /// Presses at `position`, on button `id`, and asserts that nothing was sent
 /// and that the window says so.
 #[track_caller]
-fn press_misses(ui: &mut Harness, id: &SharedString, position: Point<Pixels>) {
+pub(super) fn press_misses(ui: &mut Harness, id: &SharedString, position: Point<Pixels>) {
     assert!(ui.bounds_of(id.clone()).contains(&position));
     press(ui, position);
     ui.act(|window, cx| {

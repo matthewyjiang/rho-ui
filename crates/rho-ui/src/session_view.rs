@@ -3073,6 +3073,16 @@ impl SessionView {
                 panel.update(cx, |panel, cx| panel.toggle(target, cx));
                 return;
             }
+            SurfaceEvent::Search(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.search(target, cx));
+                return;
+            }
+            SurfaceEvent::ShowAll(target) => {
+                self.transcript.hold_still(cx);
+                panel.update(cx, |panel, cx| panel.show_all(target, window, cx));
+                return;
+            }
             SurfaceEvent::Link(url) => return self.open_url(url.clone(), cx),
             SurfaceEvent::Write { binding, value } => {
                 self.surfaces.fill_in(&surface, binding, value.clone());

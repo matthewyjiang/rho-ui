@@ -11,6 +11,8 @@ Rho UI draws these in a reply:
 
 An empty required field can block submission before you touch it. Its hint becomes an error if you leave it empty. A button sends what you entered to the agent, which reads it at its next step. A check marks your answer. Its group of buttons stays locked until the agent updates the form, or that section if it is in one, or finishes the turn that took your answer. If a button slides under the pointer, move the pointer before clicking. On a touchscreen, let the form settle before tapping.
 
+A form's list of 20 rows or more has a search. It also finds words in closed sections, and what you type isn't sent. A list whose rows hold choices or other input fields has no search, because it could hide a question that is still open.
+
 A long reply is drawn in parts of about 2,000 characters, so <kbd>Ctrl</kbd>+<kbd>A</kbd> selects the part you clicked in. The reply's Copy button takes all of it, as Markdown.
 
 On a phone, tap the end of a reply for that button. To select text there, press and hold it once the page is still: a finger that lands while the page moves only stops it.

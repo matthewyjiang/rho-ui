@@ -39,6 +39,11 @@ impl Press {
         }
     }
 
+    /// It isn't drawn any more. Drawn again, it comes from nowhere.
+    pub(super) fn forget(&self) {
+        self.position.set(None);
+    }
+
     /// Whether `event` counts. A key's always does.
     pub(super) fn counts(&self, event: &ClickEvent) -> bool {
         !matches!(event, ClickEvent::Mouse(_)) || self.down.take()
