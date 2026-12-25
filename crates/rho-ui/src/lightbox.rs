@@ -4,7 +4,8 @@
 //! size a drawing is made at.
 //! The buttons, the mouse wheel, a pinch, a double click, and the keys
 //! `+`, `-`, `0` (fit) and `1` (full size) zoom it, around the pointer
-//! where there is one; a trackpad's scroll and a drag move it.
+//! where there is one; a trackpad's scroll and a drag move it. A button
+//! and the copy key copy it.
 
 pub(crate) mod drawing;
 
@@ -15,7 +16,9 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogEntrance,
-    h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _,
+    h_flex,
+    input::Copy,
+    v_flex, ActiveTheme as _, Icon, Sizable as _, ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -23,15 +26,18 @@ use gpui_kit::{
     ElementId, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, ObjectFit, ParentElement as _, PinchEvent, Pixels, Point,
     Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size, Styled as _,
-    StyledImage as _, Window,
+    StyledImage as _, Task, Window,
 };
 
 use self::drawing::{Drawing, Sharp};
 use crate::attachments::ImagePreview;
+use crate::copy_image::{self, CopyImage};
 use crate::decoded::{self, Shape};
 use crate::design::{space, TOOL};
 use crate::download;
+use crate::held_menu::HeldMenuExt as _;
 use crate::keys::{in_page, main_modifier};
+use crate::transcript::COPIED_FOR;
 
 /// How much of the window the picture's stage takes: 1080 x 576 px in the
 /// default 1200 x 800 window, leaving room for the bar above and the
@@ -97,7 +103,7 @@ pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window,
     if window.has_active_dialog(cx) {
         return;
     }
-    let view = cx.new(|cx| Lightbox::new(picture, caption, cx));
+    let view = cx.new(|cx| Lightbox::new(picture, caption, window, cx));
     let first = Cell::new(true);
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         // The view takes the keys, once: the dialog's own Escape still
@@ -118,16 +124,17 @@ pub(crate) fn open(picture: Picture, caption: SharedString, window: &mut Window,
     });
 }
 
-/// The stage's size in `window`: its share of it, no taller than leaves
+/// The stage's size in `window`: its share of it, no larger than leaves
 /// the rest of the dialog room within the margins Kit keeps around one.
 fn stage_size(window: &Window, cx: &App) -> Size<Pixels> {
     let viewport = window.viewport_size();
     let margin = cx.theme().spacing_tokens().lg;
-    let room = viewport.height - margin * 2. - window.rem_size() * CHROME_REMS;
+    let around =
+        size(PAD_REMS * 2., CHROME_REMS).map(|rems| window.rem_size() * rems + margin * 2.);
     size(
-        viewport.width * STAGE_SHARE.width,
+        (viewport.width * STAGE_SHARE.width).min(viewport.width - around.width),
         (viewport.height * STAGE_SHARE.height)
-            .min(room)
+            .min(viewport.height - around.height)
             .max(Pixels::ZERO),
     )
 }
@@ -141,6 +148,14 @@ enum Zoom {
     Scale(f32),
 }
 
+/// How far a copy of the picture is.
+enum Copying {
+    No,
+    Underway,
+    /// Its button shows so until the task ends.
+    Done(#[expect(dead_code, reason = "held to run")] Task<()>),
+}
+
 /// The lightbox's view: the picture, how it is zoomed and moved, and the
 /// bar and caption around it.
 pub(crate) struct Lightbox {
@@ -148,6 +163,9 @@ pub(crate) struct Lightbox {
     /// The picture of a drawing at the size it shows.
     sharp: Sharp,
     caption: SharedString,
+    /// `None` in a browser that can't copy it.
+    copy: Option<CopyImage>,
+    copying: Copying,
     zoom: Zoom,
     /// The picture's center from the stage's, while zoomed.
     offset: Point<Pixels>,
@@ -159,9 +177,16 @@ pub(crate) struct Lightbox {
 }
 
 impl Lightbox {
-    fn new(picture: Picture, caption: SharedString, cx: &mut Context<'_, Self>) -> Self {
+    fn new(
+        picture: Picture,
+        caption: SharedString,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         cx.on_release(|this, cx| this.sharp.release(cx)).detach();
         Self {
+            copy: CopyImage::new(&picture, window, cx),
+            copying: Copying::No,
             picture,
             sharp: Sharp::default(),
             caption,
@@ -320,6 +345,34 @@ impl Lightbox {
         cx.stop_propagation();
     }
 
+    fn copy(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(copy) = &self.copy else {
+            return;
+        };
+        if matches!(self.copying, Copying::Underway) {
+            return;
+        }
+        let this = cx.weak_entity();
+        copy.copy(window, cx, move |copied, _, cx| {
+            // It may have closed meanwhile.
+            let _ = this.update(cx, |this, cx| {
+                this.copying = if copied.is_ok() {
+                    Copying::Done(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(COPIED_FOR).await;
+                        let _ = this.update(cx, |this, cx| {
+                            this.copying = Copying::No;
+                            cx.notify();
+                        });
+                    }))
+                } else {
+                    Copying::No
+                };
+                cx.notify();
+            });
+        });
+        self.copying = Copying::Underway;
+    }
+
     /// The picture on the stage, at its zoom.
     #[expect(
         clippy::disallowed_methods,
@@ -421,7 +474,27 @@ impl Lightbox {
                     .tooltip("Full size")
                     .on_click(cx.listener(|this, _, _, cx| this.zoom_to(1., None, cx))),
             )
+            .children(self.copy_button(cx))
             .children(self.download_button(cx))
+    }
+
+    /// Copies the picture, as the copy key does.
+    fn copy_button(&self, cx: &Context<'_, Self>) -> Option<Button> {
+        self.copy.as_ref()?;
+        let icon = if matches!(self.copying, Copying::Done(_)) {
+            Lucide::Check
+        } else {
+            Lucide::Copy
+        };
+        Some(
+            Button::new("lightbox-copy")
+                .ghost()
+                .with_size(TOOL)
+                .icon(Icon::new(icon))
+                .accessibility_label("Copy")
+                .tooltip("Copy")
+                .on_click(cx.listener(|this, _, window, cx| this.copy(window, cx))),
+        )
     }
 
     /// Downloads the picture, from a page. A drawing is no file.
@@ -459,6 +532,7 @@ impl Render for Lightbox {
             .test_support()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_action(cx.listener(|this, _: &Copy, window, cx| this.copy(window, cx)))
             .p(gpui_kit::rems(PAD_REMS))
             .gap_2()
             .child(self.bar(stage, cx))
@@ -516,8 +590,8 @@ impl Render for Lightbox {
 
 /// `child`, a picture's thumbnail, with `id`, opening `picture` in the
 /// lightbox with `caption` when clicked, or on Enter or Space at its Tab
-/// stop. Screen readers name it as what it is, such as "PNG image,
-/// 1920 × 1080", or as [`Thumbnail::labelled`] says.
+/// stop. Its menu copies it. Screen readers name it as what it is, such as
+/// "PNG image, 1920 × 1080", or as [`Thumbnail::labelled`] says.
 pub(crate) fn opens(
     id: impl Into<ElementId>,
     picture: impl Into<Picture>,
@@ -564,6 +638,7 @@ impl RenderOnce for Thumbnail {
             cx.focus_handle().tab_stop(true)
         });
         let focus = focus.read(cx).clone();
+        let copied = picture.clone();
         gpui_kit::base::Button::new(id)
             .accessibility_label(label)
             .track_focus(&focus)
@@ -583,10 +658,19 @@ impl RenderOnce for Thumbnail {
                 window.prevent_default();
                 cx.stop_propagation();
             })
+            // Its menu leaves it too, so a copy can be pasted at once.
+            .on_mouse_down(MouseButton::Right, |_, window, _| window.prevent_default())
             .on_click(move |_, window, cx| {
                 cx.stop_propagation();
                 open(picture.clone(), caption.clone(), window, cx);
             })
             .child(child)
+            .held_menu(
+                &copy_image::menu(cx),
+                move |menu, window, cx| match CopyImage::new(&copied, window, cx) {
+                    Some(copy) => menu.item(copy.item()),
+                    None => menu,
+                },
+            )
     }
 }

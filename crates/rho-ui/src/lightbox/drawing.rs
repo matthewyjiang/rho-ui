@@ -138,7 +138,7 @@ impl Lightbox {
 
 /// The size to draw what shows at `shown` on a screen of `scale` pixels to
 /// the window's one.
-fn picture_size(shown: Size<Pixels>, scale: f32) -> Size<DevicePixels> {
+pub(crate) fn picture_size(shown: Size<Pixels>, scale: f32) -> Size<DevicePixels> {
     let (width, height) = (
         f32::from(shown.width) * scale,
         f32::from(shown.height) * scale,

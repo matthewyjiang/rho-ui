@@ -48,13 +48,17 @@ pub(super) fn listen(cx: &App) {
 
 /// The files `data` holds, unless they picture the text beside them, as a
 /// spreadsheet copies its cells. The files' own names or paths aren't such
-/// text.
+/// text, nor is the address of a picture copied from a page of its own
+/// ([`super::copy_frame`]), which Chromium may put in an `<img>` tag.
 fn pasted(data: &web_sys::DataTransfer) -> Vec<SelectedFile> {
     let mut files = files::held(data);
     let text = data.get_data("text/plain").unwrap_or_default();
     // A Mac may part the names with a carriage return alone.
     let mut lines = text.split(['\r', '\n']).filter(|line| !line.is_empty());
     let names_them = lines.all(|line| {
+        if line.trim_start_matches("<img src=\"").starts_with("blob:") {
+            return true;
+        }
         let name = line.rsplit(['/', '\\']).next();
         files.iter().any(|file| Some(file.name()) == name)
     });

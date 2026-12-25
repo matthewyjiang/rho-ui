@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import Error, sync_playwright
 
 from network import Network
-from page import COMPUTERS, Page
+from page import COMPUTERS, PLAIN_HOST, Page
 from rho import ROOT, Machine
 
 LOGS = ROOT / "target/browser-test"
@@ -65,7 +65,8 @@ def page(request, chromium, computer, machine, logs):
     env = {"HOME": str(machine.home), "PATH": "/usr/bin:/bin"}
     # The whole Chromium, as its headless shell refuses every notification.
     # It blocks popups, as yours does and Playwright's doesn't.
-    browser = chromium.launch(channel="chromium", env=env, args=["--enable-unsafe-swiftshader"],
+    browser = chromium.launch(channel="chromium", env=env,
+                              args=["--enable-unsafe-swiftshader", f"--host-resolver-rules=MAP {PLAIN_HOST} 127.0.0.1"],
                               ignore_default_args=["--disable-popup-blocking"])
     context = browser.new_context(**COMPUTERS[computer][-1])
     context.grant_permissions(["clipboard-read", "clipboard-write"])

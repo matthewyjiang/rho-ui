@@ -103,6 +103,7 @@ use crate::{
     cloning,
     composer::ComposerState,
     configured::Configured,
+    copy_image,
     draft::{self, Continued, DraftEvent, DraftSettings, DraftView, OpenFailed, SavedDraft},
     failure,
     forge::Forges,
@@ -5077,8 +5078,7 @@ impl Render for RhoApp {
                 }))
             });
         let pane_style = || StyleRefinement::default().flex_1().min_w_0().h_full();
-        let rem = f32::from(window.rem_size());
-        let row = f32::from(window.viewport_size().width) / rem;
+        let row = f32::from(window.viewport_size().width) / f32::from(window.rem_size());
         self.fit_sides(row, window, cx);
         let root = self.shut_on_escape(root, cx);
         let main = match &self.limits {
@@ -5135,6 +5135,7 @@ impl Render for RhoApp {
         root.child(line.id("page-and-sides").test_support())
             .children(window_chrome::drag_areas(cx))
             .children(window_chrome::caption_buttons(window, cx))
+            .child(copy_image::menu(cx))
             .into_any_element()
     }
 }

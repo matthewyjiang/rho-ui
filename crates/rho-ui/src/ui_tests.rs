@@ -91,6 +91,7 @@ mod commands;
 mod completion_room;
 mod composer_footer;
 mod configured;
+mod copy_image;
 mod cross_machine;
 mod devices;
 mod devin;

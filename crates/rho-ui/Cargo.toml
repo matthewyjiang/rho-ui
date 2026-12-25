@@ -84,7 +84,7 @@ js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "BlobPropertyBag", "BroadcastChannel", "ClipboardEvent", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemEntry", "FocusOptions", "Headers", "History", "HtmlAnchorElement", "HtmlDocument", "HtmlElement", "HtmlInputElement", "HtmlMediaElement", "HtmlVideoElement", "ImageBitmap", "ImageData", "KeyboardEvent", "KeyboardEventInit", "Location", "MediaError", "MediaQueryList", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "PermissionStatus", "Permissions", "RequestInit", "RequestMode", "RequestRedirect", "Response", "Screen", "Storage", "Url", "VideoPlaybackQuality", "VisibilityState", "Window"] }
+web-sys = { version = "0.3", features = ["BeforeUnloadEvent", "Blob", "BlobPropertyBag", "BroadcastChannel", "Clipboard", "ClipboardEvent", "ClipboardItem", "DataTransfer", "DataTransferItem", "DataTransferItemList", "Document", "DragEvent", "Element", "Event", "EventTarget", "File", "FileList", "FileSystemEntry", "FocusOptions", "Headers", "History", "HtmlAnchorElement", "HtmlCollection", "HtmlDocument", "HtmlElement", "HtmlIFrameElement", "HtmlImageElement", "HtmlInputElement", "HtmlMediaElement", "HtmlVideoElement", "ImageBitmap", "ImageData", "KeyboardEvent", "KeyboardEventInit", "Location", "MediaError", "MediaQueryList", "MessageEvent", "MouseEvent", "Navigator", "Node", "Notification", "NotificationOptions", "NotificationPermission", "OffscreenCanvas", "OffscreenCanvasRenderingContext2d", "PermissionStatus", "Permissions", "RequestInit", "RequestMode", "RequestRedirect", "Response", "Screen", "Storage", "Url", "VideoPlaybackQuality", "VisibilityState", "Window"] }
 # rusqlite's SQLite in a browser: this feature gives it the clock, sleep
 # and randomness it links against, from the page.
 sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
@@ -108,6 +108,13 @@ gethostname = "1"
 # Random bytes: `rho-ui serve`'s token, and this client's id, which every
 # redeem sends (`machines/joins.rs`).
 getrandom = "0.3"
+
+# Copies pictures, which GPUI's clipboard can't on Linux or whole on Windows
+# (src/copy_image.rs). rho's TUI copies with it too. `wayland-data-control`
+# is Wayland's own way; a desktop without that protocol copies through
+# XWayland.
+[target.'cfg(not(any(target_family = "wasm", target_os = "macos")))'.dependencies]
+arboard = { version = "3.6.1", default-features = false, features = ["image-data", "wayland-data-control"] }
 
 # The Dock icon's badge, which GPUI doesn't offer (src/attention.rs). The
 # versions GPUI's Mac platform builds, so no new crates.
