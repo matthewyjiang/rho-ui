@@ -13,6 +13,7 @@ use gpui_kit::{Anchor, FocusHandle, WeakEntity};
 use rho_ui_core::{
     session_list::{Check, Naming, Note, TreePr, Urgency},
     set_prs, LinkedPullRequest, PrKey, PullRequestLinkOrigin, PullRequestState, PullRequestTrouble,
+    SessionPullRequests,
 };
 
 use super::{
@@ -333,11 +334,11 @@ impl PullRequestSurface {
         let query = pr_list.query(cx);
         let prs = self.prs.read(cx);
         let reading = prs.listing(&self.session);
-        let holds_repos = (prs.of(&self.session)).is_some_and(|set| !set.repos.is_empty());
+        let set = prs.of(&self.session);
         let tree = self.tree(cx);
         // A folder's pull requests are listed as a tree's: most pressing
         // first, each naming its repository, with those that ended folded.
-        let found = if tree.is_lone() && !holds_repos {
+        let found = if tree.is_lone() && !holds_repos(set) {
             self.own_list(&pr_list, &query, window, cx)
         } else {
             self.tree_list(&pr_list, &tree, &query, window, cx)
@@ -365,11 +366,7 @@ impl PullRequestSurface {
                 .flex_1()
                 .child(empty(
                     why,
-                    if holds_repos {
-                        "No pull requests on the branches of this folder's repositories."
-                    } else {
-                        "No linked pull requests"
-                    },
+                    set,
                     &reading,
                     &self.session.machine,
                     (is_empty && links).then(|| link_button(cx)),
@@ -895,10 +892,16 @@ pub(super) fn board(
         .into_any_element()
 }
 
-/// What shows in place of rows, for `why`; `none` says that there is no PR.
+/// Whether a session with `set` works in a folder that holds repositories.
+fn holds_repos(set: Option<&SessionPullRequests>) -> bool {
+    set.is_some_and(|set| !set.repos.is_empty())
+}
+
+/// What shows in place of rows, for `why`, in the panel of a session with
+/// `set`.
 fn empty(
     why: Nothing,
-    none: &'static str,
+    set: Option<&SessionPullRequests>,
     reading: &crate::pull_requests::Reading<'_>,
     machine: &MachineId,
     link: Option<AnyElement>,
@@ -914,7 +917,11 @@ fn empty(
                 ("pr-unavailable", "Pull requests unavailable".into())
             }
             Seen::Looking => ("pr-looking", "Looking for a pull request…".into()),
-            Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", none.into()),
+            Seen::Pr(_) | Seen::Nothing(_) if holds_repos(set) => (
+                "pr-empty",
+                "No pull requests on the branches of this folder's repositories.".into(),
+            ),
+            Seen::Pr(_) | Seen::Nothing(_) => ("pr-empty", "No linked pull requests".into()),
         }
     } else {
         ("pr-no-match", "No matching pull requests".into())
@@ -929,7 +936,8 @@ fn empty(
         .gap_2()
         .px_3()
         .text_sm()
-        .text_center()
+        // Its sentence takes two lines.
+        .when(holds_repos(set), gpui_kit::Styled::text_center)
         .text_color(cx.theme().muted_foreground)
         .child(Icon::new(Lucide::GitPullRequest).large())
         .child(text)

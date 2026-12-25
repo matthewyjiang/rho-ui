@@ -2,7 +2,7 @@
 title: Pull requests
 ---
 
-**Pull requests** covers the session’s branch and links, and those of every session under it but another lead’s. Working status reflects a session only for PRs its agent linked or watches. Filters, search, position and unposted comments last until the panel’s tab closes.
+**Pull requests** covers the session’s branch and links, and those of every session under it but another lead’s. In a folder that only holds repositories, it also lists their branches’ PRs, which don’t count as the session’s until linked. Working status reflects a session only for PRs its agent linked or watches. Filters, search, position and unposted comments last until the panel’s tab closes.
 
 ![PR board](/shots/pr-overview.webp)
 
@@ -26,6 +26,5 @@ The title bar’s PR, and links in the transcript or a lead’s brief to a PR th
 
 ## Pictures
 
-- **Profile pictures and images come from the session's machine.** Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`. For a profile picture that needs a sign-in, initials show.
+- **Profile pictures and images come from the session's machine.** Images on the PR's own host, such as a private repository's uploads, are fetched signed in with that machine's `gh`.
 - **Only some images load**, since the session's machine may sit in a private network and anyone who comments can link an image. Those are https links on the PR's host and GitHub's own image hosts: PNG, JPEG or GIF, up to 10 MiB each, 32 images and 1 GiB decoded a PR, an animated GIF keeping every frame. Others show as a link to open in the browser, and `data:` images as a note.
-- **Refresh**, or a click on one, asks again for the ones that didn't load.
