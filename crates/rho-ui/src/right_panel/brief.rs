@@ -1,4 +1,4 @@
-//! The Brief surface: a lead's `brief.md`, which it keeps current in its
+//! The Brief surface: a lead's `BRIEF.md`, which it keeps current in its
 //! folder and rereads after compaction, drawn as Markdown, read-only. It reads
 //! the file on the lead's machine when its tab opens, and again when the
 //! lead's turn ends or it comes back on screen ([`super::RightPanel`] says
@@ -25,7 +25,13 @@ use crate::{
 };
 
 /// The file a lead keeps its brief in, in its folder.
-const BRIEF: &str = "brief.md";
+const BRIEF: &str = "BRIEF.md";
+
+/// The brief's name before it was [`BRIEF`], read where that file doesn't
+/// exist: a lead already running keeps the old name until its next
+/// compaction.
+// TODO: remove once no running lead still has a `brief.md`.
+const OLD_BRIEF: &str = "brief.md";
 
 /// The largest brief the surface shows, in bytes. Kit's text view lays the
 /// whole text out each frame: in a debug build a frame with the user
@@ -87,7 +93,10 @@ impl BriefSurface {
         let host = self.workspaces.read(cx).host(&self.place.machine);
         let folder = self.place.path.clone();
         self.load = cx.spawn(async move |this, cx| {
-            let read = folders::read_file(host, &folder, BRIEF, BRIEF_LIMIT).await;
+            let mut read = folders::read_file(host.clone(), &folder, BRIEF, BRIEF_LIMIT).await;
+            if read == Ok(HostFile::Gone) {
+                read = folders::read_file(host, &folder, OLD_BRIEF, BRIEF_LIMIT).await;
+            }
             let _ = this.update(cx, |this, cx| this.read(read, cx));
         });
     }

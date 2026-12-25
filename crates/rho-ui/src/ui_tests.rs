@@ -3218,8 +3218,9 @@ fn a_session_in_no_project_starts_in_a_scratch_folder() {
 /// folded under a header that counts them until it opens them; it lists
 /// no pull requests of its own. A session's row opens that session, whose
 /// panel offers Agents but not Brief. Coming back, the finished part is as
-/// the user left it. Brief reads the lead's `brief.md` again as its turn
-/// ends.
+/// the user left it. Brief reads the lead's brief again as its turn ends,
+/// and as the lead comes back on screen: from `brief.md` while a lead has
+/// only that, and from `BRIEF.md` once it is there.
 #[test]
 fn a_leads_panel_shows_its_agents_and_brief() {
     let (mut ui, _rho_home) = start_lead("lead-view");
@@ -3329,11 +3330,21 @@ fn a_leads_panel_shows_its_agents_and_brief() {
         },
     );
 
+    // The new name wins over the old one, where a folder can hold both.
+    let both = cfg!(not(any(windows, target_os = "macos")));
+    let newest = if both { "# Ship the parser\n" } else { brief };
+    if both {
+        std::fs::write(folder.join("BRIEF.md"), newest).expect("write the new brief");
+    }
+
     // Back on the lead, its finished part is still open.
     ui.click("session-local-new-2");
     ui.wait_for_session("the lead open", |session| session.id().as_str() == "new-2");
     ui.wait_until("Agents, its finished part open", |window, _, _| {
         is_visible(window, "agents") && is_visible(window, finished)
+    });
+    ui.wait_until("the brief under its new name", |_, cx, app| {
+        app.brief_text(cx).as_deref() == Some(newest)
     });
 }
 

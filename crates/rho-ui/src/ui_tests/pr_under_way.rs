@@ -198,7 +198,7 @@ fn a_briefs_pr_link_opens_in_the_panel() {
     let folder = ui.fake().cwd("new-2").expect("the lead's folder");
     let brief = "[Ours](https://github.com/acme/widgets/pull/12/)\n\n\
                  [Theirs](https://github.com/acme/tools/pull/9)\n";
-    std::fs::write(folder.join("brief.md"), brief).expect("write the brief");
+    std::fs::write(folder.join("BRIEF.md"), brief).expect("write the brief");
     ui.fake()
         .edit_pull_requests(&SessionKey::local("new-2").id, |set| {
             set.linked.push(linked_pr(
