@@ -29,6 +29,9 @@ struct View {
     /// Whether another client has the machine sync its settings first.
     #[serde(default)]
     syncs: bool,
+    /// Whether another client gives the machine a bot first.
+    #[serde(default)]
+    bot: bool,
     /// What to click there, by id as text or by label.
     open: Vec<String>,
     /// What to right-click then.
@@ -57,7 +60,8 @@ fn every_view_shows_its_controls() {
     let on_the_way: HashSet<&String> = views.values().filter_map(|v| v.from.as_ref()).collect();
     for end in views.keys().filter(|name| !on_the_way.contains(name)) {
         let home = tempfile::tempdir().expect("a folder for the session's");
-        let mut ui = open(&home.path().join("tally"));
+        let folder = home.path().join("tally");
+        let mut ui = open(&folder);
         // As the desktop app does once open: some controls need the folder.
         let themes = home.path().join("themes");
         ui.act(|_, cx| {
@@ -67,7 +71,7 @@ fn every_view_shows_its_controls() {
             settings.local_label = "machine-1".into();
             settings.apply(cx);
         });
-        walk(&mut ui, &views, end, &out);
+        walk(&mut ui, &views, end, &folder, &out);
     }
 }
 
@@ -84,17 +88,22 @@ fn open(folder: &Path) -> Harness {
     Harness::open_with("views", daemon.target(), Some(daemon), machines)
 }
 
-/// Opens each view on the way to `name`, and writes down its controls.
-fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, out: &Path) {
+/// Opens each view on the way to `name` on the daemon that `open` started in
+/// `folder`, and writes down its controls.
+fn walk(ui: &mut Harness, views: &BTreeMap<String, View>, name: &str, folder: &Path, out: &Path) {
     let view = &views[name];
     if let Some(from) = &view.from {
-        walk(ui, views, from, out);
+        walk(ui, views, from, folder, out);
     } else {
         scale_window(ui, 100, view.window.unwrap_or(TALL));
     }
     if view.syncs {
         let fake = ui.daemon.as_ref().expect("the views' daemon");
         fake.share_settings();
+    }
+    if view.bot {
+        let fake = ui.daemon.as_ref().expect("the views' daemon");
+        fake.keep_bot(folder);
     }
     let within = view.within.as_deref();
     if !view.open.is_empty() || view.menu.is_some() {

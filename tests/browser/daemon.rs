@@ -15,11 +15,12 @@ use serde_json::{json, Value};
 
 fn main() -> io::Result<()> {
     let folder = std::env::args_os().nth(1).expect("the session's folder");
-    let fake = FakeDaemon::start_with_tally(Path::new(&folder));
+    let folder = Path::new(&folder);
+    let fake = FakeDaemon::start_with_tally(folder);
     let mut out = io::stdout().lock();
     writeln!(out, "{}", json!(fake.socket()))?;
     for question in io::stdin().lock().lines() {
-        writeln!(out, "{}", answer(&fake, &question?))?;
+        writeln!(out, "{}", answer(&fake, folder, &question?))?;
     }
     Ok(())
 }
@@ -27,7 +28,7 @@ fn main() -> io::Result<()> {
 /// The answer to `question`, a method's name and its arguments, as
 /// `daemon.prompts("tally")` sends it (`rho.py`). A step that asks
 /// something new adds it here.
-fn answer(fake: &FakeDaemon, question: &str) -> Value {
+fn answer(fake: &FakeDaemon, folder: &Path, question: &str) -> Value {
     // Session "tally"'s browser, as rho's own JSON says it.
     if let Some(browser) = question.strip_prefix("set_browser ") {
         let browser: SessionBrowser = serde_json::from_str(browser).expect("a browser");
@@ -69,6 +70,11 @@ fn answer(fake: &FakeDaemon, question: &str) -> Value {
         // Has the machine sync its settings, as another client would.
         ["share_settings"] => {
             fake.share_settings();
+            Value::Null
+        }
+        // Has the machine keep a bot, as another client would.
+        ["keep_bot"] => {
+            fake.keep_bot(folder);
             Value::Null
         }
         // How many terminals' shells run.

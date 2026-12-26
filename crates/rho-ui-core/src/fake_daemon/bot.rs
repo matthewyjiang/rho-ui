@@ -148,7 +148,7 @@ impl State {
     }
 
     /// The session of the bot's private chat, saved now if there is none.
-    fn open_bot_chat(&mut self) -> Result<BotOpenResponse, RpcError> {
+    pub(super) fn open_bot_chat(&mut self) -> Result<BotOpenResponse, RpcError> {
         let mut bot = self.bot.bot()?;
         let folder = self.host.rho_home.join("bot");
         if let Some(chat) = bot.chat {
