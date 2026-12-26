@@ -6,7 +6,7 @@ use std::{rc::Rc, time::Duration};
 
 use gpui_kit::component::{button::Button, notification::Notification, WindowExt as _};
 use gpui_kit::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
-use rho_ui_core::OfferState;
+use rho_ui_core::{OfferState, SessionId};
 
 use super::{RhoApp, Standing};
 use crate::{
@@ -25,6 +25,16 @@ use crate::{
 /// as often as the countdown to it moves.
 const LOOK_EVERY: Duration = Duration::from_secs(1);
 
+/// A session as an address names it, also for another device or server,
+/// whose settings may call its machine something else.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SessionLink {
+    pub(crate) session: SessionId,
+    /// The ID of its machine's daemon, or, where a Rho names none, the
+    /// machine's in the settings; `None` for the server's own machine.
+    pub(crate) machine: Option<String>,
+}
+
 /// The browser tab a page is in.
 #[derive(Clone)]
 pub(crate) struct Tab {
@@ -35,6 +45,10 @@ pub(crate) struct Tab {
     pub(crate) keep: Rc<dyn Fn(&StateDb) -> Kept>,
     /// Loads the page anew, asking nothing.
     pub(crate) reload: Rc<dyn Fn()>,
+    /// The session its address named as the page loaded.
+    pub(crate) asked: Option<SessionLink>,
+    /// Has its address name the session on screen, or none.
+    pub(crate) show: Rc<dyn Fn(Option<SessionLink>)>,
 }
 
 /// What a tab kept of its database.

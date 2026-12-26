@@ -40,9 +40,12 @@ thread_local! {
 
 /// The tab, for the app.
 pub(super) fn tab(window: &web_sys::Window) -> Tab {
-    let page = window.clone();
+    let (page, shown) = (window.clone(), window.clone());
+    let db = open(window);
     Tab {
-        db: open(window),
+        db,
+        asked: super::address::read(window).session,
+        show: Rc::new(move |session| super::address::show(&shown, session)),
         keep: Rc::new(keep),
         reload: Rc::new(move || {
             RELOADS.set(true);
@@ -79,7 +82,10 @@ fn open(window: &web_sys::Window) -> StateDb {
     let db = db.unwrap_or_else(StateDb::in_memory);
     if let Some(storage) = &storage {
         let stopped = storage.get_item(STARTING).ok().flatten().is_some();
-        if stopped || super::token_in_address(window).is_some() {
+        if stopped {
+            super::address::show(window, None);
+        }
+        if stopped || super::address::read(window).token.is_some() {
             db.remove(Key::LastSession);
             db.remove(Key::LastDraft);
             // Also for a page that reloads before its window opens.

@@ -190,3 +190,5 @@
 /rho-ui/guide/sync-settings.html
 /rho-ui/guide/suggested-message
 /rho-ui/guide/suggested-message.html
+/rho-ui/guide/session-links
+/rho-ui/guide/session-links.html
