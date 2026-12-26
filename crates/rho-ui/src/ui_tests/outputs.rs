@@ -5,10 +5,11 @@
 #![cfg(unix)]
 
 use rho_ui_core::{
-    fake_daemon::{OldOutputs, ToolOutputs},
+    fake_daemon::{OldOutputs, StreamPart, ToolOutputs},
     Session, ToolContent,
 };
 
+use super::open_scroll::follows;
 use super::reconnect::open_old_on_box;
 use super::*;
 
@@ -53,6 +54,62 @@ fn a_remote_steps_big_output_comes_as_the_step_opens() {
             && !is_visible(window, id(format!("deferred-{edit}-0")))
     });
     ui.shot("loaded");
+}
+
+/// A step's line stays as its output comes, though the end was in view, and
+/// so followed, until then.
+#[test]
+fn a_steps_line_stays_as_its_output_comes() {
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs-line", big_outputs());
+    remote.hold(Answers::ToolOutputs);
+    let [_, edit] = open_steps(&mut ui);
+    ui.wait_until("both fetches", |_, _, _| {
+        remote.waiting(Answers::ToolOutputs) == 2
+    });
+    // A window with 10 px to spare under the transcript.
+    let tall = 2400.;
+    scale_window(&mut ui, 100, (1200., tall));
+    let foot = ui.on_transcript(crate::transcript::Transcript::foot);
+    let mut spare = Pixels::ZERO;
+    ui.act(|window, _| {
+        let end = foot.at(window).expect("the end is in view");
+        spare = foot.view().bottom() - end.bottom();
+    });
+    scale_window(&mut ui, 100, (1200., tall - f32::from(spare) + 10.));
+    assert!(follows(&mut ui), "the end is in view");
+    let line = id(format!("step-{edit}"));
+    let was = ui.bounds_of(line.clone()).top();
+    remote.release(Answers::ToolOutputs);
+    ui.wait_for_session("both items fetched", |session| deferred(session) == 1);
+    ui.settle();
+    assert!(!follows(&mut ui), "the diff takes the end out of view");
+    let moved = ui.bounds_of(line).top() - was;
+    assert!(moved.abs() <= px(1.), "it moved by {moved}");
+}
+
+/// A fetch that outlives its open step no longer holds the transcript still.
+#[test]
+fn closing_while_the_output_comes_follows_the_reply_again() {
+    let (_dir, remote, _sshd, mut ui) = open_old_on_box("outputs-closed", big_outputs());
+    ui.send("stream");
+    ui.wait_for_session("the turn", |session| session.state().is_busy());
+    scale_window(&mut ui, 100, (1200., 1600.));
+    remote.hold(Answers::ToolOutputs);
+    open_steps(&mut ui);
+    ui.wait_until("both fetches", |_, _, _| {
+        remote.waiting(Answers::ToolOutputs) == 2
+    });
+    ui.toggle_turn("worked-0");
+    ui.settle();
+    assert!(follows(&mut ui));
+    let reply = "Another line.\n\n".repeat(100);
+    remote.stream(&SessionId::from("old"), StreamPart::Reply(&reply));
+    ui.wait_for_session("the reply", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(text)) if text.text().contains(&reply))
+    });
+    ui.settle();
+    assert!(follows(&mut ui));
+    remote.release(Answers::ToolOutputs);
 }
 
 /// Items on their way when the link stalls are asked for again over the

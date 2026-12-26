@@ -15,7 +15,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     clipboard::Clipboard,
     collapsible::Collapsible,
-    diff::{Diff, DiffFile, DiffFileStatus, DiffState},
+    diff::{Diff, DiffEvent, DiffFile, DiffFileStatus, DiffState},
     h_flex,
     link::Link,
     scroll::ScrollableElement as _,
@@ -181,11 +181,18 @@ pub(crate) struct DiffView {
     /// moved one, whose header says from where, or one the step's line
     /// doesn't name.
     headers: bool,
+    _folds: Subscription,
 }
 
 impl DiffView {
-    /// The viewer for `tool`, if any of its patches parse.
-    pub(crate) fn new(entry: usize, tool: &ToolCall, cx: &mut App) -> Option<Self> {
+    /// The viewer for `tool`, if any of its patches parse. `on_fold` runs as
+    /// the user folds or opens one of its files, before that is laid out.
+    pub(crate) fn new(
+        entry: usize,
+        tool: &ToolCall,
+        on_fold: impl Fn(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Option<Self> {
         let Patches {
             files,
             shown,
@@ -196,12 +203,18 @@ impl DiffView {
             return None;
         }
         let state = cx.new(|cx| DiffState::new(files, cx));
+        let folds = cx.subscribe(&state, move |_, event, cx| {
+            if let DiffEvent::FileExpanded(_) | DiffEvent::FileCollapsed(_) = event {
+                on_fold(cx);
+            }
+        });
         Some(Self {
             entry,
             state,
             shown,
             rows,
             headers,
+            _folds: folds,
         })
     }
 

@@ -206,8 +206,8 @@ fn page_keys_in_the_composer_scroll_the_transcript() {
     ui.act(|window, _| assert!(!is_visible(window, "step-line"), "nothing opens"));
 }
 
-/// With reduced motion a turn opens in one frame, which pushes its header
-/// out of the view that follows the end; the header comes back.
+/// With reduced motion a turn opens in one frame, which takes the end out of
+/// view: its header stays, though it is right at the view's top.
 #[test]
 fn a_header_stays_in_view_as_its_turn_opens_at_once() {
     let script = Script {

@@ -23,6 +23,28 @@ CI is green on `0c9769f`. Merge when you're happy.";
 const RESUME_NOTE: &str = "The rho daemon restarted and interrupted your previous turn. \
 Continue where you left off.";
 
+/// On a phone Rewind belongs below the open message, never in its title.
+fn phone_rewind(ui: &mut Harness, pr: &str, ix: usize) {
+    let mut was = size(px(0.), px(0.));
+    ui.act(|window, _| was = window.viewport_size());
+    super::scale_window(ui, 100, (390., 844.));
+    let line = part(pr, "line-0");
+    let rewind = SharedString::from(format!("rewind-{ix}"));
+    for open in [true, false, true, false] {
+        super::history::tap(ui, &line);
+        ui.settle();
+        ui.shot(if open { "phone-open" } else { "phone-closed" });
+        if open {
+            ui.act(|window, _| assert!(super::is_usable(window, rewind.clone())));
+            let detail = ui.bounds_of(part(pr, "detail"));
+            assert!(ui.bounds_of(rewind.clone()).top() >= detail.bottom());
+        } else {
+            ui.act(|window, _| assert!(window.try_find(rewind.clone()).is_none()));
+        }
+    }
+    super::scale_window(ui, 100, (was.width.into(), was.height.into()));
+}
+
 /// Worker `id`, titled `title` when it sent the message.
 fn worker(id: &str, title: &str) -> Origin {
     Origin::Session {
@@ -150,6 +172,7 @@ fn a_message_the_person_did_not_write_sits_on_the_rail() {
     });
     no_edit_from_history(&mut ui, &pr);
 
+    phone_rewind(&mut ui, &pr, pr_ix);
     several_in_a_row(&mut ui);
 
     ui.act(|window, cx| {

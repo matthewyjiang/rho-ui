@@ -24,8 +24,6 @@ impl SessionView {
         let drawn = self.loading.drawn(&self.session).unwrap_or_default();
         if let Some(action) = self.transcript.walk(key, drawn, cx) {
             self.act(action, cx);
-            let drawn = self.loading.drawn(&self.session).unwrap_or_default();
-            self.transcript.keep_line_in_view(drawn, cx);
         }
         cx.notify();
     }

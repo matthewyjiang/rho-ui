@@ -1239,7 +1239,9 @@ impl Transcript {
         };
         if let Step::Tool(tool) = step {
             if !self.diffs.iter().any(|diff| diff.entry == ix) {
-                self.diffs.extend(DiffView::new(ix, tool, cx));
+                let scroll = self.scroll.clone();
+                let on_fold = move |cx: &mut App| scroll.hold_until_settled(cx);
+                self.diffs.extend(DiffView::new(ix, tool, on_fold, cx));
             }
         }
         if self.bodies.iter().any(|body| body.entry == ix) {
@@ -1252,6 +1254,9 @@ impl Transcript {
             scroll.remeasure(items, cx);
         };
         if let Some(body) = BodyView::new((ix, row), step, relayout, cx) {
+            if body.state().read(cx).is_parsing() {
+                self.scroll.parses(body.state());
+            }
             self.bodies.push(body);
             self.find_opened(ix, entries, cx);
         }
@@ -1539,8 +1544,11 @@ impl Transcript {
     }
 
     /// Does what a click asked for. `action` names rows, entries and turns
-    /// as last drawn; one the transcript has lost since is ignored.
+    /// as last drawn; one the transcript has lost since is ignored. The line
+    /// that was clicked stays where it is.
     pub(crate) fn act(&mut self, action: Action, entries: &[Entry], cx: &mut App) {
+        self.let_scroll();
+        self.scroll.hold_until_settled(cx);
         let was = self.line_ix(action, entries);
         let Some(rows) = self.fold(action, entries, cx) else {
             return;
@@ -1692,7 +1700,7 @@ impl Transcript {
         let set_back = self.is_set_back(row, entries);
         let row_content = (!hidden && !self.is_explained_wake(row, entries)).then(|| {
             let content = Rc::clone(content);
-            Folding::new(self.item_id(drawn, part), shows, move |window, cx| {
+            let fold = Folding::new(self.item_id(drawn, part), shows, move |window, cx| {
                 let content = content(place, window, cx);
                 div()
                     .when(gap_below && folds.is_some(), Styled::pb_3)
@@ -1704,13 +1712,15 @@ impl Transcript {
                         }
                     })
                     .into_any_element()
-            })
-            // Growing, it is so short that the list takes a scroll to a
-            // match in it as one to the end, and stays there.
-            .when(
-                self.find.open || folds.is_none_or(|turn| self.worked[turn] == Working::Past),
-                Folding::at_once,
-            )
+            });
+            self.scroll
+                .folds(fold)
+                // Growing, it is so short that the list takes a scroll to a
+                // match in it as one to the end, and stays there.
+                .when(
+                    self.find.open || folds.is_none_or(|turn| self.worked[turn] == Working::Past),
+                    Folding::at_once,
+                )
         });
         let opened = turn.filter(|&turn| self.timeline.turns().get(turn) == Some(&row));
         measure
@@ -1873,6 +1883,7 @@ impl Transcript {
                         fetches: Fetches {
                             outputs: &self.outputs,
                             retry: &handlers.retry_outputs,
+                            changing: &self.scroll.changed,
                         },
                         whole: &handlers.whole,
                         lines: Lines::new(&self.keys, row),

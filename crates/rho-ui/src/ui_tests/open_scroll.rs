@@ -24,7 +24,7 @@ fn toggle(ui: &mut Harness, component: &str) {
     ui.settle();
 }
 
-fn follows(ui: &mut Harness) -> bool {
+pub(super) fn follows(ui: &mut Harness) -> bool {
     let scroller = ui.on_transcript(|transcript| transcript.scroller().clone());
     ui.cx.update(|cx| scroller.read(cx).is_following_tail())
 }
