@@ -1,13 +1,13 @@
 //! A request that waits and the message, where a phone's own keyboard leaves
 //! little room for them.
 
-use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
+use gpui_kit::{point, InputEvent as _, Point, ScrollDelta, ScrollEvent};
 
 use rho_ui_core::fake_daemon::Pose;
 
 use super::{
     composer_footer::{footer_fits, full_footer},
-    history::tap,
+    history::{tap, tap_at},
     *,
 };
 use crate::{design::FINGER, keys::AsPage};
@@ -35,6 +35,82 @@ fn assert_whole(ui: &mut Harness, ids: &[&'static str]) {
     for &id in ids {
         assert!(is_whole(ui, id), "{id} leaves the page");
     }
+}
+
+/// A failure's notice stays until it is tapped, and leaves what the user is at
+/// clear: the message, a request's buttons and the sidebar's sessions. A tap on
+/// it presses nothing of the header under it. On a wide window it lies where
+/// Kit puts it.
+#[test]
+fn a_failure_leaves_what_the_user_is_at_clear() {
+    const ROW: &str = "session-local-s1";
+    let mut ui = start("phone-low-failure");
+    let fail = |ui: &mut Harness| {
+        ui.act(|window, cx| {
+            let why = "It isn't in the session list; it may have been deleted.";
+            crate::failure::tell("Couldn't open the session", why, window, cx);
+        });
+        ui.settle();
+    };
+    let tap_notice = |ui: &mut Harness, at: Point<Pixels>| {
+        assert!(ui.bounds_of("notification").contains(&at));
+        tap_at(ui, at);
+        ui.settle();
+        ui.act(|window, cx| assert_eq!(window.notifications(cx).len(), 0));
+    };
+
+    ui.toggle_pane("toggle-sidebar");
+    fail(&mut ui);
+    ui.shot("sidebar");
+    assert_clear_of_notice(&mut ui, ROW);
+    let middle = ui.bounds_of("notification").center();
+    tap_notice(&mut ui, middle);
+    ui.toggle_pane("toggle-sidebar");
+    ui.act(|window, _| assert!(!is_visible(window, ROW), "the sidebar is open"));
+
+    fail(&mut ui);
+    let under = ui.bounds_of("toggle-sidebar").center();
+    tap_notice(&mut ui, under);
+    ui.act(|window, _| assert!(!is_visible(window, ROW), "a tap opened the sidebar"));
+
+    fail(&mut ui);
+    ui.type_in("half a message");
+    for size in [STRIP, TYPING, (320., 228.)] {
+        scale_window(&mut ui, 100, size);
+        ui.shot(&format!("{}x{}", size.0, size.1));
+        assert_clear_of_notice(&mut ui, "composer");
+    }
+
+    scale_window(&mut ui, 100, PAGE);
+    let middle = ui.bounds_of("notification").center();
+    tap_notice(&mut ui, middle);
+    ui.send(", then list the files");
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-header")
+    });
+    scale_window(&mut ui, 100, STRIP);
+    tap(&mut ui, &"input-header".into());
+    ui.settle();
+    assert_reached_in_card(&mut ui, "approval-allow-once");
+    fail(&mut ui);
+    ui.shot("request");
+    assert_clear_of_notice(&mut ui, "approval-allow-once");
+
+    scale_window(&mut ui, 100, (1200., 800.));
+    let usual = gpui_kit::component::notification::NotificationSettings::default();
+    let notice = ui.bounds_of("notification");
+    assert_eq!(
+        (notice.top(), px(1200.) - notice.right(), notice.size.width),
+        (usual.margins.top, usual.margins.right, usual.width)
+    );
+}
+
+/// `id` is whole on the page, and under the notice.
+#[track_caller]
+fn assert_clear_of_notice(ui: &mut Harness, id: &'static str) {
+    assert_whole(ui, &[id]);
+    let (notice, at) = (ui.bounds_of("notification"), ui.bounds_of(id));
+    assert!(notice.bottom() <= at.top(), "{notice:?} covers {id} {at:?}");
 }
 
 /// Where a phone's keyboard leaves room for a request or the message, one

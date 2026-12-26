@@ -19,6 +19,7 @@
 use gpui_kit::component::{notification::NotificationSettings, ActiveTheme as _, Theme};
 use gpui_kit::{px, rems, size, App, Pixels, Rems, Size, Window};
 
+use crate::keys::in_page;
 use crate::motion::{Pace, Toward};
 use crate::right_panel::MIN_PANE_REMS;
 
@@ -176,14 +177,35 @@ pub(crate) fn is_low(window: &Window) -> bool {
         && window.viewport_size().height < LOW.to_pixels(window.rem_size())
 }
 
-/// Keeps Kit's notices, all of them, as wide as they fit in `window`, whose
-/// width they don't follow themselves.
+/// Keeps Kit's notices, all of them, where they fit in `window`, which they
+/// don't follow themselves: as wide as it has room for, and on a phone's page
+/// over the header, clear of the message and of the sidebar's sessions. The
+/// desktop's window keeps its own buttons in that header, so there they stay
+/// under it.
 pub(crate) fn fit_notices(window: &Window, cx: &mut App) {
-    let usual = NotificationSettings::default();
-    let margins = usual.margins.left + usual.margins.right;
-    let width = usual.width.min(window.viewport_size().width - margins);
-    if cx.theme().notification.width != width {
-        Theme::update(cx, |theme| theme.notification.width = width);
+    let NotificationSettings {
+        mut margins,
+        width: most,
+        ..
+    } = NotificationSettings::default();
+    let is_page = in_page(cx) && Room::of(window) == Room::Page;
+    let is_low = is_page && is_low(window);
+    if is_page {
+        margins.top = POPUP_CLEAR;
+    }
+    if is_low {
+        margins.left = POPUP_CLEAR;
+        margins.right = POPUP_CLEAR;
+    }
+    let room = window.viewport_size().width - margins.left - margins.right;
+    // The wider, the fewer lines it takes of a low page.
+    let width = if is_low { room } else { most.min(room) };
+    let now = &cx.theme().notification;
+    if now.width != width || now.margins != margins {
+        Theme::update(cx, |theme| {
+            theme.notification.width = width;
+            theme.notification.margins = margins;
+        });
     }
 }
 
