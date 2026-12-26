@@ -460,44 +460,128 @@ fn a_release_replaces_only_an_older_pack() {
     });
 }
 
-/// Over a bridge rho-ui runs nothing: sharing says so without claiming to
-/// download, or uses the pack there, however old.
-#[test]
-fn a_bridge_shares_only_the_pack_there() {
-    use crate::{
-        bridge::BridgeTarget,
-        fake_bridge::FakeBridge,
-        fake_daemon::{FakeDaemon, Script},
-        DaemonTarget,
-    };
+/// `fake` behind a bridge, and the way there.
+fn bridged(
+    fake: &crate::fake_daemon::FakeDaemon,
+) -> (crate::fake_bridge::FakeBridge, crate::DaemonTarget) {
     const TOKEN: &str =
         "rho_daemon_0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a";
-
-    let fake = FakeDaemon::start(Script {
-        guest: Some(Err("no pack")),
-        ..Script::default()
-    });
-    let (_folder, home) = rho_home();
-    fake.set_rho_home(&home);
-    let bridge = FakeBridge::start(fake.socket(), TOKEN);
+    let bridge = crate::fake_bridge::FakeBridge::start(fake.socket(), TOKEN);
     let token = TOKEN.parse().expect("a token");
-    let target = BridgeTarget::with_token(bridge.address(), token);
+    let target = crate::bridge::BridgeTarget::with_token(bridge.address(), token);
+    (bridge, crate::DaemonTarget::Bridge(target))
+}
+
+/// Over a bridge to an older rho nothing can download the pack: sharing
+/// gives the line for that machine's system, not this one's, and none where
+/// it knows no script; a pack there serves, however old.
+#[test]
+fn a_bridge_to_an_older_rho_shares_only_the_pack_there() {
+    use crate::fake_daemon::{FakeDaemon, Script};
+
+    let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    for (os, command) in [
+        ("linux", Some(RUN_SH)),
+        ("macos", Some(RUN_SH)),
+        ("windows", Some(RUN_PS1)),
+        ("freebsd", None),
+    ] {
+        let fake = FakeDaemon::start(Script {
+            guest: Some(Err("no pack")),
+            ..Script::default()
+        });
+        let (_folder, home) = rho_home();
+        fake.set_rho_home(&home);
+        fake.set_os(os);
+        let (_bridge, target) = bridged(&fake);
+        smol::block_on(async {
+            let (daemon, _events) = Daemon::connect(target)
+                .await
+                .expect("the fake daemon answers through the bridge");
+            let prepare = || daemon.prepare_guest(&source, || panic!("a download over a bridge"));
+            let why = "no pack".to_owned();
+            assert_eq!(
+                prepare().await,
+                Err(GuestPackError::Bridge { why, command }),
+                "{os}"
+            );
+            std::fs::create_dir(home.join("guest")).expect("the guest folder");
+            std::fs::write(home.join("guest").join(PACK), "by hand").expect("a pack");
+            assert!(prepare()
+                .await
+                .is_ok_and(|status| status.pack_error.is_none()));
+        });
+        assert_eq!(fake.guest_packs_asked(), []);
+    }
+}
+
+/// A rho that downloads the pack itself is asked to however rho-ui reaches
+/// it, for this build's own release or the newest, and only where the
+/// machine needs a pack: a usable one serves on when a newer one can't be
+/// had, and without one sharing says why in rho's first line.
+#[test]
+fn a_rho_that_downloads_the_pack_is_asked_to() {
+    use crate::fake_daemon::{FakeDaemon, GuestInstalls, Script};
+
+    const WORKS: GuestInstalls = GuestInstalls::Works;
+    const FAILS: GuestInstalls = GuestInstalls::Fails("no internet\nand more");
+    let own = GuestPackSource::Release(semver::Version::new(0, 27, 0));
+    let newest = GuestPackSource::Newest;
+    let asks_own = || vec![Some("0.27.0".to_owned())];
+    let no_internet = || Err(GuestPackError::Rho("no internet".to_owned()));
+    for (source, there, installs, asked, ends) in [
+        (&own, None, WORKS, asks_own(), Ok(())),
+        (&newest, None, WORKS, vec![None], Ok(())),
+        (&own, Some("0.26.0"), WORKS, asks_own(), Ok(())),
+        (&own, Some("0.26.0"), FAILS, asks_own(), Ok(())),
+        (&own, Some("0.28.0"), FAILS, vec![], Ok(())),
+        (&newest, Some("0.26.0"), FAILS, vec![], Ok(())),
+        (&own, None, FAILS, asks_own(), no_internet()),
+    ] {
+        for over_bridge in [false, true] {
+            let what = format!("{source:?}, {there:?}, {installs:?}, bridge: {over_bridge}");
+            let fake = FakeDaemon::start(Script {
+                guest: Some(Err("no pack")),
+                guest_installs: installs,
+                ..Script::default()
+            });
+            let (_folder, home) = rho_home();
+            fake.set_rho_home(&home);
+            if let Some(version) = there {
+                std::fs::create_dir(home.join("guest")).expect("the guest folder");
+                for (name, bytes) in release(version, b"old pack") {
+                    std::fs::write(home.join("guest").join(name), bytes).expect("the pack there");
+                }
+            }
+            let (_bridge, over) = bridged(&fake);
+            let target = if over_bridge { over } else { fake.target() };
+            smol::block_on(async {
+                let (daemon, _events) = Daemon::connect(target).await.expect("the daemon answers");
+                let mut downloading = false;
+                let status = daemon.prepare_guest(source, || downloading = true).await;
+                assert_eq!(status.map(|_| ()), ends, "{what}");
+                assert_eq!(downloading, !asked.is_empty(), "{what}");
+            });
+            assert_eq!(fake.guest_packs_asked(), asked, "{what}");
+        }
+    }
+}
+
+/// Over ssh too, a rho that downloads the pack itself runs no script.
+#[cfg(all(unix, ssh))]
+#[test]
+fn a_rho_that_downloads_the_pack_runs_no_script() {
+    let page = Page::with_pack(b"new pack");
+    let remote = Remote::start_with(&page, crate::fake_daemon::GuestInstalls::Works);
     smol::block_on(async {
-        let (daemon, _events) = Daemon::connect(DaemonTarget::Bridge(target))
-            .await
-            .expect("the fake daemon answers through the bridge");
-        let source = GuestPackSource::Release(semver::Version::new(0, 27, 0));
-        let prepare = || daemon.prepare_guest(&source, || panic!("a download over a bridge"));
-        assert_eq!(
-            prepare().await,
-            Err(GuestPackError::Bridge("no pack".to_owned()))
-        );
-        std::fs::create_dir(home.join("guest")).expect("the guest folder");
-        std::fs::write(home.join("guest").join(PACK), "by hand").expect("a pack");
-        assert!(prepare()
-            .await
-            .is_ok_and(|status| status.pack_error.is_none()));
+        let (daemon, _events) = remote.connect().await;
+        let shares = daemon.prepare_guest(&GuestPackSource::Newest, || ()).await;
+        assert!(shares.is_ok(), "{shares:?}");
     });
+    assert_eq!(
+        (remote.fake.guest_packs_asked(), page.asked()),
+        (vec![None], 0)
+    );
 }
 
 /// A machine reached over ssh, whose daemon's rho home isn't the one its
@@ -512,7 +596,12 @@ struct Remote {
 
 #[cfg(all(unix, ssh))]
 impl Remote {
+    /// Its rho only reads the pack, as before 3.35.
     fn start(page: &Page) -> Self {
+        Self::start_with(page, crate::fake_daemon::GuestInstalls::Missing)
+    }
+
+    fn start_with(page: &Page, guest_installs: crate::fake_daemon::GuestInstalls) -> Self {
         use crate::fake_daemon::{write_program, FakeDaemon, Script};
 
         let (folder, rho_home) = rho_home();
@@ -520,6 +609,7 @@ impl Remote {
         std::fs::create_dir_all(home.join(".local/bin")).expect("a home");
         let fake = FakeDaemon::start(Script {
             guest: Some(Err("no pack")),
+            guest_installs,
             ..Script::default()
         });
         fake.set_rho_home(&rho_home);

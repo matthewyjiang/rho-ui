@@ -527,7 +527,8 @@ pub use hold::Answers;
 use hold::Holds;
 use hooks_files::{FakeHooksFiles, Whose};
 pub use host::{
-    HostMethods, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES, RHO_WITHOUT_SHELL, RHO_WITHOUT_WRITE,
+    GuestInstalls, HostMethods, NEWEST_PACK, OLDER_RHO, REFUSED_PACK, RHO_WITHOUT_FORGES,
+    RHO_WITHOUT_SHELL, RHO_WITHOUT_WRITE,
 };
 use listener::Listener;
 use mcp::FakeMcp;
@@ -805,6 +806,8 @@ pub struct Script {
     /// Advertise guest management. `None` models an earlier daemon. `Err`
     /// is why sharing can't start until its rho home has a guest pack.
     pub guest: Option<Result<(), &'static str>>,
+    /// Whether it downloads that pack itself, or is from before that.
+    pub guest_installs: GuestInstalls,
     /// Turns that attaching to "old" replays after its one message.
     pub replay_turns: usize,
     /// Whether [`TUI_SESSION`] exists, with a turn under way.
@@ -1116,6 +1119,11 @@ impl FakeDaemon {
     /// empty clone folder setting names `projects` in.
     pub fn set_rho_home(&self, rho_home: &Path) {
         self.service.lock().host.rho_home = rho_home.to_path_buf();
+    }
+
+    /// Makes its machine's system `os`, as `rho/host/info` answers it.
+    pub fn set_os(&self, os: &str) {
+        os.clone_into(&mut self.service.lock().host.os);
     }
 
     /// Makes its machine's home `home`, as its host calls answer it: what
@@ -4869,7 +4877,7 @@ impl State {
             auth: FakeAuth::new(&script),
             pull_requests: FakePullRequests::new(script.pull_requests),
             browsers: browser::FakeBrowsers::default(),
-            host: host::FakeHost::new(script.host),
+            host: host::FakeHost::new(&script),
             reports: FakeReports::new(script.reports),
             mcp: FakeMcp::new(&script),
             answer_holds: Holds::default(),

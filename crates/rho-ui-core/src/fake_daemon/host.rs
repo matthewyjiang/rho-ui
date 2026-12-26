@@ -125,6 +125,23 @@ impl HostMethods {
     }
 }
 
+/// What comes of the fake daemon's `rho/host/guest/install`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GuestInstalls {
+    /// As rho before 3.35: it neither names nor serves it.
+    #[default]
+    Missing,
+    /// Its rho home then has a pack of the release asked for, or of
+    /// [`NEWEST_PACK`], with its record.
+    Works,
+    /// It fails with this message.
+    Fails(&'static str),
+}
+
+/// The release whose pack [`GuestInstalls::Works`] installs when none is
+/// named.
+pub const NEWEST_PACK: &str = "0.99.0";
+
 /// What the fake daemon's machine is, for its host calls.
 #[derive(Debug)]
 pub(super) struct FakeHost {
@@ -133,6 +150,12 @@ pub(super) struct FakeHost {
     pub(super) home: PathBuf,
     /// Its rho home, where leads and scratch sessions keep their folders.
     pub(super) rho_home: PathBuf,
+    /// Its system, as Rust names it: this one's, until a test says another.
+    pub(super) os: String,
+    /// What installing a guest pack does.
+    guest_installs: GuestInstalls,
+    /// The release each guest pack install asked for.
+    guest_packs_asked: Vec<Option<String>>,
     /// Its forges, and what was done through them.
     pub(super) forge: FakeForge,
     /// What its updater does.
@@ -153,11 +176,14 @@ pub(super) struct FakeHost {
 }
 
 impl FakeHost {
-    pub(super) fn new(methods: HostMethods) -> Self {
+    pub(super) fn new(script: &super::Script) -> Self {
         Self {
-            methods,
+            methods: script.host,
             home: PathBuf::from("/nonexistent/home"),
             rho_home: PathBuf::from("/nonexistent/rho"),
+            os: std::env::consts::OS.to_owned(),
+            guest_installs: script.guest_installs,
+            guest_packs_asked: Vec::new(),
             forge: FakeForge::default(),
             update: super::FakeUpdate::default(),
             updates: 0,
@@ -353,6 +379,16 @@ impl HostService for Fake {
         self.lock().guest_status()
     }
 
+    async fn guest_install(
+        &self,
+        _: Caller,
+        params: rho_protocol::GuestInstallParams,
+    ) -> Result<rho_protocol::GuestInstallResponse, RpcError> {
+        let wait = self.lock().answer_holds.of(Answers::GuestInstalls).arrive();
+        released(wait).await?;
+        self.lock().install_guest_pack(params.version)
+    }
+
     async fn guest_create(
         &self,
         _: Caller,
@@ -418,11 +454,13 @@ impl HostService for Fake {
 
     async fn host_info(&self, _: Caller, _: HostInfoParams) -> Result<HostInfo, RpcError> {
         let state = self.lock();
-        Ok(HostInfo::new(
+        let mut info = HostInfo::new(
             host_path(&state.host.home),
             host_path(&state.host.rho_home),
             state.host.login_environment.clone(),
-        ))
+        );
+        info.os.clone_from(&state.host.os);
+        Ok(info)
     }
 
     fn fs(&self) -> &impl FsService {
@@ -805,6 +843,17 @@ impl super::FakeDaemon {
         self.service.lock().guest.as_ref()?.active.clone()
     }
 
+    /// The release each guest pack install asked for, in order.
+    pub fn guest_packs_asked(&self) -> Vec<Option<String>> {
+        self.service.lock().host.guest_packs_asked.clone()
+    }
+
+    /// Makes the guest pack installs from here on do `installs`. The
+    /// feature is named, or not, at each hello.
+    pub fn set_guest_installs(&self, installs: GuestInstalls) {
+        self.service.lock().host.guest_installs = installs;
+    }
+
     /// Another owner replaced the grant while the dialog was open.
     pub fn replace_guest(&self) {
         let mut state = self.service.lock();
@@ -817,6 +866,38 @@ impl super::FakeDaemon {
 }
 
 impl State {
+    /// The features the daemon names for sharing.
+    pub(super) fn guest_features(&self) -> impl Iterator<Item = DaemonFeature> {
+        let hosts = self.guest.is_some().then_some(DaemonFeature::GuestHost);
+        let installs = (self.host.guest_installs != GuestInstalls::Missing)
+            .then_some(DaemonFeature::GuestPackInstall);
+        hosts.into_iter().chain(installs)
+    }
+
+    /// Answers `rho/host/guest/install`, as [`GuestInstalls`] says.
+    fn install_guest_pack(
+        &mut self,
+        version: Option<String>,
+    ) -> Result<rho_protocol::GuestInstallResponse, RpcError> {
+        self.host.guest_packs_asked.push(version.clone());
+        match self.host.guest_installs {
+            GuestInstalls::Missing => Err(RpcError::new(
+                ErrorCode::MethodNotFound,
+                "this rho daemon does not serve rho/host/guest/install",
+            )),
+            GuestInstalls::Fails(why) => Err(failed(why)),
+            GuestInstalls::Works => {
+                let version = version.unwrap_or_else(|| NEWEST_PACK.to_owned());
+                let guest = self.host.rho_home.join("guest");
+                std::fs::create_dir_all(&guest)
+                    .and_then(|()| std::fs::write(guest.join("rho-ui-guest-v1.zip"), "pack"))
+                    .and_then(|()| std::fs::write(guest.join("rho-ui-guest-v1.release"), &version))
+                    .map_err(|error| failed(error.to_string()))?;
+                Ok(rho_protocol::GuestInstallResponse::new(version))
+            }
+        }
+    }
+
     /// Its rho home's pack, if there is one, says whether sharing can start.
     fn guest_status(&self) -> Result<rho_protocol::GuestStatusResponse, RpcError> {
         let mut status = self
