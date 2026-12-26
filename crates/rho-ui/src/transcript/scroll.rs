@@ -903,7 +903,8 @@ impl Transcript {
         heights.all_known().then_some(true)
     }
 
-    /// Goes to the end, as the button that jumps there does.
+    /// Goes to the end and follows it, as the button that jumps there and a
+    /// message the person sends do.
     pub(crate) fn jump_to_end(&self, cx: &mut App) {
         self.let_scroll();
         self.scroll.to_end(cx);
@@ -916,7 +917,7 @@ impl Transcript {
         self.scroll.hold(Hold::Left, cx);
     }
 
-    /// The reader is on to something else, such as a message they send: no
+    /// The reader is on to something else, such as an answer they give: no
     /// jump goes on, and nothing they opened is held.
     pub(crate) fn moves_on(&self) {
         self.call_off_jump();

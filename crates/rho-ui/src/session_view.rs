@@ -2701,7 +2701,7 @@ impl SessionView {
         let prompt = self
             .composer
             .update(cx, |composer, cx| composer.take(window, cx));
-        self.transcript.moves_on();
+        self.transcript.jump_to_end(cx);
         if self.follows_up() {
             self.follow_up(prompt, window, cx);
         } else if behind {
