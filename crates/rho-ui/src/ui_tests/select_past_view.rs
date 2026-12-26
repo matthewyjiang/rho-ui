@@ -769,6 +769,8 @@ fn a_press_on_a_steps_line_adds_no_message() {
     });
     ui.click("work-summary");
     ui.wait_until("the thought", |window, _, _| is_visible(window, "step-3"));
+    ui.settle();
+    wheel(&mut ui, -400.);
     ui.act(|window, cx| window.within("step-3").click("step-line", cx));
     ui.wait_until("its text", |window, _, _| is_visible(window, "details-3"));
     ui.settle();
