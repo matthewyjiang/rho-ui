@@ -413,8 +413,8 @@ impl DraftView {
     }
 
     /// Whether the draft uses its own session and whether it must replace it first.
-    fn session_choice(&self, checkout: &Checkout, cx: &App) -> (bool, bool) {
-        let local = self.in_checkout || *checkout == Checkout::Local;
+    fn session_choice(&self, checkout: Checkout, cx: &App) -> (bool, bool) {
+        let local = self.in_checkout || checkout == Checkout::Local;
         let own = !self.in_no_project(cx) && local;
         // The trust in projects' hooks changed since the draft's session
         // opened, or wasn't known then; or a hook it runs without was fixed.
@@ -431,7 +431,7 @@ impl DraftView {
 
     fn shown_missing_hooks(&self, cx: &App) -> &[MissingHook] {
         if let SessionState::Open { session, .. } = &self.state {
-            let (own, outdated) = self.session_choice(&self.checkout(cx), cx);
+            let (own, outdated) = self.session_choice(self.checkout(cx), cx);
             if (own && !outdated) || self.missing_hooks.is_none() {
                 return session.missing_hooks();
             }
@@ -1615,7 +1615,7 @@ impl DraftView {
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let destination = self.destination(cx);
-        let (own, outdated) = self.session_choice(&destination.checkout, cx);
+        let (own, outdated) = self.session_choice(destination.checkout, cx);
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including
         // defaults for sessions it starts that arrive in the replay.

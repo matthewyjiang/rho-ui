@@ -3887,7 +3887,7 @@ impl RhoApp {
         for (ix, open) in self.sessions.iter().enumerate() {
             match (&open.let_go, self.is_on_screen(&open.view, cx)) {
                 (Some(_), true) if !open.put_off || self.attended(&open.view, cx) => {
-                    follow.push(open.id.clone())
+                    follow.push(open.id.clone());
                 }
                 (None, false) if open.view.read(cx).can_let_go() => {
                     if let Some((daemon, _)) = self
@@ -4680,6 +4680,29 @@ impl RhoApp {
         }
     }
 
+    fn update_live_row(&mut self, view: &Entity<SessionView>, cx: &mut Context<'_, Self>) {
+        let put_off = (self.opened(&view.read(cx).key())).is_some_and(|it| it.put_off);
+        if view.read(cx).is_listed() && !put_off {
+            // Its title may be another than the last list's.
+            self.list_outdated(&view.read(cx).key().machine);
+            let visible = view.read(cx).visible_root(cx);
+            let shown = self.limits.is_none()
+                && matches!(&self.pane, Pane::Session(active) if active == view);
+            self.sidebar.update(cx, |sidebar, cx| {
+                if view.read(cx).snapshot() {
+                    sidebar.snapshot(&view.read(cx).key(), cx);
+                } else if visible.is_some() {
+                    sidebar.set_live(view.read(cx).live(), cx);
+                } else {
+                    sidebar.forget_live(&view.read(cx).key(), cx);
+                }
+                if shown {
+                    sidebar.set_visible(visible.as_ref(), cx);
+                }
+            });
+        }
+    }
+
     /// Adds `view` to the open sessions. The sidebar lists it, unless it is
     /// a subagent's or a side chat.
     fn insert_session(
@@ -4696,26 +4719,7 @@ impl RhoApp {
             window,
             |this, view, event: &SessionEvent, window, cx| match event {
                 SessionEvent::LiveChanged => {
-                    let put_off = (this.opened(&view.read(cx).key())).is_some_and(|it| it.put_off);
-                    if view.read(cx).is_listed() && !put_off {
-                        // Its title may be another than the last list's.
-                        this.list_outdated(&view.read(cx).key().machine);
-                        let visible = view.read(cx).visible_root(cx);
-                        let shown = this.limits.is_none()
-                            && matches!(&this.pane, Pane::Session(active) if active == view);
-                        this.sidebar.update(cx, |sidebar, cx| {
-                            if view.read(cx).snapshot() {
-                                sidebar.snapshot(&view.read(cx).key(), cx);
-                            } else if visible.is_some() {
-                                sidebar.set_live(view.read(cx).live(), cx);
-                            } else {
-                                sidebar.forget_live(&view.read(cx).key(), cx);
-                            }
-                            if shown {
-                                sidebar.set_visible(visible.as_ref(), cx);
-                            }
-                        });
-                    }
+                    this.update_live_row(view, cx);
                     // Off screen, a turn that ended, or the replay that
                     // caught up, may leave it idle.
                     this.sync_following(window, cx);
