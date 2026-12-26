@@ -240,7 +240,7 @@ fn the_button_does_not_flicker_as_a_part_scrolls_past() {
 
 /// A board whose waiting parts are in plain sight, in a shut section of a tab
 /// that doesn't show, and in a dialog.
-fn hidden() -> Vec<Value> {
+fn hidden(waiting: &[&str]) -> Vec<Value> {
     let mut components = vec![
         json!({"id":"root","component":"Column","children":["plain","beside","tabs","dialog"]}),
         json!({"id":"tabs","component":"Tabs","tabs":[
@@ -256,7 +256,7 @@ fn hidden() -> Vec<Value> {
         text("opens", "More"),
     ];
     for id in ["plain", "beside", "inner", "next", "aside", "asked"] {
-        components.extend(asks_for(id, &["plain", "inner", "asked"]));
+        components.extend(asks_for(id, waiting));
     }
     surface(&components)
 }
@@ -266,7 +266,7 @@ fn hidden() -> Vec<Value> {
 /// them. The composer keeps its text and the keyboard.
 #[test]
 fn a_press_brings_out_the_next_part_alone() {
-    let mut ui = between_replies("needs-you-press", &hidden());
+    let mut ui = between_replies("needs-you-press", &hidden(&["plain", "inner", "asked"]));
     ui.type_in("half a thought");
     let press = |ui: &mut Harness| {
         wheel(ui, -4000.);
@@ -298,6 +298,23 @@ fn a_press_brings_out_the_next_part_alone() {
         let view = app.read(cx).active_session().expect("the session");
         assert_eq!(view.read(cx).composer_text(cx), "half a thought");
     });
+}
+
+/// The question in the dialog is the only one: nothing else on the board
+/// could hide the jump while the dialog is open.
+#[test]
+fn the_jump_returns_when_the_dialog_closes() {
+    let mut ui = between_replies("needs-you-dialog", &hidden(&["asked"]));
+    ui.click(BUTTON);
+    land(&mut ui);
+    assert!(sees(&mut ui, "asked"));
+    assert!(
+        !is_seen(&mut ui, BUTTON),
+        "the dialog is showing the question"
+    );
+    ui.act(|window, cx| window.press("escape", cx));
+    land(&mut ui);
+    assert!(is_seen(&mut ui, BUTTON), "the question is hidden again");
 }
 
 /// A press brings out a part that a long list leaves out: it clears a search
@@ -362,6 +379,30 @@ fn the_keyboard_goes_from_part_to_part() {
     ui.act(|window, _| assert_eq!(window.find(section("one")).focused(), Some(true)));
 }
 
+/// If an update removes both the last stop and an earlier question, the
+/// next press still goes forward rather than wrapping to the first one.
+#[test]
+fn the_next_question_survives_removals() {
+    let ids = ["a", "b", "c", "d"];
+    let mut components = vec![json!({"id":"root","component":"Column","children":ids})];
+    components.extend(ids.iter().flat_map(|id| asks_for(id, &ids)));
+    let mut ui = between_replies("needs-you-next", &surface(&components));
+    for id in ["a", "b", "c"] {
+        shortcut(&mut ui);
+        assert!(is_open(&mut ui, id));
+    }
+    asks(&mut ui, "stream");
+    let update = json!({"version":"1.0","updateComponents":{"surfaceId":"board",
+        "components":[{"id":"root","component":"Column","children":["a","d"]}]}});
+    ends(
+        &mut ui,
+        &[StreamPart::Surface("ui-2", "board", &[update])],
+        "Two left.",
+    );
+    shortcut(&mut ui);
+    assert!(is_open(&mut ui, "d"));
+}
+
 /// A call that waits for an answer on its surface counts without a marked
 /// part, until it has the answer.
 #[test]
@@ -383,9 +424,14 @@ fn a_call_that_waits_shows_the_button() {
     let phone = ui.bounds_of(BUTTON).size;
     assert!(phone.width < desktop.width, "no words on a sideways phone");
     assert!(phone.width.min(phone.height) >= crate::design::FINGER);
-    ui.click(BUTTON);
+    tab_to(&mut ui, &BUTTON.into());
+    ui.act(|window, cx| window.press("enter", cx));
     land(&mut ui);
     ui.act(|window, _| assert!(is_visible(window, form.clone())));
+    ui.act(|window, cx| window.input("api", cx));
+    let send = element_id("deploy", Part::Control(&Target::new("deploy")));
+    ui.settle();
+    ui.act(|window, _| assert!(is_enabled(window, &send), "typing reaches the form"));
     assert!(!is_seen(&mut ui, BUTTON));
     ends(&mut ui, &[], "Never mind.");
     wheel(&mut ui, 4000.);

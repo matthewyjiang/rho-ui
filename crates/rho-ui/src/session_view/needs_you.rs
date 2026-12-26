@@ -2,7 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, HashSet},
 };
 
 use gpui_kit::{App, Context, Window};
@@ -15,8 +15,9 @@ use crate::transcript::{draws_surface, surface_entry, Goal, Way};
 /// Where the user is among what waits for them.
 #[derive(Default)]
 pub(super) struct NeedsYou {
-    /// What they last went to, and which of those that waited it was.
-    last: Option<(PartId, usize)>,
+    /// What they last went to and what followed it, in case an update
+    /// removes that question together with earlier ones.
+    last: Option<(PartId, HashSet<PartId>)>,
     /// The entry that drew each surface when last asked, which moves only as
     /// older history comes in, or a call shows the surface again.
     entries: RefCell<HashMap<String, usize>>,
@@ -83,19 +84,16 @@ impl SessionView {
 
     /// Which of `waiting` comes after the one the user last went to.
     fn next_waiting(&self, waiting: &[(PartId, usize)]) -> usize {
-        let Some((last, was)) = &self.needs_you.last else {
+        let Some((last, following)) = &self.needs_you.last else {
             return 0;
         };
-        let next = match waiting.iter().position(|(part, _)| part == last) {
-            Some(at) => at + 1,
-            // It was answered: the one after it took its place.
-            None => *was,
-        };
-        if next < waiting.len() {
-            next
-        } else {
-            0
+        if let Some(at) = waiting.iter().position(|(part, _)| part == last) {
+            return (at + 1) % waiting.len();
         }
+        waiting
+            .iter()
+            .position(|(part, _)| following.contains(part))
+            .unwrap_or(0)
     }
 
     /// What waits for the user, if none of it is on screen as last drawn.
@@ -135,14 +133,15 @@ impl SessionView {
     ) {
         let waiting = self.all_waiting(cx);
         let next = self.next_waiting(&waiting);
-        let Some((part, _)) = waiting.into_iter().nth(next) else {
+        let mut remaining = waiting.into_iter();
+        let Some((part, _)) = remaining.nth(next) else {
             return;
         };
         self.dismiss_quote(cx);
         let in_dialog = self.surfaces.reveal(&part, window, cx);
         let takes_keyboard = by == By::Button && !in_dialog;
         self.needs_you.takes_keyboard.set(takes_keyboard);
-        self.needs_you.last = Some((part.clone(), next));
+        self.needs_you.last = Some((part.clone(), remaining.map(|(id, _)| id).collect()));
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         (self.transcript).go_to(Goal::Part(part), entries, &self.surfaces, cx);
         cx.notify();

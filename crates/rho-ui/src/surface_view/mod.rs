@@ -33,7 +33,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    div, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
@@ -138,6 +138,7 @@ fn emit(panel: &Handle, event: SurfaceEvent, cx: &mut App) {
 
 /// One surface, as drawn.
 pub(crate) struct SurfacePanel {
+    focus: FocusHandle,
     surface: String,
     tree: Option<SurfaceTree>,
     /// What the daemon said when it refused an action on the surface,
@@ -183,6 +184,7 @@ impl SurfacePanel {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
+            focus: cx.focus_handle(),
             surface,
             tree: None,
             stale: None,
@@ -313,6 +315,7 @@ impl Render for SurfacePanel {
             .map(|tree| self.render_node(&tree.root, &canvas, cx));
         v_flex()
             .id(self.id(Part::Panel))
+            .track_focus(&self.focus)
             .test_support()
             .aria_label(self.surface.clone())
             .w_full()

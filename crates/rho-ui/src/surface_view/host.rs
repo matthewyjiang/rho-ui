@@ -285,11 +285,23 @@ impl Surfaces {
         in_dialog
     }
 
-    /// Gives the keyboard to `part`'s title.
+    /// Gives the keyboard to a section title or the form's first tab stop.
     pub(crate) fn focus(&self, part: &PartId, window: &mut Window, cx: &mut App) {
-        let panel = self.panels.get(part.surface()).map(|drawn| &drawn.panel);
-        if let Some(focus) = panel.and_then(|panel| panel.read(cx).title_focus(part)) {
-            window.focus(&focus, cx);
+        let Some(drawn) = self.panels.get(part.surface()) else {
+            return;
+        };
+        let panel = drawn.panel.read(cx);
+        if let Some(target) = &part.section {
+            if let Some(section) = panel.sections.get(target) {
+                section.focus.clone().focus(window, cx);
+            }
+            return;
+        }
+        let form = panel.focus.clone();
+        form.focus(window, cx);
+        window.focus_next(cx);
+        if !form.contains_focused(window, cx) {
+            form.focus(window, cx);
         }
     }
 

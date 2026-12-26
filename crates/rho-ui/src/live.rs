@@ -16,7 +16,7 @@ use gpui_kit::base::motion::{transition, Transition};
 use gpui_kit::base::{StyledExt as _, TestSupportExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    h_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    h_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -449,13 +449,22 @@ impl Needs {
 }
 
 impl Live {
+    /// A dialog owns the page until it closes. In particular, the section
+    /// it reveals is outside the transcript's coordinate system.
+    fn needs(view: &Entity<SessionView>, window: &mut Window, cx: &mut App) -> Option<Needs> {
+        if window.has_active_dialog(cx) {
+            return None;
+        }
+        view.read(cx).needs_you(window, cx)
+    }
+
     /// Draws this again if what waits out of view isn't `drawn` once the
     /// transcript is drawn.
     fn watch_needs(&self, drawn: Option<Needs>, cx: &Context<'_, Self>) -> impl IntoElement {
         let (this, view) = (cx.weak_entity(), self.view.clone());
         canvas(
             move |_, window, cx| {
-                let needs = (view.upgrade()).and_then(|view| view.read(cx).needs_you(window, cx));
+                let needs = (view.upgrade()).and_then(|view| Self::needs(&view, window, cx));
                 if needs != drawn {
                     // A notify while the window is drawn schedules no frame.
                     cx.defer(move |cx| {
@@ -862,7 +871,7 @@ impl Render for Live {
             return overlay;
         };
         let state = view.read(cx).live_state(cx);
-        let needs = view.read(cx).needs_you(window, cx);
+        let needs = Self::needs(&view, window, cx);
         let (now, word) = match state.now {
             Some(Now::Working(doing)) => {
                 let (doing, wait) = self.steadied(doing, cx.background_executor().now());

@@ -10,14 +10,14 @@ use std::{
     rc::Rc,
 };
 
-use gpui_kit::{App, Bounds, Context, FocusHandle, Pixels, SharedString, Window};
+use gpui_kit::{App, Bounds, Context, Pixels, SharedString, Window};
 use rho_ui_core::surface::{Node, Stack, SurfaceTree, Target};
 
 use super::{answers::control, element_id, Part, SurfacePanel};
 
 /// What waits: a section of a surface, or all of a surface whose call waits
 /// for an answer on it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct PartId {
     surface: String,
     pub(super) section: Option<Target>,
@@ -208,11 +208,6 @@ impl SurfacePanel {
             bounds,
             down: bounds.top() - surface.top(),
         })
-    }
-
-    pub(super) fn title_focus(&self, part: &PartId) -> Option<FocusHandle> {
-        let section = self.sections.get(part.section.as_ref()?)?;
-        Some(section.focus.clone())
     }
 
     /// Opens the sections and tabs `part` is in, and itself, brings out its
