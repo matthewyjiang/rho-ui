@@ -4021,7 +4021,12 @@ impl SessionView {
             }
         };
         let mode = self.settings.read(cx).shown_mode();
-        card.update(cx, |card, _| card.show_as(shape, mode, !self.in_channel()));
+        let composition = if self.in_channel() {
+            composer::Composition::ReadOnly
+        } else {
+            composer::Composition::Editable
+        };
+        card.update(cx, |card, _| card.show_as(shape, mode, composition));
         shape
     }
 
@@ -4076,6 +4081,7 @@ impl SessionView {
                         bar.child(
                             div()
                                 .id("channel-error")
+                                .flex_shrink_0()
                                 .max_h(window.line_height() * 2.)
                                 .overflow_y_scroll()
                                 .child(error),
@@ -4116,14 +4122,14 @@ impl SessionView {
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!alone || self.in_channel(), |this| {
-                    this.child(self.render_message_bar(alone, window, cx))
+                    this.child(self.render_message_bar(shape, window, cx))
                 }),
         )
     }
 
     fn render_message_bar(
         &self,
-        alone: bool,
+        shape: Shape,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -4168,7 +4174,7 @@ impl SessionView {
                             }),
                     )
                 });
-            return composer.read_only(actions, alone, window, cx);
+            return composer.read_only(actions, shape, window, cx);
         }
         let settings = self.settings.clone();
         composer

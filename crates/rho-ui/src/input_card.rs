@@ -74,6 +74,7 @@ use rho_ui_core::{
 };
 
 use crate::{
+    composer::Composition,
     design::{problem_line, space, touch_pad, Pill as _, Touch as _, TOOL},
     in_view::InView,
     keys,
@@ -256,7 +257,7 @@ pub(crate) struct InputCard {
     /// For an answer half typed.
     _waits: Waits,
     shape: Shape,
-    has_composer: bool,
+    composition: Composition,
     /// What the header of [`Shape::Alone`] names.
     mode: Option<PermissionMode>,
     _subscriptions: Vec<Subscription>,
@@ -373,7 +374,7 @@ impl InputCard {
             held: false,
             _waits: waits_while(cx, Self::is_typed_in),
             shape: Shape::default(),
-            has_composer: true,
+            composition: Composition::Editable,
             mode: None,
             _subscriptions: subscriptions,
             tick: None,
@@ -470,9 +471,9 @@ impl InputCard {
         &mut self,
         shape: Shape,
         mode: Option<PermissionMode>,
-        has_composer: bool,
+        composition: Composition,
     ) {
-        self.has_composer = has_composer;
+        self.composition = composition;
         self.take_shape(shape);
         self.mode = mode;
     }
@@ -921,7 +922,7 @@ impl InputCard {
                 // A finger's size is more than the header's: it lies over its
                 // edges and the gap to its words, and leaves what is asked its
                 // room.
-                Shape::Alone if !self.has_composer => header,
+                Shape::Alone if self.composition == Composition::ReadOnly => header,
                 Shape::Alone => header.child(
                     h_flex()
                         .flex_shrink_0()

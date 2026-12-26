@@ -1307,6 +1307,12 @@ pub(crate) struct Composer {
     on_stop: Handler,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Composition {
+    Editable,
+    ReadOnly,
+}
+
 impl Composer {
     pub(crate) fn new(
         state: &Entity<ComposerState>,
@@ -1427,14 +1433,14 @@ impl Composer {
     pub(crate) fn read_only(
         &self,
         actions: Div,
-        request_alone: bool,
+        request: crate::input_card::Shape,
         window: &Window,
         cx: &App,
     ) -> AnyElement {
         let actions = actions
             .flex_shrink_0()
             .when(self.mode.stops(), |row| row.child(self.render_action(cx)));
-        if request_alone {
+        if matches!(request, crate::input_card::Shape::Alone) {
             return actions.into_any_element();
         }
         let state = self.state.read(cx);
@@ -1451,7 +1457,7 @@ impl Composer {
             .max_h(most.max(Pixels::ZERO))
             .overflow_y_scroll()
             .gap(space::PART)
-            .children(self.render_refusal(false, cx))
+            .children(self.render_refusal(Composition::ReadOnly, cx))
             .when(!draft.is_empty(), |bar| {
                 bar.child(
                     v_flex()
@@ -1684,7 +1690,8 @@ impl Composer {
 
     /// Why the last attachment or send was refused, with a button to
     /// dismiss it, unless it goes by itself.
-    fn render_refusal(&self, editable: bool, cx: &App) -> Option<impl IntoElement> {
+    fn render_refusal(&self, composition: Composition, cx: &App) -> Option<impl IntoElement> {
+        let editable = composition == Composition::Editable;
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
         let warning = composer.delivery.map(|known| known.warning().into());
@@ -1702,9 +1709,10 @@ impl Composer {
             return Some(div().id("composer-refusal").test_support().child(why));
         }
         // Closing it leaves a refusal beside a warning up.
-        let refusal = editable
-            .then(|| self.refused.clone().or_else(|| composer.refusal.clone()))
-            .flatten();
+        let refusal = match composition {
+            Composition::Editable => self.refused.clone().or_else(|| composer.refusal.clone()),
+            Composition::ReadOnly => None,
+        };
         let why = match (delivery, refusal) {
             (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
             (warning, refusal) => warning.or(refusal)?,
@@ -1959,7 +1967,7 @@ impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fits, fit) = self.fit(window, cx);
         let added = self.render_added(fit, cx);
-        let refusal = self.render_refusal(true, cx);
+        let refusal = self.render_refusal(Composition::Editable, cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
         let attach = self.render_attach(fit, cx).touch_area(window);
