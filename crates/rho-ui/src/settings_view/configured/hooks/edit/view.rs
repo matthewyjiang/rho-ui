@@ -15,9 +15,10 @@ use gpui_kit::component::{
     tab::{Tab, TabBar},
     v_flex, ActiveTheme as _, Disableable as _,
 };
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
-    Styled as _, Window,
+    div, rems, Context, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    SharedString, Styled, Window,
 };
 use rho_ui_core::{takes_tools, HookDraft, HookProblem, HooksConfigScope, TimeUnit};
 
@@ -138,9 +139,10 @@ impl HookForm {
             });
         let timeout = field().label("Timeout").child(
             h_flex()
+                .flex_wrap()
                 .gap(space::SIBLING)
                 .child(
-                    div().w(rems(6.)).child(
+                    div().flex_none().w(rems(6.)).child(
                         Input::new(&self.timeout)
                             .id("hooks-timeout")
                             .disabled(saving),
@@ -190,11 +192,14 @@ impl HookForm {
         let files = RadioGroup::vertical("hooks-saves")
             .selected_index(Some(selected))
             .disabled(saving)
-            .child(Radio::new("user").label(format!("Yours, {}", user.path)))
+            .child(file_choice("user", format!("Yours, {}", user.path), None))
             .child(
-                Radio::new("project")
-                    .label(project_label)
-                    .disabled(project.is_none()),
+                file_choice(
+                    "project",
+                    project_label,
+                    project.is_none().then_some(cx.theme().muted_foreground),
+                )
+                .disabled(project.is_none()),
             )
             .on_click(move |ix: &usize, _, cx| {
                 let file = match (*ix, &project_file) {
@@ -235,6 +240,20 @@ impl HookForm {
                     }),
             )
     }
+}
+
+/// A file to save to, its `label` on more lines where one is too short: Kit's
+/// own label asks for the room of its longest path instead.
+fn file_choice(id: &'static str, label: String, color: Option<Hsla>) -> Radio {
+    Radio::new(id).accessibility_label(label.clone()).child(
+        div()
+            .id(SharedString::from(format!("hooks-saves-{id}")))
+            .test_support()
+            .w_0()
+            .min_w_full()
+            .when_some(color, Styled::text_color)
+            .child(label),
+    )
 }
 
 impl Render for HookForm {

@@ -68,6 +68,36 @@ fn a_hook_is_added_to_the_projects_file() {
     ui.shot("hooks-added");
 }
 
+/// The dialog keeps to a phone's width: the timeout has its whole box, and a
+/// file's path goes on on a second line.
+#[test]
+fn a_hooks_dialog_fits_a_phones_width() {
+    const PARTS: [&str; 3] = ["hooks-saves-user", "hooks-saves-project", "hooks-timeout"];
+    let mut ui = open_with_s1("configured-hooks-phone", Script::default());
+    reveal(&mut ui, "hooks-add");
+    ui.click("hooks-add");
+    ui.wait_until("the Add hook dialog", |window, _, _| {
+        is_visible(window, "hooks-timeout")
+    });
+    let wide = PARTS.map(|id| ui.bounds_of(id).size);
+    for width in [402., 390.] {
+        scale_window(&mut ui, 100, (width, 731.));
+        shot_dialog(&mut ui, "Add hook", &format!("hooks-add-{width}"));
+        let form = ui.bounds_of("hooks-form");
+        let parts = PARTS.map(|id| (id, ui.bounds_of(id)));
+        let outside: Vec<_> = parts
+            .iter()
+            .filter(|(_, part)| part.left() < form.left() || part.right() > form.right())
+            .collect();
+        let timeout = parts[2].1.size;
+        assert!(
+            outside.is_empty() && timeout == wide[2],
+            "at {width}: {outside:?} leave {form:?}, the timeout's box is {timeout:?}"
+        );
+        assert!(parts[1].1.size.height > wide[1].height);
+    }
+}
+
 /// A hook's Edit… saves what changed in place; its switch turns it off in
 /// its file, and Remove… takes it out only once the user confirms.
 #[test]
