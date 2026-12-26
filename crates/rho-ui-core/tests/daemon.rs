@@ -1024,6 +1024,7 @@ fn reports_come_between_turns_and_refusals_read_as_what_they_are() {
 #[test]
 fn a_session_saved_during_a_paged_list_stays_listed() {
     let fake = FakeDaemon::start(Script::default());
+    fake.page_sessions_by(2);
     fake.save_session("new", Path::new("/w/c"), "new");
     block_on(async {
         let (daemon, _events) = connect(&fake).await;
@@ -1049,6 +1050,7 @@ fn a_session_saved_during_a_paged_list_stays_listed() {
 #[test]
 fn list_follows_the_cursor_and_attach_replays_the_conversation() {
     let fake = FakeDaemon::start(Script::default());
+    fake.page_sessions_by(2);
     block_on(async {
         let (daemon, mut events) = connect(&fake).await;
         let sessions = daemon.list_sessions().await.unwrap().sessions;

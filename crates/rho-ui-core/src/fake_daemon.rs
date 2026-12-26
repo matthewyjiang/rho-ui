@@ -1476,6 +1476,12 @@ impl FakeDaemon {
         self.service.lock().detailed_lists
     }
 
+    /// Lists `count` saved sessions a page from now on, for a test of what
+    /// more than one page does. Rho's own page holds 1,000.
+    pub fn page_sessions_by(&self, count: usize) {
+        self.service.lock().sessions_page = count;
+    }
+
     /// Refuses the next `count` lists of the saved sessions, as
     /// [`Script::failed_session_lists`] does the first ones.
     pub fn fail_session_lists(&self, count: usize) {
@@ -4533,6 +4539,8 @@ struct State {
     folderless: BTreeSet<String>,
     /// Whether it serves `rho/session/list_detailed`.
     session_lists: SessionLists,
+    /// How many saved sessions a page of a list has.
+    sessions_page: usize,
     /// How many `rho/session/list_detailed` requests it got, each page and
     /// each refusal one.
     detailed_lists: usize,
@@ -4815,6 +4823,7 @@ impl State {
             unlisted: BTreeSet::new(),
             folderless: BTreeSet::new(),
             session_lists: script.session_lists,
+            sessions_page: 1000,
             detailed_lists: 0,
             process_reads: 0,
             job_pushes: script.jobs,

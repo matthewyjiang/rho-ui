@@ -110,6 +110,7 @@ fn a_list_lands_while_the_jobs_keep_changing() {
         daemon.start_session("orch", worker, worker, Started::Idle);
     }
     keep(&daemon, &["lead", "plain"]);
+    daemon.page_sessions_by(2);
     daemon.hold(Answers::SessionLists);
     let mut ui = Harness::open_with(
         "busy-lists",
@@ -189,6 +190,83 @@ fn come_back(ui: &mut Harness) {
 fn wait_for_work(ui: &mut Harness, id: &str) {
     let key = SessionKey::local(id);
     ui.wait_until("the session's work", |_, cx, app| app.listed_busy(&key, cx));
+}
+
+/// Lets the one held page of `daemon`'s list go, and holds the next.
+fn let_a_page_go(ui: &mut Harness, daemon: &FakeDaemon) {
+    let asked = daemon.detailed_lists();
+    daemon.release(Answers::SessionLists);
+    daemon.hold(Answers::SessionLists);
+    ui.wait_until("the next page asked for", |_, _, _| {
+        daemon.detailed_lists() > asked
+    });
+}
+
+/// The first page of a connection's first list shows while the rest is
+/// read, with a lead among the leads, and the session last on screen, which
+/// it lacks, still reopens with the whole list. A later read shows nothing
+/// before all of it is there.
+#[test]
+fn the_first_page_of_the_first_list_shows_before_the_rest() {
+    let (local, remote) = (restore::machine(), restore::machine());
+    let state = restore::saved(&local, &remote);
+    remote.save_session("plain", Path::new("/w/plain"), "Plain");
+    remote.save_lead("lead", Path::new("/w/lead"), "Ship the parser", &[]);
+    keep(&remote, &["plain", "lead"]);
+    remote.page_sessions_by(2);
+    remote.hold(Answers::SessionLists);
+    let mut ui = restore::launch(&local, &remote, &state);
+    ui.wait_until("the first page asked for", |_, _, _| {
+        remote.waiting(Answers::SessionLists) == 1
+    });
+    let_a_page_go(&mut ui, &remote);
+    ui.wait_until("the first page", |window, _, _| {
+        is_visible(window, "leads-header") && is_visible(window, "session-box-lead")
+    });
+    ui.shot("first-page");
+    assert!(shows(&mut ui, "session-box-plain"));
+    assert!(!shows(&mut ui, "session-box-old"), "on the second page");
+    remote.release(Answers::SessionLists);
+    ui.wait_for_session("the last session", |session| session.id().as_str() == "old");
+    assert!(shows(&mut ui, "session-box-old"));
+    ui.wait_until("the lists read", |_, _, app| !app.reads_sessions());
+
+    remote.retitle("plain", "Renamed elsewhere");
+    remote.hold(Answers::SessionLists);
+    come_back(&mut ui);
+    ui.wait_until("the list asked for again", |_, _, _| {
+        remote.waiting(Answers::SessionLists) == 1
+    });
+    let_a_page_go(&mut ui, &remote);
+    let title = |ui: &mut Harness| ui.label("session-box-plain-title");
+    assert_eq!(title(&mut ui).as_deref(), Some("Plain"));
+    remote.release(Answers::SessionLists);
+    ui.wait_for_label("session-box-plain-title", "Renamed elsewhere");
+}
+
+/// A daemon that refuses the rest of its list leaves the first page, beside
+/// why the others are missing.
+#[test]
+fn a_first_page_stays_when_the_rest_is_refused() {
+    let daemon = FakeDaemon::start(Script::default());
+    for id in ["oldest", "older", "newest"] {
+        daemon.save_session(id, Path::new("/w/plain"), id);
+    }
+    keep(&daemon, &["oldest", "older", "newest"]);
+    daemon.page_sessions_by(2);
+    daemon.hold(Answers::SessionLists);
+    let machines = Machines::default();
+    let mut ui = Harness::open_with("rest-refused", daemon.target(), Some(daemon), machines);
+    ui.wait_for_daemon("the first page asked for", |fake| {
+        fake.waiting(Answers::SessionLists) == 1
+    });
+    ui.fake().fail_session_lists(usize::MAX);
+    ui.fake().release(Answers::SessionLists);
+    advance_until(&mut ui, JobFeed::POLL, "why the rest is missing", |ui| {
+        shows(ui, "sessions-error-local")
+    });
+    assert!(shows(&mut ui, "session-local-newest"));
+    assert!(!shows(&mut ui, "session-local-oldest"));
 }
 
 /// Connecting reads the list once, whether the jobs come before it or
@@ -377,6 +455,7 @@ fn at_rest(name: &'static str) -> Harness {
         daemon.save_session(id, Path::new("/w/plain"), id);
     }
     keep(&daemon, &["oldest", "older", "newest"]);
+    daemon.page_sessions_by(2);
     let mut ui = Harness::open_with(name, daemon.target(), Some(daemon), Machines::default());
     ui.wait_until("the saved sessions", |window, _, _| {
         is_visible(window, "session-local-newest") && is_visible(window, "session-local-oldest")
