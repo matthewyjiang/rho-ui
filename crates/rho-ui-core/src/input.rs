@@ -633,33 +633,10 @@ impl InputRequest {
                     subject = asked;
                     (title, ask.reason)
                 };
-                let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
-                let choices = vec![
-                    InputChoice::new(
-                        "allow-once",
-                        "Allow once",
-                        ChoiceKind::Accept,
-                        Reply::Fixed(InputAnswer::AllowOnce),
-                    ),
-                    InputChoice::new(
-                        "allow-session",
-                        "Allow for this session",
-                        ChoiceKind::Other,
-                        Reply::Fixed(InputAnswer::AllowForSession),
-                    ),
-                    deny.clone(),
-                ];
-                let text = TextBox {
-                    hint: "Reason to deny (optional)",
-                    enter: Some(deny),
-                };
                 (
                     title,
                     Some(reason).filter(|reason| !reason.is_empty()),
-                    Form::Choices {
-                        choices,
-                        text: Some(text),
-                    },
+                    approval_form(),
                 )
             }
             Ask::PlanApproval(ask) => {
@@ -713,6 +690,34 @@ impl InputRequest {
             asker: request.asker,
             holder,
         }
+    }
+}
+
+/// The answers to an ordinary approval, with an optional reason to deny.
+fn approval_form() -> Form {
+    let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
+    let choices = vec![
+        InputChoice::new(
+            "allow-once",
+            "Allow once",
+            ChoiceKind::Accept,
+            Reply::Fixed(InputAnswer::AllowOnce),
+        ),
+        InputChoice::new(
+            "allow-session",
+            "Allow for this session",
+            ChoiceKind::Other,
+            Reply::Fixed(InputAnswer::AllowForSession),
+        ),
+        deny.clone(),
+    ];
+    let text = TextBox {
+        hint: "Reason to deny (optional)",
+        enter: Some(deny),
+    };
+    Form::Choices {
+        choices,
+        text: Some(text),
     }
 }
 

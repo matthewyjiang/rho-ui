@@ -287,8 +287,45 @@ impl InputCard {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> Self {
+        let (body, subscriptions) = Self::build_body(request.form(), window, cx);
+        let mut card = Self {
+            folder: folder(&request, home),
+            prose: prose(&request).map(|text| cx.new(|cx| TextViewState::markdown(text, cx))),
+            request,
+            queue,
+            body,
+            links,
+            machine,
+            control: control::ControlParts::default(),
+            middle: InView::default(),
+            middle_height: Pixels::ZERO,
+            read_whole: false,
+            asker: None,
+            focus_handle: cx.focus_handle(),
+            toggle_focus: cx.focus_handle(),
+            sending: false,
+            fresh: None,
+            chosen: None,
+            problem: None,
+            held: false,
+            _waits: waits_while(cx, Self::is_typed_in),
+            shape: Shape::default(),
+            composition: Composition::Editable,
+            mode: None,
+            _subscriptions: subscriptions,
+            tick: None,
+        };
+        card.sync_tick(cx);
+        card
+    }
+
+    fn build_body(
+        form: &Form,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> (Body, Vec<Subscription>) {
         let mut subscriptions = Vec::new();
-        let body = match request.form() {
+        let body = match form {
             Form::Choices { choices, text } => {
                 let text = text.as_ref().map(|text| {
                     let state = cx.new(|cx| own_text(text.hint, window, cx));
@@ -360,35 +397,7 @@ impl InputCard {
             }
             Form::Unsupported => Body::Unsupported,
         };
-        let mut card = Self {
-            folder: folder(&request, home),
-            prose: prose(&request).map(|text| cx.new(|cx| TextViewState::markdown(text, cx))),
-            request,
-            queue,
-            body,
-            links,
-            machine,
-            control: control::ControlParts::default(),
-            middle: InView::default(),
-            middle_height: Pixels::ZERO,
-            read_whole: false,
-            asker: None,
-            focus_handle: cx.focus_handle(),
-            toggle_focus: cx.focus_handle(),
-            sending: false,
-            fresh: None,
-            chosen: None,
-            problem: None,
-            held: false,
-            _waits: waits_while(cx, Self::is_typed_in),
-            shape: Shape::default(),
-            composition: Composition::Editable,
-            mode: None,
-            _subscriptions: subscriptions,
-            tick: None,
-        };
-        card.sync_tick(cx);
-        card
+        (body, subscriptions)
     }
 
     pub(crate) fn id(&self) -> InputId {
