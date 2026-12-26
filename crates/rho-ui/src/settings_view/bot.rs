@@ -603,7 +603,7 @@ impl BotRow {
             Some(_) => Token::Replaces(name),
             None => Token::PutsOnDiscord(name),
         };
-        let revision = self.revision.clone();
+        let revision = std::rc::Weak::clone(&self.revision);
         move |window, cx| {
             if current(&revision, window, cx) {
                 token::open(&bots, &machine, &of, window, cx);
@@ -621,8 +621,12 @@ impl BotRow {
             self.machine.clone(),
             self.bot.name.clone(),
         );
-        let rename = (bots.clone(), machine.clone(), self.revision.clone());
-        let revision = self.revision.clone();
+        let rename = (
+            bots.clone(),
+            machine.clone(),
+            std::rc::Weak::clone(&self.revision),
+        );
+        let revision = std::rc::Weak::clone(&self.revision);
         let waits = self.removal_waits.is_some();
         let delete = Rc::new(move |window: &mut Window, cx: &mut App| {
             if current(&revision, window, cx) {
