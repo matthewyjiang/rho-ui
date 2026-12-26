@@ -41,17 +41,17 @@ use rho_protocol::{
     ConfigGetParams, ConfigLayer, ConfigNamespace, ConfigRevision, ConfigSchemaParams,
     ConfigSetParams, ConfigWriter, DaemonFeature, DaemonIdentity, DaemonNotification, DeleteWork,
     DetachReason, ErrorCode, FrameError, HandshakeOptions, HelloResponse, HolderRemoteSession,
-    IdempotencyKey, IdleWake, JobChangedParams, ListedTrigger, LoginId, LoginOutcome, LoginPrompt,
-    MachineStarter, ModelListParams, ModelListRefresh, Notifications, ParseError,
-    RemoteSessionSummary, ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams,
-    SessionAttachParams, SessionAttachQuery, SessionBackgroundEndedParams,
-    SessionBackgroundEndedResponse, SessionBackgroundStopParams, SessionCancelParams,
-    SessionChange, SessionConfigureParams, SessionDeleteParams, SessionDetachParams,
-    SessionForkParams, SessionHoldParams, SessionListParams, SessionNewParams, SessionNewQuery,
-    SessionObserveParams, SessionObserveQuery, SessionOwnedParams, SessionPromptParams,
-    SessionRenameParams, SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery,
-    SessionSurfaceActionParams, SessionUnsteerParams, SettingChange, SetupModel, SignIn,
-    StatusParams, StopParams, TurnOutcome, UnsteerOutcome,
+    IdempotencyKey, IdleWake, ListedTrigger, LoginId, LoginOutcome, LoginPrompt, MachineStarter,
+    ModelListParams, ModelListRefresh, Notifications, ParseError, RemoteSessionSummary,
+    ReplayWindow, RestartParams, SessionAddress, SessionAnswerParams, SessionAttachParams,
+    SessionAttachQuery, SessionBackgroundEndedParams, SessionBackgroundEndedResponse,
+    SessionBackgroundStopParams, SessionCancelParams, SessionChange, SessionConfigureParams,
+    SessionDeleteParams, SessionDetachParams, SessionForkParams, SessionHoldParams,
+    SessionListParams, SessionNewParams, SessionNewQuery, SessionObserveParams,
+    SessionObserveQuery, SessionOwnedParams, SessionPromptParams, SessionRenameParams,
+    SessionStartedInheritParams, SessionSteerParams, SessionSteerQuery, SessionSurfaceActionParams,
+    SessionUnsteerParams, SettingChange, SetupModel, SignIn, StatusParams, StopParams, TurnOutcome,
+    UnsteerOutcome,
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -85,6 +85,7 @@ use crate::{
         Worktree,
     },
     surface::SurfaceAction,
+    TurnInstant,
 };
 
 mod agents;
@@ -96,6 +97,7 @@ mod cliproxyapi;
 mod commands;
 mod config_files;
 mod configured;
+mod counted_jobs;
 mod devices;
 pub(crate) mod export;
 mod forges;
@@ -147,8 +149,8 @@ pub use forges::ForgeEditError;
 pub use history::HistoryError;
 pub use hook_trust::HookTrust;
 pub use hooks_config::HookEditError;
-use jobs::JobChanges;
 pub use jobs::{FeedWait, JobFeed};
+use jobs::{JobChange, JobChanges};
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
 pub use marks::SessionMark;
@@ -1020,7 +1022,7 @@ pub struct DaemonEvents {
     notifications: Notifications,
     /// Where the job list's changes go, to [`Daemon::follow_jobs`]'s feed:
     /// they are no event of their own. Dropping it ends the feed.
-    job_changes: mpsc::UnboundedSender<JobChangedParams>,
+    job_changes: mpsc::UnboundedSender<JobChange>,
     /// Where each browser watch's frames go: they are no event of their
     /// own either.
     browser_watches: SharedRoutes,
@@ -1135,7 +1137,7 @@ impl DaemonEvents {
                 }
                 // Only a feed follows them, which may have ended.
                 DaemonNotification::JobChanged(changed) => {
-                    let _ = self.job_changes.unbounded_send(changed);
+                    let _ = (self.job_changes).unbounded_send((TurnInstant::now(), changed));
                 }
                 DaemonNotification::BrowserFrame(frame) => {
                     self.browser_watches.route(frame);

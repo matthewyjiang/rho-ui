@@ -1052,7 +1052,7 @@ impl FakeDaemon {
             Listener::bind(&socket).expect("the fake daemon binds its socket")
         };
         let service = Arc::new(Fake {
-            jobs: tokio::sync::watch::Sender::new(Arc::new(service::job_list(&state))),
+            jobs: tokio::sync::watch::Sender::new(Arc::new(service::built_jobs(&state))),
             state: Mutex::new(state),
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),

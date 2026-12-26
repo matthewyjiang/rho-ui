@@ -21,13 +21,19 @@ use rho_protocol::{
     JobListResponse, ListedSessionBackground, SessionBackgroundListParams,
 };
 
-use super::{Daemon, DaemonError};
-use crate::jobs::{awaiting, Jobs};
+use super::{counted_jobs::CountedJobs, Daemon, DaemonError};
+use crate::{
+    jobs::{awaiting, Jobs},
+    TurnInstant,
+};
+
+/// A change to the job list, and when it came.
+pub(crate) type JobChange = (TurnInstant, JobChangedParams);
 
 /// The changes to the job list a connection receives, which
 /// [`super::DaemonEvents`] sends on as they arrive: kept for the
 /// connection's one [`Daemon::follow_jobs`], which takes them.
-pub(crate) type JobChanges = Arc<Mutex<Option<mpsc::UnboundedReceiver<JobChangedParams>>>>;
+pub(crate) type JobChanges = Arc<Mutex<Option<mpsc::UnboundedReceiver<JobChange>>>>;
 
 impl Daemon {
     /// Lists the daemon's jobs once: the sessions with work under way,
@@ -55,7 +61,9 @@ impl Daemon {
     /// included: the sidebar finds a job's starter among them, and the
     /// background panel a run's end. The feed holds nothing until its first
     /// [`JobFeed::refresh`]. A daemon without `job_changes` pushes nothing:
-    /// then each refresh lists its jobs again.
+    /// then each refresh lists its jobs again. The time of running turns is
+    /// counted here, so that a job isn't sent again for that alone; an older
+    /// daemon still sends it.
     ///
     /// # Errors
     ///
@@ -77,9 +85,12 @@ impl Daemon {
             };
             // The changes arrive only after the answer, and wait for the
             // feed in `changes` meanwhile.
-            let query = JobListQuery::following(FinishedJobs::Include);
+            let query = JobListQuery::following(FinishedJobs::Include).counting_turn_time();
             match self.client.request::<methods::JobListQueried>(&query).await {
-                Ok(list) => Source::Pushed { list, changes },
+                Ok(list) => Source::Pushed {
+                    jobs: CountedJobs::new(list, TurnInstant::now()),
+                    changes,
+                },
                 // Refused, it follows nothing, so the next follow may.
                 Err(error) => {
                     *kept() = Some(changes);
@@ -148,8 +159,8 @@ enum Source {
     /// By the changes the daemon pushes, applied to the list its follow
     /// answered.
     Pushed {
-        list: JobListResponse,
-        changes: mpsc::UnboundedReceiver<JobChangedParams>,
+        jobs: CountedJobs,
+        changes: mpsc::UnboundedReceiver<JobChange>,
     },
     /// By listing again, from a daemon that pushes nothing.
     Polled { list: JobListResponse },
@@ -219,7 +230,11 @@ impl JobFeed {
 
     /// The jobs as they are now.
     pub fn jobs(&self) -> Jobs {
-        Jobs::from_list(self.list().jobs.clone(), &self.background)
+        let jobs = match &self.source {
+            Source::Pushed { jobs, .. } => jobs.at(TurnInstant::now()),
+            Source::Polled { list } => list.jobs.clone(),
+        };
+        Jobs::from_list(jobs, &self.background)
     }
 
     /// Whether the daemon pushes what changes. Without it, a caller lists
@@ -245,15 +260,15 @@ impl JobFeed {
     ///
     /// [`DaemonError::Closed`] once the connection has ended.
     pub async fn changed(&mut self) -> Result<(), DaemonError> {
-        let Source::Pushed { list, changes } = &mut self.source else {
+        let Source::Pushed { jobs, changes } = &mut self.source else {
             return futures::future::pending().await;
         };
         let first = changes.next().await.ok_or(DaemonError::Closed)?;
         // A connection that ended after these says so at the next wait.
         let queued = std::iter::from_fn(|| changes.try_recv().ok());
-        for changed in std::iter::once(first).chain(queued) {
-            self.stale |= moves_states(list, &changed);
-            list.apply(changed);
+        for (came, changed) in std::iter::once(first).chain(queued) {
+            self.stale |= moves_states(jobs.as_sent(), &changed);
+            jobs.apply(changed, came);
         }
         Ok(())
     }
@@ -287,7 +302,8 @@ impl JobFeed {
 
     fn list(&self) -> &JobListResponse {
         match &self.source {
-            Source::Pushed { list, .. } | Source::Polled { list } => list,
+            Source::Pushed { jobs, .. } => jobs.as_sent(),
+            Source::Polled { list } => list,
         }
     }
 }
@@ -302,4 +318,55 @@ fn moves_states(list: &JobListResponse, changed: &JobChangedParams) -> bool {
                 .find(|listed| listed.id == job.id)
                 .is_none_or(|listed| listed.state != job.state)
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use smol::block_on;
+
+    use super::*;
+    use crate::{
+        fake_daemon::{FakeDaemon, Script, TuiJob, TUI_SESSION},
+        DaemonEvents, JobActivity,
+    };
+
+    /// Waits for `feed`'s next change, reading `events`, which brings it.
+    async fn change(feed: &mut JobFeed, events: &mut DaemonEvents) {
+        let read = async { while events.recv().await.is_some() {} };
+        let changed = std::pin::pin!(feed.changed());
+        futures::future::select(changed, std::pin::pin!(read)).await;
+    }
+
+    /// A job another's change comes with is sent again if its turn's time
+    /// counts as a change, as it did for each running turn twice a second.
+    #[test]
+    fn a_turn_that_only_ran_on_is_not_sent_again() {
+        let fake = FakeDaemon::start(Script {
+            tui_job: TuiJob::Running,
+            ..Script::default()
+        });
+        let ran = Duration::from_hours(1);
+        fake.ran_for(TUI_SESSION, ran);
+        block_on(async {
+            let connected = Daemon::connect(fake.target()).await;
+            let (daemon, mut events) = connected.expect("the fake daemon");
+            let mut feed = daemon.follow_jobs().await.expect("a follow");
+            let came = |feed: &JobFeed| match &feed.source {
+                Source::Pushed { jobs, .. } => jobs.came_of(TUI_SESSION),
+                Source::Polled { .. } => panic!("the fake daemon pushes"),
+            };
+            let first = came(&feed);
+            fake.retitle("s1", "Another");
+            change(&mut feed, &mut events).await;
+            assert_eq!(came(&feed), first);
+            let jobs = feed.jobs().active;
+            let turn = jobs
+                .iter()
+                .find(|job| job.activity() == JobActivity::Working);
+            assert!(
+                turn.and_then(crate::Job::turn_elapsed) >= Some(ran),
+                "{turn:?}"
+            );
+        });
+    }
 }
