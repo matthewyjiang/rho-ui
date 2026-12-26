@@ -60,7 +60,11 @@ fn a_turn_opens_and_shuts_under_a_still_line() {
         }
     }
     ui.click(line);
-    ui.settle();
+    advance_until(&mut ui, Duration::from_millis(16), "the pill", |ui| {
+        assert_stays(ui, line, was, "opening again");
+        shows(ui, JUMP)
+    });
+    assert!(!follows(&mut ui));
     ui.click(JUMP);
     ui.settle();
     assert!(follows(&mut ui));

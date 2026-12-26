@@ -4141,12 +4141,11 @@ fn finished_work_folds_and_opens_in_levels() {
     ui.wait_until("the command's details", |window, _, _| {
         is_visible(window, "details-5")
     });
-    // It opens above the pinned bottom, so scroll up to it, over the edit's
-    // line just below.
+    // Scroll over the command's own line: the edit below is now out of view.
     ui.act(|window, cx| {
         // Pixels, as a touchpad scrolls: a wheel's lines glide over frames.
         let up = ScrollDelta::Pixels(point(px(0.), px(400.)));
-        window.within("step-6").scroll("step-line", up, cx);
+        window.within("step-5").scroll("step-line", up, cx);
     });
     ui.wait_until("the command and its output", |window, _, _| {
         is_visible(window, "command-5") && is_visible(window, "output-5")
@@ -4197,6 +4196,7 @@ fn finished_work_folds_and_opens_in_levels() {
     });
     assert_eq!(text_y(&mut ui), text - px(100.), "the output scrolled");
     assert_eq!(top(&mut ui), transcript, "the transcript did not");
+    ui.act(|window, cx| window.within("step-4").click("step-line", cx));
     ui.act(|window, cx| window.within("step-6").click("step-line", cx));
     // It opens under the fold, as the transcript was scrolled up.
     ui.act(|window, cx| {
@@ -4454,7 +4454,7 @@ fn a_tool_call_can_be_selected_and_copied() {
     });
     ui.act(|window, cx| {
         let up = ScrollDelta::Pixels(point(px(0.), px(400.)));
-        window.within("step-6").scroll("step-line", up, cx);
+        window.within("step-5").scroll("step-line", up, cx);
     });
     ui.wait_until("its output", |window, _, _| {
         is_visible(window, "output-text-5")
