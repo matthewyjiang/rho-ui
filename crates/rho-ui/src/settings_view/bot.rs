@@ -37,7 +37,7 @@ use super::{
     SettingsView, Tone,
 };
 use crate::{
-    bot::{Bots, KnownBot, Listing},
+    bot::{BotKey, Bots, KnownBot, Listing},
     bot_face::face,
     design::{space, TOOL},
     machines::{unreachable_note, MachineId, MachineStatus, MachineTag, Machines, RemoteMachine},
@@ -54,7 +54,7 @@ use token::Token;
 
 /// Opens the private chat of a machine's bot, or the session that answers in
 /// a channel, by the channel's id.
-pub(crate) type OpenBot = Rc<dyn Fn(&MachineId, Option<&str>, &mut Window, &mut App)>;
+pub(crate) type OpenBot = Rc<dyn Fn(&BotKey, Option<&str>, &mut Window, &mut App)>;
 
 /// What the page reads.
 pub(super) struct BotFields {
@@ -67,7 +67,7 @@ pub(super) struct BotFields {
     machines: Entity<Machines>,
     open: OpenBot,
     /// The channels unfolded, by machine and id.
-    unfolded: HashSet<(MachineId, String)>,
+    unfolded: HashSet<(BotKey, String)>,
     /// Whether the page has been listed: it stays then, as the machine's
     /// connection comes and goes.
     listed: bool,
@@ -122,23 +122,52 @@ impl SettingsView {
             .map(RemoteMachine::id);
         let unlisted = unlisted.filter(|id| machines.get(id).is_none());
         let shown = ids().cloned().chain(unlisted);
-        let shown: Vec<_> = shown.filter_map(|id| self.shown_bot(&id, cx)).collect();
+        let shown: Vec<_> = shown
+            .flat_map(|id| bots.keys(&id).cloned().collect::<Vec<_>>())
+            .filter_map(|key| self.shown_bot(&key, cx))
+            .collect();
         self.bot.listed |= bots.any_kept() || !shown.is_empty();
         if !self.bot.listed {
             return None;
         }
         let page = Destination::new("Bot", Lucide::MessageSquare);
-        // One that still has its bot says so in its row.
-        let held = ids().filter(|id| bots.bot(id).is_none());
-        let held: Vec<_> = held
-            .filter_map(|id| {
-                let on = machines.tag(id).map(|tag| tag.label);
-                let line = NotDeleted::new(id, on, bots.removal_waits(id)?);
-                Some(SettingItem::render(move |_, _, cx| line.render(cx)).keywords(["Status"]))
-            })
-            .collect();
+        let mut held = Vec::new();
+        let mut can = Vec::new();
+        for machine in ids() {
+            let Some(Listing::Read(roster)) = bots.listing(machine) else {
+                continue;
+            };
+            if bots
+                .daemon(machine)
+                .is_some_and(|daemon| daemon.info().multiple_bots())
+                || (shown.is_empty() && roster.is_empty())
+            {
+                can.push(machine.clone());
+            }
+            for (id, entry) in roster {
+                let Some(why) = entry
+                    .removal_waits
+                    .as_deref()
+                    .filter(|_| entry.bot.is_none())
+                else {
+                    continue;
+                };
+                let on = machines.tag(machine).map(|tag| tag.label);
+                let key = BotKey {
+                    machine: machine.clone(),
+                    id: id.clone(),
+                };
+                let line = NotDeleted::new(&key, on, why);
+                held.push(
+                    SettingItem::render(move |_, _, cx| line.render(cx)).keywords(["Status"]),
+                );
+            }
+        }
         if !shown.is_empty() {
-            let page = shown.into_iter().fold(page, Destination::group);
+            let mut page = shown.into_iter().fold(page, Destination::group);
+            if !can.is_empty() {
+                page = page.group(Section::new().item(self.add_bot(can, "Bots")));
+            }
             return Some(if held.is_empty() {
                 page
             } else {
@@ -158,12 +187,6 @@ impl SettingsView {
                     && machines.said_outage(id).is_none()
             }
         };
-        let can: Vec<_> = (listings.iter())
-            .filter(|(id, listing)| {
-                matches!(listing, Listing::Read(_)) && bots.removal_waits(id).is_none()
-            })
-            .map(|(id, _)| MachineId::clone(id))
-            .collect();
         let one = |item| Section::new().item(item);
         let reading = || one(said("Loading…".to_owned())).reading();
         let section = if ids().any(unsaid) {
@@ -174,7 +197,7 @@ impl SettingsView {
         }) {
             one(said(format!("Couldn't read: {why}")))
         } else if !can.is_empty() || !held.is_empty() {
-            one(self.no_bot(can))
+            one(self.add_bot(can, "No bot"))
         } else if let Some((machine, _)) = listings.first() {
             one(too_old(machine))
         } else {
@@ -186,9 +209,10 @@ impl SettingsView {
 
     /// `machine`'s bot with its channels, or, while the machine is away,
     /// the one it had; `None` where it has none, or none is known.
-    fn shown_bot(&self, machine: &MachineId, cx: &Context<'_, Self>) -> Option<Section> {
+    fn shown_bot(&self, key: &BotKey, cx: &Context<'_, Self>) -> Option<Section> {
         let machines = self.machine_list.read(cx);
         let bots = self.bot.bots.read(cx);
+        let machine = &key.machine;
         let settings = cx.global::<Settings>();
         let unlisted = settings.machine(machine.as_str());
         let unlisted = unlisted.filter(|_| machines.get(machine).is_none());
@@ -202,13 +226,16 @@ impl SettingsView {
         };
         let (why, update) = match bots.listing(machine) {
             Some(Listing::Read(state)) => {
+                let state = state.get(&key.id)?;
                 let bot = state.bot.as_ref()?;
                 let channels = bot.discord.iter().flat_map(|on| &on.channels);
+                let mut named = bot.clone();
+                named.name = bots.label(machine, key.id.as_ref(), &bot.name);
                 let row = BotRow {
                     bots: self.bot.bots.clone(),
-                    machine: machine.clone(),
+                    machine: key.clone(),
                     tag,
-                    bot: bot.clone(),
+                    bot: named,
                     removal_waits: state.removal_waits.clone(),
                     open: Rc::clone(&self.bot.open),
                 };
@@ -217,9 +244,9 @@ impl SettingsView {
                         .item(row.item())
                         .items(channels.map(|channel| {
                             let view = cx.entity().downgrade();
-                            ChannelRow::new(&self.bot, machine, channel, view).item()
+                            ChannelRow::new(&self.bot, key, channel, view).item()
                         }))
-                        .items((bot.discord.iter()).map(|_| self.add_channel(machine))),
+                        .items((bot.discord.iter()).map(|_| self.add_channel(key))),
                 );
             }
             Some(Listing::Failed(why)) => (Some(format!("Couldn't read: {why}")), None),
@@ -241,17 +268,19 @@ impl SettingsView {
                 _ => (Some("Not connected".to_owned()), None),
             },
         };
-        let row = away_row(bots.last_known(machine)?.clone(), tag, why.map(Into::into));
+        let mut bot = bots.last_known(key)?.clone();
+        bot.name = bots.label(machine, key.id.as_ref(), &bot.name).into();
+        let row = away_row(key.clone(), bot, tag, why.map(Into::into));
         Some(Section::new().item(row).items(update))
     }
 
     /// The button under the channels that adds one.
-    fn add_channel(&self, machine: &MachineId) -> SettingItem {
+    fn add_channel(&self, machine: &BotKey) -> SettingItem {
         let (bots, machine) = (self.bot.bots.clone(), machine.clone());
         SettingItem::render(move |_, _, cx| {
             let (bots, machine) = (bots.clone(), machine.clone());
             let waits = bots.read(cx).removal_waits(&machine).is_some();
-            let add = Button::new("bot-add-channel")
+            let add = Button::new(machine.element("bot-add-channel"))
                 .outline()
                 .with_size(TOOL)
                 .icon(Lucide::Plus)
@@ -263,11 +292,11 @@ impl SettingsView {
     }
 
     /// What adds a bot, on one of the machines that `can` keep it now.
-    fn no_bot(&self, can: Vec<MachineId>) -> SettingItem {
+    fn add_bot(&self, can: Vec<MachineId>, title: &'static str) -> SettingItem {
         let (bots, machines) = (self.bot.bots.clone(), self.machine_list.clone());
         let can = Rc::<[_]>::from(can);
         SettingItem::new(
-            "No bot",
+            title,
             SettingField::<SharedString>::render(move |options, _, _| {
                 let (bots, machines, can) = (bots.clone(), machines.clone(), Rc::clone(&can));
                 Button::new("bot-add")
@@ -283,7 +312,7 @@ impl SettingsView {
     }
 
     /// Unfolds `channel`, or folds it.
-    fn toggle_channel(&mut self, machine: &MachineId, channel: &str, cx: &mut Context<'_, Self>) {
+    fn toggle_channel(&mut self, machine: &BotKey, channel: &str, cx: &mut Context<'_, Self>) {
         let key = (machine.clone(), channel.to_owned());
         if !self.bot.unfolded.remove(&key) {
             self.bot.unfolded.insert(key);
@@ -293,7 +322,7 @@ impl SettingsView {
 }
 
 /// Offers the channels the bot can see and doesn't answer in yet.
-fn add_channel(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
+fn add_channel(bots: &Entity<Bots>, machine: &BotKey, window: &mut Window, cx: &mut App) {
     let (state, of) = (bots.clone(), machine.clone());
     pick::open(
         bots,
@@ -335,7 +364,12 @@ fn too_old(machine: &MachineId) -> SettingItem {
 }
 
 /// The row of `bot` as it was last, and `why` it isn't known as it is.
-fn away_row(bot: KnownBot, tag: Option<MachineTag>, why: Option<SharedString>) -> SettingItem {
+fn away_row(
+    key: BotKey,
+    bot: KnownBot,
+    tag: Option<MachineTag>,
+    why: Option<SharedString>,
+) -> SettingItem {
     let keywords = [bot.name.clone()];
     SettingItem::render(move |_, _, cx| {
         let theme = cx.theme();
@@ -347,7 +381,7 @@ fn away_row(bot: KnownBot, tag: Option<MachineTag>, why: Option<SharedString>) -
         let line = h_flex().h_6().gap(space::SIBLING).child(name);
         let why = why.clone().map(|why| {
             div()
-                .id("bot-away")
+                .id(key.element("bot-away"))
                 .test_support()
                 .aria_label(why.clone())
                 .text_color(theme.muted_foreground)
@@ -360,7 +394,7 @@ fn away_row(bot: KnownBot, tag: Option<MachineTag>, why: Option<SharedString>) -
             .child(line.children(tag.clone().map(|tag| on_machine(tag, cx))))
             .children(why);
         head(face(bot.face, rems(1.5)), body, div())
-            .id("bot-row")
+            .id(key.element("bot-row"))
             .test_support()
             .aria_label(bot.name.clone())
     })
@@ -376,10 +410,10 @@ struct NotDeleted {
 
 impl NotDeleted {
     /// Says it of `machine`, by its name `on` where that isn't plain.
-    fn new(machine: &MachineId, on: Option<SharedString>, why: &str) -> Self {
+    fn new(machine: &BotKey, on: Option<SharedString>, why: &str) -> Self {
         let on = on.map_or_default(|on| format!(" on {on}"));
         Self {
-            id: format!("bot-not-deleted-{}", machine.as_str()).into(),
+            id: machine.element(&format!("bot-not-deleted-{}", machine.machine.as_str())),
             text: format!("Not all deleted yet{on}: {why}").into(),
         }
     }
@@ -413,7 +447,7 @@ fn on_machine(tag: MachineTag, cx: &App) -> Div {
 /// done to it.
 struct BotRow {
     bots: Entity<Bots>,
-    machine: MachineId,
+    machine: BotKey,
     /// That machine, where there are several.
     tag: Option<MachineTag>,
     bot: Bot,
@@ -453,7 +487,7 @@ impl BotRow {
             .h_6()
             .gap(space::SIBLING)
             .child(
-                Button::new("bot-open")
+                Button::new(self.machine.element("bot-open"))
                     .text()
                     .min_w_0()
                     .accessibility_label(format!("Message {name}"))
@@ -468,7 +502,7 @@ impl BotRow {
             )
             .child(
                 div()
-                    .id("bot-status")
+                    .id(self.machine.element("bot-status"))
                     .test_support()
                     .aria_label(status)
                     .flex_shrink_0()
@@ -484,7 +518,7 @@ impl BotRow {
             .children(under)
             .children(why.cloned().map(|why| {
                 div()
-                    .id("bot-why")
+                    .id(self.machine.element("bot-why"))
                     .test_support()
                     .aria_label(why.clone())
                     .text_color(theme.muted_foreground)
@@ -506,7 +540,7 @@ impl BotRow {
             .children(self.button().filter(|_| !narrow))
             .child(self.menu());
         head(mark, body, end)
-            .id("bot-row")
+            .id(self.machine.element("bot-row"))
             .test_support()
             .aria_label(name)
             .into_any_element()
@@ -514,7 +548,11 @@ impl BotRow {
 
     /// What the bot needs before it can answer.
     fn button(&self) -> Option<Button> {
-        let button = |id: &'static str| Button::new(id).outline().with_size(TOOL);
+        let button = |id: &'static str| {
+            Button::new(self.machine.element(id))
+                .outline()
+                .with_size(TOOL)
+        };
         let Some(discord) = &self.bot.discord else {
             let add = self.asks_token();
             return Some(
@@ -567,15 +605,21 @@ impl BotRow {
             self.machine.clone(),
             self.bot.name.clone(),
         );
+        let rename = (bots.clone(), machine.clone());
         let waits = self.removal_waits.is_some();
         let delete = Rc::new(move |window: &mut Window, cx: &mut App| {
             delete::ask(&bots, &machine, delete::Part::Bot, &name, window, cx);
         });
-        more_button("bot-menu".into(), &self.bot.name)
+        more_button(self.machine.element("bot-menu"), &self.bot.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let delete = Rc::clone(&delete);
-                menu.when_some(on_discord.clone(), |menu, (invite, replace)| {
+                let (bots, key) = rename.clone();
+                menu.item(
+                    PopupMenuItem::new("Rename…")
+                        .on_click(move |_, window, cx| add::rename(&bots, &key, window, cx)),
+                )
+                .when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(
                         PopupMenuItem::new("Add to server")
                             .on_click(move |_, _, cx| cx.open_url(&invite)),

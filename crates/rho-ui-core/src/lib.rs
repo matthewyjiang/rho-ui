@@ -92,21 +92,22 @@ pub use daemon::uploads::{
 };
 pub use daemon::{
     is_aws_login, link_machines, AgentError, Answered, BedrockEntry, BedrockSetup,
-    BotChannelChange, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch, BrowserWatched,
-    Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents, DaemonInfo,
-    DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt, ExcerptRole, FeedWait,
-    FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange, GrantWorkspaces,
-    HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed, KeyThere, LeftSecret,
-    LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith, ListenRefusal,
-    Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError, McpReturn,
-    McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult, McpServeServer,
-    McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport, McpServeWebhook,
-    Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade, PluginError, PromptKey,
-    ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError, PullRequestError, PushError,
-    Report, ReportError, ReportedWorktree, ResourceAttachment, RestartCost, RevokedEverywhere,
-    RewindPreview, SearchHit, SearchPage, SecretStep, SessionId, SessionListing, SessionMark,
-    SessionSummary, Start, SurfaceActionError, TableRead, TreeError, Unsteered, VersionFix,
-    VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT, MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
+    BotChannelChange, BotClient, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
+    BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
+    DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
+    ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
+    GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
+    KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
+    ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,
+    McpReturn, McpSave, McpServe, McpServeClient, McpServeDelivery, McpServeDeliveryResult,
+    McpServeServer, McpServeToken, McpServeTokenMachine, McpServeTokenUse, McpServeTransport,
+    McpServeWebhook, Mesh, MeshError, OpenWith, OutputError, PairedDevice, PendingUpgrade,
+    PluginError, PromptKey, ProviderChange, ProviderLimit, ProxyQuota, ProxySetupError,
+    PullRequestError, PushError, Report, ReportError, ReportedWorktree, ResourceAttachment,
+    RestartCost, RevokedEverywhere, RewindPreview, SearchHit, SearchPage, SecretStep, SessionId,
+    SessionListing, SessionMark, SessionSummary, Start, SurfaceActionError, TableRead, TreeError,
+    Unsteered, VersionFix, VersionMismatch, VouchSetting, BEDROCK, LEAD_AGENT,
+    MAX_RESOURCE_TEXT_BYTES, MCP_CALLBACK_PATH,
 };
 pub use forge_draft::{
     forge_host, takes_adapter, ForgeDraft, ForgeProblem, ForgeServer, ForgeVariable,
@@ -230,8 +231,8 @@ pub use rho_protocol::{
 /// The machine's bot, as [`Daemon::bot`] reads it and its sibling methods
 /// change it, as rho-protocol has it.
 pub use rho_protocol::{
-    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotLevel, BotPart,
-    BotRemoval, BotServer, BotState, BotVisibleChannel, DiscordMessage, SecretValue,
+    Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotId, BotLevel,
+    BotPart, BotRemoval, BotServer, BotState, BotVisibleChannel, DiscordMessage, SecretValue,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

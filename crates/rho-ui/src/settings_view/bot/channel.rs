@@ -27,7 +27,7 @@ use rho_ui_core::{BotAccount, BotChannel, BotChannelChange, BotLevel};
 
 use super::{super::controls::more_button, delete, head, pick, BotFields, Choice, OpenBot, View};
 use crate::{
-    bot::Bots,
+    bot::{ending, BotKey, Bots},
     design::{space, LIST_ROW, TOOL},
     machines::{MachineId, MachineTag, Machines},
     menus::DropdownMenu as _,
@@ -77,7 +77,7 @@ pub(super) struct ChannelRow {
     machines: Entity<Machines>,
     open: OpenBot,
     view: View,
-    machine: MachineId,
+    key: BotKey,
     channel: BotChannel,
     /// `#agents`.
     name: SharedString,
@@ -90,7 +90,7 @@ pub(super) struct ChannelRow {
 impl ChannelRow {
     pub(super) fn new(
         fields: &BotFields,
-        machine: &MachineId,
+        machine: &BotKey,
         channel: &BotChannel,
         view: View,
     ) -> Self {
@@ -117,7 +117,7 @@ impl ChannelRow {
             machines: fields.machines.clone(),
             open: Rc::clone(&fields.open),
             view,
-            machine: machine.clone(),
+            key: machine.clone(),
             name: format!("#{}", channel.name).into(),
             who: who.into(),
             can_answer: !channel.missing && channel.lacks.is_none(),
@@ -127,7 +127,8 @@ impl ChannelRow {
     }
 
     fn id(&self, part: &str) -> SharedString {
-        format!("bot-channel-{part}-{}", self.channel.id).into()
+        self.key
+            .element(&format!("bot-channel-{part}-{}", self.channel.id))
     }
 
     pub(super) fn item(self) -> SettingItem {
@@ -162,11 +163,7 @@ impl ChannelRow {
     }
 
     fn chevron(&self) -> Button {
-        let (view, machine, id) = (
-            self.view.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (view, machine, id) = (self.view.clone(), self.key.clone(), self.channel.id.clone());
         let (icon, does) = if self.unfolded {
             (Lucide::ChevronDown, "Hide")
         } else {
@@ -186,7 +183,7 @@ impl ChannelRow {
     /// session.
     fn heading(&self, cx: &App) -> Button {
         let theme = cx.theme();
-        let (open, machine) = (Rc::clone(&self.open), self.machine.clone());
+        let (open, machine) = (Rc::clone(&self.open), self.key.clone());
         let id = self.channel.id.clone();
         let who = if self.can_answer {
             theme.muted_foreground
@@ -249,11 +246,7 @@ impl ChannelRow {
         change: BotChannelChange,
         failed: String,
     ) -> impl Fn(&mut Window, &mut App) + Clone + 'static {
-        let (bots, machine, id) = (
-            self.bots.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
         move |window, cx| {
             bots.update(cx, |bots, cx| {
                 bots.change(&machine, &id, change.clone(), failed.clone(), window, cx);
@@ -262,7 +255,7 @@ impl ChannelRow {
     }
 
     fn menu(&self) -> impl IntoElement {
-        let (bots, machine) = (self.bots.clone(), self.machine.clone());
+        let (bots, machine) = (self.bots.clone(), self.key.clone());
         let (id, name) = (self.channel.id.clone(), self.name.clone());
         more_button(self.id("menu"), &self.name)
             .with_size(TOOL)
@@ -291,7 +284,10 @@ impl ChannelRow {
             let ids: Vec<_> = same.map(|other| other.id.as_str()).collect();
             let id = (ids.len() > 1).then_some(account.id.as_str());
             Line {
-                id: format!("bot-account-{}-{}", self.channel.id, account.id),
+                id: self
+                    .key
+                    .element(&format!("bot-account-{}-{}", self.channel.id, account.id))
+                    .to_string(),
                 icon: account_icon(account),
                 name: account.name.clone(),
                 told_by: id.map(|id| (ending(id, &ids), id.to_owned())),
@@ -301,11 +297,7 @@ impl ChannelRow {
             }
             .render(self.level(account, id, cx), options, cx)
         });
-        let (bots, machine, id) = (
-            self.bots.clone(),
-            self.machine.clone(),
-            self.channel.id.clone(),
-        );
+        let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
         v_flex()
             .items_start()
             .gap(space::SIBLING)
@@ -322,7 +314,7 @@ impl ChannelRow {
     /// has its name.
     fn level(&self, account: &BotAccount, id: Option<&str>, cx: &App) -> AnyElement {
         let state = self.bots.read(cx);
-        let asked = state.asked_level(&self.machine, &self.channel.id, &account.id);
+        let asked = state.asked_level(&self.key, &self.channel.id, &account.id);
         let level = asked.unwrap_or(account.level);
         let column = div().w(LEVEL_WIDTH).flex_shrink_0();
         if account.owner {
@@ -351,10 +343,10 @@ impl ChannelRow {
                 )
             })
             .collect();
-        let button = Button::new(SharedString::from(format!(
-            "bot-level-{}-{}",
-            self.channel.id, account.id
-        )))
+        let button = Button::new(
+            self.key
+                .element(&format!("bot-level-{}-{}", self.channel.id, account.id)),
+        )
         .outline()
         .with_size(TOOL)
         .w_full()
@@ -388,7 +380,7 @@ impl ChannelRow {
 /// give them one: at first, to ask.
 fn add_account(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     channel: &str,
     window: &mut Window,
     cx: &mut App,
@@ -471,18 +463,6 @@ fn table(rows: impl Iterator<Item = AnyElement>, cx: &App) -> Div {
             let between = (ix > 0).then(|| between.into_any_element());
             between.into_iter().chain([row])
         }))
-}
-
-/// The end of `id` that no other of `ids` has, of at least four letters.
-fn ending(id: &str, ids: &[&str]) -> String {
-    let mut ends = id.char_indices().rev().skip(3).map(|(at, _)| &id[at..]);
-    let one = |end: &&str| ids.iter().filter(|id| id.ends_with(*end)).count() == 1;
-    let end = ends.find(one).unwrap_or(id);
-    if end == id {
-        id.to_owned()
-    } else {
-        format!("…{end}")
-    }
 }
 
 /// A row of a table, which names what it is. All are one line and as tall,

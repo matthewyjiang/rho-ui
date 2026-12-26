@@ -88,6 +88,7 @@ mod back;
 mod bedrock;
 mod bot;
 mod bot_machines;
+mod bot_peers;
 mod bridge;
 mod bridge_keys;
 mod browser;

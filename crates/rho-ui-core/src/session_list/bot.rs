@@ -5,39 +5,48 @@
 //! have a job or a pin. What no list has gets a row that stands in for it, of
 //! what the daemon says of the bot.
 
-use std::{collections::HashSet, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashSet},
+    path::Path,
+    sync::Arc,
+};
 
 use super::{Parent, Row, SessionList, Source};
-use crate::{Bot, Child, MachineId, SessionKey};
+use crate::{Bot, BotId, Child, MachineId, SessionKey};
 
 /// The id of the row of a bot whose private chat was never opened. No
 /// session's: rho names one by a UUID, which holds no colon.
 const NO_CHAT: &str = "bot:";
 
-fn chat_key(machine: &MachineId, bot: &Bot) -> SessionKey {
-    let id = (bot.chat.as_ref()).map_or(NO_CHAT, |chat| chat.as_str());
-    SessionKey::new(machine.clone(), id.into())
+pub(super) fn chat_key(machine: &MachineId, owner: Option<&BotId>, bot: &Bot) -> SessionKey {
+    let id = match &bot.chat {
+        Some(chat) => chat.clone().into(),
+        None => format!("{NO_CHAT}{}", owner.map_or("", BotId::as_str))
+            .as_str()
+            .into(),
+    };
+    SessionKey::new(machine.clone(), id)
 }
 
-/// Where a bot speaks in a session.
+/// A destination on a machine, before Rho opens the session.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum BotSeat {
-    /// To its person alone.
-    Chat,
-    /// In a Discord channel, by id.
-    Channel(String),
+pub struct BotSeat {
+    /// Absent only on a machine from before multiple bots.
+    pub owner: Option<BotId>,
+    /// Absent for a private chat.
+    pub channel: Option<String>,
 }
 
 impl Row {
     /// Whether it is of a session: not of a bot's private chat before it was
     /// first opened.
     pub fn is_session(&self) -> bool {
-        self.id.id.as_str() != NO_CHAT
+        !self.id.id.as_str().starts_with(NO_CHAT)
     }
 
     /// Where its machine's bot speaks in its session, if only what the
     /// machine says of the bot tells of that. It opens through the bot
-    /// ([`crate::Daemon::open_bot`], [`crate::Daemon::open_bot_channel`]):
+    /// ([`crate::BotClient::open_bot`], [`crate::BotClient::open_bot_channel`]):
     /// Rho starts another where the session is gone, and there may be none.
     pub fn opens_through_bot(&self) -> Option<&BotSeat> {
         match &self.source {
@@ -54,16 +63,15 @@ impl Row {
 }
 
 impl SessionList {
-    /// `machine`'s bot, if it has one, as its daemon last said. Returns
-    /// whether that changed; the list needs a rebuild after it.
-    pub fn set_bot(&mut self, machine: &MachineId, bot: Option<&Bot>) -> bool {
-        if self.bots.get(machine) == bot {
+    /// Replace one machine's roster. Rebuild the list if it changed.
+    pub fn set_bots(&mut self, machine: &MachineId, roster: BTreeMap<Option<BotId>, Bot>) -> bool {
+        if roster.is_empty() {
+            return self.bots.remove(machine).is_some();
+        }
+        if self.bots.get(machine) == Some(&roster) {
             return false;
         }
-        match bot {
-            Some(bot) => self.bots.insert(machine.clone(), bot.clone()),
-            None => self.bots.remove(machine),
-        };
+        self.bots.insert(machine.clone(), roster);
         true
     }
 
@@ -94,6 +102,7 @@ impl SessionList {
         self.rows.retain(|row| row.source == Source::Session);
         for row in &mut self.rows {
             if row.bot.take().is_some() {
+                row.bot_id = None;
                 row.element_id = element_id(&row.id);
             }
             // Laid by the last merge.
@@ -102,25 +111,35 @@ impl SessionList {
             }
             row.in_channel = self.bot_channels.contains_key(&row.id);
         }
-        for (machine, bot) in &self.bots {
-            let chat = chat_key(machine, bot);
-            let row = row_of(&mut self.rows, &chat, BotSeat::Chat);
-            row.element_id = format!("bot-{machine}").into();
-            row.title = Some(bot.name.as_str().into());
-            row.bot = Some(bot.face);
-            let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
-            for channel in channels {
-                let Some(session) = &channel.session else {
-                    continue;
+        for (machine, roster) in &self.bots {
+            for (owner, bot) in roster {
+                let seat = |channel| BotSeat {
+                    owner: owner.clone(),
+                    channel,
                 };
-                let id = SessionKey::new(machine.clone(), session.clone().into());
-                let row = row_of(&mut self.rows, &id, BotSeat::Channel(channel.id.clone()));
-                row.title = Some(format!("#{}", channel.name).into());
-                row.in_channel = true;
-                row.parent = Some(Parent {
-                    id: chat.clone(),
-                    child: Child::started(None),
-                });
+                let chat = chat_key(machine, owner.as_ref(), bot);
+                let row = row_of(&mut self.rows, &chat, seat(None));
+                row.element_id = match owner {
+                    Some(id) => format!("bot-{machine}:{}", id.as_str()).into(),
+                    None => format!("bot-{machine}").into(),
+                };
+                row.title = Some(bot.name.as_str().into());
+                row.bot = Some(bot.face);
+                row.bot_id = owner.clone();
+                let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
+                for channel in channels {
+                    let Some(session) = &channel.session else {
+                        continue;
+                    };
+                    let id = SessionKey::new(machine.clone(), session.clone().into());
+                    let row = row_of(&mut self.rows, &id, seat(Some(channel.id.clone())));
+                    row.title = Some(format!("#{}", channel.name).into());
+                    row.in_channel = true;
+                    row.parent = Some(Parent {
+                        id: chat.clone(),
+                        child: Child::started(None),
+                    });
+                }
             }
         }
     }
@@ -176,7 +195,7 @@ mod tests {
     fn list(chat: Option<&str>) -> SessionList {
         let mut list = SessionList::default();
         list.set_saved(&here(), vec![saved("a", Some("a"), 30)]);
-        assert!(list.set_bot(&here(), Some(&bot(chat))));
+        assert!(list.set_bots(&here(), BTreeMap::from([(None, bot(chat))])));
         rebuild(&mut list, 40);
         list
     }
@@ -189,9 +208,15 @@ mod tests {
         assert_eq!(shown(&list), ["helper", "a"]);
         assert_eq!(list.rows().filter(|row| row.bot.is_some()).count(), 0);
         let seat = list.row_at_first().opens_through_bot();
-        assert_eq!(seat, Some(&BotSeat::Chat));
+        assert_eq!(
+            seat,
+            Some(&BotSeat {
+                owner: None,
+                channel: None
+            })
+        );
 
-        list.set_bot(&here(), Some(&bot(Some("chat"))));
+        list.set_bots(&here(), BTreeMap::from([(None, bot(Some("chat")))]));
         list.set_live(
             live("chat", Some("First words"), Activity::Idle),
             0,
@@ -202,7 +227,7 @@ mod tests {
         assert_eq!(shown(&list), ["helper", "a"]);
         assert_eq!(list.row_at_first().opens_through_bot(), None);
 
-        list.set_bot(&here(), None);
+        list.set_bots(&here(), BTreeMap::new());
         rebuild(&mut list, 40);
         assert!(list.rows().all(|row| row.bot.is_none()));
     }
@@ -295,7 +320,13 @@ mod tests {
             let row = list.row(&id("agents")).expect("its row");
             row.opens_through_bot().cloned()
         };
-        assert_eq!(seat(&list), Some(BotSeat::Channel("c-1".to_owned())));
+        assert_eq!(
+            seat(&list),
+            Some(BotSeat {
+                owner: None,
+                channel: Some("c-1".to_owned())
+            })
+        );
 
         list.note_bot_channels([(id("agents"), "c-1".to_owned())]);
         let waits = job("agents", JobActivity::Waiting, None);
@@ -319,7 +350,7 @@ mod tests {
         let mut now = bot(None);
         let discord = now.discord.as_mut().expect("on Discord");
         discord.channels[0].session = Some(rho_protocol::SessionId::new("agents-2"));
-        list.set_bot(&here(), Some(&now));
+        list.set_bots(&here(), BTreeMap::from([(None, now)]));
         rebuild(&mut list, 40);
         let new = [(id("agents-2"), "#agents".to_owned())];
         assert_eq!(under(&list), new);

@@ -19,13 +19,12 @@ use gpui_kit::{
 use rho_ui_core::BotFace;
 
 use crate::{
-    bot::Bots,
+    bot::{BotKey, Bots},
     bot_face::{self, face, FACES},
     confirm::open_dialog,
     design::space,
     machines::{MachineId, Machines},
     pull_requests::not_connected,
-    settings::Settings,
     settings_view::{configured::form::lined, prompts::form, MachineDropdown},
 };
 
@@ -60,7 +59,7 @@ struct Among {
 struct AddForm {
     asks: Asks,
     bots: Entity<Bots>,
-    machine: MachineId,
+    key: BotKey,
     /// Where a new one can be kept, with several machines.
     among: Option<Among>,
     name: Entity<InputState>,
@@ -90,18 +89,28 @@ pub(super) fn open(
         machines: machines.clone(),
         can: can.to_vec(),
     });
-    ask(Asks::Add, bots, machine, among, window, cx);
+    ask(
+        Asks::Add,
+        bots,
+        &BotKey {
+            machine: machine.clone(),
+            id: None,
+        },
+        among,
+        window,
+        cx,
+    );
 }
 
 /// Asks for another name for `machine`'s bot.
-pub(crate) fn rename(bots: &Entity<Bots>, machine: &MachineId, window: &mut Window, cx: &mut App) {
+pub(crate) fn rename(bots: &Entity<Bots>, machine: &BotKey, window: &mut Window, cx: &mut App) {
     ask(Asks::Rename, bots, machine, None, window, cx);
 }
 
 fn ask(
     asks: Asks,
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     among: Option<Among>,
     window: &mut Window,
     cx: &mut App,
@@ -112,7 +121,7 @@ fn ask(
     let view = cx.new(|cx| AddForm {
         asks,
         bots: bots.clone(),
-        machine: machine.clone(),
+        key: machine.clone(),
         among,
         name: name.clone(),
         face: BotFace::default(),
@@ -153,22 +162,24 @@ impl AddForm {
             return;
         }
         let bots = self.bots.read(cx);
-        // Another machine's may have shown up since the dialog opened.
-        if self.asks == Asks::Add && bots.any_known(cx.global::<Settings>()) {
-            self.problem = Some("There is a bot already.".to_owned());
-            return;
-        }
-        let Some(daemon) = bots.daemon(&self.machine) else {
-            self.problem = Some(not_connected(&self.machine).to_string());
+        let machine = &self.key.machine;
+        let Some(daemon) = bots.daemon(machine) else {
+            self.problem = Some(not_connected(machine).to_string());
             return;
         };
+        let client = bots.client(&self.key);
+        if self.asks == Asks::Rename && client.is_none() {
+            self.problem = Some("This bot is no longer available.".to_owned());
+            return;
+        }
         self.problem = None;
         self.asking = true;
-        let (asks, face) = (self.asks, self.face);
+        let face = self.face;
+        let rename = client.filter(|_| self.asks == Asks::Rename);
         cx.spawn_in(window, async move |this, cx| {
-            let answer = match asks {
-                Asks::Add => daemon.add_bot(name, face).await,
-                Asks::Rename => daemon.rename_bot(name).await,
+            let answer = match rename {
+                None => daemon.add_bot(name, face).await,
+                Some(client) => client.rename_bot(name).await,
             };
             let _ = this.update_in(cx, |this, window, cx| {
                 this.asking = false;
@@ -196,22 +207,22 @@ impl AddForm {
             let tag = h_flex()
                 .id("bot-machine")
                 .test_support()
-                .aria_label(machines.label(&self.machine))
+                .aria_label(machines.label(&self.key.machine))
                 .gap(space::SIBLING)
-                .child(Icon::new(machines.icon(&self.machine)).small())
+                .child(Icon::new(machines.icon(&self.key.machine)).small())
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(machines.label(&self.machine)),
+                        .child(machines.label(&self.key.machine)),
                 );
             return Some(tag.into_any_element());
         }
         let this = cx.entity();
-        let dropdown = MachineDropdown::new("Machine", machines, &self.machine, {
+        let dropdown = MachineDropdown::new("Machine", machines, &self.key.machine, {
             move |machine, _, cx| {
                 this.update(cx, |this, cx| {
-                    this.machine = machine;
+                    this.key.machine = machine;
                     this.problem = None;
                     cx.notify();
                 });

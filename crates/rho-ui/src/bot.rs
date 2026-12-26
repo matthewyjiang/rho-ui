@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{
-    Bot, BotChannel, BotChannelChange, BotDiscord, BotFace, BotLevel, BotState, Daemon,
+    Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
     DaemonError, DaemonId, WorkAsker,
 };
 
@@ -18,9 +18,69 @@ use crate::{
     failure,
     machines::{MachineId, SessionKey},
     pull_requests,
-    settings::Settings,
     store::{Key, StateDb},
 };
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) struct BotKey {
+    pub(crate) machine: MachineId,
+    pub(crate) id: Option<BotId>,
+}
+
+impl BotKey {
+    pub(crate) fn element(&self, name: &str) -> SharedString {
+        match &self.id {
+            Some(id) => format!("{name}-{}-{}", self.machine, id.as_str()).into(),
+            None => name.to_owned().into(),
+        }
+    }
+}
+
+pub(crate) fn ending(id: &str, ids: &[&str]) -> String {
+    let mut ends = id.char_indices().rev().skip(3).map(|(at, _)| &id[at..]);
+    let one = |end: &&str| ids.iter().filter(|id| id.ends_with(*end)).count() == 1;
+    let end = ends.find(one).unwrap_or(id);
+    if end == id {
+        id.to_owned()
+    } else {
+        format!("…{end}")
+    }
+}
+
+pub(crate) struct Entry {
+    pub(crate) bot: Option<Bot>,
+    pub(crate) removal_waits: Option<String>,
+}
+
+type Roster = BTreeMap<Option<BotId>, Entry>;
+
+fn roster(state: BotState, multiple: bool) -> Roster {
+    if multiple {
+        state
+            .bots
+            .into_iter()
+            .map(|entry| {
+                (
+                    Some(entry.id),
+                    Entry {
+                        bot: entry.bot,
+                        removal_waits: entry.removal_waits,
+                    },
+                )
+            })
+            .collect()
+    } else if state.bot.is_some() || state.removal_waits.is_some() {
+        BTreeMap::from([(
+            None,
+            Entry {
+                bot: state.bot,
+                removal_waits: state.removal_waits,
+            },
+        )])
+    } else {
+        BTreeMap::new()
+    }
+}
 
 /// What is known of one connected machine's bot.
 pub(crate) enum Listing {
@@ -31,7 +91,7 @@ pub(crate) enum Listing {
     Failed(SharedString),
     /// The bot, if the machine has one, and why something of it isn't
     /// deleted yet.
-    Read(Box<BotState>),
+    Read(Roster),
 }
 
 struct MachineBot {
@@ -39,7 +99,7 @@ struct MachineBot {
     daemon: Daemon,
     listing: Listing,
     /// The changes with no answer yet, each with its channel's id.
-    asked: Vec<(String, BotChannelChange)>,
+    asked: Vec<(Option<BotId>, String, BotChannelChange)>,
 }
 
 /// A bot as its machine last showed it.
@@ -49,12 +109,10 @@ pub(crate) struct KnownBot {
     pub(crate) face: BotFace,
 }
 
-/// The bot each machine had last, kept under [`Key::KnownBots`] as a line
-/// per bot, its machine, face and name with a tab between: one whose machine
-/// is away as rho-ui starts still shows, and no second is offered.
+/// Offline names and faces are for display only, never routing.
 #[derive(Debug)]
 struct KnownBots {
-    bots: BTreeMap<MachineId, KnownBot>,
+    bots: BTreeMap<BotKey, KnownBot>,
     db: StateDb,
 }
 
@@ -62,11 +120,20 @@ impl KnownBots {
     fn load(db: StateDb) -> Self {
         let text = db.get(Key::KnownBots).unwrap_or_default();
         let bots = text.lines().filter_map(|line| {
-            let mut parts = line.splitn(3, '\t');
+            let mut parts = line.split('\t');
             let (machine, face, name) = (parts.next()?, parts.next()?, parts.next()?);
             let (face, _) = FACES.into_iter().find(|(_, called)| *called == face)?;
-            let name = name.to_owned().into();
-            Some((MachineId::remote(machine), KnownBot { name, face }))
+            let key = BotKey {
+                machine: MachineId::remote(machine),
+                id: parts.next().map(BotId::new),
+            };
+            Some((
+                key,
+                KnownBot {
+                    name: name.to_owned().into(),
+                    face,
+                },
+            ))
         });
         Self {
             bots: bots.collect(),
@@ -74,26 +141,39 @@ impl KnownBots {
         }
     }
 
-    /// Keeps that `machine` has `bot`, or has none.
-    fn set(&mut self, machine: &MachineId, bot: Option<&Bot>) {
-        let bot = bot.map(|bot| KnownBot {
-            name: bot.name.replace(['\n', '\r', '\t'], " ").into(),
-            face: bot.face,
-        });
-        if self.bots.get(machine) == bot.as_ref() {
+    fn set(&mut self, machine: &MachineId, roster: &Roster) {
+        let mut next = self.bots.clone();
+        next.retain(|key, _| key.machine != *machine);
+        for (id, entry) in roster {
+            if let Some(bot) = &entry.bot {
+                let key = BotKey {
+                    machine: machine.clone(),
+                    id: id.clone(),
+                };
+                next.insert(
+                    key,
+                    KnownBot {
+                        name: bot.name.replace(['\n', '\r', '\t'], " ").into(),
+                        face: bot.face,
+                    },
+                );
+            }
+        }
+        if self.bots == next {
             return;
         }
-        match bot {
-            Some(bot) => self.bots.insert(machine.clone(), bot),
-            None => self.bots.remove(machine),
-        };
-        let lines = self.bots.iter().map(|(machine, bot)| {
+        self.bots = next;
+        let lines = self.bots.iter().map(|(key, bot)| {
             let face = FACES.iter().find(|(face, _)| *face == bot.face);
             let (_, face) = face.unwrap_or(&FACES[0]);
-            format!("{machine}\t{face}\t{}", bot.name)
+            let id = key
+                .id
+                .as_ref()
+                .map_or_default(|id| format!("\t{}", id.as_str()));
+            format!("{}\t{face}\t{}{id}", key.machine, bot.name)
         });
-        let text = lines.collect::<Vec<_>>().join("\n");
-        self.db.set(Key::KnownBots, &text);
+        self.db
+            .set(Key::KnownBots, &lines.collect::<Vec<_>>().join("\n"));
     }
 }
 
@@ -119,6 +199,7 @@ pub(crate) enum Details {
 pub(crate) struct BotSession {
     /// Its bot's, while that is known.
     pub(crate) name: Option<SharedString>,
+    owner: Option<BotKey>,
     pub(crate) face: BotFace,
     pub(crate) seat: Seat,
     pub(crate) details: Details,
@@ -158,19 +239,45 @@ impl Bots {
         }
     }
 
-    /// The bot `machine` had when it last said, as it may be away now.
-    pub(crate) fn last_known(&self, machine: &MachineId) -> Option<&KnownBot> {
-        self.known.bots.get(machine)
+    pub(crate) fn keys<'a>(&'a self, machine: &'a MachineId) -> impl Iterator<Item = &'a BotKey> {
+        self.known
+            .bots
+            .keys()
+            .filter(move |key| key.machine == *machine)
     }
 
-    /// Whether any machine in `settings` has a bot, or had one when it last
-    /// said.
-    pub(crate) fn any_known(&self, settings: &Settings) -> bool {
-        let too_old = |machine| matches!(self.listing(machine), Some(Listing::TooOld));
-        let mut had = self.known.bots.keys();
-        had.any(|machine| {
-            let listed = machine.is_local() || settings.machine(machine.as_str()).is_some();
-            listed && !too_old(machine)
+    pub(crate) fn last_known(&self, key: &BotKey) -> Option<&KnownBot> {
+        self.known.bots.get(key)
+    }
+
+    pub(crate) fn label(&self, machine: &MachineId, id: Option<&BotId>, name: &str) -> String {
+        let Some(id) = id else { return name.to_owned() };
+        let peers: Vec<_> = self
+            .known
+            .bots
+            .iter()
+            .filter(|(key, bot)| key.machine == *machine && bot.name.as_ref() == name)
+            .filter_map(|(key, _)| key.id.as_ref().map(BotId::as_str))
+            .collect();
+        if peers.len() > 1 {
+            format!("{name} · {}", ending(id.as_str(), &peers))
+        } else {
+            name.to_owned()
+        }
+    }
+
+    pub(crate) fn owner(&self, session: &SessionKey) -> Option<BotKey> {
+        let mut owners = self.live(&session.machine).filter(|(_, bot)| {
+            let channels = bot.discord.iter().flat_map(|on| &on.channels);
+            bot.chat
+                .iter()
+                .chain(channels.filter_map(|ch| ch.session.as_ref()))
+                .any(|id| id.as_str() == session.id.as_str())
+        });
+        let (id, _) = owners.next()?;
+        owners.next().is_none().then(|| BotKey {
+            machine: session.machine.clone(),
+            id: id.clone(),
         })
     }
 
@@ -197,26 +304,28 @@ impl Bots {
                 ..was.clone()
             });
         }
-        let bot = self.bot(&session.machine);
+        let prior = was.and_then(|was| was.owner.as_ref());
+        let owner = self
+            .owner(session)
+            .filter(|key| prior.is_none_or(|before| before == key));
+        let bot = owner.as_ref().and_then(|key| self.bot(key));
         let chat = bot.and_then(|bot| bot.chat.as_ref());
         let is_chat = chat.is_some_and(|chat| chat.as_str() == session.id.as_str());
-        let answers = |channel: &&BotChannel| {
-            let now = channel.session.as_ref();
-            now.is_some_and(|now| now.as_str() == session.id.as_str())
-        };
-        // The list may say so later than the bot does.
-        let discord = self.discord(&session.machine);
-        let now = discord.and_then(|discord| discord.channels.iter().find(answers));
+        let now = bot.and_then(|bot| bot.discord.as_ref()).and_then(|on| {
+            on.channels.iter().find(|ch| {
+                ch.session
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == session.id.as_str())
+            })
+        });
         let id = channel.or_else(|| now.map(|channel| channel.id.as_str()));
         let seat = if let Some(id) = id.or(previous.filter(|_| !is_chat)) {
-            let destination = self.channel(&session.machine, id);
+            let destination = now.filter(|active| active.id == id);
             Seat::Channel {
                 id: id.to_owned().into(),
                 name: destination.map(|channel| format!("#{}", channel.name).into()),
-                url: destination
-                    .filter(|_| now.is_none_or(|active| active.id == id))
-                    .and_then(channel_url),
-                over: known && now.is_none(),
+                url: destination.and_then(channel_url),
+                over: known && destination.is_none(),
             }
         } else if is_chat {
             Seat::Private
@@ -225,6 +334,7 @@ impl Bots {
         };
         Some(BotSession {
             name: bot.map(|bot| bot.name.clone().into()),
+            owner: owner.or_else(|| prior.cloned()),
             face: bot.map_or_default(|bot| bot.face),
             seat,
             details: self.details,
@@ -263,15 +373,22 @@ impl Bots {
         connected.any(|entry| !matches!(entry.listing, Listing::TooOld))
     }
 
-    /// Each machine of which it is known whether it has a bot, and that.
-    pub(crate) fn known(&self) -> impl Iterator<Item = (&MachineId, Option<&Bot>)> {
+    pub(crate) fn live(&self, machine: &MachineId) -> impl Iterator<Item = (&Option<BotId>, &Bot)> {
+        let roster = match self.listing(machine) {
+            Some(Listing::Read(roster)) => Some(roster),
+            _ => None,
+        };
+        roster
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, entry)| Some((id, entry.bot.as_ref()?)))
+    }
+
+    pub(crate) fn known(&self) -> impl Iterator<Item = &MachineId> {
         self.machines
             .iter()
-            .filter_map(|entry| match &entry.listing {
-                Listing::Read(state) => Some((&entry.id, state.bot.as_ref())),
-                Listing::TooOld => Some((&entry.id, None)),
-                Listing::Reading | Listing::Failed(_) => None,
-            })
+            .filter(|entry| matches!(entry.listing, Listing::Read(_) | Listing::TooOld))
+            .map(|entry| &entry.id)
     }
 
     /// Each machine asked for its bot, with no answer yet.
@@ -280,26 +397,30 @@ impl Bots {
         asked.map(|entry| &entry.id)
     }
 
-    /// `machine`'s bot, where it is known to have one.
-    pub(crate) fn bot(&self, machine: &MachineId) -> Option<&Bot> {
-        match self.listing(machine) {
-            Some(Listing::Read(state)) => state.bot.as_ref(),
-            _ => None,
-        }
+    pub(crate) fn bot(&self, key: &BotKey) -> Option<&Bot> {
+        let Listing::Read(roster) = self.listing(&key.machine)? else {
+            return None;
+        };
+        roster.get(&key.id)?.bot.as_ref()
     }
 
-    /// Why something removed of `machine`'s bot isn't deleted yet. Meanwhile
-    /// no bot, Discord or channel can be added there.
-    pub(crate) fn removal_waits(&self, machine: &MachineId) -> Option<&str> {
-        match self.listing(machine) {
-            Some(Listing::Read(state)) => state.removal_waits.as_deref(),
-            _ => None,
-        }
+    pub(crate) fn client(&self, key: &BotKey) -> Option<BotClient> {
+        self.bot(key)?;
+        self.entry(&key.machine)?.daemon.bot_client(key.id.clone())
+    }
+
+    pub(crate) fn removal_waits(&self, key: &BotKey) -> Option<&str> {
+        let Listing::Read(roster) = self.listing(&key.machine)? else {
+            return None;
+        };
+        roster.get(&key.id)?.removal_waits.as_deref()
     }
 
     /// The name and the face of each known bot.
     pub(crate) fn faces(&self) -> Vec<(SharedString, BotFace)> {
-        let bots = self.known().filter_map(|(_, bot)| bot);
+        let bots = self
+            .known()
+            .flat_map(|machine| self.live(machine).map(|(_, bot)| bot));
         bots.map(|bot| (bot.name.clone().into(), bot.face))
             .collect()
     }
@@ -310,14 +431,13 @@ impl Bots {
         identities.map(|identity| identity.id.clone()).collect()
     }
 
-    /// That bot on Discord, if it is there.
-    pub(crate) fn discord(&self, machine: &MachineId) -> Option<&BotDiscord> {
-        self.bot(machine)?.discord.as_ref()
-    }
-
-    pub(crate) fn channel(&self, machine: &MachineId, id: &str) -> Option<&BotChannel> {
-        let mut channels = self.discord(machine)?.channels.iter();
-        channels.find(|channel| channel.id == id)
+    pub(crate) fn channel(&self, key: &BotKey, id: &str) -> Option<&BotChannel> {
+        self.bot(key)?
+            .discord
+            .as_ref()?
+            .channels
+            .iter()
+            .find(|channel| channel.id == id)
     }
 
     /// What tells `asker` from every account in the channels of `machine`'s
@@ -325,11 +445,12 @@ impl Bots {
     /// bot isn't known.
     pub(crate) fn called(&self, machine: &MachineId, asker: &WorkAsker) -> String {
         let WorkAsker { id, name, .. } = asker;
-        let is_only = self.bot(machine).is_some_and(|bot| {
-            let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
-            let mut accounts = channels.flat_map(|channel| &channel.accounts);
-            !accounts.any(|account| account.name == *name && account.id != *id)
-        });
+        let is_only = self.live(machine).next().is_some()
+            && self.live(machine).all(|(_, bot)| {
+                let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
+                let mut accounts = channels.flat_map(|channel| &channel.accounts);
+                !accounts.any(|account| account.name == *name && account.id != *id)
+            });
         if is_only {
             name.clone()
         } else {
@@ -345,33 +466,46 @@ impl Bots {
     /// The level asked for `account` in `channel`, until its answer comes.
     pub(crate) fn asked_level(
         &self,
-        machine: &MachineId,
+        key: &BotKey,
         channel: &str,
         account: &str,
     ) -> Option<BotLevel> {
-        self.asked_of(machine, channel)
-            .find_map(|asked| match asked {
-                BotChannelChange::Level { account: of, level } if of == account => Some(*level),
-                _ => None,
-            })
+        self.asked_of(key, channel).find_map(|asked| match asked {
+            BotChannelChange::Level { account: of, level } if of == account => Some(*level),
+            _ => None,
+        })
     }
 
     /// The channels being added, by machine and id.
-    pub(crate) fn channels_adding(&self) -> impl Iterator<Item = (MachineId, String)> + '_ {
+    pub(crate) fn channels_adding(&self) -> impl Iterator<Item = (BotKey, String)> + '_ {
         self.machines.iter().flat_map(|entry| {
-            let adding = (entry.asked.iter()).filter(|(_, asked)| *asked == BotChannelChange::Add);
-            adding.map(|(channel, _)| (entry.id.clone(), channel.clone()))
+            let adding =
+                (entry.asked.iter()).filter(|(_, _, asked)| *asked == BotChannelChange::Add);
+            adding.map(|(id, channel, _)| {
+                (
+                    BotKey {
+                        machine: entry.id.clone(),
+                        id: id.clone(),
+                    },
+                    channel.clone(),
+                )
+            })
         })
     }
 
     fn asked_of<'a>(
         &'a self,
-        machine: &MachineId,
+        key: &BotKey,
         channel: &'a str,
     ) -> impl Iterator<Item = &'a BotChannelChange> {
-        let asked = self.entry(machine).map_or(&[][..], |entry| &entry.asked);
-        let of_channel = asked.iter().filter(move |(of, _)| of == channel);
-        of_channel.map(|(_, change)| change)
+        let asked = self
+            .entry(&key.machine)
+            .map_or(&[][..], |entry| &entry.asked);
+        let id = key.id.clone();
+        let of_channel = asked
+            .iter()
+            .filter(move |(owner, of, _)| *owner == id && of == channel);
+        of_channel.map(|(_, _, change)| change)
     }
 
     /// `machine` connected to `daemon`: follows its bot.
@@ -436,8 +570,9 @@ impl Bots {
     ) {
         let mut machines = self.machines.iter_mut();
         if let Some(entry) = machines.find(|entry| entry.id == *machine) {
-            self.known.set(machine, state.bot.as_ref());
-            entry.listing = Listing::Read(Box::new(state));
+            let roster = roster(state, entry.daemon.info().multiple_bots());
+            self.known.set(machine, &roster);
+            entry.listing = Listing::Read(roster);
             cx.notify();
         }
     }
@@ -445,7 +580,7 @@ impl Bots {
     /// `machine` was removed from the settings, and its bot isn't expected
     /// back.
     pub(crate) fn removed(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {
-        self.known.set(machine, None);
+        self.known.set(machine, &Roster::new());
         self.forget(machine, cx);
     }
 
@@ -459,38 +594,42 @@ impl Bots {
     /// it changes comes with the bot; a refusal is told as `failed`.
     pub(crate) fn change(
         &mut self,
-        machine: &MachineId,
+        key: &BotKey,
         channel: &str,
         change: BotChannelChange,
         failed: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self
-            .asked_of(machine, channel)
-            .any(|asked| *asked == change)
-        {
+        if self.asked_of(key, channel).any(|asked| *asked == change) {
             return;
         }
         let failed = failed.into();
-        let Some(entry) = self.entry_mut(machine) else {
+        let machine = &key.machine;
+        let Some(client) = self.client(key) else {
             // It went while a menu or a question was open.
             failure::tell(failed, pull_requests::not_connected(machine), window, cx);
             return;
         };
-        entry.asked.push((channel.to_owned(), change.clone()));
-        let daemon = entry.daemon.clone();
+        let owner = key.id.clone();
+        if let Some(entry) = self.entry_mut(machine) {
+            entry
+                .asked
+                .push((owner.clone(), channel.to_owned(), change.clone()));
+        }
         let (machine, channel) = (machine.clone(), channel.to_owned());
         cx.spawn_in(window, async move |this, cx| {
-            let answer = daemon.change_bot_channel(&channel, change.clone()).await;
+            let answer = client.change_bot_channel(&channel, change.clone()).await;
             let _ = this.update_in(cx, |this, window, cx| {
-                if let Some(entry) = this.entry_mut(&machine) {
-                    if entry.daemon.is_same_connection(&daemon) {
-                        entry
-                            .asked
-                            .retain(|(of, asked)| *of != channel || *asked != change);
-                    }
-                }
+                let Some(entry) = this
+                    .entry_mut(&machine)
+                    .filter(|entry| client.is_current(&entry.daemon))
+                else {
+                    return;
+                };
+                entry
+                    .asked
+                    .retain(|(id, of, asked)| *id != owner || *of != channel || *asked != change);
                 if let Err(error) = answer {
                     failure::tell(failed, error.to_string(), window, cx);
                 }

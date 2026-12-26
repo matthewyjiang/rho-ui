@@ -257,6 +257,15 @@ struct SavedPage<'state> {
 }
 
 impl State {
+    pub(super) fn delete_conversation(&mut self, id: &str) {
+        if let Some(session) = self.sessions.remove(id) {
+            self.update_followers(id);
+            for publisher in session.publishers {
+                publisher.close(DetachReason::Deleted);
+            }
+        }
+    }
+
     /// The saved sessions that `rho/session/list` and `rho/session/search`
     /// cover, newest first, leaving out forks, subagents', those a bot's
     /// channels have now unless pinned, and those whose folder is missing.
@@ -1419,6 +1428,9 @@ impl Service for Fake {
         if state.triggers.served() {
             features.insert(DaemonFeature::Triggers);
         }
+        if state.bot.methods == BotMethods::Multiple {
+            features.insert(DaemonFeature::MultipleBots);
+        }
         if state.bot.methods != BotMethods::Missing {
             features.insert(DaemonFeature::Bot);
         }
@@ -2431,12 +2443,7 @@ impl Service for Fake {
             .map(|(fork, _)| fork.clone())
             .collect();
         for gone in forks.iter().map(String::as_str).chain([id]) {
-            if let Some(session) = state.sessions.remove(gone) {
-                state.update_followers(gone);
-                for publisher in session.publishers {
-                    publisher.close(DetachReason::Deleted);
-                }
-            }
+            state.delete_conversation(gone);
         }
         Ok(SessionDeleteResponse {})
     }

@@ -17,13 +17,13 @@ use gpui_kit::{
     IntoElement, ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Window,
 };
-use rho_ui_core::{BotChannelChange, Daemon, DaemonError};
+use rho_ui_core::{BotChannelChange, BotClient, DaemonError};
 
 use crate::{
-    bot::Bots,
+    bot::{BotKey, Bots},
     design::space,
     failure,
-    machines::{MachineId, MachineTag},
+    machines::MachineTag,
     pull_requests::not_connected,
 };
 
@@ -60,7 +60,7 @@ enum Offers {
 struct Picker {
     state: Entity<CommandState>,
     bots: Entity<Bots>,
-    machine: MachineId,
+    key: BotKey,
     offers: Offers,
     placeholder: &'static str,
     /// What it says with nothing to offer.
@@ -70,16 +70,16 @@ struct Picker {
 /// Opens the palette for what `read` offers of `machine`'s bot.
 pub(super) fn open(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     placeholder: &'static str,
     nothing: &'static str,
     window: &mut Window,
     cx: &mut App,
-    read: impl AsyncFnOnce(Daemon, &mut AsyncWindowContext) -> Result<Vec<Choice>, DaemonError>
+    read: impl AsyncFnOnce(BotClient, &mut AsyncWindowContext) -> Result<Vec<Choice>, DaemonError>
         + 'static,
 ) {
-    let Some(daemon) = bots.read(cx).daemon(machine) else {
-        failure::explain(not_connected(machine), window, cx);
+    let Some(daemon) = bots.read(cx).client(machine) else {
+        failure::explain(not_connected(&machine.machine), window, cx);
         return;
     };
     let view = cx.new(|cx| {
@@ -97,7 +97,7 @@ pub(super) fn open(
         Picker {
             state: cx.new(|cx| CommandState::new(window, cx)),
             bots: bots.clone(),
-            machine: machine.clone(),
+            key: machine.clone(),
             offers: Offers::Reading,
             placeholder,
             nothing,
@@ -126,7 +126,7 @@ impl Picker {
         };
         self.bots.update(cx, |bots, cx| {
             bots.change(
-                &self.machine,
+                &self.key,
                 &choice.channel,
                 choice.change.clone(),
                 format!("Couldn't add {}", choice.label),

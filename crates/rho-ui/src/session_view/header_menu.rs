@@ -137,7 +137,9 @@ fn bot_items(
             move |_, window, cx| {
                 let asked = of.upgrade().and_then(|view| {
                     let view = view.read(cx);
-                    Some((view.bot.bots.as_ref()?.0.clone(), view.key().machine))
+                    let bots = view.bot.bots.as_ref()?.0.clone();
+                    let owner = bots.read(cx).owner(&view.key())?;
+                    Some((bots, owner))
                 });
                 if let Some((bots, machine)) = asked {
                     rename_bot(&bots, &machine, window, cx);

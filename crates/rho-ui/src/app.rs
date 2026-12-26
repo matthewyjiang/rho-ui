@@ -100,7 +100,7 @@ use crate::{
     app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
-    bot::Bots,
+    bot::{BotKey, Bots},
     cloning,
     composer::ComposerState,
     configured::Configured,
@@ -4312,11 +4312,11 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let channel = match seat {
-            BotSeat::Chat => None,
-            BotSeat::Channel(id) => Some(id.as_str()),
+        let key = BotKey {
+            machine: machine.clone(),
+            id: seat.owner.clone(),
         };
-        self.open_bot(machine, channel, then, window, cx);
+        self.open_bot(&key, seat.channel.as_deref(), then, window, cx);
     }
 
     /// Opens the private chat of `machine`'s bot, or the session that answers
@@ -4325,7 +4325,7 @@ impl RhoApp {
     /// something else meanwhile.
     fn open_bot(
         &mut self,
-        machine: &MachineId,
+        key: &BotKey,
         channel: Option<&str>,
         then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
         window: &mut Window,
@@ -4333,16 +4333,18 @@ impl RhoApp {
     ) {
         let failed = "Couldn't open the session";
         let bots = self.bots.read(cx);
-        let Some(daemon) = bots.daemon(machine) else {
+        let machine = &key.machine;
+        let Some(daemon) = bots.client(key) else {
             self.not_connected(machine, failed, window, cx);
             return;
         };
         let channel = channel.map(|id| {
             // Rho says so itself if the channel is gone.
-            let folder = (bots.channel(machine, id)).map_or_default(|now| now.folder.clone());
+            let folder = (bots.channel(key, id)).map_or_default(|now| now.folder.clone());
             (id.to_owned(), folder)
         });
         let machine = machine.clone();
+        let key = key.clone();
         self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
             let opened = match &channel {
                 Some((id, folder)) => {
@@ -4352,6 +4354,14 @@ impl RhoApp {
             };
             let _ = this.update_in(cx, |this, window, cx| match opened {
                 Ok((id, folder)) => {
+                    let bots = this.bots.read(cx);
+                    if bots.bot(&key).is_none()
+                        || !bots
+                            .daemon(&machine)
+                            .is_some_and(|now| daemon.is_current(&now))
+                    {
+                        return;
+                    }
                     if let Some((channel, _)) = channel {
                         this.sidebar.update(cx, |sidebar, cx| {
                             let of = HashMap::from([(id.clone(), channel)]);
