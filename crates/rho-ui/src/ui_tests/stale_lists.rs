@@ -18,7 +18,10 @@ use rho_ui_core::{
 use super::{
     advance_until, bounds, click_label, is_visible, keep, menu_labels, restore, Harness, Machines,
 };
-use crate::{app::RELIST, machines::SessionKey};
+use crate::{
+    app::RELIST,
+    machines::{MachineId, SessionKey},
+};
 
 /// Whether element `id` is in sight.
 fn shows(ui: &mut Harness, id: &'static str) -> bool {
@@ -527,6 +530,27 @@ fn a_session_begun_while_out_of_sight_notifies() {
     advance_until(&mut ui, JobFeed::POLL, "its notification", |ui| {
         let posted = ui.notifications.borrow();
         posted.iter().any(|told| told.tag == "session-local-begun")
+    });
+}
+
+/// A daemon slow to say what upgrade it waits to run holds no question back,
+/// and is asked again for what changed meanwhile, with no wait.
+#[test]
+fn a_slow_status_holds_no_question_back() {
+    let mut ui = at_rest("slow-status");
+    ui.fake().hold(Answers::Statuses);
+    ui.fake().pose("older", Pose::Working);
+    ui.wait_for_daemon("its status asked", |fake| {
+        fake.waiting(Answers::Statuses) == 1
+    });
+
+    ui.fake().replace_program("3.2.0", 1);
+    ui.fake().pose("newest", Pose::Question("Which one?"));
+    ui.wait_for_label("session-local-newest-status", "Needs you");
+
+    ui.fake().release(Answers::Statuses);
+    ui.wait_until("the upgrade it waits on", |_, cx, app| {
+        app.rho_offer(&MachineId::local(), cx).is_some()
     });
 }
 

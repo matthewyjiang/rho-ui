@@ -159,6 +159,9 @@ pub enum Answers {
     /// as over a slow link: it names the credential store of when it was
     /// asked.
     Statuses,
+    /// `rho/session/background/list`, read as it is asked but answered once
+    /// released, as by a busy daemon.
+    BackgroundLists,
     /// `rho/runtime/install`, over once released, as npm's is on a slow
     /// link.
     RuntimeInstalls,

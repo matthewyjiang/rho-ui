@@ -57,7 +57,7 @@ use rho_ui_core::{
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _};
 
 use crate::{
-    app::{LaunchConfig, LaunchDir, RhoApp},
+    app::{LaunchConfig, LaunchDir, RhoApp, UPGRADE_POLL},
     attention::Notifier,
     folders::{NoHost, ReadError, SHELL_RHO},
     forge::{
@@ -5416,7 +5416,7 @@ fn an_update_restarts_the_daemon_and_rho_ui_connects_again() {
     ui.wait_for_daemon("s1 attached", |daemon| daemon.attaches("s1") == 1);
     ui.fake().replace_program("3.2.0", 2);
     // Its status is asked now and then, on the app's clock.
-    advance_until(&mut ui, UPGRADE_STEP, "the restart offer", |ui| {
+    advance_until(&mut ui, UPGRADE_POLL, "the restart offer", |ui| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
             matches!(
@@ -5850,7 +5850,7 @@ fn stop_from_elsewhere(ui: &mut Harness) {
 /// wait for, and waits until rho-ui learns its upgrade waits.
 fn upgrade_waits(ui: &mut Harness, version: &str) {
     ui.fake().replace_program(version, 0);
-    advance_until(ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
+    advance_until(ui, UPGRADE_POLL, "the upgrade it waits on", |ui| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
             matches!(
@@ -5935,7 +5935,7 @@ fn a_stopped_daemon_stays_stopped_until_started() {
     ui.fake().replace_program("3.2.0", 1);
     ui.fake().set_in_progress(1);
     ui.fake().set_clients(Some(2));
-    advance_until(&mut ui, UPGRADE_STEP, "the upgrade it waits on", |ui| {
+    advance_until(&mut ui, UPGRADE_POLL, "the upgrade it waits on", |ui| {
         let app = ui.app.clone();
         ui.cx.update(|cx| {
             matches!(
@@ -6127,7 +6127,7 @@ fn the_sidebar_follows_pushed_jobs_without_asking_again() {
         "the turn over, on a clock that hasn't moved",
         |window, _, _| says(window, "session-local-tui-1", "Done"),
     );
-    ui.cx.advance_clock(crate::app::UPGRADE_POLL * 2);
+    ui.cx.advance_clock(UPGRADE_POLL * 2);
     ui.frame();
     assert_eq!(
         ui.fake().job_lists(),
@@ -7700,13 +7700,6 @@ fn linked_numbers(fake: &FakeDaemon, session: &SessionKey) -> Vec<u32> {
     let set = fake.pull_requests(&session.id);
     set.linked.iter().map(|link| link.id.number).collect()
 }
-
-/// How far to move the clock at a time for a daemon's status to be asked
-/// again: past the app's status poll. The status is asked from the jobs
-/// loop, whose next timer starts only once the last status answers, which
-/// may be after a step.
-const UPGRADE_STEP: Duration =
-    Duration::from_secs(crate::app::UPGRADE_POLL.as_secs() + rho_ui_core::JobFeed::POLL.as_secs());
 
 /// Moves the clock on by `step` at a time until `ready` holds: for a
 /// timer that starts as an answer lands, which may still be on its way.

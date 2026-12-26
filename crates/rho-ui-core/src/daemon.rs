@@ -148,7 +148,7 @@ pub use history::HistoryError;
 pub use hook_trust::HookTrust;
 pub use hooks_config::HookEditError;
 use jobs::JobChanges;
-pub use jobs::{FeedWait, JobFeed};
+pub use jobs::JobFeed;
 pub use join::{LinkAllOutcome, LinkedWith, RevokedEverywhere, VouchSetting};
 pub use limits::{LimitsError, ProviderLimit, ProxyQuota};
 pub use marks::SessionMark;

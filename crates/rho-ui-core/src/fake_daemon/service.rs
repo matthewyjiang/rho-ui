@@ -2192,29 +2192,36 @@ impl Service for Fake {
     async fn answer_session_background_list(
         &self,
     ) -> Result<SessionBackgroundListAnswer, RpcError> {
-        let mut state = self.lock();
-        if state.session_lists == SessionLists::Plain {
-            return Err(RpcError::new(
-                ErrorCode::MethodNotFound,
-                "this rho daemon does not serve rho/session/background/list",
-            ));
-        }
-        refuse(
-            &mut state.failed_job_reads,
-            "could not list background work: database is locked",
-        )?;
-        let sessions = state
-            .sessions
-            .iter()
-            .filter(|(_, session)| !session.background.is_empty())
-            .map(|(id, session)| {
-                let work = session.background.iter().map(|work| {
-                    let awaited = session.awaits(&work.item);
-                    ListedBackgroundWork::new(work.clone(), Some(awaited))
-                });
-                ListedSessionBackground::new(SessionId::new(id.as_str()), work.collect())
-            })
-            .collect();
+        let (sessions, wait) = {
+            let mut state = self.lock();
+            if state.session_lists == SessionLists::Plain {
+                return Err(RpcError::new(
+                    ErrorCode::MethodNotFound,
+                    "this rho daemon does not serve rho/session/background/list",
+                ));
+            }
+            refuse(
+                &mut state.failed_job_reads,
+                "could not list background work: database is locked",
+            )?;
+            let sessions: Vec<_> = state
+                .sessions
+                .iter()
+                .filter(|(_, session)| !session.background.is_empty())
+                .map(|(id, session)| {
+                    let work = session.background.iter().map(|work| {
+                        let awaited = session.awaits(&work.item);
+                        ListedBackgroundWork::new(work.clone(), Some(awaited))
+                    });
+                    ListedSessionBackground::new(SessionId::new(id.as_str()), work.collect())
+                })
+                .collect();
+            (
+                sessions,
+                state.answer_holds.of(Answers::BackgroundLists).arrive(),
+            )
+        };
+        hold::released(wait).await?;
         Ok(SessionBackgroundListAnswer::new(sessions))
     }
 

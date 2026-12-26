@@ -97,7 +97,7 @@ pub use daemon::{
     BotChannelChange, BotClient, BrowserInputs, BrowserRefusals, BrowserSizing, BrowserWatch,
     BrowserWatched, Connection, Daemon, DaemonEnding, DaemonError, DaemonEvent, DaemonEvents,
     DaemonInfo, DaemonStatus, DaemonTarget, Detached, DeviceError, Enablement, Excerpt,
-    ExcerptRole, FeedWait, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
+    ExcerptRole, FolderSizes, Folders, ForgeEditError, Grant, GrantAccess, GrantChange,
     GrantWorkspaces, HistoryError, HookEditError, HookTrust, HooksFileRead, IfExists, JobFeed,
     KeyThere, LeftSecret, LimitsError, LinkAllOutcome, LinkError, LinkPath, LinkSide, LinkedWith,
     ListenRefusal, Location, MachineLink, McpEditError, McpLogin, McpLoginError, McpProbeError,

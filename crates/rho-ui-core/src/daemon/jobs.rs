@@ -7,18 +7,28 @@
 //! (`rho/session/background/list`), which says what a session whose turn
 //! ended still waits on. A followed list reads it again when a job's state
 //! changes, as when a turn ends and when one starts to give the model a
-//! result, and whenever the app says its timer ran out while a session
-//! waits on such work.
+//! result, and every [`JobFeed::AWAITED_POLL`] while a session waits on
+//! such work. The read holds back only a job that ended, as until then the
+//! session may seem done while it waits on work.
 
 use std::{
+    collections::HashMap,
+    fmt,
+    future::Future,
     sync::{Arc, Mutex, PoisonError},
+    task::{Context, Poll},
     time::Duration,
 };
 
-use futures::{channel::mpsc, StreamExt};
+use futures::{
+    channel::mpsc,
+    future::{poll_fn, LocalBoxFuture},
+    FutureExt as _, StreamExt as _,
+};
 use rho_protocol::{
-    methods, ErrorCode, FinishedJobs, JobChangedParams, JobListParams, JobListQuery,
-    JobListResponse, ListedSessionBackground, SessionBackgroundListParams,
+    methods, ErrorCode, FinishedJobs, JobChangedParams, JobId, JobListParams, JobListQuery,
+    JobListResponse, JobState, JobSummary, ListedSessionBackground, SessionBackgroundListParams,
+    SessionId,
 };
 
 use super::{Daemon, DaemonError};
@@ -48,14 +58,13 @@ impl Daemon {
     /// Fails if the daemon rejects either request or the connection is gone.
     pub async fn jobs(&self) -> Result<Jobs, DaemonError> {
         let (list, background) = self.list_jobs().await?;
-        Ok(Jobs::from_list(list.jobs, &background))
+        Ok(Jobs::from_list(list.jobs, &background.unwrap_or_default()))
     }
 
     /// Follows the daemon's jobs on this connection, finished ones
     /// included: the sidebar finds a job's starter among them, and the
-    /// background panel a run's end. The feed holds nothing until its first
-    /// [`JobFeed::refresh`]. A daemon without `job_changes` pushes nothing:
-    /// then each refresh lists its jobs again.
+    /// background panel a run's end. The feed waits by `timer`, which ends
+    /// after the time given.
     ///
     /// # Errors
     ///
@@ -63,8 +72,14 @@ impl Daemon {
     /// and then it follows nothing; [`DaemonError::Refused`] once this
     /// connection's jobs are followed already, since the changes of two
     /// follows on one connection can't be told apart.
-    pub async fn follow_jobs(&self) -> Result<JobFeed, DaemonError> {
-        let source = if self.info.pushes_jobs() {
+    pub async fn follow_jobs<T>(
+        &self,
+        timer: impl Fn(Duration) -> T + 'static,
+    ) -> Result<JobFeed, DaemonError>
+    where
+        T: Future<Output = ()> + 'static,
+    {
+        let (list, changes) = if self.info.pushes_jobs() {
             let kept = || {
                 self.job_changes
                     .lock()
@@ -79,7 +94,7 @@ impl Daemon {
             // feed in `changes` meanwhile.
             let query = JobListQuery::following(FinishedJobs::Include);
             match self.client.request::<methods::JobListQueried>(&query).await {
-                Ok(list) => Source::Pushed { list, changes },
+                Ok(list) => (list, Some(changes)),
                 // Refused, it follows nothing, so the next follow may.
                 Err(error) => {
                     *kept() = Some(changes);
@@ -87,15 +102,22 @@ impl Daemon {
                 }
             }
         } else {
-            Source::Polled {
-                list: JobListResponse { jobs: Vec::new() },
-            }
+            (JobListResponse { jobs: Vec::new() }, None)
         };
         Ok(JobFeed {
             daemon: self.clone(),
-            source,
+            timer: Box::new(move |wait| timer(wait).boxed_local()),
+            list,
+            changes,
             background: Vec::new(),
-            stale: true,
+            serves_background: true,
+            is_ready: false,
+            ended: HashMap::new(),
+            is_due: true,
+            reading: None,
+            pause: None,
+            limit: None,
+            failure: None,
         })
     }
 
@@ -103,7 +125,7 @@ impl Daemon {
     /// background work.
     async fn list_jobs(
         &self,
-    ) -> Result<(JobListResponse, Vec<ListedSessionBackground>), DaemonError> {
+    ) -> Result<(JobListResponse, Option<Vec<ListedSessionBackground>>), DaemonError> {
         let (list, background) = futures::future::join(
             self.client.request::<methods::JobList>(&JobListParams {}),
             self.background(),
@@ -112,70 +134,77 @@ impl Daemon {
         Ok((list?, background?))
     }
 
-    /// Every loaded session's background work; none from a daemon that
+    /// Every loaded session's background work; `None` from a daemon that
     /// predates the list.
-    async fn background(&self) -> Result<Vec<ListedSessionBackground>, DaemonError> {
+    async fn background(&self) -> Result<Option<Vec<ListedSessionBackground>>, DaemonError> {
         let params = SessionBackgroundListParams {};
         match self
             .client
             .request::<methods::SessionBackgroundListAnswered>(&params)
             .await
         {
-            Ok(background) => Ok(background.sessions),
-            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(Vec::new()),
+            Ok(background) => Ok(Some(background.sessions)),
+            Err(error) if error.error_code() == Some(ErrorCode::MethodNotFound) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 }
 
 /// The daemon's jobs, kept current: by the changes the daemon pushes, or
-/// by listing them again from one that pushes none. A caller loops:
-/// [`Self::refresh`], show [`Self::jobs`], then wait as [`Self::next_wait`]
-/// says, calling [`Self::elapsed`] when its timer wins. It stops at
-/// [`DaemonError::Closed`], from either: the connection has ended.
+/// by listing them again from one that pushes none. A caller loops: show
+/// [`Self::jobs`] and [`Self::failure`], then wait for [`Self::next`].
 pub struct JobFeed {
     daemon: Daemon,
-    source: Source,
+    timer: Box<dyn Fn(Duration) -> Timer>,
+    list: JobListResponse,
+    /// What the daemon pushes; `None` from one that pushes nothing.
+    changes: Option<mpsc::UnboundedReceiver<JobChangedParams>>,
     /// Each loaded session's background work, as last read.
     background: Vec<ListedSessionBackground>,
-    /// Whether the next [`Self::refresh`] has something to read: the
-    /// background work, and from a daemon that pushes nothing the list too.
-    stale: bool,
+    serves_background: bool,
+    /// Whether [`Self::jobs`] may show the list, which waits for the first
+    /// read, or for [`Self::HOLD_LIMIT`] at most.
+    is_ready: bool,
+    /// The jobs that ended since the last read was asked for, shown as
+    /// they were until one asked for afterwards answers.
+    ended: HashMap<JobId, Ended>,
+    /// Whether something is to be read once `reading` and `pause` allow.
+    is_due: bool,
+    reading: Option<LocalBoxFuture<'static, Result<Read, DaemonError>>>,
+    /// Runs until the next read.
+    pause: Option<Timer>,
+    /// Runs while something is held back.
+    limit: Option<Timer>,
+    failure: Option<DaemonError>,
 }
 
-/// How a [`JobFeed`] keeps its list current.
-enum Source {
-    /// By the changes the daemon pushes, applied to the list its follow
-    /// answered.
-    Pushed {
-        list: JobListResponse,
-        changes: mpsc::UnboundedReceiver<JobChangedParams>,
-    },
-    /// By listing again, from a daemon that pushes nothing.
-    Polled { list: JobListResponse },
+type Timer = LocalBoxFuture<'static, ()>;
+
+/// What a read answered.
+struct Read {
+    /// The jobs, from a daemon that pushes nothing.
+    list: Option<JobListResponse>,
+    /// `None` from a daemon that predates the background list.
+    background: Option<Vec<ListedSessionBackground>>,
 }
 
-impl std::fmt::Debug for JobFeed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+/// A job that ended, held back.
+struct Ended {
+    /// The job before; `None` if the list first named it when it was over.
+    was: Option<JobSummary>,
+    session: Option<SessionId>,
+    /// Whether the read under way was asked for after the end.
+    is_asked: bool,
+}
+
+impl fmt::Debug for JobFeed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JobFeed")
-            .field("jobs", &self.list().jobs.len())
-            .field("pushed", &self.is_pushed())
-            .field("stale", &self.stale)
+            .field("jobs", &self.list.jobs.len())
+            .field("pushed", &self.changes.is_some())
+            .field("ended", &self.ended.len())
             .finish_non_exhaustive()
     }
-}
-
-/// What a [`JobFeed`]'s caller waits on before its next
-/// [`JobFeed::refresh`], as [`JobFeed::next_wait`] says. Either way, a
-/// timer that runs out is followed by [`JobFeed::elapsed`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FeedWait {
-    /// Its timer alone, for this long: after a read that failed, which a
-    /// pushed change shouldn't hurry, or from a daemon that pushes nothing.
-    Timer(Duration),
-    /// [`JobFeed::changed`], or its timer, when this sets one, if that runs
-    /// out first.
-    Changed(Option<Duration>),
 }
 
 impl JobFeed {
@@ -192,8 +221,8 @@ impl JobFeed {
     pub const POLL: Duration = Duration::from_secs(1);
 
     /// How often a daemon that pushes its job list is asked again for the
-    /// sessions' background work while one waits on some
-    /// ([`Self::awaits_background`]), such as a task process: work that
+    /// sessions' background work while one waits on some, such as a task
+    /// process: work that
     /// ends starts a turn, a pushed change that reads it again, but work
     /// whose results are held ends with none. One read of it was 83 bytes
     /// asked and 888 answered on a daemon with two sessions' work listed,
@@ -202,94 +231,194 @@ impl JobFeed {
     /// ends.
     pub const AWAITED_POLL: Duration = Duration::from_secs(10);
 
-    /// What to wait on before the next [`Self::refresh`], after `read`:
-    /// the feed's refresh, with whatever the caller reads alongside, such
-    /// as the saved sessions it lists again when the jobs change. A failed
-    /// refresh counts as a failed read whatever `read` says.
-    /// [`Self::POLL`] alone after a failed read or from a daemon that
-    /// pushes nothing; else the next change, or [`Self::AWAITED_POLL`]
-    /// first while a session [`Self::awaits_background`].
-    pub fn next_wait<T, E>(&self, read: &Result<T, E>) -> FeedWait {
-        if self.stale || read.is_err() || !self.is_pushed() {
-            FeedWait::Timer(Self::POLL)
-        } else {
-            FeedWait::Changed(self.awaits_background().then_some(Self::AWAITED_POLL))
+    /// How long a job that ended, or the first list, waits for the
+    /// background work before it shows without.
+    pub const HOLD_LIMIT: Duration = Duration::from_secs(10);
+
+    /// The jobs as they are now, but for one that ended: it stays as it
+    /// was until the daemon has said whether its session waits on
+    /// background work. `None` until there is a list to show.
+    pub fn jobs(&self) -> Option<Jobs> {
+        if !self.is_ready {
+            return None;
         }
+        let jobs = self.list.jobs.iter().filter_map(|job| {
+            let held = self.ended.get(&job.id);
+            held.map_or(Some(job), |ended| ended.was.as_ref()).cloned()
+        });
+        Some(Jobs::from_list(jobs.collect(), &self.background))
     }
 
-    /// The jobs as they are now.
-    pub fn jobs(&self) -> Jobs {
-        Jobs::from_list(self.list().jobs.clone(), &self.background)
+    /// Why the last read failed, until one succeeds.
+    pub fn failure(&self) -> Option<&DaemonError> {
+        self.failure.as_ref()
     }
 
-    /// Whether the daemon pushes what changes. Without it, a caller lists
-    /// again on a timer: [`Self::elapsed`], then [`Self::refresh`].
-    pub fn is_pushed(&self) -> bool {
-        matches!(self.source, Source::Pushed { .. })
-    }
-
-    /// Whether a session waits on running background work that only a
-    /// read shows ends, such as a task process; [`Self::elapsed`] reads it
-    /// again then.
-    pub fn awaits_background(&self) -> bool {
-        !awaiting(&self.background).is_empty()
-    }
-
-    /// Waits for the daemon's next change and applies it, with every one
-    /// already queued behind it. A change to a job's state, which a turn's
-    /// start or end is, leaves the background work to read again at the
-    /// next [`Self::refresh`]. Never resolves for a daemon that pushes
-    /// none. Cancelling it loses no change.
+    /// Waits until [`Self::jobs`] or [`Self::failure`] may say something
+    /// new. Cancelling it loses nothing.
     ///
     /// # Errors
     ///
     /// [`DaemonError::Closed`] once the connection has ended.
-    pub async fn changed(&mut self) -> Result<(), DaemonError> {
-        let Source::Pushed { list, changes } = &mut self.source else {
-            return futures::future::pending().await;
+    pub async fn next(&mut self) -> Result<(), DaemonError> {
+        poll_fn(|cx| self.poll_next(cx)).await
+    }
+
+    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), DaemonError>> {
+        let mut is_new = false;
+        while let Some(changes) = &mut self.changes {
+            match changes.poll_next_unpin(cx) {
+                Poll::Ready(Some(changed)) => {
+                    self.apply(changed);
+                    is_new = true;
+                }
+                // What came before the end shows first.
+                Poll::Ready(None) if is_new => break,
+                Poll::Ready(None) => return Poll::Ready(Err(DaemonError::Closed)),
+                Poll::Pending => break,
+            }
+        }
+        if is_over(&mut self.pause, cx) {
+            self.is_due = true;
+        }
+        if self.is_due && self.pause.is_none() && self.reading.is_none() {
+            self.read();
+        }
+        let answer = self.reading.as_mut().map(|reading| reading.poll_unpin(cx));
+        if let Some(Poll::Ready(answer)) = answer {
+            self.reading = None;
+            match answer {
+                Ok(read) => self.answered(read),
+                Err(DaemonError::Closed) => return Poll::Ready(Err(DaemonError::Closed)),
+                Err(error) => self.failed(error),
+            }
+            is_new = true;
+        }
+        if self.is_ready && self.ended.is_empty() {
+            self.limit = None;
+        } else if self.limit.is_none() {
+            self.limit = Some((self.timer)(Self::HOLD_LIMIT));
+        }
+        if is_over(&mut self.limit, cx) {
+            self.is_ready = true;
+            self.ended.clear();
+            is_new = true;
+        }
+        if is_new {
+            Poll::Ready(Ok(()))
+        } else {
+            Poll::Pending
+        }
+    }
+
+    /// Applies what the daemon pushed. A change to a job's state, which a
+    /// turn's start or end is, leaves the background work to read again,
+    /// though it doesn't hurry a read that failed.
+    fn apply(&mut self, changed: JobChangedParams) {
+        if self.serves_background && moves_states(&self.list, &changed) {
+            self.is_due = true;
+            if self.failure.is_none() {
+                self.pause = None;
+            }
+        }
+        for id in &changed.removed {
+            self.ended.remove(id);
+        }
+        for job in &changed.jobs {
+            if job.state.in_progress() {
+                // Its session is at work again, whatever ended before.
+                self.ended.retain(|id, ended| {
+                    *id != job.id && (ended.session.is_none() || ended.session != job.session)
+                });
+            } else if self.serves_background && !self.ended.contains_key(&job.id) {
+                let was = self.list.jobs.iter().find(|listed| listed.id == job.id);
+                let is_end = was.map_or(job.state != JobState::Idle, |was| was.state.in_progress());
+                if is_end {
+                    let ended = Ended {
+                        was: was.cloned(),
+                        session: job.session.clone(),
+                        is_asked: false,
+                    };
+                    self.ended.insert(job.id.clone(), ended);
+                }
+            }
+        }
+        self.list.apply(changed);
+    }
+
+    /// Asks for what is due.
+    fn read(&mut self) {
+        self.is_due = false;
+        for ended in self.ended.values_mut() {
+            ended.is_asked = true;
+        }
+        let daemon = self.daemon.clone();
+        self.reading = Some(if self.changes.is_some() {
+            async move {
+                let background = daemon.background().await?;
+                Ok(Read {
+                    list: None,
+                    background,
+                })
+            }
+            .boxed_local()
+        } else {
+            async move {
+                let (list, background) = daemon.list_jobs().await?;
+                Ok(Read {
+                    list: Some(list),
+                    background,
+                })
+            }
+            .boxed_local()
+        });
+    }
+
+    fn answered(&mut self, read: Read) {
+        self.failure = None;
+        self.is_ready = true;
+        // The time a job ended since may be held starts now.
+        self.limit = None;
+        if let Some(list) = read.list {
+            self.list = list;
+        }
+        if let Some(background) = read.background {
+            self.background = background;
+            self.ended.retain(|_, ended| !ended.is_asked);
+        } else {
+            self.serves_background = false;
+            self.ended.clear();
+            self.is_due = false;
+        }
+        let pause = if self.changes.is_none() {
+            Some(Self::POLL)
+        } else if !self.is_due && !awaiting(&self.background).is_empty() {
+            Some(Self::AWAITED_POLL)
+        } else {
+            None
         };
-        let first = changes.next().await.ok_or(DaemonError::Closed)?;
-        // A connection that ended after these says so at the next wait.
-        let queued = std::iter::from_fn(|| changes.try_recv().ok());
-        for changed in std::iter::once(first).chain(queued) {
-            self.stale |= moves_states(list, &changed);
-            list.apply(changed);
-        }
-        Ok(())
+        self.pause = pause.map(&self.timer);
     }
 
-    /// The caller's timer ran out with no change: from a daemon that
-    /// pushes none, the list is due again; else the background work is,
-    /// while [`Self::awaits_background`], in case that work ended with no
-    /// turn to say so, as when its results are held.
-    pub fn elapsed(&mut self) {
-        self.stale |= !self.is_pushed() || self.awaits_background();
+    fn failed(&mut self, error: DaemonError) {
+        self.failure = Some(error);
+        for ended in self.ended.values_mut() {
+            ended.is_asked = false;
+        }
+        self.is_due = true;
+        self.pause = Some((self.timer)(Self::POLL));
     }
+}
 
-    /// Reads again what is due ([`Self::changed`], [`Self::elapsed`]); a
-    /// new feed reads everything. Nothing is due otherwise.
-    ///
-    /// # Errors
-    ///
-    /// Fails if the daemon rejects a request or the connection is gone; what
-    /// was due stays due.
-    pub async fn refresh(&mut self) -> Result<(), DaemonError> {
-        if !self.stale {
-            return Ok(());
-        }
-        match &mut self.source {
-            Source::Pushed { .. } => self.background = self.daemon.background().await?,
-            Source::Polled { list } => (*list, self.background) = self.daemon.list_jobs().await?,
-        }
-        self.stale = false;
-        Ok(())
+/// Whether `timer` ran and is over, which clears it.
+fn is_over(timer: &mut Option<Timer>, cx: &mut Context<'_>) -> bool {
+    let is_over = timer
+        .as_mut()
+        .is_some_and(|timer| timer.poll_unpin(cx).is_ready());
+    if is_over {
+        *timer = None;
     }
-
-    fn list(&self) -> &JobListResponse {
-        match &self.source {
-            Source::Pushed { list, .. } | Source::Polled { list } => list,
-        }
-    }
+    is_over
 }
 
 /// Whether `changed` adds or removes a job of `list`, or moves one to

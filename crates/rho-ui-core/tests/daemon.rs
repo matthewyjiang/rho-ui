@@ -32,6 +32,8 @@ use rho_ui_core::{
 use rho_ui_core::{DaemonIdentity, LinkState};
 use smol::block_on;
 
+#[path = "daemon/job_feed.rs"]
+mod job_feed;
 #[path = "daemon/limits.rs"]
 mod limits;
 #[path = "daemon/provider_change.rs"]
