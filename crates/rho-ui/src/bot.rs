@@ -130,12 +130,22 @@ pub(crate) enum Seat {
     /// To its person alone.
     Private,
     Channel {
+        id: SharedString,
         /// `#agents`, while it is known.
         name: Option<SharedString>,
         url: Option<SharedString>,
         /// Another session answers there now, or none does.
         over: bool,
     },
+}
+
+fn channel_url(channel: &BotChannel) -> Option<SharedString> {
+    let server = &channel.server.id;
+    let id = &channel.id;
+    let valid =
+        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (valid(server) && valid(id))
+        .then(|| format!("https://discord.com/channels/{server}/{id}").into())
 }
 
 impl Bots {
@@ -177,9 +187,11 @@ impl Bots {
             self.listing(&session.machine),
             Some(Listing::Read(_) | Listing::TooOld)
         );
-        if let Some(was) =
-            was.filter(|was| !known && (channel.is_none() || was.seat != Seat::Private))
-        {
+        let previous = match was.map(|was| &was.seat) {
+            Some(Seat::Channel { id, .. }) => Some(id.as_ref()),
+            _ => None,
+        };
+        if let Some(was) = was.filter(|_| !known && (channel.is_none() || channel == previous)) {
             return Some(BotSession {
                 details: self.details,
                 ..was.clone()
@@ -195,29 +207,19 @@ impl Bots {
         // The list may say so later than the bot does.
         let discord = self.discord(&session.machine);
         let now = discord.and_then(|discord| discord.channels.iter().find(answers));
-        let destination = now.or_else(|| self.channel(&session.machine, channel?));
-        let seat = if channel.is_some() || now.is_some() {
+        let id = channel.or_else(|| now.map(|channel| channel.id.as_str()));
+        let seat = if let Some(id) = id.or(previous.filter(|_| !is_chat)) {
+            let destination = self.channel(&session.machine, id);
             Seat::Channel {
+                id: id.to_owned().into(),
                 name: destination.map(|channel| format!("#{}", channel.name).into()),
-                url: destination.and_then(|channel| {
-                    let server = &channel.server.id;
-                    let id = &channel.id;
-                    let valid = |id: &str| {
-                        !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                    };
-                    (valid(server) && valid(id))
-                        .then(|| format!("https://discord.com/channels/{server}/{id}").into())
-                }),
+                url: destination
+                    .filter(|_| now.is_none_or(|active| active.id == id))
+                    .and_then(channel_url),
                 over: known && now.is_none(),
             }
         } else if is_chat {
             Seat::Private
-        } else if let Some(Seat::Channel { name, .. }) = was.map(|was| &was.seat) {
-            Seat::Channel {
-                name: name.clone(),
-                url: None,
-                over: true,
-            }
         } else {
             return None;
         };

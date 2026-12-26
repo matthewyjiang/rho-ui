@@ -400,6 +400,13 @@ fn a_late_channel_never_sends_the_draft() {
     ui.wait_for_session("the session", |session| {
         session.id().as_str() == "s1" && !session.is_replaying()
     });
+    ui.fake().hold(Answers::Configures);
+    ui.click("config-panel");
+    ui.click("config-reasoning-high");
+    ui.wait_for_daemon("the settings change", |fake| {
+        fake.waiting(Answers::Configures) == 1
+    });
+    ui.send("waiting");
     ui.type_in("test");
     edit(ui.fake(), |bot| {
         let channel = &mut bot.channels[0];
@@ -414,7 +421,16 @@ fn a_late_channel_never_sends_the_draft() {
         assert!(window.try_find("open-in-discord").is_none());
         window.press("enter", cx);
     });
-    ui.settle();
+    ui.fake().release(Answers::Configures);
+    ui.poll(
+        WAIT,
+        "the unsent message back",
+        |ui| {
+            ui.frame();
+            ui.composer_text().contains("waiting")
+        },
+        Harness::labels_seen,
+    );
     assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
