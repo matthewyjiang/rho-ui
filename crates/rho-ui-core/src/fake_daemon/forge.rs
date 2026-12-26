@@ -3,7 +3,7 @@
 //! to which it adds those of the `forges` table, which Settings writes,
 //! and reads back how often they were listed and what was done to which
 //! pull request. An action on a host with no forge fails, as rho's does.
-//! A fetch reads a picture over plain HTTP from the tests'
+//! Apart from scripted Discord avatars, a fetch reads a picture over plain HTTP from the tests'
 //! own server on this machine ([`TEST_SERVER`]), and refuses any other
 //! address, as rho refuses a host it doesn't fetch from. It follows no
 //! redirect and signs nothing; rho's own tests cover those.
@@ -21,7 +21,7 @@ use super::{
     hold::released,
     host::{failed, stream_out},
     service::Fake,
-    Answers, State,
+    Answers, FakeDaemon, State,
 };
 
 /// What the fake daemon's forges are, and what was done through them.
@@ -33,6 +33,8 @@ pub(super) struct FakeForge {
     pub(super) lists: usize,
     /// What was done to which pull request, oldest first.
     pub(super) acted: Vec<Acted>,
+    avatars: std::collections::HashMap<String, Vec<u8>>,
+    fetched: Vec<String>,
 }
 
 impl Default for FakeForge {
@@ -52,7 +54,26 @@ impl Default for FakeForge {
             )],
             lists: 0,
             acted: Vec::new(),
+            avatars: std::collections::HashMap::new(),
+            fetched: Vec::new(),
         }
+    }
+}
+
+impl FakeDaemon {
+    /// Serves these bytes for an unsigned Discord avatar fetch. Other avatars fail.
+    pub fn serve_avatar(&self, url: &str, bytes: Vec<u8>) {
+        self.service
+            .lock()
+            .host
+            .forge
+            .avatars
+            .insert(url.to_owned(), bytes);
+    }
+
+    /// Avatar requests, including those that failed.
+    pub fn avatar_requests(&self) -> Vec<String> {
+        self.service.lock().host.forge.fetched.clone()
     }
 }
 
@@ -270,13 +291,22 @@ impl ForgeService for Fake {
     ) -> Result<ForgeFetchResponse, RpcError> {
         let limit = usize::try_from(params.byte_limit()).unwrap_or(usize::MAX);
         let url = params.url;
-        if !url.starts_with(TEST_SERVER) {
+        let mut bytes = if params.host == "discord-avatar" && params.gh.is_none() {
+            let forge = &mut self.lock().host.forge;
+            forge.fetched.push(url.clone());
+            forge
+                .avatars
+                .get(&url)
+                .cloned()
+                .ok_or_else(|| failed("No avatar"))?
+        } else if url.starts_with(TEST_SERVER) {
+            get(&url).await.map_err(failed)?
+        } else {
             return Err(RpcError::new(
                 ErrorCode::ForgeFetchRefused,
                 format!("the fake daemon fetches from the tests' server alone, not {url}"),
             ));
-        }
-        let mut bytes = get(&url).await.map_err(failed)?;
+        };
         let truncated = bytes.len() > limit;
         bytes.truncate(limit);
         let writer = caller.open_stream()?;

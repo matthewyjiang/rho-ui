@@ -1102,3 +1102,70 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
         assert!(window.find_all_by_label("Bot settings").is_empty());
     });
 }
+
+/// A broken server picture falls back to the writer's global one. Neither
+/// another row nor resizing should start another fetch for the same image.
+#[test]
+fn discord_avatars_follow_the_writer() {
+    let mut ui = open_bot("discord-avatars", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    let read = [
+        ("Emma", "How did the tests go?", false),
+        ("Remy", "@Rho can you check?", false),
+        ("Remy", "Including the last change?", false),
+        ("Kai", "Thanks!", false),
+    ];
+    let Origin::Discord(mut asked) = from_discord("Kai", &read) else {
+        unreachable!()
+    };
+    let cdn = "https://cdn.discordapp.com";
+    let hash = "0123456789abcdef0123456789abcdef";
+    let server = |id| format!("{cdn}/guilds/50/users/{id}/avatars/a_{hash}.png");
+    let user = |id| format!("{cdn}/avatars/{id}/{hash}.png");
+    for (message, author) in asked.messages.iter_mut().zip([1, 2, 2]) {
+        message.member_avatar_url = Some(server(author));
+        message.avatar_url = Some(user(author));
+    }
+    ui.fake()
+        .serve_avatar(&server(1), crate::attachments::png(64, 64, GREEN));
+    ui.fake().serve_avatar(&server(2), b"not an image".to_vec());
+    ui.fake()
+        .serve_avatar(&user(2), crate::attachments::png(64, 64, BLUE));
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Message(Origin::Discord(asked), "[Rho] Account 1 wrote:"),
+            Delivered::Post("Remy", "All tests passed.", Ok(())),
+        ],
+        "Told Remy.",
+    );
+    for (size, step) in [((1200., 800.), "wide"), ((390., 844.), "phone")] {
+        scale_window(&mut ui, 100, size);
+        ui.wait_until("both pictures and Kai's initials", |window, _, _| {
+            let texts = gpui_kit::base::test_support::texts(window);
+            let initial = |name: &str| texts.iter().any(|t| t.visible() && t.text() == name);
+            initial("KA") && !initial("EM") && !initial("RE")
+        });
+        ui.settle();
+        ui.shot(step);
+    }
+    let mut got = ui.fake().avatar_requests();
+    got.sort();
+    assert_eq!(got, [user(2), server(1), server(2)]);
+    let machines = Machines {
+        dir: Some(LaunchDir::Default(None)),
+        ..Machines::default()
+    };
+    let mut ui = ui.reopen_on("discord-avatars-history", machines);
+    ui.wait_for_session("the channel again", |session| {
+        session.id() == &id && !session.is_replaying()
+    });
+    ui.wait_for_daemon("pictures from history", |fake| {
+        fake.avatar_requests().len() >= 6
+    });
+    ui.settle();
+    ui.shot("reopened");
+}

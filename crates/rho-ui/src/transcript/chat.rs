@@ -3,12 +3,13 @@
 //! that shows only with details; how a turn ended that sent nothing always
 //! does. Others' messages are drawn as they were typed, never as Markdown.
 
+mod participant;
+
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    avatar::Avatar,
     bubble::{Bubble, BubbleReactions, BubbleVariant},
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -485,10 +486,7 @@ impl Transcript {
                 let bot = self.bots.iter().find(|(name, _)| **name == said.name);
                 let sender = match bot.filter(|_| *approved && said.bot) {
                     Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
-                    None => Avatar::new()
-                        .name(said.name.clone())
-                        .small()
-                        .into_any_element(),
+                    None => participant::sender(said, &self.links).into_any_element(),
                 };
                 Message::new()
                     .avatar_slot(beside(sender))
