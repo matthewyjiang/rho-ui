@@ -102,7 +102,7 @@ use crate::{
     unsaved_files::UnsavedFiles,
     updates::{self, Updates},
     window_chrome::{self, DragArea, MovesWindow as _},
-    window_fit::{Push, Room, Side},
+    window_fit::{self, Push, Room, Side},
     words::counted,
     workspaces::{Workspace, Workspaces},
 };
@@ -2955,6 +2955,28 @@ impl SidebarView {
     fn render_open(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> Div {
         let muted = cx.theme().muted_foreground;
         self.follow_keyboard(window, cx);
+        // A press on a row leaves the focus where it was, and a row's menu
+        // gives it back: the rows must not move from under the finger.
+        let in_use = self.has_keyboard(window, cx)
+            || (self.menu.read(cx)).returns_to(&self.search_focus_handle(cx));
+        let only_finds = window_fit::is_low(window) && in_use;
+        let query = self.list.query();
+        let search_sessions = (!query.is_empty()).then(|| search_sessions_button(query, cx));
+        let (beside, under) = if only_finds {
+            let beside =
+                search_sessions.map(|button| button.with_size(FIELD).icon(Lucide::TextSearch));
+            (beside, None)
+        } else {
+            let under = search_sessions.map(|button| {
+                let button = button
+                    .with_size(TOOL)
+                    .w_full()
+                    .icon(IconName::Search)
+                    .label(SEARCH_SESSIONS);
+                div().flex_shrink_0().px(PANE_INSET).pb_2().child(button)
+            });
+            (None, under)
+        };
         let search = Input::new(&self.search)
             .with_size(FIELD)
             .prefix(Icon::new(IconName::Search).text_color(muted))
@@ -2969,33 +2991,27 @@ impl SidebarView {
             .flex_row_reverse()
             .flex_shrink_0()
             .px(PANE_INSET)
-            .pb_2()
+            .map(|row| if only_finds { row.py_1() } else { row.pb_2() })
             .gap(space::SIBLING)
             .child(filter::button(self, window, cx))
+            .children(beside)
             .child(row_keys::listen(
                 div().flex_1().min_w_0().child(search),
                 Self::row_key,
                 cx,
             ));
-        let search_sessions = (!self.list.query().is_empty()).then(|| {
-            div()
-                .flex_shrink_0()
-                .px(PANE_INSET)
-                .pb_2()
-                .child(search_sessions_button(self.list.query(), cx))
-        });
         let searches = v_flex()
             .flex_col_reverse()
             .flex_shrink_0()
-            .children(search_sessions)
+            .children(under)
             .children(filter::chips(self, cx))
             .child(search_row);
         Self::follow_presses(v_flex(), cx)
             .size_full()
-            .child(Self::render_header(window, cx))
+            .children((!only_finds).then(|| Self::render_header(window, cx)))
             .child(searches)
             .child(self.render_list(window, cx))
-            .child(self.render_footer(window, cx))
+            .children((!only_finds).then(|| self.render_footer(window, cx)))
     }
 }
 
@@ -3009,21 +3025,16 @@ fn new_session_button(cx: &Context<'_, SidebarView>) -> Button {
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewSession)))
 }
 
+const SEARCH_SESSIONS: &str = "Search conversations";
+
 /// Hands the filter's `query` on to Search conversations, as the sidebar's
 /// Filter sessions matches only titles and names.
 fn search_sessions_button(query: &str, cx: &Context<'_, SidebarView>) -> Button {
     let query = SharedString::from(query.to_owned());
     Button::new("search-sessions")
         .ghost()
-        .with_size(TOOL)
-        .w_full()
-        .icon(IconName::Search)
-        .label("Search conversations")
-        .tooltip_with_action(
-            "Search conversations",
-            &crate::SearchSessions,
-            Some("RhoApp"),
-        )
+        .accessibility_label(SEARCH_SESSIONS)
+        .tooltip_with_action(SEARCH_SESSIONS, &crate::SearchSessions, Some("RhoApp"))
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(SidebarEvent::SearchSessions {
                 query: query.clone(),

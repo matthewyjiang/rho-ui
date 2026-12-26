@@ -385,6 +385,7 @@ gpui_kit::assets::icon_assets!(
         // Sign in, on an MCP server that waits for an OAuth sign-in.
         LogIn,
         TextQuote,
+        TextSearch,
         FoldVertical,
         LayoutList,
         NotebookText,

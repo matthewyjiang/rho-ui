@@ -507,3 +507,90 @@ fn a_narrow_rows_buttons_wrap_under_their_field() {
     let (bar, panel) = (ui.bounds_of("find-bar"), ui.bounds_of("right-panel"));
     assert!(panel.contains(&bar.center()), "the side chat's: {bar:?}");
 }
+
+/// What a small phone on its side has over its keyboard.
+const TYPING: (f32, f32) = (667., 149.);
+
+/// While a phone's keyboard leaves the page low, a filter's finds have the
+/// room of what is around them, and a tap opens one. The rest comes back
+/// with the page's height, or once the field is left.
+#[test]
+fn a_filter_shows_what_it_finds_over_a_keyboard() {
+    const AROUND: [&str; 2] = ["new-session", "open-settings"];
+    let daemon = FakeDaemon::start(Script::default());
+    let folder = Path::new("/nonexistent/rho/leads/plan");
+    daemon.save_lead("plan", folder, "Plan the release", &[]);
+    for id in ["cut", "cut-2", "cut-3"] {
+        daemon.save_session(id, Path::new("/w"), "Cut the release");
+    }
+    keep(&daemon, &["plan", "cut", "cut-2", "cut-3"]);
+    let name = "narrow-filter-low";
+    let target = daemon.target();
+    let mut ui = Harness::open(name, target, Some(daemon), Projects::default());
+    ui.wait_until("the sessions", |window, _, _| {
+        is_visible(window, "session-local-cut")
+    });
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    scale_window(&mut ui, 100, (667., 375.));
+    ui.toggle_pane("toggle-sidebar");
+
+    ui.search_sidebar("cut the release");
+    ui.settle();
+    assert!(
+        AROUND.iter().all(|id| is_whole(&mut ui, id)),
+        "room for all"
+    );
+    scale_window(&mut ui, 100, TYPING);
+    ui.shot("found");
+    let found = finds(&mut ui);
+    let &[(_, first), (next, _), ..] = found.as_slice() else {
+        panic!("one find or none: {found:?}");
+    };
+    assert!(is_whole(&mut ui, first), "the first find");
+    assert!(next < px(TYPING.1), "the next begins");
+    assert!(is_whole(&mut ui, "search-sessions"));
+
+    finger(&mut ui, first, Duration::from_millis(700));
+    let mut labels = Vec::new();
+    ui.act(|window, _| labels = menu_labels(window));
+    assert!(!labels.is_empty(), "the row's menu");
+    assert_eq!(finds(&mut ui), found, "under its menu");
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    assert_eq!(finds(&mut ui), found, "once it is closed");
+
+    ui.search_sidebar("");
+    ui.settle();
+    assert!(!is_whole(&mut ui, AROUND[0]), "the field is in use");
+    scale_window(&mut ui, 100, (667., 375.));
+    assert!(AROUND.iter().all(|id| is_whole(&mut ui, id)), "back");
+    scale_window(&mut ui, 100, TYPING);
+    ui.act(Window::blur);
+    ui.settle();
+    assert!(is_whole(&mut ui, AROUND[0]), "the field is left");
+
+    ui.search_sidebar("release");
+    ui.settle();
+    ui.shot("lead");
+    assert!(is_whole(&mut ui, "session-local-plan"), "under a header");
+    finger(&mut ui, "session-local-plan", TAP);
+    ui.wait_for_session("the lead", |session| session.id().as_str() == "plan");
+}
+
+/// The tops of the sessions called "Cut the release" that are drawn.
+fn finds(ui: &mut Harness) -> Vec<(Pixels, &'static str)> {
+    let mut finds = Vec::new();
+    ui.act(|window, _| {
+        for id in [
+            "session-local-cut",
+            "session-local-cut-2",
+            "session-local-cut-3",
+        ] {
+            if let Some(row) = window.try_find(id) {
+                finds.push((row.bounds().top(), id));
+            }
+        }
+    });
+    finds.sort_by_key(|(top, _)| *top);
+    finds
+}

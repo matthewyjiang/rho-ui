@@ -97,6 +97,12 @@ impl HeldMenu {
         self.open.is_some()
     }
 
+    /// Whether the open menu took the keyboard from `focus`, which gets it
+    /// back.
+    pub(crate) fn returns_to(&self, focus: &FocusHandle) -> bool {
+        (self.open.as_ref()).is_some_and(|open| open.before.as_ref() == Some(focus))
+    }
+
     /// Closes the menu, if one is open.
     pub(crate) fn close(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let Some(open) = self.open.take() else {
