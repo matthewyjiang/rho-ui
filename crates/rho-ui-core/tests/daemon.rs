@@ -1345,7 +1345,8 @@ fn no_linked_folder_is_asked_of_a_daemon_that_would_take_its_own() {
             path: "/w/shop".into(),
             allowed: true,
         };
-        let answer = daemon.change_bot_channel("c-agents", change).await;
+        let bot = daemon.bot_client(None).expect("legacy daemon");
+        let answer = bot.change_bot_channel("c-agents", change).await;
         // Its own words: the daemon would say that there is no bot.
         let why = "Rho there is too old for folders of linked machines.";
         assert!(matches!(answer, Err(DaemonError::Refused(said)) if said == why));

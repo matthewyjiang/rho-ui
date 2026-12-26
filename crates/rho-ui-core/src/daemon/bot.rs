@@ -102,7 +102,7 @@ impl Daemon {
 }
 
 /// A single bot on one connection.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct BotClient {
     daemon: Daemon,
     id: Option<BotId>,

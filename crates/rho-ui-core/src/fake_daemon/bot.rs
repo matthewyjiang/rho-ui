@@ -79,7 +79,11 @@ impl FakeBot {
     }
 
     fn insert(&mut self, bot: Bot) -> BotEntry {
-        assert_eq!(self.methods, BotMethods::Multiple);
+        assert_eq!(
+            self.methods,
+            BotMethods::Multiple,
+            "a roster needs multiple bot support"
+        );
         let id = BotId::new(format!("fake-{}", self.next_id));
         self.next_id += 1;
         let entry = BotEntry::new(id, Some(bot), None);
@@ -124,7 +128,7 @@ impl FakeBot {
         if let Some(id) = id {
             self.edit_entry(id, |entry| entry.bot = bot);
         } else {
-            assert_ne!(self.methods, BotMethods::Multiple);
+            assert_ne!(self.methods, BotMethods::Multiple, "a bot id is required");
             self.state
                 .send_modify(|state| Arc::make_mut(state).bot = bot);
         }
@@ -650,7 +654,7 @@ impl FakeDaemon {
     /// In multiple-bot mode, use [`Self::hold_bot_removal_by_id`].
     pub fn hold_bot_removal(&self, why: Option<&str>) {
         let state = self.service.lock();
-        assert_ne!(state.bot.methods, BotMethods::Multiple);
+        assert_ne!(state.bot.methods, BotMethods::Multiple, "edit a bot by id");
         let held = BotState::new(state.bot.now(), why.map(str::to_owned));
         state.bot.state.send_replace(Arc::new(held));
     }

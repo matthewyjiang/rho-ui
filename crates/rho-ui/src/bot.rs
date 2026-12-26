@@ -59,8 +59,8 @@ pub(crate) struct Entry {
 
 type Roster = BTreeMap<Option<BotId>, Entry>;
 
-fn roster(state: BotState, multiple: bool) -> Roster {
-    if multiple {
+fn roster(state: BotState, daemon: &Daemon) -> Roster {
+    if daemon.info().multiple_bots() {
         state
             .bots
             .into_iter()
@@ -385,7 +385,9 @@ impl Bots {
             return None;
         };
         Some(BotSession {
-            name: bot.map(|bot| bot.name.clone().into()),
+            name: bot
+                .zip(owner)
+                .map(|(bot, key)| self.label(&key.machine, key.id.as_ref(), &bot.name).into()),
             owner: owner.or(prior).cloned(),
             face: bot.map_or_default(|bot| bot.face),
             seat,
@@ -632,7 +634,7 @@ impl Bots {
     ) {
         let mut machines = self.machines.iter_mut();
         if let Some(entry) = machines.find(|entry| entry.id == *machine) {
-            let mut roster = roster(state, entry.daemon.info().multiple_bots());
+            let mut roster = roster(state, &entry.daemon);
             entry.ambiguous = remove_disputed_sessions(&mut roster);
             if let Listing::Read(old) = &entry.listing {
                 for (id, new) in &mut roster {

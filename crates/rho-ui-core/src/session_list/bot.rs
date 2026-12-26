@@ -125,7 +125,7 @@ impl SessionList {
                 };
                 row.title = Some(bot.name.as_str().into());
                 row.bot = Some(bot.face);
-                row.bot_id = owner.clone();
+                row.bot_id.clone_from(owner);
                 let channels = bot.discord.iter().flat_map(|discord| &discord.channels);
                 for channel in channels {
                     let Some(session) = &channel.session else {

@@ -172,7 +172,7 @@ fn a_channel_needs_one_matching_session_owner() {
     let claim = |owner, session| {
         local.edit_bot_by_id(owner, |bot| {
             bot.as_mut().unwrap().discord.as_mut().unwrap().channels[0].session = session;
-        })
+        });
     };
     claim(&first, channel.session);
     ui.wait_until("ambiguous", |window, _, _| {
@@ -187,7 +187,7 @@ fn a_channel_needs_one_matching_session_owner() {
             is_visible(window, "channel-over")
                 && !is_usable(window, "composer-attach")
                 && !is_usable(window, "open-in-discord")
-        )
+        );
     });
     claim(&first, None);
     ui.settle();
@@ -196,7 +196,7 @@ fn a_channel_needs_one_matching_session_owner() {
             is_visible(window, "channel-over")
                 && !is_usable(window, "composer-attach")
                 && !is_usable(window, "open-in-discord")
-        )
+        );
     });
 }
 
