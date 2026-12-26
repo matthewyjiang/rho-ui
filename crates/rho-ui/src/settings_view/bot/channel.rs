@@ -186,7 +186,7 @@ impl ChannelRow {
             format!("Couldn't change work approval for {}", self.name),
         );
         let switch = Switch::new(self.id("work-approval"))
-            .accessibility_label(LABEL)
+            .accessibility_label(format!("{LABEL} in {}", self.name))
             .checked(approval.required)
             .disabled(pending)
             .with_size(options.size())
