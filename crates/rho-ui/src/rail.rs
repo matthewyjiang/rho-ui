@@ -122,6 +122,7 @@ pub(crate) enum Railed<'a> {
         origin: &'a Origin,
         /// Its first words, as plain text ([`crate::plain::lead`]).
         lead: SharedString,
+        sender: Option<SharedString>,
     },
 }
 
@@ -132,6 +133,7 @@ impl<'a> Railed<'a> {
     /// blocks of their own.
     pub(crate) fn of(
         entry: &'a Entry,
+        sender: impl FnOnce(&UserMessage) -> Option<SharedString>,
         lead: impl FnOnce(&UserMessage) -> SharedString,
     ) -> Option<Self> {
         match entry {
@@ -143,6 +145,7 @@ impl<'a> Railed<'a> {
                     message,
                     origin,
                     lead: lead(message),
+                    sender: sender(message),
                 }),
             _ => None,
         }
@@ -326,7 +329,7 @@ pub(crate) struct Line<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Speaker<'a> {
     /// Another session, named on a chip that opens it.
-    Session { name: Cow<'a, str>, id: SessionId },
+    Session { name: Cow<'a, str>, target: Link },
     /// Someone this client can't name.
     Unnamed,
 }
@@ -362,7 +365,7 @@ impl<'a> Line<'a> {
     }
 
     /// The row of a message `origin` wrote, whose first words are `lead`.
-    fn of_message(origin: &'a Origin, lead: &SharedString) -> Self {
+    fn of_message(origin: &'a Origin, lead: &SharedString, sender: Option<&SharedString>) -> Self {
         let rho = |text: &'static str| Self {
             text: Cow::Borrowed(text),
             urgency: Urgency::Routine,
@@ -380,15 +383,17 @@ impl<'a> Line<'a> {
             speaker: Some(speaker),
         };
         match origin {
-            Origin::Session { id, title } => {
-                let name = match title {
-                    Some(title) => Cow::Borrowed(title.as_str()),
-                    None => Cow::Owned(format!("Session {}", short_id(id.as_str()))),
+            Origin::Session { id, title, on } => {
+                let name = match (title, sender) {
+                    (Some(title), _) => Cow::Borrowed(title.as_str()),
+                    (None, Some(sender)) => Cow::Owned(sender.to_string()),
+                    (None, None) => Cow::Owned(format!("Session {}", short_id(id.as_str()))),
                 };
-                words(Speaker::Session {
-                    name,
-                    id: id.clone(),
-                })
+                let target = match on {
+                    Some(on) => Link::SessionOn(on.clone(), id.clone()),
+                    None => Link::Session(id.clone()),
+                };
+                words(Speaker::Session { name, target })
             }
             Origin::Rho(RhoNotice::Restart) => {
                 rho("Rho restarted and continued the interrupted turn")
@@ -439,10 +444,11 @@ impl<'a> Card<'a> {
                 message,
                 origin,
                 lead,
+                sender,
             } => Self {
                 key: SharedString::from(format!("message-{}", message.id())),
                 arrived: message.arrived(),
-                lines: vec![Line::of_message(origin, lead)],
+                lines: vec![Line::of_message(origin, lead, sender.as_ref())],
             },
         };
         debug_assert_eq!(
@@ -819,7 +825,7 @@ fn chip(
     let tag = Tag::secondary().pill(theme).min_w_0();
     // A sender is a name, marked as a message's; a pull request, a ref.
     let (tag, target) = match &line.speaker {
-        Some(Speaker::Session { id, .. }) => (
+        Some(Speaker::Session { target, .. }) => (
             tag.child(
                 h_flex()
                     .min_w_0()
@@ -827,7 +833,7 @@ fn chip(
                     .child(Icon::new(Lucide::MessageSquare).xsmall())
                     .child(div().min_w_0().truncate().child(label)),
             ),
-            Some(Link::Session(id.clone())),
+            Some(target.clone()),
         ),
         _ => (
             tag.font_family(theme.mono_font_family.clone()).child(

@@ -644,6 +644,7 @@ impl EventEmitter<SessionEvent> for SessionView {}
 
 impl SessionView {
     fn machines_changed(&mut self, cx: &mut Context<'_, Self>) {
+        self.sync_sessions(cx);
         let remote = self.machines.read(cx).upload_label(&self.cwd.machine);
         self.composer
             .update(cx, |composer, cx| composer.set_remote(remote, cx));
@@ -1208,6 +1209,37 @@ impl SessionView {
         }
     }
 
+    /// A qualified id uses the *sending* machine's link name, not this app's.
+    /// A row it heard of can outlive the link. Never pick between namesakes.
+    pub(crate) fn session_target(&self, id: &SessionId, cx: &App) -> Option<SessionKey> {
+        let from = &self.cwd.machine;
+        let Some((name, session)) = id.as_str().rsplit_once(':') else {
+            return Some(SessionKey::new(from.clone(), id.clone()));
+        };
+        let list = self.session_list.as_ref()?.0.read(cx).list();
+        let links = self.machines.read(cx).live_links(from);
+        let linked = links
+            .iter()
+            .filter(|link| link.name == name)
+            .map(|link| list.machine_of(&link.machine));
+        let heard = list
+            .rows()
+            .filter(|row| {
+                row.id.id.as_str() == session
+                    && row.parent_id().is_some_and(|p| p.machine == *from)
+                    && row
+                        .heard
+                        .as_ref()
+                        .is_some_and(|heard| heard.machine.as_ref() == name)
+            })
+            .map(|row| row.id.machine.clone());
+        let mut machines = heard.chain(linked);
+        let machine = machines.next()?;
+        machines
+            .all(|other| other == machine)
+            .then(|| SessionKey::new(machine, session.into()))
+    }
+
     /// Tells the transcript what the sessions its steps and children's
     /// cards link to are and do, as their rows say, redrawing only when
     /// that changed: the sidebar changes far more often than any one
@@ -1219,6 +1251,7 @@ impl SessionView {
         let sidebar = sidebar.read(cx);
         let prs = self.prs.as_ref().map(|(prs, _)| prs.read(cx));
         // Each once: a lead prompts and waits on the same worker many times.
+        let mut senders = std::collections::HashMap::new();
         let named: HashSet<&SessionId> = self
             .session
             .entries()
@@ -1226,6 +1259,20 @@ impl SessionView {
             .filter_map(|entry| match entry {
                 Entry::Tool(tool) => tool.session(),
                 Entry::Child(child) => child.link().session(),
+                Entry::User(message) => {
+                    if let Some(rho_ui_core::Origin::Session {
+                        id,
+                        on: Some(on),
+                        title: None,
+                    }) = message.origin()
+                    {
+                        let key = SessionKey::new(sidebar.list().machine_of(on), id.clone());
+                        if let Some(title) = sidebar.row(&key).and_then(|row| row.title.as_ref()) {
+                            senders.insert(message.id().to_owned(), SharedString::from(title));
+                        }
+                    }
+                    None
+                }
                 _ => None,
             })
             .collect();
@@ -1233,7 +1280,7 @@ impl SessionView {
         let sessions = named
             .into_iter()
             .filter_map(|id| {
-                let key = SessionKey::new(self.cwd.machine.clone(), id.clone());
+                let key = self.session_target(id, cx)?;
                 let row = sidebar.row(&key)?;
                 let child = row
                     .parent
@@ -1257,7 +1304,7 @@ impl SessionView {
             .collect();
         if self
             .transcript
-            .set_sessions(sessions, self.session.entries(), cx)
+            .set_sessions(sessions, senders, self.session.entries(), cx)
         {
             cx.notify();
         }

@@ -26,6 +26,7 @@ Continue where you left off.";
 /// Worker `id`, titled `title` when it sent the message.
 fn worker(id: &str, title: &str) -> Origin {
     Origin::Session {
+        on: None,
         id: SessionId::from(id),
         title: Some(title.to_owned()),
     }

@@ -648,6 +648,8 @@ pub enum Origin {
     Session {
         /// The session that sent it.
         id: SessionId,
+        /// Its daemon when it sent the message from another machine.
+        on: Option<DaemonId>,
         /// Its title when it sent the message, if it had one.
         title: Option<String>,
     },
@@ -683,8 +685,11 @@ impl Origin {
     /// Who the daemon says wrote a message.
     pub(crate) fn from_wire(origin: MessageOrigin) -> Self {
         match origin {
-            MessageOrigin::Session { id, title, .. } => Self::Session {
+            MessageOrigin::Session {
+                id, title, address, ..
+            } => Self::Session {
                 id: id.into(),
+                on: address.map(|address| address.machine),
                 title,
             },
             MessageOrigin::Discord {

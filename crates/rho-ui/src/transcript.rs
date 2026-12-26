@@ -490,6 +490,8 @@ pub(crate) struct Transcript {
     /// The sessions its steps and children's cards link to, as the
     /// sidebar says or last said them ([`Self::set_sessions`]).
     sessions: HashMap<SessionId, Linked>,
+    /// Titles for messages sent without one from a linked machine, by message id.
+    senders: HashMap<String, SharedString>,
     /// Per entry: a message's text, or a card's body, with one for each
     /// part of a reply; none for anything else.
     markdown: Vec<Vec<Markdown>>,
@@ -556,6 +558,7 @@ impl Transcript {
             pictures: cx.new(|_| Pictures::files(cwd.clone(), workspaces.clone())),
             links,
             sessions: HashMap::new(),
+            senders: HashMap::new(),
             keys: Keys::new(scroll.clone(), cx),
             scroll,
             rail: turn_rail::TurnRail::new(cx),
@@ -822,6 +825,7 @@ impl Transcript {
     pub(crate) fn set_sessions(
         &mut self,
         mut sessions: HashMap<SessionId, Linked>,
+        senders: HashMap<String, SharedString>,
         entries: &[Entry],
         cx: &mut App,
     ) -> bool {
@@ -832,10 +836,11 @@ impl Transcript {
                 ..gone.clone()
             });
         }
-        if self.sessions == sessions {
+        if self.sessions == sessions && self.senders == senders {
             return false;
         }
         self.sessions = sessions;
+        self.senders = senders;
         self.remeasure_children(entries, cx);
         true
     }
@@ -1064,15 +1069,19 @@ impl Transcript {
 
     /// `entry` on the rail, if it sits there ([`Railed::of`]).
     fn railed<'a>(&self, entry: &'a Entry) -> Option<Railed<'a>> {
-        Railed::of(entry, |message| {
-            self.leads
-                .borrow_mut()
-                .entry(message.id().to_owned())
-                .or_insert_with(|| {
-                    plain::lead(message.text(), plain::Lead::Words).unwrap_or_default()
-                })
-                .clone()
-        })
+        Railed::of(
+            entry,
+            |message| self.senders.get(message.id()).cloned(),
+            |message| {
+                self.leads
+                    .borrow_mut()
+                    .entry(message.id().to_owned())
+                    .or_insert_with(|| {
+                        plain::lead(message.text(), plain::Lead::Words).unwrap_or_default()
+                    })
+                    .clone()
+            },
+        )
     }
 
     /// The rows of the run of cards around `row`: the cards between two
