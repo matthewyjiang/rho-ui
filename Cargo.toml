@@ -67,7 +67,7 @@ rust-version = "1.100"
 # starts (`started_session_reasoning`). 1.19 reads a loaded session's
 # commands again from their files (`rho/session/commands/refresh`).
 # 1.22 uploads attachments and guards steers by turn.
-rho-protocol = "1.35.0"
+rho-protocol = { git = "https://github.com/matthewyjiang/rho", rev = "3d6c3376a1309701e1bba3433a3dab44e8226114" }
 # GPUI Kit pins an exact GPUI release; move both together, on purpose.
 gpui-kit = { version = "=1.1.0", features = ["syntect"] }
 
