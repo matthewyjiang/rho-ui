@@ -244,6 +244,59 @@ fn a_long_message_leaves_a_request_its_words() {
     }
 }
 
+/// Where a phone's keyboard leaves room for a request or the message, a hook
+/// the session lacks isn't told of while a request waits: that notice can't be
+/// closed, and would lie on the request. It is back once there is room, or
+/// nothing waits.
+#[test]
+fn a_missing_hook_leaves_a_request_its_room_in_a_low_page() {
+    let mut ui = super::hooks_notice::open_with("phone-low-hook", &[super::hooks_notice::GUARD]);
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    ui.act(|window, _| window.activate_window());
+    scale_window(&mut ui, 100, PAGE);
+    ui.send("list the files");
+    ui.type_in("half a message");
+    ui.wait_until("the request", |window, _, _| {
+        is_visible(window, "input-header")
+    });
+    assert_whole(&mut ui, &[super::hooks_notice::MISSING]);
+    for size in [STRIP, (320., 228.)] {
+        let shot = |what: &str| format!("{}x{}-{what}", size.0, size.1);
+        scale_window(&mut ui, 100, size);
+        ui.shot(&shot("writing"));
+        assert_whole(&mut ui, &["input-header", "composer", "composer-stop"]);
+        assert!(!is_told(&mut ui), "while the user writes");
+        scale_window(&mut ui, 100, PAGE);
+        assert!(is_told(&mut ui), "once the keyboard is gone");
+        scale_window(&mut ui, 100, size);
+
+        tap(&mut ui, &"input-header".into());
+        ui.settle();
+        ui.shot(&shot("opened"));
+        assert!(!is_told(&mut ui), "with the request open");
+        assert_reached_in_card(&mut ui, "approval-subject");
+        assert_reached_in_card(&mut ui, "approval-allow-once");
+        tap(&mut ui, &"questions-toggle".into());
+        ui.settle();
+    }
+    tap(&mut ui, &"questions-toggle".into());
+    ui.settle();
+    assert_reached_in_card(&mut ui, "approval-deny");
+    ui.click("approval-deny");
+    ui.wait_for_session("the answered turn", |session| {
+        session.state() == &RunState::Idle && session.inputs().is_empty()
+    });
+    ui.settle();
+    assert!(is_told(&mut ui), "once nothing waits");
+}
+
+/// Whether the hook the session lacks is told of.
+fn is_told(ui: &mut Harness) -> bool {
+    let mut told = false;
+    ui.act(|window, _| told = is_visible(window, super::hooks_notice::MISSING));
+    told
+}
+
 /// Where the box has no room for what is added to the message, Attach counts it,
 /// and it goes with the message all the same.
 #[test]

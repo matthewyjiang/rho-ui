@@ -30,6 +30,7 @@ use rho_ui_core::{
 use super::SessionView;
 use crate::configured::Configured;
 use crate::design::{notice_row, space, TOOL};
+use crate::input_card::Shape;
 use crate::machines::place;
 use crate::missing_hooks::{self, Says};
 use crate::rho_settings::{HookSwitch, RhoSettings};
@@ -374,6 +375,12 @@ impl SessionView {
 
     pub(super) fn render_hooks_notice(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
         let notice = self.hooks_notice.as_ref()?;
+        // On a low page a request that waits needs the notice's room for its
+        // words and answers.
+        let shape = self.card.as_ref().map(|(card, _)| card.read(cx).shape());
+        if matches!(shape, Some(Shape::Folded | Shape::Alone)) {
+            return None;
+        }
         match notice.stands {
             Stands::Nothing => return None,
             Stands::Room => {

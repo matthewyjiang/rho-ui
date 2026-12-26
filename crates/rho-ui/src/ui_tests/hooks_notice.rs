@@ -186,10 +186,10 @@ fn the_hooks_notice_never_moves_the_conversation() {
     assert!(!stands(&mut ui), "closed for good in this session");
 }
 
-const MISSING: &str = "missing-hooks";
+pub(super) const MISSING: &str = "missing-hooks";
 
 /// One entry that would block tools, without its `timeout`.
-const GUARD: &str = "[[hook]]\nid = \"guard\"\non = \"before_tool_use\"\n\
+pub(super) const GUARD: &str = "[[hook]]\nid = \"guard\"\non = \"before_tool_use\"\n\
                      command = [\"./guard.sh\"]\n\n";
 /// One that only observes, wrong too.
 const NOTIFY: &str = "[[hook]]\nid = \"notify\"\non = \"run_completed\"\n\
@@ -223,7 +223,7 @@ fn wait_missing(ui: &mut Harness) {
 }
 
 /// Opens "old" with `hooks` in the user's file.
-fn open_with(name: &'static str, hooks: &[&str]) -> Harness {
+pub(super) fn open_with(name: &'static str, hooks: &[&str]) -> Harness {
     let mut ui = Harness::start(name, Script::default());
     ui.fake().edit_hooks_file(Some(&hooks_file(hooks)));
     open_old(&mut ui);
