@@ -365,6 +365,17 @@ impl RhoApp {
         });
     }
 
+    /// Forgets what waits for the Rho of `machine`, which the user removed
+    /// here. Another's that had its ID still waits.
+    pub(super) fn forget_aside(&mut self, machine: &RemoteMachine, cx: &App) {
+        let rho = Rho {
+            daemon: KnownDaemons::of(&machine.id, cx),
+            address: machine.reach.address().to_owned(),
+        };
+        let left = &mut self.unsent.left;
+        left.retain(|left| left.machine != machine.id || !left.rho.is(&rho));
+    }
+
     /// `machine` is connected, to a daemon that calls itself `daemon`. What
     /// was set aside for that very Rho is there again; another's still waits,
     /// as it never shows on a machine that only has the same name.
@@ -418,11 +429,13 @@ impl RhoApp {
         }
     }
 
-    /// Whether a restart or a reload would lose text now.
+    /// Whether a restart or a reload would lose text now, or the projects of
+    /// a machine that may be back.
     pub(crate) fn loses_text(&self, cx: &App) -> bool {
         let mut left = self.unsent.left.iter();
-        left.any(|left| !left.messages.is_empty() || !left.files.is_empty())
-            || restart_loses_text(cx)
+        left.any(|left| {
+            !left.messages.is_empty() || !left.files.is_empty() || !left.projects.is_empty()
+        }) || restart_loses_text(cx)
     }
 
     /// Forgets what was typed in the sessions another client deleted: those

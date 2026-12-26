@@ -32,7 +32,9 @@ Rho UI has its own ssh client, the same on every OS. It follows your ssh config 
 
 If `rho` isn't on the `PATH` of an ssh command there, set the machine's Rho path in **Settings → Machines**.
 
-Removing a machine makes Rho UI forget its settings, the projects you added there and your drafts for it. The folders and sessions stay on the machine. If you add it back, its sessions and projects in the clone folder show up again. If you lose the computer Rho UI runs on, or give it away, revoke its token on each machine.
+Removing a machine makes the Rho UI you remove it in forget its settings, the projects you added there, and what you haven't sent or saved for it. The folders and sessions stay on the machine. If you add it back, its sessions and projects in the clone folder show up again. If you lose the computer Rho UI runs on, or give it away, revoke its token on each machine.
+
+<a id="removed-elsewhere"></a>If a machine leaves the settings another way, as when another Rho UI removes it, a Rho UI that is open keeps those projects, and what you haven't sent or saved, only until it closes. In a browser, that is until the page closes or reloads. They come back once you add the same machine again under the same name.
 
 ## Over its WebSocket bridge
 

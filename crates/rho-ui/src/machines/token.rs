@@ -370,16 +370,24 @@ pub(crate) fn remove(machine: &RemoteMachine, told: KeyThere, cx: &mut App) -> T
     })
 }
 
-/// The machines that left the list, though nobody removed them here, as they
-/// were, until the app takes note ([`gone_elsewhere`]).
-#[derive(Default)]
-struct GoneElsewhere(Vec<RemoteMachine>);
-impl Global for GoneElsewhere {}
+/// Who took a machine off the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GoneBy {
+    /// The user, in this app.
+    User,
+    /// Another app, or a settings file that is broken for a while.
+    Other,
+}
 
-/// The machines that left the list since the last look, though nobody removed
-/// them here, as they were.
-pub(crate) fn gone_elsewhere(cx: &mut App) -> Vec<RemoteMachine> {
-    std::mem::take(&mut cx.default_global::<GoneElsewhere>().0)
+/// The machines that left the list, as they were, until the app takes note
+/// ([`take_gone`]).
+#[derive(Default)]
+struct Gone(Vec<(RemoteMachine, GoneBy)>);
+impl Global for Gone {}
+
+/// The machines that left the list since the last look, as they were.
+pub(crate) fn take_gone(cx: &mut App) -> Vec<(RemoteMachine, GoneBy)> {
+    std::mem::take(&mut cx.default_global::<Gone>().0)
 }
 
 /// The settings file no longer lists `machine`, nor does this app: another
@@ -388,6 +396,8 @@ pub(crate) fn gone_elsewhere(cx: &mut App) -> Vec<RemoteMachine> {
 pub(crate) fn removed_elsewhere(machine: &RemoteMachine, cx: &mut App) {
     let id = &machine.id;
     if is_removing(id, cx) {
+        let gone = &mut cx.default_global::<Gone>().0;
+        gone.push((machine.clone(), GoneBy::User));
         return;
     }
     // What is under way ends its own; a move the keychain refused doesn't.
@@ -395,7 +405,8 @@ pub(crate) fn removed_elsewhere(machine: &RemoteMachine, cx: &mut App) {
         stay(id, cx);
     }
     end_held_for(id, cx);
-    cx.default_global::<GoneElsewhere>().0.push(machine.clone());
+    let gone = &mut cx.default_global::<Gone>().0;
+    gone.push((machine.clone(), GoneBy::Other));
 }
 
 /// `machine` as the settings file has it, where another app may have moved
@@ -412,6 +423,8 @@ fn places(machine: &RemoteMachine, cx: &App) -> Vec<RemoteMachine> {
 fn take_off(machine: &RemoteMachine, cx: &mut App) -> Task<Vec<String>> {
     let id = &machine.id;
     let places = places(machine, cx);
+    let gone = &mut cx.default_global::<Gone>().0;
+    gone.push((machine.clone(), GoneBy::User));
     update(cx, |settings| {
         settings.machines.retain(|machine| machine.id != *id);
     });

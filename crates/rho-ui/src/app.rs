@@ -95,7 +95,7 @@ use relist::relist_after;
 pub(crate) use relist::RELIST;
 
 use self::link::Redialing;
-use crate::machines::RemoteMachine;
+use crate::machines::{token::GoneBy, RemoteMachine};
 use crate::{
     app_update::AppUpdate,
     attention::Notifier,
@@ -929,7 +929,7 @@ impl RhoApp {
         if in_page && !cx.has_global::<ServerName>() {
             ServerName::set(None, cx);
         }
-        let elsewhere = crate::machines::token::gone_elsewhere(cx);
+        let removed = crate::machines::token::take_gone(cx);
         let wanted = self.launch.machines(cx);
         let known = self.machines.read(cx);
         if known.iter().eq(wanted.iter()) {
@@ -955,8 +955,8 @@ impl RhoApp {
                 .push(kept.unwrap_or_else(|| Connection::new(machine.id.clone())));
         }
         for gone in old {
-            let left = elsewhere.iter().find(|left| left.id == gone.machine);
-            self.let_go(&gone.machine, left, window, cx);
+            let was = removed.iter().rfind(|(was, _)| was.id == gone.machine);
+            self.let_go(&gone.machine, was, window, cx);
         }
         // The daemons of machines gone from the settings, this run or
         // before it, are no longer theirs.
@@ -989,12 +989,12 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// Lets go of `machine`, which is gone from the settings: as `left` says
-    /// it was if nobody removed it here, and then what is unsent for it waits.
+    /// Lets go of `machine`, which is gone from the settings, where it was as
+    /// `was` says. What is unsent for it waits if nobody removed it here.
     fn let_go(
         &mut self,
         machine: &MachineId,
-        left: Option<&RemoteMachine>,
+        was: Option<&(RemoteMachine, GoneBy)>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1033,8 +1033,12 @@ impl RhoApp {
         });
         self.forget_sessions(machine, window, cx);
         self.drop_drafts(machine, window, cx);
-        match left {
-            Some(left) => self.set_unsent_aside(left, projects, cx),
+        match was {
+            Some((was, GoneBy::Other)) => self.set_unsent_aside(was, projects, cx),
+            Some((was, GoneBy::User)) => {
+                self.forget_unsent_on(machine, cx);
+                self.forget_aside(was, cx);
+            }
             None => self.forget_unsent_on(machine, cx),
         }
         self.sidebar

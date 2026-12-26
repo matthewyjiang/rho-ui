@@ -971,8 +971,9 @@ pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Res
 
 /// Writes to the settings file at `path` what `change` makes of its text,
 /// which no other app writes meanwhile. One that can't be read isn't
-/// written over. One that comes out empty says that rho-ui wrote it, so its
-/// last machine is gone for the other apps too ([`is_whole`]).
+/// written over. One that this empties says that rho-ui did, so its last
+/// machine is gone for the other apps too ([`is_whole`]). One that was blank
+/// already stays so: an editor may be about to write it.
 ///
 /// # Errors
 ///
@@ -989,8 +990,8 @@ pub(crate) fn change(
         SettingsFile::Unreadable { why } => return Err(why),
     };
     let text = change(&file);
-    let empty = text.trim().is_empty();
-    write_file(path, if empty { EMPTY } else { &text })
+    let emptied = text.trim().is_empty() && !file.trim().is_empty();
+    write_file(path, if emptied { EMPTY } else { &text })
 }
 
 /// What the settings file holds once nothing is set.
@@ -1189,6 +1190,23 @@ mod tests {
             target: PlatformTarget::Web,
         });
         assert!(!cx.update(|cx| SmoothScroll::On.glides(cx)), "in a page");
+    }
+
+    /// A change that finds a file an editor just blanked, and so changes
+    /// nothing, doesn't tell other apps that every machine is gone.
+    #[test]
+    fn only_a_file_that_a_change_empties_says_so() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("settings");
+        for (was, now) in [("", ""), ("\n", "\n"), ("machine.box.ssh = box\n", EMPTY)] {
+            std::fs::write(&path, was).expect("the file");
+            change(&path, |file| {
+                with_changes(file, "machine.box.ssh = box\n", "")
+            })
+            .expect("it is written");
+            let text = std::fs::read_to_string(&path).expect("the file");
+            assert_eq!(text, now, "{was:?}");
+        }
     }
 
     #[test]

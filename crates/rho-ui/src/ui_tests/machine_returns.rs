@@ -8,7 +8,6 @@ use gpui_kit::component::input::Rope;
 use rho_ui_core::{
     fake_bridge::FakeBridge,
     fake_daemon::{MeshMethods, StreamPart},
-    server::wire::LinkedAsk,
 };
 
 use super::bridge_keys::{open, open_with, renew, Shared, DEVBOX, TOKEN};
@@ -17,7 +16,6 @@ use super::settings_stick::close_settings;
 use super::unsent_input::{board, option, wait_for_choice};
 use super::*;
 use crate::{
-    serve::in_process::InProcess,
     unsaved_files::{FileKey, Forms, Loaded, Typed},
     unsent::Unsent,
 };
@@ -271,6 +269,10 @@ fn work_waits_for_the_same_rho_until_the_app_closes() {
         std::fs::write(shared.settings(), listed).expect("the file");
         hear(&mut ui, &changes);
         assert_eq!(work.left(&mut ui), left, "{address}");
+        if left == [false; 4] {
+            // Its removal costs the other's work nothing.
+            remove(&mut ui, &shared);
+        }
     }
     assert!(!holds(&mut ui));
 }
@@ -310,8 +312,12 @@ fn a_machine_changed_elsewhere_costs_no_work() {
 }
 
 /// As in the desktop app, in a page.
+#[cfg(unix)]
 #[test]
 fn a_page_keeps_work_over_the_same_changes() {
+    use crate::serve::in_process::InProcess;
+    use rho_ui_core::server::wire::LinkedAsk;
+
     let server = InProcess::start();
     let (shared, bridge) = Shared::revoking();
     keep(&shared.remote, &["s1"]);
@@ -405,19 +411,91 @@ fn work_is_lost_only_to_a_removal_in_the_same_app() {
     };
     assert_eq!(edits(), [EDIT]);
 
-    open_settings(&mut ui);
-    open_settings_page(&mut ui, "Machines");
-    inspect_machine(&mut ui, DEVBOX);
-    ui.click("remove-machine-devbox");
-    ui.click("confirm-ok");
-    ui.wait_until("it is removed", |_, _, _| {
-        !shared.text().contains("machine.")
-    });
-    close_settings(&mut ui);
+    remove(&mut ui, &shared);
     // The removal took its token along.
     let account = work.machine.token_account(&bridge.address());
     let kept = shared.keychain.keep_token(&account, TOKEN);
     kept.expect("a memory keychain");
     write(&mut ui, &listed);
     assert_eq!(work.left(&mut ui), [false; 4], "after a removal here");
+}
+
+/// Removes devbox in the app.
+fn remove(ui: &mut Harness, shared: &Shared) {
+    open_settings(ui);
+    open_settings_page(ui, "Machines");
+    inspect_machine(ui, DEVBOX);
+    ui.click("remove-machine-devbox");
+    ui.click("confirm-ok");
+    ui.wait_until("it is removed", |_, _, _| {
+        !shared.text().contains("machine.")
+    });
+    close_settings(ui);
+}
+
+/// The machine is listed again but can't connect, and the user removes it
+/// then: what waited for it doesn't come back with it later.
+#[test]
+fn a_removal_before_the_machine_connects_ends_the_wait() {
+    let (shared, bridge) = Shared::revoking();
+    keep(&shared.remote, &["s1"]);
+    let mut ui = open_with(
+        "returns-offline",
+        &shared.settings(),
+        &shared.keychain,
+        project_on(DEVBOX),
+    );
+    let changes = follow(&mut ui, &shared);
+    close_settings(&mut ui);
+    let work = Work::leave(&mut ui, DEVBOX, &shared.remote);
+    let listed = shared.text();
+    std::fs::write(shared.settings(), crate::settings::EMPTY).expect("the file");
+    hear(&mut ui, &changes);
+    // Nothing answers there any more.
+    drop(bridge);
+    std::fs::write(shared.settings(), &listed).expect("the file");
+    hear(&mut ui, &changes);
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let status = app.read(cx).machine_status(&work.machine, cx);
+        assert!(!matches!(status, Some(MachineStatus::Ready { .. })));
+        assert!(app.read(cx).loses_text(cx), "its work waits");
+    });
+    remove(&mut ui, &shared);
+    let moved = FakeBridge::set_up(&shared.remote, TOKEN);
+    let address = moved.address();
+    let account = work.machine.token_account(&address);
+    let kept = shared.keychain.keep_token(&account, TOKEN);
+    kept.expect("a memory keychain");
+    let there = format!("machine.{DEVBOX}.bridge = {address}\n");
+    std::fs::write(shared.settings(), there).expect("the file");
+    hear(&mut ui, &changes);
+    assert_eq!(work.left(&mut ui), [false; 4]);
+}
+
+/// A machine that leaves with nothing but its projects: an update waits for
+/// them too, and they are back with it.
+#[test]
+fn projects_alone_wait_for_their_machine() {
+    let (shared, _bridge) = Shared::revoking();
+    let mut ui = open_with(
+        "returns-projects",
+        &shared.settings(),
+        &shared.keychain,
+        project_on(DEVBOX),
+    );
+    let changes = follow(&mut ui, &shared);
+    close_settings(&mut ui);
+    let listed = shared.text();
+    for (text, waits) in [(crate::settings::EMPTY, true), (listed.as_str(), false)] {
+        std::fs::write(shared.settings(), text).expect("the file");
+        hear(&mut ui, &changes);
+        let app = ui.app.clone();
+        ui.wait_until("the projects", |_, cx, app| {
+            let there = app.projects(cx).iter().any(|root| !root.machine.is_local());
+            there != waits
+        });
+        ui.cx
+            .update(|cx| assert_eq!(app.read(cx).loses_text(cx), waits, "{text}"));
+    }
 }
