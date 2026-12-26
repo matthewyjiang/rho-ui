@@ -31,6 +31,24 @@ pub enum Pose<'a> {
     Work(&'a str),
     /// The same with the folder on the linked machine named first.
     WorkOn(&'a str, &'a str),
+    /// Its turn asks the person to approve acting on another session.
+    Control(FakeControl<'a>),
+}
+
+/// What an agent's `sessions` tool asks to do to another session, as rho
+/// sends it.
+#[derive(Clone, Copy, Debug)]
+pub struct FakeControl<'a> {
+    /// The action's name on the wire, such as `new`.
+    pub action: &'a str,
+    /// The session it acts on; `None` for one it starts.
+    pub session: Option<&'a str>,
+    /// That session's folder.
+    pub workspace: &'a str,
+    /// What it sends.
+    pub text: Option<&'a str>,
+    /// Rho's own line.
+    pub reason: &'a str,
 }
 
 /// What the bot asks to start `task`, on linked machine `on` if one is
@@ -94,6 +112,15 @@ impl FakeDaemon {
                 questions: super::questions(),
             })
         };
+        let approval = |tool: &str, operation, reason: &str| {
+            Ask::Approval(ApprovalAsk {
+                source: ApprovalSource::BuiltInTool {
+                    name: tool.to_owned(),
+                },
+                operation,
+                reason: reason.to_owned(),
+            })
+        };
         let starter = session.parent.as_deref().map(SessionId::new);
         let (ask, held_by) = match pose {
             Pose::Working => {
@@ -103,21 +130,25 @@ impl FakeDaemon {
             }
             Pose::Question(title) => (question(title), None),
             Pose::AsksStarter(title) => (question(title), starter),
-            Pose::Approval(command) => (
-                Ask::Approval(ApprovalAsk {
-                    source: ApprovalSource::BuiltInTool {
-                        name: "bash".to_owned(),
-                    },
-                    operation: Operation::RunProcess {
-                        program: PathBuf::from(command.split(' ').next().unwrap_or(command)),
-                        args: Vec::new(),
-                        shell_command: Some(command.to_owned()),
-                        cwd: session.cwd.clone(),
-                    },
-                    reason: "a test's".to_owned(),
-                }),
-                None,
-            ),
+            Pose::Approval(command) => {
+                let operation = Operation::RunProcess {
+                    program: PathBuf::from(command.split(' ').next().unwrap_or(command)),
+                    args: Vec::new(),
+                    shell_command: Some(command.to_owned()),
+                    cwd: session.cwd.clone(),
+                };
+                (approval("bash", operation, "a test's"), None)
+            }
+            Pose::Control(control) => {
+                let operation = Operation::ControlSession {
+                    action: serde_json::from_value(control.action.into())
+                        .expect("any name reads as an action"),
+                    session: control.session.map(SessionId::new),
+                    workspace: control.workspace.into(),
+                    text: control.text.map(str::to_owned),
+                };
+                (approval("sessions", operation, control.reason), None)
+            }
             Pose::Work(task) => (work(task, None), None),
             Pose::WorkOn(machine, task) => (work(task, Some(machine)), None),
         };

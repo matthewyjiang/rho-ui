@@ -29,9 +29,9 @@ use std::{
 };
 
 use crate::{
-    Bot, BotFace, Child, DaemonId, InputRequest, JobActivity, Kind, LastTurn, MachineId,
-    MachineStarter, Place, QueuePlace, RunEnd, Runtime, SessionAddress, SessionId, SessionKey,
-    SessionMark, TurnInstant,
+    session_control::Whereabouts, visible::visible_line, Bot, BotFace, Child, DaemonId, InputRequest,
+    JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace, RunEnd, Runtime,
+    SessionAddress, SessionControl, SessionId, SessionKey, SessionMark, TurnInstant,
 };
 
 mod bot;
@@ -2077,6 +2077,25 @@ impl SessionList {
         self.rows.iter().find(|row| row.id == *id)
     }
 
+    /// The title of the session that `control`, asked on `machine`, acts on,
+    /// if one is listed with a title. One on another machine, whose name there
+    /// needn't be this app's, is found by its ID alone, and only if no two
+    /// other machines list it: a copied rho home has the same sessions, and
+    /// the same daemon ID, so nothing tells which copy is meant.
+    pub fn title_acted_on(&self, machine: &MachineId, control: &SessionControl) -> Option<String> {
+        let (session, whereabouts) = control.acts_on()?;
+        let mut found = self.rows.iter().filter(|row| {
+            let here = row.id.machine == *machine;
+            row.id.id.as_str() == session && here == (whereabouts == Whereabouts::Here)
+        });
+        let row = found.next()?;
+        if found.next().is_some() {
+            return None;
+        }
+        let title: &str = row.title.as_ref()?;
+        Some(visible_line(&plain_title(title.to_owned())))
+    }
+
     /// Where session `id`'s own row is, which its daemon's listings, live
     /// session and job update: not a row only another machine's daemon
     /// lists ([`Heard::only`]), or one of what the machine says of its bot
@@ -2457,6 +2476,49 @@ mod tests {
             &watching,
             named(|_| ("atlas", Path::new("/w"))),
         );
+    }
+
+    /// A request names the session it acts on where that is, on the asking
+    /// machine or, with an `@` folder, on another.
+    #[test]
+    fn a_request_names_the_session_it_acts_on() {
+        let mut list = SessionList::default();
+        list.set_saved(
+            &here(),
+            vec![saved("near", Some("# Near"), 1), saved("new", None, 1)],
+        );
+        // Both have the session "copied", as after copying a rho home.
+        for (name, ids) in [("box", &["far", "copied"][..]), ("attic", &["copied"])] {
+            let far = MachineId::from(name);
+            let there = ids.iter().map(|id| {
+                let mut row = saved(id, Some("Far"), 1);
+                row.id = SessionKey::new(far.clone(), (*id).into());
+                row
+            });
+            list.set_saved(&far, there.collect());
+        }
+        rebuild(&mut list, 2);
+        for (session, folder, title) in [
+            ("near", "/w", Some("Near")),
+            ("box:near", "@box:/w", None),
+            ("box:far", "@box:/w", Some("Far")),
+            ("box:copied", "@box:/w", None),
+            ("far", "/w", None),
+            ("new", "/w", None),
+        ] {
+            let operation = rho_protocol::Operation::ControlSession {
+                action: rho_protocol::SessionControlAction::Prompt,
+                session: Some(rho_protocol::SessionId::new(session)),
+                workspace: folder.into(),
+                text: None,
+            };
+            let control = SessionControl::of(&operation).expect("it acts on a session");
+            assert_eq!(
+                list.title_acted_on(&here(), &control).as_deref(),
+                title,
+                "{session} in {folder}"
+            );
+        }
     }
 
     pub(super) fn mark(list: &mut SessionList, text: &str, mark: SessionMark) {

@@ -21,6 +21,9 @@
 //! ([`CARD_MAX_SHARE`]); a control there that takes the keyboard scrolls
 //! into view.
 //!
+//! What an agent does to another session keeps more of it in place
+//! ([`control`]).
+//!
 //! Where a phone's keyboard leaves no room for both, the card and the message
 //! take turns ([`Shape`]).
 //!
@@ -87,6 +90,8 @@ use crate::{
     StopTurn,
 };
 
+mod control;
+
 /// How often the countdown redraws.
 const TICK: Duration = Duration::from_secs(1);
 
@@ -116,8 +121,9 @@ pub(crate) enum Shape {
     Whole,
     /// Its header alone, while the user writes the message.
     Folded,
-    /// In the composer's place: its answers scroll with what it asks, and its
-    /// header names the permission mode and has the way back to the message.
+    /// In the composer's place: its answers may scroll with what it asks
+    /// ([`InputCard::answers_scroll`]), and its header names the
+    /// permission mode and has the way back to the message.
     Alone,
 }
 
@@ -225,10 +231,12 @@ pub(crate) struct InputCard {
     prose: Option<Entity<TextViewState>>,
     /// Where its links open: as the session's messages' do.
     links: Entity<PathLinks>,
-    /// The folder a command to approve runs in, with home as `~`.
+    /// The folder a command to approve runs in, or that of the session the
+    /// request acts on, with home as `~`.
     folder: Option<SharedString>,
     /// What the session's Rho calls its machine.
     machine: Option<SharedString>,
+    control: control::ControlParts,
     /// The card's middle, which scrolls between its header and its answers.
     middle: InView<Control>,
     /// The middle's height in the last frame.
@@ -360,6 +368,7 @@ impl InputCard {
             body,
             links,
             machine,
+            control: control::ControlParts::default(),
             middle: InView::default(),
             middle_height: Pixels::ZERO,
             read_whole: false,
@@ -702,7 +711,7 @@ impl InputCard {
     /// card opens alone.
     fn middle_resized(&mut self, height: Pixels, window: &Window, cx: &mut Context<'_, Self>) {
         let before = std::mem::replace(&mut self.middle_height, height);
-        let alone = matches!(self.shape, Shape::Alone);
+        let answers_scroll = self.answers_scroll(window);
         let last = match &self.body {
             Body::Questions { last_answer, .. } => last_answer.clone(),
             Body::Choices {
@@ -710,14 +719,16 @@ impl InputCard {
                 ..
             }
             | Body::Secret { value: text, .. }
-                if alone =>
+                if answers_scroll =>
             {
                 Some((Control::Text, text.focus_handle(cx)))
             }
             Body::Choices { .. } | Body::Secret { .. } | Body::Unsupported => None,
         };
         let shown = last.is_some_and(|(control, focus)| {
-            (alone || height < before) && focus.is_focused(window) && self.middle.reveal(&control)
+            (answers_scroll || height < before)
+                && focus.is_focused(window)
+                && self.middle.reveal(&control)
         });
         if shown {
             cx.notify();
@@ -878,9 +889,10 @@ impl InputCard {
         };
         let toggle = (questions.is_some() || !matches!(self.shape, Shape::Whole))
             .then(|| self.question_toggle(window, cx));
-        let words = match self.request.subject() {
-            Some(subject) => subject.question,
-            None => self.request.title(),
+        let words = match (self.request.subject(), self.request.control()) {
+            (Some(subject), _) => subject.question,
+            (None, Some(control)) => control.question(),
+            (None, None) => self.request.title(),
         };
         let progress = questions
             .filter(|state| state.read(cx).total() > 1)
@@ -978,21 +990,26 @@ impl InputCard {
         )
     }
 
-    /// What an approval lets through, such as a command, under the folder it
-    /// runs in: whole, as the user must read it to answer.
-    fn render_subject(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let subject = self.request.subject()?;
-        let folder = self.folder.clone().map(|folder| {
+    fn render_folder(&self, cx: &App) -> Option<impl IntoElement> {
+        let folder = self.folder.clone()?;
+        Some(
             h_flex()
                 .id("approval-folder")
                 .aria_label(folder.clone())
                 .test_support()
+                .min_w_0()
                 .gap_1()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(Icon::new(Lucide::Folder).xsmall().flex_shrink_0())
-                .child(div().min_w_0().child(folder))
-        });
+                .child(div().min_w_0().child(folder)),
+        )
+    }
+
+    /// What an approval lets through, such as a command, under the folder it
+    /// runs in: whole, as the user must read it to answer.
+    fn render_subject(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
+        let subject = self.request.subject()?;
         let text = div()
             .id("approval-subject")
             .test_support()
@@ -1005,7 +1022,7 @@ impl InputCard {
         Some(
             v_flex()
                 .gap(space::PART)
-                .children(folder)
+                .children(self.render_folder(cx))
                 .child(text)
                 .into_any_element(),
         )
@@ -1251,8 +1268,7 @@ impl InputCard {
     /// Scrolls the card's middle as `key` says; at its end, or with none
     /// shown, a key for a page is the transcript's.
     fn scroll_key(&self, key: ScrollKey, window: &Window, cx: &mut Context<'_, Self>) {
-        let shown = self.middle.scroll.bounds().size.height;
-        if !self.minimized() && self.middle.scroll_by(key.distance(shown, window)) {
+        if !self.minimized() && self.control.scroll(&self.middle, key, window) {
             cx.notify();
         } else if matches!(key, ScrollKey::PageUp | ScrollKey::PageDown) {
             cx.propagate();
@@ -1311,6 +1327,9 @@ impl InputCard {
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Vec<AnyElement> {
+        if let Some(control) = self.request.control() {
+            return self.render_control(control, cx);
+        }
         (self.render_prose(window, cx).into_iter())
             .chain(self.render_subject(cx))
             .chain(self.render_work(cx))
@@ -1379,7 +1398,10 @@ impl InputCard {
 
 /// The folder `request` is about, from `home`.
 fn folder(request: &InputRequest, home: Option<&Path>) -> Option<SharedString> {
-    let folder = request.subject()?.folder.as_deref()?;
+    let folder = match request.control() {
+        Some(control) => &control.folder,
+        None => request.subject()?.folder.as_deref()?,
+    };
     Some(tilde(folder, home).into())
 }
 
@@ -1414,7 +1436,8 @@ enum Control {
     Choice(SharedString, SharedString),
     /// The box for the user's own answer to a question.
     Other(SharedString),
-    /// The box beside the buttons, in the middle in [`Shape::Alone`].
+    /// The box beside the buttons, in the middle where
+    /// [`InputCard::answers_scroll`].
     Text,
 }
 
@@ -1645,7 +1668,7 @@ impl Render for InputCard {
         } else {
             self.render_asked(questions, window, cx)
         };
-        if matches!(self.shape, Shape::Alone) {
+        if self.answers_scroll(window) {
             parts.extend(timeout.take().into_iter().chain(actions.take()));
         }
         // The header, and the answers under the middle with the countdown
@@ -1658,7 +1681,7 @@ impl Render for InputCard {
             // Named, so a screen reader reads the whole request, command and
             // all, as the card takes the keyboard.
             .role(Role::Group)
-            .aria_label(self.request.title().to_owned())
+            .aria_label(self.spoken())
             .track_focus(&self.focus_handle)
             // Esc anywhere in a secret's card declines, before the session
             // view takes it to leave the card.
