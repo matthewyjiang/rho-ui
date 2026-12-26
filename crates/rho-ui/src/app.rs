@@ -65,6 +65,7 @@ use rho_ui_core::{
 
 mod attention;
 mod back;
+mod bot;
 mod commands;
 mod daemon_control;
 pub(crate) use daemon_control::restart_consequence;
@@ -100,7 +101,7 @@ use crate::{
     app_update::AppUpdate,
     attention::Notifier,
     auths::Auths,
-    bot::{BotKey, Bots},
+    bot::Bots,
     cloning,
     composer::ComposerState,
     configured::Configured,
@@ -607,6 +608,8 @@ struct OpenSession {
     /// Rho wouldn't open it again off screen ([`RhoApp::put_off`]), so it was
     /// let go though it may have work to carry on.
     put_off: bool,
+    /// Set while its daemon is asked which session is the bot's now.
+    asked_bot: Option<bot::AskedBot>,
     /// Higher the later it was last shown ([`RhoApp::drop_views`]).
     last_shown: u64,
     _subscriptions: [Subscription; 2],
@@ -661,9 +664,6 @@ pub(crate) struct RhoApp {
     /// Each connected machine's bot, for Settings and the sessions that
     /// answer in its channels.
     bots: Entity<Bots>,
-    /// Asks a daemon for the last bot session clicked, to open it, unless
-    /// the user opens something else first.
-    opening_bot: Option<Task<()>>,
     /// The MCP servers and hooks each connected machine's rho
     /// configures, for Settings.
     configured: Entity<Configured>,
@@ -828,7 +828,6 @@ impl RhoApp {
             worktrees: cx.new(|_| Worktrees::default()),
             triggers: cx.new(|_| Triggers::default()),
             bots,
-            opening_bot: None,
             configured: cx.new(|_| Configured::default()),
             installs,
             onboarding,
@@ -1964,9 +1963,13 @@ impl RhoApp {
             },
             open_bot: {
                 let this = cx.entity().downgrade();
-                Rc::new(move |machine, channel, window, cx| {
+                Rc::new(move |bot, channel, window, cx| {
                     let _ = this.update(cx, |this, cx| {
-                        this.open_bot(machine, channel, |_, _, _, _| {}, window, cx);
+                        let seat = BotSeat {
+                            owner: bot.id.clone(),
+                            channel: channel.map(str::to_owned),
+                        };
+                        this.open_bot_seat(&bot.machine, &seat, |_, _, _, _| {}, window, cx);
                     });
                 })
             },
@@ -2280,6 +2283,14 @@ impl RhoApp {
                 }
                 sidebar.follow_again(id);
             });
+        }
+        if let Some(seat) = BotSeat::of_awaited(&id.id) {
+            let view = open.view.clone();
+            let asks = view.update(cx, |view, cx| view.reattach(daemon.clone(), window, cx));
+            if asks.is_some() {
+                self.ask_bot(id, seat, |_, _, _, _| {}, window, cx);
+            }
+            return;
         }
         let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
         open.follow = Rc::new(());
@@ -3477,6 +3488,9 @@ impl RhoApp {
             return;
         }
         let missing = matches!(attached, Err(DaemonError::SessionMissing(_)));
+        if missing && self.await_bot(id) {
+            return;
+        }
         let followed = attached.is_ok();
         if let Some(draft) = self.draft_with(id, cx) {
             draft.update(cx, |draft, cx| draft.attached(attached, window, cx));
@@ -3952,7 +3966,6 @@ impl RhoApp {
         let covered = self.is_covered(cx);
         self.uncover(window, cx);
         self.limits = None;
-        self.opening_bot = None;
         self.replace_pane(pane, window, cx);
         if covered {
             self.focus_pane_view(window, cx);
@@ -4314,82 +4327,6 @@ impl RhoApp {
         self.select_saved(id, cwd, (title, kind), Selection::Join, window, cx);
     }
 
-    fn open_bot_seat(
-        &mut self,
-        machine: &MachineId,
-        seat: &BotSeat,
-        then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let key = BotKey {
-            machine: machine.clone(),
-            id: seat.owner.clone(),
-        };
-        self.open_bot(&key, seat.channel.as_deref(), then, window, cx);
-    }
-
-    /// Opens the private chat of `machine`'s bot, or the session that answers
-    /// in its `channel`, which the daemon starts if there is none yet, and
-    /// does `then` with that session on screen, unless the user opens
-    /// something else meanwhile.
-    fn open_bot(
-        &mut self,
-        key: &BotKey,
-        channel: Option<&str>,
-        then: impl FnOnce(&mut Self, &SessionKey, &mut Window, &mut Context<'_, Self>) + 'static,
-        window: &mut Window,
-        cx: &mut Context<'_, Self>,
-    ) {
-        let failed = "Couldn't open the session";
-        let bots = self.bots.read(cx);
-        let machine = &key.machine;
-        let Some(daemon) = bots.client(key) else {
-            self.not_connected(machine, failed, window, cx);
-            return;
-        };
-        let channel = channel.map(|id| {
-            // Rho says so itself if the channel is gone.
-            let folder = (bots.channel(key, id)).map_or_default(|now| now.folder.clone());
-            (id.to_owned(), folder)
-        });
-        let machine = machine.clone();
-        let key = key.clone();
-        self.opening_bot = Some(cx.spawn_in(window, async move |this, cx| {
-            let opened = match &channel {
-                Some((id, folder)) => {
-                    (daemon.open_bot_channel(id).await).map(|session| (session, folder.clone()))
-                }
-                None => daemon.open_bot().await,
-            };
-            let _ = this.update_in(cx, |this, window, cx| match opened {
-                Ok((id, folder)) => {
-                    let bots = this.bots.read(cx);
-                    if bots.bot(&key).is_none()
-                        || !bots
-                            .daemon(&machine)
-                            .is_some_and(|now| daemon.is_current(&now))
-                    {
-                        return;
-                    }
-                    if let Some((channel, _)) = channel {
-                        this.sidebar.update(cx, |sidebar, cx| {
-                            let of = HashMap::from([(id.clone(), channel)]);
-                            sidebar.note_bot_channels(&machine, &of, cx);
-                        });
-                    }
-                    let id = SessionKey::new(machine, id);
-                    this.open_session(id.clone(), folder, None, Kind::Session, window, cx);
-                    // A connection lost since leaves another on screen.
-                    if matches!(&this.pane, Pane::Session(view) if view.read(cx).key() == id) {
-                        then(this, &id, window, cx);
-                    }
-                }
-                Err(error) => failure::tell(failed, error.to_string(), window, cx),
-            });
-        }));
-    }
-
     /// Opens the saved session `view` shows again, after it failed to open.
     fn open_again(
         &mut self,
@@ -4404,6 +4341,10 @@ impl RhoApp {
             kind,
             ..
         } = view.read(cx).live();
+        if let Some(seat) = self.bots.read(cx).seat_of(&id) {
+            self.open_bot_seat(&id.machine, &seat, |_, _, _, _| {}, window, cx);
+            return;
+        }
         let kind = kind.unwrap_or(Kind::Session);
         let title = title.map(SharedString::from);
         self.open_from_screen(&id, window, cx, |this, window, cx| {
@@ -4420,17 +4361,35 @@ impl RhoApp {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        let asked = id.clone();
+        let view = self.saved_view(id, cwd, (title, kind), selection, window, cx);
+        if let Some(view) = view {
+            self.show(Pane::Session(view), window, cx);
+            return;
+        }
+        // One that couldn't be opened before keeps what was typed.
+        if let Some(view) = self.opened(&asked).map(|open| open.view.clone()) {
+            self.show(Pane::Session(view), window, cx);
+        }
+        self.not_connected(&asked.machine, "Couldn't open the session", window, cx);
+    }
+
+    /// The view of saved session `id`, which it opens and follows unless it is
+    /// open. `None` without the connection that takes.
+    fn saved_view(
+        &mut self,
+        id: SessionKey,
+        cwd: PathBuf,
+        (title, kind): (Option<SharedString>, Kind),
+        selection: Selection,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Entity<SessionView>> {
         let carried = match self.opened(&id) {
             // A click on a session that couldn't be opened tries again, with
             // what was typed in its closed composer.
             Some(open) if open.restored_from.is_none() && open.view.read(cx).failed_to_attach() => {
-                // Without a connection it keeps what was typed.
-                if self.ready(&id.machine).is_none() {
-                    let view = open.view.clone();
-                    self.show(Pane::Session(view), window, cx);
-                    self.not_connected(&id.machine, "Couldn't open the session", window, cx);
-                    return;
-                }
+                self.ready(&id.machine)?;
                 let view = open.view.clone();
                 let typed = view.update(cx, |view, cx| view.take_message(window, cx));
                 self.keep_place(id.clone(), &view, cx);
@@ -4442,15 +4401,11 @@ impl RhoApp {
                 if view.read(cx).is_listed() {
                     self.join(&view, window, cx);
                 }
-                self.show(Pane::Session(view), window, cx);
-                return;
+                return Some(view);
             }
             None => None,
         };
-        let Some((daemon, epoch)) = self.ready(&id.machine) else {
-            self.not_connected(&id.machine, "Couldn't open the session", window, cx);
-            return;
-        };
+        let (daemon, epoch) = self.ready(&id.machine)?;
         // The session must exist before the attach: the conversation
         // replays as events that may arrive before the attach's answer.
         let mut session = Session::new(id.id.clone());
@@ -4508,8 +4463,6 @@ impl RhoApp {
         if fresh {
             self.put_back_unsent(&id, &view, window, cx);
         }
-        self.show(Pane::Session(view), window, cx);
-
         cx.spawn_in(window, async move |this, cx| {
             let attached = match selection {
                 Selection::Join | Selection::Rejoin => daemon.attach(&id.id, None).await,
@@ -4520,6 +4473,7 @@ impl RhoApp {
             });
         })
         .detach();
+        Some(view)
     }
 
     /// Attaches open session `view`, unless it is attached.
@@ -4756,7 +4710,7 @@ impl RhoApp {
 
     fn update_live_row(&mut self, view: &Entity<SessionView>, cx: &mut Context<'_, Self>) {
         let put_off = (self.opened(&view.read(cx).key())).is_some_and(|it| it.put_off);
-        if view.read(cx).is_listed() && !put_off {
+        if view.read(cx).has_row() && !put_off {
             // Its title may be another than the last list's.
             self.list_outdated(&view.read(cx).key().machine);
             let visible = view.read(cx).visible_root(cx);
@@ -4866,7 +4820,7 @@ impl RhoApp {
         // Whatever changes in it: a message waiting to go leaves the
         // composer, and may come back.
         let typed = cx.observe(&view, |this, _, cx| this.note_unsent(cx));
-        if view.read(cx).is_listed() && view.read(cx).visible_root(cx).is_some() {
+        if view.read(cx).has_row() && view.read(cx).visible_root(cx).is_some() {
             let live = view.read(cx).live();
             self.sidebar
                 .update(cx, |sidebar, cx| sidebar.set_live(live, cx));
@@ -4881,6 +4835,7 @@ impl RhoApp {
             view,
             let_go: None,
             put_off: false,
+            asked_bot: None,
             last_shown: 0,
             _subscriptions: [subscription, typed],
         })

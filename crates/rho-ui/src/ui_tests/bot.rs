@@ -91,6 +91,15 @@ fn open_chat(name: &'static str) -> (Harness, SessionId) {
     (ui, id)
 }
 
+/// Waits for the session of the channel just opened, once Rho said which it
+/// is, with Settings gone.
+fn wait_for_channel(ui: &mut Harness) {
+    ui.wait_until("the channel", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    ui.wait_for_session("its session", |session| !session.is_replaying());
+}
+
 fn show_details(ui: &mut Harness) {
     ui.click("session-menu");
     click_menu_item(ui, "Show details");
@@ -241,9 +250,7 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.click("bot-channel-open-c-agents");
     // Settings fades out.
     ui.settle();
-    ui.wait_until("the bot's session", |window, _, _| {
-        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
-    });
+    wait_for_channel(&mut ui);
     let id = ui.session().id().clone();
     let row = SharedString::from(format!("session-local-{id}"));
     ui.act(|window, _| assert!(window.try_find(row.clone()).is_none()));
@@ -369,9 +376,7 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
     });
     ui.click("bot-channel-open-c-agents");
     ui.settle();
-    ui.wait_until("the bot's session", |window, _, _| {
-        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
-    });
+    wait_for_channel(&mut ui);
     let pages = [
         ((390., 844.), "phone"),
         ((410., 149.), "strip"),
@@ -472,10 +477,7 @@ fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
     let mut ui = open_bot("bot-lost", &["c-agents"]);
     ui.click("bot-channel-open-c-agents");
     ui.settle();
-    ui.wait_until("the bot's session", |window, _, _| {
-        is_visible(window, "title-bot")
-    });
-    ui.wait_for_session("it", |session| !session.is_replaying());
+    wait_for_channel(&mut ui);
     assert!(is_whole(&mut ui, "open-in-discord"));
     ui.fake().crash();
     ui.wait_until("the crash", |window, _, _| {
@@ -494,9 +496,7 @@ fn channels_that_ask_are_listed_in_a_chat_not_opened_yet() {
     let mut asks = |open: &'static str| {
         ui.click(open);
         ui.settle();
-        ui.wait_until("the channel's session", |window, _, _| {
-            window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
-        });
+        wait_for_channel(&mut ui);
         let id = ui.session().id().clone();
         ui.click("session-local-s1");
         ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
@@ -609,9 +609,7 @@ fn a_turn_from_discord_shows_what_was_read_and_posted() {
     let mut ui = open_bot("bot-turn", &["c-agents"]);
     ui.click("bot-channel-open-c-agents");
     ui.settle();
-    ui.wait_until("the bot's session", |window, _, _| {
-        is_visible(window, "title-bot")
-    });
+    wait_for_channel(&mut ui);
     let id = ui.session().id().clone();
     let read = [
         ("matt", "it went missing", false),
@@ -1397,9 +1395,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
     ui.click("bot-channel-open-c-agents");
     // Settings fades out.
     ui.settle();
-    ui.wait_until("the channel's session", |window, _, _| {
-        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
-    });
+    wait_for_channel(&mut ui);
     open_memory(&mut ui);
     ui.toggle_pane("toggle-right-panel");
     // Another of its chats writes there meanwhile.
@@ -1414,6 +1410,7 @@ fn every_chat_of_the_bot_shows_its_one_memory() {
     ui.wait_until("the chat", |window, _, _| {
         window.try_find("title-bot").is_none()
     });
+    ui.wait_for_session("its session", |session| !session.is_replaying());
     open_memory(&mut ui);
 }
 
