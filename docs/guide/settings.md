@@ -17,6 +17,10 @@ While both compaction percentages are **Automatic**, they follow the context win
 
 A model setting lists the models that machine's Rho can run with its sign-ins, and the list follows each sign-in and sign-out. If Rho can't list them, the page says why and shows the model without a picker.
 
+## Work requests in Discord
+
+By default, Rho asks before starting a session or messaging the designated lead. Turning off **Require approval for work requests** skips only that first question for people who **Can start work** with that bot in that channel. The same project restrictions and operation approvals apply. New sessions run in Supervised mode. An existing lead keeps its own mode.
+
 ## Experimental
 
 **Settings → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.

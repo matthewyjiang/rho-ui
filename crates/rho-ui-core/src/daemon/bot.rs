@@ -46,6 +46,13 @@ pub enum BotChannelChange {
         /// Its level from now on.
         level: BotLevel,
     },
+    /// Whether starting work needs the owner's approval.
+    WorkApproval {
+        /// The preference and link shown when the owner clicked.
+        revision: String,
+        /// Ask before starting a session or messaging the designated lead.
+        required: bool,
+    },
     /// Whether the bot may read a folder for the channel.
     CanRead {
         /// The linked machine the folder is on, unless it is the bot's own.
@@ -271,6 +278,20 @@ impl BotClient {
                 let params = target!(self, BotChannelLevelParams::new(channel, account, level));
                 client
                     .request::<methods::BotChannelSetLevel>(&params)
+                    .await?
+            }
+            BotChannelChange::WorkApproval { revision, required } => {
+                let id = self.id.clone().ok_or_else(|| {
+                    DaemonError::Refused("Choose a bot to change work approval.".into())
+                })?;
+                let params = rho_protocol::BotChannelWorkApprovalParams::new(
+                    id,
+                    channel.to_owned(),
+                    revision,
+                    required,
+                );
+                client
+                    .request::<methods::BotChannelSetWorkApproval>(&params)
                     .await?
             }
             BotChannelChange::CanRead {

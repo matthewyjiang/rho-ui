@@ -563,6 +563,10 @@ impl Bots {
         })
     }
 
+    pub(crate) fn pending(&self, key: &BotKey, channel: &str, change: &BotChannelChange) -> bool {
+        self.asked_of(key, channel).any(|asked| asked == change)
+    }
+
     fn asked_of<'a>(
         &'a self,
         key: &BotKey,
@@ -680,7 +684,7 @@ impl Bots {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        if self.asked_of(key, channel).any(|asked| *asked == change) {
+        if self.pending(key, channel, &change) {
             return;
         }
         let failed = failed.into();
