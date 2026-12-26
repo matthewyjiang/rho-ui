@@ -732,6 +732,13 @@ fn bot_activity_above_the_end() {
     assert_eq!(ui.bounds_of("post-16"), post);
 }
 
+fn reconnect_chat(ui: &mut Harness, id: &SessionId) {
+    let attached = ui.fake().attaches(id.as_str());
+    ui.fake().fall_behind(id);
+    ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+}
+
 /// Dots end with the post, not the turn. Only a new live delivery moves,
 /// never an update to an old reply or one restored from history.
 #[test]
@@ -751,15 +758,9 @@ fn bot_activity() {
         .stream(&id, StreamPart::Post(Status::Pending, None));
     ui.wait_for_label("live-line", "Typing");
     ui.shot("typing");
-    let attached = ui.fake().attaches(id.as_str());
-    ui.fake().fall_behind(&id);
-    ui.wait_for_daemon("mid-post reattach", |fake| {
-        fake.attaches(id.as_str()) > attached
-    });
-    ui.wait_for_session("still posting", |session| {
-        !session.is_replaying() && session.running_turn().is_some()
-    });
+    reconnect_chat(&mut ui, &id);
     ui.settle();
+    assert!(ui.session().running_turn().is_some());
     assert_eq!(ui.label("live-line").as_deref(), Some("Typing"));
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Running, None));
@@ -795,10 +796,7 @@ fn bot_activity() {
     ui.wait_until("remounted", |w, _, _| is_visible(w, "post-3"));
     ui.shot("remount");
     assert_eq!(ui.bounds_of("post-3"), end);
-    let attached = ui.fake().attaches(id.as_str());
-    ui.fake().fall_behind(&id);
-    ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
-    ui.wait_for_session("caught up", |session| !session.is_replaying());
+    reconnect_chat(&mut ui, &id);
     ui.shot("reconnect");
     assert_eq!(ui.bounds_of("post-3"), end);
     ui = ui.reopen_on(
