@@ -210,6 +210,10 @@ impl SessionView {
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
+        if self.in_channel() {
+            self.cancel_upload(window, cx);
+            return;
+        }
         let Some(Outgoing::Upload(upload)) = &mut self.outgoing else {
             return;
         };

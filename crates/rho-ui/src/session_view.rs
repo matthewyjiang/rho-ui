@@ -139,7 +139,7 @@ use crate::{
     },
     bot::{BotSession, Bots, Seat},
     bot_face::face,
-    composer::{self, Composer, ComposerMode, ComposerState, FooterFit, McpLink},
+    composer::{self, Composer, ComposerMode, ComposerState, McpLink},
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
@@ -168,7 +168,7 @@ use crate::{
     sidebar::{origin_tag, SidebarView},
     sign_in::SignInSlot,
     surface_view::{Carries, SurfaceEvent, SurfacePanel, Surfaces, Unkept},
-    title_bar::{whole_on_hover, TitleBar, TitleFit},
+    title_bar::{TitleBar, TitleFit},
     transcript::{
         find::Direction, latest_handoff, ActionHandler, Chat, Feed, Handlers, HandoffRetry,
         ItemContent, Linked, LinkedPr, ModelLabels, MoveHandler, ReplyText, RetryHandler,
@@ -1169,6 +1169,13 @@ impl SessionView {
             details: session.details,
         });
         self.bot.session = session;
+        if self.in_channel() {
+            self.command_refresh.cancel_send();
+            self.dismiss_quote(cx);
+            if self.on_message(window, cx) {
+                window.focus(self.focus.quiet(), cx);
+            }
+        }
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_chat(chat, entries, cx);
         self.sync_kind(window, cx);
@@ -1647,7 +1654,11 @@ impl SessionView {
     }
 
     pub(crate) fn composer_focus_handle(&self, cx: &App) -> FocusHandle {
-        self.composer.focus_handle(cx)
+        if self.has_composer() {
+            self.composer.focus_handle(cx)
+        } else {
+            self.view_focus_handle()
+        }
     }
 
     /// Whether what the user types goes in the message
@@ -1658,10 +1669,10 @@ impl SessionView {
 
     /// Where the keyboard goes when the session is shown, or what had it is
     /// done: its composer, or where a first letter goes on to it
-    /// ([`ViewFocus::for_message`]), or for a subagent's that takes no
-    /// messages, which has none, the view.
+    /// ([`ViewFocus::for_message`]), or the view itself when there
+    /// is no composer.
     pub(crate) fn focus_target(&self, window: &Window, cx: &App) -> FocusHandle {
-        if self.takes_messages() {
+        if self.has_composer() {
             self.focus.for_message(window, cx)
         } else {
             self.focus.quiet().clone()
@@ -1669,7 +1680,16 @@ impl SessionView {
     }
 
     pub(crate) fn has_prompt(&self) -> bool {
-        self.takes_messages() && self.composer_mode().takes_input()
+        self.has_composer() && self.composer_mode().takes_input()
+    }
+
+    fn in_channel(&self) -> bool {
+        self.bot_session()
+            .is_some_and(|bot| matches!(bot.seat, Seat::Channel { .. }))
+    }
+
+    fn has_composer(&self) -> bool {
+        !self.in_channel() && self.takes_messages()
     }
 
     /// Whether a turn runs.
@@ -1698,14 +1718,6 @@ impl SessionView {
         }
     }
 
-    /// Why a session of a bot's takes no more messages, if it doesn't. A
-    /// turn that still runs can be stopped first.
-    fn over(&self) -> Option<&'static str> {
-        let seat = self.bot.session.as_ref().map(|session| &session.seat);
-        let over = matches!(seat, Some(Seat::Channel { over: true, .. })) && !self.is_busy();
-        over.then_some("This session is over")
-    }
-
     /// What the composer offers: `send` takes nothing unless it is Send or
     /// Stop.
     fn composer_mode(&self) -> ComposerMode {
@@ -1714,9 +1726,6 @@ impl SessionView {
         }
         if self.failed_to_attach() {
             return ComposerMode::Closed("Couldn't open this session");
-        }
-        if let Some(why) = self.over() {
-            return ComposerMode::Closed(why);
         }
         match self.link {
             Link::Lost => return ComposerMode::Unconnected("Disconnected from Rho"),
@@ -2210,6 +2219,9 @@ impl SessionView {
     /// Moves the keyboard to the composer, for a message the user asked to
     /// have there: now, not once it is, when they may have moved on.
     fn focus_composer(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.in_channel() {
+            return;
+        }
         secret_over(cx);
         self.composer
             .update(cx, |composer, cx| composer.focus_end(window, cx));
@@ -2522,7 +2534,7 @@ impl SessionView {
             Link::Reconnecting | Link::Waiting(_) => true,
             Link::Lost | Link::Refused(_) => return,
         };
-        if !self.composer.read(cx).can_send(cx) {
+        if self.in_channel() || !self.composer.read(cx).can_send(cx) {
             return;
         }
         if self.waiting(cx).is_some() {
@@ -2604,7 +2616,9 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.link != Link::Following || !self.session.state().is_busy() {
+        if self.in_channel() {
+            self.give_back(prompt, window, cx);
+        } else if self.link != Link::Following || !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {
             self.steer(prompt, window, cx);
@@ -2661,6 +2675,10 @@ impl SessionView {
     /// again (see [`Outgoing::Waiting`]), as one sent while a settings
     /// change waits does; one the daemon refused goes back in the composer.
     fn send_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.in_channel() {
+            self.give_back_unsent(message, window, cx);
+            return;
+        }
         // No connection follows the session now, or the one that did
         // stalled: it goes once one follows it again. Its turn runs on the
         // settings the user picked: it goes once they are answered.
@@ -2931,11 +2949,7 @@ impl SessionView {
             return;
         }
         if let Some(prompt) = self.session.take_due() {
-            if self.over().is_some() {
-                self.give_back(prompt, window, cx);
-            } else {
-                self.submit(prompt, window, cx);
-            }
+            self.submit(prompt, window, cx);
         }
     }
 
@@ -4039,8 +4053,6 @@ impl SessionView {
                     .child(self.render_subagent_status(cx)),
             );
         }
-        let send_view = cx.entity().downgrade();
-        let stop_view = send_view.clone();
         wrap(
             inner
                 .children(self.render_error(cx))
@@ -4076,63 +4088,64 @@ impl SessionView {
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!matches!(shape, Shape::Alone), |this| {
-                    this.child(
-                        Composer::new(
-                            &self.composer,
-                            self.composer_mode(),
-                            move |window, cx| {
-                                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
-                            },
-                            move |window, cx| {
-                                let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
-                            },
-                        )
-                        .trailing(SessionSettings::render_panel_button(
-                            &self.settings,
-                            window,
-                            cx,
-                        ))
-                        .status(self.mcp.clone())
-                        .usage(Some(self.usage_ring(cx)))
-                        .refused(
-                            self.over()
-                                .map(Into::into)
-                                .or_else(|| self.send_refusal(cx)),
-                        )
-                        .suggestion(self.suggestion())
-                        .on_machine(&self.cwd.machine)
-                        .leading(self.leading())
-                        .when(self.shows_request(cx), Composer::under_request),
-                    )
+                    this.child(self.render_message_bar(window, cx))
                 }),
         )
     }
 
-    /// What the composer has before its other controls: the mode, or the
-    /// channel the bot answers in, where what it may do goes by who asks.
-    fn leading(&self) -> impl FnOnce(FooterFit, &Window, &App) -> AnyElement + 'static {
-        let settings = self.settings.clone();
-        let seat = self
-            .bot
-            .session
-            .as_ref()
-            .map(|session| session.seat.clone());
-        move |fit, window, cx| match seat {
-            Some(Seat::Channel { name, .. }) => h_flex()
-                .min_w_0()
-                .gap(space::PART)
-                .text_sm()
-                .child(Icon::new(Lucide::Hash).small().flex_shrink_0())
-                .child(whole_on_hover(
-                    div().id("composer-channel"),
-                    match name {
-                        Some(name) => format!("Answers in {name}").into(),
-                        None => "Answers on Discord".into(),
-                    },
-                ))
-                .into_any_element(),
-            _ => SessionSettings::render_mode(&settings, fit, window, cx).into_any_element(),
+    fn render_message_bar(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let send_view = cx.entity().downgrade();
+        let stop_view = send_view.clone();
+        let stop = move |window: &mut Window, cx: &mut App| {
+            let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
+        };
+        if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
+            let mode = self.composer_mode();
+            return h_flex()
+                .justify_center()
+                .gap(space::SIBLING)
+                .when(*over, |row| row.child("This session is over"))
+                .when_some(url.clone(), |row, url| {
+                    row.child(
+                        Button::new("open-in-discord")
+                            .outline()
+                            .icon(Lucide::ExternalLink)
+                            .label("Open in Discord")
+                            .on_click(move |_, _, cx| {
+                                crate::desktop::hand(
+                                    crate::desktop::Handed::Page(url.to_string()),
+                                    cx,
+                                );
+                            }),
+                    )
+                })
+                .when(mode.stops(), |row| {
+                    row.child(Composer::stop_button(mode, stop))
+                })
+                .into_any_element();
         }
+        let settings = self.settings.clone();
+        Composer::new(
+            &self.composer,
+            self.composer_mode(),
+            move |window, cx| {
+                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
+            },
+            stop,
+        )
+        .trailing(SessionSettings::render_panel_button(
+            &self.settings,
+            window,
+            cx,
+        ))
+        .status(self.mcp.clone())
+        .usage(Some(self.usage_ring(cx)))
+        .refused(self.send_refusal(cx))
+        .suggestion(self.suggestion())
+        .on_machine(&self.cwd.machine)
+        .leading(move |fit, window, cx| SessionSettings::render_mode(&settings, fit, window, cx))
+        .when(self.shows_request(cx), Composer::under_request)
+        .into_any_element()
     }
 
     /// The failed request's error, if one failed outside a turn, which

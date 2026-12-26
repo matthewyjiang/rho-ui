@@ -238,7 +238,8 @@ impl SessionView {
     /// How to go on from the failed turn, while the session could take a
     /// message for it.
     fn recovery(&self) -> Option<Recovery<'_>> {
-        let ready = self.holds()
+        let ready = !self.in_channel()
+            && self.holds()
             && self.link == Link::Following
             && matches!(self.loading, Loading::Ready)
             && !self.is_busy();

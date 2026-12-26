@@ -1208,7 +1208,7 @@ impl ComposerMode {
     }
 
     /// Whether a turn runs, which Stop ends.
-    fn stops(self) -> bool {
+    pub(crate) fn stops(self) -> bool {
         matches!(self, ComposerMode::Stop | ComposerMode::Stopping)
     }
 
@@ -1372,7 +1372,14 @@ impl Composer {
             return self.render_send(cx);
         }
         let on_stop = Rc::clone(&self.on_stop);
-        let stopping = self.mode == ComposerMode::Stopping;
+        Self::stop_button(self.mode, move |window, cx| on_stop(window, cx))
+    }
+
+    pub(crate) fn stop_button(
+        mode: ComposerMode,
+        on_stop: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Button {
+        let stopping = mode == ComposerMode::Stopping;
         let label = if stopping { "Stopping…" } else { "Stop" };
         Button::new("composer-stop")
             .danger()
@@ -1985,8 +1992,7 @@ impl RenderOnce for Composer {
 
 /// The footer's leading `controls`, which take the room left in its row of
 /// `width`, unless the text is `inline` there. Never narrower than they are, up
-/// to their share of the row, which only a channel's long name takes: the
-/// trailing ones give way instead.
+/// to their share of the row: the trailing ones give way instead.
 fn lead<E>(controls: Option<AnyElement>, inline: Option<&E>, width: Pixels) -> impl IntoElement {
     let share = if inline.is_some() { 3. } else { 2. };
     h_flex()
