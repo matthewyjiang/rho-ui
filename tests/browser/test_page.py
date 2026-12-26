@@ -304,7 +304,7 @@ def test_a_held_tab_takes_the_suggestion_and_stays(page, daemon):
 
 
 @on_a_phone
-def test_use_takes_the_suggestion_with_a_phones_keyboard_down(page, daemon):
+def test_a_tap_takes_the_suggestion_with_a_phones_keyboard_down(page, daemon):
     open_session_on_a_phone(page)
     daemon.suggest(json.dumps("run the tests"))
     page.tap("composer-suggestion")

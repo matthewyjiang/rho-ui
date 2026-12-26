@@ -164,6 +164,10 @@ fn message_extensions(
 /// fit the transcript's measure.
 pub(crate) const IMAGE_HEIGHT: f32 = 10.;
 
+/// Give Discord one forge request deadline before the single retry. A
+/// missing picture and a temporary outage both arrive as failed fetches.
+pub(crate) const AVATAR_RETRY: Duration = Duration::from_secs(60);
+
 /// A code block's padding above its code. Kit puts [`code_actions`] in the
 /// top corner, 8px down; its copy button is 20px tall, its icon 12px to 24px
 /// down. This starts the code's letters about 4px under the icon, so the
@@ -521,6 +525,7 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     chat: Option<Chat>,
+    avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
     /// The machines whose sessions open here; see [`Self::set_reached`].
@@ -589,6 +594,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             chat: None,
+            avatars: Rc::new(chat::Avatars::new(&cwd.machine, workspaces)),
             bots: Vec::new(),
             reached: Vec::new(),
         }

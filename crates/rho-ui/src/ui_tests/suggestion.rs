@@ -1,6 +1,8 @@
 //! The session's suggested next message in the empty composer.
 
-use super::{history::tap, panel_focus::composer_focused, *};
+use gpui_kit::{point, MouseButton};
+
+use super::{history::tap_at, panel_focus::composer_focused, *};
 use crate::{keys::AsPage, window_fit::on_phone::OnPhone};
 
 const SHORT: &str = "run the whole suite, then commit it";
@@ -68,6 +70,50 @@ fn tab_takes_the_suggestion_once() {
     assert_eq!(ui.fake().prompts(id.as_str()), sent, "nothing is sent");
 }
 
+/// The key sits right after the suggestion's last letter, or after the "…"
+/// of a long one, at any UI scale, and only it takes a click: beside it, the
+/// click is the text box's.
+#[test]
+fn the_key_follows_the_text() {
+    let mut ui = Harness::start("suggestion-key", Script::default());
+    replied(&mut ui);
+    for percent in [100, 150] {
+        set_ui_scale(&mut ui, percent);
+        suggest(&mut ui, SHORT);
+        let key = ui.bounds_of(TAKE);
+        let y = key.center().y;
+        for x in [key.left() - px(30.), key.right() + px(30.)] {
+            ui.act(Window::blur);
+            ui.act(|window, cx| {
+                window.pointer_move(point(x, y), None, cx);
+                window.pointer_down(point(x, y), MouseButton::Left, cx);
+                window.pointer_up(point(x, y), MouseButton::Left, cx);
+            });
+            assert_eq!(ui.composer_text(), "", "{percent}%");
+            assert!(composer_focused(&mut ui), "{percent}%");
+        }
+
+        ui.click(TAKE);
+        assert_eq!(ui.composer_text(), SHORT);
+        ui.frame();
+        let app = ui.app.clone();
+        let end = ui.cx.update(|cx| {
+            let view = app.read(cx).active_session().expect("a session is open");
+            view.read(cx).composer_text_end(SHORT.len(), cx)
+        });
+        let end = end.expect("the text is drawn");
+        let gap = (key.left() - end.left()) * 100. / f32::from(percent);
+        assert!(gap >= px(7.) && gap <= px(9.5), "{percent}%: {gap:?}");
+        assert!((y - end.center().y).abs() <= px(1.), "{percent}%");
+        ui.act(|window, cx| window.press("secondary-z", cx));
+
+        suggest(&mut ui, LONG);
+        let (long, row) = (ui.bounds_of(TAKE), ui.bounds_of("composer"));
+        assert_eq!(long.size, key.size, "{percent}%");
+        assert!(long.right() < row.right() && long.left() > key.left());
+    }
+}
+
 /// The box shows a suggestion only while it is empty, and only its own
 /// session's, until a turn starts.
 #[test]
@@ -108,10 +154,10 @@ fn a_suggestion_gives_way() {
     assert_eq!(ui.session().suggestion(), None);
 }
 
-/// On a phone, Use puts the suggestion in the box and leaves the keyboard
-/// down, and a finger that lands just beside it takes it too.
+/// On a phone, the arrow puts the suggestion in the box and leaves the
+/// keyboard down, and a finger that lands just below it does too.
 #[test]
-fn use_takes_the_suggestion_on_a_phone() {
+fn a_tap_takes_the_suggestion_on_a_phone() {
     let _phone = OnPhone::new();
     let mut ui = Harness::start("suggestion-phone", Script::default());
     ui.wait_until("the page", |window, _, _| {
@@ -123,26 +169,40 @@ fn use_takes_the_suggestion_on_a_phone() {
     ui.wait_until("the session, open to change", |window, _, _| {
         is_usable(window, "config-panel")
     });
-    scale_window(&mut ui, 100, (390., 844.));
-    let height = ui.bounds_of("composer").size.height;
-    for (text, name) in [(SHORT, "short"), (LONG, "long")] {
-        suggest(&mut ui, text);
-        assert_eq!(ui.bounds_of("composer").size.height, height, "{name}");
-        shots(&mut ui, name);
-        let reach = ui.bounds_of("composer-suggestion-reach");
-        let send = ui.bounds_of("composer-send");
-        assert!(reach.bottom() <= send.top(), "{reach:?} over {send:?}");
-        let reach = reach.size;
-        assert!(
-            reach.width >= px(44.) && reach.height >= px(44.),
-            "{reach:?}"
-        );
-        tap(&mut ui, &"composer-suggestion-reach".into());
-        assert_eq!(ui.composer_text(), text);
-        assert!(!composer_focused(&mut ui), "the keyboard stays down");
-        shots(&mut ui, &format!("{name}-used"));
-        ui.focus_composer();
-        ui.act(|window, cx| window.press("secondary-z", cx));
-        ui.act(Window::blur);
+    // Upright, and what the keyboard leaves of one on its side, where the text
+    // shares the row of the buttons.
+    for (page, size) in [("", (390., 844.)), ("strip-", (667., 149.))] {
+        scale_window(&mut ui, 100, size);
+        let height = ui.bounds_of("composer").size.height;
+        for (text, name) in [(SHORT, "short"), (LONG, "long")] {
+            let name = format!("{page}{name}");
+            suggest(&mut ui, text);
+            assert_eq!(ui.bounds_of("composer").size.height, height, "{name}");
+            shots(&mut ui, &name);
+            let key = ui.bounds_of(TAKE);
+            let reach = ui.bounds_of("composer-suggestion-reach");
+            ui.act(|window, _| {
+                let row = window.within("composer").find("input-state").bounds();
+                assert!(
+                    reach.left() >= row.left() && reach.right() <= row.right(),
+                    "{name}: {reach:?} leaves {row:?} for the buttons beside it"
+                );
+            });
+            if page.is_empty() {
+                let send = ui.bounds_of("composer-send");
+                assert!(reach.bottom() <= send.top(), "{reach:?} over {send:?}");
+            }
+            assert!(
+                reach.size.width >= px(44.) && reach.size.height >= px(44.),
+                "{reach:?}"
+            );
+            tap_at(&mut ui, point(key.center().x, reach.bottom() - px(1.)));
+            assert_eq!(ui.composer_text(), text);
+            assert!(!composer_focused(&mut ui), "the keyboard stays down");
+            shots(&mut ui, &format!("{name}-used"));
+            ui.focus_composer();
+            ui.act(|window, cx| window.press("secondary-z", cx));
+            ui.act(Window::blur);
+        }
     }
 }
