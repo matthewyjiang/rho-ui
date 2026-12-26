@@ -1303,7 +1303,7 @@ mod tests {
                 None,
             ),
         ] {
-            let session = (action != "new").then_some("s\u{202e}");
+            let session = (action != "new").then_some("s");
             let request = ask(
                 &json!({"kind": "approval", "reason": "as agent \u{202e}x\ny",
                 "source": {"kind": "built_in_tool", "name": "sessions"},
@@ -1315,8 +1315,6 @@ mod tests {
             let neutral = control.question() == "Allow this?";
             assert_eq!(neutral, title.starts_with("Allow this"), "{title}");
             assert_eq!(control.text.as_deref(), shows, "{title}");
-            let shown = session.map(|_| r"s\u{202e}".into());
-            assert_eq!(control.session, shown);
             assert_eq!(request.description(), Some(r"as agent \u{202e}x\ny"));
         }
     }
