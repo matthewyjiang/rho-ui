@@ -256,6 +256,7 @@ pub(crate) struct InputCard {
     /// For an answer half typed.
     _waits: Waits,
     shape: Shape,
+    has_composer: bool,
     /// What the header of [`Shape::Alone`] names.
     mode: Option<PermissionMode>,
     _subscriptions: Vec<Subscription>,
@@ -372,6 +373,7 @@ impl InputCard {
             held: false,
             _waits: waits_while(cx, Self::is_typed_in),
             shape: Shape::default(),
+            has_composer: true,
             mode: None,
             _subscriptions: subscriptions,
             tick: None,
@@ -464,7 +466,13 @@ impl InputCard {
 
     /// Gives the card its shape and the session's mode, for the view that is
     /// drawing it.
-    pub(crate) fn show_as(&mut self, shape: Shape, mode: Option<PermissionMode>) {
+    pub(crate) fn show_as(
+        &mut self,
+        shape: Shape,
+        mode: Option<PermissionMode>,
+        has_composer: bool,
+    ) {
+        self.has_composer = has_composer;
         self.take_shape(shape);
         self.mode = mode;
     }
@@ -913,6 +921,7 @@ impl InputCard {
                 // A finger's size is more than the header's: it lies over its
                 // edges and the gap to its words, and leaves what is asked its
                 // room.
+                Shape::Alone if !self.has_composer => header,
                 Shape::Alone => header.child(
                     h_flex()
                         .flex_shrink_0()

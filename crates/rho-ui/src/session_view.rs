@@ -4006,8 +4006,10 @@ impl SessionView {
         let opens = self.focus.is_idle(window, cx)
             || card.read(cx).contains_focus(window, cx)
             || (self.find.as_ref()).is_some_and(|bar| bar.is_focused(window, cx));
-        let shape = if self.in_channel() || !window_fit::is_low(window) {
+        let shape = if !window_fit::is_low(window) {
             Shape::Whole
+        } else if self.in_channel() {
+            Shape::Alone
         } else if self.composer.focus_handle(cx).is_focused(window) {
             Shape::Folded
         } else if opens {
@@ -4019,7 +4021,7 @@ impl SessionView {
             }
         };
         let mode = self.settings.read(cx).shown_mode();
-        card.update(cx, |card, _| card.show_as(shape, mode));
+        card.update(cx, |card, _| card.show_as(shape, mode, !self.in_channel()));
         shape
     }
 
@@ -4033,6 +4035,7 @@ impl SessionView {
     /// running work.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let shape = self.shape_card(window, cx);
+        let alone = matches!(shape, Shape::Alone);
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -4068,7 +4071,9 @@ impl SessionView {
         }
         wrap(
             inner
-                .children(self.render_error(cx))
+                .when(!alone || !self.in_channel(), |bar| {
+                    bar.children(self.render_error(cx))
+                })
                 .children(self.render_history_notice(cx))
                 .children(self.sign_in_card(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
@@ -4100,7 +4105,7 @@ impl SessionView {
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
-                .when(!matches!(shape, Shape::Alone), |this| {
+                .when(!alone || self.in_channel(), |this| {
                     this.child(self.render_message_bar(window, cx))
                 }),
         )

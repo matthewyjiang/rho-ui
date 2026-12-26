@@ -292,6 +292,10 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     });
     scale_window(&mut ui, 100, (390., 220.));
     assert!(is_whole(&mut ui, "composer-stop"));
+    ui.act(|window, _| {
+        assert!(is_visible(window, "input-card-body"));
+        assert!(window.try_find("questions-toggle").is_none());
+    });
     ui.click("composer-stop");
     ui.wait_for_session("the stopped turn", |session| !session.state().is_busy());
     scale_window(&mut ui, 100, (1200., 800.));
