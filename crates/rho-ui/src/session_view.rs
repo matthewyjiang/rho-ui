@@ -81,7 +81,7 @@ mod waiting;
 
 use std::{
     cell::RefCell,
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -1209,35 +1209,45 @@ impl SessionView {
         }
     }
 
-    /// A qualified id uses the *sending* machine's link name, not this app's.
-    /// A row it heard of can outlive the link. Never pick between namesakes.
-    pub(crate) fn session_target(&self, id: &SessionId, cx: &App) -> Option<SessionKey> {
+    /// Resolve a batch of links in the sending machine's namespace. Its
+    /// records of the children identify them even after it reuses a name.
+    pub(crate) fn session_targets<'a>(
+        &'a self,
+        cx: &'a App,
+    ) -> impl Fn(&SessionId) -> Option<SessionKey> + 'a {
         let from = &self.cwd.machine;
-        let Some((name, session)) = id.as_str().rsplit_once(':') else {
-            return Some(SessionKey::new(from.clone(), id.clone()));
-        };
-        let list = self.session_list.as_ref()?.0.read(cx).list();
-        let links = self.machines.read(cx).live_links(from);
-        let linked = links
-            .iter()
-            .filter(|link| link.name == name)
-            .map(|link| list.machine_of(&link.machine));
-        let heard = list
-            .rows()
-            .filter(|row| {
-                row.id.id.as_str() == session
-                    && row.parent_id().is_some_and(|p| p.machine == *from)
-                    && row
-                        .heard
-                        .as_ref()
-                        .is_some_and(|heard| heard.machine.as_ref() == name)
-            })
-            .map(|row| row.id.machine.clone());
-        let mut machines = heard.chain(linked);
-        let machine = machines.next()?;
-        machines
-            .all(|other| other == machine)
-            .then(|| SessionKey::new(machine, session.into()))
+        let remote = std::cell::LazyCell::new(move || {
+            let list = self.session_list.as_ref()?.0.read(cx).list();
+            let mut heard = HashMap::new();
+            for row in list.rows() {
+                let Some(child) = &row.heard else { continue };
+                if row
+                    .parent_id()
+                    .is_some_and(|parent| parent.machine == *from)
+                {
+                    heard
+                        .entry((child.machine.as_ref(), row.id.id.as_str()))
+                        .and_modify(|target| *target = None)
+                        .or_insert(Some(&row.id));
+                }
+            }
+            Some((list, heard, self.machines.read(cx).live_links(from)))
+        });
+        move |id| {
+            let Some((name, session)) = id.as_str().rsplit_once(':') else {
+                return Some(SessionKey::new(from.clone(), id.clone()));
+            };
+            let (list, heard, links) = remote.as_ref()?;
+            if let Some(target) = heard.get(&(name, session)) {
+                return target.cloned();
+            }
+            let mut named = links.iter().filter(|link| link.name == name);
+            let link = named.next()?;
+            named
+                .next()
+                .is_none()
+                .then(|| SessionKey::new(list.machine_of(&link.machine), session.into()))
+        }
     }
 
     /// Tells the transcript what the sessions its steps and children's
@@ -1251,7 +1261,7 @@ impl SessionView {
         let sidebar = sidebar.read(cx);
         let prs = self.prs.as_ref().map(|(prs, _)| prs.read(cx));
         // Each once: a lead prompts and waits on the same worker many times.
-        let mut senders = std::collections::HashMap::new();
+        let mut senders = HashMap::new();
         let named: HashSet<&SessionId> = self
             .session
             .entries()
@@ -1277,31 +1287,34 @@ impl SessionView {
             })
             .collect();
         let here = self.key();
-        let sessions = named
-            .into_iter()
-            .filter_map(|id| {
-                let key = self.session_target(id, cx)?;
-                let row = sidebar.row(&key)?;
-                let child = row
-                    .parent
-                    .as_ref()
-                    .filter(|parent| parent.id == here)
-                    .map(|parent| parent.child.clone());
-                let pr = prs
-                    .and_then(|prs| prs.mark(&key))
-                    .as_ref()
-                    .map(LinkedPr::of);
-                let linked = Linked {
-                    title: row.title.as_ref().map(SharedString::from),
-                    status: row.status(),
-                    listed: true,
-                    runtime: row.runtime,
-                    child,
-                    pr,
-                };
-                Some((id.clone(), linked))
-            })
-            .collect();
+        let sessions = {
+            let resolve = self.session_targets(cx);
+            named
+                .into_iter()
+                .filter_map(|id| {
+                    let key = resolve(id)?;
+                    let row = sidebar.row(&key)?;
+                    let child = row
+                        .parent
+                        .as_ref()
+                        .filter(|parent| parent.id == here)
+                        .map(|parent| parent.child.clone());
+                    let pr = prs
+                        .and_then(|prs| prs.mark(&key))
+                        .as_ref()
+                        .map(LinkedPr::of);
+                    let linked = Linked {
+                        title: row.title.as_ref().map(SharedString::from),
+                        status: row.status(),
+                        listed: true,
+                        runtime: row.runtime,
+                        child,
+                        pr,
+                    };
+                    Some((id.clone(), linked))
+                })
+                .collect()
+        };
         if self
             .transcript
             .set_sessions(sessions, senders, self.session.entries(), cx)

@@ -4640,7 +4640,7 @@ impl RhoApp {
                 }
                 SessionEvent::Back => this.go_back(window, cx),
                 SessionEvent::GoToSession(id) => {
-                    let id = view.read(cx).session_target(id, cx);
+                    let id = view.read(cx).session_targets(cx)(id);
                     this.go_to_session(id.as_ref(), window, cx);
                 }
                 SessionEvent::GoToSessionOn(on, id) => {
