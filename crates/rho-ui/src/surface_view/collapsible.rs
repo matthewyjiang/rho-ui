@@ -328,7 +328,6 @@ impl SurfacePanel {
             return div()
                 .w_full()
                 .on_prepaint(move |bounds, window, cx| {
-                    let scroll = scroll.clone();
                     window.defer(cx, move |window, _| {
                         let mut offset = scroll.offset();
                         offset.y += scroll.bounds().top() - bounds.top();

@@ -88,7 +88,8 @@ fn text(id: &str, text: &str) -> Value {
 }
 
 /// The components of a section `id` that waits or not, with one button.
-fn asks_for(id: &str, waits: bool) -> [Value; 4] {
+fn asks_for(id: &str, waiting: &[&str]) -> [Value; 4] {
+    let waits = waiting.contains(&id);
     [
         json!({"id":id,"component":"Collapsible","@catalogId":RHO_CATALOG,"title":id,
             "actions":[format!("{id}_ok")],"content":format!("{id}_body"),"waits":waits}),
@@ -100,7 +101,7 @@ fn asks_for(id: &str, waits: bool) -> [Value; 4] {
 }
 
 /// The surface "board", of `components`.
-fn surface(components: Vec<Value>) -> Vec<Value> {
+fn surface(components: &[Value]) -> Vec<Value> {
     vec![json!({"version":"1.0","createSurface":{"surfaceId":"board",
         "catalogId":BASIC_CATALOG,"components":components}})]
 }
@@ -109,10 +110,10 @@ fn surface(components: Vec<Value>) -> Vec<Value> {
 fn tall() -> Vec<Value> {
     let ids: Vec<String> = (0..60).map(|n| format!("item{n}")).collect();
     let mut components = vec![json!({"id":"root","component":"Column","children":ids})];
-    for (n, id) in ids.iter().enumerate() {
-        components.extend(asks_for(id, n == 0));
+    for id in &ids {
+        components.extend(asks_for(id, &["item0"]));
     }
-    surface(components)
+    surface(&components)
 }
 
 /// Lets a glide to a part end: it is found, then glides.
@@ -187,9 +188,9 @@ fn a_part_waits_again_if_its_answer_fails() {
         ("needs-you-stale", REFUSED_EVENT, false),
     ] {
         let mut components = vec![json!({"id":"root","component":"Column","children":["ask"]})];
-        components.extend(asks_for("ask", true));
+        components.extend(asks_for("ask", &["ask"]));
         components[3]["action"]["event"]["name"] = event.into();
-        let mut ui = between_replies(name, &surface(components));
+        let mut ui = between_replies(name, &surface(&components));
         ui.click(BUTTON);
         land(&mut ui);
         let answer = section("ask_ok");
@@ -212,9 +213,9 @@ fn the_button_does_not_flicker_as_a_part_scrolls_past() {
     let mut ui = between_replies(
         "needs-you-edge",
         &surface(
-            std::iter::once(json!({"id":"root","component":"Column","children":["ask"]}))
-                .chain(asks_for("ask", true))
-                .collect(),
+            &std::iter::once(json!({"id":"root","component":"Column","children":["ask"]}))
+                .chain(asks_for("ask", &["ask"]))
+                .collect::<Vec<_>>(),
         ),
     );
     let height = ui.bounds_of("transcript").size.height;
@@ -254,17 +255,10 @@ fn hidden() -> Vec<Value> {
         text("before", &prose("Earlier decisions", 14)),
         text("opens", "More"),
     ];
-    for (id, waits) in [
-        ("plain", true),
-        ("beside", false),
-        ("inner", true),
-        ("next", false),
-        ("aside", false),
-        ("asked", true),
-    ] {
-        components.extend(asks_for(id, waits));
+    for id in ["plain", "beside", "inner", "next", "aside", "asked"] {
+        components.extend(asks_for(id, &["plain", "inner", "asked"]));
     }
-    surface(components)
+    surface(&components)
 }
 
 /// A press goes to the next waiting part in the board's order. It opens the
@@ -312,10 +306,10 @@ fn a_press_brings_out_the_next_part_alone() {
 fn a_press_brings_out_a_row_of_a_long_list() {
     let ids: Vec<String> = (0..30).map(|n| format!("item{n}")).collect();
     let mut components = vec![json!({"id":"root","component":"List","children":ids})];
-    for (n, id) in ids.iter().enumerate() {
-        components.extend(asks_for(id, n == 25));
+    for id in &ids {
+        components.extend(asks_for(id, &["item25"]));
     }
-    let mut ui = between_replies("needs-you-list", &surface(components));
+    let mut ui = between_replies("needs-you-list", &surface(&components));
     let field = element_id("board", Part::Search(&Target::new("root")));
     let mut press_after = |typed: &str| {
         for _ in 0..40 {
@@ -352,8 +346,8 @@ fn a_press_brings_out_a_row_of_a_long_list() {
 fn the_keyboard_goes_from_part_to_part() {
     let ids = ["one", "two"];
     let mut components = vec![json!({"id":"root","component":"Column","children":ids})];
-    components.extend(ids.iter().flat_map(|id| asks_for(id, true)));
-    let mut ui = between_replies("needs-you-keys", &surface(components));
+    components.extend(ids.iter().flat_map(|id| asks_for(id, &ids)));
+    let mut ui = between_replies("needs-you-keys", &surface(&components));
     ui.focus_composer();
     shortcut(&mut ui);
     assert_eq!(ids.map(|id| is_open(&mut ui, id)), [true, false]);
