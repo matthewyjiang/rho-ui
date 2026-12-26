@@ -401,40 +401,52 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
 /// while the channel has no usable Discord destination.
 #[test]
 fn a_late_channel_never_sends_the_draft() {
-    let mut ui = open_bot("bot-late-draft", &["c-agents"]);
-    close_dialogs(&mut ui);
-    ui.click("session-local-s1");
-    ui.wait_for_session("the session", |session| {
-        session.id().as_str() == "s1" && !session.is_replaying()
-    });
-    ui.fake().hold(Answers::Configures);
-    ui.click("config-panel");
-    ui.click("config-reasoning-high");
-    ui.wait_for_daemon("the settings change", |fake| {
-        fake.waiting(Answers::Configures) == 1
-    });
-    ui.send("waiting");
-    ui.type_in("test");
-    edit(ui.fake(), |bot| {
-        let channel = &mut bot.channels[0];
-        channel.session = Some(SessionId::from("s1").into());
-        channel.server.id.clear();
-    });
-    ui.wait_until("the bot's session", |window, _, _| {
-        is_visible(window, "title-bot")
-    });
-    ui.act(|window, cx| {
-        assert!(window.try_find("composer").is_none());
-        assert!(window.try_find("open-in-discord").is_none());
-        window.press("enter", cx);
-    });
-    ui.fake().release(Answers::Configures);
-    ui.wait_for_label(
-        "session-error",
-        "Message not sent. Write in Discord instead.",
-    );
-    assert_eq!(ui.composer_text(), "waiting\n\ntest");
-    assert_eq!(ui.fake().prompts("s1"), 0);
+    for (name, wait, sent) in [
+        ("bot-late-draft", Answers::Configures, 0),
+        ("bot-late-held", Answers::PromptAnswers, 1),
+    ] {
+        let mut ui = open_bot(name, &["c-agents"]);
+        close_dialogs(&mut ui);
+        ui.click("session-local-s1");
+        ui.wait_for_session("the session", |session| {
+            session.id().as_str() == "s1" && !session.is_replaying()
+        });
+        ui.fake().hold(wait);
+        if matches!(wait, Answers::Configures) {
+            ui.click("config-panel");
+            ui.click("config-reasoning-high");
+            ui.wait_for_daemon("the settings change", |fake| {
+                fake.waiting(Answers::Configures) == 1
+            });
+            ui.send("waiting");
+        } else {
+            ui.send("report");
+            ui.wait_for_daemon("the first prompt", |fake| fake.prompts("s1") == 1);
+            ui.type_in("waiting");
+            ui.act(|window, cx| window.press("enter", cx));
+            assert!(ui.session().held().is_some());
+        }
+        ui.type_in("test");
+        edit(ui.fake(), |bot| {
+            let channel = &mut bot.channels[0];
+            channel.session = Some(SessionId::from("s1").into());
+            channel.server.id.clear();
+        });
+        ui.wait_until("the bot's session", |window, _, _| {
+            is_visible(window, "title-bot")
+        });
+        ui.act(|window, cx| {
+            assert!(window.try_find("composer").is_none());
+            assert!(window.try_find("open-in-discord").is_none());
+            window.press("enter", cx);
+        });
+        ui.fake().release(wait);
+        ui.wait_until("the unsent message warning", |window, _, _| {
+            is_visible(window, "session-error")
+        });
+        assert_eq!(ui.composer_text(), "waiting\n\ntest");
+        assert_eq!(ui.fake().prompts("s1"), sent);
+    }
 }
 
 /// A channel's session stays the bot's while its machine is away.

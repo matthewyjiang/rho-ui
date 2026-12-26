@@ -211,6 +211,7 @@ impl SessionView {
         cx: &mut Context<'_, Self>,
     ) {
         if self.in_channel() {
+            self.error = Some(super::CHANNEL_NOT_SENT.to_owned());
             self.cancel_upload(window, cx);
             return;
         }

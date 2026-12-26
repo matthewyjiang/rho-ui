@@ -186,6 +186,8 @@ use crate::{
 /// How often what counts whole seconds redraws.
 const TICK: Duration = Duration::from_secs(1);
 
+const CHANNEL_NOT_SENT: &str = "Message not sent. Write in Discord instead.";
+
 /// What the app needs to hear from a session.
 pub(crate) enum SessionEvent {
     /// What the sidebar shows of it changed; see [`SessionView::live`].
@@ -2616,9 +2618,7 @@ impl SessionView {
     /// turn runs, as a steer for it or once it ends. With the link down it
     /// goes as a prompt, which waits for the link as a steer can't.
     fn send_next(&mut self, prompt: Prompt, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.in_channel() {
-            self.give_back(prompt, window, cx);
-        } else if self.link != Link::Following || !self.session.state().is_busy() {
+        if self.in_channel() || self.link != Link::Following || !self.session.state().is_busy() {
             self.submit(prompt, window, cx);
         } else if self.can_steer(&prompt) {
             self.steer(prompt, window, cx);
@@ -2670,21 +2670,29 @@ impl SessionView {
         }
     }
 
+    fn return_channel_message(
+        &mut self,
+        message: Unsent,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let why = if message.unanswered {
+            "Couldn't confirm whether the message was sent. Check Discord before trying again."
+        } else {
+            CHANNEL_NOT_SENT
+        };
+        self.error = Some(why.to_owned());
+        self.give_back_unsent(message, window, cx);
+        self.after_change(window, cx);
+    }
+
     /// Tries `message`. A try that reached
     /// a daemon that was stopping, or a connection that ended, waits to go
     /// again (see [`Outgoing::Waiting`]), as one sent while a settings
     /// change waits does; one the daemon refused goes back in the composer.
     fn send_prompt(&mut self, message: Unsent, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.in_channel() {
-            let why = if message.unanswered {
-                "Couldn't confirm whether the message was sent. Check Discord before trying again."
-            } else {
-                "Message not sent. Write in Discord instead."
-            };
-            self.error = Some(why.to_owned());
-            self.give_back_unsent(message, window, cx);
-            self.after_change(window, cx);
-            return;
+            return self.return_channel_message(message, window, cx);
         }
         // No connection follows the session now, or the one that did
         // stalled: it goes once one follows it again. Its turn runs on the
