@@ -452,7 +452,7 @@ fn a_late_channel_never_sends_the_draft() {
         ui.wait_until("the unsent message warning", |window, _, _| {
             is_visible(window, "session-error")
         });
-        ui.act(|window, _| assert!(is_visible(window, "channel-draft")));
+        ui.wait_for_label("channel-draft", "waiting\n\ntest");
         ui.click("copy-channel-draft");
         let copied = ui
             .cx

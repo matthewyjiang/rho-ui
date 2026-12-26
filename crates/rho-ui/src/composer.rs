@@ -1427,7 +1427,10 @@ impl Composer {
     pub(crate) fn read_only(&self, actions: Div, cx: &App) -> AnyElement {
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
-        let draft = with_quotes(state.quotes.iter().map(|quote| quote.text.as_str()), &text);
+        let draft = SharedString::from(with_quotes(
+            state.quotes.iter().map(|quote| quote.text.as_str()),
+            &text,
+        ));
         v_flex()
             .gap(space::PART)
             .children(self.render_refusal(cx))
@@ -1436,12 +1439,11 @@ impl Composer {
                     v_flex()
                         .id("channel-draft")
                         .test_support()
-                        .gap(space::PART)
+                        .aria_label(draft.clone())
                         .text_sm()
                         .max_h(rems(8.))
                         .overflow_y_scroll()
-                        .children(self.render_quotes(cx))
-                        .when(!text.is_empty(), |preview| preview.child(text)),
+                        .child(draft.clone()),
                 )
             })
             .when_some(self.render_attachments(None, cx), |bar, files| {
@@ -1454,6 +1456,20 @@ impl Composer {
             })
             .child(
                 actions
+                    .when(!state.quotes.is_empty(), |row| {
+                        let composer = self.state.clone();
+                        row.child(
+                            Button::new("remove-channel-quotes")
+                                .ghost()
+                                .label("Remove quotes")
+                                .on_click(move |_, _, cx| {
+                                    composer.update(cx, |state, cx| {
+                                        state.quotes.clear();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
                     .when(!draft.is_empty(), |row| {
                         row.child(
                             Clipboard::new("copy-channel-draft")
