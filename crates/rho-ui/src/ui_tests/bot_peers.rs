@@ -98,18 +98,18 @@ fn a_pending_level_never_moves_to_the_surviving_bot() {
     ui.wait_until("both channels", |window, _, _| {
         is_usable(window, "bot-channel-fold-c-agents-local-fake-2")
     });
-    ui.click("bot-channel-fold-c-agents-local-fake-1");
     ui.click("bot-channel-fold-c-agents-local-fake-2");
-    let one = "bot-level-c-agents-u-john-local-fake-1";
-    let two = "bot-level-c-agents-u-john-local-fake-2";
-    ui.wait_until("both levels", |window, _, _| {
-        is_usable(window, one) && is_usable(window, two)
-    });
     ui.click("bot-channel-add-folder-c-agents-local-fake-2");
     bot::pick(&mut ui, "/w/shop");
     ui.wait_until("only the second bot can read it", |window, _, _| {
         is_visible(window, "bot-folder-/w/shop-local-fake-2")
             && window.try_find("bot-folder-/w/shop-local-fake-1").is_none()
+    });
+    ui.click("bot-channel-fold-c-agents-local-fake-1");
+    let one = "bot-level-c-agents-u-john-local-fake-1";
+    let two = "bot-level-c-agents-u-john-local-fake-2";
+    ui.wait_until("both levels", |window, _, _| {
+        is_usable(window, one) && is_usable(window, two)
     });
     let before = ui.label(one);
     local.hold(Answers::BotCalls);
@@ -136,6 +136,7 @@ fn a_channel_needs_one_matching_session_owner() {
     let open = "bot-channel-open-c-agents-local-fake-2";
     ui.wait_until("both bots", |window, _, _| is_usable(window, open));
     ui.click(open);
+    ui.settle();
     ui.wait_until("Finch answers", |window, _, _| {
         is_visible(window, "title-bot") && is_usable(window, "open-in-discord")
     });
@@ -151,8 +152,10 @@ fn a_channel_needs_one_matching_session_owner() {
         ui.session().id().as_str()
     );
     let id = ui.session().id().clone();
-    ui.click("session-local-s1");
-    ui.wait_for_session("another session", |session| session.id().as_str() == "s1");
+    ui.click("bot-local:fake-1");
+    ui.wait_for_session("the other bot", |session| {
+        *session.id() != id && !session.is_replaying()
+    });
     local.pose(
         id.as_str(),
         rho_ui_core::fake_daemon::Pose::Approval("cargo test"),
