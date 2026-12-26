@@ -12,7 +12,7 @@ use gpui_kit::{
 use rho_ui_core::session_list::Activity;
 
 use super::SessionView;
-use crate::live::{Doing, Now, State};
+use crate::live::{BotActivity, Doing, Now, State};
 use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
@@ -116,10 +116,10 @@ impl SessionView {
         let now = match self.activity() {
             _ if entries.is_empty() || !self.follows_turn() => None,
             Activity::Working(_) | Activity::Queued(_) => Some(match self.bot_session() {
-                Some(bot) => Now::Bot {
+                Some(bot) => Now::Bot(BotActivity {
                     face: bot.face,
                     typing: self.transcript.typing(entries),
-                },
+                }),
                 None => self.session.delay().map_or_else(
                     || Now::Working(Doing::of(self.transcript.running(entries))),
                     Now::Held,

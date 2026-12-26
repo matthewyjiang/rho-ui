@@ -123,14 +123,17 @@ impl Doing {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BotActivity {
+    pub(crate) face: BotFace,
+    pub(crate) typing: bool,
+}
+
 /// What the live line says of a running turn. One whose question stands over
 /// the composer has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Now {
-    Bot {
-        face: BotFace,
-        typing: bool,
-    },
+    Bot(BotActivity),
     Working(Doing),
     /// Something holds the turn up.
     Held(Delay),
@@ -488,31 +491,32 @@ fn delay_text(delay: Delay) -> String {
     }
 }
 
-fn bot_line(of: BotFace, typing: bool, cx: &App) -> AnyElement {
+fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
     let color = cx.theme().muted_foreground;
     let line = h_flex()
         .id("live-line")
         .test_support()
-        .aria_label(if typing { "Typing" } else { "Working" })
+        .aria_label(if bot.typing { "Typing" } else { "Working" })
         .h(LINE)
         .w_full()
         .gap(space::SIBLING);
+    let still = cx.reduce_motion();
     let draw = move |line: gpui_kit::Div, phase: f32| {
         let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
         line.child(
             div()
                 .relative()
                 .top(rems(-0.1875 * pulse(0.)))
-                .child(face(of, bot_face::BESIDE)),
+                .child(face(bot.face, bot_face::BESIDE)),
         )
-        .when(typing, |line| {
+        .when(bot.typing, |line| {
             line.child(
                 h_flex()
                     .id("bot-typing")
                     .test_support()
                     .gap(space::PART)
                     .children([0., 0.15, 0.3].map(|offset| {
-                        let lit = if phase < 0. {
+                        let lit = if still {
                             1.
                         } else {
                             0.35 + 0.65 * pulse(offset)
@@ -526,9 +530,9 @@ fn bot_line(of: BotFace, typing: bool, cx: &App) -> AnyElement {
             )
         })
     };
-    if cx.reduce_motion() {
+    if still {
         return line
-            .child(draw(h_flex().gap(space::SIBLING), -1.))
+            .child(draw(h_flex().gap(space::SIBLING), 0.))
             .into_any_element();
     }
     line.child(
@@ -547,7 +551,7 @@ fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let waits = || still(Lucide::Hourglass, theme.muted_foreground);
     let (icon, text) = match now {
-        Now::Bot { face, typing } => return bot_line(face, typing, cx),
+        Now::Bot(bot) => return bot_line(bot, cx),
         Now::Working(doing) => (ring(theme.foreground), doing.text()),
         Now::Held(delay) => (waits(), delay_text(delay).into()),
         Now::Asking => (waits(), "Waiting for an answer".into()),
