@@ -107,7 +107,7 @@ impl RenderOnce for Sender {
             };
             match window.use_asset::<Picture>(&picture, cx) {
                 Some(Loaded::Image(image)) => return avatar.src(crate::decoded::source(&image)),
-                Some(Loaded::Retry(at)) if cx.background_executor().now() >= at => {
+                Some(Loaded::Retry(at)) if !pending && cx.background_executor().now() >= at => {
                     cx.remove_asset::<Picture>(&picture);
                     window.use_asset::<Picture>(&picture, cx);
                     pending = true;
