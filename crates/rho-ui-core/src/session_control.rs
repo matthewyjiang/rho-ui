@@ -6,7 +6,7 @@ use rho_protocol::{Operation, SessionControlAction};
 
 use crate::{
     daemon::SessionId,
-    visible::{visible, visible_line},
+    visible::{visible, visible_path},
 };
 
 /// An approval to start, prompt, steer, stop or answer another session.
@@ -45,14 +45,10 @@ impl SessionControl {
         else {
             return None;
         };
-        let folder = match workspace.to_str() {
-            Some(path) => visible_line(path).into(),
-            None => workspace.clone(),
-        };
         Some(Self {
             action: *action,
             session: session.clone().map(SessionId::from),
-            folder,
+            folder: visible_path(workspace),
             text: text.as_deref().map(visible),
         })
     }
