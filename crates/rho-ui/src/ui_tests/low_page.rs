@@ -1,5 +1,5 @@
-//! A request that waits where a phone's own keyboard leaves room for it or
-//! for the message, not both.
+//! A request that waits and the message, where a phone's own keyboard leaves
+//! little room for them.
 
 use gpui_kit::{point, InputEvent as _, ScrollDelta, ScrollEvent};
 
@@ -13,6 +13,9 @@ use super::{
 use crate::{design::FINGER, keys::AsPage};
 
 const PAGE: (f32, f32) = (402., 731.);
+
+/// What a keyboard leaves of [`PAGE`].
+const TYPING: (f32, f32) = (402., 432.);
 
 /// What a keyboard leaves of a small phone on its side.
 const STRIP: (f32, f32) = (667., 149.);
@@ -203,6 +206,113 @@ fn assert_in_view(ui: &mut Harness, field: &'static str) {
         middle.top() <= at.top() && at.bottom() <= middle.bottom(),
         "{field} at {at:?} is out of {middle:?}"
     );
+}
+
+/// A long message takes half of the page at most. A request that comes while the
+/// user writes takes more of it, down to a third, so the command it asks about
+/// is in sight over all of its answers, and the message loses nothing.
+#[test]
+fn a_long_message_leaves_a_request_its_words() {
+    let message = "A message long enough to wrap in a narrow composer. ".repeat(12);
+    for page in [TYPING, (390., 432.)] {
+        let mut ui = start("phone-low-long");
+        ui.type_in(&message);
+        scale_window(&mut ui, 100, page);
+        assert_takes(&mut ui, "half", 2., 5.);
+
+        let id = active_key(&mut ui).id;
+        ui.fake().pose(id.as_str(), Pose::Approval("cargo test"));
+        ui.wait_until("the request", |window, _, _| {
+            is_visible(window, "approval-allow-once")
+        });
+        assert_takes(&mut ui, "third", 3., 2.);
+        ui.act(|window, cx| assert!(window.has_focused_input(cx), "the message has the keyboard"));
+        assert_eq!(ui.composer_text(), message);
+        assert_whole(
+            &mut ui,
+            &["input-header", "approval-allow-once", "approval-deny"],
+        );
+        let (command, middle) = (
+            ui.bounds_of("approval-subject"),
+            ui.bounds_of("input-card-body"),
+        );
+        let shown = middle.intersect(&command).size.height;
+        assert!(
+            shown >= px(20.) && command.top() >= middle.top(),
+            "{shown:?} of the command at {command:?} in {middle:?}"
+        );
+    }
+}
+
+/// Where the box has no room for what is added to the message, Attach counts it,
+/// and it goes with the message all the same.
+#[test]
+fn what_is_added_to_a_message_gives_way_in_a_low_page() {
+    let mut ui = start("phone-low-added");
+    for _ in 0..2 {
+        ui.paste(pasted_png(320, 180, RED));
+    }
+    ui.wait_until("the images", |window, _, _| {
+        composer_attachments(window).len() == 2
+    });
+    for (page, drawn) in [
+        (TYPING, true),
+        // A phone on its side, its keyboard away.
+        ((667., 320.), true),
+        ((320., 228.), false),
+        (STRIP, false),
+    ] {
+        scale_window(&mut ui, 100, page);
+        ui.settle();
+        ui.shot(&format!("{}x{}", page.0, page.1));
+        assert_whole(&mut ui, &["composer", "composer-send", "composer-attach"]);
+        ui.act(|window, _| {
+            assert_eq!(composer_attachments(window).len() == 2, drawn, "{page:?}");
+            let label = (window.find("composer-attach").label()).map(str::to_owned);
+            let counts = (label.as_deref()).is_some_and(|label| label.contains("2 added"));
+            assert_eq!(counts, !drawn, "{label:?} at {page:?}");
+        });
+        if drawn {
+            let (image, row) = (
+                ui.bounds_of("composer-attachment-1"),
+                ui.bounds_of("composer-added"),
+            );
+            assert_eq!(row.intersect(&image), image, "cut in {row:?} at {page:?}");
+        }
+        if page == TYPING {
+            let height = ui.bounds_of("composer").size.height;
+            assert!(height <= px(page.1 / 2.), "{height:?} with images");
+        }
+    }
+    ui.click("composer-send");
+    ui.wait_for_session("the images alone sent", |session| {
+        session.entries().iter().any(|entry| {
+            matches!(entry, Entry::User(sent) if sent.text().is_empty() && sent.attachments().len() == 2)
+        })
+    });
+}
+
+/// The message takes one part in `share` of the page at most, and shows `lines`
+/// of its text and its caret.
+#[track_caller]
+fn assert_takes(ui: &mut Harness, shot: &str, share: f32, lines: f32) {
+    ui.settle();
+    ui.shot(shot);
+    assert_whole(ui, &["composer", "composer-send"]);
+    let app = ui.app.clone();
+    ui.act(|window, cx| {
+        let height = window.find("composer").bounds().size.height;
+        let page = window.viewport_size().height;
+        assert!(height <= page / share, "{height:?} of {page:?} for {shot}");
+        let view = app.read(cx).active_session().expect("a session is open");
+        let (text, caret) = view.read(cx).composer_box(cx);
+        assert!(text.size.height >= px(20. * lines), "{text:?} for {shot}");
+        let caret = caret.expect("the caret is drawn");
+        assert!(
+            text.contains(&caret.origin) && text.contains(&caret.bottom_right()),
+            "the caret at {caret:?} is out of {text:?} for {shot}"
+        );
+    });
 }
 
 /// The composer keeps its room while one of its menus has the keyboard, also
