@@ -110,9 +110,6 @@ mod tests {
     #[test]
     fn only_discord_picture_paths_can_leave_the_app() {
         let hash = "0123456789abcdef0123456789abcdef";
-        let Some(epoch) = self.links.read(cx).epoch(cx) else {
-            return avatar;
-        };
         for url in [
             format!("https://cdn.discordapp.com@other.test/avatars/1/{hash}.png"),
             format!("https://cdn.discordapp.com/avatars/1/{hash}.png?token=secret"),
