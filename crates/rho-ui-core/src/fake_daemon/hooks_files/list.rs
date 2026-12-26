@@ -5,11 +5,11 @@ use std::path::{Path, PathBuf};
 
 use rho_protocol::{
     HookConfigEntry, HookContract, HookStatus, HookTools, HookWarning, HooksFile, HooksFileScope,
-    HooksFileStatus, HooksListResponse, HooksProjectTrust,
+    HooksFileStatus, HooksListResponse, HooksProjectTrust, MissingHook,
 };
 use serde_json::Value;
 
-use super::check::{self, event, strings};
+use super::check::{self, event, strings, Loads};
 use super::{FakeHooksFiles, Whose};
 use crate::fake_daemon::configured::{in_workspace, rho_home};
 use crate::hook_draft::timeout_millis;
@@ -24,6 +24,7 @@ struct Read {
     scope: HooksFileScope,
     status: HooksFileStatus,
     hooks: Vec<HookConfigEntry>,
+    missing: Vec<MissingHook>,
     /// A project's: whether the client trusts it, file or not.
     trust: Option<HooksProjectTrust>,
 }
@@ -36,27 +37,13 @@ impl FakeHooksFiles {
         workspace: Option<&Path>,
         client: HookTrust,
     ) -> HooksListResponse {
-        let mut files = vec![self.read(Whose::User, client)];
-        if let Some(workspace) = workspace {
-            files.push(self.read(Whose::Project(workspace), client));
-        }
-        // A file a session would load that doesn't stops every hook.
-        let broken = files.iter().find_map(|file| match &file.status {
-            HooksFileStatus::Invalid { .. } => Some(file.path.clone()),
-            _ => None,
-        });
-        if let Some(by) = broken {
-            for file in &mut files {
-                if file.status == HooksFileStatus::Loaded {
-                    file.status = HooksFileStatus::Disabled { by: by.clone() };
-                }
-            }
-        }
-        let files = files
+        let files = self
+            .read_all(workspace, client)
             .into_iter()
             .map(|file| {
                 let hooks = contracts(&file, workspace);
-                let listed = HooksFile::new(file.path, file.scope, file.status, hooks);
+                let listed = HooksFile::new(file.path, file.scope, file.status, hooks)
+                    .with_missing(file.missing);
                 match file.trust {
                     Some(trust) => listed.with_trust(trust),
                     None => listed,
@@ -64,6 +51,34 @@ impl FakeHooksFiles {
             })
             .collect();
         HooksListResponse::new(files)
+    }
+
+    /// What a session in `workspace`, trusting it as `client` says, runs
+    /// without.
+    pub(in crate::fake_daemon) fn missing(
+        &mut self,
+        workspace: &Path,
+        client: HookTrust,
+    ) -> Vec<MissingHook> {
+        self.read_all(Some(workspace), client)
+            .into_iter()
+            .flat_map(|file| match file.status {
+                HooksFileStatus::Invalid { error } => {
+                    vec![MissingHook::new(
+                        file.path, None, error, /*may_block*/ true,
+                    )]
+                }
+                _ => file.missing,
+            })
+            .collect()
+    }
+
+    fn read_all(&mut self, workspace: Option<&Path>, client: HookTrust) -> Vec<Read> {
+        let project = workspace.map(Whose::Project);
+        std::iter::once(Whose::User)
+            .chain(project)
+            .map(|whose| self.read(whose, client))
+            .collect()
     }
 
     fn read(&mut self, whose: Whose<'_>, client: HookTrust) -> Read {
@@ -80,24 +95,37 @@ impl FakeHooksFiles {
             ),
         };
         let trusted = trust != Some(HooksProjectTrust::Untrusted);
-        let parsed = text
-            .as_deref()
-            .map_or(Ok(Vec::new()), |text| check::loads(text, whose, programs));
-        let (status, hooks) = match (text, parsed) {
-            (None, _) => (HooksFileStatus::Absent, Vec::new()),
-            (Some(_), Ok(hooks)) if trusted => (HooksFileStatus::Loaded, hooks),
-            (Some(_), Ok(hooks)) => (HooksFileStatus::Untrusted { error: None }, hooks),
-            (Some(_), Err(error)) if trusted => (HooksFileStatus::Invalid { error }, Vec::new()),
+        let parsed = text.as_deref().map_or(Ok(Loads::default()), |text| {
+            check::loads(text, whose, programs)
+        });
+        let (status, Loads { hooks, wrong }) = match (text, parsed) {
+            (None, _) => (HooksFileStatus::Absent, Loads::default()),
+            (Some(_), Ok(loads)) if trusted => (HooksFileStatus::Loaded, loads),
+            (Some(_), Ok(mut loads)) => {
+                let error = std::mem::take(&mut loads.wrong)
+                    .into_iter()
+                    .next()
+                    .map(|it| it.error);
+                (HooksFileStatus::Untrusted { error }, loads)
+            }
+            (Some(_), Err(error)) if trusted => {
+                (HooksFileStatus::Invalid { error }, Loads::default())
+            }
             (Some(_), Err(error)) => (
                 HooksFileStatus::Untrusted { error: Some(error) },
-                Vec::new(),
+                Loads::default(),
             ),
         };
+        let missing = wrong
+            .into_iter()
+            .map(|it| MissingHook::new(path.clone(), Some(it.id), it.error, it.may_block))
+            .collect();
         Read {
             path,
             scope,
             status,
             hooks,
+            missing,
             trust,
         }
     }
@@ -111,7 +139,6 @@ fn contracts(file: &Read, workspace: Option<&Path>) -> Vec<HookContract> {
     };
     let status = |hook: &HookConfigEntry| match &file.status {
         HooksFileStatus::Untrusted { .. } => HookStatus::Untrusted,
-        HooksFileStatus::Disabled { .. } => HookStatus::Disabled,
         _ if hook.value.get("enabled") == Some(&Value::Bool(false)) => HookStatus::Off,
         _ => HookStatus::Active,
     };

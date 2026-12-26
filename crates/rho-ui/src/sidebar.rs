@@ -1061,6 +1061,13 @@ impl SidebarView {
         self.rebuild(cx);
     }
 
+    /// Session `id` waits for the person to open it
+    /// ([`SessionList::set_put_off`]).
+    pub(crate) fn put_off(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
+        self.list.set_put_off(id);
+        self.rebuild(cx);
+    }
+
     /// Drops a session that was deleted.
     pub(crate) fn remove(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         self.list.remove(id);

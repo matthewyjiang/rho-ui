@@ -230,6 +230,12 @@ impl SessionView {
         }
     }
 
+    /// Rho wouldn't attach the session while it is off screen: showing it
+    /// attaches again, so whoever wrote it goes on.
+    pub(crate) fn put_off(&mut self) {
+        self.pace = super::Pace::PutOff;
+    }
+
     /// The empty box's text in a subagent's session: who the message goes
     /// to.
     pub(super) fn follow_up_hint(&self) -> Option<SharedString> {

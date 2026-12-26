@@ -54,43 +54,87 @@ pub(super) fn entries(text: Option<&str>) -> Result<Vec<HookConfigEntry>, String
         .collect()
 }
 
-/// The hooks of `whose` file `text` as a session loads it: its schema
-/// `version`, which rho requires be 1, then its hooks. `Err` says why it
-/// wouldn't load.
-pub(super) fn loads(
-    text: &str,
-    whose: Whose<'_>,
-    programs: Programs,
-) -> Result<Vec<HookConfigEntry>, String> {
+/// What a session loads of a hooks file.
+#[derive(Default)]
+pub(super) struct Loads {
+    pub(super) hooks: Vec<HookConfigEntry>,
+    /// The entries it skips, with something wrong in each.
+    pub(super) wrong: Vec<Wrong>,
+}
+
+/// An entry of a hooks file that doesn't run.
+pub(super) struct Wrong {
+    pub(super) id: String,
+    /// What is wrong, naming the entry.
+    pub(super) error: String,
+    pub(super) may_block: bool,
+}
+
+/// `whose` file `text` as a session loads it: its schema `version`, which
+/// rho requires be 1, then its hooks, each by itself. `Err` says why none
+/// of it would load.
+pub(super) fn loads(text: &str, whose: Whose<'_>, programs: Programs) -> Result<Loads, String> {
     let root: toml::Value = toml::from_str(text).map_err(|error| error.message().to_owned())?;
     match root.get("version").and_then(toml::Value::as_integer) {
         Some(1) => {}
         Some(version) => return Err(format!("unsupported hooks schema version {version}")),
         None => return Err("missing field `version`".to_owned()),
     }
-    let hooks = entries(Some(text))?;
-    file(&hooks, whose, programs)?;
-    Ok(hooks)
+    let mut loads = Loads::default();
+    for hook in entries(Some(text))? {
+        match entry(&hook, &loads.hooks, whose, programs) {
+            Ok(()) => loads.hooks.push(hook),
+            Err(error) => loads.wrong.push(Wrong {
+                error,
+                may_block: may_block(&hook.value),
+                id: hook.id,
+            }),
+        }
+    }
+    Ok(loads)
 }
 
-/// Why `hooks` wouldn't load as `whose` file, if they wouldn't.
+/// Whether a wrong entry blocks tools, or may: one on an event nobody
+/// knows might.
+fn may_block(value: &Value) -> bool {
+    value.get("enabled") != Some(&Value::Bool(false))
+        && matches!(event(value), HookEvent::BeforeToolUse | HookEvent::Unknown)
+}
+
+/// Why rho wouldn't write `hooks` to `whose` file, if it wouldn't: it
+/// writes none with a wrong entry, but for one that `stays` as it was.
 pub(super) fn file(
     hooks: &[HookConfigEntry],
+    stays: impl Fn(&HookConfigEntry) -> bool,
     whose: Whose<'_>,
     programs: Programs,
 ) -> Result<(), String> {
-    for (ix, hook) in hooks.iter().enumerate() {
-        if hooks[..ix].iter().any(|it| it.id == hook.id) {
-            return Err(format!(
-                "hook '{}': field 'id': duplicate hook ID in this file",
-                hook.id
-            ));
-        }
-        if let Some((field, message)) = hook_error(hook, whose, programs) {
-            return Err(format!("hook '{}': field '{field}': {message}", hook.id));
-        }
+    (hooks.iter().enumerate())
+        .filter(|(_, hook)| !stays(hook))
+        .try_for_each(|(ix, hook)| entry(hook, &hooks[..ix], whose, programs))
+}
+
+/// What is wrong with `hook`, after the hooks `before` it, if anything.
+fn entry(
+    hook: &HookConfigEntry,
+    before: &[HookConfigEntry],
+    whose: Whose<'_>,
+    programs: Programs,
+) -> Result<(), String> {
+    let id = &hook.id;
+    if before.iter().any(|it| it.id == *id) {
+        return Err(format!(
+            "hook '{id}': field 'id': duplicate hook ID in this file"
+        ));
     }
-    Ok(())
+    let lacks = |key: &&str| hook.value.get(*key).is_none();
+    if let Some(key) = ["on", "command", "timeout"].into_iter().find(lacks) {
+        return Err(format!("hook '{id}': missing field `{key}`"));
+    }
+    match hook_error(hook, whose, programs) {
+        Some((field, message)) => Err(format!("hook '{id}': field '{field}': {message}")),
+        None => Ok(()),
+    }
 }
 
 /// The field of `hook` rho would refuse, and why.

@@ -228,7 +228,7 @@ fn cleartext_ok(url: &str, value: &Value) -> bool {
 }
 
 /// The workspace whose project's hooks file is invalid.
-pub const INVALID_HOOKS_WORKSPACE: &str = "/w/b";
+pub const INVALID_HOOKS_WORKSPACE: &str = "/w/broken-hooks";
 
 /// Whether the fake daemon serves `rho/mcp/list`, `rho/hooks/list` and
 /// `rho/plugins/*`.

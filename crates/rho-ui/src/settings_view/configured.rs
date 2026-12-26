@@ -60,6 +60,15 @@ pub(super) struct Spot {
     pub(super) workspace: Option<PathBuf>,
 }
 
+/// What Settings opens the hooks at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Reveal {
+    /// The switch that trusts projects' hooks.
+    Trust,
+    /// The row of the hooks file at this path.
+    File(PathBuf),
+}
+
 /// The top of a page of what a machine's rho reads, as MCP & hooks,
 /// Plugins and Agents each start: the machine and project pickers and
 /// Refresh, over the read the page shows.
@@ -127,10 +136,9 @@ pub(super) struct ConfiguredFields {
     /// catches up, and anew after a reconnect, so this follows it, with
     /// what redraws the page as it changes.
     session_mcp: Option<(Entity<McpStatus>, Subscription)>,
-    /// Whether Settings opened at the switch that trusts projects' hooks
-    /// and the page's read isn't in yet
-    /// ([`SettingsView::keep_hook_trust_revealed`]).
-    revealing_trust: bool,
+    /// The row Settings opened at, while the page's read isn't in yet
+    /// ([`SettingsView::keep_hooks_revealed`]).
+    revealing: Option<Reveal>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -171,7 +179,7 @@ impl ConfiguredFields {
             shown,
             picked: Vec::new(),
             session_mcp: None,
-            revealing_trust: false,
+            revealing: None,
         };
         fields.follow_mark(mark, cx);
         fields
@@ -219,31 +227,34 @@ impl SettingsView {
         Spot { machine, workspace }
     }
 
-    /// Shows the switch that trusts projects' hooks.
-    pub(super) fn reveal_hook_trust(&mut self, cx: &mut Context<'_, Self>) {
-        self.configured.revealing_trust = true;
+    /// Shows `what` of the hooks.
+    pub(super) fn reveal_hooks(&mut self, what: Reveal, cx: &mut Context<'_, Self>) {
+        self.configured.revealing = Some(what);
         self.show_page();
+        // The page has the switch before its read, and a file's row not.
         self.panel
             .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
     }
 
-    /// Shows the switch again once the page's read is in, whose MCP servers
+    /// Shows that row again once the page's read is in, whose MCP servers
     /// push it down, unless the user went to a page other than `page_ix`,
     /// this one, or typed a search meanwhile, which showing it would clear.
-    pub(super) fn keep_hook_trust_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
+    pub(super) fn keep_hooks_revealed(&mut self, page_ix: usize, cx: &mut Context<'_, Self>) {
         let Spot { machine, workspace } = self.configured_target(cx);
         let read = self.configured.configured.read(cx);
-        if !self.configured.revealing_trust
-            || read.asking(&machine)
-            || read.reading_in(&machine, workspace.as_deref()).is_none()
-        {
+        let row = match &self.configured.revealing {
+            None => return,
+            Some(Reveal::Trust) => hooks::trust::ROW.into(),
+            Some(Reveal::File(path)) => hooks::file_row(path),
+        };
+        if read.asking(&machine) || read.reading_in(&machine, workspace.as_deref()).is_none() {
             return;
         }
-        self.configured.revealing_trust = false;
+        self.configured.revealing = None;
         let panel = self.panel.read(cx);
         if panel.selected_index().page_ix == page_ix && panel.query(cx).is_empty() {
             self.panel
-                .update(cx, |panel, cx| panel.reveal_item(hooks::trust::ROW, cx));
+                .update(cx, |panel, cx| panel.reveal_item(row, cx));
         }
     }
 

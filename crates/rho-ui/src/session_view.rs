@@ -130,6 +130,7 @@ use self::quote::QuoteOffer;
 use self::side_chat::{side_question, Discarding};
 use self::subagent::{Subagent, Writer};
 use self::waiting::SendRefusal;
+use crate::configured::Configured;
 use crate::{
     added_dirs::{AddedDirs, DirsAccess},
     auths::Auths,
@@ -444,6 +445,9 @@ enum Pace {
     CaughtUp,
     /// The app let the session go, off screen, and hasn't followed it again.
     LetGo,
+    /// Rho wouldn't open the session again off screen: showing it attaches,
+    /// and whoever wrote it goes on ([`SessionView::put_off`]).
+    PutOff,
     /// It follows the session again after it may have missed some, and
     /// hasn't caught up yet; see [`SessionEvent::CaughtUp`].
     Behind,
@@ -607,8 +611,7 @@ pub(crate) struct SessionView {
     /// The session's MCP servers, once it is loaded, for the mark in the
     /// composer's footer; a subagent's session, with no composer, has none.
     mcp: Option<Entity<McpStatus>>,
-    /// The notice that the project's hooks are off; none for a side chat's
-    /// or a subagent's session.
+    /// The notice that hooks of the session don't run.
     hooks_notice: Option<hooks_notice::HooksNotice>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
@@ -1011,10 +1014,9 @@ impl SessionView {
     }
 
     /// Names `Default` for the sessions it starts after the model rho's
-    /// config names on the session's machine, as `rho_settings` keeps it, and
-    /// says whether the project's hooks are off, as it says too.
+    /// config names on the session's machine, as `rho_settings` keeps it.
     pub(crate) fn with_rho_settings(
-        mut self,
+        self,
         rho_settings: &Entity<RhoSettings>,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
@@ -1023,13 +1025,25 @@ impl SessionView {
         self.settings.update(cx, |settings, cx| {
             settings.follow_config(rho_settings, machine, window, cx);
         });
+        self
+    }
+
+    /// Says over the composer when hooks of the session don't run
+    /// ([`hooks_notice`]), as `configured`'s files are fixed too.
+    pub(crate) fn with_hooks(
+        mut self,
+        rho_settings: &Entity<RhoSettings>,
+        configured: &Entity<Configured>,
+        cx: &mut Context<'_, Self>,
+    ) -> Self {
         self.hooks_notice = Some(hooks_notice::HooksNotice::new(
             rho_settings.clone(),
+            configured,
             self.session.id(),
             cx,
         ));
         if matches!(self.loading, Loading::Ready) {
-            self.read_skipped_hooks(cx);
+            self.read_hooks(cx);
         }
         self
     }
@@ -1856,6 +1870,11 @@ impl SessionView {
                     self.transcript.flush(self.session.entries(), cx);
                 }
                 // Ready once the replay has caught up; see `after_change`.
+                let named_by = if attached.says_missing_hooks() {
+                    hooks_notice::NamedBy::LatestAnswer
+                } else {
+                    hooks_notice::NamedBy::Earlier
+                };
                 if let Continuity::Replaced { shown, kept } = self.session.attached(attached) {
                     self.replaced(shown, kept);
                 } else if matches!(self.loading, Loading::Ready) {
@@ -1869,7 +1888,7 @@ impl SessionView {
                 self.history_attached(cx);
                 self.transcript.reattached();
                 self.attachments += 1;
-                self.read_skipped_hooks(cx);
+                self.hooks_attached(named_by, cx);
                 self.give_back_dropped_steers(window, cx);
             }
             // The connection ends next; the next one follows the session
@@ -1916,7 +1935,8 @@ impl SessionView {
     ) -> Option<Follow> {
         self.transcript.stop_videos(cx);
         // The panel reads as the session shows again, unless it can't yet.
-        let let_go = std::mem::replace(&mut self.pace, Pace::CaughtUp) == Pace::LetGo;
+        let pace = std::mem::replace(&mut self.pace, Pace::CaughtUp);
+        let let_go = matches!(pace, Pace::LetGo | Pace::PutOff);
         let shown_again = let_go && self.link == Link::Following;
         let follows_turn = self.follows_turn();
         self.link = Link::Following;
@@ -2410,7 +2430,7 @@ impl SessionView {
                     && !self.live.read(cx).is_in_sight();
                 self.history_stale(cx);
                 // Rho refuses the read while a turn runs.
-                self.read_skipped_hooks(cx);
+                self.read_hooks(cx);
                 // A sign-out elsewhere fails the next turn: read whether
                 // the model's profile is still signed in.
                 if matches!(
@@ -4036,8 +4056,8 @@ impl SessionView {
     }
 
     /// Errors, approvals and the composer, under the transcript. A
-    /// subagent's session shows only how its run failed and its own
-    /// running work.
+    /// subagent's session shows only how its run failed, its own running
+    /// work and the hooks it lacks.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let shape = self.shape_card(window, cx);
         let alone = matches!(shape, Shape::Alone);
@@ -4075,6 +4095,7 @@ impl SessionView {
                     .children(self.render_error(cx))
                     .children(self.render_kept())
                     .children(self.render_background(cx))
+                    .children(self.render_hooks_notice(cx))
                     .child(self.render_subagent_status(cx)),
             );
         }

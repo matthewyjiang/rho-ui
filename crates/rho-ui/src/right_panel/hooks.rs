@@ -21,8 +21,8 @@ use gpui_kit::component::{
     tag::Tag, v_flex, ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
 };
 use gpui_kit::{
-    div, rems, AnyElement, App, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Task, Window,
+    div, rems, AnyElement, App, Context, Entity, EventEmitter, FontWeight, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window,
 };
 use rho_ui_core::{
     presentation, Daemon, HookActivityRecord, HookContract, HookEvent, HookOutcome, HookStatus,
@@ -72,6 +72,9 @@ pub(super) enum Why {
     CatchUp,
 }
 
+/// The session was asked to load its hooks again, and answered.
+pub(super) struct Reloaded;
+
 /// Where the latest reload of the session's hooks is.
 enum Reloading {
     /// None since the last read from outside.
@@ -99,6 +102,8 @@ pub(super) struct HooksSurface {
     /// The reload under way.
     reload_task: Task<()>,
 }
+
+impl EventEmitter<Reloaded> for HooksSurface {}
 
 impl HooksSurface {
     pub(super) fn new(
@@ -171,6 +176,7 @@ impl HooksSurface {
                     this.read_again(cx);
                 }
                 this.reloading = Reloading::Answered(answer);
+                cx.emit(Reloaded);
                 cx.notify();
             });
         });
@@ -329,11 +335,11 @@ impl HooksSurface {
                 Alert::error(
                     "hooks-invalid-alert",
                     format!(
-                        "{}. The session keeps the hooks it loaded before.",
+                        "{}. The session keeps the hooks it runs.",
                         file.error.trim_end_matches('.')
                     ),
                 )
-                .title(format!("Can't load {}", tilde(&file.path, home)))
+                .title(format!("Can't reload {}", tilde(&file.path, home)))
                 .small(),
             )
         });

@@ -216,7 +216,7 @@ fn share_a_box_until_the_working_opens(ui: &mut Harness, cards: &[SharedString; 
 
 /// Sends "subagent" in a new session, which starts one and ends its turn
 /// while the subagent's run goes on. Returns the session's id.
-fn start_a_subagent(ui: &mut Harness) -> SessionId {
+pub(super) fn start_a_subagent(ui: &mut Harness) -> SessionId {
     ui.wait_until("saved sessions", |window, _, _| {
         is_visible(window, "session-local-s1")
     });
@@ -230,7 +230,7 @@ fn start_a_subagent(ui: &mut Harness) -> SessionId {
 
 /// Opens the subagent's session from the list above its parent's
 /// composer.
-fn open_the_subagent(ui: &mut Harness) {
+pub(super) fn open_the_subagent(ui: &mut Harness) {
     ui.click("background-0");
     ui.wait_for_session("the subagent's session", |session| {
         session.id().as_str() == "sub-1" && !session.is_replaying()
@@ -239,14 +239,14 @@ fn open_the_subagent(ui: &mut Harness) {
 
 /// Ends the subagent's run, and waits for the daemon to end the observe of
 /// its session, as it unloads it.
-fn end_its_run(ui: &mut Harness, parent: &SessionId) {
+pub(super) fn end_its_run(ui: &mut Harness, parent: &SessionId) {
     ui.fake().finish_subagent(parent);
     end_of_observe(ui);
 }
 
 /// Waits for the daemon to end the observe of the subagent's session on
 /// screen, as it unloads it.
-fn end_of_observe(ui: &mut Harness) {
+pub(super) fn end_of_observe(ui: &mut Harness) {
     let app = ui.app.clone();
     ui.wait_until("the end of the observe", |_, cx, _| {
         app.read(cx)
@@ -256,7 +256,7 @@ fn end_of_observe(ui: &mut Harness) {
 }
 
 /// Waits for the view to let the subagent's session go, and unloads it.
-fn unload(ui: &mut Harness) {
+pub(super) fn unload(ui: &mut Harness) {
     ui.wait_for_daemon("the session let go", |fake| fake.followers("sub-1") == 0);
     ui.fake().unload(&SessionId::from("sub-1"));
 }
@@ -380,7 +380,7 @@ fn a_prompted_subagent_nests_and_can_still_be_answered() {
 }
 
 /// Opens the subagent's session from its card in its parent's, on screen.
-fn open_from_card(ui: &mut Harness) {
+pub(super) fn open_from_card(ui: &mut Harness) {
     let open = card_of(ui, "sub-1", "-open").expect("its card");
     ui.click(Box::leak(open.to_string().into_boxed_str()));
     ui.wait_for_session("the subagent's session", |session| {

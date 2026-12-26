@@ -72,6 +72,7 @@ mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
 mod menus;
+mod missing_hooks;
 mod model_refresh;
 mod motion;
 mod no_project;
