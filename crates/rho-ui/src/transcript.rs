@@ -1674,7 +1674,7 @@ impl Transcript {
         } = place;
         let turn = self.timeline.turn_of(row);
         let ending = turn
-            .filter(|&turn| ends_row && self.timeline.turn_rows(turn).end == row + 1)
+            .filter(|&turn| ends_row && self.ending_row(turn, entries) == Some(row))
             .and_then(|turn| self.render_ending(turn, entries, cx))
             .map(|ending| div().pb_3().child(ending));
         // A surface stays usable after its turn: its row lies within the

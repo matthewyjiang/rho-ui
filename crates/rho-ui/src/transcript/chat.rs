@@ -679,7 +679,17 @@ impl Transcript {
         Message::new().content(MessageContent::new().flex_row().bubble(bubble))
     }
 
-    /// Under the last row of `turn`: that it failed, stopped or sent nothing.
+    /// The row of `turn` that how it ended stands under: its last, but for a
+    /// handoff after it, which that would seem to be about.
+    pub(super) fn ending_row(&self, turn: usize, entries: &[Entry]) -> Option<usize> {
+        let rows = self.timeline.rows();
+        self.timeline.turn_rows(turn).rev().find(
+            |&row| !matches!(rows[row], Row::Message(ix) if matches!(entries[ix], Entry::Handoff(_))),
+        )
+    }
+
+    /// Under [`Self::ending_row`] of `turn`: that it failed, stopped or sent
+    /// nothing.
     pub(super) fn render_ending(
         &self,
         turn: usize,
