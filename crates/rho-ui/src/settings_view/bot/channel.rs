@@ -13,6 +13,7 @@ use gpui_kit::component::{
     h_flex,
     menu::PopupMenuItem,
     setting::{RenderOptions, SettingItem},
+    switch::Switch,
     tag::Tag,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, AxisExt as _, Disableable as _, Icon, Side, Sizable as _,
@@ -152,6 +153,7 @@ impl ChannelRow {
                 // Under the names.
                 .when(!narrow, Styled::pl_7)
                 .child(part("Access", self.access(options, cx), options, cx))
+                .children(self.work_approval(options, cx))
                 .child(part("Folders", self.can_read(options, cx), options, cx))
         });
         ruled(cx)
@@ -163,6 +165,53 @@ impl ChannelRow {
             .child(head(self.chevron(), self.heading(cx), self.menu()))
             .children(parts)
             .into_any_element()
+    }
+
+    fn work_approval(&self, options: &RenderOptions, cx: &App) -> Option<Div> {
+        const LABEL: &str = "Require approval for work requests";
+        const HELP: &str =
+            "Ask me before starting a new session or sending a message to the designated lead.";
+        self.key.id.as_ref()?;
+        let approval = self.channel.work_approval.as_ref()?;
+        let change = BotChannelChange::WorkApproval {
+            revision: approval.revision.clone(),
+            required: !approval.required,
+        };
+        let pending = self
+            .bots
+            .read(cx)
+            .pending(&self.key, &self.channel.id, &change);
+        let submit = self.changes(
+            change,
+            format!("Couldn't change work approval for {}", self.name),
+        );
+        let switch = Switch::new(self.id("work-approval"))
+            .accessibility_label(format!("{LABEL} in {}", self.name))
+            .checked(approval.required)
+            .disabled(pending)
+            .with_size(options.size())
+            .on_click(move |_, window, cx| submit(window, cx));
+        let text = v_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(space::PART)
+            .child(LABEL)
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(HELP),
+            );
+        Some(
+            h_flex()
+                .items_start()
+                .gap(space::GROUP)
+                .when(!options.layout().is_vertical(), |row| {
+                    row.pl(PART_WIDTH + space::GROUP)
+                })
+                .child(text)
+                .child(switch),
+        )
     }
 
     fn chevron(&self) -> Button {
@@ -346,6 +395,12 @@ impl ChannelRow {
         let set: Vec<_> = LEVELS
             .into_iter()
             .map(|(level, means)| {
+                let means = match (level, &self.channel.work_approval) {
+                    (BotLevel::Work, Some(approval)) if !approval.required => {
+                        "Answers and work requests"
+                    }
+                    _ => means,
+                };
                 let account = account.id.clone();
                 let change = BotChannelChange::Level { account, level };
                 (

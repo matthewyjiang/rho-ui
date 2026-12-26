@@ -506,6 +506,26 @@ impl BotService for Fake {
         Ok(BotChangeResponse::default())
     }
 
+    async fn set_work_approval(
+        &self,
+        params: rho_protocol::BotChannelWorkApprovalParams,
+    ) -> Result<BotChangeResponse, RpcError> {
+        self.bot_call().await?;
+        self.lock()
+            .bot
+            .change(Some(&params.bot_id), &params.channel, |channel| {
+                let approval = channel
+                    .work_approval
+                    .as_mut()
+                    .filter(|approval| approval.revision == params.revision)
+                    .ok_or_else(|| failed("Work approval changed."))?;
+                approval.required = params.required;
+                approval.revision = format!("next-{}", params.revision);
+                Ok(())
+            })?;
+        Ok(BotChangeResponse::default())
+    }
+
     async fn writers(
         &self,
         params: BotChannelParams,

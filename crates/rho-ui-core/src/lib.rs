@@ -234,7 +234,8 @@ pub use rho_protocol::{
 /// change it, as rho-protocol has it.
 pub use rho_protocol::{
     Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotFolder, BotId, BotLevel,
-    BotPart, BotRemoval, BotServer, BotState, BotVisibleChannel, DiscordMessage, SecretValue,
+    BotPart, BotRemoval, BotServer, BotState, BotVisibleChannel, BotWorkApproval, DiscordMessage,
+    SecretValue,
 };
 /// A session's pull requests, as [`Daemon::list_pull_requests`] and its
 /// siblings answer and [`SessionUpdate::pull_requests`] carries them, as

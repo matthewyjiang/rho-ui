@@ -87,6 +87,114 @@ fn private_bots_are_peers() {
     assert_eq!(local.bot_by_id(&second), None);
 }
 
+const APPROVAL: &str = "bot-channel-work-approval-c-agents-local-fake-1";
+const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
+
+fn approval_bot() -> rho_ui_core::Bot {
+    let mut bot = on_discord("Robin");
+    let discord = bot.discord.as_mut().unwrap();
+    let channel = &mut discord.channels[0];
+    channel.work_approval = Some(rho_ui_core::BotWorkApproval::new(true, "original".into()));
+    channel
+        .can_read
+        .push(rho_ui_core::BotFolder::new("/w/shop".into(), None));
+    let mut other = channel.clone();
+    other.id = "c-other".into();
+    other.name = "other".into();
+    discord.channels.push(other);
+    bot
+}
+
+/// A round trip changes only this channel of this bot, not who may ask
+/// or the folders they can use. Reopening reads the saved value from Rho.
+#[test]
+fn work_approval_belongs_to_one_bot_and_channel() {
+    let local = keeper();
+    let original = approval_bot();
+    let first = local.add_bot(original.clone());
+    let second = local.add_bot(original.clone());
+    let mut ui = open_bots("work-approval", &local, &[], StateDb::in_memory());
+    ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
+    ui.click(FOLD);
+    ui.wait_until("approval required", |window, _, _| {
+        is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(true)
+    });
+    ui.click(APPROVAL);
+    ui.wait_until("approval off", |window, _, _| {
+        is_usable(window, APPROVAL)
+            && window.find(APPROVAL).checked() == Some(false)
+            && is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
+            && is_usable(window, "bot-channel-add-folder-c-agents-local-fake-1")
+    });
+    assert_eq!(local.bot_by_id(&second), Some(original.clone()));
+    let mut changed = local.bot_by_id(&first).unwrap();
+    let setting = changed.discord.as_mut().unwrap().channels[0]
+        .work_approval
+        .as_mut()
+        .unwrap();
+    assert!(!setting.required);
+    assert_ne!(setting.revision, "original");
+    *setting = rho_ui_core::BotWorkApproval::new(true, "original".into());
+    assert_eq!(changed, original);
+    drop(ui);
+    let mut ui = open_bots("work-approval-reopened", &local, &[], StateDb::in_memory());
+    ui.wait_until("reconnected", |window, _, _| is_usable(window, FOLD));
+    ui.click(FOLD);
+    ui.wait_until("still off", |window, _, _| {
+        is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(false)
+    });
+    ui.click(APPROVAL);
+    ui.wait_until("required again", |window, _, _| {
+        is_usable(window, APPROVAL) && window.find(APPROVAL).checked() == Some(true)
+    });
+    for (size, name) in [
+        ((390., 844.), "approval-390"),
+        ((1200., 800.), "approval-wide"),
+    ] {
+        scale_window(&mut ui, 100, size);
+        assert!(is_whole(&mut ui, APPROVAL));
+        shots(&mut ui, name);
+    }
+}
+
+/// A held opt-out cannot turn approval off after Discord is relinked.
+#[test]
+fn a_relinked_channel_refuses_a_pending_opt_out() {
+    let local = keeper();
+    let id = local.add_bot(approval_bot());
+    let mut ui = open_bots("work-approval-relink", &local, &[], StateDb::in_memory());
+    ui.wait_until("first bot", |window, _, _| is_usable(window, FOLD));
+    ui.click(FOLD);
+    ui.wait_until("switch", |window, _, _| is_usable(window, APPROVAL));
+    local.hold(Answers::BotCalls);
+    ui.click(APPROVAL);
+    ui.wait_until("still required while waiting", |window, _, _| {
+        is_visible(window, APPROVAL)
+            && !is_usable(window, APPROVAL)
+            && window.find(APPROVAL).checked() == Some(true)
+    });
+    local.edit_bot_by_id(&id, |bot| {
+        let discord = bot.as_mut().unwrap().discord.as_mut().unwrap();
+        discord.channels[0].work_approval =
+            Some(rho_ui_core::BotWorkApproval::new(true, "relinked".into()));
+    });
+    ui.wait_until("new link", |window, _, _| is_usable(window, APPROVAL));
+    local.release(Answers::BotCalls);
+    ui.wait_until("refusal", |window, _, _| {
+        window.try_find("notice-words").is_some()
+    });
+    ui.act(|window, _| assert_eq!(window.find(APPROVAL).checked(), Some(true)));
+    let discord = local.bot_by_id(&id).unwrap().discord.unwrap();
+    assert!(discord.channels[0].work_approval.as_ref().unwrap().required);
+    local.edit_bot_by_id(&id, |bot| {
+        bot.as_mut().unwrap().discord.as_mut().unwrap().channels[0].work_approval = None;
+    });
+    ui.wait_until("no unsupported opt-out", |window, _, _| {
+        is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
+            && window.try_find(APPROVAL).is_none()
+    });
+}
+
 /// Permission changes in the same Discord channel remain local to one
 /// bot even while Rho is slow and that bot disappears before answering.
 #[test]
