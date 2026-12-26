@@ -1,6 +1,12 @@
 //! A Discord writer's server picture, then their global picture, then initials.
 
-use std::{cell::RefCell, collections::HashSet, future::Future, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    future::Future,
+    rc::Rc,
+    sync::{Arc, OnceLock},
+};
 
 use gpui_kit::component::{avatar::Avatar, Sizable as _};
 use gpui_kit::{
@@ -10,7 +16,9 @@ use gpui_kit::{
 use rho_ui_core::{DiscordMessage, ForgeFetchError, Host};
 use web_time::Instant;
 
-use crate::{bot_face, forge::picture, machines::MachineId, workspaces::Workspaces};
+use crate::{
+    bot_face, forge::picture, machines::MachineId, transcript::AVATAR_RETRY, workspaces::Workspaces,
+};
 
 /// Each connection owns the pictures fetched through it. Replacing it drops
 /// the old requests and cached images, including any failed attempts.
@@ -107,10 +115,15 @@ impl RenderOnce for Sender {
             };
             match window.use_asset::<Picture>(&picture, cx) {
                 Some(Loaded::Image(image)) => return avatar.src(crate::decoded::source(&image)),
-                Some(Loaded::Retry(at)) if !pending && cx.background_executor().now() >= at => {
-                    cx.remove_asset::<Picture>(&picture);
-                    window.use_asset::<Picture>(&picture, cx);
-                    pending = true;
+                Some(Loaded::Retry(at)) if !pending => {
+                    // Start the wait when the row first sees the failure, so
+                    // a window returning from the background tries the fallback first.
+                    let now = cx.background_executor().now();
+                    if now >= *at.get_or_init(|| now + AVATAR_RETRY) {
+                        cx.remove_asset::<Picture>(&picture);
+                        window.use_asset::<Picture>(&picture, cx);
+                        pending = true;
+                    }
                 }
                 Some(Loaded::Retry(_) | Loaded::Unavailable) => {}
                 None => pending = true,
@@ -131,7 +144,7 @@ struct Picture {
 enum Loaded {
     Image(Arc<Image>),
     Unavailable,
-    Retry(Instant),
+    Retry(Arc<OnceLock<Instant>>),
 }
 
 impl Asset for Picture {
@@ -144,18 +157,15 @@ impl Asset for Picture {
             .upgrade()
             .expect("the sender holds its connection");
         let connection = connection.read(cx);
-        connection.requested.borrow_mut().insert(source.url.clone());
+        let first = connection.requested.borrow_mut().insert(source.url.clone());
         let host = connection.host.clone();
-        let executor = cx.background_executor().clone();
         async move {
             // Older daemons refuse this host. New ones never sign or follow redirects for it.
             match host.fetch(&source.url, "discord-avatar", None).await {
                 Ok(bytes) => picture::drawn(bytes).map_or(Loaded::Unavailable, Loaded::Image),
-                Err(ForgeFetchError::Refused(_)) => Loaded::Unavailable,
-                // Give the CDN a full forge request deadline before asking
-                // again, and only if the message is still being drawn.
-                Err(ForgeFetchError::Failed(_)) => {
-                    Loaded::Retry(executor.now() + Duration::from_secs(60))
+                Err(ForgeFetchError::Failed(_)) if first => Loaded::Retry(Arc::default()),
+                Err(ForgeFetchError::Failed(_) | ForgeFetchError::Refused(_)) => {
+                    Loaded::Unavailable
                 }
             }
         }

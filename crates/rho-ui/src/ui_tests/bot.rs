@@ -1107,6 +1107,7 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
 /// pictures. A resize reuses them, and reopening finds them in history.
 #[test]
 fn discord_avatars_follow_the_writer() {
+    use crate::transcript::AVATAR_RETRY;
     const RECOVERED: [u8; 4] = [0, 255, 255, 255];
     let mut ui = open_bot("discord-avatars", &["c-agents"]);
     ui.click("bot-channel-open-c-agents");
@@ -1159,6 +1160,14 @@ fn discord_avatars_follow_the_writer() {
     let mut got = ui.fake().avatar_requests();
     got.sort();
     assert_eq!(got, [user(2), user(3), server(1), server(2), server(3)]);
+    ui.cx.advance_clock(AVATAR_RETRY);
+    ui.wait_for_daemon("the missing server picture retried", |fake| {
+        fake.avatar_requests().len() > got.len()
+    });
+    ui.settle();
+    ui.cx.advance_clock(2 * AVATAR_RETRY);
+    ui.settle();
+    assert_eq!(ui.fake().avatar_requests().len(), got.len() + 1);
     let mut ui = ui.reopen("discord-avatars-history");
     open_settings(&mut ui);
     open_settings_page(&mut ui, "Bot");
@@ -1173,7 +1182,7 @@ fn discord_avatars_follow_the_writer() {
     let before = ui.fake().avatar_requests();
     ui.fake()
         .serve_avatar(&server(3), crate::attachments::png(64, 64, RECOVERED));
-    ui.cx.advance_clock(Duration::from_secs(60));
+    ui.cx.advance_clock(AVATAR_RETRY);
     ui.settle();
     ui.poll(
         WAIT,
