@@ -525,6 +525,9 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     chat: Option<Chat>,
+    /// Live posts still sending, and whether their text started streaming.
+    sending: HashMap<String, bool>,
+    arrivals: Vec<(String, Instant)>,
     avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
@@ -594,6 +597,8 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             chat: None,
+            sending: HashMap::new(),
+            arrivals: Vec::new(),
             avatars: Rc::new(chat::Avatars::new(&cwd.machine, workspaces)),
             bots: Vec::new(),
             reached: Vec::new(),
@@ -1134,6 +1139,7 @@ impl Transcript {
         self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
+        self.arrivals.clear();
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
         self.details.truncate(from);
@@ -1381,6 +1387,8 @@ impl Transcript {
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
+        // Keep known previews until resume_posts reconciles the replayed turn.
+        self.arrivals.clear();
         match &mut self.followed_again {
             Some(attach) => *attach = (elapsed, now),
             None => self.clock.attached(elapsed, now),

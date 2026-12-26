@@ -1165,7 +1165,6 @@ impl SessionView {
             return;
         }
         let chat = session.as_ref().map(|session| Chat {
-            face: session.face,
             private: session.seat == Seat::Private,
             details: session.details,
         });
@@ -1794,6 +1793,10 @@ impl SessionView {
         // The session names the entry it changed; only its row is remeasured.
         // A new entry gets its row in `after_change`.
         if building {
+            if let Some(ix) = changed.filter(|_| !replay) {
+                self.transcript
+                    .post_changed(ix, &self.session.entries()[ix], cx);
+            }
             let mode = if !replay && self.session.state().is_busy() {
                 cx.global::<Settings>().streaming()
             } else {
@@ -1806,6 +1809,7 @@ impl SessionView {
         self.give_back_dropped_steers(window, cx);
         self.after_change(window, cx);
         if replay && !self.session.is_replaying() {
+            self.transcript.resume_posts(self.session.entries());
             self.send_waiting(window, cx);
         }
         if !asked {
@@ -1874,6 +1878,9 @@ impl SessionView {
         self.after_change(window, cx);
         self.check_receipt(window, cx);
         if answered {
+            if !self.session.is_replaying() {
+                self.transcript.resume_posts(self.session.entries());
+            }
             self.send_waiting(window, cx);
             if join && self.join() {
                 cx.emit(SessionEvent::FollowAgain);
@@ -4548,7 +4555,7 @@ impl SessionView {
                     name.clone().unwrap_or_else(|| self.title().into())
                 };
                 match seat {
-                    Seat::Private => TitleBar::new(&[], named(name), machine).bot(*face, None),
+                    Seat::Private => TitleBar::new(&[], named(name), machine),
                     Seat::Channel { name: channel, .. } => {
                         TitleBar::new(&[], named(channel), machine).bot(*face, name.clone())
                     }

@@ -691,6 +691,160 @@ fn the_private_chat_shows_only_what_was_said() {
     });
 }
 
+/// Reading older posts keeps both the activity and the page in place.
+#[test]
+fn bot_activity_above_the_end() {
+    use rho_ui_core::ToolStatus as Status;
+    let (mut ui, id) = open_chat("bot-page");
+    for _ in 0..12 {
+        ui.fake().deliver_messages(
+            &id,
+            &[
+                Delivered::Prompt("Ready?"),
+                Delivered::Post("", "Yes.", Ok(())),
+            ],
+            "",
+        );
+    }
+    ui.wait_for_session("history", |s| {
+        s.entries().len() >= 24 && !s.state().is_busy()
+    });
+    ui.send("stream");
+    ui.wait_for_session("turn", |s| s.running_turn().is_some());
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Pending, None));
+    ui.wait_for_label("live-line", "Typing");
+    ui.settle();
+    let anchor = ui.bounds_of("live-line").origin;
+    super::live_line::wheel(&mut ui, 600.);
+    ui.shot("reading");
+    assert!(super::live_line::is_seen(&mut ui, "jump-to-latest"));
+    assert_eq!(ui.bounds_of("live-line").origin, anchor);
+    let post = ui.bounds_of("post-16");
+    assert!(post.bottom() <= anchor.y);
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Done, Some("Done.")));
+    ui.wait_for_label("live-line", "Working");
+    assert_eq!(ui.bounds_of("live-line").origin, anchor);
+    ui.fake().stream(&id, StreamPart::Done(""));
+    ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
+    ui.settle();
+    ui.shot("idle");
+    assert_eq!(ui.bounds_of("post-16"), post);
+}
+
+fn reconnect_chat(ui: &mut Harness, id: &SessionId) {
+    let attached = ui.fake().attaches(id.as_str());
+    ui.fake().fall_behind(id);
+    ui.wait_for_daemon("reattach", |fake| fake.attaches(id.as_str()) > attached);
+    ui.wait_for_session("caught up", |session| !session.is_replaying());
+}
+
+/// Dots end with the post, not the turn. Only a new live delivery moves,
+/// never an update to an old reply or one restored from history.
+#[test]
+fn bot_activity() {
+    use rho_ui_core::ToolStatus as Status;
+    let (mut ui, id) = open_chat("bot-activity");
+    ui.send("stream");
+    ui.wait_for_session("its turn", |session| session.running_turn().is_some());
+    ui.fake().stream(&id, StreamPart::Thought("private"));
+    ui.wait_for_label("live-line", "Working");
+    ui.shot("working");
+    ui.fake().stream(&id, StreamPart::Read);
+    ui.cx.advance_clock(Duration::from_millis(570));
+    ui.shot("read");
+    assert_eq!(ui.label("live-line").as_deref(), Some("Working"));
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Pending, None));
+    ui.wait_for_label("live-line", "Typing");
+    ui.shot("typing");
+    reconnect_chat(&mut ui, &id);
+    ui.settle();
+    assert!(ui.session().running_turn().is_some());
+    assert_eq!(ui.label("live-line").as_deref(), Some("Typing"));
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Running, None));
+    ui.cx.advance_clock(Duration::from_millis(270));
+    ui.shot("sending");
+    assert_eq!(ui.label("live-line").as_deref(), Some("Typing"));
+    ui.fake().stream(
+        &id,
+        StreamPart::Post(Status::Done, Some("John asked about the fix.")),
+    );
+    ui.wait_until("delivery", |w, _, _| is_visible(w, "post-3"));
+    assert_eq!(ui.label("live-line").as_deref(), Some("Working"));
+    ui.shot("arrival");
+    let start = ui.bounds_of("post-3");
+    ui.cx.advance_clock(Duration::from_millis(50));
+    ui.shot("middle");
+    let middle = ui.bounds_of("post-3");
+    ui.settle();
+    ui.shot("landed");
+    let end = ui.bounds_of("post-3");
+    assert!(
+        start.top() > middle.top() && middle.top() >= end.top(),
+        "{start:?}, {middle:?}, {end:?}"
+    );
+    assert_eq!(start.size, end.size);
+    ui.fake().stream(&id, StreamPart::Post(Status::Done, None));
+    ui.fake().stream(&id, StreamPart::Done(""));
+    ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
+    assert_eq!(ui.bounds_of("post-3"), end);
+    ui.click("session-local-s1");
+    ui.settle();
+    ui.click("bot-local");
+    ui.wait_until("remounted", |w, _, _| is_visible(w, "post-3"));
+    ui.shot("remount");
+    assert_eq!(ui.bounds_of("post-3"), end);
+    reconnect_chat(&mut ui, &id);
+    ui.shot("reconnect");
+    assert_eq!(ui.bounds_of("post-3"), end);
+    ui = ui.reopen_on(
+        "bot-history",
+        Machines {
+            dir: Some(LaunchDir::Default(None)),
+            ..Machines::default()
+        },
+    );
+    ui.wait_until("history", |w, _, _| is_visible(w, "post-3"));
+    ui.shot("history");
+    assert_eq!(ui.bounds_of("post-3"), end);
+    ui.cx.update(|cx| cx.set_reduce_motion(true));
+    ui.send("stream");
+    ui.wait_for_session("another turn", |session| session.running_turn().is_some());
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Pending, None));
+    ui.wait_for_label("live-line", "Typing");
+    ui.shot("reduced-typing");
+    let post = format!("post-{}", ui.session().entries().len() - 1);
+    ui.fake()
+        .stream(&id, StreamPart::Post(Status::Done, Some("It's fixed.")));
+    ui.wait_until("reduced delivery", |w, _, _| {
+        label_of(w, "live-line").as_deref() == Some("Working")
+    });
+    ui.shot("reduced");
+    let delivered = ui.bounds_of(post.clone());
+    ui.settle();
+    ui.shot("reduced-end");
+    assert_eq!(ui.bounds_of(post), delivered);
+    ui.fake().stream(&id, StreamPart::Done(""));
+    for status in [Status::Failed, Status::Cancelled] {
+        ui.wait_for_session("idle", |session| !session.state().is_busy());
+        ui.send("stream");
+        ui.wait_for_session("next turn", |session| session.running_turn().is_some());
+        ui.fake()
+            .stream(&id, StreamPart::Post(Status::Pending, None));
+        ui.wait_for_label("live-line", "Typing");
+        if status == Status::Cancelled {
+            ui.fake().fall_behind(&id);
+        }
+        ui.fake().stream(&id, StreamPart::Post(status, None));
+        ui.wait_for_label("live-line", "Working");
+        ui.fake().stream(&id, StreamPart::Done(""));
+    }
+}
+
 /// The end of a turn in its private chat is told while the person is away,
 /// but only what needs them is counted.
 #[test]

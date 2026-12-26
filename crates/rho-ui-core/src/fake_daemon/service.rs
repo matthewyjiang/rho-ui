@@ -480,6 +480,24 @@ impl super::FakeDaemon {
                 text: text.to_owned(),
             }),
             StreamPart::Reply(text) => session.say(&format!("m-{turn}"), text),
+            StreamPart::Post(status, text) => {
+                session.publish(SessionEvent::tool_call(super::ToolCallUpdate {
+                    id: super::ToolCallId::new(format!("post-{turn}")),
+                    title: Some("message_channel".to_owned()),
+                    kind: Some(ToolKind::Other),
+                    status: Some(match status {
+                        crate::ToolStatus::Pending => ToolStatus::Pending,
+                        crate::ToolStatus::Running => ToolStatus::InProgress,
+                        crate::ToolStatus::Done => ToolStatus::Completed,
+                        crate::ToolStatus::Failed => ToolStatus::Failed,
+                        crate::ToolStatus::Cancelled => ToolStatus::Cancelled,
+                    }),
+                    raw_input: text.map(|text| serde_json::json!({"text": text})),
+                    content: None,
+                    locations: None,
+                    display: None,
+                }));
+            }
             StreamPart::Tool => session.move_file(&format!("move-{turn}")),
             StreamPart::Surface(call, surface, messages) => session.ui(
                 &super::ToolCallId::new(call),
@@ -513,6 +531,8 @@ impl super::FakeDaemon {
 /// The event to send in the prompt "stream".
 #[derive(Clone, Copy, Debug)]
 pub enum StreamPart<'a> {
+    /// A bot post, with its text on delivery only.
+    Post(crate::ToolStatus, Option<&'a str>),
     /// Append to this turn's reasoning.
     Thought(&'a str),
     /// Append to this turn's answer.

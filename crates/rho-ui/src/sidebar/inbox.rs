@@ -218,8 +218,8 @@ impl SidebarView {
             lead.map(|lead| format!("from {}", lead.display_title()).into()),
         ]);
         let inner = v_flex()
-            .id(SharedString::from(&row.element_id))
-            .test_support()
+            .min_w_0()
+            .flex_1()
             .gap(space::PART)
             .py(space::SIBLING)
             .child(title);
@@ -246,6 +246,13 @@ impl SidebarView {
                     )
             }
         };
+        let inner = h_flex()
+            .id(SharedString::from(&row.element_id))
+            .test_support()
+            .when_some(row.bot, |line, of| {
+                line.gap(space::SIBLING).child(face(of, rems(3.)))
+            })
+            .child(inner);
         self.row_frame(row, lines.height(), state, words, inner, cx)
     }
 
@@ -265,12 +272,9 @@ impl SidebarView {
             let id = format!("{}-client", row.element_id);
             return (named(icon, id, name.clone()), name);
         }
-        if let Some(of) = row.bot {
-            let id = format!("{}-word", row.element_id);
-            return (
-                named(face(of, rems(LINE_REMS)), id, "Bot".into()),
-                "Bot".into(),
-            );
+        if row.bot.is_some() {
+            let name: SharedString = "Private chat".into();
+            return (div().min_w_0().truncate().child(name.clone()), name);
         }
         if row.in_channel {
             let id = format!("{}-bot-name", row.element_id);

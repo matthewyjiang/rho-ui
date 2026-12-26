@@ -1,5 +1,5 @@
 //! A bot's session as a chat: what the person and people on Discord wrote,
-//! and a box with the bot's face for each message it sent. What it did for
+//! and a box for each message it sent. What it did for
 //! that shows only with details; how a turn ended that sent nothing always
 //! does. Others' messages are drawn as they were typed, never as Markdown.
 
@@ -62,7 +62,6 @@ const REACTION: Rems = Rems(1.);
 /// How the transcript of a bot's session looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Chat {
-    pub(crate) face: BotFace,
     /// The bot's person alone reads it: not a Discord channel's.
     pub(crate) private: bool,
     pub(crate) details: Details,
@@ -129,6 +128,60 @@ pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
 }
 
 impl Transcript {
+    /// Reattach to unfinished posts without animating historical deliveries.
+    pub(crate) fn resume_posts(&mut self, entries: &[Entry]) {
+        let prior = std::mem::take(&mut self.sending);
+        if self.chat.is_none() {
+            return;
+        }
+        for entry in self.running(entries) {
+            let Entry::Tool(tool) = entry else { continue };
+            if tool.post().is_some()
+                && matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running)
+            {
+                let typing =
+                    tool.status() == ToolStatus::Pending || prior.get(tool.id()) == Some(&true);
+                self.sending.insert(tool.id().to_owned(), typing);
+            }
+        }
+    }
+
+    pub(crate) fn typing(&self, entries: &[Entry]) -> bool {
+        !self.sending.is_empty() && self.running(entries).iter().any(|entry| {
+            matches!(entry, Entry::Tool(tool) if self.sending.get(tool.id()) == Some(&true))
+        })
+    }
+
+    /// Only live updates can start motion. A provider that sent no text
+    /// preview goes straight to running, without a typing indication.
+    pub(crate) fn post_changed(&mut self, ix: usize, entry: &Entry, cx: &App) {
+        let Entry::Tool(tool) = entry else { return };
+        if self.chat.is_none() || tool.post().is_none() {
+            return;
+        }
+        match tool.status() {
+            ToolStatus::Pending => {
+                self.sending.insert(tool.id().to_owned(), true);
+            }
+            ToolStatus::Running => {
+                self.sending.entry(tool.id().to_owned()).or_insert(false);
+            }
+            ToolStatus::Done | ToolStatus::Failed | ToolStatus::Cancelled => {
+                // Before sync, a new call can arrive already complete. Updates
+                // to existing calls only arrive once, when they leave sending.
+                let new = self.sending.remove(tool.id()).is_some() || ix >= self.markdown.len();
+                if new && tool.status() == ToolStatus::Done && !cx.reduce_motion() {
+                    let now = cx.background_executor().now();
+                    self.arrivals.retain(|(_, at)| {
+                        now.saturating_duration_since(*at)
+                            < cx.theme().motion_tokens().duration_normal
+                    });
+                    self.arrivals.push((tool.id().to_owned(), now));
+                }
+            }
+        }
+    }
+
     /// Shows the session as `chat`, or as any other.
     pub(crate) fn set_chat(&mut self, chat: Option<Chat>, entries: &[Entry], cx: &mut App) {
         if self.chat == chat {
@@ -263,20 +316,6 @@ impl Transcript {
         Some(Ending::Silent(ran.rfind(wrote).filter(|_| chat.private)))
     }
 
-    /// The face beside the bot's box at `row`, unless another follows, which
-    /// then has it.
-    fn face_beside(&self, row: usize, entries: &[Entry]) -> Option<BotFace> {
-        let below = row + 1..self.timeline.rows().len();
-        let next = below.into_iter().find(|&row| !self.is_hidden(row, entries));
-        let goes_on = next.is_some_and(|row| match self.timeline.rows()[row] {
-            Row::Message(ix) => {
-                sent(&entries[ix]).is_some() || self.chat_row(row, entries) == ChatRow::Unsent
-            }
-            Row::Work(_) => false,
-        });
-        self.chat.map(|chat| chat.face).filter(|_| !goes_on)
-    }
-
     /// What the bot reacted with to entry `ix`, the message that began its
     /// turn.
     fn reaction_to<'a>(&self, ix: usize, entries: &'a [Entry]) -> Option<&'a str> {
@@ -348,10 +387,10 @@ impl Transcript {
             Entry::User(message) => message
                 .asked()
                 .map(|asked| self.render_asked(ix, asked, entries, &handlers.act, window, cx)),
-            Entry::Tool(tool) => Some(self.render_post(row, ix, tool, entries, cx)),
+            Entry::Tool(tool) => Some(self.render_post(ix, tool, window, cx)),
             Entry::Agent(_) if self.chat_row(row, entries) == ChatRow::Unsent => {
                 Some(if place.ends_row {
-                    self.render_unsent(row, ix, entries, cx)
+                    self.render_unsent(ix, cx)
                 } else {
                     // Its last part has it whole, in one box.
                     div().into_any_element()
@@ -417,7 +456,7 @@ impl Transcript {
             .child(div().max_w_full().child(marks.text(said.clone(), cx)))
             .children(button)
             .children(why);
-        note_of(id, icon, said, line, muted).into_any_element()
+        aside(note_of(id, icon, said, line, muted)).into_any_element()
     }
 
     /// Entry `ix`, of messages from Discord: those the turn read.
@@ -520,14 +559,7 @@ impl Transcript {
 
     /// Entry `ix`, at `row`: the message `tool` sent as the bot. One on its
     /// way or refused, which shows with details, doesn't look sent.
-    fn render_post(
-        &self,
-        row: usize,
-        ix: usize,
-        tool: &ToolCall,
-        entries: &[Entry],
-        cx: &App,
-    ) -> AnyElement {
+    fn render_post(&self, ix: usize, tool: &ToolCall, window: &Window, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("post-{}", self.ix(ix)));
         // The names are other people's text, so not part of the Markdown.
         let mentions = tool.post().map_or("", |post| &post.mentions);
@@ -544,7 +576,30 @@ impl Transcript {
         let theme = cx.theme();
         let (said, color) = match tool.status() {
             ToolStatus::Done => {
-                return Self::bot_box(id, body, self.face_beside(row, entries));
+                let bubble = Self::bot_box(id, body);
+                let Some((_, at)) = self.arrivals.iter().find(|(id, _)| id == tool.id()) else {
+                    return bubble;
+                };
+                let tokens = theme.motion_tokens();
+                let elapsed = cx
+                    .background_executor()
+                    .now()
+                    .saturating_duration_since(*at);
+                if cx.reduce_motion() || elapsed >= tokens.duration_normal {
+                    return bubble;
+                }
+                let progress = elapsed.as_secs_f32() / tokens.duration_normal.as_secs_f32();
+                let shown = tokens.easing_enter.sample(progress).clamp(0., 1.);
+                let offset = tokens.distance_short * (1. - shown);
+                window.request_animation_frame();
+                return div()
+                    .w_full()
+                    .child(bubble)
+                    .relative()
+                    .top(offset)
+                    .left(-offset * 0.5)
+                    .opacity(0.2 + 0.8 * shown)
+                    .into_any_element();
             }
             ToolStatus::Pending | ToolStatus::Running => {
                 ("Sending".to_owned(), theme.muted_foreground)
@@ -563,13 +618,17 @@ impl Transcript {
         v_flex()
             .gap(space::PART)
             .child(note(id, Lucide::Send, said, color))
-            .child(aside(body))
+            .when(
+                tool.post()
+                    .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
+                |line| line.child(Self::reply(body)),
+            )
             .into_any_element()
     }
 
     /// Entry `ix`, at `row`: what the bot wrote and sent to nobody. That it
     /// wasn't sent is of no use to its reader, so only the details say it.
-    fn render_unsent(&self, row: usize, ix: usize, entries: &[Entry], cx: &App) -> AnyElement {
+    fn render_unsent(&self, ix: usize, cx: &App) -> AnyElement {
         let id = SharedString::from(format!("unsent-{}", self.ix(ix)));
         let written = self.written(ix, cx);
         let muted = cx.theme().muted_foreground;
@@ -583,7 +642,7 @@ impl Transcript {
         });
         v_flex()
             .gap(space::PART)
-            .child(Self::bot_box(id, written, self.face_beside(row, entries)))
+            .child(Self::bot_box(id, written))
             .children(note)
             .into_any_element()
     }
@@ -602,20 +661,19 @@ impl Transcript {
             }))
     }
 
-    fn bot_box(id: SharedString, body: impl IntoElement, of: Option<BotFace>) -> AnyElement {
-        let bubble = Bubble::new()
-            .with_variant(BubbleVariant::Outline)
-            .child(body);
-        let message = Message::new()
-            .avatar_slot(beside(
-                div().children(of.map(|of| face(of, bot_face::BESIDE))),
-            ))
-            .content(MessageContent::new().bubble(bubble));
+    fn bot_box(id: SharedString, body: impl IntoElement) -> AnyElement {
         div()
             .id(id)
             .test_support()
-            .child(message)
+            .child(Self::reply(body))
             .into_any_element()
+    }
+
+    fn reply(body: impl IntoElement) -> Message {
+        let bubble = Bubble::new()
+            .with_variant(BubbleVariant::Outline)
+            .child(body);
+        Message::new().content(MessageContent::new().bubble(bubble))
     }
 
     /// Under the last row of `turn`: that it failed, stopped or sent nothing.
@@ -703,7 +761,6 @@ fn note_of(
         .test_support()
         .aria_label(said)
         .items_start()
-        .pl(bot_face::BESIDE + space::SIBLING)
         .gap(space::SIBLING)
         .text_sm()
         .text_color(color)

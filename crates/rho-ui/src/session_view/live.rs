@@ -12,7 +12,7 @@ use gpui_kit::{
 use rho_ui_core::session_list::Activity;
 
 use super::SessionView;
-use crate::live::{Doing, Now, State};
+use crate::live::{BotActivity, Doing, Now, State};
 use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
@@ -115,10 +115,16 @@ impl SessionView {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         let now = match self.activity() {
             _ if entries.is_empty() || !self.follows_turn() => None,
-            Activity::Working(_) | Activity::Queued(_) => Some((self.session.delay()).map_or_else(
-                || Now::Working(Doing::of(self.transcript.running(entries))),
-                Now::Held,
-            )),
+            Activity::Working(_) | Activity::Queued(_) => Some(match self.bot_session() {
+                Some(bot) => Now::Bot(BotActivity {
+                    face: bot.face,
+                    typing: self.transcript.typing(entries),
+                }),
+                None => self.session.delay().map_or_else(
+                    || Now::Working(Doing::of(self.transcript.running(entries))),
+                    Now::Held,
+                ),
+            }),
             // A subagent's asks where its starter or the person answers.
             Activity::Waiting(_) | Activity::Asking if self.card.is_none() => Some(Now::Asking),
             // Its card stands over the composer, where what runs in the
@@ -131,7 +137,6 @@ impl SessionView {
             ended_above: self.ended_above,
             scrolled_up: self.transcript.scroller().read(cx).is_scrolled_up(),
             foot: self.transcript.foot(),
-            face: self.bot_session().map(|bot| bot.face),
         }
     }
 

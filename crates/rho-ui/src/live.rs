@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 use web_time::Instant;
 
-use crate::bot_face::{self, face};
+use crate::bot_face::{self, Look};
 use crate::design::{self, space, tabular};
 use crate::session_view::SessionView;
 use crate::transcript::Foot;
@@ -123,10 +123,17 @@ impl Doing {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct BotActivity {
+    pub(crate) face: BotFace,
+    pub(crate) typing: bool,
+}
+
 /// What the live line says of a running turn. One whose question stands over
 /// the composer has none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Now {
+    Bot(BotActivity),
     Working(Doing),
     /// Something holds the turn up.
     Held(Delay),
@@ -142,8 +149,6 @@ pub(crate) struct State {
     pub(crate) ended_above: bool,
     pub(crate) scrolled_up: bool,
     pub(crate) foot: Foot,
-    /// The bot's, in its own session.
-    pub(crate) face: Option<BotFace>,
 }
 
 /// What the pill says, in the sidebar's words. Never a time: it would tick
@@ -173,6 +178,7 @@ struct Word {
 
 /// The live line and the pill, over the transcript.
 pub(crate) struct Live {
+    mascot: Option<Mascot>,
     view: WeakEntity<SessionView>,
     word: Option<Word>,
     /// Whether the line was on screen as last drawn: the pill then would say
@@ -194,6 +200,7 @@ impl Live {
     fn new(view: WeakEntity<SessionView>) -> Self {
         Self {
             view,
+            mascot: None,
             word: None,
             in_sight: Rc::default(),
             said: None,
@@ -242,17 +249,21 @@ impl Live {
     }
 
     /// The line, where the transcript's last row left it room.
-    fn line(&self, now: Now, state: &State, cx: &Context<'_, Self>) -> AnyElement {
+    fn line(&self, element: AnyElement, state: &State, cx: &Context<'_, Self>) -> AnyElement {
         let foot = state.foot.clone();
+        let pinned = self.mascot.is_some();
         let in_sight = Rc::clone(&self.in_sight);
         let this = cx.weak_entity();
         let place = move |window: &Window, cx: &mut App| {
             let rem = window.rem_size();
             let at = foot.at(window).map(|at| Bounds {
                 origin: at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem)),
-                size: size(at.size.width, LINE.to_pixels(rem)),
+                size: size(
+                    at.size.width,
+                    if pinned { bot_face::BESIDE } else { LINE }.to_pixels(rem),
+                ),
             });
-            let sees = at.is_some_and(|at| at.bottom() <= foot.view().bottom());
+            let sees = at.is_some_and(|at| at.bottom() <= foot.mask(window).bottom());
             if in_sight.replace(sees) != sees {
                 // A notify while the window is drawn schedules no frame.
                 cx.defer(move |cx| {
@@ -261,7 +272,7 @@ impl Live {
             }
             at
         };
-        over(live_line(now, state, cx), state.foot.clone(), place)
+        over(element, state.foot.clone(), place)
     }
 
     /// The button that jumps to the latest message, as wide as what it says.
@@ -396,7 +407,7 @@ fn over(
         move |_, window, cx| {
             let at = place(window, cx)?;
             let mask = ContentMask {
-                bounds: foot.view(),
+                bounds: foot.mask(window),
             };
             let mut element = div()
                 .relative()
@@ -486,23 +497,105 @@ fn delay_text(delay: Delay) -> String {
     }
 }
 
+struct Mascot {
+    animator: bot_mascot_core::Animator,
+    began: Instant,
+    last: (BotFace, Look, f32),
+    idle: Option<Instant>,
+}
+
+impl Mascot {
+    fn face((face, look, rise): (BotFace, Look, f32)) -> AnyElement {
+        div()
+            .relative()
+            .top(rems(-0.1875 * rise))
+            .child(bot_face::active(face, look))
+            .into_any_element()
+    }
+}
+
+impl Live {
+    fn mascot_line(&mut self, bot: Option<BotActivity>, cx: &App) -> Option<AnyElement> {
+        let now = cx.background_executor().now();
+        let still = cx.reduce_motion();
+        if let Some(bot) = bot {
+            let (began, mut animator) = self.mascot.take().map_or_else(
+                || (now, bot_mascot_core::Animator::new()),
+                |m| (m.began, m.animator),
+            );
+            let elapsed = now.saturating_duration_since(began);
+            let look = Look::sample(&mut animator, elapsed.as_secs_f64(), bot, cx);
+            let phase = if still {
+                0.
+            } else {
+                (elapsed.as_secs_f32() / 1.2).fract()
+            };
+            let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
+            let last = (bot.face, look, pulse(0.));
+            self.mascot = Some(Mascot {
+                animator,
+                began,
+                last,
+                idle: None,
+            });
+            let face = Mascot::face(last);
+            let color = cx.theme().muted_foreground;
+            return Some(
+                h_flex()
+                    .id("live-line")
+                    .test_support()
+                    .aria_label(if bot.typing { "Typing" } else { "Working" })
+                    .h(bot_face::BESIDE)
+                    .gap(space::SIBLING)
+                    .child(face)
+                    .when(bot.typing, |line| {
+                        line.child(
+                            h_flex()
+                                .id("bot-typing")
+                                .test_support()
+                                .gap(space::PART)
+                                .children([0., 0.15, 0.3].map(|offset| {
+                                    let lit = if still {
+                                        1.
+                                    } else {
+                                        0.35 + 0.65 * pulse(offset)
+                                    };
+                                    div()
+                                        .size(rems(0.375))
+                                        .rounded_full()
+                                        .bg(color)
+                                        .opacity(lit)
+                                })),
+                        )
+                    })
+                    .into_any_element(),
+            );
+        }
+        let mascot = self.mascot.as_mut()?;
+        let elapsed = now.saturating_duration_since(*mascot.idle.get_or_insert(now));
+        let fade = cx.theme().motion_tokens().duration_slow;
+        if still || elapsed >= fade {
+            self.mascot = None;
+            return None;
+        }
+        let opacity = 1. - elapsed.as_secs_f32() / fade.as_secs_f32();
+        Some(
+            div()
+                .opacity(opacity)
+                .child(Mascot::face(mascot.last))
+                .into_any_element(),
+        )
+    }
+}
+
 fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
     let theme = cx.theme();
     let waits = || still(Lucide::Hourglass, theme.muted_foreground);
     let (icon, text) = match now {
+        Now::Bot(_) => unreachable!("bot activity is drawn separately"),
         Now::Working(doing) => (ring(theme.foreground), doing.text()),
         Now::Held(delay) => (waits(), delay_text(delay).into()),
         Now::Asking => (waits(), "Waiting for an answer".into()),
-    };
-    // Where the bot's next box comes, its face beside it. A face that moves
-    // goes here.
-    let (mark, gap, icon) = match (now, state.face) {
-        (_, None) => (MARK, space::PART, icon),
-        (Now::Working(_), Some(of)) => {
-            let still = face(of, LINE).into_any_element();
-            (bot_face::BESIDE, space::SIBLING, still)
-        }
-        (_, Some(_)) => (bot_face::BESIDE, space::SIBLING, icon),
     };
     // The same without a countdown, which would be read out, and fade in, as
     // it ticks.
@@ -526,13 +619,13 @@ fn live_line(now: Now, state: &State, cx: &App) -> AnyElement {
         .aria_label(name.clone())
         .h(LINE)
         .w_full()
-        .gap(gap)
+        .gap(space::PART)
         .text_sm()
         .text_color(theme.foreground)
         .child(
             div()
                 .flex()
-                .w(mark)
+                .w(MARK)
                 .flex_shrink_0()
                 .justify_center()
                 .child(icon),
@@ -573,21 +666,31 @@ impl Render for Live {
                 (now, None)
             }
         };
-        if now.is_none() {
-            self.in_sight.set(false);
-        }
         // The next whole second of the turn, while someone sees it.
         let second = state.since.filter(|_| self.in_sight.get()).map(|since| {
             Duration::from_secs(1)
                 .saturating_sub(Duration::from_nanos(since.elapsed().subsec_nanos().into()))
         });
-        if let Some(wait) = word.into_iter().chain(second).min() {
+        let element = match now {
+            Some(Now::Bot(bot)) => self.mascot_line(Some(bot), cx),
+            None => self.mascot_line(None, cx),
+            Some(other) => {
+                self.mascot = None;
+                Some(live_line(other, &state, cx))
+            }
+        };
+        if element.is_none() {
+            self.in_sight.set(false);
+        }
+        let tick = (self.mascot.is_some() && !cx.reduce_motion())
+            .then_some(Duration::from_secs_f64(1. / 30.));
+        if let Some(wait) = word.into_iter().chain(second).chain(tick).min() {
             self.wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;
                 let _ = this.update(cx, |_, cx| cx.notify());
             }));
         }
-        let line = now.map(|now| self.line(now, &state, cx));
+        let line = element.map(|element| self.line(element, &state, cx));
         let says = match now {
             _ if !state.scrolled_up || self.in_sight.get() => None,
             Some(Now::Asking) => None,
