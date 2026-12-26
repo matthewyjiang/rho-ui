@@ -284,7 +284,14 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.act(|window, _| assert!(window.try_find(row.clone()).is_none()));
     ui.click("bot-local-status");
     ui.wait_for_session("the one that asks", |session| *session.id() == id);
-    click_label(&mut ui, "Decline");
+    ui.wait_until("the question", |window, _, _| {
+        !window.find_all_by_label("Decline").is_empty()
+    });
+    scale_window(&mut ui, 100, (390., 220.));
+    assert!(is_whole(&mut ui, "composer-stop"));
+    ui.click("composer-stop");
+    ui.wait_for_session("the stopped turn", |session| !session.state().is_busy());
+    scale_window(&mut ui, 100, (1200., 800.));
     ui.wait_until("the channel after the question", |window, _, _| {
         is_usable(window, "open-in-discord") && window.try_find("composer-stop").is_none()
     });
