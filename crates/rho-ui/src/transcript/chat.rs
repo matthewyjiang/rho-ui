@@ -453,7 +453,7 @@ impl Transcript {
             .child(div().max_w_full().child(marks.text(said.clone(), cx)))
             .children(button)
             .children(why);
-        note_of(id, icon, said, line, muted).into_any_element()
+        aside(note_of(id, icon, said, line, muted)).into_any_element()
     }
 
     /// Entry `ix`, of messages from Discord: those the turn read.
@@ -618,7 +618,11 @@ impl Transcript {
         v_flex()
             .gap(space::PART)
             .child(note(id, Lucide::Send, said, color))
-            .child(aside(body))
+            .when(
+                tool.post()
+                    .is_some_and(|post| !post.mentions.is_empty() || !post.text.is_empty()),
+                |line| line.child(Self::reply(body)),
+            )
             .into_any_element()
     }
 
@@ -658,15 +662,18 @@ impl Transcript {
     }
 
     fn bot_box(id: SharedString, body: impl IntoElement) -> AnyElement {
-        let bubble = Bubble::new()
-            .with_variant(BubbleVariant::Outline)
-            .child(body);
-        let message = Message::new().content(MessageContent::new().bubble(bubble));
         div()
             .id(id)
             .test_support()
-            .child(message)
+            .child(Self::reply(body))
             .into_any_element()
+    }
+
+    fn reply(body: impl IntoElement) -> Message {
+        let bubble = Bubble::new()
+            .with_variant(BubbleVariant::Outline)
+            .child(body);
+        Message::new().content(MessageContent::new().bubble(bubble))
     }
 
     /// Under the last row of `turn`: that it failed, stopped or sent nothing.
@@ -754,7 +761,6 @@ fn note_of(
         .test_support()
         .aria_label(said)
         .items_start()
-        .pl(bot_face::BESIDE + space::SIBLING)
         .gap(space::SIBLING)
         .text_sm()
         .text_color(color)
