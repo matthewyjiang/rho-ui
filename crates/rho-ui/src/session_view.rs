@@ -4208,16 +4208,19 @@ impl SessionView {
                             .child(card.clone()),
                     )
                 })
-                .children(self.render_background(cx))
-                .children(PlanList::new(self.session.plan(), self.plan, {
-                    let view = cx.entity().downgrade();
-                    move |_, cx| {
-                        let _ = view.update(cx, |this, cx| {
-                            this.plan.toggle();
-                            cx.notify();
-                        });
-                    }
-                }))
+                .children(self.work_beside_request(window, cx))
+                .children(
+                    PlanList::new(self.session.plan(), self.plan, {
+                        let view = cx.entity().downgrade();
+                        move |_, cx| {
+                            let _ = view.update(cx, |this, cx| {
+                                this.plan.toggle();
+                                cx.notify();
+                            });
+                        }
+                    })
+                    .filter(|_| !self.is_crowded(window)),
+                )
                 .children(self.render_steers(cx))
                 .children(self.render_waiting(cx))
                 .children(self.render_held(cx))
@@ -4417,6 +4420,26 @@ impl SessionView {
             return Some(list);
         }
         Some(list.stoppable(&self.stopping, Self::stop_handler(cx.entity().downgrade())))
+    }
+
+    /// Whether a request is open on a phone's short page, which has no room for
+    /// all that stands between it and the message: what is there would lie over
+    /// the request, a Stop on what opens it.
+    fn is_crowded(&self, window: &Window) -> bool {
+        self.card.is_some() && window_fit::is_short(window)
+    }
+
+    /// [`Self::render_background`] in what room an open request leaves it.
+    fn work_beside_request(
+        &self,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<BackgroundList> {
+        let list = self.render_background(cx)?;
+        if !self.is_crowded(window) {
+            return Some(list);
+        }
+        (!window_fit::is_strip(window)).then(|| list.one_row())
     }
 
     /// What the rows of the session's background work read besides the
