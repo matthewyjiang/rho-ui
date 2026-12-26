@@ -11,7 +11,7 @@ use gpui_kit::{
 };
 
 use rho_ui_core::{
-    fake_daemon::{Answers, FakeDaemon, Pose, Script, Started},
+    fake_daemon::{Answers, FakeDaemon, JobLists, Pose, Script, Started},
     JobFeed, NewSessionMark,
 };
 
@@ -36,6 +36,7 @@ fn refused_lists_show_stale_until_the_daemon_answers() {
     let script = Script {
         failed_session_lists: usize::MAX,
         failed_job_reads: 1,
+        jobs: JobLists::WorkUnsaid,
         ..Script::default()
     };
     let mut ui = Harness::start("stale-lists", script);

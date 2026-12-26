@@ -6306,16 +6306,23 @@ fn done_follows_the_daemon_until_someone_sees_the_session() {
 }
 
 /// Background work a session waits on that ends with no turn to say so,
-/// as when the session holds its results, keeps the row waiting only until
-/// the sidebar next reads the sessions' background work: no job changes,
-/// so nothing is pushed.
+/// as when the session holds its results, ends the row's wait: the job says
+/// it, and the sidebar never asks for the sessions' background work. From
+/// an earlier daemon nothing is pushed then, and the row waits only until
+/// the sidebar next reads that work.
 #[test]
 fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
+    ends_the_wait("background-held", JobLists::Pushed);
+    ends_the_wait("background-held-unsaid", JobLists::WorkUnsaid);
+}
+
+fn ends_the_wait(name: &'static str, jobs: JobLists) {
     let script = Script {
         tui_job: TuiJob::Running,
+        jobs,
         ..Script::default()
     };
-    let mut ui = Harness::start("background-held", script);
+    let mut ui = Harness::start(name, script);
     ui.wait_until("the running job", |window, _, _| {
         says(window, "session-local-tui-1", "Working")
     });
@@ -6324,6 +6331,11 @@ fn awaited_work_that_ends_with_no_turn_ends_the_wait() {
     ui.wait_for_label("session-local-tui-1-status", "Waiting");
     ui.fake()
         .finish_background_held(&SessionId::from(TUI_SESSION), 0);
+    if jobs == JobLists::Pushed {
+        ui.wait_for_label("session-local-tui-1-status", "Done");
+        assert_eq!(ui.fake().background_lists(), 0, "no list asked for");
+        return;
+    }
     advance_until(&mut ui, rho_ui_core::JobFeed::POLL, "the wait over", |ui| {
         ui.label("session-local-tui-1-status").as_deref() == Some("Done")
     });

@@ -595,6 +595,12 @@ impl DaemonInfo {
         self.features.contains(&DaemonFeature::JobChanges)
     }
 
+    /// Whether each session's job says whether the session waits on running
+    /// background work (`awaits_work`).
+    pub(crate) fn says_what_waits(&self) -> bool {
+        self.features.contains(&DaemonFeature::AwaitsWork)
+    }
+
     /// Whether the daemon has a browser for its sessions: it serves the
     /// `rho/browser/*` methods. A rho before 3.10, or one built without
     /// the browser feature, has none.

@@ -123,9 +123,13 @@ impl Daemon {
         Ok((list?, background?))
     }
 
-    /// Every loaded session's background work; none from a daemon that
+    /// Every loaded session's background work, for the sessions that wait on
+    /// some: not asked where their jobs say so, and none from a daemon that
     /// predates the list.
     async fn background(&self) -> Result<Vec<ListedSessionBackground>, DaemonError> {
+        if self.info.says_what_waits() {
+            return Ok(Vec::new());
+        }
         let params = SessionBackgroundListParams {};
         match self
             .client
@@ -147,7 +151,8 @@ impl Daemon {
 pub struct JobFeed {
     daemon: Daemon,
     source: Source,
-    /// Each loaded session's background work, as last read.
+    /// Each loaded session's background work, as last read; empty from a
+    /// daemon whose jobs say which sessions wait on some.
     background: Vec<ListedSessionBackground>,
     /// Whether the next [`Self::refresh`] has something to read: the
     /// background work, and from a daemon that pushes nothing the list too.

@@ -31,9 +31,9 @@ use rho_protocol::{
     DetachReason, DetailedSessionSummary, ErrorCode, HooksConfigGetParams, HooksConfigGetResponse,
     HooksConfigSetParams, HooksConfigSetResponse, HooksFileGetParams, HooksFileGetResponse,
     HooksFileSetParams, HooksFileSetResponse, HooksListParams, HooksListResponse, InputAnswer,
-    InputAsker, InputRequest, InputRequestId, InputTimeout, JobWatch, ListedBackgroundWork,
-    ListedSessionBackground, LoginStream, McpConfigGetParams, McpConfigGetResponse,
-    McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
+    InputAsker, InputRequest, InputRequestId, InputTimeout, JobKind, JobWatch,
+    ListedBackgroundWork, ListedSessionBackground, LoginStream, McpConfigGetParams,
+    McpConfigGetResponse, McpConfigSetParams, McpConfigSetResponse, McpListParams, McpListResponse,
     McpLoginCompleteParams, McpLoginCompleteResponse, McpLoginParams, McpLoginResponse,
     McpProbeParams, McpProbeResponse, McpSecretDeleteParams, McpSecretDeleteResponse,
     McpSecretSetParams, McpSecretSetResponse, ModelListParams, ModelWatch, Operation,
@@ -1398,8 +1398,14 @@ impl Service for Fake {
         if state.says_how_it_ends {
             features.insert(DaemonFeature::StoppingNotice);
         }
-        if state.job_pushes == JobLists::Pushed {
-            features.insert(DaemonFeature::JobChanges);
+        match state.job_pushes {
+            JobLists::Pushed => {
+                features.extend([DaemonFeature::JobChanges, DaemonFeature::AwaitsWork]);
+            }
+            JobLists::WorkUnsaid => {
+                features.insert(DaemonFeature::JobChanges);
+            }
+            JobLists::Polled => {}
         }
         if !state.browsers.none {
             features.insert(DaemonFeature::Browser);
@@ -2193,6 +2199,7 @@ impl Service for Fake {
         &self,
     ) -> Result<SessionBackgroundListAnswer, RpcError> {
         let mut state = self.lock();
+        state.background_lists += 1;
         if state.session_lists == SessionLists::Plain {
             return Err(RpcError::new(
                 ErrorCode::MethodNotFound,
@@ -2897,6 +2904,9 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
     let is_followed = |session: &FakeSession| {
         !is_cut_short(session) && (!session.jobs.is_run() || session.state.in_progress())
     };
+    let awaits_work = |session: &FakeSession, kind: JobKind| {
+        state.job_pushes == JobLists::Pushed && kind == JobKind::Session && session.awaits_work()
+    };
     let last = |id: &str, session: &FakeSession| JobSummary {
         id: job_id(id, session.jobs.place()),
         kind: session.jobs.kind(),
@@ -2932,6 +2942,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
         seen: session.seen,
         prompted_by: session.prompted_by.filter(|_| !session.jobs.is_run()),
         waiting: None,
+        awaits_work: awaits_work(session, session.jobs.kind()),
         live: is_followed(session).then(|| JobLive {
             title: session.title.clone(),
             model: session.settings.model.clone(),
@@ -2952,6 +2963,7 @@ pub(super) fn job_list(state: &State) -> JobListResponse {
             live: None,
             prompted_by: None,
             seen: rho_protocol::SessionSeen::default(),
+            awaits_work: awaits_work(session, job.kind),
             ..last.clone()
         }));
         jobs.push(last);

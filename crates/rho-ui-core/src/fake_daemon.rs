@@ -884,8 +884,9 @@ pub struct Script {
     /// How many reads of the sessions' background work
     /// (`rho/session/background/list`) the daemon refuses before it
     /// answers one; the connection stays up. Each fails a client's job
-    /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]), all
-    /// but a follow's first answer: rho-protocol's `rho/job/list` can't
+    /// read ([`crate::Daemon::jobs`], [`crate::JobFeed::refresh`]) where
+    /// the jobs don't say what waits ([`JobLists::WorkUnsaid`]), all but a
+    /// follow's first answer: rho-protocol's `rho/job/list` can't
     /// answer an error. None fail on a daemon from before the background
     /// list ([`SessionLists::Plain`]).
     pub failed_job_reads: usize,
@@ -964,9 +965,13 @@ pub enum ConversationModel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum JobLists {
     /// It names `job_changes`, and pushes changes to a list a client
-    /// follows.
+    /// follows. Each session's job says whether the session waits on
+    /// background work (`awaits_work`).
     #[default]
     Pushed,
+    /// As [`Self::Pushed`], from before `awaits_work`: only
+    /// `rho/session/background/list` says what waits.
+    WorkUnsaid,
     /// As a daemon from before rho 3.10: it answers every list once, so a
     /// client polls.
     Polled,
@@ -1503,6 +1508,12 @@ impl FakeDaemon {
     /// or not.
     pub fn job_lists(&self) -> usize {
         self.service.lock().job_lists
+    }
+
+    /// How many times the daemon was asked for every session's background
+    /// work (`rho/session/background/list`).
+    pub fn background_lists(&self) -> usize {
+        self.service.lock().background_lists
     }
 
     /// Restarts the daemon in place, as rho does by itself once the
@@ -2340,6 +2351,7 @@ impl FakeDaemon {
             seen: rho_protocol::SessionSeen::default(),
             prompted_by: None,
             waiting: None,
+            awaits_work: false,
         };
         let drive = format!("job-{run}");
         let workflow = JobSummary {
@@ -3934,14 +3946,15 @@ impl FakeSession {
         !matches!(item, BackgroundItem::Process { id } if self.services.contains(id))
     }
 
+    /// Whether the session waits on work that still runs.
+    fn awaits_work(&self) -> bool {
+        (self.background.iter()).any(|work| work.status.is_running() && self.awaits(&work.item))
+    }
+
     /// Whether the session is settled: no turn runs, and no work it waits
     /// on does.
     fn activity(&self) -> SessionActivity {
-        let waits = self
-            .background
-            .iter()
-            .any(|work| work.status.is_running() && self.awaits(&work.item));
-        if self.turn.is_some() || waits {
+        if self.turn.is_some() || self.awaits_work() {
             SessionActivity::Active
         } else {
             SessionActivity::Settled
@@ -4594,6 +4607,7 @@ struct State {
     job_pushes: JobLists,
     /// How many job lists it answered, followed or not.
     job_lists: usize,
+    background_lists: usize,
     /// Whether it runs sessions on other runtimes than rho's own loop.
     runtimes: RuntimeMethods,
     /// Whether its machine has agy.
@@ -4872,6 +4886,7 @@ impl State {
             process_reads: 0,
             job_pushes: script.jobs,
             job_lists: 0,
+            background_lists: 0,
             runtimes: script.runtimes,
             antigravity: script.antigravity,
             devin: script.devin,

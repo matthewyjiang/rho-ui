@@ -49,7 +49,8 @@ pub struct Jobs {
 
 impl Jobs {
     /// `jobs` is the whole job listing, and `background` each loaded
-    /// session's background work, empty from a daemon that can't list it.
+    /// session's background work, empty from a daemon that can't list it or
+    /// whose jobs say which sessions wait on some (`awaits_work`).
     /// Only work the session waits on counts: a service it keeps running
     /// doesn't, nor work from a daemon that doesn't say. Work that ended
     /// doesn't either, though the daemon may not have started the turn
@@ -57,7 +58,11 @@ impl Jobs {
     /// show the session at rest until the next one shows that turn.
     pub(crate) fn from_list(jobs: Vec<JobSummary>, background: &[ListedSessionBackground]) -> Self {
         let mut children = HashMap::new();
-        let active = Job::from_list(&jobs, &awaiting(background), &mut children);
+        let mut waits = awaiting(background);
+        waits.extend(
+            (jobs.iter()).filter_map(|job| job.session.as_ref().filter(|_| job.awaits_work)),
+        );
+        let active = Job::from_list(&jobs, &waits, &mut children);
         Self {
             active,
             children,
