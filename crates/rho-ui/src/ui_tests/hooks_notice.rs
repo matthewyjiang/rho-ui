@@ -418,7 +418,7 @@ fn focus_offers_to_reload_a_repaired_guard_in_the_visible_side_chat() {
             .is_some_and(|view| view.read(cx).session().state() == &RunState::Idle)
     });
     wait_missing(&mut ui);
-    assert!(missing(&mut ui).is_empty());
+    assert_eq!(missing(&mut ui), Vec::<String>::new());
     ui.fake()
         .edit_hooks_file(Some(&hooks_file(&[&fixed_guard()])));
     come_back(&mut ui);
