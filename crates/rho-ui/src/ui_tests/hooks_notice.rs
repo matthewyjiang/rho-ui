@@ -385,7 +385,18 @@ fn the_draft_names_the_guard_its_session_lacks() {
 /// The first message in no project opens a fresh session with today's hooks.
 #[test]
 fn focus_warns_a_draft_in_no_project_about_a_newly_broken_guard() {
-    let mut ui = Harness::start("missing-focus-draft", Script::default());
+    let rho_home = tempfile::tempdir().expect("a rho home");
+    let daemon = FakeDaemon::start(Script::default());
+    let machines = Machines {
+        rho_home: Some(rho_home.path().to_path_buf()),
+        ..Machines::default()
+    };
+    let mut ui = Harness::open_with(
+        "missing-focus-draft",
+        daemon.target(),
+        Some(daemon),
+        machines,
+    );
     ui.act(|window, cx| window.press("secondary-n", cx));
     ui.click("draft-no-project");
     ui.wait_until("the draft in no project", |_, cx, app| {
