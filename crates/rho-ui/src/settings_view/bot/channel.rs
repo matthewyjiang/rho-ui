@@ -206,7 +206,9 @@ impl ChannelRow {
             h_flex()
                 .items_start()
                 .gap(space::GROUP)
-                .when(!options.layout().is_vertical(), |row| row.pl(PART_WIDTH))
+                .when(!options.layout().is_vertical(), |row| {
+                    row.pl(PART_WIDTH + space::GROUP)
+                })
                 .child(text)
                 .child(switch),
         )
