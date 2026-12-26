@@ -175,7 +175,9 @@ fn a_page_adds_uses_renews_and_removes_a_linked_machine() {
     rig.shots("removing");
     let away = FakeBridge::start(rig.remote.socket(), TOKEN);
     drop(std::mem::replace(&mut rig.bridge, away));
-    rig.hear("the server forgets it", str::is_empty);
+    rig.hear("the server forgets it", |text| {
+        text == crate::settings::EMPTY
+    });
     let row = SharedString::from(format!("machine-row-{id}"));
     rig.ui.wait_until("the machine gone", |window, _, _| {
         !is_visible(window, row.clone())

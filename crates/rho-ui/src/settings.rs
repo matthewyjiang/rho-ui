@@ -621,7 +621,7 @@ impl Settings {
                 current.saved.clone(),
             )
         };
-        new.machines = with_slips(new.machines, text, &current.machines);
+        new.machines = with_slips(new.machines, text, &staying(&current.machines, cx));
         new.written = new.to_text();
         if new.written != current.written {
             let mut gone = current.machines.clone();
@@ -643,7 +643,11 @@ impl Settings {
         let current = cx.global::<Self>();
         let had = linked(&current.machines);
         // Of them all: one listed over ssh now is no slip.
-        let has = linked(&with_slips(parse(text).machines, text, &current.machines));
+        let has = linked(&with_slips(
+            parse(text).machines,
+            text,
+            &staying(&current.machines, cx),
+        ));
         if had == has {
             return;
         }
@@ -871,9 +875,17 @@ fn tell_removed(gone: &[RemoteMachine], cx: &mut App) {
     }
 }
 
+/// Those of `machines` that this app isn't removing.
+fn staying(machines: &[RemoteMachine], cx: &App) -> Vec<RemoteMachine> {
+    let machines = machines.iter();
+    let staying = machines.filter(|machine| !machines::token::is_removing(&machine.id, cx));
+    staying.cloned().collect()
+}
+
 /// The machines `listed` in the settings file's `text`, and in their places
-/// those of `had` that it names without saying how to reach them: a slip in
-/// an edit by hand removes no machine. One reached over a bridge until now is
+/// those of `had` that it names without saying how to reach them, and if it
+/// isn't whole ([`is_whole`]), all of `had`: a slip in an edit by hand, or a
+/// file broken for a while, removes no machine. One reached over a bridge until now is
 /// reached over ssh only if an `ssh` line says so, as rho-ui writes one.
 fn with_slips(
     mut listed: Vec<RemoteMachine>,
@@ -881,6 +893,7 @@ fn with_slips(
     had: &[RemoteMachine],
 ) -> Vec<RemoteMachine> {
     let is_bridge = |machine: &RemoteMachine| machine.bridge_address().is_some();
+    let whole = is_whole(text);
     for (ix, machine) in had.iter().enumerate() {
         let id = machine.id.as_str();
         let fields: Vec<_> = fields(text).filter(|(of, _)| *of == id).collect();
@@ -889,11 +902,27 @@ fn with_slips(
             Some(listed) if is_bridge(machine) && !is_bridge(listed) && !over_ssh => {
                 listed.clone_from(machine);
             }
-            None if !fields.is_empty() => listed.insert(ix.min(listed.len()), machine.clone()),
+            None if !whole || !fields.is_empty() => {
+                listed.insert(ix.min(listed.len()), machine.clone());
+            }
             Some(_) | None => {}
         }
     }
     listed
+}
+
+/// Whether the settings file's `text` can say that a machine is gone. A blank
+/// one can't, as rho-ui never leaves it so ([`change`]), nor one with a line
+/// that is neither a setting nor a comment, as a file cut short mostly has.
+pub(crate) fn is_whole(text: &str) -> bool {
+    let is_name = |key: &str| {
+        let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
+        key.starts_with("machine.") || (!key.is_empty() && key.chars().all(plain))
+    };
+    let said = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    !text.trim().is_empty()
+        && (said.filter(|line| !line.starts_with('#')))
+            .all(|line| (line.split_once('=')).is_some_and(|(key, _)| is_name(key.trim())))
 }
 
 /// The machine's ID and the field that each `machine.ID.FIELD` line of the
@@ -942,7 +971,9 @@ pub(crate) fn write_changes(path: &std::path::Path, was: &str, now: &str) -> Res
 
 /// Writes to the settings file at `path` what `change` makes of its text,
 /// which no other app writes meanwhile. One that can't be read isn't
-/// written over.
+/// written over. One that this empties says that rho-ui did, so its last
+/// machine is gone for the other apps too ([`is_whole`]). One that was blank
+/// already stays so: an editor may be about to write it.
 ///
 /// # Errors
 ///
@@ -958,8 +989,14 @@ pub(crate) fn change(
         SettingsFile::Text { text } => text,
         SettingsFile::Unreadable { why } => return Err(why),
     };
-    write_file(path, &change(&file))
+    let text = change(&file);
+    let emptied = text.trim().is_empty() && !file.trim().is_empty();
+    write_file(path, if emptied { EMPTY } else { &text })
 }
+
+/// What the settings file holds once nothing is set.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const EMPTY: &str = "# Rho UI settings\n";
 
 /// Keeps other apps from writing the settings file at `path` until the lock
 /// is dropped, so none writes over what it didn't read. Where the system
@@ -1153,6 +1190,23 @@ mod tests {
             target: PlatformTarget::Web,
         });
         assert!(!cx.update(|cx| SmoothScroll::On.glides(cx)), "in a page");
+    }
+
+    /// A change that finds a file an editor just blanked, and so changes
+    /// nothing, doesn't tell other apps that every machine is gone.
+    #[test]
+    fn only_a_file_that_a_change_empties_says_so() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("settings");
+        for (was, now) in [("", ""), ("\n", "\n"), ("machine.box.ssh = box\n", EMPTY)] {
+            std::fs::write(&path, was).expect("the file");
+            change(&path, |file| {
+                with_changes(file, "machine.box.ssh = box\n", "")
+            })
+            .expect("it is written");
+            let text = std::fs::read_to_string(&path).expect("the file");
+            assert_eq!(text, now, "{was:?}");
+        }
     }
 
     #[test]

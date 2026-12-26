@@ -9,7 +9,6 @@ use gpui_kit::{App, Context, Entity, SharedString, Task, WeakEntity, Window};
 use rho_ui_core::OfferState;
 
 use super::{RhoApp, Standing};
-use crate::typed::restart_loses_text;
 use crate::{
     app_update::{AppUpdate, Loses, Restart, Server},
     failure,
@@ -74,7 +73,7 @@ type Load = (usize, i64, i64);
 /// again, which copies all there is: 1% of the 5 MB a browser gives.
 const TEXT_STEP: i64 = 50_000;
 
-/// Names what [`restart_loses_text`] finds.
+/// Names what [`RhoApp::loses_text`] finds.
 const UNSAVED_TEXT: &str = "text you haven't saved";
 
 /// Where the page is with its server's update.
@@ -379,7 +378,7 @@ impl RhoApp {
                 lost.push(ends);
             }
         }
-        if restart_loses_text(cx) {
+        if self.loses_text(cx) {
             lost.push(UNSAVED_TEXT.into());
         }
         if Settings::changes_unsaved(cx) {
@@ -406,7 +405,7 @@ impl RhoApp {
         page.keeps = None;
         // First, as it says whether the tab has room for the text in files.
         let is_kept = self.keep_in_tab(cx) != Kept::Nothing;
-        let has_text = restart_loses_text(cx);
+        let has_text = self.loses_text(cx);
         let costs = if self.reload_loses_messages(cx) {
             let mut costs = vec!["messages you haven't sent".into()];
             if has_text {

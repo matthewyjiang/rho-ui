@@ -4,16 +4,21 @@
 
 use std::time::Duration;
 
-use gpui_kit::{App, Context, Entity, Task, Window};
-use rho_ui_core::SessionListing;
+use gpui_kit::{App, Context, Entity, SharedString, Task, Window};
+use rho_ui_core::{
+    session_list::{NEW_SESSION, UNTITLED},
+    DaemonId, SessionListing,
+};
 
 use super::{OpenDraft, OpenSession, RhoApp, Standing};
 use crate::typed::restart_loses_text;
 use crate::{
-    draft::SavedDraft,
-    machines::{MachineId, MachineWork, SessionKey},
+    draft::{DraftView, SavedDraft},
+    machines::{KnownDaemons, MachineId, MachineWork, Place, RemoteMachine, SessionKey},
     session_view::SessionView,
-    unsent::{DraftId, KeptDraft, Owner, Unsent, Whose},
+    settings::Settings,
+    unsaved_files::{FileKey, Unsaved},
+    unsent::{DraftId, KeptDraft, Message, Owner, Unsent, Whose},
     updates::Hold,
 };
 
@@ -29,6 +34,36 @@ pub(super) struct Saving {
     pub(super) kept: Unsent,
     /// Set from the first change until it is written.
     timer: Option<Task<()>>,
+    /// What waits for machines to be back, only until rho-ui ends.
+    left: Vec<Left>,
+}
+
+/// What was typed on a machine that left the settings though nobody removed
+/// it here, and its projects.
+struct Left {
+    machine: MachineId,
+    rho: Rho,
+    messages: Vec<(Whose, Message)>,
+    files: Vec<(FileKey, Unsaved)>,
+    projects: Vec<Place>,
+}
+
+/// The Rho a machine runs, told from another under the same ID.
+struct Rho {
+    /// `None` before rho 3.16, which names none.
+    daemon: Option<DaemonId>,
+    address: String,
+}
+
+impl Rho {
+    /// Whether `other` is this one: its daemon is, or where one of them names
+    /// none, it is at the same address.
+    fn is(&self, other: &Self) -> bool {
+        match (&self.daemon, &other.daemon) {
+            (Some(one), Some(other)) => one == other,
+            _ => self.address == other.address,
+        }
+    }
 }
 
 /// The draft `open` started from, until the daemon takes its first message.
@@ -36,6 +71,42 @@ fn unsaved<'a>(open: &'a OpenSession, cx: &App) -> Option<&'a (DraftId, SavedDra
     open.draft
         .as_ref()
         .filter(|_| !open.view.read(cx).prompted())
+}
+
+/// The first three of `names`, each cut to a length that a notice has room
+/// for, and how many more there are.
+fn some_of(names: &[SharedString]) -> String {
+    const SHOWN: usize = 3;
+    const LONGEST: usize = 40;
+    let cut = |name: &SharedString| match name.char_indices().nth(LONGEST) {
+        Some((at, _)) => format!("{}…", name[..at].trim_end()),
+        None => name.to_string(),
+    };
+    let shown = names.iter().take(SHOWN).map(cut).collect::<Vec<_>>();
+    match names.len().saturating_sub(SHOWN) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// Says that the messages and surface inputs `unsent`, and the files
+/// `unsaved`, wait for the machine that would be added as `name`, if there are
+/// any, and that they do `until` then.
+fn what_waits(
+    unsent: &[SharedString],
+    unsaved: &[SharedString],
+    name: &str,
+    until: &str,
+) -> Option<String> {
+    let waits: Vec<String> = [("Not sent", unsent), ("Not saved", unsaved)]
+        .into_iter()
+        .filter(|(_, names)| !names.is_empty())
+        .map(|(what, names)| format!("{what}: {}.\n", some_of(names)))
+        .collect();
+    (!waits.is_empty()).then(|| {
+        let waits = waits.concat();
+        format!("{waits}To get this back, add the same machine again as {name} before {until}.")
+    })
 }
 
 impl RhoApp {
@@ -231,6 +302,142 @@ impl RhoApp {
             .update(cx, |files, cx| files.forget_machine(machine, cx));
     }
 
+    /// Forgets the message of `draft`, which moved to another.
+    pub(super) fn forget_unsent_draft(&mut self, draft: &Entity<DraftView>) {
+        if let Some(open) = self.drafts.iter().find(|open| open.view == *draft) {
+            self.unsent.kept.remove(&Owner::Draft(open.id.clone()));
+        }
+    }
+
+    /// Sets aside what was typed on `machine`, which left the settings though
+    /// nobody removed it here, and its `projects`, until it is back or rho-ui
+    /// ends. Says so, and names what waits.
+    pub(super) fn set_unsent_aside(
+        &mut self,
+        machine: &RemoteMachine,
+        projects: Vec<Place>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let (id, label) = (&machine.id, machine.shown_label());
+        let messages = self.unsent.kept.take_machine(id);
+        let files = self.unsaved_files.clone();
+        let files = files.update(cx, |files, cx| files.take_machine(id, cx));
+        let sidebar = self.sidebar.read(cx);
+        let unsent: Vec<SharedString> = messages
+            .iter()
+            .map(|(whose, message)| match whose {
+                Whose::Session { key, .. } => sidebar
+                    .session_title(key)
+                    .unwrap_or_else(|| UNTITLED.into()),
+                Whose::Draft { .. } => {
+                    let mut lines = message.text.lines().map(str::trim);
+                    let line = lines.find(|line| !line.is_empty());
+                    line.map_or_else(|| NEW_SESSION.into(), |line| line.to_owned().into())
+                }
+            })
+            .collect();
+        let unsaved: Vec<SharedString> = files
+            .iter()
+            .map(|(key, _)| {
+                let name = key.path.rsplit(['/', '\\']).next();
+                name.unwrap_or(&key.path).to_owned().into()
+            })
+            .collect();
+        // Added again, it gets its ID from its name.
+        let named = MachineId::new_remote(&label, |_| false) == *id;
+        let name = if named { &label } else { id.as_str() };
+        let until = if self.machines.read(cx).in_page() {
+            "you close or reload this page"
+        } else {
+            "Rho UI closes"
+        };
+        let text = what_waits(&unsent, &unsaved, name, until).map(Into::into);
+        crate::failure::note_app(format!("{label} was removed elsewhere"), text, cx);
+        self.unsent.left.push(Left {
+            machine: id.clone(),
+            rho: Rho {
+                daemon: KnownDaemons::of(id, cx),
+                address: machine.reach.address().to_owned(),
+            },
+            messages,
+            files,
+            projects,
+        });
+    }
+
+    /// Forgets what waits for the Rho of `machine`, which the user removed
+    /// here. Another's that had its ID still waits.
+    pub(super) fn forget_aside(&mut self, machine: &RemoteMachine, cx: &App) {
+        let rho = Rho {
+            daemon: KnownDaemons::of(&machine.id, cx),
+            address: machine.reach.address().to_owned(),
+        };
+        let left = &mut self.unsent.left;
+        left.retain(|left| left.machine != machine.id || !left.rho.is(&rho));
+    }
+
+    /// `machine` is connected, to a daemon that calls itself `daemon`. What
+    /// was set aside for that very Rho is there again; another's still waits,
+    /// as it never shows on a machine that only has the same name.
+    pub(super) fn bring_unsent_back(
+        &mut self,
+        machine: &MachineId,
+        daemon: Option<&DaemonId>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(reached) = cx.global::<Settings>().machine(machine.as_str()) else {
+            return;
+        };
+        let now = Rho {
+            daemon: daemon.cloned(),
+            address: reached.reach.address().to_owned(),
+        };
+        let is_back = |left: &mut Left| left.machine == *machine && left.rho.is(&now);
+        let back: Vec<Left> = self.unsent.left.extract_if(.., is_back).collect();
+        for mut left in back {
+            self.projects.update(cx, |projects, cx| {
+                for project in left.projects.drain(..) {
+                    projects.add(project);
+                }
+                cx.notify();
+            });
+            let files = std::mem::take(&mut left.files);
+            self.unsaved_files
+                .update(cx, |unsaved, cx| unsaved.put_back(files, cx));
+            for (whose, message) in std::mem::take(&mut left.messages) {
+                let Some(message) = self.unsent.kept.put_back(&whose, &message) else {
+                    left.messages.push((whose, message));
+                    continue;
+                };
+                if let Whose::Draft { id, machine, draft } = whose {
+                    let draft = *draft;
+                    let kept = KeptDraft {
+                        id,
+                        machine,
+                        draft,
+                        message,
+                    };
+                    self.list_kept(kept, window, cx);
+                }
+            }
+            // What the database didn't take is tried again.
+            if !left.messages.is_empty() {
+                self.unsent.left.push(left);
+            }
+            self.sync_drafts(cx);
+        }
+    }
+
+    /// Whether a restart or a reload would lose text now, or the projects of
+    /// a machine that may be back.
+    pub(crate) fn loses_text(&self, cx: &App) -> bool {
+        let mut left = self.unsent.left.iter();
+        left.any(|left| {
+            !left.messages.is_empty() || !left.files.is_empty() || !left.projects.is_empty()
+        }) || restart_loses_text(cx)
+    }
+
     /// Forgets what was typed in the sessions another client deleted: those
     /// `machine`'s daemon doesn't list, once it says it has none of them.
     pub(super) fn listed_for_unsent(
@@ -275,9 +482,59 @@ impl RhoApp {
                     .any(|open| open.view.read(cx).sending())
                     .then_some(Hold::Message),
             )
-            .chain(restart_loses_text(cx).then_some(Hold::Text))
+            .chain(self.loses_text(cx).then_some(Hold::Text))
             .chain(MachineWork::is_under_way(cx).then_some(Hold::Machine))
             .chain((self.installs.read(cx).any_changing()).then_some(Hold::Rho))
             .min()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(names: &[&str]) -> Vec<SharedString> {
+        let names = names.iter();
+        names.map(|name| (*name).to_owned().into()).collect()
+    }
+
+    #[test]
+    fn a_notice_says_what_waits_only_if_something_does() {
+        let (unsent, unsaved) = (names(&["Fix login"]), names(&["main.rs"]));
+        let says = |unsent, unsaved| what_waits(unsent, unsaved, "devbox", "Rho UI closes");
+        assert_eq!(says(&[], &[]), None);
+        assert_eq!(
+            says(&unsent, &unsaved).as_deref(),
+            Some(
+                "Not sent: Fix login.\nNot saved: main.rs.\n\
+                 To get this back, add the same machine again as devbox before Rho UI closes."
+            )
+        );
+    }
+
+    #[test]
+    fn work_waits_for_the_same_rho() {
+        let rho = |daemon: Option<&str>, address: &str| Rho {
+            daemon: daemon.map(|id| DaemonId::new(id).expect("an id")),
+            address: address.to_owned(),
+        };
+        let one = "00000000-0000-4000-8000-000000000001";
+        let two = "00000000-0000-4000-8000-000000000002";
+        let left = rho(Some(one), "a:1");
+        assert!(left.is(&rho(Some(one), "b:1")), "moved");
+        assert!(!left.is(&rho(Some(two), "a:1")), "another at its address");
+        assert!(left.is(&rho(None, "a:1")), "one of them names none");
+        assert!(!left.is(&rho(None, "b:1")), "maybe another");
+    }
+
+    #[test]
+    fn a_notice_names_three_and_counts_the_rest() {
+        assert_eq!(some_of(&names(&["a", "b", "c"])), "a, b, c");
+        assert_eq!(
+            some_of(&names(&["a", "b", "c", "d", "e"])),
+            "a, b, c and 2 more"
+        );
+        let long = "é".repeat(41);
+        assert_eq!(some_of(&names(&[&long])), format!("{}…", "é".repeat(40)));
     }
 }

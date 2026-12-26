@@ -3,7 +3,7 @@
 //! one uses, or have it now reach the machine elsewhere. A page's server
 //! tells it the same.
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use futures::{channel::mpsc, StreamExt as _};
 use gpui_kit::{App, AsyncApp};
@@ -12,10 +12,6 @@ use rho_ui_core::server::wire::SettingsFile;
 
 use super::{read, Saved, Settings};
 use crate::themes::folder::SETTLE;
-
-/// How long a blank file is let be before it counts: an editor may empty it
-/// just before it writes it.
-const BLANK: Duration = Duration::from_secs(1);
 
 /// Shows the linked machines as other apps change them in the settings file,
 /// for as long as the app runs. The other settings wait for its next start.
@@ -52,9 +48,6 @@ pub(crate) async fn take(
     while changes.next().await.is_some() {
         cx.background_executor().timer(SETTLE).await;
         while changes.try_recv().is_ok() {}
-        if text(path).is_some_and(|text| text.trim().is_empty()) {
-            cx.background_executor().timer(BLANK).await;
-        }
         cx.update(|cx| {
             // What this app couldn't save, the file doesn't say.
             if cx.global::<Settings>().unsaved.is_none() {
@@ -91,8 +84,7 @@ fn watch(
     Ok(watcher)
 }
 
-/// What the file at `path` says, if there is one that can be read. An app
-/// that removes the last machine leaves a blank one.
+/// What the file at `path` says, if there is one that can be read.
 fn text(path: &Path) -> Option<String> {
     match read(path) {
         SettingsFile::Text { text } => Some(text),

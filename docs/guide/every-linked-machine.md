@@ -10,7 +10,7 @@ Linking a machine that has no links yet with one that has some offers to link it
 
 ## Vouched devices
 
-When a device pairs with one machine and asks to add the rest (as [Adding every linked machine](./adding-linked-machines) does), that machine vouches for it to each machine it's linked with. Each one that takes the vouch pairs the device with a key of its own, as if you'd paired it there.
+When a device pairs with one machine and asks to add the rest (as [Adding every linked machine](./adding-linked-machines) does), that machine vouches for it to each machine it's linked with. Each one that takes the vouch pairs the device with a token of its own, as if you'd paired it there.
 
 A machine takes vouched devices while **Accept devices vouched for by linked machines** is on in its details. Turning it on lets in nothing new: a device paired with a linked machine can already reach this one through that machine's agents, and the setting only skips pairing it again. A machine you lowered a link's access for, in [What a linked machine may do](./machine-access), can't vouch to this one either way.
 

@@ -159,16 +159,18 @@ impl Projects {
         self.clones.retain(|running| running != clone);
     }
 
-    /// Forgets the machine's projects without touching their folders.
-    pub(crate) fn forget(&mut self, machine: &MachineId) {
+    /// Forgets the machine's projects without touching their folders, and
+    /// returns those that were added.
+    pub(crate) fn forget(&mut self, machine: &MachineId) -> Vec<Place> {
         self.db.execute(
             "DELETE FROM projects WHERE machine = ?1",
             [machine.as_str()],
         );
-        self.roots.retain(|root| root.machine != *machine);
         self.found.retain(|root| root.machine != *machine);
         self.read.retain(|known| known != machine);
         self.clones.retain(|clone| clone.machine != *machine);
+        let theirs = |root: &mut Place| root.machine == *machine;
+        self.roots.extract_if(.., theirs).collect()
     }
 
     /// Adds `root`, a project's folder, unless it is in the list already.

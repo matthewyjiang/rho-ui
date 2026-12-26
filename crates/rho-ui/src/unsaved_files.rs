@@ -609,6 +609,36 @@ impl UnsavedFiles {
         }
     }
 
+    /// Takes out the edits of the files on `machine`, by their paths.
+    pub(crate) fn take_machine(
+        &mut self,
+        machine: &MachineId,
+        cx: &mut Context<'_, Self>,
+    ) -> Vec<(FileKey, Unsaved)> {
+        let theirs = self.files.extract_if(|key, _| key.machine == *machine);
+        let mut taken: Vec<_> = theirs.collect();
+        taken.sort_by(|(one, _), (other, _)| one.path.cmp(&other.path));
+        for (key, file) in &mut taken {
+            // Nobody hears how the save under way ends.
+            if file.saving.take().is_some() {
+                file.again = false;
+                file.trouble = Some(Trouble::Lost);
+            }
+            self.write_soon(key, cx);
+        }
+        cx.notify();
+        taken
+    }
+
+    /// Keeps again what [`Self::take_machine`] took.
+    pub(crate) fn put_back(&mut self, taken: Vec<(FileKey, Unsaved)>, cx: &mut Context<'_, Self>) {
+        for (key, file) in taken {
+            self.write_soon(&key, cx);
+            self.files.entry(key).or_insert(file);
+        }
+        cx.notify();
+    }
+
     /// Reads the files on `machine`, just connected again, whose last save
     /// got no answer or was never sent, to go on from what they hold.
     fn settle_on(&mut self, machine: &MachineId, cx: &mut Context<'_, Self>) {

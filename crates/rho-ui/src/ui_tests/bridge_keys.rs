@@ -21,18 +21,19 @@ use crate::{
 };
 
 /// The token every bridge here takes, as one that moved with its machine.
-const TOKEN: &str = "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+pub(super) const TOKEN: &str =
+    "rho_daemon_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 /// Another token, to tell the one saved from the one devbox had.
 const OTHER: &str = "rho_daemon_ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
-const DEVBOX: &str = "devbox";
+pub(super) const DEVBOX: &str = "devbox";
 /// What rho-ui once kept devbox's token as, at whatever address.
 const BEFORE: &str = "bridge-token/devbox";
 
 /// What the apps of one user share.
-struct Shared {
+pub(super) struct Shared {
     folder: tempfile::TempDir,
-    keychain: Keychain,
-    remote: FakeDaemon,
+    pub(super) keychain: Keychain,
+    pub(super) remote: FakeDaemon,
 }
 
 impl Shared {
@@ -46,7 +47,7 @@ impl Shared {
     }
 
     /// As [`Self::before`], with one bridge, whose Rho can revoke a token.
-    fn revoking() -> (Self, Arc<FakeBridge>) {
+    pub(super) fn revoking() -> (Self, Arc<FakeBridge>) {
         let remote = FakeDaemon::start(Script {
             mesh: MeshMethods::Served,
             ..Script::default()
@@ -71,16 +72,16 @@ impl Shared {
         shared
     }
 
-    fn settings(&self) -> std::path::PathBuf {
+    pub(super) fn settings(&self) -> std::path::PathBuf {
         self.folder.path().join("settings")
     }
 
-    fn text(&self) -> String {
+    pub(super) fn text(&self) -> String {
         std::fs::read_to_string(self.settings()).expect("the settings file")
     }
 
     /// The token kept for devbox at `bridge`.
-    fn token(&self, bridge: &FakeBridge) -> Option<String> {
+    pub(super) fn token(&self, bridge: &FakeBridge) -> Option<String> {
         let account = MachineId::remote(DEVBOX).token_account(&bridge.address());
         let keychain = self.keychain.in_another_process();
         keychain.token(&account).expect("a memory keychain")
@@ -88,7 +89,17 @@ impl Shared {
 }
 
 /// An app on `settings` and `keychain`, showing devbox, once connected.
-fn open(name: &'static str, settings: &Path, keychain: &Keychain) -> Harness {
+pub(super) fn open(name: &'static str, settings: &Path, keychain: &Keychain) -> Harness {
+    open_with(name, settings, keychain, Projects::default())
+}
+
+/// As [`open`], with `projects`.
+pub(super) fn open_with(
+    name: &'static str,
+    settings: &Path,
+    keychain: &Keychain,
+    projects: Projects,
+) -> Harness {
     let local = FakeDaemon::start(Script::default());
     // Else the page turns from the list to the graph as devbox connects, if
     // its Rho links machines, and devbox's settings move out of sight.
@@ -99,6 +110,7 @@ fn open(name: &'static str, settings: &Path, keychain: &Keychain) -> Harness {
         local.target(),
         Some(local),
         Machines {
+            projects,
             settings: Settings::load_from(settings.to_owned()),
             keychain: TestKeychain(keychain.in_another_process()),
             window: Some(size(px(1200.), px(1500.))),
@@ -119,7 +131,7 @@ fn type_address(ui: &mut Harness, address: &BridgeAddress) {
 }
 
 /// Pastes a one-time code of `bridge` for devbox and saves it.
-fn renew(ui: &mut Harness, bridge: &FakeBridge) {
+pub(super) fn renew(ui: &mut Harness, bridge: &FakeBridge) {
     let code = bridge.pairing_code(bridge.address().as_str(), DEVBOX);
     ui.click("machine-token-replace-devbox");
     paste_into(ui, "machine-token-devbox", &code);
@@ -249,7 +261,7 @@ fn a_save_leaves_no_token_without_a_use() {
             Removed::No => close_settings(&mut ui),
             Removed::ByAnother => {
                 close_settings(&mut ui);
-                std::fs::write(shared.settings(), "").expect("settings");
+                std::fs::write(shared.settings(), crate::settings::EMPTY).expect("settings");
             }
             Removed::Here => {
                 // Its keychain has the new token by the time it is read.

@@ -151,9 +151,8 @@ fn a_machine_added_by_a_code_connects_until_it_is_removed() {
     let account = id.token_account(&devbox.bridge.address());
     assert_eq!(server.keychain.token(&account), Ok(None));
     // The last machine leaves an empty file, which the pages hear of too.
-    assert_eq!(server.text(), "");
-    let empty =
-        |news: &SharedNews| matches!(news, SharedNews::Settings { text, .. } if text.is_empty());
+    assert_eq!(server.text(), settings::EMPTY);
+    let empty = |news: &SharedNews| matches!(news, SharedNews::Settings { text, .. } if text == settings::EMPTY);
     block_on(async { while !other_page.news.next().await.as_ref().is_some_and(empty) {} });
     assert!(connect(&server, &id).is_err());
     let again = ask(&server, remove(&id));
@@ -180,7 +179,7 @@ fn a_removal_goes_on_where_the_key_stays() {
         assert_eq!(answer(&server, remove(&id)), Ok(removed));
         assert_eq!(key(&server, &id), None);
     }
-    assert_eq!(server.text(), "");
+    assert_eq!(server.text(), settings::EMPTY);
     assert_eq!(shared.bridge.devices(), devices);
 }
 
@@ -487,7 +486,7 @@ fn a_new_key_for_a_machine_removed_meanwhile_is_ended() {
     let (settings, there) = (server.settings.clone(), Arc::clone(&devbox));
     server.keychain.watch(move |_| {
         if there.bridge.paired().len() == 2 {
-            std::fs::write(&settings, "").expect("settings");
+            std::fs::write(&settings, settings::EMPTY).expect("settings");
         }
         Ok(())
     });
@@ -666,7 +665,7 @@ fn a_removal_takes_the_key_of_where_another_app_moves_the_machine() {
         old_key: KeyThere::Stays,
     };
     assert_eq!(answer(&server, remove(&id)), Ok(removed), "none is there");
-    assert_eq!(server.text(), "");
+    assert_eq!(server.text(), settings::EMPTY);
     let kept = server.keychain.in_another_process().token(&there);
     assert_eq!(kept, Ok(None));
 }
