@@ -175,15 +175,15 @@ pub(crate) fn open(mut app: AppState, start: Start, window: &mut Window, cx: &mu
     app.installs.update(cx, Installs::check_bridges);
     match &start {
         Start::AddForge(asked) => app.machine = Some(asked.machine.clone()),
-        Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
-    }
-    if let Start::HooksFile(asked) = &start {
-        app.machine = Some(asked.machine.clone());
-        // A project's file: that project, whichever is on screen.
-        let home = app.workspaces.read(cx).home(&asked.machine);
-        if let Some(root) = missing_hooks::project_of(&asked.path, home.as_deref()) {
-            app.project = Some(Place::new(asked.machine.clone(), root.to_path_buf()));
+        Start::HooksFile(asked) => {
+            app.machine = Some(asked.machine.clone());
+            // A project's file: that project, whichever is on screen.
+            let home = app.workspaces.read(cx).home(&asked.machine);
+            if let Some(root) = missing_hooks::project_of(&asked.path, home.as_deref()) {
+                app.project = Some(Place::new(asked.machine.clone(), root.to_path_buf()));
+            }
         }
+        Start::Bot | Start::FirstPage | Start::HookTrust | Start::AddMachine => {}
     }
     let view = cx.new(|cx| {
         let mut view = SettingsView::new(app, window, cx);
