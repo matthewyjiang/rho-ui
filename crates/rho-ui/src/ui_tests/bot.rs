@@ -91,6 +91,39 @@ fn open_chat(name: &'static str) -> (Harness, SessionId) {
     (ui, id)
 }
 
+/// At this width the reply used to reserve three lines and draw four.
+#[test]
+fn the_private_chat_keeps_the_last_line_inside_the_reply() {
+    let (mut ui, id) = open_chat("bot-wrap");
+    let reply = "Check the [guide](https://example.org) before running `cargo test`. \
+                 You can choose a single test by name or run all the tests in a package. \
+                 Use `--release` to run them with optimizations enabled. The output will \
+                 include a summary of the results.";
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Prompt("How?"),
+            Delivered::Post("", reply, Ok(())),
+        ],
+        "Done",
+    );
+    ui.wait_until("delivery", |w, _, _| is_visible(w, "post-1"));
+    scale_window(&mut ui, 100, (966., 960.));
+    let row = ui.bounds_of("post-1");
+    ui.act(|window, _| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let last = texts
+            .iter()
+            .find(|t| t.text().ends_with("results."))
+            .expect("last line");
+        assert!(
+            last.visible() && last.bounds().bottom() <= row.bottom(),
+            "{:?} in {row:?}",
+            last.bounds()
+        );
+    });
+}
+
 fn show_details(ui: &mut Harness) {
     ui.click("session-menu");
     click_menu_item(ui, "Show details");
