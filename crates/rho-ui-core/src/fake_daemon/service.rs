@@ -245,8 +245,6 @@ impl State {
     /// The page of saved sessions after `cursor` that `rho/session/list`
     /// and `list_detailed` answer.
     fn saved_page(&self, cursor: Option<&str>) -> Result<SavedPage<'_>, RpcError> {
-        /// Small, so two sessions already exercise the cursor.
-        const PAGE: usize = 2;
         let saved = self.saved();
         let start = match cursor.map(str::parse::<usize>) {
             None => 0,
@@ -255,8 +253,13 @@ impl State {
                 return Err(RpcError::new(ErrorCode::InvalidParams, "not a list cursor"));
             }
         };
-        let next_cursor = (start + PAGE < saved.len()).then(|| (start + PAGE).to_string());
-        let sessions = saved.into_iter().skip(start).take(PAGE).collect();
+        let end = start.saturating_add(self.sessions_page);
+        let next_cursor = (end < saved.len()).then(|| end.to_string());
+        let sessions = saved
+            .into_iter()
+            .skip(start)
+            .take(self.sessions_page)
+            .collect();
         Ok(SavedPage {
             sessions,
             next_cursor,
