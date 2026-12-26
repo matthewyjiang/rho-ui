@@ -1,28 +1,63 @@
 //! A Discord writer's server picture, then their global picture, then initials.
 
-use std::{future::Future, sync::Arc};
+use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc};
 
 use gpui_kit::component::{avatar::Avatar, Sizable as _};
 use gpui_kit::{
-    App, Asset, Entity, Image, IntoElement, RenderOnce, SharedString, WeakEntity, Window,
+    App, AppContext as _, Asset, Entity, Image, IntoElement, RenderOnce, SharedString, WeakEntity,
+    Window,
 };
-use rho_ui_core::DiscordMessage;
+use rho_ui_core::{DiscordMessage, Host};
 
-use crate::{bot_face, forge::picture, path_links::PathLinks};
+use crate::{bot_face, forge::picture, machines::MachineId, workspaces::Workspaces};
 
-pub(super) fn sender(said: &DiscordMessage, links: &Entity<PathLinks>) -> impl IntoElement {
-    Sender {
-        name: said.name.clone().into(),
-        links: links.clone(),
-        member: said.member_avatar_url.clone(),
-        user: said.avatar_url.clone(),
+/// Each connection owns the pictures fetched through it. Replacing it drops
+/// the old requests and cached images, including any failed attempts.
+pub(in crate::transcript) struct Avatars {
+    machine: MachineId,
+    workspaces: Entity<Workspaces>,
+    connection: RefCell<Option<(u64, Entity<Host>)>>,
+}
+
+impl Avatars {
+    pub(in crate::transcript) fn new(machine: &MachineId, workspaces: &Entity<Workspaces>) -> Self {
+        Self {
+            machine: machine.clone(),
+            workspaces: workspaces.clone(),
+            connection: RefCell::default(),
+        }
+    }
+
+    pub(super) fn sender(self: &Rc<Self>, said: &DiscordMessage) -> impl IntoElement {
+        Sender {
+            name: said.name.clone().into(),
+            avatars: Rc::clone(self),
+            member: said.member_avatar_url.clone(),
+            user: said.avatar_url.clone(),
+        }
+    }
+
+    fn host(&self, cx: &mut App) -> Option<WeakEntity<Host>> {
+        let workspaces = self.workspaces.read(cx);
+        let epoch = workspaces.epoch(&self.machine)?;
+        let mut connection = self.connection.borrow_mut();
+        if let Some((old, host)) = &*connection {
+            if *old == epoch {
+                return Some(host.downgrade());
+            }
+        }
+        let host = workspaces.host(&self.machine).ok()?;
+        let host = cx.new(|_| host);
+        let weak = host.downgrade();
+        *connection = Some((epoch, host));
+        Some(weak)
     }
 }
 
 #[derive(IntoElement)]
 struct Sender {
     name: SharedString,
-    links: Entity<PathLinks>,
+    avatars: Rc<Avatars>,
     member: Option<String>,
     user: Option<String>,
 }
@@ -32,7 +67,7 @@ impl RenderOnce for Sender {
         let avatar = Avatar::new()
             .name(self.name)
             .with_size(bot_face::BESIDE.to_pixels(window.rem_size()));
-        let Some(epoch) = self.links.read(cx).epoch(cx) else {
+        let Some(host) = self.avatars.host(cx) else {
             return avatar;
         };
         for url in [self.member, self.user]
@@ -41,8 +76,7 @@ impl RenderOnce for Sender {
             .filter(|url| canonical(url))
         {
             let picture = Picture {
-                links: self.links.downgrade(),
-                epoch,
+                host: host.clone(),
                 url,
             };
             match window.use_asset::<Picture>(&picture, cx) {
@@ -58,8 +92,7 @@ impl RenderOnce for Sender {
 /// GPUI shares the request and its result across rows of this session.
 #[derive(Clone, Hash)]
 struct Picture {
-    links: WeakEntity<PathLinks>,
-    epoch: u64,
+    host: WeakEntity<Host>,
     url: String,
 }
 
@@ -68,11 +101,11 @@ impl Asset for Picture {
     type Output = Option<Arc<Image>>;
 
     fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let host = source.links.upgrade().and_then(|links| {
+        let host = source.host.upgrade().map(|host| {
             let key = source.clone();
-            cx.observe_release(&links, move |_, cx| cx.remove_asset::<Self>(&key))
+            cx.observe_release(&host, move |_, cx| cx.remove_asset::<Self>(&key))
                 .detach();
-            links.read(cx).host(cx).ok()
+            host.read(cx).clone()
         });
         async move {
             // Older daemons refuse this host. New ones never sign or follow redirects for it.

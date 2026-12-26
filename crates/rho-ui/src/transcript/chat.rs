@@ -5,6 +5,8 @@
 
 mod participant;
 
+pub(super) use participant::Avatars;
+
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName as Lucide;
@@ -486,7 +488,7 @@ impl Transcript {
                 let bot = self.bots.iter().find(|(name, _)| **name == said.name);
                 let sender = match bot.filter(|_| *approved && said.bot) {
                     Some((_, of)) => face(*of, bot_face::BESIDE).into_any_element(),
-                    None => participant::sender(said, &self.links).into_any_element(),
+                    None => self.avatars.sender(said).into_any_element(),
                 };
                 Message::new()
                     .avatar_slot(beside(sender))

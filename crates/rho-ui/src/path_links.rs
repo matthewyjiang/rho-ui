@@ -181,11 +181,6 @@ impl PathLinks {
         self.workspaces.read(cx).host(&self.place.machine)
     }
 
-    /// Changes when the session's machine reconnects.
-    pub(crate) fn epoch(&self, cx: &App) -> Option<u64> {
-        self.workspaces.read(cx).epoch(&self.place.machine)
-    }
-
     /// The session's machine.
     pub(crate) fn machine(&self) -> &MachineId {
         &self.place.machine

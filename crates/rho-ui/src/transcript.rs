@@ -521,6 +521,7 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     chat: Option<Chat>,
+    avatars: Rc<chat::Avatars>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
     /// The machines whose sessions open here; see [`Self::set_reached`].
@@ -589,6 +590,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             chat: None,
+            avatars: Rc::new(chat::Avatars::new(&cwd.machine, workspaces)),
             bots: Vec::new(),
             reached: Vec::new(),
         }
