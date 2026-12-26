@@ -318,6 +318,8 @@ jobs:
           fetch-depth: 2 # Compare a PR merge with its base.
       - name: Check Rho dependencies
         if: runner.os == 'Linux'
+        env:
+          GITHUB_TOKEN: ${{ github.token }} # Without it, GitHub limits requests by the runner's shared address.
         run: python3 scripts/check-rho.py
 
       # The install scripts run for real only once a release is published

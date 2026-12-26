@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import tomllib
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 RHO = "https://github.com/matthewyjiang/rho"
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
@@ -46,8 +46,14 @@ def check(name, dependencies, key, packages, release):
         if locked.get("source") != f"git+{RHO}?rev={rev}#{rev}":
             raise SystemExit(f"Update Cargo.lock to match {name} at {rev}")
         url = f"https://api.github.com/repos/matthewyjiang/rho/compare/{rev}...main?per_page=1"
+        request = Request(url)
+        token = os.getenv("GITHUB_TOKEN", "").strip()
+        # A developer's own token may have expired, which GitHub refuses.
+        if token and os.getenv("GITHUB_ACTIONS") == "true":
+            # urllib would send a normal header on to wherever a redirect leads.
+            request.add_unredirected_header("Authorization", f"Bearer {token}")
         try:
-            with urlopen(url) as response:
+            with urlopen(request) as response:
                 ancestor = json.load(response)["merge_base_commit"]["sha"]
         except OSError as error:
             raise SystemExit(f"Could not verify {name} at {rev} against Rho main: {error}")
