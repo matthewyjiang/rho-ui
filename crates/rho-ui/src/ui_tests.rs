@@ -163,6 +163,7 @@ mod models;
 mod motion;
 mod narrow_transcript;
 mod narrow_window;
+mod needs_you;
 mod new_session;
 mod no_cap;
 mod older;

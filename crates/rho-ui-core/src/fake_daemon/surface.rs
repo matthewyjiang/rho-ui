@@ -33,6 +33,9 @@ pub(super) fn sections() -> Vec<Value> {
 /// no longer has the surface.
 pub const REFUSED_EVENT: &str = "refuse";
 
+/// An event the daemon fails to take, though the session has its surface.
+pub const FAILED_EVENT: &str = "fail";
+
 fn create(surface: &str) -> Value {
     json!({"version": "1.0", "createSurface": {
         "surfaceId": surface,

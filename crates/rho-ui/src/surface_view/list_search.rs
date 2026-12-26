@@ -117,6 +117,12 @@ impl Found<'_> {
 }
 
 impl Search {
+    /// Whether the words typed are all in `row`.
+    fn matches(&self, row: &Node) -> bool {
+        let says = text_of(row);
+        self.words.iter().all(|word| says.contains(word))
+    }
+
     /// What to draw of `list`, which is called `target`.
     fn find<'a>(&'a self, target: &'a Target, list: &'a Stack) -> Found<'a> {
         let all = if self.words.is_empty() {
@@ -139,10 +145,7 @@ impl Search {
                 Node::Divider(_) => false,
                 // What was cut off can't be searched. The end still says so.
                 Node::Placeholder(Placeholder::Truncated) => true,
-                row => {
-                    let says = text_of(row);
-                    self.words.iter().all(|word| says.contains(word))
-                }
+                row => self.matches(row),
             });
             found.matches = (found.children.iter())
                 .filter(|child| is_row(child))
@@ -271,6 +274,32 @@ impl SurfacePanel {
             search.all = true;
             search.all_found = true;
             cx.notify();
+        }
+    }
+
+    /// Brings out child `at` of the list `target`: clears a search that
+    /// doesn't find it, and shows all rows if it is still left out.
+    pub(super) fn show_row(
+        &mut self,
+        target: &Target,
+        at: usize,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(found) = self.found(target) else {
+            return;
+        };
+        if !found.search.matches(&found.list.children[at].node) {
+            let typed = found.search.typed.clone();
+            typed.update(cx, |typed, cx| typed.set_value("", window, cx));
+            self.search(target, cx);
+        }
+        let is_left_out = self.found(target).is_some_and(|found| {
+            let row = &found.list.children[at];
+            found.hidden().any(|hidden| ptr::eq(hidden, row))
+        });
+        if is_left_out {
+            self.show_all(target, window, cx);
         }
     }
 

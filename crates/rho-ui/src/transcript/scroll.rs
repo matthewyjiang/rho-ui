@@ -19,9 +19,10 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, Div, Entity,
-    HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels, Point,
-    Rems, ScrollEvent, SharedString, Size, StyleRefinement, Styled, TouchPhase, WeakEntity, Window,
+    canvas, div, point, px, size, AnyElement, App, AvailableSpace, Bounds, ContentMask, Div,
+    Entity, HitboxBehavior, IntoElement, ListOffset, OngoingScroll, ParentElement as _, Pixels,
+    Point, Rems, ScrollEvent, SharedString, Size, StyleRefinement, Styled, TouchPhase, WeakEntity,
+    Window,
 };
 
 use super::{ahead::BuildItem, find::CLEAR, heights::Heights, scrollbar::Bar, Transcript};
@@ -168,6 +169,8 @@ pub(super) struct Scroll {
     up: Rc<Cell<bool>>,
     /// How far down it was scrolled as last drawn, for its scrollbar.
     pub(super) at: Rc<Cell<Pixels>>,
+    /// The item to be drawn out of view, for what is in it to note where.
+    find: Rc<Cell<Option<usize>>>,
 }
 
 impl Scroll {
@@ -191,6 +194,7 @@ impl Scroll {
             bar: Rc::default(),
             up: Rc::default(),
             at: Rc::default(),
+            find: Rc::default(),
         }
     }
 
@@ -306,6 +310,35 @@ impl Scroll {
             .height;
         self.heights.borrow_mut().note(item, height);
         height
+    }
+
+    /// Draws `item` out of view in the next frame, if the list doesn't draw
+    /// it, so that what is in it notes where it is.
+    pub(super) fn find(&self, item: usize) {
+        self.find.set(Some(item));
+    }
+
+    /// Draws the item asked for with [`Self::find`], after the list.
+    pub(super) fn draw_found(&self, build: &BuildItem, window: &mut Window, cx: &mut App) {
+        let Some(item) = self.find.take().filter(|&item| !self.on_screen(item)) else {
+            return;
+        };
+        let width = self.wrap.borrow().as_ref().map(|wrap| wrap.width);
+        let width = AvailableSpace::Definite(width.unwrap_or_default());
+        let mut drawn = div()
+            .w_full()
+            .map(pad_row)
+            .child(build(item, window, cx))
+            .into_any_element();
+        let height = drawn
+            .layout_as_root(size(width, AvailableSpace::MinContent), window, cx)
+            .height;
+        let view = self.view();
+        let above = point(view.left(), view.top() - height - LAID_OUT_PAST);
+        let nothing = Some(ContentMask {
+            bounds: Bounds::default(),
+        });
+        window.with_content_mask(nothing, |window| drawn.prepaint_at(above, window, cx));
     }
 
     /// Keeps the first item that starts in view where it is, whatever the
@@ -789,6 +822,18 @@ impl Foot {
             view.size.height += FOOT.to_pixels(window.rem_size());
         }
         view
+    }
+
+    /// The content's column, as tall as the view.
+    pub(crate) fn column(&self, window: &Window) -> Bounds<Pixels> {
+        let (view, rem) = (self.view(), window.rem_size());
+        let gutters = Rems(2.).to_pixels(rem);
+        let wide = (view.size.width - gutters).min(CONTENT_WIDTH.to_pixels(rem));
+        let left = view.left() + (view.size.width - wide) / 2.;
+        Bounds::new(
+            point(left, view.top()),
+            size(wide.max(Pixels::ZERO), view.size.height),
+        )
     }
 
     /// Where the transcript shows.

@@ -128,7 +128,7 @@ use crate::{
     },
     session_list::{BotSeat, DraftRow, LiveSession},
     session_search::{self, OpenHit},
-    session_view::{under_live, Initial, Link, SessionEvent, SessionView},
+    session_view::{under_live, By, Initial, Link, SessionEvent, SessionView},
     settings::{Appearance, Settings},
     settings_sync::SettingsSync,
     settings_view::{self, AddForge},
@@ -146,8 +146,8 @@ use crate::{
     window_fit::{self, Push, Room},
     workspaces::{self, WorkspaceRef, Workspaces},
     worktrees::Worktrees,
-    FindInTranscript, NewSession, NextTurn, OpenSettings, PreviousTurn, SaveFile, SearchSessions,
-    ShowProject, ToggleRightPanel, ToggleSidebar,
+    FindInTranscript, NewSession, NextNeedsYou, NextTurn, OpenSettings, PreviousTurn, SaveFile,
+    SearchSessions, ShowProject, ToggleRightPanel, ToggleSidebar,
 };
 
 /// How often to ask a daemon for the upgrade it waits to run when its jobs
@@ -3293,6 +3293,16 @@ impl RhoApp {
         }
     }
 
+    /// Goes to the next of what waits for the user, as [`Self::step_turn`]
+    /// goes to a turn.
+    fn go_to_waiting(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if let (None, Pane::Session(view)) = (&self.limits, &self.pane) {
+            let view = view.clone();
+            self.uncover(window, cx);
+            view.update(cx, |view, cx| view.go_to_waiting(By::Pointer, window, cx));
+        }
+    }
+
     fn filter_sessions(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.sidebar.read(cx).is_collapsed() {
             self.toggle_sidebar(window, cx);
@@ -5373,6 +5383,9 @@ impl RhoApp {
             }))
             .on_action(cx.listener(|this, _: &NextTurn, window, cx| {
                 this.step_turn(Beside::Next, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextNeedsYou, window, cx| {
+                this.go_to_waiting(window, cx);
             }))
             .on_action(cx.listener(|this, _: &SearchSessions, window, cx| {
                 this.search_sessions("", window, cx);

@@ -11,13 +11,13 @@ use gpui_kit::{
 };
 use rho_ui_core::session_list::Activity;
 
-use super::SessionView;
+use super::{needs_you::By, SessionView};
 use crate::live::{BotActivity, Doing, Now, State};
 use crate::right_panel::PanelLayout;
 use crate::scroll_keys::ScrollKey;
 use crate::settings::Settings;
 use crate::transcript::Beside;
-use crate::{CycleStreaming, FindInTranscript, NextTurn, PreviousTurn, StopTurn};
+use crate::{CycleStreaming, FindInTranscript, NextNeedsYou, NextTurn, PreviousTurn, StopTurn};
 
 /// `session`, under its live line and pill, with the session's keys around
 /// both. They lie beside its view, not in it: GPUI draws all of a view anew
@@ -72,6 +72,11 @@ pub(crate) fn under_live(session: &Entity<SessionView>, window: &Window, cx: &Ap
         .on_action(
             window.listener_for(session, |this, _: &NextTurn, window, cx| {
                 this.step_turn(Beside::Next, window, cx);
+            }),
+        )
+        .on_action(
+            window.listener_for(session, |this, _: &NextNeedsYou, window, cx| {
+                this.go_to_waiting(By::Pointer, window, cx);
             }),
         )
         .on_action(

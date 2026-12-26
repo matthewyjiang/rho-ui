@@ -23,16 +23,17 @@ mod modal;
 mod pointer;
 mod render;
 mod title;
+mod waits;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
+    div, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _, IntoElement,
     ParentElement as _, Rems, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, WeakEntity, Window,
 };
@@ -43,6 +44,7 @@ pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
 pub(crate) use host::{Left, Surfaces, Unkept};
 use media::Embedded;
+pub(crate) use waits::PartId;
 
 use crate::pictures::{PictureRead, Pictures};
 
@@ -136,6 +138,7 @@ fn emit(panel: &Handle, event: SurfaceEvent, cx: &mut App) {
 
 /// One surface, as drawn.
 pub(crate) struct SurfacePanel {
+    focus: FocusHandle,
     surface: String,
     tree: Option<SurfaceTree>,
     /// What the daemon said when it refused an action on the surface,
@@ -158,6 +161,8 @@ pub(crate) struct SurfacePanel {
     sections: HashMap<Target, collapsible::Section>,
     /// The searches over its long lists.
     searches: HashMap<Target, list_search::Search>,
+    /// Its parts that wait for the user.
+    waits: waits::Waits,
     /// Until the surface first shows.
     sections_left: collapsible::SectionsLeft,
     /// The pictures its images show from `data:` URLs.
@@ -179,6 +184,7 @@ impl SurfacePanel {
         cx: &mut Context<'_, Self>,
     ) -> Self {
         Self {
+            focus: cx.focus_handle(),
             surface,
             tree: None,
             stale: None,
@@ -193,6 +199,7 @@ impl SurfacePanel {
             tabs: HashMap::new(),
             sections: HashMap::new(),
             searches: HashMap::new(),
+            waits: waits::Waits::default(),
             sections_left,
             embedded: Embedded::default(),
             _subscriptions: [
@@ -277,6 +284,7 @@ impl SurfacePanel {
             }
         });
         let previous = std::mem::replace(&mut self.tree, tree);
+        self.waits.read(self.tree.as_ref());
         self.sync_dialogs(call, window, cx);
         self.sync_controls(call, window, cx);
         cx.notify();
@@ -297,14 +305,17 @@ impl Render for SurfacePanel {
             window,
             panel: &cx.entity().downgrade(),
             in_dialog: false,
+            jump: None,
             markdown: crate::figures::extensions(),
         };
+        self.waits.redraws();
         let root = self
             .tree
             .as_ref()
             .map(|tree| self.render_node(&tree.root, &canvas, cx));
         v_flex()
             .id(self.id(Part::Panel))
+            .track_focus(&self.focus)
             .test_support()
             .aria_label(self.surface.clone())
             .w_full()
@@ -316,6 +327,7 @@ impl Render for SurfacePanel {
             .when(self.framed().is_none(), |panel| {
                 panel.children(self.status(cx))
             })
+            .on_prepaint(self.waits.notes_top())
     }
 }
 
