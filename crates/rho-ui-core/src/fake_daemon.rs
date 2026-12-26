@@ -3611,7 +3611,7 @@ impl FakeSession {
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
         self.jobs.unload();
-        self.at_restart = if self.turn.is_some() && !self.subagent {
+        self.at_restart = if self.turn.is_some() && !self.jobs.is_run() {
             TurnAtRestart::CutShort
         } else {
             TurnAtRestart::Kept

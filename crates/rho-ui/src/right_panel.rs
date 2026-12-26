@@ -1443,6 +1443,25 @@ impl RightPanel {
         }
     }
 
+    /// Select an existing chat without asking the session for another fork.
+    pub(crate) fn select_side_chat(
+        &mut self,
+        child: &Entity<SessionView>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.change_tabs(window, cx, |panel, _, cx| {
+            let tab = panel
+                .set()?
+                .tabs
+                .iter()
+                .find(|tab| matches!(tab, Tab::SideChat { view, .. } if view == child))?;
+            let key = tab.key();
+            panel.show(key, cx);
+            Some(key)
+        });
+    }
+
     /// A replacement daemon may reuse a session key for a different checkout.
     pub(crate) fn retire(&mut self, family: &[Entity<SessionView>]) {
         self.sets.retain(|_, set| {

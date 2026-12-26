@@ -438,7 +438,8 @@ fn focus_offers_to_reload_a_repaired_guard_in_the_visible_side_chat() {
     });
 }
 
-/// The parent remains visible when the side chat's panel is hidden.
+/// The parent leads to the original side chat even with another tab selected
+/// and the panel hidden.
 #[test]
 fn a_hidden_side_chat_waits_for_its_panel() {
     let mut ui = Harness::start("missing-side", Script::default());
@@ -449,17 +450,26 @@ fn a_hidden_side_chat_waits_for_its_panel() {
         app.side_chat(cx)
             .is_some_and(|view| view.read(cx).session().state().is_busy())
     });
+    open_from_menu(&mut ui, "History");
+    ui.wait_until("History selected", |_, cx, app| app.side_chat(cx).is_none());
     ui.toggle_pane("toggle-right-panel");
     let before = ui.fake().attaches("fork-1");
     ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
     ui.fake().restart();
     wait_missing(&mut ui);
     assert_eq!(ui.fake().attaches("fork-1"), before);
-    ui.toggle_pane("toggle-right-panel");
-    ui.wait_until("the side warning", |_, cx, app| {
-        app.side_chat(cx)
-            .is_some_and(|view| !view.read(cx).session().missing_hooks().is_empty())
+    ui.wait_until("the waiting chat", |window, _, _| {
+        is_visible(window, "background-put-off-0")
     });
+    shots_of(&mut ui, "hidden-");
+    ui.click("background-put-off-0");
+    ui.wait_until("the side warning", |_, cx, app| {
+        app.side_chat(cx).is_some_and(|view| {
+            view.read(cx).session().id().as_str() == "fork-1"
+                && !view.read(cx).session().missing_hooks().is_empty()
+        })
+    });
+    assert_eq!(ui.fake().attaches("fork-1"), before + 1);
 }
 
 /// A session at work off screen as rho restarts isn't opened again without
@@ -572,6 +582,119 @@ fn a_subagent_the_user_wrote_to_is_attached_after_it_waited() {
     agents::open_from_card(&mut ui);
     ui.wait_for_daemon("the attach", |fake| fake.attaches("sub-1") == 2);
     wait_missing(&mut ui);
+}
+
+/// While another session is on screen, the parent's row says that a subagent
+/// waits. The parent has a line for it, which opens it: only then does it
+/// attach, with the notice, and nothing says any more that it waits.
+#[test]
+fn a_parent_leads_to_its_subagent_that_waits() {
+    let mut ui = Harness::start("missing-child", Script::default());
+    let parent = agents::start_a_subagent(&mut ui);
+    let row = format!("session-local-{}", parent.as_str());
+    agents::open_the_subagent(&mut ui);
+    agents::end_its_run(&mut ui, &parent);
+    ui.send("look further");
+    ui.wait_until("the follow-up's question", |window, _, _| {
+        is_visible(window, "approval-allow-once")
+    });
+    // The parent rests, so only its subagent waits after the restart.
+    ui.click("title-parent-0");
+    ui.wait_for_session("the parent", |session| *session.id() == parent);
+    ui.click("composer-stop");
+    ui.wait_for_session("the parent at rest", |session| {
+        session.state() != &RunState::Running
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    ui.fake().restart();
+    let needs_you = |ui: &mut Harness, what, needs| {
+        ui.wait_until(what, |window, _, _| {
+            says(window, &row, "Needs you") == needs
+        });
+    };
+    needs_you(&mut ui, "the parent's row says that it waits", true);
+
+    ui.click(Box::leak(row.clone().into_boxed_str()));
+    ui.wait_for_session("the parent", |session| *session.id() == parent);
+    wait_missing(&mut ui);
+    assert_eq!(
+        ui.label("background-put-off-0").as_deref(),
+        Some("Read the parser: Needs you")
+    );
+    needs_you(&mut ui, "it still waits", true);
+    shots_of(&mut ui, "parent-");
+    assert_eq!(ui.fake().attaches("sub-1"), 1);
+
+    ui.click("background-put-off-0");
+    ui.wait_for_session("the subagent", |session| session.id().as_str() == "sub-1");
+    ui.wait_for_daemon("the attach", |fake| fake.attaches("sub-1") == 2);
+    wait_missing(&mut ui);
+    ui.click("title-parent-0");
+    ui.wait_for_session("the parent", |session| *session.id() == parent);
+    ui.wait_until("no line", |window, _, _| {
+        !is_visible(window, "background-put-off-0")
+    });
+}
+
+/// A side chat put off says so in its session's row, and goes on as that is
+/// opened, beside it.
+#[test]
+fn a_side_chat_that_waits_goes_on_as_its_session_opens() {
+    let mut ui = Harness::start("missing-side", Script::default());
+    open_old(&mut ui);
+    run_turn(&mut ui);
+    ui.send("/side why ls");
+    ui.wait_until("the side chat's question", |_, cx, app| {
+        let side = app.side_chat(cx);
+        side.is_some_and(|view| view.read(cx).session().state() == &RunState::NeedsAction)
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    ui.fake().restart();
+    ui.wait_until("the row says that it waits", |window, _, _| {
+        says(window, "session-local-old", "Needs you")
+    });
+    assert_eq!(ui.fake().attaches("fork-1"), 1);
+
+    open_old(&mut ui);
+    ui.wait_for_daemon("the attach", |fake| fake.attaches("fork-1") == 2);
+    ui.wait_until("it no longer waits for that", |window, _, _| {
+        !says(window, "session-local-old", "Needs you")
+    });
+    assert!(!shows(&mut ui, "background-put-off-0"));
+}
+
+/// A fresh connection beside a stalled one tries a side chat put off again.
+/// Refused for another reason by then, it no longer waits for the person.
+#[cfg(unix)]
+#[test]
+fn a_child_refused_for_another_reason_stops_saying_that_it_waits() {
+    let (_dir, remote, sshd, mut ui) =
+        reconnect::open_old_on_box("missing-stall", Script::default());
+    let side = SessionId::from("fork-1");
+    let waits = |window: &Window| says(window, "session-box-old", "Needs you");
+    run_turn(&mut ui);
+    ui.send("/side why ls");
+    ui.wait_until("the side chat's question", |_, cx, app| {
+        let side = app.side_chat(cx);
+        side.is_some_and(|view| view.read(cx).session().state() == &RunState::NeedsAction)
+    });
+    ui.click("session-box-s1");
+    ui.wait_for_session("s1 open", |session| session.id().as_str() == "s1");
+    remote.edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    remote.restart();
+    ui.wait_until("the row says that it waits", |window, _, _| waits(window));
+
+    remote.edit_hooks_file(None);
+    remote.refuse_attaches(&side);
+    sshd.stall();
+    ui.wait_until("another try", |_, _, _| {
+        remote.refused_attaches(side.as_str()) == 1
+    });
+    ui.wait_until("it no longer waits", |window, _, _| !waits(window));
 }
 
 /// A subagent at work without a blocking hook says so for as long as its run
