@@ -1809,6 +1809,7 @@ impl SessionView {
         self.give_back_dropped_steers(window, cx);
         self.after_change(window, cx);
         if replay && !self.session.is_replaying() {
+            self.transcript.resume_posts(self.session.entries());
             self.send_waiting(window, cx);
         }
         if !asked {

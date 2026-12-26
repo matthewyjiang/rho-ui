@@ -505,20 +505,6 @@ struct Mascot {
 }
 
 impl Mascot {
-    fn sample(&mut self, now: Instant, bot: BotActivity, still: bool) -> AnyElement {
-        self.idle = None;
-        let time = now.saturating_duration_since(self.began).as_secs_f64();
-        let look = Look::sample(&mut self.animator, time, bot.typing, still);
-        let phase = if still {
-            0.
-        } else {
-            (time / 1.2).fract() as f32
-        };
-        let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
-        self.last = (bot.face, look, pulse(0.));
-        Self::face(self.last)
-    }
-
     fn face((face, look, rise): (BotFace, Look, f32)) -> AnyElement {
         div()
             .relative()
@@ -533,19 +519,26 @@ impl Live {
         let now = cx.background_executor().now();
         let still = cx.reduce_motion();
         if let Some(bot) = bot {
-            let mascot = self.mascot.get_or_insert_with(|| {
-                let mut animator = bot_mascot_core::Animator::new();
-                let look = Look::sample(&mut animator, 0., bot.typing, still);
-                Mascot {
-                    animator,
-                    began: now,
-                    last: (bot.face, look, 0.),
-                    idle: None,
-                }
+            let (began, mut animator) = self.mascot.take().map_or_else(
+                || (now, bot_mascot_core::Animator::new()),
+                |m| (m.began, m.animator),
+            );
+            let elapsed = now.saturating_duration_since(began);
+            let look = Look::sample(&mut animator, elapsed.as_secs_f64(), bot, cx);
+            let phase = if still {
+                0.
+            } else {
+                (elapsed.as_secs_f32() / 1.2).fract()
+            };
+            let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
+            let last = (bot.face, look, pulse(0.));
+            self.mascot = Some(Mascot {
+                animator,
+                began,
+                last,
+                idle: None,
             });
-            let face = mascot.sample(now, bot, still);
-            let phase =
-                (now.saturating_duration_since(mascot.began).as_secs_f64() / 1.2).fract() as f32;
+            let face = Mascot::face(last);
             let color = cx.theme().muted_foreground;
             return Some(
                 h_flex()
@@ -562,10 +555,11 @@ impl Live {
                                 .test_support()
                                 .gap(space::PART)
                                 .children([0., 0.15, 0.3].map(|offset| {
-                                    let pulse = (1.
-                                        - ((phase - offset) * std::f32::consts::TAU).cos())
-                                        / 2.;
-                                    let lit = if still { 1. } else { 0.35 + 0.65 * pulse };
+                                    let lit = if still {
+                                        1.
+                                    } else {
+                                        0.35 + 0.65 * pulse(offset)
+                                    };
                                     div()
                                         .size(rems(0.375))
                                         .rounded_full()

@@ -5,7 +5,7 @@
 use gpui_kit::{div, img, rgb, IntoElement, ParentElement as _, Rems, Styled as _};
 use rho_ui_core::BotFace;
 
-/// Beside a message, as wide as the column it stands in there.
+/// The activity mascot above the composer.
 pub(crate) const BESIDE: Rems = Rems(1.75);
 
 /// Each face a bot can be given, and its name.
@@ -100,16 +100,22 @@ pub(crate) struct Look {
 }
 
 impl Look {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::as_conversions,
+        reason = "Normalized gaze and eyelid fractions map to small f32 GPUI coordinates"
+    )]
     pub(crate) fn sample(
         animator: &mut bot_mascot_core::Animator,
         time: f64,
-        typing: bool,
-        still: bool,
+        bot: crate::live::BotActivity,
+        cx: &gpui_kit::App,
     ) -> Self {
         use bot_mascot_core::{
             compute_pose, hash_string, AnimatorInput, AvatarState, PoseInput, StateInput,
         };
-        let state = Some(StateInput::BuiltIn(if typing {
+        let still = cx.reduce_motion();
+        let state = Some(StateInput::BuiltIn(if bot.typing {
             AvatarState::Idle
         } else {
             AvatarState::Working
@@ -119,7 +125,7 @@ impl Look {
             state: state.clone(),
             mood: None,
             motion: None,
-            target: typing.then_some([1., 0.1]),
+            target: bot.typing.then_some([1., 0.1]),
             hold: false,
             reduced_motion: still,
         });

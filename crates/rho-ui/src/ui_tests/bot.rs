@@ -751,6 +751,16 @@ fn bot_activity() {
         .stream(&id, StreamPart::Post(Status::Pending, None));
     ui.wait_for_label("live-line", "Typing");
     ui.shot("typing");
+    let attached = ui.fake().attaches(id.as_str());
+    ui.fake().fall_behind(&id);
+    ui.wait_for_daemon("mid-post reattach", |fake| {
+        fake.attaches(id.as_str()) > attached
+    });
+    ui.wait_for_session("still posting", |session| {
+        !session.is_replaying() && session.running_turn().is_some()
+    });
+    ui.settle();
+    assert_eq!(ui.label("live-line").as_deref(), Some("Typing"));
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Running, None));
     ui.cx.advance_clock(Duration::from_millis(270));

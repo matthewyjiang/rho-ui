@@ -125,6 +125,22 @@ pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
 }
 
 impl Transcript {
+    /// Reattach to unfinished posts without animating historical deliveries.
+    pub(crate) fn resume_posts(&mut self, entries: &[Entry]) {
+        if self.chat.is_none() {
+            return;
+        }
+        for entry in self.running(entries) {
+            let Entry::Tool(tool) = entry else { continue };
+            if tool.post().is_some()
+                && matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running)
+            {
+                self.sending
+                    .insert(tool.id().to_owned(), tool.status() == ToolStatus::Pending);
+            }
+        }
+    }
+
     pub(crate) fn typing(&self, entries: &[Entry]) -> bool {
         !self.sending.is_empty() && self.running(entries).iter().any(|entry| {
             matches!(entry, Entry::Tool(tool) if self.sending.get(tool.id()) == Some(&true))
