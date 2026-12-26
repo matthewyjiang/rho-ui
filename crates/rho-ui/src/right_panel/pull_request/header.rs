@@ -15,9 +15,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, Anchor, AnyElement, App, ClipboardItem, Context, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Window,
+    div, rems, Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
     session_list::{Check, Note, PrTree, Standing},
@@ -26,7 +26,8 @@ use rho_ui_core::{
 };
 
 use super::{
-    actions::OtherStep, link::Unlinking, quiet, scroll::TABS_CONTEXT, PrTab, PullRequestSurface,
+    actions::OtherStep, changes::grouped, link::Unlinking, quiet, scroll::TABS_CONTEXT, PrTab,
+    PullRequestSurface,
 };
 use crate::design::{space, CONTENT_WIDTH};
 use crate::{
@@ -229,15 +230,14 @@ impl PullRequestSurface {
             })
     }
 
-    /// What the PR is, over its tabs.
-    pub(super) fn head(
+    /// What the PR is.
+    pub(super) fn identity(
         &self,
         summary: &PullRequestSummary,
         detail: Option<&PullRequestDetail>,
         tree: &PrTree,
         cx: &Context<'_, Self>,
     ) -> AnyElement {
-        let theme = cx.theme();
         // The forge names no author it doesn't know, nor who asks.
         let author = detail
             .filter(|detail| !detail.author.is_empty())
@@ -276,43 +276,60 @@ impl PullRequestSurface {
                     .child(status(summary, detail, cx))
                     .children(detail.and_then(|detail| self.size(detail, cx))),
             )
-            .children(other_repositories(summary, cx));
+            .children(other_repositories_lines(summary, cx));
+        div()
+            .flex_shrink_0()
+            .pt_2()
+            .pb_4()
+            .px(self.inset(cx))
+            .child(identity)
+            .into_any_element()
+    }
+
+    /// The PR's tabs. That of its changes isn't there if they can't be read,
+    /// which Rho may only have found out on it.
+    pub(super) fn tabs(&self, cx: &Context<'_, Self>) -> AnyElement {
+        let theme = cx.theme();
         let tab = self.pr().map_or_default(|pr| pr.tab);
+        let has_changes = tab == PrTab::Changes || self.shows_changes(cx);
         let tabs = TabBar::new("pull-request-tabs")
             .underline()
             .selected_index(match tab {
                 PrTab::Overview => 0,
                 PrTab::Conversation => 1,
+                PrTab::Changes => 2,
             })
             .child(Tab::new().label("Overview"))
             .child(Tab::new().label("Conversation"))
+            .when(has_changes, |this| {
+                this.child(
+                    Tab::new()
+                        .label("Changes")
+                        .aria_label("Pull request changes"),
+                )
+            })
             .on_click(cx.listener(|this, ix: &usize, _, cx| {
                 this.turn_to(
                     match ix {
                         0 => PrTab::Overview,
-                        _ => PrTab::Conversation,
+                        1 => PrTab::Conversation,
+                        _ => PrTab::Changes,
                     },
                     cx,
                 );
             }));
-        let inset = self.inset(cx);
-        v_flex()
+        div()
             .flex_shrink_0()
-            .pt_2()
-            .gap_4()
-            .child(div().px(inset).child(identity))
-            .child(
-                div()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .px(inset)
-                    .key_context(TABS_CONTEXT)
-                    .child(tabs),
-            )
+            .border_b_1()
+            .border_color(theme.border)
+            .px(self.inset(cx))
+            .key_context(TABS_CONTEXT)
+            .child(tabs)
             .into_any_element()
     }
 
-    /// "32 files +2905 −717", which opens the changes on GitHub, without the
+    /// "32 files +2905 −717", which opens the changes: here, or on GitHub if
+    /// they can't be read or the click asks for the browser. Without the
     /// counts where the forge left any out: those read 0.
     fn size(&self, detail: &PullRequestDetail, cx: &Context<'_, Self>) -> Option<AnyElement> {
         if detail.counts_incomplete {
@@ -321,7 +338,7 @@ impl PullRequestSurface {
         let theme = cx.theme();
         let files = match detail.changed_files {
             1 => "1 file".to_owned(),
-            count => format!("{count} files"),
+            count => format!("{} files", grouped(count.into())),
         };
         let (added, deleted) = (detail.additions, detail.deletions);
         let label = format!("{files}, {added} lines added, {deleted} deleted");
@@ -340,7 +357,9 @@ impl PullRequestSurface {
             .child(count('−', deleted, theme.red));
         let machine = &self.at().machine;
         let page = self.prs.read(cx).changes_page(machine, &detail.summary, cx);
-        let Some(page) = page.map(SharedString::from) else {
+        let page = page.map(SharedString::from);
+        let shows_here = self.shows_changes(cx);
+        if page.is_none() && !shows_here {
             return Some(
                 div()
                     .id("pull-request-size")
@@ -349,16 +368,23 @@ impl PullRequestSurface {
                     .child(counts)
                     .into_any_element(),
             );
-        };
+        }
         let site = site_name(&detail.summary.id.host);
         let open = Button::new("pull-request-size")
             .text()
             .xsmall()
             .accessibility_label(label)
-            .tooltip(format!("Open the changes on {site}"))
-            .on_click(move |event, window, cx| {
-                crate::web_link::open(&page, event, window, cx);
+            .when(!shows_here, |this| {
+                this.tooltip(format!("Open the changes on {site}"))
             })
+            .on_click(
+                cx.listener(move |this, event: &ClickEvent, window, cx| match &page {
+                    Some(page) if !shows_here || event.modifiers().modified() => {
+                        crate::web_link::open(page, event, window, cx);
+                    }
+                    _ => this.turn_to(PrTab::Changes, cx),
+                }),
+            )
             .child(counts);
         Some(open.into_any_element())
     }
@@ -432,18 +458,24 @@ fn status(
         }))
 }
 
-/// A line for each other repository the PR changes, as one of some forges
-/// can.
-fn other_repositories(summary: &PullRequestSummary, cx: &App) -> Option<AnyElement> {
+/// The other repositories the PR changes, as one of some forges can.
+pub(super) fn other_repositories(summary: &PullRequestSummary) -> Vec<String> {
     let id = &summary.id;
     let is_own = |owner: &str, name: &str| {
         owner.eq_ignore_ascii_case(&id.owner) && name.eq_ignore_ascii_case(&id.name)
     };
-    let others: Vec<String> = summary
-        .repos
-        .iter()
+    let others = summary.repos.iter();
+    others
         .filter(|repo| !is_own(&repo.owner, &repo.name))
-        .map(|repo| format!("Also changes {}/{}", repo.owner, repo.name))
+        .map(|repo| format!("{}/{}", repo.owner, repo.name))
+        .collect()
+}
+
+/// A line for each of them.
+fn other_repositories_lines(summary: &PullRequestSummary, cx: &App) -> Option<AnyElement> {
+    let others = other_repositories(summary).into_iter();
+    let others: Vec<String> = others
+        .map(|other| format!("Also changes {other}"))
         .collect();
     (!others.is_empty()).then(|| {
         v_flex()

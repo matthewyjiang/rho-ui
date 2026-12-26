@@ -21,6 +21,8 @@ impl From<PullRequestId> for PrLink {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PrPart {
     Checks,
+    /// The files it changes.
+    Changes,
     /// A comment, a review or one of a thread, by its address's fragment.
     Post(String),
 }
@@ -28,15 +30,23 @@ pub(crate) enum PrPart {
 impl PrPart {
     /// The address of the pull request's own page in `url`, and the part of
     /// it that `url` leads to. A page the panel has no place for, as that of
-    /// its files, stays an address of its own.
+    /// one commit's files or of a line in them, stays an address of its own.
     pub(crate) fn split(url: &str) -> (&str, Option<Self>) {
         let (address, fragment) = url.split_once('#').unwrap_or((url, ""));
         let page = address.split('?').next().unwrap_or(address);
         let page = page.trim_end_matches('/');
-        match page.strip_suffix("/checks") {
-            Some(page) => (page, Some(Self::Checks)),
-            None if fragment.is_empty() => (page, None),
-            None => (page, Some(Self::Post(fragment.to_owned()))),
+        let changes = || {
+            let page = (page.strip_suffix("/files")).or_else(|| page.strip_suffix("/changes"));
+            page.filter(|_| fragment.is_empty())
+        };
+        if let Some(page) = page.strip_suffix("/checks") {
+            (page, Some(Self::Checks))
+        } else if let Some(page) = changes() {
+            (page, Some(Self::Changes))
+        } else if fragment.is_empty() {
+            (page, None)
+        } else {
+            (page, Some(Self::Post(fragment.to_owned())))
         }
     }
 }

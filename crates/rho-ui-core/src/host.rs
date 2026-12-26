@@ -41,7 +41,7 @@ mod forge;
 mod git;
 mod shell;
 
-pub use forge::ForgeFetchError;
+pub use forge::{ForgeFetchError, OpenedChanges, PullRequestChanges};
 pub use git::Patch;
 pub use shell::{
     HostShell, ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput, Shells, MAX_SHELLS,

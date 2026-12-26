@@ -24,7 +24,7 @@ use crate::{
 /// In a debug build, an 8 MiB patch of 363 new Rust files parsed in 79 ms
 /// off the UI thread, and giving it to Kit's diff view took 26 ms on it,
 /// with 7 ms frames after; 2 MiB took 27 ms and 5 ms.
-pub(super) const PATCH_LIMIT: u64 = 8 << 20;
+pub(in crate::right_panel) const PATCH_LIMIT: u64 = 8 << 20;
 
 /// How many repositories are read at once. Of 160 with 8 changed files each,
 /// rho on the same machine diffed all in 1.0 s, 4, 8 or 16 at once, and in

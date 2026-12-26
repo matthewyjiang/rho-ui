@@ -5,12 +5,13 @@ use std::{path::Path, time::Duration};
 
 use rho_protocol::{
     Bot, BotAccount, BotChannel, BotConnection, BotDiscord, BotFace, BotLevel, BotServer, JobState,
-    ListedTrigger, SessionId, Trigger, TriggerRun, TriggerTarget, TriggerTime, WorktreeVerdict,
+    LeftOutFile, LeftOutWhy, ListedTrigger, PullRequestId, SessionId, Trigger, TriggerRun,
+    TriggerTarget, TriggerTime, WorktreeVerdict,
 };
 
 use super::{
-    export::Exports, git::git, BotMethods, FakeDaemon, McpConfigSeed, MeshMethods, Pose, Script,
-    SharedSettings,
+    export::Exports, git::git, BotMethods, FakeChanges, FakeDaemon, McpConfigSeed, MeshMethods,
+    Pose, Script, SharedSettings,
 };
 
 impl FakeDaemon {
@@ -59,6 +60,19 @@ impl FakeDaemon {
         fake.ran_for("counts", Duration::from_secs(60));
         // Its people have no pictures to fetch.
         fake.open_pull_request(&"checks".into(), "");
+        fake.set_changes(
+            PullRequestId::new("github.com", "acme", "widgets", 12),
+            FakeChanges::Patch {
+                files: 3,
+                patch: WIDGETS_PATCH.to_owned(),
+                left_out: vec![LeftOutFile::new(
+                    "data/words.json",
+                    9000,
+                    0,
+                    LeftOutWhy::NoText,
+                )],
+            },
+        );
         fake.save_session("tally", folder, "Count the words");
         // For Settings → Worktrees to list, and offer to delete.
         fake.add_session_worktree(Some("tally"), "rho/tally", WorktreeVerdict::Dirty);
@@ -96,6 +110,23 @@ impl FakeDaemon {
         );
     }
 }
+
+/// What the pull request of "checks" changes, but for a file left out.
+const WIDGETS_PATCH: &str = "\
+diff --git a/src/lib.rs b/src/lib.rs
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -1,2 +1,2 @@
+ mod words;
+-fn count() {}
++pub fn count() {}
+diff --git a/src/widgets/render.rs b/src/widgets/render.rs
+new file mode 100644
+--- /dev/null
++++ b/src/widgets/render.rs
+@@ -0,0 +1 @@
++pub fn render() {}
+";
 
 /// A trigger that runs in "tally", for its title bar and Settings →
 /// Triggers. Its last run is at a fixed time, long past, so both apps say

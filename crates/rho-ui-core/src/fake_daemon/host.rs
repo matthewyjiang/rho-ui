@@ -50,20 +50,21 @@ pub const RHO_WITHOUT_WRITE: &str = "3.31.0";
 
 /// Whether the fake daemon serves host calls, and updates its rho
 /// ([`super::FakeUpdate`]), as rho does from 3.11, runs terminals, as from
-/// 3.12, chooses forges, as from 3.29, and saves files, as from 3.32.
+/// 3.12, chooses forges, as from 3.29, saves files, as from 3.32, and reads
+/// what pull requests change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum HostMethods {
     /// It names `host`, `host_fs`, `host_git`, `host_forge`, `host_shell`,
-    /// `host_stream_queued_reads`, `host_shell_foreground`, `forges` and
-    /// `host_fs_write`, as rho 3.32 does, and serves those it has on the
-    /// test's files.
+    /// `host_stream_queued_reads`, `host_shell_foreground`, `forges`,
+    /// `host_fs_write` and `forge_diff`, and serves those it has on the test's
+    /// files.
     #[default]
     Served,
     /// As rho 3.31, of version [`RHO_WITHOUT_WRITE`]: it names them all but
-    /// `host_fs_write`.
+    /// `host_fs_write` and `forge_diff`.
     NoWrite,
     /// As rho 3.28, of version [`RHO_WITHOUT_FORGES`]: it names
-    /// neither `host_fs_write` nor `forges`, and says of no pull request
+    /// none of `host_fs_write`, `forge_diff` and `forges`, and says of no pull request
     /// what can be done to it. It still serves those calls, which rho-ui
     /// doesn't make without the feature.
     NoForges,
@@ -121,6 +122,7 @@ impl HostMethods {
         features.insert(DaemonFeature::Forges);
         if self == Self::Served {
             features.insert(DaemonFeature::HostFsWrite);
+            features.insert(DaemonFeature::ForgeDiff);
         }
     }
 }
