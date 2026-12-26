@@ -430,6 +430,10 @@ fn a_late_channel_never_sends_the_draft() {
             assert!(ui.session().held().is_some());
         }
         ui.type_in("test");
+        ui.paste(pasted_png(4, 3, [200, 40, 40, 255]));
+        ui.wait_until("the attachment", |window, _, _| {
+            composer_attachments(window).len() == 1
+        });
         edit(ui.fake(), |bot| {
             let channel = &mut bot.channels[0];
             channel.session = Some(SessionId::from("s1").into());
@@ -441,6 +445,7 @@ fn a_late_channel_never_sends_the_draft() {
         ui.act(|window, cx| {
             assert!(window.try_find("composer").is_none());
             assert!(window.try_find("open-in-discord").is_none());
+            assert_eq!(composer_attachments(window).len(), 1);
             window.press("enter", cx);
         });
         ui.fake().release(wait);

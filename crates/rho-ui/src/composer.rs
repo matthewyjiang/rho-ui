@@ -51,6 +51,7 @@ use gpui_kit::component::{
     alert::Alert,
     attachment::AttachmentGroup,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, TextareaState},
     list::ListItem,
@@ -582,10 +583,6 @@ impl ComposerState {
     pub(crate) fn refuse(&mut self, why: String, cx: &mut Context<'_, Self>) {
         self.refusal = Some(why.into());
         cx.notify();
-    }
-
-    pub(crate) fn delivery_warning(&self) -> Option<&'static str> {
-        self.delivery.map(Delivery::warning)
     }
 
     /// Warns that the message just put back may have run.
@@ -1212,7 +1209,7 @@ impl ComposerMode {
     }
 
     /// Whether a turn runs, which Stop ends.
-    pub(crate) fn stops(self) -> bool {
+    fn stops(self) -> bool {
         matches!(self, ComposerMode::Stop | ComposerMode::Stopping)
     }
 
@@ -1376,14 +1373,7 @@ impl Composer {
             return self.render_send(cx);
         }
         let on_stop = Rc::clone(&self.on_stop);
-        Self::stop_button(self.mode, move |window, cx| on_stop(window, cx))
-    }
-
-    pub(crate) fn stop_button(
-        mode: ComposerMode,
-        on_stop: impl Fn(&mut Window, &mut App) + 'static,
-    ) -> Button {
-        let stopping = mode == ComposerMode::Stopping;
+        let stopping = self.mode == ComposerMode::Stopping;
         let label = if stopping { "Stopping…" } else { "Stop" };
         Button::new("composer-stop")
             .danger()
@@ -1433,9 +1423,43 @@ impl Composer {
             .on_click(move |_, window, cx| on_send(window, cx))
     }
 
+    /// The parts of a returned message that still apply without a text box.
+    pub(crate) fn read_only(&self, actions: Div, cx: &App) -> AnyElement {
+        let state = self.state.read(cx);
+        let text = state.input.read(cx).value();
+        let draft = with_quotes(state.quotes.iter().map(|quote| quote.text.as_str()), &text);
+        v_flex()
+            .gap(space::PART)
+            .children(self.render_refusal(cx))
+            .when_some(self.render_attachments(None, cx), |bar, files| {
+                bar.child(
+                    div()
+                        .text_sm()
+                        .child("Add these attachments separately in Discord."),
+                )
+                .child(files)
+            })
+            .child(
+                actions
+                    .when(!draft.is_empty(), |row| {
+                        row.child(
+                            Clipboard::new("copy-channel-draft")
+                                .label("Copy text")
+                                .value(draft),
+                        )
+                    })
+                    .when(self.mode.stops(), |row| row.child(self.render_action(cx))),
+            )
+            .into_any_element()
+    }
+
     /// The attachments as cards of one height, each with its remove
     /// control.
-    fn render_attachments(&self, cx: &App) -> Option<AttachmentGroup> {
+    fn render_attachments(
+        &self,
+        remote: Option<&SharedString>,
+        cx: &App,
+    ) -> Option<AttachmentGroup> {
         let state = self.state.read(cx);
         if state.attachments.is_empty() && state.reads.is_empty() {
             return None;
@@ -1444,7 +1468,7 @@ impl Composer {
             (
                 item.id,
                 &item.preview,
-                state.remote.as_ref().filter(|_| by_path(&item.attachment)),
+                remote.filter(|_| by_path(&item.attachment)),
             )
         });
         let reads = state
@@ -1564,7 +1588,7 @@ impl Composer {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(self.render_quotes(cx))
-            .children(self.render_attachments(cx));
+            .children(self.render_attachments(self.state.read(cx).remote.as_ref(), cx));
         match fit {
             Added::Whole => Some(added),
             Added::Scrolls(most) => Some(
@@ -1615,7 +1639,7 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let warning = composer.delivery_warning().map(Into::into);
+        let warning = composer.delivery.map(|known| known.warning().into());
         let outdated = match warning {
             Some(_) => None,
             None => composer.update_warning(),

@@ -95,7 +95,6 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
-    clipboard::Clipboard,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Copy, InputEvent, TextareaState},
@@ -4113,32 +4112,25 @@ impl SessionView {
         let stop = move |window: &mut Window, cx: &mut App| {
             let _ = stop_view.update(cx, |this, cx| this.stop(window, cx));
         };
+        let composer = Composer::new(
+            &self.composer,
+            self.composer_mode(),
+            move |window, cx| {
+                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
+            },
+            stop,
+        );
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
-            let mode = self.composer_mode();
-            let composer = self.composer.read(cx);
-            let draft = composer.input().read(cx).value();
-            return h_flex()
+            let actions = h_flex()
                 .flex_wrap()
                 .justify_center()
                 .gap(space::SIBLING)
-                .when_some(composer.delivery_warning(), |row, warning| {
-                    row.child(
-                        Alert::warning("channel-delivery", SharedString::from(warning)).small(),
-                    )
-                })
                 .when(*over, |row| {
                     row.child(
                         div()
                             .id("channel-over")
                             .test_support()
                             .child("This session is over"),
-                    )
-                })
-                .when(!draft.is_empty(), |row| {
-                    row.child(
-                        Clipboard::new("copy-channel-draft")
-                            .label("Copy draft")
-                            .value(draft),
                     )
                 })
                 .when_some(url.clone(), |row, url| {
@@ -4154,34 +4146,26 @@ impl SessionView {
                                 );
                             }),
                     )
-                })
-                .when(mode.stops(), |row| {
-                    row.child(Composer::stop_button(mode, stop))
-                })
-                .into_any_element();
+                });
+            return composer.read_only(actions, cx);
         }
         let settings = self.settings.clone();
-        Composer::new(
-            &self.composer,
-            self.composer_mode(),
-            move |window, cx| {
-                let _ = send_view.update(cx, |this, cx| this.send(window, cx));
-            },
-            stop,
-        )
-        .trailing(SessionSettings::render_panel_button(
-            &self.settings,
-            window,
-            cx,
-        ))
-        .status(self.mcp.clone())
-        .usage(Some(self.usage_ring(cx)))
-        .refused(self.send_refusal(cx))
-        .suggestion(self.suggestion())
-        .on_machine(&self.cwd.machine)
-        .leading(move |fit, window, cx| SessionSettings::render_mode(&settings, fit, window, cx))
-        .when(self.shows_request(cx), Composer::under_request)
-        .into_any_element()
+        composer
+            .trailing(SessionSettings::render_panel_button(
+                &self.settings,
+                window,
+                cx,
+            ))
+            .status(self.mcp.clone())
+            .usage(Some(self.usage_ring(cx)))
+            .refused(self.send_refusal(cx))
+            .suggestion(self.suggestion())
+            .on_machine(&self.cwd.machine)
+            .leading(move |fit, window, cx| {
+                SessionSettings::render_mode(&settings, fit, window, cx)
+            })
+            .when(self.shows_request(cx), Composer::under_request)
+            .into_any_element()
     }
 
     /// The failed request's error, if one failed outside a turn, which
