@@ -572,7 +572,7 @@ impl CardRows<'_> {
             ends,
             body,
             on_open,
-            mut moves,
+            moves,
             versions,
             room,
         } = self;
@@ -592,8 +592,11 @@ impl CardRows<'_> {
         };
         // Not while it is shut: a line that came with the tap that opens it, or
         // went with one on another card, would move the title being tapped.
-        let under = (extras == Extras::Under && !matches!(toggle, Toggle::Shut(_)))
-            .then(|| reach_line(card, ends, &on_open, moves.take(), cx));
+        let (mut moves, under) = match (extras, &toggle) {
+            (Extras::InRows, _) => (moves, None),
+            (Extras::Under, Toggle::Shut(_)) => (None, None),
+            (Extras::Under, _) => (None, reach_line(card, ends, &on_open, moves, cx)),
+        };
         let count = card.lines.len();
         let mut rows = Vec::with_capacity(count + usize::from(detail.is_some()));
         for (n, line) in card.lines.iter().enumerate() {
@@ -650,7 +653,7 @@ impl CardRows<'_> {
             .test_support()
             .w_full()
             .children(rows)
-            .children(under.flatten())
+            .children(under)
             .children(versions);
         reach.row(card.key.clone(), row).into_any_element()
     }
