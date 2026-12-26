@@ -3725,7 +3725,7 @@ impl SessionView {
     }
 
     /// What shows in place of a transcript with no rows yet.
-    fn render_placeholder(&self, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_placeholder(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let placeholder = Empty::new();
         match &self.loading {
             Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
@@ -3734,11 +3734,23 @@ impl SessionView {
                     .description(EmptyDescription::new().child("Loading session…")),
             ),
             Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
+            // Its padding alone would take the room of a request on a phone's
+            // short page.
+            Loading::Ready if window_fit::is_short(window) && self.card.is_some() => {
+                return div().flex_1().into_any_element();
+            }
             Loading::Ready => match &self.bot.session {
                 // Gives way to the message box in a low window.
                 Some(bot) => placeholder.min_h_0().overflow_hidden().header(
                     EmptyHeader::new()
-                        .media(EmptyMedia::new().child(face(bot.face, rems(4.5))))
+                        .media(
+                            EmptyMedia::new().child(
+                                div()
+                                    .id("empty-chat-face")
+                                    .test_support()
+                                    .child(face(bot.face, rems(4.5))),
+                            ),
+                        )
                         .title(EmptyTitle::new().children(bot.name.clone())),
                 ),
                 None => placeholder,
@@ -3793,7 +3805,7 @@ impl SessionView {
             .drawn(&self.session)
             .is_none_or(<[Entry]>::is_empty)
         {
-            return self.render_placeholder(cx);
+            return self.render_placeholder(window, cx);
         }
 
         let view = cx.entity().downgrade();
