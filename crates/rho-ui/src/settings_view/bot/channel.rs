@@ -252,8 +252,7 @@ impl ChannelRow {
         let (bots, machine, id) = (self.bots.clone(), self.key.clone(), self.channel.id.clone());
         let revision = self.revision.clone();
         move |window, cx| {
-            if revision.upgrade().is_none() {
-                crate::failure::explain("This bot changed. Try again.", window, cx);
+            if !super::current(&revision, window, cx) {
                 return;
             }
             bots.update(cx, |bots, cx| {
@@ -265,13 +264,18 @@ impl ChannelRow {
     fn menu(&self) -> impl IntoElement {
         let (bots, machine) = (self.bots.clone(), self.key.clone());
         let (id, name) = (self.channel.id.clone(), self.name.clone());
+        let revision = self.revision.clone();
         more_button(self.id("menu"), &self.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let (bots, machine) = (bots.clone(), machine.clone());
                 let (id, name) = (id.clone(), name.clone());
+                let revision = revision.clone();
                 menu.item(
                     PopupMenuItem::new("Remove…").on_click(move |_, window, cx| {
+                        if !super::current(&revision, window, cx) {
+                            return;
+                        }
                         let part = delete::Part::Channel(id.clone());
                         delete::ask(&bots, &machine, part, &name, window, cx);
                     }),

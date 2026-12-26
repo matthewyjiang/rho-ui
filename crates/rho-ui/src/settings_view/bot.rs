@@ -232,6 +232,7 @@ impl SettingsView {
                 let mut named = bot.clone();
                 named.name = bots.label(machine, key.id.as_ref(), &bot.name);
                 let row = BotRow {
+                    revision: bots.revision(key),
                     bots: self.bot.bots.clone(),
                     machine: key.clone(),
                     tag,
@@ -447,6 +448,7 @@ fn on_machine(tag: MachineTag, cx: &App) -> Div {
 /// The bot's own row: its name, how its connection stands, and what can be
 /// done to it.
 struct BotRow {
+    revision: std::rc::Weak<()>,
     bots: Entity<Bots>,
     machine: BotKey,
     /// That machine, where there are several.
@@ -455,6 +457,14 @@ struct BotRow {
     /// Why something of it isn't deleted yet.
     removal_waits: Option<String>,
     open: OpenBot,
+}
+
+fn current(revision: &std::rc::Weak<()>, window: &mut Window, cx: &mut App) -> bool {
+    if revision.upgrade().is_some() {
+        return true;
+    }
+    crate::failure::explain("This bot changed. Try again.", window, cx);
+    false
 }
 
 impl BotRow {
@@ -593,7 +603,12 @@ impl BotRow {
             Some(_) => Token::Replaces(name),
             None => Token::PutsOnDiscord(name),
         };
-        move |window, cx| token::open(&bots, &machine, &of, window, cx)
+        let revision = self.revision.clone();
+        move |window, cx| {
+            if current(&revision, window, cx) {
+                token::open(&bots, &machine, &of, window, cx);
+            }
+        }
     }
 
     fn menu(&self) -> impl IntoElement {
@@ -606,19 +621,25 @@ impl BotRow {
             self.machine.clone(),
             self.bot.name.clone(),
         );
-        let rename = (bots.clone(), machine.clone());
+        let rename = (bots.clone(), machine.clone(), self.revision.clone());
+        let revision = self.revision.clone();
         let waits = self.removal_waits.is_some();
         let delete = Rc::new(move |window: &mut Window, cx: &mut App| {
-            delete::ask(&bots, &machine, delete::Part::Bot, &name, window, cx);
+            if current(&revision, window, cx) {
+                delete::ask(&bots, &machine, delete::Part::Bot, &name, window, cx);
+            }
         });
         more_button(self.machine.element("bot-menu"), &self.bot.name)
             .with_size(TOOL)
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                 let delete = Rc::clone(&delete);
-                let (bots, key) = rename.clone();
+                let (bots, key, revision) = rename.clone();
                 menu.item(
-                    PopupMenuItem::new("Rename…")
-                        .on_click(move |_, window, cx| add::rename(&bots, &key, window, cx)),
+                    PopupMenuItem::new("Rename…").on_click(move |_, window, cx| {
+                        if current(&revision, window, cx) {
+                            add::rename(&bots, &key, window, cx);
+                        }
+                    }),
                 )
                 .when_some(on_discord.clone(), |menu, (invite, replace)| {
                     menu.item(

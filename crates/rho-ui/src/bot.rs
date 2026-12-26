@@ -369,7 +369,14 @@ impl Bots {
                 .is_some_and(|on| on.ambiguous.contains(session.id.as_str()));
             let destination = active.or_else(|| {
                 let prior = prior.filter(|key| {
-                    key.id.is_some() && previous == Some(id) && current.is_none() && !disputed
+                    key.id.is_some()
+                        && previous == Some(id)
+                        && current.is_none()
+                        && !disputed
+                        && matches!(
+                            was.map(|was| &was.seat),
+                            Some(Seat::Channel { url: Some(_), .. })
+                        )
                 })?;
                 self.channel(prior, id)
             });
