@@ -2748,6 +2748,8 @@ impl SessionView {
                             this.give_back_unsent(message, window, cx);
                         }
                     }
+                    // No failure: the turn's own events say it was stopped.
+                    Err(DaemonError::StoppedEarly) => this.give_back(prompt, window, cx),
                     Err(error) => {
                         // A turn another client began meanwhile is not
                         // what failed.

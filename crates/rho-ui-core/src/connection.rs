@@ -112,6 +112,7 @@ impl DaemonError {
             | Self::Busy(_)
             | Self::LoginBusy(_)
             | Self::Stopping(_)
+            | Self::StoppedEarly
             | Self::Conflict(_)
             | Self::HandoffFailed(_)
             | Self::ModeUnsupported(_)

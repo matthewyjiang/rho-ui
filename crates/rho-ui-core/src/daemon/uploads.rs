@@ -13,7 +13,7 @@ use rho_protocol::UploadError;
 use rho_protocol::{
     methods::{self, SessionPromptSentParams, UploadBudget, UploadLimit},
     Client, ClientError, DaemonFeature, DaemonId, ErrorCode, FrameError, SessionPromptParams,
-    SessionSteerParams, SessionSteerQuery,
+    SessionSteerParams, SessionSteerQuery, TurnOutcome,
 };
 
 use super::{hook_trust::OTHER_TRUST, Daemon, DaemonInfo, PromptKey, SessionId};
@@ -57,7 +57,8 @@ pub enum RemoteSendError {
         /// [`UploadProgress::file`] does.
         files: Vec<u32>,
     },
-    /// A transfer was cancelled before dispatch.
+    /// A transfer was cancelled before dispatch, or the prompt's turn
+    /// before it began.
     #[error("upload cancelled")]
     Cancelled,
     /// A named, measured limit, from the client or daemon.
@@ -386,6 +387,9 @@ async fn unreadable(original: &Prompt, stopped_at: Option<u32>) -> RemoteSendErr
 }
 
 fn dispatch_error(error: ClientError) -> RemoteSendError {
+    if matches!(error.turn_ended(), Some(TurnOutcome::Cancelled)) {
+        return RemoteSendError::Cancelled;
+    }
     match error {
         ClientError::Frame(FrameError::LineTooLong { limit, observed }) => RemoteSendError::Limit {
             name: "message size".to_owned(),
