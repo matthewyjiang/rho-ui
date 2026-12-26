@@ -15,6 +15,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod added_dirs;
+#[cfg(any(target_family = "wasm", test))]
+mod address;
 mod agent_sign_in;
 mod app;
 #[cfg(target_os = "macos")]

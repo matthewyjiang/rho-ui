@@ -193,7 +193,7 @@ fn wait_for_work(ui: &mut Harness, id: &str) {
 }
 
 /// Lets the one held page of `daemon`'s list go, and holds the next.
-fn let_a_page_go(ui: &mut Harness, daemon: &FakeDaemon) {
+pub(super) fn let_a_page_go(ui: &mut Harness, daemon: &FakeDaemon) {
     let asked = daemon.detailed_lists();
     daemon.release(Answers::SessionLists);
     daemon.hold(Answers::SessionLists);

@@ -29,7 +29,7 @@ use super::{
     *,
 };
 use crate::{
-    app::{Kept, Tab, RESTART_RETRY},
+    app::{Kept, SessionLink, Tab, RESTART_RETRY},
     link_menu::copy,
     store::{Key, SCHEMA_VERSION, UNSENT, UNSENT_MESSAGES, UNSENT_TEXT},
     updates::{Hold, RESTART_COUNTDOWN},
@@ -44,6 +44,8 @@ pub(super) struct Browser {
     pub(super) reloads: Rc<Cell<usize>>,
     /// The database's image, as it last kept it.
     kept: Rc<RefCell<Vec<u8>>>,
+    /// The session its address names.
+    pub(super) address: Rc<RefCell<Option<SessionLink>>>,
 }
 
 impl Browser {
@@ -55,15 +57,22 @@ impl Browser {
 
 /// A tab whose page has the state database `db`.
 pub(super) fn browser_tab(db: StateDb) -> (Tab, Browser) {
+    browser_tab_at(db, None)
+}
+
+/// The same, whose address named session `asked` as the page loaded.
+pub(super) fn browser_tab_at(db: StateDb, asked: Option<SessionLink>) -> (Tab, Browser) {
     let browser = Browser {
         room: Rc::new(Cell::new(Kept::All)),
         reloads: Rc::default(),
         kept: Rc::default(),
+        address: Rc::new(RefCell::new(asked.clone())),
     };
     let Browser {
         room,
         reloads,
         kept,
+        address,
     } = browser.clone();
     let tab = Tab {
         db,
@@ -78,6 +87,10 @@ pub(super) fn browser_tab(db: StateDb) -> (Tab, Browser) {
             room.get()
         }),
         reload: Rc::new(move || reloads.set(reloads.get() + 1)),
+        asked,
+        show: Rc::new(move |session| {
+            address.replace(session);
+        }),
     };
     (tab, browser)
 }

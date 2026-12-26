@@ -80,6 +80,7 @@ mod opening;
 mod over;
 mod page;
 pub(crate) use page::Kept;
+pub(crate) use page::SessionLink;
 pub(crate) use page::Tab;
 mod relist;
 mod restore;
@@ -908,7 +909,14 @@ impl RhoApp {
     fn resume(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.keep_unsent(window, cx);
         self.follow_server(window, cx);
-        if !self.reopen_draft(window, cx) {
+        let asked = self.launch.tab.as_ref().and_then(|tab| tab.asked.clone());
+        // The one a reload finds on screen opens as before, without the list.
+        if let Some(asked) = asked.clone().filter(|link| !self.was_last(link, cx)) {
+            // Once the window has the app in it, for a notice.
+            cx.defer_in(window, |this, window, cx| {
+                this.open_link(Some(asked), window, cx);
+            });
+        } else if asked.is_some() || !self.reopen_draft(window, cx) {
             self.restore = restore::Pending::load(self, window, cx);
         }
     }
@@ -1460,6 +1468,7 @@ impl RhoApp {
             (failure, _) => failure.into(),
         };
         self.set_status(machine, status, cx);
+        self.link_failed(machine, window, cx);
         // A machine without rho can't connect: say so, and offer it. After
         // `set_status`: `Installs` checks a bridge machine through its
         // daemon only once the status says it refused rho-ui as older.
@@ -2604,6 +2613,7 @@ impl RhoApp {
     ) {
         if !self.sidebar.read(cx).list().has_saved(machine) {
             self.set_saved(machine, page.clone(), Extent::FirstPage, cx);
+            self.open_link_on(machine, page, cx);
         }
     }
 
@@ -4057,6 +4067,7 @@ impl RhoApp {
         let left = std::mem::replace(&mut self.pane, pane);
         self.remember_session(cx);
         self.remember_draft();
+        self.show_address(cx);
         if let Pane::Draft(left) = left {
             if !matches!(&self.pane, Pane::Draft(view) if *view == left) {
                 self.leave_draft(&left, cx);
