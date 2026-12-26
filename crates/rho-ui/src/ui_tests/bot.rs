@@ -493,7 +493,7 @@ fn a_channels_model_changes_without_a_message_box() {
     });
     edit(ui.fake(), |bot| bot.channels[0].session = None);
     ui.wait_until("it is over", |window, _, _| {
-        is_visible(window, "channel-over") && window.try_find("config-panel").is_none()
+        is_visible(window, "channel-over") && !is_usable(window, "config-panel")
     });
     shots(&mut ui, "over");
 }

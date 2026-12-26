@@ -1449,16 +1449,17 @@ impl Composer {
         if matches!(request, crate::input_card::Shape::Alone) {
             return actions.into_any_element();
         }
-        let trailing = self.trailing.take();
-        let settings = self.usage.take().map(|usage| {
-            h_flex()
-                .flex_1()
-                .min_w(LEAST_SETTINGS)
-                .justify_end()
-                .gap(space::PART)
-                .child(usage)
-                .children(trailing)
-        });
+        // Clipped as in the footer, so what has no room never lies under Stop.
+        let settings = h_flex()
+            .flex_1()
+            .min_w(LEAST_SETTINGS)
+            .overflow_hidden()
+            .p(FOCUS_RING)
+            .m(-FOCUS_RING)
+            .justify_end()
+            .gap(space::PART)
+            .children(self.usage.take())
+            .children(self.trailing.take());
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
         let draft = SharedString::from(with_quotes(
@@ -1519,7 +1520,7 @@ impl Composer {
                                 .value(draft),
                         )
                     })
-                    .children(settings),
+                    .child(settings),
             )
             .into_any_element()
     }

@@ -1205,6 +1205,9 @@ impl SessionView {
         self.transcript.set_chat(chat, entries, cx);
         self.sync_kind(window, cx);
         self.sync_settings(window, cx);
+        if matches!(self.loading, Loading::Ready) {
+            self.follow_model(cx);
+        }
         self.forget_tree(cx);
         cx.notify();
     }
@@ -3516,7 +3519,11 @@ impl SessionView {
     /// Whether the session's settings may change: once it is loaded, and a
     /// subagent's once the view holds it.
     fn settings_allowed(&self) -> Availability {
-        if matches!(self.loading, Loading::Ready) && self.holds() {
+        // Nothing runs again on the model of a channel's session that is over.
+        let over = self
+            .bot_session()
+            .is_some_and(|bot| matches!(bot.seat, Seat::Channel { over: true, .. }));
+        if matches!(self.loading, Loading::Ready) && self.holds() && !over {
             Availability::Enabled
         } else {
             Availability::Disabled
@@ -4274,7 +4281,13 @@ impl SessionView {
             },
             stop,
         )
-        .when(self.shows_request(cx), Composer::under_request);
+        .when(self.shows_request(cx), Composer::under_request)
+        .trailing(SessionSettings::render_panel_button(
+            &self.settings,
+            window,
+            cx,
+        ))
+        .usage(Some(self.usage_ring(cx)));
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let actions = h_flex()
                 .flex_wrap()
@@ -4303,28 +4316,12 @@ impl SessionView {
                     )
                 });
             // It has no MCP servers, and may do less than any permission mode
-            // allows. Once it is over, nothing runs on its model.
-            return composer
-                .when(!*over, |composer| {
-                    composer
-                        .trailing(SessionSettings::render_panel_button(
-                            &self.settings,
-                            window,
-                            cx,
-                        ))
-                        .usage(Some(self.usage_ring(cx)))
-                })
-                .read_only(actions, shape, window, cx);
+            // allows.
+            return composer.read_only(actions, shape, window, cx);
         }
         let settings = self.settings.clone();
         composer
-            .trailing(SessionSettings::render_panel_button(
-                &self.settings,
-                window,
-                cx,
-            ))
             .status(self.mcp.clone())
-            .usage(Some(self.usage_ring(cx)))
             .refused(self.send_refusal(cx))
             .suggestion(self.suggestion())
             .on_machine(&self.cwd.machine)

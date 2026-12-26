@@ -265,10 +265,9 @@ impl Transcript {
             Entry::User(message) if message.origin().is_some() && message.asked().is_none() => {
                 ChatRow::Detail
             }
-            Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
+            // A handoff may take a while, and offers Retry if it fails.
+            Entry::User(_) | Entry::Surface(_) | Entry::Handoff(_) => ChatRow::Said,
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
-            // It may take a while, and offers Retry if it fails.
-            Entry::Handoff(_) => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
             Entry::Agent(_) => {

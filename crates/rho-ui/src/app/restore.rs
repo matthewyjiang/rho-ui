@@ -18,7 +18,7 @@ struct Saved {
     daemon: DaemonId,
     session: String,
     /// Where it works, for a view before the list. Only a page keeps it: the
-    /// desktop app only observes, and unless its jobs come before the replay
+    /// desktop app mostly observes, and unless its jobs come before the replay
     /// ends, a turn the replay shows stays Done.
     cwd: Option<PathBuf>,
 }
@@ -290,7 +290,6 @@ impl RhoApp {
         else {
             return;
         };
-        let in_channel = self.sidebar.read(cx).list().bot_channel(&id).is_some();
         self.select_saved(
             id,
             row.cwd.clone(),
@@ -299,7 +298,7 @@ impl RhoApp {
             // browser dropped and opened again. The desktop app starts
             // nothing by itself, but a bot answers in its channel anyway, and
             // no message sent here would join it.
-            if self.launch.tab.is_some() || in_channel {
+            if self.launch.tab.is_some() || row.in_channel {
                 super::Selection::Join
             } else {
                 super::Selection::Replay
