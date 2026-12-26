@@ -121,6 +121,7 @@ pub(super) struct Canvas<'a> {
     pub(super) window: &'a Window,
     pub(super) panel: &'a Handle,
     pub(super) in_dialog: bool,
+    pub(super) jump: Option<&'a (rho_ui_core::surface::Target, gpui_kit::ScrollHandle)>,
     pub(super) markdown: MarkdownExtensions,
 }
 

@@ -323,6 +323,22 @@ impl SurfacePanel {
                     group.content(div().pl(indent).child(self.render_node(body, canvas, cx)))
                 })
             });
+        if let Some((_, scroll)) = canvas.jump.filter(|(target, _)| *target == details.target) {
+            let scroll = scroll.clone();
+            return div()
+                .w_full()
+                .on_prepaint(move |bounds, window, cx| {
+                    let scroll = scroll.clone();
+                    window.defer(cx, move |window, _| {
+                        let mut offset = scroll.offset();
+                        offset.y += scroll.bounds().top() - bounds.top();
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    });
+                })
+                .child(section)
+                .into_any_element();
+        }
         if details.waits && !canvas.in_dialog {
             let notes = self.waits.notes(details.target.clone());
             return div()

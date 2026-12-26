@@ -272,14 +272,15 @@ impl Surfaces {
         let dialogs = panel.update(cx, |panel, cx| panel.reveal(part, window, cx));
         let in_dialog = !dialogs.is_empty();
         for Dialog { modal, id, title } in dialogs {
-            open_modal(panel.downgrade(), modal, id, title, window, cx);
-        }
-        // Kit scrolls a dialog to the control with focus. Wait until it has
-        // given the first control focus before choosing the section instead.
-        if in_dialog {
-            if let Some(title) = panel.read(cx).title_focus(part) {
-                window.on_next_frame(move |window, cx| title.focus(window, cx));
-            }
+            open_modal(
+                panel.downgrade(),
+                modal,
+                id,
+                title,
+                part.section.as_ref(),
+                window,
+                cx,
+            );
         }
         in_dialog
     }

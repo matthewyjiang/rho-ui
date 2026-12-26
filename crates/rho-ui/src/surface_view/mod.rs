@@ -303,6 +303,7 @@ impl Render for SurfacePanel {
             window,
             panel: &cx.entity().downgrade(),
             in_dialog: false,
+            jump: None,
             markdown: crate::figures::extensions(),
         };
         self.waits.redraws();

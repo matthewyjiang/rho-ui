@@ -20,7 +20,7 @@ use super::{answers::control, element_id, Part, SurfacePanel};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PartId {
     surface: String,
-    section: Option<Target>,
+    pub(super) section: Option<Target>,
 }
 
 impl PartId {

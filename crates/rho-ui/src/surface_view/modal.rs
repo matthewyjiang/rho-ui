@@ -4,6 +4,7 @@
 use std::rc::Rc;
 
 use gpui_kit::base::TestSupportExt as _;
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{
     button::Button, dialog::DialogEntrance, v_flex, Disableable as _, Icon, Sizable as _,
     WindowExt as _,
@@ -13,6 +14,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, Context, InteractiveElement as _, IntoElement,
     ParentElement as _, Render, SharedString, Styled as _, Subscription, Window,
 };
+use gpui_kit::{ScrollHandle, StatefulInteractiveElement as _};
 use rho_ui_core::surface::{Modal, Node, Target};
 
 use super::{
@@ -71,6 +73,7 @@ impl SurfacePanel {
                     target.clone(),
                     id.clone(),
                     title.clone(),
+                    None,
                     window,
                     cx,
                 );
@@ -98,11 +101,13 @@ struct ModalBody {
     target: Target,
     id: SharedString,
     scroll: Rc<DialogScroll>,
+    jump: Option<(Target, ScrollHandle)>,
     _panel_changed: Subscription,
 }
 
 impl Render for ModalBody {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+        let jump = self.jump.take();
         let content = self.panel.upgrade().and_then(|panel| {
             let panel = panel.read(cx);
             let content = panel.modal_content(&self.target)?;
@@ -112,6 +117,7 @@ impl Render for ModalBody {
                 window,
                 panel: &self.panel,
                 in_dialog: true,
+                jump: jump.as_ref(),
                 markdown: crate::figures::drawn_extensions(std::sync::Arc::default(), 1),
             };
             let watch = panel.pointer.watch_dialog(&self.scroll);
@@ -122,6 +128,7 @@ impl Render for ModalBody {
             .id(self.id.clone())
             .test_support()
             .relative()
+            .flex_shrink_0()
             .w_full()
             .children(watch)
             .children(content)
@@ -134,13 +141,18 @@ pub(super) fn open_modal(
     target: Target,
     id: SharedString,
     title: SharedString,
+    section: Option<&Target>,
     window: &mut Window,
     cx: &mut App,
 ) {
     let Some(surface) = panel.upgrade() else {
         return;
     };
+    let scroll = ScrollHandle::new();
+    let jump = section.map(|target| (target.clone(), scroll.clone()));
+    let anchored = jump.is_some();
     let body = cx.new(|cx| ModalBody {
+        jump,
         _panel_changed: cx.observe(&surface, |_, _, cx| cx.notify()),
         panel,
         target: target.clone(),
@@ -149,12 +161,22 @@ pub(super) fn open_modal(
     });
     let caption = title.clone();
     let dialog = crate::confirm::open_dialog(window, cx, move |dialog, _, _| {
-        dialog
-            .entrance(DialogEntrance::Fade)
-            .title(caption.clone())
-            // As a child, not content: Kit scrolls a dialog's children
-            // once they outgrow the window.
-            .child(body.clone())
+        let dialog = dialog.entrance(DialogEntrance::Fade).title(caption.clone());
+        if !anchored {
+            return dialog.child(body.clone());
+        }
+        // Kit scrolls children itself, but doesn't expose the handle a
+        // section needs to scroll into view on opening.
+        let (body, scroll) = (body.clone(), scroll.clone());
+        crate::confirm::holding(dialog, move || {
+            v_flex()
+                .id("waiting-dialog")
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&scroll)
+                .child(body.clone())
+                .vertical_scrollbar(&scroll)
+        })
     });
     surface.update(cx, |panel, _| {
         panel.dialogs.insert(target, (dialog, title));
