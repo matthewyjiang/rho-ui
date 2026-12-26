@@ -1112,6 +1112,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bot-mascot-render"
+version = "0.1.0"
+dependencies = [
+ "bot-mascot-core",
+ "tiny-skia",
+]
+
+[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7824,6 +7832,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bot-mascot-core",
+ "bot-mascot-render",
  "chrono",
  "dunce",
  "embed-resource",

@@ -2,8 +2,13 @@
 //! `e10afe4`, <https://github.com/DominikScholz/open-bot-avatar>; its notice is
 //! beside them in `assets/faces`), in its own colour on light and dark.
 
-use gpui_kit::{div, img, rgb, IntoElement, ParentElement as _, Rems, Styled as _};
+use crate::live::BotActivity;
+use bot_mascot_core::{
+    Animator, AnimatorInput, AvatarState, PreparedAvatar, RenderOptions, StateInput,
+};
+use gpui_kit::{img, App, IntoElement, Rems, RenderImage, Styled as _, Window};
 use rho_ui_core::BotFace;
+use std::{sync::Arc, time::Duration};
 
 /// The activity mascot above the composer.
 pub(crate) const BESIDE: Rems = Rems(1.75);
@@ -46,75 +51,98 @@ pub(crate) fn face(face: BotFace, size: Rems) -> impl IntoElement {
     img(path(face)).size(size).flex_shrink_0()
 }
 
-/// In the six bundled SVGs the only rectangles are the two eyes. Kit
-/// caches this separate image once, not a new SVG for every frame.
-pub(crate) fn body(path: &str) -> Option<Vec<u8>> {
-    let svg = str::from_utf8(asset(path.strip_prefix("active/")?)?).ok()?;
-    Some(
-        svg.replace("<rect ", "<rect visibility=\"hidden\" ")
-            .into_bytes(),
+pub(crate) const TICK: Duration = Duration::from_nanos(1_000_000_000 / 30);
+
+/// The SVGs include the extrusion and a fixed pose. Their companion files
+/// contain just the original outlines and eye positions, before projection.
+fn drawing(face: BotFace) -> (PreparedAvatar, &'static str) {
+    let (source, color) = match face {
+        BotFace::Cat => (include_str!("../../../assets/faces/cat.json"), "#f8a01c"),
+        BotFace::Bunny => (include_str!("../../../assets/faces/bunny.json"), "#ec4899"),
+        BotFace::Cloud => (include_str!("../../../assets/faces/cloud.json"), "#14b3a5"),
+        BotFace::Shield => (include_str!("../../../assets/faces/shield.json"), "#1f7cf2"),
+        BotFace::Sprout => (include_str!("../../../assets/faces/sprout.json"), "#1fbf68"),
+        _ => (include_str!("../../../assets/faces/chat.json"), "#8b5cf6"),
+    };
+    let def = serde_json::from_str(source).expect("bundled avatar definition");
+    (
+        PreparedAvatar::new(&def, None).expect("valid bundled face"),
+        color,
     )
 }
 
-/// Eyes in the drawing's 100 × 100 coordinate space. Kit has no animated
-/// avatar, so keep the body still and place the two rounded strokes over it.
-pub(crate) fn active(face: BotFace, look: Look) -> impl IntoElement {
-    let (x, y) = match face {
-        BotFace::Cat => (41., 37.),
-        BotFace::Bunny => (41., 57.),
-        BotFace::Cloud => (46., 51.),
-        BotFace::Sprout => (43., 66.),
-        _ => (46., 39.),
-    };
-    let ink = if face == BotFace::Cat {
-        rgb(0x1c_1d_21)
-    } else {
-        rgb(0xff_ff_ff)
-    };
-    let unit = BESIDE * 0.01;
-    let eye = |offset: f32| {
-        div()
-            .absolute()
-            .rounded_full()
-            .bg(ink)
-            .left(unit * (x + look.dx + offset - look.width / 2.))
-            .top(unit * (y + look.dy - look.height / 2.))
-            .w(unit * look.width)
-            .h(unit * look.height)
-    };
-    div()
-        .relative()
-        .size(BESIDE)
-        .flex_shrink_0()
-        .child(img(format!("active/{}", path(face))).size(BESIDE))
-        .child(eye(-9.))
-        .child(eye(9.))
+#[derive(PartialEq, Eq)]
+struct Pose {
+    bot: BotActivity,
+    tick: Option<u128>,
+    side: u32,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct Look {
-    dx: f32,
-    dy: f32,
-    width: f32,
-    height: f32,
+pub(crate) struct Picture {
+    pose: Pose,
+    drawing: (PreparedAvatar, &'static str),
+    image: Arc<RenderImage>,
 }
 
-impl Look {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::as_conversions,
-        reason = "Normalized gaze and eyelid fractions map to small f32 GPUI coordinates"
-    )]
+impl Picture {
+    // Kit has no animated avatar. Keep only the raster currently on screen,
+    // including through the fade. A transcript refresh needn't advance the pose.
     pub(crate) fn sample(
-        animator: &mut bot_mascot_core::Animator,
-        time: f64,
-        bot: crate::live::BotActivity,
-        cx: &gpui_kit::App,
+        last: Option<Self>,
+        animator: &mut Animator,
+        elapsed: Duration,
+        bot: BotActivity,
+        window: &mut Window,
+        cx: &App,
     ) -> Self {
-        use bot_mascot_core::{
-            compute_pose, hash_string, AnimatorInput, AvatarState, PoseInput, StateInput,
+        let side = u32::from(
+            BESIDE
+                .to_pixels(window.rem_size())
+                .scale(window.scale_factor()),
+        )
+        .max(1);
+        let tick = (!cx.reduce_motion()).then(|| elapsed.as_nanos() / TICK.as_nanos());
+        let pose = Pose { bot, tick, side };
+        let drawing = if let Some(old) = last {
+            if old.pose == pose {
+                return old;
+            }
+            let _ = window.drop_image(old.image);
+            if old.pose.bot.face == bot.face {
+                old.drawing
+            } else {
+                drawing(bot.face)
+            }
+        } else {
+            drawing(bot.face)
         };
-        let still = cx.reduce_motion();
+        let image = pose.paint(animator, elapsed, &drawing);
+        Self {
+            pose,
+            drawing,
+            image,
+        }
+    }
+
+    pub(crate) fn element(&self) -> impl IntoElement {
+        img(Arc::clone(&self.image)).size(BESIDE).flex_shrink_0()
+    }
+
+    pub(crate) fn release(self, cx: &mut App) {
+        cx.drop_image(self.image, None);
+    }
+}
+
+impl Pose {
+    fn paint(
+        &self,
+        animator: &mut Animator,
+        elapsed: Duration,
+        (avatar, color): &(PreparedAvatar, &'static str),
+    ) -> Arc<RenderImage> {
+        let Self { bot, tick, side } = *self;
+        let time = elapsed.as_secs_f64();
+        let still = tick.is_none();
         let state = Some(StateInput::BuiltIn(if bot.typing {
             AvatarState::Idle
         } else {
@@ -129,24 +157,53 @@ impl Look {
             hold: false,
             reduced_motion: still,
         });
-        let pose = compute_pose(&PoseInput {
-            seed: hash_string("cat"),
-            time,
+        let frame = avatar.frame(&RenderOptions {
+            time: Some(time),
             state,
-            mood: None,
-            motion: None,
             state_age: Some(step.state_age),
             gaze: step.gaze,
             reduced_motion: still,
-            view: None,
-            blend: step.motion_blend,
+            motion_blend: step.motion_blend,
+            color: Some((*color).into()),
+            eye_color: Some(
+                if bot.face == BotFace::Cat {
+                    "#1c1d21"
+                } else {
+                    "#ffffff"
+                }
+                .into(),
+            ),
+            ..RenderOptions::default()
         });
-        let open = (1. - pose.blink) * (1. - 0.2 * (pose.squint_l + pose.squint_r));
-        Self {
-            dx: (6. + 10. * pose.gaze_x) as f32,
-            dy: (1. + 6. * pose.gaze_y) as f32,
-            width: (9. + 3. * pose.blink) as f32,
-            height: (21. * open).max(4.) as f32,
+        let pixmap = bot_mascot_render::paint_flat_frame(&frame, side, side, 0., 0., 100.);
+        // tiny-skia paints premultiplied RGBA; GPUI takes straight BGRA.
+        let mut pixels = image::RgbaImage::new(side, side);
+        for (dest, src) in pixels.pixels_mut().zip(pixmap.pixels()) {
+            let c = src.demultiply();
+            *dest = image::Rgba([c.blue(), c.green(), c.red(), c.alpha()]);
         }
+        Arc::new(RenderImage::new([image::Frame::new(pixels)]))
+    }
+}
+
+/// An SVG can display in the picker but have eye dimensions outside the
+/// animator's range, as Chat did. Check the first working frame of each.
+#[test]
+fn every_bot_face_can_work() {
+    for (face, name) in FACES {
+        let pose = Pose {
+            bot: BotActivity {
+                face,
+                typing: false,
+            },
+            tick: Some(0),
+            side: 28,
+        };
+        let image = pose.paint(&mut Animator::new(), Duration::ZERO, &drawing(face));
+        let pixels = image.as_bytes(0).expect("first frame");
+        assert!(
+            pixels.as_chunks::<4>().0.iter().any(|p| p[3] == 255),
+            "{name}"
+        );
     }
 }
