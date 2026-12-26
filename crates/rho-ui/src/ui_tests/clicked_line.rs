@@ -40,9 +40,8 @@ fn a_turn_opens_and_shuts_under_a_still_line() {
     ui.settle();
     let line = "worked-2";
     let was = ui.bounds_of(line).top();
-    type Toggle = fn(&mut Harness);
-    let click: Toggle = |ui| ui.click("worked-2");
-    let enter: Toggle = |ui| {
+    let click: fn(&mut Harness) = |ui| ui.click("worked-2");
+    let enter: fn(&mut Harness) = |ui| {
         tab_to(ui, "transcript");
         assert_eq!(highlighted(ui).as_deref(), Some("worked-2"));
         press(ui, "enter");
