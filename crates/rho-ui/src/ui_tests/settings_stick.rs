@@ -560,8 +560,10 @@ fn own_compaction_numbers_reset_beside_their_boxes() {
     ui.act(|window, cx| window.click(RESETS[1], cx));
     ui.click("confirm-ok");
     shows(&mut ui, ["", ""], [false, false]);
-    let own = [COMPACT_THRESHOLD, COMPACT_TARGET].map(|key| ui.fake().agent_setting(key));
-    assert_eq!(own, [None, None]);
+    // The page shows a reset before the daemon has it.
+    ui.wait_for_daemon("both reset", |fake| {
+        [COMPACT_THRESHOLD, COMPACT_TARGET].map(|key| fake.agent_setting(key)) == [None, None]
+    });
 }
 
 const SHELL_PROBLEM: &str = "setting-tools.shell-problem";
