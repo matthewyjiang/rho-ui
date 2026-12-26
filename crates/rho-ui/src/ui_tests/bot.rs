@@ -1158,11 +1158,11 @@ fn discord_avatars_follow_the_writer() {
     let mut got = ui.fake().avatar_requests();
     got.sort();
     assert_eq!(got, [user(2), user(3), server(1), server(2), server(3)]);
-    let machines = Machines {
-        dir: Some(LaunchDir::Default(None)),
-        ..Machines::default()
-    };
-    let mut ui = ui.reopen_on("discord-avatars-history", machines);
+    let mut ui = ui.reopen("discord-avatars-history");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
     ui.wait_for_session("the channel again", |session| {
         session.id() == &id && !session.is_replaying()
     });
