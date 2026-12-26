@@ -47,7 +47,7 @@ impl SessionView {
         let button = button.tooltip("More");
         let button = button.dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, cx| {
             if let Some(details) = details {
-                return bot_items(menu, &view, &surfaces, details);
+                return bot_items(menu, &view, &surfaces, details, cx);
             }
             let menu = menu_items(menu, &view, &surfaces, dirs.clone());
             let menu = crate::app::export::menu_item(menu, &view, cx);
@@ -118,6 +118,7 @@ fn bot_items(
     view: &WeakEntity<SessionView>,
     surfaces: &[(Surface, SharedString)],
     details: Details,
+    cx: &App,
 ) -> PopupMenu {
     let of = view.clone();
     let menu = menu
@@ -133,16 +134,18 @@ fn bot_items(
                 }),
         )
         .item(PopupMenuItem::new("Rename…").on_click({
-            let of = view.clone();
+            let asked = view.upgrade().and_then(|view| {
+                let view = view.read(cx);
+                let bots = view.bot.bots.as_ref()?.0.clone();
+                let owner = bots.read(cx).owner(&view.key())?;
+                let revision = bots.read(cx).revision(&owner);
+                Some((bots, owner, revision))
+            });
             move |_, window, cx| {
-                let asked = of.upgrade().and_then(|view| {
-                    let view = view.read(cx);
-                    let bots = view.bot.bots.as_ref()?.0.clone();
-                    let owner = bots.read(cx).owner(&view.key())?;
-                    Some((bots, owner))
-                });
-                if let Some((bots, machine)) = asked {
-                    rename_bot(&bots, &machine, window, cx);
+                if let Some((bots, owner, revision)) = &asked {
+                    if revision.upgrade().is_some() {
+                        rename_bot(bots, owner, window, cx);
+                    }
                 }
             }
         }))

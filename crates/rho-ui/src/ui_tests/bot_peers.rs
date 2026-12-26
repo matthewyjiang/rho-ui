@@ -222,3 +222,21 @@ fn a_legacy_rename_expires_when_the_bot_changes() {
     ui.act(|window, _| assert!(is_visible(window, "bot-name-line")));
     assert_eq!(local.bot(), Some(on_discord("Robin")));
 }
+
+/// A menu belongs to the legacy bot that opened it, even if a new bot
+/// occupies the same unopened chat row before Rename is clicked.
+#[test]
+fn a_held_sidebar_menu_cannot_rename_a_replacement() {
+    let local = bot_machines::keeper();
+    local.edit_bot(|bot| *bot = Some(bot_in_rho()));
+    let mut ui = open_bots("bot-menu-replaced", &local, &[], StateDb::in_memory());
+    close_dialogs(&mut ui);
+    ui.wait_for_label("bot-local-title", "helper");
+    ui.act(|window, cx| window.right_click("bot-local", cx));
+    ui.settle();
+    local.edit_bot(|bot| *bot = Some(on_discord("Robin")));
+    ui.wait_for_label("bot-local-title", "Robin");
+    click_menu_item(&mut ui, "Rename…");
+    ui.settle();
+    ui.act(|window, _| assert!(window.try_find("bot-name").is_none()));
+}
