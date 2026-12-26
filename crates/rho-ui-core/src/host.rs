@@ -351,7 +351,8 @@ impl Host {
         Ok(info)
     }
 
-    fn cached_info(&self) -> Option<Arc<HostInfo>> {
+    /// What [`Self::info`] said, once it has answered.
+    pub fn cached_info(&self) -> Option<Arc<HostInfo>> {
         self.info
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
