@@ -4068,6 +4068,10 @@ impl RhoApp {
         match &self.pane {
             Pane::Session(view) => {
                 view.update(cx, SessionView::recheck_missing_hooks);
+                let side = self.panel.read(cx).side_chat();
+                if let Some(side) = side.filter(|side| self.attended(side, cx)) {
+                    side.update(cx, SessionView::recheck_missing_hooks);
+                }
             }
             Pane::Draft(draft) => draft.update(cx, DraftView::recheck_missing_hooks),
             Pane::Empty => {}

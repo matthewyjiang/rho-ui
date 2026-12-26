@@ -379,10 +379,11 @@ impl DraftView {
         self
     }
 
-    /// Reads them again if some are missing, as their file may have been
-    /// fixed elsewhere.
+    /// A fresh session can lose a hook since the last read, even when
+    /// the draft's own session loaded them all.
     pub(crate) fn recheck_missing_hooks(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.shown_missing_hooks(cx).is_empty() {
+        let (own, outdated) = self.session_choice(self.checkout(cx), cx);
+        if !own || outdated || !self.shown_missing_hooks(cx).is_empty() {
             self.read_hooks(cx);
         }
     }

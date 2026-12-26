@@ -382,6 +382,51 @@ fn the_draft_names_the_guard_its_session_lacks() {
     );
 }
 
+/// The first message in no project opens a fresh session with today's hooks.
+#[test]
+fn focus_warns_a_draft_in_no_project_about_a_newly_broken_guard() {
+    let mut ui = Harness::start("missing-focus-draft", Script::default());
+    ui.act(|window, cx| window.press("secondary-n", cx));
+    ui.click("draft-no-project");
+    ui.wait_until("the draft in no project", |_, cx, app| {
+        app.draft().is_some_and(|draft| {
+            let draft = draft.read(cx);
+            draft.in_no_project(cx) && draft.session_key().is_some()
+        })
+    });
+    ui.settle();
+    assert!(!shows(&mut ui, MISSING));
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    come_back(&mut ui);
+    wait_missing(&mut ui);
+    ui.send("hello");
+    ui.wait_for_session("the first turn", |session| !session.entries().is_empty());
+    assert_eq!(missing(&mut ui), ["guard"]);
+}
+
+/// Only the side chat loaded without the guard. Its parent needs no reload.
+#[test]
+fn focus_offers_to_reload_a_repaired_guard_in_the_visible_side_chat() {
+    let mut ui = Harness::start("missing-focus-side", Script::default());
+    open_old(&mut ui);
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    ui.send("/side list files");
+    ui.wait_for_panel();
+    ui.click("approval-allow-once");
+    ui.wait_until("the idle side chat", |_, cx, app| {
+        app.side_chat(cx)
+            .is_some_and(|view| view.read(cx).session().state() == &RunState::Idle)
+    });
+    wait_missing(&mut ui);
+    assert!(missing(&mut ui).is_empty());
+    ui.fake()
+        .edit_hooks_file(Some(&hooks_file(&[&fixed_guard()])));
+    come_back(&mut ui);
+    ui.wait_until("reload in the side chat", |window, _, _| {
+        is_visible(window, "missing-hooks-reload")
+    });
+}
+
 /// The parent remains visible when the side chat's panel is hidden.
 #[test]
 fn a_hidden_side_chat_waits_for_its_panel() {
