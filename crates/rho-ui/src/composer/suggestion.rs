@@ -1,35 +1,42 @@
 //! The session's suggested next message, which the empty box shows, cut to
 //! its one row, in place of its hint. Tab puts it in the box, as does the
-//! button at the end of the row. Until then it is no part of the message: it
-//! isn't sent, nor kept as unsent.
+//! key drawn after its last letter. Until then it is no part of the message:
+//! it isn't sent, nor kept as unsent.
 
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
-    button::{Button, ButtonVariants as _},
+    button::{Button, ButtonCustomVariant, ButtonRounded, ButtonVariants as _},
     h_flex,
     input::IndentInline,
-    ActiveTheme as _, ElementExt as _, Sizable as _, Size,
+    ActiveTheme as _, ElementExt as _, Icon, Sizable as _, Size,
 };
 use gpui_kit::{
-    div, rems, App, Context, Entity, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _,
+    div, App, Context, Entity, InteractiveElement as _, IntoElement, KeyUpEvent, MouseButton,
+    ParentElement as _, Pixels, Rems, SharedString, StatefulInteractiveElement as _, Styled as _,
     TruncateFrom, Window,
 };
 
 use super::{Composer, ComposerMode, ComposerState};
 use crate::{
-    design::{ghost_on_secondary, space, FINGER, TOOL},
+    design::{pill, space, text_width, FINGER},
     keys::{by_touch, raises_keyboard},
 };
+
+/// The size of a text box's text in Kit (its `input_text_size`).
+const TEXT: Rems = Rems(0.875);
+
+/// 28 px: a key as wide as Tab's looks beside its height, a [`pill`]'s.
+const KEY_WIDTH: Rems = Rems(1.75);
 
 /// What the empty box shows, and the Tab that took a suggestion.
 #[derive(Default)]
 pub(super) struct Shown {
     /// What the box shows without a suggestion.
     hint: SharedString,
-    /// The width a suggestion has beside its button, as last drawn.
+    /// The width a suggestion has before its key, as last drawn.
     room: Option<Pixels>,
     /// The Tab that took a suggestion is still down, so its repeats don't
     /// move the focus on through the page.
@@ -128,8 +135,7 @@ impl ComposerState {
 /// `text` cut to `room` with "…": Kit's text box cuts its placeholder
 /// without one.
 fn cut(text: &SharedString, room: Pixels, window: &Window) -> SharedString {
-    // The size of a text box's text in Kit (its `input_text_size`).
-    let size = rems(0.875).to_pixels(window.rem_size());
+    let size = TEXT.to_pixels(window.rem_size());
     let font = window.text_style().font();
     let mut line = window.text_system().line_wrapper(font, size);
     line.truncate_line(text.clone(), room, "…", &[], TruncateFrom::End)
@@ -151,11 +157,43 @@ impl Composer {
             .filter(|_| self.mode == ComposerMode::Send && self.state.read(cx).is_empty(cx))
     }
 
-    /// The end of the row that shows `suggestion`: the key that takes it, or
-    /// for fingers, Use. It lies over the row, so the box keeps its height
-    /// and the text its width.
-    pub(super) fn render_take(&self, suggestion: SharedString, cx: &App) -> impl IntoElement {
+    /// The key that takes `suggestion`, right after what the box shows of
+    /// it: Tab's, or for fingers a pill with an arrow. It lies over the row,
+    /// so the box keeps its height, and only the key takes a click from it.
+    pub(super) fn render_take(
+        &self,
+        suggestion: SharedString,
+        window: &Window,
+        cx: &App,
+    ) -> impl IntoElement {
+        let state = self.state.read(cx);
+        let shown = state.input.read(cx).presentation().placeholder().clone();
+        // Until the room is known the box still shows its hint.
+        let key = (state.shown.room.is_some()).then(|| self.render_key(suggestion, cx));
         let measured = self.state.downgrade();
+        let edge = Size::Medium.input_px();
+        h_flex()
+            .absolute()
+            .inset_0()
+            .px(edge)
+            .child(
+                div()
+                    .absolute()
+                    .left(edge)
+                    .right(edge)
+                    .pr(space::SIBLING + KEY_WIDTH)
+                    .child(div().w_full().on_prepaint(move |bounds, _, cx| {
+                        let _ =
+                            measured.update(cx, |state, cx| state.drew_room(bounds.size.width, cx));
+                    })),
+            )
+            .child(div().min_w_0().w(text_width(&shown, TEXT, window)))
+            .children(key.map(|key| div().flex_shrink_0().ml(space::SIBLING).child(key)))
+    }
+
+    /// Kit's `Kbd` draws a key too, but only with text on it, which has no
+    /// Tab icon, and takes no click.
+    fn render_key(&self, suggestion: SharedString, cx: &App) -> impl IntoElement {
         let state = self.state.clone();
         let label = format!("Use suggestion: {suggestion}");
         let take = Rc::new(move |window: &mut Window, cx: &mut App| {
@@ -165,18 +203,20 @@ impl Composer {
                 }
             });
         });
-        let touch = by_touch(cx);
-        let foreground = cx.theme().foreground;
+        let theme = cx.theme();
+        let transparent = theme.transparent;
         let button = Button::new("composer-suggestion")
             .custom(
-                // Kit draws a fifth of the color at rest.
-                ghost_on_secondary(cx)
-                    .color(foreground.alpha(0.6))
-                    .hover(foreground.alpha(0.18))
-                    .active(foreground.alpha(0.22)),
+                // The color is the border's; Kit fills with a tint of it.
+                ButtonCustomVariant::new(cx)
+                    .color(theme.foreground.alpha(0.15))
+                    .foreground(theme.muted_foreground)
+                    .hover_foreground(theme.foreground),
             )
-            .with_size(TOOL)
-            .label(if touch { "Use" } else { "Tab" })
+            .bg(transparent)
+            .border_1()
+            .h(pill::HEIGHT)
+            .w(KEY_WIDTH)
             .accessibility_label(label)
             // Tab goes from the box to the next control, as without it.
             .tab_stop(false)
@@ -184,30 +224,41 @@ impl Composer {
                 let take = Rc::clone(&take);
                 move |_, window, cx| take(window, cx)
             });
+        if !by_touch(cx) {
+            return button
+                .xsmall()
+                .icon(Icon::new(Lucide::ArrowRightToLine))
+                .rounded(ButtonRounded::Small)
+                .border_b_2()
+                .tooltip("Use suggestion (Tab)")
+                .into_any_element();
+        }
         h_flex()
-            .absolute()
-            .inset_0()
-            .gap(space::SIBLING)
-            .pl(Size::Medium.input_px())
-            .child(div().flex_1().on_prepaint(move |bounds, _, cx| {
-                let _ = measured.update(cx, |state, cx| state.drew_room(bounds.size.width, cx));
-            }))
-            .child(if touch {
+            .relative()
+            .justify_center()
+            .h(pill::HEIGHT)
+            .w(KEY_WIDTH)
+            .child(
                 h_flex()
                     .id("composer-suggestion-reach")
                     .test_support()
-                    .h(FINGER)
+                    .absolute()
+                    .size_full()
+                    .min_h(FINGER)
                     .min_w(FINGER)
-                    .justify_end()
+                    .justify_center()
                     .occlude()
                     // As the button's own: a press leaves the focus alone.
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(move |_, window, cx| take(window, cx))
-                    .child(button)
-                    .into_any_element()
-            } else {
-                button.into_any_element()
-            })
+                    .child(
+                        button
+                            .small()
+                            .icon(Icon::new(Lucide::ArrowRight))
+                            .rounded_full(),
+                    ),
+            )
+            .into_any_element()
     }
 }
 

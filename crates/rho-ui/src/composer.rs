@@ -1655,7 +1655,7 @@ impl Composer {
         div()
             .relative()
             .child(self.render_text_box(suggestion.clone(), cx))
-            .children(suggestion.map(|text| self.render_take(text, cx)))
+            .children(suggestion.map(|text| self.render_take(text, window, cx)))
     }
 
     /// The text box. An open completion menu takes its keys before the box

@@ -4809,6 +4809,16 @@ impl SessionView {
         )
     }
 
+    /// Where byte `end` of the composer's text is drawn, for UI tests.
+    pub(crate) fn composer_text_end(
+        &self,
+        end: usize,
+        cx: &App,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let input = self.composer.read(cx).input().read(cx);
+        input.range_to_bounds(&(end..end))
+    }
+
     /// The session state behind this view, for UI tests.
     pub(crate) fn session(&self) -> &Session {
         &self.session
