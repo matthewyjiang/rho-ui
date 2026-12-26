@@ -545,7 +545,7 @@ pub use models::OLLAMA_ADDRESS;
 pub use origins::{Delivered, LEAD_CARDS};
 use plugins::FakePlugins;
 pub use plugins::TRUSTED_PLUGINS_WORKSPACE;
-pub use poses::Pose;
+pub use poses::{FakeControl, Pose};
 use processes::FakeProcesses;
 use pull_requests::FakePullRequests;
 pub use pull_requests::{PullRequestMethods, PULL_REQUEST_BODY, WIDGETS_HEAD};

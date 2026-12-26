@@ -371,7 +371,7 @@ impl AgentsSurface {
     fn render_ask(&self, list: &SessionList, line: AskLine, cx: &Context<'_, Self>) -> Item {
         let asker = list.row_at(line.row);
         let row_id = SharedString::from(format!("agents-ask-{}-{}", asker.id, line.ask));
-        let question = sidebar::question(&asker.asks[line.ask]);
+        let question = sidebar::question(list, asker, &asker.asks[line.ask]);
         let id = asker.id.clone();
         let who = asker.display_title().into();
         let row = ask_row(&row_id, question.clone(), who, cx)

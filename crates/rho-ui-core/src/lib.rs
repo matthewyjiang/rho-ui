@@ -51,6 +51,7 @@ mod selection;
 pub mod server;
 pub use selection::{SelectedFile, SelectionError};
 mod session;
+mod session_control;
 pub mod session_list;
 mod session_tree;
 mod setup;
@@ -66,6 +67,7 @@ mod tool_diff;
 pub mod transcript_file;
 mod turn_clock;
 pub mod usage;
+mod visible;
 
 pub use agent_settings::{AgentSettings, AgentSettingsChanged};
 pub use app_offer::{AppOffer, NewerRelease, OfferState};
@@ -382,6 +384,7 @@ pub use session::{
     SessionUpdate, SteerId, Switch, ToolCall, ToolContent, ToolKind, ToolStatus, TurnId, Urgency,
     Usage, UserMessage, Wake, Worktree,
 };
+pub use session_control::SessionControl;
 pub use session_tree::{Outlined, SessionTree, TreeRow, Versions};
 #[cfg(ssh)]
 pub use ssh::{SshLink, SshTarget};

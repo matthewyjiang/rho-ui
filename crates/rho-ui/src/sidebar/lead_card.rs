@@ -19,11 +19,16 @@ use crate::design::{pill, space};
 use crate::machines::SessionKey;
 use crate::pr_mark::{dot, note_shown, state_shown};
 use crate::pull_requests::PullRequests;
-use crate::session_list::{Check, PrState, Progress, Rollup, Says, StreamKind};
+use crate::session_list::{Check, PrState, Progress, Rollup, Row, Says, SessionList, StreamKind};
 
-/// `request`'s question as plain text. rho titles an approval with its
-/// command in code spans, which read there as stray backticks.
-pub(crate) fn question(request: &InputRequest) -> SharedString {
+/// `request`'s question, which `asker` in `list` asks, as plain text. rho
+/// titles an approval with its command in code spans, which read there as
+/// stray backticks.
+pub(crate) fn question(list: &SessionList, asker: &Row, request: &InputRequest) -> SharedString {
+    if let Some(control) = request.control() {
+        let name = list.title_acted_on(&asker.id.machine, control);
+        return control.title(name.as_deref()).into();
+    }
     request.title().replace('`', "").into()
 }
 

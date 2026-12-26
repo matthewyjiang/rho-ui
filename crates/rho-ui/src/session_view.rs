@@ -144,7 +144,7 @@ use crate::{
     design::{space, CONTENT_WIDTH, TOOL},
     failure,
     held_menu::HeldMenu,
-    input_card::{InputCard, InputCardEvent, Queue, Shape, CARD_MAX_SHARE},
+    input_card::{InputCard, InputCardEvent, Queue, Shape},
     keys,
     link_menu::{self, MenuLink, Pick, Runs},
     live::Live,
@@ -1222,6 +1222,7 @@ impl SessionView {
             return;
         };
         self.sync_started_source(cx);
+        self.name_acted_on(cx);
         let list = sidebar.read(cx).list();
         let key = self.key();
         let listed = Listed {
@@ -3238,6 +3239,7 @@ impl SessionView {
             (card, subscription)
         });
         self.name_asker(cx);
+        self.name_acted_on(cx);
         if focused && self.card.is_some() && !half_typed {
             self.focus_card(window, cx);
         } else if focused && unsent_secret {
@@ -3249,6 +3251,18 @@ impl SessionView {
         } else if focused {
             window.focus(&self.focus_target(window, cx), cx);
         }
+    }
+
+    /// Has the card name the session its request acts on, as the sidebar does.
+    fn name_acted_on(&self, cx: &mut Context<'_, Self>) {
+        let (Some((card, _)), Some((sidebar, _))) = (&self.card, &self.session_list) else {
+            return;
+        };
+        let title = card.read(cx).request().control().and_then(|control| {
+            let list = sidebar.read(cx).list();
+            list.title_acted_on(&self.cwd.machine, control)
+        });
+        card.update(cx, |card, cx| card.name_session(title, cx));
     }
 
     /// Moves the keyboard from the card to the composer, leaving the card
@@ -4195,9 +4209,9 @@ impl SessionView {
                 .children(self.render_history_notice(cx))
                 .children(self.sign_in_card(cx))
                 .when_some(self.card.as_ref(), |this, (card, _)| {
-                    // At most a share of the view, so the transcript keeps a
+                    // Usually a share of the view, so the transcript keeps a
                     // strip of what led to the request; its middle scrolls.
-                    let most = self.height * CARD_MAX_SHARE;
+                    let most = self.height * card.read(cx).most(window);
                     this.child(
                         v_flex()
                             .min_h_0()

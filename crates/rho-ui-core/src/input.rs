@@ -28,7 +28,9 @@ use rho_protocol::{
     SessionSecretAsk,
 };
 
-use crate::{daemon::SessionId, options::mode_label};
+use crate::{
+    daemon::SessionId, options::mode_label, session_control::SessionControl, visible::visible_line,
+};
 
 /// Names one open request within its session: the daemon's own request id
 /// (rho-protocol's `InputRequestId`), the same for every client.
@@ -482,6 +484,7 @@ pub struct InputRequest {
     subject: Option<Subject>,
     work: Option<Work>,
     from_bot: bool,
+    control: Option<SessionControl>,
     description: Option<String>,
     form: Form,
     asker: InputAsker,
@@ -526,6 +529,12 @@ impl InputRequest {
     /// the [`Self::description`], which says all of it too.
     pub fn work(&self) -> Option<&Work> {
         self.work.as_ref()
+    }
+
+    /// What an approval does to another session, for a card that shows it in
+    /// place of the title.
+    pub fn control(&self) -> Option<&SessionControl> {
+        self.control.as_ref()
     }
 
     /// More detail, when there is any: why rho asks, or the plan.
@@ -603,6 +612,7 @@ impl InputRequest {
         let mut subject = None;
         let mut work = None;
         let mut from_bot = false;
+        let mut control = None;
         let (title, description, form) = match request.ask {
             Ask::Approval(ApprovalAsk {
                 operation: Operation::Bot(asked),
@@ -615,35 +625,18 @@ impl InputRequest {
                 (title.to_owned(), Some(reason), form)
             }
             Ask::Approval(ask) => {
-                let title;
-                (title, subject) = approval(ask.operation);
-                let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
-                let choices = vec![
-                    InputChoice::new(
-                        "allow-once",
-                        "Allow once",
-                        ChoiceKind::Accept,
-                        Reply::Fixed(InputAnswer::AllowOnce),
-                    ),
-                    InputChoice::new(
-                        "allow-session",
-                        "Allow for this session",
-                        ChoiceKind::Other,
-                        Reply::Fixed(InputAnswer::AllowForSession),
-                    ),
-                    deny.clone(),
-                ];
-                let text = TextBox {
-                    hint: "Reason to deny (optional)",
-                    enter: Some(deny),
+                control = SessionControl::of(&ask.operation);
+                let (title, reason) = if let Some(control) = &control {
+                    (control.title(None), visible_line(&ask.reason))
+                } else {
+                    let (title, asked) = approval(ask.operation);
+                    subject = asked;
+                    (title, ask.reason)
                 };
                 (
                     title,
-                    Some(ask.reason).filter(|reason| !reason.is_empty()),
-                    Form::Choices {
-                        choices,
-                        text: Some(text),
-                    },
+                    Some(reason).filter(|reason| !reason.is_empty()),
+                    approval_form(),
                 )
             }
             Ask::PlanApproval(ask) => {
@@ -691,11 +684,40 @@ impl InputRequest {
             subject,
             work,
             from_bot,
+            control,
             description,
             form,
             asker: request.asker,
             holder,
         }
+    }
+}
+
+/// The answers to an ordinary approval, with an optional reason to deny.
+fn approval_form() -> Form {
+    let deny = InputChoice::new("deny", "Deny", ChoiceKind::Reject, Reply::Deny);
+    let choices = vec![
+        InputChoice::new(
+            "allow-once",
+            "Allow once",
+            ChoiceKind::Accept,
+            Reply::Fixed(InputAnswer::AllowOnce),
+        ),
+        InputChoice::new(
+            "allow-session",
+            "Allow for this session",
+            ChoiceKind::Other,
+            Reply::Fixed(InputAnswer::AllowForSession),
+        ),
+        deny.clone(),
+    ];
+    let text = TextBox {
+        hint: "Reason to deny (optional)",
+        enter: Some(deny),
+    };
+    Form::Choices {
+        choices,
+        text: Some(text),
     }
 }
 
@@ -887,13 +909,6 @@ fn short_title(operation: &Operation) -> String {
         }
         Operation::Network { url: None } => "Use the network?".to_owned(),
         Operation::LoadSkill { name, .. } => format!("Load the skill {name}?"),
-        Operation::ControlSession {
-            action, workspace, ..
-        } => format!(
-            "Let the agent {} a session in {}?",
-            action.as_str(),
-            workspace.display()
-        ),
         _ => "Allow this?".to_owned(),
     }
 }
@@ -1163,6 +1178,90 @@ mod tests {
                 offered(&unknown),
                 [("allow-once", "Allow once"), ("deny", "Deny")]
             );
+        }
+    }
+
+    /// What is done to another session is said in words for every action, and
+    /// what the agent sends is whole, with nothing in it hidden.
+    #[test]
+    fn an_approval_says_what_it_does_to_a_session_and_shows_what_it_sends() {
+        let named = Some("Port the importer");
+        for (action, name, title, sends, shows) in [
+            (
+                "new",
+                None,
+                "Start a new session in /w?",
+                Some("a\r\n\tb"),
+                Some("a\n\tb"),
+            ),
+            (
+                "prompt",
+                named,
+                "Prompt “Port the importer” in /w?",
+                Some("<!-- c --> [d](https://e)"),
+                Some("<!-- c --> [d](https://e)"),
+            ),
+            (
+                "steer",
+                named,
+                "Steer “Port the importer” in /w?",
+                Some("\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+                Some(r"\u{202e}b\u{200b}\u{1b}[31m x\u{200d}y"),
+            ),
+            (
+                "answer",
+                None,
+                "Answer the question of a session in /w?",
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+                Some("👩\u{200d}👧 می\u{200c}خواهم"),
+            ),
+            (
+                "cancel",
+                named,
+                "Stop the turn of “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "archive",
+                None,
+                "Act on a session in /w?",
+                Some("b"),
+                Some("b"),
+            ),
+            // Sent, though it is empty.
+            ("steer", None, "Steer a session in /w?", Some(""), Some("")),
+            // One that sends nothing does what rho's line says instead, such
+            // as pausing a trigger.
+            ("new", None, "Allow this in /w?", None, None),
+            (
+                "prompt",
+                named,
+                "Allow this for “Port the importer” in /w?",
+                None,
+                None,
+            ),
+            (
+                "answer",
+                None,
+                "Allow this for a session in /w?",
+                None,
+                None,
+            ),
+        ] {
+            let session = (action != "new").then_some("s");
+            let request = ask(
+                &json!({"kind": "approval", "reason": "as agent \u{202e}x\ny",
+                "source": {"kind": "built_in_tool", "name": "sessions"},
+                "operation": {"kind": "control_session", "action": action, "session": session,
+                    "workspace": "/w", "text": sends}}),
+            );
+            let control = request.control().expect("it acts on a session");
+            assert_eq!(control.title(name), title);
+            let neutral = control.question() == "Allow this?";
+            assert_eq!(neutral, title.starts_with("Allow this"), "{title}");
+            assert_eq!(control.text.as_deref(), shows, "{title}");
+            assert_eq!(request.description(), Some(r"as agent \u{202e}x\ny"));
         }
     }
 
