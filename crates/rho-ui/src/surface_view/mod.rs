@@ -23,13 +23,14 @@ mod modal;
 mod pointer;
 mod render;
 mod title;
+mod waits;
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::TestSupportExt as _;
-use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, ElementExt as _, Icon, Sizable as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     div, App, Context, Entity, EventEmitter, InteractiveElement as _, IntoElement,
@@ -43,6 +44,7 @@ pub(crate) use answers::Receipts;
 use controls::{FieldWidget, SliderWidget};
 pub(crate) use host::{Left, Surfaces, Unkept};
 use media::Embedded;
+pub(crate) use waits::PartId;
 
 use crate::pictures::{PictureRead, Pictures};
 
@@ -158,6 +160,8 @@ pub(crate) struct SurfacePanel {
     sections: HashMap<Target, collapsible::Section>,
     /// The searches over its long lists.
     searches: HashMap<Target, list_search::Search>,
+    /// Its parts that wait for the user.
+    waits: waits::Waits,
     /// Until the surface first shows.
     sections_left: collapsible::SectionsLeft,
     /// The pictures its images show from `data:` URLs.
@@ -193,6 +197,7 @@ impl SurfacePanel {
             tabs: HashMap::new(),
             sections: HashMap::new(),
             searches: HashMap::new(),
+            waits: waits::Waits::default(),
             sections_left,
             embedded: Embedded::default(),
             _subscriptions: [
@@ -277,6 +282,7 @@ impl SurfacePanel {
             }
         });
         let previous = std::mem::replace(&mut self.tree, tree);
+        self.waits.read(self.tree.as_ref());
         self.sync_dialogs(call, window, cx);
         self.sync_controls(call, window, cx);
         cx.notify();
@@ -299,6 +305,7 @@ impl Render for SurfacePanel {
             in_dialog: false,
             markdown: crate::figures::extensions(),
         };
+        self.waits.redraws();
         let root = self
             .tree
             .as_ref()
@@ -316,6 +323,7 @@ impl Render for SurfacePanel {
             .when(self.framed().is_none(), |panel| {
                 panel.children(self.status(cx))
             })
+            .on_prepaint(self.waits.notes_top())
     }
 }
 

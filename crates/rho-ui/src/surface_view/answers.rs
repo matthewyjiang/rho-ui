@@ -38,7 +38,7 @@ impl Control {
 }
 
 /// The control that `node` is, and how many presses it has.
-fn control(node: &Node) -> Option<(&Target, usize)> {
+pub(super) fn control(node: &Node) -> Option<(&Target, usize)> {
     match node {
         Node::Button(button) => Some((&button.target, 1)),
         Node::CheckBox(checkbox) => Some((&checkbox.input.target, 1)),
@@ -335,6 +335,15 @@ impl SurfacePanel {
                 })
             })
             .collect()
+    }
+
+    /// Whether the user sent an answer with one of `controls`, which the turn
+    /// that took it hasn't ended yet.
+    pub(super) fn is_sent(&self, controls: &[Target]) -> bool {
+        let mut controls = controls
+            .iter()
+            .filter_map(|target| self.controls.get(target));
+        controls.any(|control| matches!(control.status.get(), Some(Status::Sending | Status::Sent)))
     }
 
     /// Whether `input` takes nothing now: nothing would keep it, the surface

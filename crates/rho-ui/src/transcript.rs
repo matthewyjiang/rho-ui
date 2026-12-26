@@ -53,7 +53,7 @@ pub(crate) use chat::Chat;
 use finished::Working;
 pub(crate) use handoff::{latest as latest_handoff, HandoffRetry, Label, ModelLabels};
 pub(crate) use keys::Keys;
-pub(crate) use turn_rail::{Beside, RailSource};
+pub(crate) use turn_rail::{draws_surface, surface_entry, Beside, Goal, RailSource, Way};
 pub(crate) use viewport::Viewport;
 
 use std::{

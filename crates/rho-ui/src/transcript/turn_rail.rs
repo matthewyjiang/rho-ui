@@ -43,7 +43,7 @@ use gpui_kit::{
 };
 use rho_ui_core::{Entry, Row, SessionTree};
 
-pub(crate) use jump::Beside;
+pub(crate) use jump::{draws_surface, surface_entry, Beside, Goal, Way};
 use jump::{Jump, Stage};
 use reading::{reading, Screen};
 use turns::{Known, Turns};
@@ -540,7 +540,7 @@ impl Rail {
         motion.tops = tops;
         let goes = matches!(
             self.jump.borrow().as_ref().map(|jump| jump.stage),
-            Some(Stage::Sought(_) | Stage::Landing(_) | Stage::Landed(None))
+            Some(Stage::Sought(_) | Stage::Finding | Stage::Landing(_) | Stage::Landed(None))
         );
         if scrolled || goes {
             motion.until = Some(now + LINGER);
@@ -695,7 +695,7 @@ impl Rail {
     fn current(&self, rem: Pixels) -> f32 {
         let went = self.jump.borrow().as_ref().and_then(|jump| {
             let goes = matches!(jump.stage, Stage::Sought(_));
-            (!goes).then(|| self.turns.index_of(&jump.id)).flatten()
+            (!goes).then(|| self.turns.index_of(jump.turn()?)).flatten()
         });
         if let Some(turn) = went {
             return index(turn);
@@ -729,7 +729,7 @@ impl Rail {
         let Stage::Sought(since) = jump.stage else {
             return None;
         };
-        let place = self.turns.base + index(self.turns.index_of(&jump.id)?);
+        let place = self.turns.base + index(self.turns.index_of(jump.turn()?)?);
         if cx.reduce_motion() {
             return Some((place, 0.8));
         }

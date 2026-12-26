@@ -21,9 +21,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     canvas, div, font, point, rems, size, svg, Animation, AnimationExt as _, AnyElement, App,
-    AppContext as _, AvailableSpace, Bounds, ContentMask, Context, ElementId, Entity, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
+    AppContext as _, AvailableSpace, Bounds, ClickEvent, ContentMask, Context, ElementId, Entity,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Rems, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Task, TextRun, TimedTransformation,
     Transformation, WeakEntity, Window,
 };
 use rho_ui_core::{
@@ -32,9 +32,10 @@ use rho_ui_core::{
 use web_time::Instant;
 
 use crate::bot_face::{self, Look};
-use crate::design::{self, space, tabular};
-use crate::session_view::SessionView;
-use crate::transcript::Foot;
+use crate::design::{self, space, tabular, Touch as _};
+use crate::session_view::{By, Needs, SessionView};
+use crate::transcript::{Foot, Way};
+use crate::window_fit::Room;
 
 const RING: &str = "rho/live-ring.svg";
 
@@ -186,6 +187,9 @@ pub(crate) struct Live {
     in_sight: Rc<Cell<bool>>,
     /// What the pill last said, which it says as it shrinks.
     said: Option<Says>,
+    /// What waited for the user when that was last said, which stays as the
+    /// button goes.
+    needed: Option<Needs>,
     /// Draws it again once the line says something else by itself.
     wake: Option<Task<()>>,
 }
@@ -204,6 +208,7 @@ impl Live {
             word: None,
             in_sight: Rc::default(),
             said: None,
+            needed: None,
             wake: None,
         }
     }
@@ -249,17 +254,27 @@ impl Live {
     }
 
     /// The line, where the transcript's last row left it room.
-    fn line(&self, element: AnyElement, state: &State, cx: &Context<'_, Self>) -> AnyElement {
+    fn line(
+        &self,
+        element: AnyElement,
+        needs: Option<Needs>,
+        state: &State,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
         let foot = state.foot.clone();
         let pinned = self.mascot.is_some();
         let in_sight = Rc::clone(&self.in_sight);
         let this = cx.weak_entity();
         let place = move |window: &Window, cx: &mut App| {
             let rem = window.rem_size();
+            let button = needs.map_or(Pixels::ZERO, |needs| {
+                let shape = NeedsShape::of(needs, &foot, window, cx);
+                shape.width(needs, window, cx) + APART.to_pixels(rem)
+            });
             let at = foot.at(window).map(|at| Bounds {
                 origin: at.origin + point(Pixels::ZERO, ABOVE_LINE.to_pixels(rem)),
                 size: size(
-                    at.size.width,
+                    at.size.width - button,
                     if pinned { bot_face::BESIDE } else { LINE }.to_pixels(rem),
                 ),
             });
@@ -368,6 +383,176 @@ impl Live {
     }
 }
 
+/// How the button to what needs the user looks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NeedsShape {
+    /// "3 need you".
+    Words,
+    /// The number alone, or for one nothing, beside the icon.
+    Small,
+}
+
+impl NeedsShape {
+    /// Words, where they leave the pill in the middle its room at its widest,
+    /// whatever it says now: neither moves as the other changes.
+    fn of(needs: Needs, foot: &Foot, window: &Window, cx: &App) -> Self {
+        if Room::of(window) == Room::Page {
+            return Self::Small;
+        }
+        let column = foot.column(window);
+        let pill = width(Says::Working, window, cx) / 2. + APART.to_pixels(window.rem_size());
+        if column.size.width / 2. - pill >= Self::Words.width(needs, window, cx) {
+            Self::Words
+        } else {
+            Self::Small
+        }
+    }
+
+    fn text(self, needs: Needs) -> Option<SharedString> {
+        match (self, needs.count()) {
+            (Self::Words, 1) => Some("Needs you".into()),
+            (Self::Words, count) => Some(format!("{count} need you").into()),
+            (Self::Small, 1) => None,
+            (Self::Small, count) => Some(count.to_string().into()),
+        }
+    }
+
+    fn width(self, needs: Needs, window: &Window, cx: &App) -> Pixels {
+        let text = self.text(needs);
+        let gap = if text.is_some() {
+            Pixels::ZERO
+        } else {
+            GAP.to_pixels(window.rem_size())
+        };
+        words_width(text.unwrap_or_default(), window, cx) - gap
+    }
+}
+
+impl Needs {
+    fn count(self) -> usize {
+        self.above + self.below
+    }
+
+    /// "Jump to what needs you, 3 above".
+    fn label(self) -> String {
+        let sides = [(self.above, "above"), (self.below, "below")];
+        let sides: Vec<_> = (sides.iter())
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, side)| format!("{count} {side}"))
+            .collect();
+        format!("Jump to what needs you, {}", sides.join(", "))
+    }
+}
+
+impl Live {
+    /// Draws this again if what waits out of view isn't `drawn` once the
+    /// transcript is drawn.
+    fn watch_needs(&self, drawn: Option<Needs>, cx: &Context<'_, Self>) -> impl IntoElement {
+        let (this, view) = (cx.weak_entity(), self.view.clone());
+        canvas(
+            move |_, window, cx| {
+                let needs = (view.upgrade()).and_then(|view| view.read(cx).needs_you(window, cx));
+                if needs != drawn {
+                    // A notify while the window is drawn schedules no frame.
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            },
+            |_, (), _, _| {},
+        )
+        .absolute()
+        .size_0()
+    }
+
+    /// The button that goes to what waits for the user, while none of that is
+    /// on screen: at the end of the content's column, beside the pill, each in
+    /// a place of its own.
+    fn needs_button(
+        &mut self,
+        needs: Option<Needs>,
+        foot: &Foot,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<AnyElement> {
+        let motion = cx.theme().motion_tokens().clone();
+        let shows = transition(
+            "needs-shows",
+            if needs.is_some() { 1. } else { 0. },
+            Transition::new(motion.duration_normal),
+            window,
+            cx,
+        );
+        if needs.is_some() {
+            self.needed = needs;
+        }
+        let needs = self.needed.filter(|_| shows > 0.)?;
+        let shape = NeedsShape::of(needs, foot, window, cx);
+        let theme = cx.theme();
+        let arrow = match needs.next {
+            Way::Up => IconName::ArrowUp,
+            Way::Down => IconName::ArrowDown,
+        };
+        let label = needs.label();
+        let view = self.view.clone();
+        let button = Button::new("jump-to-needs-you")
+            .secondary()
+            .rounded(theme.radius_full())
+            .border_1()
+            .border_color(theme.border)
+            .text_color(theme.foreground)
+            .refine_style(&design::floating_button(cx))
+            .p_0()
+            .h(HEIGHT)
+            .w(shape.width(needs, window, cx))
+            .touch_area(window)
+            .overflow_hidden()
+            .when(shape == NeedsShape::Small, |button| {
+                button.tooltip(label.clone())
+            })
+            .accessibility_label(label)
+            .on_click(move |event, window, cx| {
+                let by = if matches!(event, ClickEvent::Keyboard(_)) {
+                    By::Button
+                } else {
+                    By::Pointer
+                };
+                let _ = view.update(cx, |view, cx| view.go_to_waiting(by, window, cx));
+            })
+            .child(
+                h_flex()
+                    .size_full()
+                    .pl(PAD)
+                    .pr(rems((HEIGHT.0 - ICON.0) / 2. - 1. / 16.))
+                    .gap(GAP)
+                    .text_size(TEXT)
+                    .child(still(Lucide::CircleAlert, theme.warning))
+                    .children(shape.text(needs))
+                    .child(div().flex_1())
+                    .child(Icon::new(arrow).with_size(ICON.to_pixels(window.rem_size()))),
+            );
+        // Grow into the gap below the button, not over the last line.
+        let extra = design::touch_size(HEIGHT, window) - HEIGHT.to_pixels(window.rem_size());
+        let place = h_flex()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(
+                (rems(0.5 + shows * 0.5).to_pixels(window.rem_size()) - extra).max(Pixels::ZERO),
+            )
+            .justify_end()
+            .opacity(shows)
+            .child(button);
+        let at = foot.clone();
+        let column = move |window: &Window, _: &mut App| Some(at.column(window));
+        Some(over(place.into_any_element(), foot.clone(), column))
+    }
+}
+
+/// How far the pill and the button beside it stay apart, and the live line
+/// from that.
+const APART: Rems = Rems(0.5);
+
 /// As tall as Kit's own button there.
 const HEIGHT: Rems = Rems(2.);
 const PAD: Rems = Rems(0.625);
@@ -377,8 +562,13 @@ const ICON: Rems = Rems(1.);
 
 /// How wide the pill is around what it says.
 fn width(says: Says, window: &Window, cx: &App) -> Pixels {
+    words_width(says.word().into(), window, cx)
+}
+
+/// How wide a button there is around `word`, with an icon before it and an
+/// arrow after it.
+fn words_width(word: SharedString, window: &Window, cx: &App) -> Pixels {
     let rem = window.rem_size();
-    let word = SharedString::from(says.word());
     let run = TextRun {
         len: word.len(),
         font: font(cx.theme().font_family.clone()),
@@ -656,6 +846,7 @@ impl Render for Live {
             return overlay;
         };
         let state = view.read(cx).live_state(cx);
+        let needs = view.read(cx).needs_you(window, cx);
         let (now, word) = match state.now {
             Some(Now::Working(doing)) => {
                 let (doing, wait) = self.steadied(doing, cx.background_executor().now());
@@ -690,7 +881,8 @@ impl Render for Live {
                 let _ = this.update(cx, |_, cx| cx.notify());
             }));
         }
-        let line = element.map(|element| self.line(element, &state, cx));
+        let line = element
+            .map(|element| self.line(element, needs.filter(|_| self.mascot.is_none()), &state, cx));
         let says = match now {
             _ if !state.scrolled_up || self.in_sight.get() => None,
             Some(Now::Asking) => None,
@@ -698,7 +890,12 @@ impl Render for Live {
             None => state.ended_above.then_some(Says::Done),
         };
         let button = self.button(says, &state, window, cx);
-        overlay.children(line).children(button)
+        let button_to_needs = self.needs_button(needs, &state.foot, window, cx);
+        overlay
+            .children(line)
+            .child(self.watch_needs(needs, cx))
+            .children(button)
+            .children(button_to_needs)
     }
 }
 

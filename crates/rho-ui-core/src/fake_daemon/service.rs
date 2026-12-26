@@ -1844,6 +1844,12 @@ impl Service for Fake {
                 format!("the session has no surface {shown}"),
             ));
         }
+        if name == surface::FAILED_EVENT {
+            return Err(RpcError::new(
+                ErrorCode::InternalError,
+                "the fake daemon failed",
+            ));
+        }
         // The prompt "ui" left its call waiting on the form.
         let waiting = session
             .turn

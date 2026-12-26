@@ -57,12 +57,12 @@ enum Seek {
     /// Where a cancelled edit lands ([`SessionView::land_history`]), until
     /// its row is loaded, waiting at the top as a hit does.
     Land(Viewport),
-    /// The turn the transcript goes to ([`Transcript::sought_turn`]), until
+    /// The turn the transcript goes to ([`Transcript::seeks`]), until
     /// its prompt is loaded or the transcript calls it off. What the user
     /// reads stays meanwhile. Each page that came was twice as large as the
     /// one before.
     ///
-    /// [`Transcript::sought_turn`]: crate::transcript::Transcript::sought_turn
+    /// [`Transcript::seeks`]: crate::transcript::Transcript::seeks
     Turn { pages: u32 },
 }
 
@@ -225,11 +225,12 @@ impl SessionView {
                 }
             }
             Some(Seek::Turn { pages }) => {
-                self.transcript.land_sought(self.session.entries());
+                self.transcript
+                    .land_sought(self.session.entries(), &self.surfaces, cx);
                 if whole {
                     self.give_up_turn();
                 }
-                if self.transcript.sought_turn().is_some() {
+                if self.transcript.seeks() {
                     Some(Seek::Turn { pages: pages + 1 })
                 } else {
                     self.find_wants_history(cx).then_some(Seek::Find)
@@ -243,7 +244,7 @@ impl SessionView {
     /// Pages back until the prompt of the turn the transcript goes to is
     /// loaded, if it isn't.
     pub(super) fn seek_turn(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.transcript.sought_turn().is_none() {
+        if !self.transcript.seeks() {
             return;
         }
         if self.session.earlier().is_none() {
@@ -260,7 +261,7 @@ impl SessionView {
 
     /// The turn sought can't be loaded.
     fn give_up_turn(&self) {
-        if self.transcript.sought_turn().is_some() {
+        if self.transcript.seeks() {
             self.transcript.call_off_jump();
         }
     }

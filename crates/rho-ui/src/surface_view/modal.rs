@@ -129,7 +129,7 @@ impl Render for ModalBody {
 }
 
 /// Opens the dialog of modal `target` of `panel`, titled as its trigger.
-fn open_modal(
+pub(super) fn open_modal(
     panel: Handle,
     target: Target,
     id: SharedString,

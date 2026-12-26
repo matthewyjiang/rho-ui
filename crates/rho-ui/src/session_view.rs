@@ -58,6 +58,7 @@ mod history;
 mod hooks_notice;
 mod leaving;
 mod live;
+mod needs_you;
 mod older;
 mod outputs;
 mod paging;
@@ -68,6 +69,7 @@ pub(crate) use hooks_notice::ClosedHooksNotices;
 use hooks_notice::Conversation;
 pub(crate) use leaving::LeftAt;
 pub(crate) use live::under_live;
+pub(crate) use needs_you::{By, Needs};
 mod rewind_dialog;
 mod runtime;
 mod share;
@@ -610,6 +612,7 @@ pub(crate) struct SessionView {
     hooks_notice: Option<hooks_notice::HooksNotice>,
     /// The live line and the pill, drawn over this view.
     live: Entity<Live>,
+    needs_you: needs_you::NeedsYou,
     /// A turn ended well out of the person's sight, below what they read, and
     /// they have not gone there since.
     ended_above: bool,
@@ -766,6 +769,7 @@ impl SessionView {
             mcp: None,
             hooks_notice: None,
             live: Live::of(cx),
+            needs_you: needs_you::NeedsYou::default(),
             ended_above: false,
             _tick: Self::tick(cx),
             model: None,
@@ -3836,11 +3840,15 @@ impl SessionView {
             });
         };
         let id = SharedString::from(format!("transcript-{}", self.session.id()));
-        self.transcript.step_jump(
+        let landed = self.transcript.step_jump(
             self.loading.drawn(&self.session).unwrap_or_default(),
+            &self.surfaces,
             window,
             cx,
         );
+        if let Some(part) = landed {
+            self.focus_landed(part, window, cx);
+        }
         let list = self
             .transcript
             .render_list(id, build, holder, on_wheel, near_top, cx);

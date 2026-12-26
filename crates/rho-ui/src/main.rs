@@ -284,6 +284,8 @@ gpui_kit::actions!(
         PreviousTurn,
         /// Go to the turn after the one on screen.
         NextTurn,
+        /// Go to the next of what waits for the user in the conversation.
+        NextNeedsYou,
         /// Find the saved sessions whose conversation holds some text.
         SearchSessions,
         /// Open settings.
@@ -854,13 +856,21 @@ fn init(cx: &mut App, db: &StateDb) {
 }
 
 /// The keys that differ by more than Cmd for Ctrl, by the computer or by
-/// whether the app is in a page: the panels', paste, and output streaming.
+/// whether the app is in a page: the panels', paste, output streaming, and
+/// going to what needs the user.
 fn bind_platform_keys(cx: &mut App) {
     let (mac, page) = (mac_keys(cx), in_page(cx));
     // The terminal's copy, as Ghostty's: off macOS it leaves Ctrl+C, which
     // Kit's root binds to copy, to the program.
     let copy = if mac { "cmd-c" } else { "ctrl-shift-c" };
     cx.bind_keys([KeyBinding::new(copy, Copy, Some("Terminal"))]);
+    // Option+U starts an umlaut on macOS, and a browser there tells no letter.
+    let needs_you = if mac { "cmd-shift-u" } else { "alt-u" };
+    cx.bind_keys([KeyBinding::new(
+        needs_you,
+        NextNeedsYou,
+        Some("SessionView"),
+    )]);
     // Option+S types ß on macOS, including in a browser.
     if !mac && !page {
         cx.bind_keys([KeyBinding::new(
