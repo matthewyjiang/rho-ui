@@ -3,7 +3,9 @@
 use std::{future::Future, sync::Arc};
 
 use gpui_kit::component::{avatar::Avatar, Sizable as _};
-use gpui_kit::{App, Asset, Entity, Image, IntoElement, RenderOnce, SharedString, Window};
+use gpui_kit::{
+    App, Asset, Entity, Image, IntoElement, RenderOnce, SharedString, WeakEntity, Window,
+};
 use rho_ui_core::DiscordMessage;
 
 use crate::{bot_face, forge::picture, path_links::PathLinks};
@@ -30,13 +32,17 @@ impl RenderOnce for Sender {
         let avatar = Avatar::new()
             .name(self.name)
             .with_size(bot_face::BESIDE.to_pixels(window.rem_size()));
+        let Some(epoch) = self.links.read(cx).epoch(cx) else {
+            return avatar;
+        };
         for url in [self.member, self.user]
             .into_iter()
             .flatten()
             .filter(|url| canonical(url))
         {
             let picture = Picture {
-                links: self.links.clone(),
+                links: self.links.downgrade(),
+                epoch,
                 url,
             };
             match window.use_asset::<Picture>(&picture, cx) {
@@ -52,7 +58,8 @@ impl RenderOnce for Sender {
 /// GPUI shares the request and its result across rows of this session.
 #[derive(Clone, Hash)]
 struct Picture {
-    links: Entity<PathLinks>,
+    links: WeakEntity<PathLinks>,
+    epoch: u64,
     url: String,
 }
 
@@ -61,11 +68,15 @@ impl Asset for Picture {
     type Output = Option<Arc<Image>>;
 
     fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let host = source.links.read(cx).host(cx);
+        let host = source.links.upgrade().and_then(|links| {
+            let key = source.clone();
+            cx.observe_release(&links, move |_, cx| cx.remove_asset::<Self>(&key))
+                .detach();
+            links.read(cx).host(cx).ok()
+        });
         async move {
             // Older daemons refuse this host. New ones never sign or follow redirects for it.
-            let bytes = host
-                .ok()?
+            let bytes = host?
                 .fetch(&source.url, "discord-avatar", None)
                 .await
                 .ok()?;
@@ -99,6 +110,9 @@ mod tests {
     #[test]
     fn only_discord_picture_paths_can_leave_the_app() {
         let hash = "0123456789abcdef0123456789abcdef";
+        let Some(epoch) = self.links.read(cx).epoch(cx) else {
+            return avatar;
+        };
         for url in [
             format!("https://cdn.discordapp.com@other.test/avatars/1/{hash}.png"),
             format!("https://cdn.discordapp.com/avatars/1/{hash}.png?token=secret"),

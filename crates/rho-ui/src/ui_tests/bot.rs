@@ -1103,8 +1103,8 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
     });
 }
 
-/// A broken server picture falls back to the writer's global one. Neither
-/// another row nor resizing should start another fetch for the same image.
+/// Server pictures that don't decode or fail to load fall back to global
+/// pictures. A resize reuses them, and reopening finds them in history.
 #[test]
 fn discord_avatars_follow_the_writer() {
     let mut ui = open_bot("discord-avatars", &["c-agents"]);
@@ -1115,7 +1115,7 @@ fn discord_avatars_follow_the_writer() {
     let read = [
         ("Emma", "How did the tests go?", false),
         ("Remy", "@Rho can you check?", false),
-        ("Remy", "Including the last change?", false),
+        ("Andy", "Including the last change?", false),
         ("Kai", "Thanks!", false),
     ];
     let Origin::Discord(mut asked) = from_discord("Kai", &read) else {
@@ -1125,7 +1125,7 @@ fn discord_avatars_follow_the_writer() {
     let hash = "0123456789abcdef0123456789abcdef";
     let server = |id| format!("{cdn}/guilds/50/users/{id}/avatars/a_{hash}.png");
     let user = |id| format!("{cdn}/avatars/{id}/{hash}.png");
-    for (message, author) in asked.messages.iter_mut().zip([1, 2, 2]) {
+    for (message, author) in asked.messages.iter_mut().zip([1, 2, 3]) {
         message.member_avatar_url = Some(server(author));
         message.avatar_url = Some(user(author));
     }
@@ -1134,6 +1134,8 @@ fn discord_avatars_follow_the_writer() {
     ui.fake().serve_avatar(&server(2), b"not an image".to_vec());
     ui.fake()
         .serve_avatar(&user(2), crate::attachments::png(64, 64, BLUE));
+    ui.fake()
+        .serve_avatar(&user(3), crate::attachments::png(64, 64, RED));
     ui.fake().deliver_messages(
         &id,
         &[
@@ -1142,19 +1144,20 @@ fn discord_avatars_follow_the_writer() {
         ],
         "Told Remy.",
     );
+    let pictures = |window: &Window, _: &App, _: &RhoApp| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let initial = |name: &str| texts.iter().any(|t| t.visible() && t.text() == name);
+        initial("KA") && !initial("EM") && !initial("RE") && !initial("AN")
+    };
     for (size, step) in [((1200., 800.), "wide"), ((390., 844.), "phone")] {
         scale_window(&mut ui, 100, size);
-        ui.wait_until("both pictures and Kai's initials", |window, _, _| {
-            let texts = gpui_kit::base::test_support::texts(window);
-            let initial = |name: &str| texts.iter().any(|t| t.visible() && t.text() == name);
-            initial("KA") && !initial("EM") && !initial("RE")
-        });
+        ui.wait_until("three pictures and Kai's initials", pictures);
         ui.settle();
         ui.shot(step);
     }
     let mut got = ui.fake().avatar_requests();
     got.sort();
-    assert_eq!(got, [user(2), server(1), server(2)]);
+    assert_eq!(got, [user(2), user(3), server(1), server(2), server(3)]);
     let machines = Machines {
         dir: Some(LaunchDir::Default(None)),
         ..Machines::default()
@@ -1163,9 +1166,7 @@ fn discord_avatars_follow_the_writer() {
     ui.wait_for_session("the channel again", |session| {
         session.id() == &id && !session.is_replaying()
     });
-    ui.wait_for_daemon("pictures from history", |fake| {
-        fake.avatar_requests().len() >= 6
-    });
+    ui.wait_until("pictures from history", pictures);
     ui.settle();
     ui.shot("reopened");
 }
