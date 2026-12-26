@@ -1801,8 +1801,7 @@ impl RightPanel {
         }
     }
 
-    /// The side chat on screen, for UI tests.
-    #[cfg(test)]
+    /// The active side chat, even while the panel is hidden.
     pub(crate) fn side_chat(&self) -> Option<Entity<SessionView>> {
         match self.active_tab()? {
             Tab::SideChat { view, .. } => Some(view.clone()),

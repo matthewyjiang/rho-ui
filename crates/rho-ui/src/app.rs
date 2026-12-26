@@ -723,7 +723,7 @@ pub(crate) struct RhoApp {
     focus_handle: FocusHandle,
     /// The keyboard's place in the side over the page; see [`over`].
     over_focus: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
     _onboarding: [Subscription; 2],
     _window: [Subscription; 8],
 }
@@ -810,6 +810,9 @@ impl RhoApp {
             let (prs, sidebar) = (prs.clone(), sidebar.clone());
             RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), cx)
         });
+        let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
+            this.resume_side_chat(window, cx);
+        });
         let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
@@ -858,6 +861,7 @@ impl RhoApp {
                 machines_subscription,
                 attention_subscription,
                 settings_subscription,
+                panel_subscription,
             ],
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
@@ -2304,7 +2308,7 @@ impl RhoApp {
             }
             let follow = this.update_in(cx, |this, window, cx| {
                 let view = this.following(&attempt)?.view.clone();
-                let unattended = !this.is_on_screen(&view, cx);
+                let unattended = !this.attended(&view, cx);
                 let follow =
                     view.update(cx, |view, cx| view.reattach(daemon.clone(), window, cx))?;
                 Some((follow, unattended))
@@ -3882,7 +3886,9 @@ impl RhoApp {
         let mut let_go = Vec::new();
         for (ix, open) in self.sessions.iter().enumerate() {
             match (&open.let_go, self.is_on_screen(&open.view, cx)) {
-                (Some(_), true) => follow.push(open.id.clone()),
+                (Some(_), true) if !open.put_off || self.attended(&open.view, cx) => {
+                    follow.push(open.id.clone())
+                }
                 (None, false) if open.view.read(cx).can_let_go() => {
                     if let Some((daemon, _)) = self
                         .ready(&open.id.machine)
@@ -4068,7 +4074,23 @@ impl RhoApp {
         }
     }
 
-    /// Whether `view` is the session on screen, or a side chat beside it.
+    /// A selected parent keeps its side chats alive even in hidden tabs.
+    /// Only the visible one can show a warning on reattach.
+    fn attended(&self, view: &Entity<SessionView>, cx: &App) -> bool {
+        self.is_on_screen(view, cx)
+            && (!view.read(cx).is_side()
+                || (PanelLayout::get(cx) && self.panel.read(cx).side_chat().as_ref() == Some(view)))
+    }
+
+    fn resume_side_chat(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sessions.iter().any(|open| {
+            open.put_off && open.view.read(cx).is_side() && self.attended(&open.view, cx)
+        }) {
+            self.sync_following(window, cx);
+        }
+    }
+
+    /// Whether `view` is the session on screen or one of its side chats.
     fn is_on_screen(&self, view: &Entity<SessionView>, cx: &App) -> bool {
         let Pane::Session(shown) = &self.pane else {
             return false;
@@ -4122,7 +4144,8 @@ impl RhoApp {
 
     /// The right panel shown or hidden: lays it out, and redraws the pane's
     /// title bar, which offers the toggle while it is hidden.
-    fn panel_toggled(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn panel_toggled(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.resume_side_chat(window, cx);
         // One side at a time lies over the page.
         if PanelLayout::is_over(cx) && self.sidebar.read(cx).is_over() {
             self.sidebar.update(cx, SidebarView::toggle_collapsed);

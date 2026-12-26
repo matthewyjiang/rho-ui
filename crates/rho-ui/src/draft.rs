@@ -382,7 +382,7 @@ impl DraftView {
     /// Reads them again if some are missing, as their file may have been
     /// fixed elsewhere.
     pub(crate) fn recheck_missing_hooks(&mut self, cx: &mut Context<'_, Self>) {
-        if !self.shown_missing_hooks().is_empty() {
+        if !self.shown_missing_hooks(cx).is_empty() {
             self.read_hooks(cx);
         }
     }
@@ -412,26 +412,43 @@ impl DraftView {
         });
     }
 
-    /// The missing hooks to tell of: by their files, or until those are
-    /// read, as the draft's session said.
-    fn shown_missing_hooks(&self) -> &[MissingHook] {
-        match (&self.missing_hooks, &self.state) {
-            (Some(missing), _) => missing,
-            (None, SessionState::Open { session, .. }) => session.missing_hooks(),
-            (None, _) => &[],
+    /// Whether the draft uses its own session and whether it must replace it first.
+    fn session_choice(&self, checkout: &Checkout, cx: &App) -> (bool, bool) {
+        let local = self.in_checkout || *checkout == Checkout::Local;
+        let own = !self.in_no_project(cx) && local;
+        // The trust in projects' hooks changed since the draft's session
+        // opened, or wasn't known then; or a hook it runs without was fixed.
+        let outdated = matches!(
+            &self.state,
+            SessionState::Open { hook_trust, session, .. }
+                if self.hook_trust(cx).is_some_and(|now| *hook_trust != Some(now))
+                    || self.missing_hooks.as_ref().is_some_and(|now| {
+                        missing_hooks::runs_more(session.missing_hooks(), now)
+                    })
+        );
+        (own, outdated)
+    }
+
+    fn shown_missing_hooks(&self, cx: &App) -> &[MissingHook] {
+        if let SessionState::Open { session, .. } = &self.state {
+            let (own, outdated) = self.session_choice(&self.checkout(cx), cx);
+            if (own && !outdated) || self.missing_hooks.is_none() {
+                return session.missing_hooks();
+            }
         }
+        self.missing_hooks.as_deref().unwrap_or_default()
     }
 
     /// The notice of hooks the first message's session would run without.
     fn render_missing_hooks(&self, cx: &Context<'_, Self>) -> Option<AnyElement> {
-        let missing = self.shown_missing_hooks();
+        let missing = self.shown_missing_hooks(cx);
         let home = self.workspaces.read(cx).home(&self.cwd.machine);
         let says = Says::of(missing, home.as_deref())?;
         if !says.may_block() && self.closed_missing == missing {
             return None;
         }
         let close = Button::new("missing-hooks-close").on_click(cx.listener(|this, _, _, cx| {
-            this.closed_missing = this.shown_missing_hooks().to_vec();
+            this.closed_missing = this.shown_missing_hooks(cx).to_vec();
             cx.notify();
         }));
         let fix = says.fix(&self.cwd.machine);
@@ -1598,18 +1615,7 @@ impl DraftView {
         // In the project's checkout, the draft's own session takes it; in a
         // new worktree, or in no project, a session of its own.
         let destination = self.destination(cx);
-        let local = self.in_checkout || destination.checkout == Checkout::Local;
-        let own = !self.in_no_project(cx) && local;
-        // The trust in projects' hooks changed since the draft's session
-        // opened, or wasn't known then; or a hook it runs without was fixed.
-        let outdated = matches!(
-            &self.state,
-            SessionState::Open { hook_trust, session, .. }
-                if self.hook_trust(cx).is_some_and(|now| *hook_trust != Some(now))
-                    || self.missing_hooks.as_ref().is_some_and(|now| {
-                        missing_hooks::runs_more(session.missing_hooks(), now)
-                    })
-        );
+        let (own, outdated) = self.session_choice(&destination.checkout, cx);
         // A turn in the draft's session must arrive live, after attach.
         // A separate session copies settings from the draft, including
         // defaults for sessions it starts that arrive in the replay.

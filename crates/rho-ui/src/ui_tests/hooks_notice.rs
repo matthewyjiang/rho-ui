@@ -355,6 +355,57 @@ fn a_new_session_starts_with_the_hook_fixed_before_its_first_message() {
     assert_eq!(missing(&mut ui), ["notify"]);
 }
 
+/// Swapping which guard is broken doesn't swap the session the draft uses.
+#[test]
+fn the_draft_names_the_guard_its_session_lacks() {
+    let mut ui = Harness::start("missing-swap", Script::default());
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    ui.act(|window, cx| window.press("secondary-n", cx));
+    wait_missing(&mut ui);
+    let other = GUARD.replace("guard", "audit");
+    ui.fake()
+        .edit_hooks_file(Some(&hooks_file(&[&fixed_guard(), &other])));
+    come_back(&mut ui);
+    ui.settle();
+    let notice = ui
+        .cx
+        .update_window(ui.window, |_, window, _| label_of(window, MISSING))
+        .unwrap();
+    ui.send("hello");
+    ui.wait_for_session("the first turn", |session| !session.entries().is_empty());
+    assert_eq!(missing(&mut ui), ["guard"]);
+    assert!(
+        notice
+            .as_ref()
+            .is_some_and(|it| it.starts_with("Blocking hook off: guard")),
+        "{notice:?}"
+    );
+}
+
+/// The parent remains visible when the side chat's panel is hidden.
+#[test]
+fn a_hidden_side_chat_waits_for_its_panel() {
+    let mut ui = Harness::start("missing-side", Script::default());
+    open_old(&mut ui);
+    ui.send("/side stream");
+    ui.wait_for_panel();
+    ui.wait_until("the side turn", |_, cx, app| {
+        app.side_chat(cx)
+            .is_some_and(|view| view.read(cx).session().state().is_busy())
+    });
+    ui.toggle_pane("toggle-right-panel");
+    let before = ui.fake().attaches("fork-1");
+    ui.fake().edit_hooks_file(Some(&hooks_file(&[GUARD])));
+    ui.fake().restart();
+    wait_missing(&mut ui);
+    assert_eq!(ui.fake().attaches("fork-1"), before);
+    ui.toggle_pane("toggle-right-panel");
+    ui.wait_until("the side warning", |_, cx, app| {
+        app.side_chat(cx)
+            .is_some_and(|view| !view.read(cx).session().missing_hooks().is_empty())
+    });
+}
+
 /// A session at work off screen as rho restarts isn't opened again without
 /// its blocking hook where nobody sees that: it needs the person, and
 /// opening it attaches with the notice.
