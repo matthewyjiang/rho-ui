@@ -11,7 +11,7 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::{history::tap, main_sessions::told, *};
+use super::{history::tap, low_page::assert_match_shows, main_sessions::told, *};
 use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
@@ -22,6 +22,8 @@ fn open_page(name: &'static str) -> Harness {
         bot: BotMethods::Served,
         // Names the daemon, so the app reopens its last session.
         mesh: MeshMethods::Served,
+        // Something for find to find in "old".
+        replay_turns: 8,
         ..Script::default()
     };
     let mut ui = Harness::start(name, script);
@@ -402,6 +404,31 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
         fake.prompts(chat.as_str()) == 1
     });
     assert_eq!(ui.fake().prompts(channel.as_str()), 0);
+}
+
+/// In a low page the way to Discord gives find its room, and is back after it.
+#[test]
+fn find_shows_its_match_in_a_channel_in_a_low_page() {
+    let mut ui = open_bot("bot-low-find", &["c-agents"]);
+    close_dialogs(&mut ui);
+    ui.open_old_session();
+    edit(ui.fake(), |bot| {
+        bot.channels[0].session = Some(SessionId::from("old").into());
+    });
+    ui.wait_until("the channel", |window, _, _| {
+        is_visible(window, "open-in-discord")
+    });
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    let page = (667., 149.);
+    scale_window(&mut ui, 100, page);
+    ui.act(|window, cx| {
+        window.press("secondary-f", cx);
+        window.input("what does this do", cx);
+    });
+    assert_match_shows(&mut ui, page);
+    ui.act(|window, cx| window.press("escape", cx));
+    ui.settle();
+    assert!(is_whole(&mut ui, "open-in-discord"));
 }
 
 /// Rho can identify the channel after someone started a message, even
