@@ -249,7 +249,9 @@ fn hidden() -> Vec<Value> {
         json!({"id":"outer","component":"Collapsible","@catalogId":RHO_CATALOG,
             "title":"outer","content":"both"}),
         json!({"id":"both","component":"Column","children":["inner","next"]}),
-        json!({"id":"dialog","component":"Modal","trigger":"opens","content":"asked"}),
+        json!({"id":"dialog","component":"Modal","trigger":"opens","content":"body"}),
+        json!({"id":"body","component":"Column","children":["before","asked"]}),
+        text("before", &prose("Earlier decisions", 14)),
         text("opens", "More"),
     ];
     for (id, waits) in [
@@ -289,7 +291,7 @@ fn a_press_brings_out_the_next_part_alone() {
     press(&mut ui);
     let dialog = element_id("board", Part::Modal(&Target::new("dialog")));
     ui.act(|window, _| assert!(is_visible(window, dialog.clone())));
-    assert!(is_open(&mut ui, "asked"));
+    assert!(sees(&mut ui, "asked") && is_open(&mut ui, "asked"));
     ui.act(|window, cx| window.press("escape", cx));
     land(&mut ui);
     assert!(composer_focused(&mut ui), "once the dialog is shut");

@@ -26,6 +26,10 @@ pub(super) struct Control {
 }
 
 impl Control {
+    pub(super) fn is_sent(&self) -> bool {
+        matches!(self.status.get(), Some(Status::Sending | Status::Sent))
+    }
+
     /// Whether it can still be pressed as `target` of `panel`. A second
     /// event can arrive before the locked control paints.
     pub(super) fn is_open(self: &Rc<Self>, panel: &Handle, target: &Target, cx: &App) -> bool {
@@ -343,7 +347,7 @@ impl SurfacePanel {
         let mut controls = controls
             .iter()
             .filter_map(|target| self.controls.get(target));
-        controls.any(|control| matches!(control.status.get(), Some(Status::Sending | Status::Sent)))
+        controls.any(|control| control.is_sent())
     }
 
     /// Whether `input` takes nothing now: nothing would keep it, the surface

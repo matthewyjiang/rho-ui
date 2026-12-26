@@ -250,10 +250,7 @@ impl Surfaces {
                 if self.store.stale(surface).is_some() {
                     return None;
                 }
-                let mut parts = drawn.panel.read(cx).waiting();
-                if parts.is_empty() && call_waits(call) {
-                    parts.push(PartId::whole(surface.clone()));
-                }
+                let parts = drawn.panel.read(cx).waiting(|| call_waits(call));
                 (!parts.is_empty()).then_some((surface.as_str(), parts))
             })
             .collect()
@@ -276,6 +273,13 @@ impl Surfaces {
         let in_dialog = !dialogs.is_empty();
         for Dialog { modal, id, title } in dialogs {
             open_modal(panel.downgrade(), modal, id, title, window, cx);
+        }
+        // Kit scrolls a dialog to the control with focus. Wait until it has
+        // given the first control focus before choosing the section instead.
+        if in_dialog {
+            if let Some(title) = panel.read(cx).title_focus(part) {
+                window.on_next_frame(move |window, cx| title.focus(window, cx));
+            }
         }
         in_dialog
     }

@@ -24,13 +24,6 @@ pub(crate) struct PartId {
 }
 
 impl PartId {
-    pub(super) fn whole(surface: String) -> Self {
-        Self {
-            surface,
-            section: None,
-        }
-    }
-
     pub(crate) fn surface(&self) -> &str {
         &self.surface
     }
@@ -186,7 +179,16 @@ fn way_to(surface: &str, section: &Target, node: &Node, way: &mut Vec<Shows>) ->
 
 impl SurfacePanel {
     /// Its parts that wait, in the order it shows them.
-    pub(super) fn waiting(&self) -> Vec<PartId> {
+    pub(super) fn waiting(&self, call_waits: impl FnOnce() -> bool) -> Vec<PartId> {
+        if self.waits.marked.is_empty()
+            && call_waits()
+            && !self.controls.values().any(|c| c.is_sent())
+        {
+            return vec![PartId {
+                surface: self.surface.clone(),
+                section: None,
+            }];
+        }
         (self.waits.marked.iter())
             .filter(|marked| !self.is_sent(&marked.controls))
             .map(|marked| PartId {
