@@ -8,6 +8,7 @@ publish.workspace = true
 
 [dependencies]
 bot-mascot-core = { path = "../../vendor/bot-mascot-core" }
+bot-mascot-render = { path = "../../vendor/bot-mascot-render" }
 # Which Rho a rho-ui release needs, against the Rho each machine runs
 # (`updates.rs`). Already in the lock, through rho-ui-core, which takes it
 # off the browser only; the web build compiles it here.

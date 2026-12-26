@@ -113,6 +113,7 @@ use crate::{
         local_label, DaemonAction, Fit, JoinToast, KnownDaemons, Listing, Machine, MachineId,
         MachineStatus, Machines, Place, ServerName, Serves, SessionKey, Targets,
     },
+    missing_hooks::{self, OpenHooksFile},
     motion::{self, Anchor, Pace},
     no_project::Root,
     onboarding::{self, Onboarding, OnboardingEvent, SetupAgents, Stuck},
@@ -603,6 +604,9 @@ struct OpenSession {
     /// [`RhoApp::sync_following`]). Following it again waits for it, so the
     /// daemon can't take the attach first and then end it.
     let_go: Option<Task<()>>,
+    /// Rho wouldn't open it again off screen ([`RhoApp::put_off`]), so it was
+    /// let go though it may have work to carry on.
+    put_off: bool,
     /// Higher the later it was last shown ([`RhoApp::drop_views`]).
     last_shown: u64,
     _subscriptions: [Subscription; 2],
@@ -613,6 +617,8 @@ struct FollowAttempt {
     epoch: u64,
     /// The app opened it by itself ([`Selection::Rejoin`]).
     unasked: bool,
+    /// It follows the session off screen, where nobody sees its notices.
+    unattended: bool,
     token: Rc<()>,
 }
 
@@ -717,7 +723,7 @@ pub(crate) struct RhoApp {
     focus_handle: FocusHandle,
     /// The keyboard's place in the side over the page; see [`over`].
     over_focus: FocusHandle,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
     _onboarding: [Subscription; 2],
     _window: [Subscription; 8],
 }
@@ -804,6 +810,9 @@ impl RhoApp {
             let (prs, sidebar) = (prs.clone(), sidebar.clone());
             RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), cx)
         });
+        let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
+            this.resume_side_chat(window, cx);
+        });
         let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
@@ -852,6 +861,7 @@ impl RhoApp {
                 machines_subscription,
                 attention_subscription,
                 settings_subscription,
+                panel_subscription,
             ],
             _window: Self::window_subscriptions(window, cx),
             _onboarding: onboarding_subscriptions,
@@ -1949,7 +1959,7 @@ impl RhoApp {
             open_session: {
                 let this = cx.entity().downgrade();
                 Rc::new(move |id, window, cx| {
-                    let _ = this.update(cx, |this, cx| this.go_to_session(id, window, cx));
+                    let _ = this.update(cx, |this, cx| this.go_to_session(Some(id), window, cx));
                 })
             },
             open_bot: {
@@ -2213,10 +2223,12 @@ impl RhoApp {
                 open.let_go = Some(Task::ready(()));
             }
         }
+        // One put off is tried again: its hooks may be right by now.
         let open: Vec<SessionKey> = self
             .sessions
             .iter()
-            .filter(|open| open.id.machine == *machine && open.let_go.is_none())
+            .filter(|open| open.id.machine == *machine)
+            .filter(|open| open.let_go.is_none() || open.put_off)
             .map(|open| open.id.clone())
             .collect();
         for id in open {
@@ -2254,6 +2266,11 @@ impl RhoApp {
             return;
         }
         let detach = open.let_go.take();
+        // One listed says itself what it does, once it is followed.
+        if std::mem::take(&mut open.put_off) && !open.view.read(cx).is_listed() {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(id, cx));
+        }
         if open.restored_from.is_some() {
             let shown = self.limits.is_none()
                 && matches!(&self.pane, Pane::Session(view) if *view == open.view);
@@ -2267,10 +2284,11 @@ impl RhoApp {
         let leave_observer = detach.is_none() && open.view.read(cx).joining_live_observer();
         open.follow = Rc::new(());
         open.view.update(cx, SessionView::detached);
-        let attempt = FollowAttempt {
+        let mut attempt = FollowAttempt {
             id: id.clone(),
             epoch,
             unasked: false,
+            unattended: false,
             token: Rc::clone(&open.follow),
         };
         let id = id.clone();
@@ -2293,16 +2311,21 @@ impl RhoApp {
                 }
             }
             let follow = this.update_in(cx, |this, window, cx| {
-                let open = this.following(&attempt)?;
-                open.view
-                    .update(cx, |view, cx| view.reattach(daemon.clone(), window, cx))
+                let view = this.following(&attempt)?.view.clone();
+                let unattended = !this.attended(&view, cx);
+                let follow =
+                    view.update(cx, |view, cx| view.reattach(daemon.clone(), window, cx))?;
+                Some((follow, unattended))
             });
-            let Ok(Some(follow)) = follow else {
+            let Ok(Some((follow, unattended))) = follow else {
                 return;
             };
+            attempt.unattended = unattended && !follow.observe;
             let cursor = follow.cursor.as_ref();
             let attached = if follow.observe {
                 daemon.observe(&id.id, cursor).await
+            } else if attempt.unattended {
+                daemon.attach_unattended(&id.id, cursor).await
             } else {
                 daemon.attach(&id.id, cursor).await
             };
@@ -2333,6 +2356,10 @@ impl RhoApp {
             return;
         };
         let id = &attempt.id;
+        if attempt.unattended && matches!(attached, Err(DaemonError::Refused(_))) {
+            self.put_off(attempt, daemon, window, cx);
+            return;
+        }
         if let Err(error @ (DaemonError::SessionMissing(_) | DaemonError::Refused(_))) = &attached {
             if attempt.unasked && open.view.read(cx).unsent(cx).is_none() {
                 self.reopen_refused(attempt, daemon, error, window, cx);
@@ -2352,6 +2379,58 @@ impl RhoApp {
             return;
         }
         self.attached(daemon, attempt.epoch, id, attached, window, cx);
+    }
+
+    /// Rho refused to open a session again off screen, as it does where
+    /// nobody would see that a hook that blocks tools may be missing: lets
+    /// it go, so showing it attaches again, with the notice, and carries on
+    /// the turn a restart cut short. Until then the sidebar says it needs
+    /// the person, if such a hook is why: the refusal's code is that of any
+    /// session that doesn't open, so the hooks files say.
+    fn put_off(
+        &mut self,
+        attempt: &FollowAttempt,
+        daemon: &Daemon,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let id = attempt.id.clone();
+        let Some(open) = self.sessions.iter_mut().find(|open| open.id == id) else {
+            return;
+        };
+        open.let_go = Some(Task::ready(()));
+        open.put_off = true;
+        let view = open.view.clone();
+        view.update(cx, |view, _| view.put_off());
+        let is_listed = view.read(cx).is_listed();
+        if is_listed {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(&id, cx));
+        }
+        // It may be on screen by now.
+        self.sync_following(window, cx);
+        if !daemon.says_missing_hooks() {
+            return;
+        }
+        let (daemon, cwd) = (daemon.clone(), view.read(cx).cwd().path.clone());
+        let token = Rc::clone(&attempt.token);
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(list)) = daemon.configured_hooks(Some(&cwd)).await else {
+                return;
+            };
+            if !(missing_hooks::listed(list).iter()).any(|hook| hook.may_block) {
+                return;
+            }
+            let _ = this.update(cx, |this, cx| {
+                let waits = |open: &&OpenSession| open.put_off && Rc::ptr_eq(&open.follow, &token);
+                if let Some(open) = this.opened(&id).filter(waits) {
+                    let put_off = open.view.read(cx).waits_in(cx);
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.put_off(&id, put_off, cx));
+                }
+            });
+        })
+        .detach();
     }
 
     /// Drops a session that is gone from its daemon.
@@ -2868,6 +2947,7 @@ impl RhoApp {
         let (workspaces, projects, machines) = (&self.workspaces, &self.projects, &self.machines);
         let auths = self.auths.clone();
         let rho_settings = self.rho_settings.clone();
+        let configured = self.configured.clone();
         let view = cx.new(|cx| {
             match kind {
                 Kind::Session => DraftView::new(
@@ -2890,6 +2970,7 @@ impl RhoApp {
                 ),
             }
             .with_rho_settings(rho_settings, cx)
+            .with_hooks(&configured, cx)
         });
         let subscriptions = [
             cx.subscribe_in(
@@ -3775,6 +3856,10 @@ impl RhoApp {
                 .into_iter()
                 .partition(|open| which(open, cx));
         self.sessions = kept;
+        for open in dropped.iter().filter(|open| open.put_off) {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(&open.id, cx));
+        }
         let dropped: Vec<Entity<SessionView>> = dropped.into_iter().map(|open| open.view).collect();
         self.panel
             .update(cx, |panel, cx| panel.close_side_chats(&dropped, cx));
@@ -3816,11 +3901,13 @@ impl RhoApp {
             Pane::Session(view) => Some(view.clone()),
             Pane::Empty | Pane::Draft(_) => None,
         };
-        let mut follow = None;
+        let mut follow = Vec::new();
         let mut let_go = Vec::new();
         for (ix, open) in self.sessions.iter().enumerate() {
-            match (&open.let_go, shown.as_ref() == Some(&open.view)) {
-                (Some(_), true) => follow = Some(open.id.clone()),
+            match (&open.let_go, self.is_on_screen(&open.view, cx)) {
+                (Some(_), true) if !open.put_off || self.attended(&open.view, cx) => {
+                    follow.push(open.id.clone());
+                }
                 (None, false) if open.view.read(cx).can_let_go() => {
                     if let Some((daemon, _)) = self
                         .ready(&open.id.machine)
@@ -3846,7 +3933,7 @@ impl RhoApp {
                 let _ = daemon.detach(&id.id).await;
             }));
         }
-        if let Some(id) = follow {
+        for id in follow {
             self.reattach(&id, window, cx);
         }
         self.drop_views(shown.as_ref(), cx);
@@ -3995,7 +4082,63 @@ impl RhoApp {
         cx.notify();
     }
 
-    /// Whether `view` is the session on screen, or a side chat beside it.
+    /// Reads again which hooks what is on screen runs without, if any.
+    fn recheck_missing_hooks(&self, cx: &mut App) {
+        match &self.pane {
+            Pane::Session(view) => {
+                view.update(cx, SessionView::recheck_missing_hooks);
+                let side = self.panel.read(cx).side_chat();
+                if let Some(side) = side.filter(|side| self.attended(side, cx)) {
+                    side.update(cx, SessionView::recheck_missing_hooks);
+                }
+            }
+            Pane::Draft(draft) => draft.update(cx, DraftView::recheck_missing_hooks),
+            Pane::Empty => {}
+        }
+    }
+
+    /// A selected parent keeps its side chats alive even in hidden tabs.
+    /// Only the visible one can show a warning on reattach.
+    fn attended(&self, view: &Entity<SessionView>, cx: &App) -> bool {
+        self.is_on_screen(view, cx)
+            && (!view.read(cx).is_side()
+                || (PanelLayout::get(cx) && self.panel.read(cx).side_chat().as_ref() == Some(view)))
+    }
+
+    fn open_waiting_child(
+        &mut self,
+        id: &SessionKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(child) = self.opened(id).map(|open| open.view.clone()) else {
+            return;
+        };
+        if !child.read(cx).is_side() {
+            self.show(Pane::Session(child), window, cx);
+            return;
+        }
+        let Some(parent) = child.read(cx).parent() else {
+            return;
+        };
+        if !self.is_on_screen(&parent, cx) {
+            self.show(Pane::Session(parent), window, cx);
+        }
+        self.reveal_panel(window, cx);
+        self.panel
+            .update(cx, |panel, cx| panel.select_side_chat(&child, window, cx));
+        self.resume_side_chat(window, cx);
+    }
+
+    fn resume_side_chat(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.sessions.iter().any(|open| {
+            open.put_off && open.view.read(cx).is_side() && self.attended(&open.view, cx)
+        }) {
+            self.sync_following(window, cx);
+        }
+    }
+
+    /// Whether `view` is the session on screen or one of its side chats.
     fn is_on_screen(&self, view: &Entity<SessionView>, cx: &App) -> bool {
         let Pane::Session(shown) = &self.pane else {
             return false;
@@ -4049,7 +4192,8 @@ impl RhoApp {
 
     /// The right panel shown or hidden: lays it out, and redraws the pane's
     /// title bar, which offers the toggle while it is hidden.
-    fn panel_toggled(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) {
+    fn panel_toggled(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.resume_side_chat(window, cx);
         // One side at a time lies over the page.
         if PanelLayout::is_over(cx) && self.sidebar.read(cx).is_over() {
             self.sidebar.update(cx, SidebarView::toggle_collapsed);
@@ -4131,6 +4275,7 @@ impl RhoApp {
         let (auths, prs, projects) = (self.auths.clone(), self.prs.clone(), self.projects.clone());
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
         let (rho_settings, triggers) = (self.rho_settings.clone(), self.triggers.clone());
+        let configured = self.configured.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon,
@@ -4144,6 +4289,7 @@ impl RhoApp {
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
             .with_rho_settings(&rho_settings, window, cx)
+            .with_hooks(&rho_settings, &configured, cx)
             .with_pull_requests(prs, cx)
             .with_triggers(triggers, cx)
             .with_session_list(sidebar, window, cx)
@@ -4308,6 +4454,7 @@ impl RhoApp {
         let (sidebar, machines) = (self.sidebar.clone(), self.machines.clone());
         let (rho_settings, triggers) = (self.rho_settings.clone(), self.triggers.clone());
         let bots = self.bots.clone();
+        let configured = self.configured.clone();
         let view = cx.new(|cx| {
             SessionView::new(
                 daemon.clone(),
@@ -4324,6 +4471,7 @@ impl RhoApp {
             .with_projects(&projects, window, cx)
             .with_sign_in(auths, window, cx)
             .with_rho_settings(&rho_settings, window, cx)
+            .with_hooks(&rho_settings, &configured, cx)
             .with_pull_requests(prs, cx)
             .with_triggers(triggers, cx)
             .with_session_list(sidebar, window, cx)
@@ -4344,6 +4492,7 @@ impl RhoApp {
             id: id.clone(),
             epoch,
             unasked: selection == Selection::Rejoin,
+            unattended: false,
             token: Rc::clone(&open.follow),
         };
         if fresh {
@@ -4530,8 +4679,10 @@ impl RhoApp {
         let mut session = Session::new(id.id.clone());
         session.set_title(Some(title.into()));
         let sidebar = self.sidebar.clone();
+        let (rho_settings, configured) = (self.rho_settings.clone(), self.configured.clone());
         let view = cx.new(|cx| {
             SessionView::subagent(daemon.clone(), session, parent, window, cx)
+                .with_hooks(&rho_settings, &configured, cx)
                 .with_session_list(sidebar, window, cx)
         });
         self.insert_session(id.clone(), view.clone(), window, cx);
@@ -4570,10 +4721,49 @@ impl RhoApp {
     }
 
     /// Opens session `id` as its row in the sidebar does, or says why not.
-    fn go_to_session(&self, id: &SessionKey, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) {
-            let why = "It isn't in the session list: it may have been deleted.";
-            failure::tell("Couldn't open the session", why, window, cx);
+    fn go_to_session(
+        &self,
+        id: Option<&SessionKey>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let why = match id {
+            Some(id) if self.sidebar.update(cx, |sidebar, cx| sidebar.open(id, cx)) => return,
+            Some(id)
+                if id.machine.linked_daemon().is_none()
+                    && !self
+                        .sidebar
+                        .read(cx)
+                        .row(id)
+                        .is_some_and(rho_ui_core::session_list::Row::only_heard) =>
+            {
+                "It isn't in the session list: it may have been deleted."
+            }
+            _ => "Not connected",
+        };
+        failure::tell("Couldn't open the session", why, window, cx);
+    }
+
+    fn update_live_row(&mut self, view: &Entity<SessionView>, cx: &mut Context<'_, Self>) {
+        let put_off = (self.opened(&view.read(cx).key())).is_some_and(|it| it.put_off);
+        if view.read(cx).is_listed() && !put_off {
+            // Its title may be another than the last list's.
+            self.list_outdated(&view.read(cx).key().machine);
+            let visible = view.read(cx).visible_root(cx);
+            let shown = self.limits.is_none()
+                && matches!(&self.pane, Pane::Session(active) if active == view);
+            self.sidebar.update(cx, |sidebar, cx| {
+                if view.read(cx).snapshot() {
+                    sidebar.snapshot(&view.read(cx).key(), cx);
+                } else if visible.is_some() {
+                    sidebar.set_live(view.read(cx).live(), cx);
+                } else {
+                    sidebar.forget_live(&view.read(cx).key(), cx);
+                }
+                if shown {
+                    sidebar.set_visible(visible.as_ref(), cx);
+                }
+            });
         }
     }
 
@@ -4593,25 +4783,7 @@ impl RhoApp {
             window,
             |this, view, event: &SessionEvent, window, cx| match event {
                 SessionEvent::LiveChanged => {
-                    if view.read(cx).is_listed() {
-                        // Its title may be another than the last list's.
-                        this.list_outdated(&view.read(cx).key().machine);
-                        let visible = view.read(cx).visible_root(cx);
-                        let shown = this.limits.is_none()
-                            && matches!(&this.pane, Pane::Session(active) if active == view);
-                        this.sidebar.update(cx, |sidebar, cx| {
-                            if view.read(cx).snapshot() {
-                                sidebar.snapshot(&view.read(cx).key(), cx);
-                            } else if visible.is_some() {
-                                sidebar.set_live(view.read(cx).live(), cx);
-                            } else {
-                                sidebar.forget_live(&view.read(cx).key(), cx);
-                            }
-                            if shown {
-                                sidebar.set_visible(visible.as_ref(), cx);
-                            }
-                        });
-                    }
+                    this.update_live_row(view, cx);
                     // Off screen, a turn that ended, or the replay that
                     // caught up, may leave it idle.
                     this.sync_following(window, cx);
@@ -4629,17 +4801,21 @@ impl RhoApp {
                         this.refresh_sessions(&view.read(cx).key().machine, cx);
                     }
                 }
+                SessionEvent::OpenWaiting(session) => {
+                    let id = SessionKey::new(view.read(cx).key().machine, session.clone());
+                    this.open_waiting_child(&id, window, cx);
+                }
                 SessionEvent::OpenSubagent { session, title } => {
                     this.open_own_subagent(view, session, title.clone(), window, cx);
                 }
                 SessionEvent::Back => this.go_back(window, cx),
                 SessionEvent::GoToSession(id) => {
-                    let id = SessionKey::new(view.read(cx).key().machine, id.clone());
-                    this.go_to_session(&id, window, cx);
+                    let id = view.read(cx).session_targets(cx)(id);
+                    this.go_to_session(id.as_ref(), window, cx);
                 }
                 SessionEvent::GoToSessionOn(on, id) => {
                     let machine = this.sidebar.read(cx).list().machine_of(on);
-                    this.go_to_session(&SessionKey::new(machine, id.clone()), window, cx);
+                    this.go_to_session(Some(&SessionKey::new(machine, id.clone())), window, cx);
                 }
                 SessionEvent::Show(target) => {
                     // A side chat shows in the panel, beside its session.
@@ -4694,6 +4870,7 @@ impl RhoApp {
             draft: None,
             view,
             let_go: None,
+            put_off: false,
             last_shown: 0,
             _subscriptions: [subscription, typed],
         })
@@ -4828,6 +5005,7 @@ impl RhoApp {
                 this.focus_changed(focus, cx);
                 if focus == Focus::Focused {
                     this.relist(cx);
+                    this.recheck_missing_hooks(cx);
                 }
             }),
             cx.observe_window_visibility(window, |this, visibility, _, cx| {
@@ -5181,6 +5359,10 @@ impl RhoApp {
             }))
             .on_action(cx.listener(|this, asked: &AddForge, window, cx| {
                 let start = settings_view::Start::AddForge(asked.clone());
+                this.open_settings_at(start, window, cx);
+            }))
+            .on_action(cx.listener(|this, asked: &OpenHooksFile, window, cx| {
+                let start = settings_view::Start::HooksFile(asked.clone());
                 this.open_settings_at(start, window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::OpenHookTrust, window, cx| {

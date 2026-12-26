@@ -72,6 +72,7 @@ mod mcp_return;
 mod mcp_sign_in;
 mod mcp_status;
 mod menus;
+mod missing_hooks;
 mod model_refresh;
 mod motion;
 mod no_project;
@@ -595,9 +596,6 @@ impl AssetSource for Assets {
             .or_else(|| bot_face::asset(path))
         {
             return Ok(Some(Cow::Borrowed(bundled)));
-        }
-        if let Some(body) = bot_face::body(path) {
-            return Ok(Some(Cow::Owned(body)));
         }
         match ExtraIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),

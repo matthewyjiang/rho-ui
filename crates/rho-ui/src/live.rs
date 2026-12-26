@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 use web_time::Instant;
 
-use crate::bot_face::{self, Look};
+use crate::bot_face::{self, Picture};
 use crate::design::{self, space, tabular, Touch as _};
 use crate::session_view::{By, Needs, SessionView};
 use crate::transcript::{Foot, Way};
@@ -198,7 +198,11 @@ impl Live {
     /// The live line and the pill of the session view being made in `cx`.
     pub(crate) fn of(cx: &mut Context<'_, SessionView>) -> Entity<Self> {
         let view = cx.weak_entity();
-        cx.new(|_| Self::new(view))
+        cx.new(|cx| {
+            cx.on_release(|this: &mut Self, cx| this.clear_mascot(cx))
+                .detach();
+            Self::new(view)
+        })
     }
 
     fn new(view: WeakEntity<SessionView>) -> Self {
@@ -690,45 +694,57 @@ fn delay_text(delay: Delay) -> String {
 struct Mascot {
     animator: bot_mascot_core::Animator,
     began: Instant,
-    last: (BotFace, Look, f32),
+    last: Picture,
+    rise: f32,
     idle: Option<Instant>,
 }
 
 impl Mascot {
-    fn face((face, look, rise): (BotFace, Look, f32)) -> AnyElement {
+    fn face(&self) -> AnyElement {
         div()
             .relative()
-            .top(rems(-0.1875 * rise))
-            .child(bot_face::active(face, look))
+            .top(rems(-0.1875 * self.rise))
+            .child(self.last.element())
             .into_any_element()
     }
 }
 
 impl Live {
-    fn mascot_line(&mut self, bot: Option<BotActivity>, cx: &App) -> Option<AnyElement> {
+    fn clear_mascot(&mut self, cx: &mut App) {
+        if let Some(mascot) = self.mascot.take() {
+            mascot.last.release(cx);
+        }
+    }
+
+    fn mascot_line(
+        &mut self,
+        bot: Option<BotActivity>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<AnyElement> {
         let now = cx.background_executor().now();
         let still = cx.reduce_motion();
         if let Some(bot) = bot {
-            let (began, mut animator) = self.mascot.take().map_or_else(
-                || (now, bot_mascot_core::Animator::new()),
-                |m| (m.began, m.animator),
+            let (began, mut animator, previous) = self.mascot.take().map_or_else(
+                || (now, bot_mascot_core::Animator::new(), None),
+                |m| (m.began, m.animator, Some(m.last)),
             );
             let elapsed = now.saturating_duration_since(began);
-            let look = Look::sample(&mut animator, elapsed.as_secs_f64(), bot, cx);
+            let last = Picture::sample(previous, &mut animator, elapsed, bot, window, cx);
             let phase = if still {
                 0.
             } else {
                 (elapsed.as_secs_f32() / 1.2).fract()
             };
             let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
-            let last = (bot.face, look, pulse(0.));
-            self.mascot = Some(Mascot {
+            let mascot = self.mascot.insert(Mascot {
                 animator,
                 began,
                 last,
+                rise: pulse(0.),
                 idle: None,
             });
-            let face = Mascot::face(last);
+            let face = mascot.face();
             let color = cx.theme().muted_foreground;
             return Some(
                 h_flex()
@@ -765,14 +781,14 @@ impl Live {
         let elapsed = now.saturating_duration_since(*mascot.idle.get_or_insert(now));
         let fade = cx.theme().motion_tokens().duration_slow;
         if still || elapsed >= fade {
-            self.mascot = None;
+            self.clear_mascot(cx);
             return None;
         }
         let opacity = 1. - elapsed.as_secs_f32() / fade.as_secs_f32();
         Some(
             div()
                 .opacity(opacity)
-                .child(Mascot::face(mascot.last))
+                .child(mascot.face())
                 .into_any_element(),
         )
     }
@@ -863,18 +879,17 @@ impl Render for Live {
                 .saturating_sub(Duration::from_nanos(since.elapsed().subsec_nanos().into()))
         });
         let element = match now {
-            Some(Now::Bot(bot)) => self.mascot_line(Some(bot), cx),
-            None => self.mascot_line(None, cx),
+            Some(Now::Bot(bot)) => self.mascot_line(Some(bot), window, cx),
+            None => self.mascot_line(None, window, cx),
             Some(other) => {
-                self.mascot = None;
+                self.clear_mascot(cx);
                 Some(live_line(other, &state, cx))
             }
         };
         if element.is_none() {
             self.in_sight.set(false);
         }
-        let tick = (self.mascot.is_some() && !cx.reduce_motion())
-            .then_some(Duration::from_secs_f64(1. / 30.));
+        let tick = (self.mascot.is_some() && !cx.reduce_motion()).then_some(bot_face::TICK);
         if let Some(wait) = word.into_iter().chain(second).chain(tick).min() {
             self.wake = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(wait).await;

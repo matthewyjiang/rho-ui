@@ -33,7 +33,7 @@ impl SessionView {
     /// Offers what is selected in the transcript as a quote, above `at`, or
     /// takes the offer back.
     pub(super) fn offer_quote(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<'_, Self>) {
-        let Some(at) = at.filter(|_| self.takes_messages()) else {
+        let Some(at) = at.filter(|_| self.has_composer()) else {
             return self.dismiss_quote(cx);
         };
         self.quote = QuoteOffer::At(at);

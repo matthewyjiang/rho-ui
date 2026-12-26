@@ -19,7 +19,8 @@ use gpui_kit::{
     SharedString, StatefulInteractiveElement as _, Styled as _, Window,
 };
 use rho_ui_core::{
-    Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksFile, HooksFileScope, TimeUnit,
+    Enablement, HookContract, HookDraft, HookStatus, HookTools, HooksConfigScope, HooksFile,
+    HooksFileScope, MissingHook, TimeUnit,
 };
 
 use super::edit::{self, Opened, Where};
@@ -30,6 +31,7 @@ use crate::{
     design::space,
     machines::MachineId,
     menus::DropdownMenu as _,
+    missing_hooks::problem,
     settings_view::{detailed::DetailedRow, status_mark, Mark, CONTROL_REMS},
     workspaces::tilde,
 };
@@ -65,12 +67,7 @@ pub(super) fn hook_item(
     edit: Option<&Where>,
     cx: &App,
 ) -> SettingItem {
-    // `rho/hooks/list` names it after its file, as `user:lint`; the file
-    // itself, by its name there.
-    let bare = hook
-        .id
-        .split_once(':')
-        .map_or(hook.id.as_str(), |(_, id)| id);
+    let bare = bare(&hook.id);
     let target = page.file_of(file.scope).and_then(|hook_file| {
         let entry = page
             .entries(&hook_file)?
@@ -132,20 +129,13 @@ pub(super) fn hook_item(
                     toggled.set_enabled(Enablement::from(*on), cx);
                 });
             let edit = opened.map(|(place, draft)| {
-                let file = target.key.file.clone();
-                Button::new(edit_id.clone())
-                    .outline()
-                    .with_size(options.size())
-                    .disabled(held)
-                    .label("Edit…")
-                    .accessibility_label(edit_label.clone())
-                    .on_click(move |_, window, cx| {
-                        let opened = Opened {
-                            draft: draft.clone(),
-                            file: file.clone(),
-                        };
-                        edit::open(place.clone(), opened, window, cx);
-                    })
+                edit_button(
+                    edit_id.clone(),
+                    edit_label.clone(),
+                    (place, draft, target.key.file.clone()),
+                )
+                .with_size(options.size())
+                .disabled(held)
             });
             let button = Button::new(menu_id.clone())
                 .ghost()
@@ -167,14 +157,137 @@ pub(super) fn hook_item(
     DetailedRow::new(details, bare.to_owned(), warnings, lines, controls).item()
 }
 
+/// The row of `hook`, the wrong entry at `ix` of `file`'s: what is wrong,
+/// and its Edit… and its menu where the page can tell it by its name.
+pub(super) fn missing_item(
+    ix: usize,
+    hook: &MissingHook,
+    file: &HooksFile,
+    page: &HooksPage<'_>,
+    edit: Option<&Where>,
+    cx: &App,
+) -> SettingItem {
+    let scope = match file.scope {
+        HooksFileScope::User => "user",
+        HooksFileScope::Project => "project",
+        _ => "other",
+    };
+    let id = |part: &str| SharedString::from(format!("hook-wrong-{part}{scope}-{ix}"));
+    let title = hook.hook.clone().unwrap_or_else(|| "Unnamed hook".into());
+    // Two of one name can't be told apart: Edit would open the other.
+    let named = |name: &str| (file.hooks.iter()).any(|it| bare(&it.id) == name);
+    let entry = hook.hook.as_deref().filter(|name| !named(name));
+    let target = page.file_of(file.scope).and_then(|hook_file| {
+        let entry = (page.entries(&hook_file)?.hooks.iter()).find(|it| Some(&*it.id) == entry)?;
+        let key = HookKey {
+            file: hook_file,
+            id: entry.id.clone(),
+        };
+        Some((key, HookDraft::from_entry(entry)))
+    });
+    let change = target.as_ref().and_then(|(key, _)| {
+        page.configured
+            .read(cx)
+            .hook_change_state(page.shown.machine, key)
+    });
+    let standing = match change_standing(change.as_ref()) {
+        Some(standing) => standing,
+        None => Standing {
+            mark: if hook.may_block {
+                Mark::Bad
+            } else {
+                Mark::Warn
+            },
+            text: "Doesn't run".into(),
+            why: None,
+            busy: false,
+        },
+    };
+    let lines: Vec<String> = (standing.why.clone().into_iter())
+        .chain([owner(file).to_owned()])
+        .collect();
+    let label = format!("{title}: {}", standing.text);
+    let (status_id, edit_id, menu_id) = (id("status-"), id("edit-"), id("menu-"));
+    let edit_label = format!("Edit {title}");
+    let held = page.held;
+    let removal = removal(&tilde(&file.path, page.shown.home), &page.shown.place());
+    let opened = target.map(|(key, draft)| {
+        let target = Target {
+            machine: page.shown.machine.clone(),
+            key,
+            configured: page.configured.clone(),
+        };
+        (target, edit.cloned().map(|place| (place, draft)))
+    });
+    let controls = move |options: &RenderOptions, _: &mut Window, cx: &mut App| {
+        let status = standing.render(status_id.clone(), label.clone(), cx);
+        let controls = opened.clone().map(|(target, opened)| {
+            let edit = opened.map(|(place, draft)| {
+                edit_button(
+                    edit_id.clone(),
+                    edit_label.clone(),
+                    (place, draft, target.key.file.clone()),
+                )
+                .with_size(options.size())
+                .disabled(held)
+            });
+            let button = Button::new(menu_id.clone())
+                .ghost()
+                .with_size(options.size())
+                .disabled(held);
+            h_flex()
+                .gap(space::SIBLING)
+                .children(edit)
+                .child(menu(button, &target, &removal))
+        });
+        h_flex()
+            .w(rems(CONTROL_REMS))
+            .max_w_full()
+            .justify_between()
+            .child(status)
+            .children(controls)
+    };
+    let wrong = [problem(hook).to_owned()];
+    DetailedRow::new(id(""), title, wrong, lines, controls).item()
+}
+
+/// The button that opens `draft`, a hook of `file`, in the dialog.
+fn edit_button(
+    id: SharedString,
+    label: String,
+    (place, draft, file): (Where, HookDraft, HooksConfigScope),
+) -> Button {
+    Button::new(id)
+        .outline()
+        .label("Edit…")
+        .accessibility_label(label)
+        .on_click(move |_, window, cx| {
+            let opened = Opened {
+                draft: draft.clone(),
+                file: file.clone(),
+            };
+            edit::open(place.clone(), opened, window, cx);
+        })
+}
+
+/// A listed hook's name in its file: `rho/hooks/list` names it after its
+/// file, as `user:lint`.
+fn bare(id: &str) -> &str {
+    id.split_once(':').map_or(id, |(_, id)| id)
+}
+
+/// Whose the hooks of `file` are.
+fn owner(file: &HooksFile) -> &'static str {
+    match file.scope {
+        HooksFileScope::Project => "The project's",
+        _ => "Yours",
+    }
+}
+
 /// Whose it is, by its `file`, then what it runs on, its command and its
 /// timeout.
 fn whose(file: &HooksFile, draft: Option<&HookDraft>, hook: &HookContract) -> String {
-    let owner = match file.scope {
-        HooksFileScope::Project => "The project's",
-        _ => "Yours",
-    };
-    let mut parts = vec![owner.to_owned()];
+    let mut parts = vec![owner(file).to_owned()];
     if let HookTools::Matching { patterns } = &hook.tools {
         parts.push(patterns.join(", "));
     }
@@ -227,36 +340,41 @@ impl Standing {
     }
 }
 
-/// How `hook` stands: a change on its way or that failed first, then what
-/// its file says of it.
-fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> Standing {
-    let busy = |text: &'static str| Standing {
-        mark: Mark::Off,
-        text: text.into(),
-        why: None,
-        busy: true,
+/// How a hook's `change` stands, on its way or failed.
+fn change_standing(change: Option<&ChangeState<HookChange>>) -> Option<Standing> {
+    let busy = |text: &'static str| {
+        Some(Standing {
+            mark: Mark::Off,
+            text: text.into(),
+            why: None,
+            busy: true,
+        })
     };
     match change {
-        Some(ChangeState::Busy(HookChange::Set(Enablement::Enabled))) => {
-            return busy("Turning on…");
-        }
-        Some(ChangeState::Busy(HookChange::Set(Enablement::Disabled))) => {
-            return busy("Turning off…");
-        }
-        Some(ChangeState::Busy(HookChange::Remove)) => return busy("Removing…"),
-        Some(ChangeState::Busy(HookChange::Save)) => return busy("Saving…"),
+        Some(ChangeState::Busy(HookChange::Set(Enablement::Enabled))) => busy("Turning on…"),
+        Some(ChangeState::Busy(HookChange::Set(Enablement::Disabled))) => busy("Turning off…"),
+        Some(ChangeState::Busy(HookChange::Remove)) => busy("Removing…"),
+        Some(ChangeState::Busy(HookChange::Save)) => busy("Saving…"),
         // A failed save said so in its dialog.
         Some(ChangeState::Settled(change, Outcome::Failed(why)))
             if !matches!(change, HookChange::Save) =>
         {
-            return Standing {
+            Some(Standing {
                 mark: Mark::Bad,
                 text: "Not changed".into(),
                 why: Some(why.to_string()),
                 busy: false,
-            };
+            })
         }
-        _ => {}
+        _ => None,
+    }
+}
+
+/// How `hook` stands: a change on its way or that failed first, then what
+/// its file says of it.
+fn standing(hook: &HookContract, change: Option<&ChangeState<HookChange>>) -> Standing {
+    if let Some(standing) = change_standing(change) {
+        return standing;
     }
     let (mark, text) = match hook.status {
         HookStatus::Active if hook.warnings.is_empty() => (Mark::Good, "Active"),

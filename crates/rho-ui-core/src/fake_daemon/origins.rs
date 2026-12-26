@@ -20,6 +20,8 @@ use crate::{Asked, DiscordMessage, Origin, RhoNotice, SessionId as UiSessionId};
 pub enum Delivered<'a> {
     /// A notification card, as a rho that types them sends it.
     Card(&'a FakeCard),
+    /// A sessions call naming the child it started.
+    Started(&'a str),
     /// A user message with this text, which the origin wrote.
     Message(Origin, &'a str),
     /// A user message with this text, which the person wrote.
@@ -72,9 +74,17 @@ pub const LEAD_CARDS: [FakeCard; 2] = [
 /// `origin` as the daemon sends it.
 fn wire(origin: &Origin) -> MessageOrigin {
     match origin {
-        Origin::Session { id, title } => {
-            MessageOrigin::session(SessionId::new(id.as_str()), title.clone())
-        }
+        Origin::Session {
+            id, on: Some(on), ..
+        } => MessageOrigin::remote_session(
+            crate::SessionAddress::new(on.clone(), id.clone().into()),
+            "workstation",
+        ),
+        Origin::Session {
+            id,
+            title,
+            on: None,
+        } => MessageOrigin::session(SessionId::new(id.as_str()), title.clone()),
         Origin::Discord(asked) if asked.approved => {
             let channel = BotChannelName::new("c-agents", &asked.channel);
             let from = BotAsker::new(format!("id-{}", asked.name), &asked.name, channel);
@@ -152,6 +162,9 @@ impl FakeSession {
         for (n, item) in delivered.iter().enumerate() {
             match item {
                 Delivered::Card(card) => self.notify(card, cards::Sender::Typed),
+                Delivered::Started(child) => {
+                    self.start_through_sessions(&format!("t-{id}-{n}"), child, "session");
+                }
                 Delivered::Post(to, text, posted) => {
                     let input = if to.is_empty() {
                         serde_json::json!({ "text": text })

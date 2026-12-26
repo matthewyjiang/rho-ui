@@ -8,8 +8,8 @@
 //! Each file starts as a seed: the user's runs `notify` when a run ends; a
 //! project's runs `./scripts/fmt.sh` before an edit, but
 //! [`super::INVALID_HOOKS_WORKSPACE`]'s doesn't parse. Projects are
-//! trusted as a session the client opens, but for that one, which always is, so its
-//! broken file stops the user's hooks.
+//! trusted as a session the client opens, but for that one, which always is.
+//! A wrong entry, or a broken file, costs a session only itself.
 
 mod check;
 mod list;
@@ -51,9 +51,17 @@ fn invalid_params(message: impl Into<String>) -> RpcError {
     RpcError::new(ErrorCode::InvalidParams, message.into())
 }
 
+/// Whether an observe says what the session runs without.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Observers {
+    Untold,
+    Told,
+}
+
 /// The hooks files, by whose they are.
 #[derive(Debug)]
 pub(super) struct FakeHooksFiles {
+    pub(super) observers: Observers,
     user: Option<String>,
     /// Each project's that was read or written, by its workspace; one not
     /// here is its seed.
@@ -73,6 +81,7 @@ pub(super) enum Programs {
 impl Default for FakeHooksFiles {
     fn default() -> Self {
         Self {
+            observers: Observers::Untold,
             user: Some(USER_SEED.to_owned()),
             projects: HashMap::new(),
             programs: Programs::Missing,
@@ -147,7 +156,10 @@ impl FakeHooksFiles {
             ));
         }
         if let Some(text) = params.text.as_deref() {
-            check::loads(text, Whose::User, self.programs).map_err(invalid_params)?;
+            let loads = check::loads(text, Whose::User, self.programs).map_err(invalid_params)?;
+            if let Some(wrong) = loads.wrong.into_iter().next() {
+                return Err(invalid_params(wrong.error));
+            }
         }
         self.user = params.text;
         Ok(revision(self.user.as_deref()))
@@ -190,8 +202,8 @@ impl FakeHooksFiles {
         ))
     }
 
-    /// Answers `rho/hooks/config/set`: every change, or none, and only a
-    /// file that would still load.
+    /// Answers `rho/hooks/config/set`: every change, or none. As rho from
+    /// 3.36, it takes a file whose other wrong entries stay as they were.
     pub(super) fn set_config(
         &mut self,
         params: &HooksConfigSetParams,
@@ -207,10 +219,16 @@ impl FakeHooksFiles {
         }
         let mut hooks = check::entries(text.as_deref())
             .map_err(|error| RpcError::new(ErrorCode::ConfigInvalid, error))?;
+        let before = hooks.clone();
         for change in &params.changes {
             apply(&mut hooks, change)?;
         }
-        check::file(&hooks, whose, programs).map_err(invalid_params)?;
+        let written = |id: &str| {
+            (params.changes.iter())
+                .any(|it| matches!(it, HookConfigChange::Put { id: put, .. } if put == id))
+        };
+        let stays = |hook: &HookConfigEntry| before.contains(hook) && !written(&hook.id);
+        check::file(&hooks, stays, whose, programs).map_err(invalid_params)?;
         *text = Some(check::render(&hooks));
         Ok(revision(text.as_deref()))
     }

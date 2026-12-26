@@ -90,8 +90,9 @@ use crate::{
     rho_install::{render_install, Installs},
     row_keys::{self, RowCursor},
     session_list::{
-        BotSeat, DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, RemoteSession,
-        Row, SavedSession, Section, SectionLine, SessionList, StartedBy, Status, SHELF_PAGE,
+        BotSeat, DraftRow, Family, Fold, Item, JobSession, LiveSession, Named, Part, PutOff,
+        RemoteSession, Row, SavedSession, Section, SectionLine, SessionList, StartedBy, Status,
+        SHELF_PAGE,
     },
     settings::{self, Settings},
     shelf::{self, Shelf},
@@ -1058,6 +1059,13 @@ impl SidebarView {
     /// the view follows it again and catches up.
     pub(crate) fn forget_live(&mut self, id: &SessionKey, cx: &mut Context<'_, Self>) {
         self.list.forget_live(id);
+        self.rebuild(cx);
+    }
+
+    /// Session `id` waits for the person to open it
+    /// ([`SessionList::set_put_off`]).
+    pub(crate) fn put_off(&mut self, id: &SessionKey, put_off: PutOff, cx: &mut Context<'_, Self>) {
+        self.list.set_put_off(id, put_off);
         self.rebuild(cx);
     }
 

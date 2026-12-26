@@ -2098,6 +2098,12 @@ impl FakeDaemon {
         self.service.lock().config_files.writes
     }
 
+    /// Has an observe of a session at work say what it runs without, as an
+    /// attach does and an earlier rho's observe doesn't.
+    pub fn tell_observers_of_missing_hooks(&self) {
+        self.service.lock().hooks_files.observers = hooks_files::Observers::Told;
+    }
+
     /// Replaces the user's hooks file with `text`, or deletes it when
     /// `None`, as a hand edit does. A hook whose program is under
     /// `/nonexistent/` makes a write of the file fail, until
@@ -3031,6 +3037,16 @@ impl Places {
     }
 }
 
+/// What a restart did to a session's turn under way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TurnAtRestart {
+    /// Nothing: none ran, or a client attached since.
+    Kept,
+    /// Cut it short. It goes on once a client attaches, and rho lists it as
+    /// interrupted until then.
+    CutShort,
+}
+
 #[derive(Debug)]
 struct FakeSession {
     cwd: PathBuf,
@@ -3110,6 +3126,10 @@ struct FakeSession {
     /// Whether it trusts its project's hooks: as the request that opened
     /// it, or reopened it after a restart, did; `None` until one does.
     hook_trust: Option<HookTrust>,
+    /// The hooks it runs without, as of when it loaded them: as an attach
+    /// opened it, or at its last reload.
+    missing_hooks: Vec<rho_protocol::methods::MissingHook>,
+    at_restart: TurnAtRestart,
     /// How many of those got only the events after their cursor.
     tails: usize,
     /// How many got the events after their last saved entry.
@@ -3181,9 +3201,11 @@ impl FakeSession {
     }
 
     /// Refuses what rho's daemon does between turns only, of a session it
-    /// has loaded: here, one some client follows.
+    /// has loaded: here, one some client follows, but for a subagent's that
+    /// its run writes.
     fn between_turns(&self) -> Result<(), RpcError> {
-        if !self.publishers.iter().any(|client| !client.is_gone()) {
+        let is_runs = self.jobs.is_run() && self.turn.is_some();
+        if is_runs || !self.publishers.iter().any(|client| !client.is_gone()) {
             return Err(RpcError::new(
                 ErrorCode::SessionNotLoaded,
                 "the daemon has not loaded the session; attach to it first",
@@ -3239,6 +3261,8 @@ impl FakeSession {
             attaches: 0,
             refused_attaches: None,
             hook_trust: None,
+            missing_hooks: Vec::new(),
+            at_restart: TurnAtRestart::Kept,
             opens_from: None,
             tails: 0,
             resumes: 0,
@@ -3415,7 +3439,8 @@ impl FakeSession {
             options: self.settings.options(),
             background: self.background.clone(),
         };
-        let mut answer = SessionAttachAnswer::new(response);
+        let mut answer =
+            SessionAttachAnswer::new(response).with_missing(self.missing_hooks.clone());
         if let Some(entry) = resumed_after {
             answer = answer.with_resumed_after(entry);
         }
@@ -3586,6 +3611,11 @@ impl FakeSession {
     /// replay holds no turn starts or ends at all.
     fn reload(&mut self) {
         self.jobs.unload();
+        self.at_restart = if self.turn.is_some() && !self.jobs.is_run() {
+            TurnAtRestart::CutShort
+        } else {
+            TurnAtRestart::Kept
+        };
         // The next request to open it says anew.
         self.hook_trust = None;
         // rho's load saves, and marks the next event live.

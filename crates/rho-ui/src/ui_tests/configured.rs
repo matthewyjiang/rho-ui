@@ -173,8 +173,8 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
         window.press("backspace", cx);
     });
 
-    // Another project, whose hooks file doesn't parse, which disables the
-    // user's.
+    // Another project, whose hooks file doesn't parse, which costs only
+    // that file's hooks.
     scroll_page(&mut ui, End::Top);
     ui.click("configured-project");
     ui.act(|window, cx| window.input(INVALID_HOOKS_WORKSPACE, cx));
@@ -201,11 +201,11 @@ fn settings_list_the_configured_mcp_servers_and_hooks() {
     assert!(
         hooks[1]
             .as_deref()
-            .is_some_and(|label| label.ends_with(": Disabled")),
-        "the user's file is disabled, not {:?}",
+            .is_some_and(|label| label.ends_with(": Loaded")),
+        "the user's file loads, not {:?}",
         hooks[1]
     );
-    assert_eq!(hooks[2].as_deref(), Some("user:notify: Disabled"));
+    assert_eq!(hooks[2].as_deref(), Some("user:notify: Active"));
     ui.shot("invalid");
 
     ui.click("configured-refresh");
@@ -259,7 +259,7 @@ fn an_older_rho_says_it_is_too_old_to_list_them() {
     ui.shot("too-old");
 }
 
-/// A lead's draft is in no project yet: the page reads for none, not for
+/// A lead's draft is in no project yet: it and the page read for none, not for
 /// the leads folder its session opens in.
 #[test]
 fn a_leads_draft_reads_for_no_project() {
@@ -276,18 +276,28 @@ fn a_leads_draft_reads_for_no_project() {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())
     });
+    ui.wait_for_daemon("the draft's hooks", |fake| {
+        fake.configured_reads()
+            .iter()
+            .any(|read| read.list == ConfiguredList::Hooks)
+    });
+    let before = ui.fake().configured_reads().len();
     open_settings(&mut ui);
     open_settings_page(&mut ui, "MCP & hooks");
     ui.wait_until("the MCP servers", |window, _, _| {
         is_visible(window, "mcp-config-review/lint")
     });
-    let workspaces: Vec<_> = ui
-        .fake()
-        .configured_reads()
-        .into_iter()
-        .map(|read| read.workspace)
-        .collect();
-    assert_eq!(workspaces, [None, None], "one read, for no project");
+    let reads = ui.fake().configured_reads();
+    for list in [ConfiguredList::Mcp, ConfiguredList::Hooks] {
+        assert!(
+            reads[before..].iter().any(|read| read.list == list),
+            "{reads:?}"
+        );
+    }
+    assert!(
+        reads.iter().all(|read| read.workspace.is_none()),
+        "{reads:?}"
+    );
 }
 
 /// A server's switch turns it off in `config.toml`, and its Remove…

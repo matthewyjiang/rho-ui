@@ -285,13 +285,27 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.click("bot-local-status");
     ui.wait_for_session("the one that asks", |session| *session.id() == id);
     click_label(&mut ui, "Decline");
-    ui.wait_until("it takes messages", |window, _, _| {
-        is_usable(window, "composer-attach") && window.try_find("composer-stop").is_none()
+    ui.wait_for_session("the declined turn", |session| !session.state().is_busy());
+    ui.fake().pose(id.as_str(), Pose::Question("Try again?"));
+    ui.wait_until("the question", |window, _, _| {
+        !window.find_all_by_label("Decline").is_empty()
+    });
+    scale_window(&mut ui, 100, (390., 220.));
+    assert!(is_whole(&mut ui, "composer-stop"));
+    ui.act(|window, _| {
+        assert!(is_visible(window, "input-card-body"));
+        assert!(window.try_find("questions-toggle").is_none());
+    });
+    ui.click("composer-stop");
+    ui.wait_for_session("the stopped turn", |session| !session.state().is_busy());
+    scale_window(&mut ui, 100, (1200., 800.));
+    ui.wait_until("the channel after the question", |window, _, _| {
+        is_usable(window, "open-in-discord") && window.try_find("composer-stop").is_none()
     });
 
     edit(ui.fake(), |bot| bot.channels[0].session = None);
     ui.wait_until("it is over", |window, _, _| {
-        !is_usable(window, "composer-attach") && is_visible(window, "toggle-settled")
+        is_visible(window, "channel-over") && is_visible(window, "toggle-settled")
     });
     ui.click("toggle-settled");
     ui.wait_until("the old session", |window, _, _| {
@@ -345,10 +359,10 @@ fn a_late_channel_leaves_what_was_opened_since() {
     assert_eq!(ui.session().id().as_str(), "s1");
 }
 
-/// A channel's name gives way to the box's own controls, however long
-/// Discord lets it be.
+/// Only the private chat takes messages. Even a long channel name leaves
+/// room to open the right channel in Discord.
 #[test]
-fn a_long_channel_name_leaves_send_in_the_box() {
+fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
     let mut ui = open_bot("bot-long-channel", &["c-agents"]);
     edit(ui.fake(), |bot| {
         bot.channels[0].name = "retargeting-".repeat(8);
@@ -360,14 +374,95 @@ fn a_long_channel_name_leaves_send_in_the_box() {
     });
     let pages = [
         ((390., 844.), "phone"),
-        // Its keyboard leaves the controls and the text one row.
         ((410., 149.), "strip"),
         ((1200., 800.), "desktop"),
     ];
     for (page, name) in pages {
         scale_window(&mut ui, 100, page);
         shots(&mut ui, name);
-        assert!(is_whole(&mut ui, "composer-send"), "{name}");
+        assert!(is_whole(&mut ui, "open-in-discord"), "{name}");
+        ui.act(|window, _| assert!(window.try_find("composer-send").is_none()));
+    }
+    let channel = ui.session().id().clone();
+    ui.send("test");
+    ui.click("open-in-discord");
+    assert_eq!(
+        ui.handed.take(),
+        [crate::desktop::Handed::Page(
+            "https://discord.com/channels/s-lab/c-agents".to_owned()
+        )]
+    );
+    ui.click("title-back");
+    ui.wait_for_session("the chat", |session| {
+        *session.id() != channel && !session.is_replaying()
+    });
+    let chat = ui.session().id().clone();
+    ui.send("private");
+    ui.wait_for_daemon("the private message", |fake| {
+        fake.prompts(chat.as_str()) == 1
+    });
+    assert_eq!(ui.fake().prompts(channel.as_str()), 0);
+}
+
+/// Rho can identify the channel after someone started a message, even
+/// while the channel has no usable Discord destination.
+#[test]
+fn a_late_channel_never_sends_the_draft() {
+    for (name, wait, sent) in [
+        ("bot-late-draft", Answers::Configures, 0),
+        ("bot-late-held", Answers::PromptAnswers, 1),
+    ] {
+        let mut ui = open_bot(name, &["c-agents"]);
+        close_dialogs(&mut ui);
+        ui.click("session-local-s1");
+        ui.wait_for_session("the session", |session| {
+            session.id().as_str() == "s1" && !session.is_replaying()
+        });
+        ui.fake().hold(wait);
+        if matches!(wait, Answers::Configures) {
+            ui.click("config-panel");
+            ui.click("config-reasoning-high");
+            ui.wait_for_daemon("the settings change", |fake| {
+                fake.waiting(Answers::Configures) == 1
+            });
+            ui.send("waiting");
+        } else {
+            ui.send("report");
+            ui.wait_for_daemon("the first prompt", |fake| fake.prompts("s1") == 1);
+            ui.type_in("waiting");
+            ui.act(|window, cx| window.press("enter", cx));
+            assert!(ui.session().held().is_some());
+        }
+        ui.type_in("test");
+        ui.paste(pasted_png(4, 3, [200, 40, 40, 255]));
+        ui.wait_until("the attachment", |window, _, _| {
+            composer_attachments(window).len() == 1
+        });
+        edit(ui.fake(), |bot| {
+            let channel = &mut bot.channels[0];
+            channel.session = Some(SessionId::from("s1").into());
+            channel.server.id.clear();
+        });
+        ui.wait_until("the bot's session", |window, _, _| {
+            is_visible(window, "title-bot")
+        });
+        ui.act(|window, cx| {
+            assert!(window.try_find("composer").is_none());
+            assert!(window.try_find("open-in-discord").is_none());
+            assert_eq!(composer_attachments(window).len(), 1);
+            window.press("enter", cx);
+        });
+        ui.fake().release(wait);
+        ui.wait_until("the unsent message warning", |window, _, _| {
+            is_visible(window, "session-error")
+        });
+        ui.wait_for_label("channel-draft", "waiting\n\ntest");
+        ui.click("copy-channel-draft");
+        let copied = ui
+            .cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("waiting\n\ntest"));
+        assert_eq!(ui.fake().prompts("s1"), sent);
     }
 }
 
@@ -381,14 +476,14 @@ fn a_channels_session_keeps_its_bot_through_a_lost_connection() {
         is_visible(window, "title-bot")
     });
     ui.wait_for_session("it", |session| !session.is_replaying());
-    let named = ui.label("composer-channel");
+    assert!(is_whole(&mut ui, "open-in-discord"));
     ui.fake().crash();
     ui.wait_until("the crash", |window, _, _| {
         is_visible(window, "retry-local")
     });
     ui.settle();
     ui.act(|window, _| assert!(is_visible(window, "title-bot")));
-    assert_eq!(ui.label("composer-channel"), named);
+    assert!(is_whole(&mut ui, "open-in-discord"));
 }
 
 /// "2 need you" leads to the Agents tab of the bot's chat, which lists both,

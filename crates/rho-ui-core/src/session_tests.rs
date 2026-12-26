@@ -56,6 +56,7 @@ fn options() -> WireOptions {
 /// events long.
 fn attach_response(state: JobState, replay: u64) -> Attached {
     Attached {
+        observed: false,
         ended: None,
         answer: Box::new(SessionAttachAnswer::new(SessionAttachResponse {
             stream: StreamId::new("stream"),
@@ -2146,6 +2147,7 @@ fn older_history_keeps_the_turn_and_the_saved_point_in_place() {
     assert_eq!(
         paged.origin(),
         Some(&Origin::Session {
+            on: None,
             id: SessionId::from("w1"),
             title: None
         })
@@ -3532,4 +3534,35 @@ fn pages_grow_within_a_long_turn() {
         through = session.earlier().cloned().expect("more is left");
         assert_eq!(through.page_bytes, first * times);
     }
+}
+
+/// Watching a session again keeps what its attach said it runs without, as
+/// an observe's answer may not say, and takes what it does say.
+#[test]
+fn an_observe_keeps_the_missing_hooks_an_attach_said() {
+    let missing = |id: &str| {
+        MissingHook::new(
+            PathBuf::from("/w/.rho/hooks.toml"),
+            Some(id.to_owned()),
+            "missing field `timeout`".to_owned(),
+            /*may_block*/ true,
+        )
+    };
+    let (guard, audit) = (missing("guard"), missing("audit"));
+    let observe = |missing| {
+        let mut observe = attach_response(JobState::Idle, 0);
+        observe.observed = true;
+        observe.answer.missing = missing;
+        observe
+    };
+    let mut session = Session::new(SessionId::from("s1"));
+    let mut attach = attach_response(JobState::Idle, 0);
+    attach.answer.missing = vec![guard.clone()];
+    session.attached(attach);
+    session.attached(observe(Vec::new()));
+    assert_eq!(session.missing_hooks(), [guard]);
+    session.attached(observe(vec![audit.clone()]));
+    assert_eq!(session.missing_hooks(), [audit]);
+    session.attached(attach_response(JobState::Idle, 0));
+    assert!(session.missing_hooks().is_empty(), "an attach says it anew");
 }

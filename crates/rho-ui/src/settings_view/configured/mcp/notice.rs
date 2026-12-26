@@ -107,7 +107,7 @@ pub(super) fn item(state: &Configured, page: &McpPage<'_>, cx: &App) -> Option<S
             says.clone(),
             says,
             action,
-            close,
+            Some(close),
             cx,
         )
     }))

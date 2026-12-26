@@ -357,6 +357,13 @@ pub enum DaemonError {
     Bridge(BridgeRefusal),
 }
 
+/// Who would see what a session runs without as an attach opens it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Attendance {
+    Person,
+    Nobody,
+}
+
 /// Why a request failed whose answer this client can't read, or a
 /// connection ended on an event it can't.
 pub(crate) const UNREADABLE: &str =
@@ -2152,6 +2159,31 @@ impl Daemon {
         id: &SessionId,
         after: Option<&Cursor>,
     ) -> Result<Attached, DaemonError> {
+        self.attach_as(id, after, Attendance::Person).await
+    }
+
+    /// [`Self::attach`], where the person doesn't see what the session runs
+    /// without ([`crate::Session::missing_hooks`]): rho refuses to open it
+    /// while a hook that blocks tools may be missing. One it has loaded is
+    /// attached to as it is, and a daemon older than that opens any.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::attach`], and [`DaemonError::Refused`] for a missing hook.
+    pub async fn attach_unattended(
+        &self,
+        id: &SessionId,
+        after: Option<&Cursor>,
+    ) -> Result<Attached, DaemonError> {
+        self.attach_as(id, after, Attendance::Nobody).await
+    }
+
+    async fn attach_as(
+        &self,
+        id: &SessionId,
+        after: Option<&Cursor>,
+        attendance: Attendance,
+    ) -> Result<Attached, DaemonError> {
         let (after, entry) = Cursor::parts(after);
         let params = SessionAttachParams {
             session: id.to_wire(),
@@ -2160,6 +2192,9 @@ impl Daemon {
             setup: session_setup(),
         };
         let mut query = SessionAttachQuery::new(params).with_window(window());
+        if attendance == Attendance::Nobody {
+            query = query.unattended();
+        }
         if let Some(entry) = entry {
             query = query.with_after_entry(entry);
         }
@@ -2169,6 +2204,7 @@ impl Daemon {
         let attach = self.client.request::<methods::SessionAttachQueried>(&query);
         let (ended, answer) = futures::future::join(self.ended_background(id), attach).await;
         Ok(Attached {
+            observed: false,
             answer: Box::new(answer.map_err(|error| match error {
                 ClientError::Rpc { error, .. }
                     if error.error_code() == Some(ErrorCode::SessionNotFound) =>
@@ -2217,6 +2253,7 @@ impl Daemon {
             .request::<methods::SessionObserveQueried>(&query);
         let (ended, answer) = futures::future::join(self.ended_background(id), observe).await;
         Ok(Attached {
+            observed: true,
             answer: Box::new(answer?),
             ended: ended?,
         })

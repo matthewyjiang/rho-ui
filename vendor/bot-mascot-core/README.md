@@ -1,6 +1,6 @@
 # bot-mascot-core
 
-`src/` comes from `crates/bot-mascot-core` in [bot-mascot](https://github.com/orbiq-one/bot-mascot), at the SHA-256 commit in `Cargo.toml`. The only change to the Rust source is formatting: `cargo fmt --all` follows path dependencies. Rho UI uses the animator, not the renderer. The standalone manifest expands the inherited package and dependency values, drops publishing metadata and the workspace README link, and disables publication.
+`src/` comes from `crates/bot-mascot-core` in [bot-mascot](https://github.com/orbiq-one/bot-mascot), at the SHA-256 commit in `Cargo.toml`. The only change to the Rust source is formatting: `cargo fmt --all` follows path dependencies. Rho UI uses the animator and prepared frames with the [flat renderer](../bot-mascot-render); update both together. The standalone manifest expands the inherited package and dependency values, drops publishing metadata and the workspace README link, and disables publication.
 
 Keep both MIT notices: [bot-mascot](LICENSE) and [Open Bot Avatar](LICENSE-open-bot-avatar), the [original project](https://github.com/DominikScholz/open-bot-avatar) credited upstream.
 

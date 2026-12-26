@@ -49,6 +49,8 @@ use self::output::OutputView;
 use self::processes::Processes;
 use crate::design::{space, Touch as _, CHROME, TOOL};
 use crate::menus::fit_popover;
+use crate::session_list::Status;
+use crate::sidebar::status_icon;
 
 /// How long a running process must have written nothing before its status
 /// says how long it has been quiet: as rho's terminal UI does
@@ -72,6 +74,7 @@ pub(crate) type StopHandler = Rc<dyn Fn(&BackgroundId, &mut Window, &mut App)>;
 /// What a row opens when clicked.
 #[derive(Clone, Debug)]
 pub(crate) enum Opens {
+    Waiting(SessionId),
     /// A subagent's session, with the subagent's task.
     Session {
         session: SessionId,
@@ -89,6 +92,8 @@ struct Row {
     kind: BackgroundKind,
     title: SharedString,
     status: SharedString,
+    /// The status as the sidebar marks it, if it wants the person.
+    presses: Option<Status>,
     /// Whether it ended badly, which the status also says in words.
     failed: bool,
     /// Why it failed, when the daemon's job list says.
@@ -126,6 +131,7 @@ impl Row {
             kind: work.kind(),
             title,
             status: status.into(),
+            presses: None,
             failed: failed(work),
             error: None,
             opens,
@@ -153,6 +159,21 @@ impl Row {
         }
     }
 
+    /// A child that waits for the person to open it.
+    fn put_off((session, title): &(SessionId, String)) -> Self {
+        let (title, needs_you) = (SharedString::from(title), Status::NeedsYou(None));
+        Self {
+            kind: BackgroundKind::Subagent,
+            title,
+            status: needs_you.word().into(),
+            presses: Some(needs_you),
+            failed: false,
+            error: None,
+            opens: Some(Opens::Waiting(session.clone())),
+            runs: Vec::new(),
+        }
+    }
+
     /// A run only the job list names, as a workflow's agent node.
     fn of_run(run: &Run) -> Self {
         let title = run.title().unwrap_or(match run.kind() {
@@ -163,6 +184,7 @@ impl Row {
             kind: run.kind(),
             title: title.to_owned().into(),
             status: SharedString::default(),
+            presses: None,
             failed: false,
             error: None,
             opens: run.session().map(|session| Opens::Session {
@@ -238,7 +260,12 @@ impl Row {
     ) -> ObservedElement<Stateful<Div>> {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
-        let status_color: Hsla = if self.failed { theme.danger } else { muted };
+        let mark = self.presses.map(|status| status_icon(status, theme));
+        let status_color: Hsla = match mark {
+            Some((_, color)) => color,
+            None if self.failed => theme.danger,
+            None => muted,
+        };
         let hover = theme.list_hover;
         h_flex()
             .id(id)
@@ -274,10 +301,12 @@ impl Row {
                     .child(self.title.clone()),
             )
             .child(
-                div()
+                h_flex()
                     .flex_shrink_0()
+                    .gap(space::PART)
                     .text_xs()
                     .text_color(status_color)
+                    .children(mark.map(|(icon, _)| Icon::new(icon).xsmall()))
                     .child(self.status.clone()),
             )
     }
@@ -345,9 +374,11 @@ struct Listed {
 }
 
 /// The session's running background work, oldest first within each kind,
-/// as the daemon lists it.
+/// as the daemon lists it, after its children that need the person.
 #[derive(IntoElement)]
 pub(crate) struct BackgroundList {
+    /// The children that wait for the person to open them.
+    put_off: Vec<Row>,
     /// The running work.
     running: Vec<Listed>,
     /// Whether a process's row opens its output.
@@ -362,11 +393,13 @@ pub(crate) struct BackgroundList {
 }
 
 impl BackgroundList {
-    /// The running work in `work`, with what `sources` say of it, each row
-    /// opening what it opens with `on_open`; `None` when nothing runs.
+    /// The children `put_off`, with their titles, and the running work in
+    /// `work`, with what `sources` say of it, each row opening what it
+    /// opens with `on_open`; `None` without any.
     /// Nothing offers to stop until [`Self::stoppable`].
     pub(crate) fn new(
         work: &[BackgroundWork],
+        put_off: &[(SessionId, String)],
         sources: &Sources<'_>,
         on_open: OpenHandler,
     ) -> Option<Self> {
@@ -375,7 +408,9 @@ impl BackgroundList {
             .filter(|work| work.status() == BackgroundStatus::Running)
             .map(|work| sources.listed(work))
             .collect();
-        (!running.is_empty()).then_some(Self {
+        let put_off: Vec<_> = put_off.iter().map(Row::put_off).collect();
+        (!running.is_empty() || !put_off.is_empty()).then_some(Self {
+            put_off,
             running,
             output: sources.output,
             stop: None,
@@ -405,7 +440,14 @@ impl BackgroundList {
 impl RenderOnce for BackgroundList {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let (stop, on_open, ids) = (self.stop, self.on_open, self.ids);
+        // Keeps the status in the lane of the rows that can stop: the size
+        // of a TOOL icon button (Kit's small, `size_6`).
+        let lane = || div().flex_shrink_0().size_6().into_any_element();
         let mut rows = Vec::new();
+        for (ix, row) in self.put_off.iter().enumerate() {
+            let id = format!("{ids}-put-off-{ix}");
+            rows.extend(row.render_tree(&id, 0, Some(lane()), self.nest, &on_open, cx));
+        }
         for (ix, listed) in self.running.iter().enumerate() {
             let work = &listed.work;
             let offer = stop.as_ref().filter(|_| work.can_stop());
@@ -418,9 +460,7 @@ impl RenderOnce for BackgroundList {
                 Some((_, on_stop)) => {
                     stop_button(format!("{ids}-stop-{ix}"), work, state, on_stop).into_any_element()
                 }
-                // Keeps the status in the lane of the rows that can stop:
-                // the size of a TOOL icon button (Kit's small, `size_6`).
-                None => div().flex_shrink_0().size_6().into_any_element(),
+                None => lane(),
             };
             let row = Row::new(listed, self.output, state);
             rows.extend(row.render_tree(
@@ -635,7 +675,7 @@ impl BackgroundSurface {
             return Self(Shows::Output(Box::new(view)));
         }
         Self(Shows::Lists {
-            running: BackgroundList::new(work, sources, Rc::clone(&on_open))
+            running: BackgroundList::new(work, &[], sources, Rc::clone(&on_open))
                 .map(|list| list.nested("panel-background")),
             ended: EndedRows::new(ended, dropped, sources),
             on_open,

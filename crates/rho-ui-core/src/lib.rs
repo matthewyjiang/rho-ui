@@ -186,7 +186,7 @@ pub use rho_protocol::methods::{
 /// rho-protocol has them.
 pub use rho_protocol::methods::{
     ContextBasis, ContextMessageKind, ContextMessagePart, ContextPromptPart, ContextToolResultPart,
-    ContextToolSchemaPart, HookActivityRecord, HookOutcome, PromptSourceKind,
+    ContextToolSchemaPart, HookActivityRecord, HookOutcome, MissingHook, PromptSourceKind,
     SessionCompactionReport, SessionContextReport, SessionHooksReport, ToolSchemaOrigin,
 };
 /// What turning a machine's bridge on answers ([`Daemon::listen`]).

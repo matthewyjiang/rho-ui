@@ -51,6 +51,7 @@ use gpui_kit::component::{
     alert::Alert,
     attachment::AttachmentGroup,
     button::{Button, ButtonRounded, ButtonVariant, ButtonVariants as _},
+    clipboard::Clipboard,
     h_flex,
     input::{Backspace, Enter, Escape, IndentInline, InputEvent, MoveDown, MoveUp, TextareaState},
     list::ListItem,
@@ -1306,6 +1307,12 @@ pub(crate) struct Composer {
     on_stop: Handler,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Composition {
+    Editable,
+    ReadOnly,
+}
+
 impl Composer {
     pub(crate) fn new(
         state: &Entity<ComposerState>,
@@ -1422,9 +1429,91 @@ impl Composer {
             .on_click(move |_, window, cx| on_send(window, cx))
     }
 
+    /// The parts of a returned message that still apply without a text box.
+    pub(crate) fn read_only(
+        &self,
+        actions: Div,
+        request: crate::input_card::Shape,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let actions = actions
+            .flex_shrink_0()
+            .when(self.mode.stops(), |row| row.child(self.render_action(cx)));
+        if matches!(request, crate::input_card::Shape::Alone) {
+            return actions.into_any_element();
+        }
+        let state = self.state.read(cx);
+        let text = state.input.read(cx).value();
+        let draft = SharedString::from(with_quotes(
+            state.quotes.iter().map(|quote| quote.text.as_str()),
+            &text,
+        ));
+        let most =
+            window.viewport_size().height * self.page_share - touch_size(FOOTER_HEIGHT, window);
+        let recovered = v_flex()
+            .id("channel-recovery")
+            .min_h_0()
+            .max_h(most.max(Pixels::ZERO))
+            .overflow_y_scroll()
+            .gap(space::PART)
+            .children(self.render_refusal(Composition::ReadOnly, cx))
+            .when(!draft.is_empty(), |bar| {
+                bar.child(
+                    v_flex()
+                        .id("channel-draft")
+                        .test_support()
+                        .aria_label(draft.clone())
+                        .text_sm()
+                        .flex_shrink_0()
+                        .child(draft.clone()),
+                )
+            })
+            .when_some(self.render_attachments(None, cx), |bar, files| {
+                bar.child(
+                    div()
+                        .text_sm()
+                        .child("Add these attachments separately in Discord."),
+                )
+                .child(files)
+            });
+        v_flex()
+            .min_h_0()
+            .child(recovered)
+            .child(
+                actions
+                    .when(!state.quotes.is_empty(), |row| {
+                        let composer = self.state.clone();
+                        row.child(
+                            Button::new("remove-channel-quotes")
+                                .ghost()
+                                .label("Remove quotes")
+                                .on_click(move |_, _, cx| {
+                                    composer.update(cx, |state, cx| {
+                                        state.quotes.clear();
+                                        cx.notify();
+                                    });
+                                }),
+                        )
+                    })
+                    .when(!draft.is_empty(), |row| {
+                        row.child(
+                            Clipboard::new("copy-channel-draft")
+                                .label("Copy text")
+                                .value(draft),
+                        )
+                    }),
+            )
+            .into_any_element()
+    }
+
     /// The attachments as cards of one height, each with its remove
     /// control.
-    fn render_attachments(&self, cx: &App) -> Option<AttachmentGroup> {
+    fn render_attachments(
+        &self,
+        remote: Option<&SharedString>,
+        cx: &App,
+    ) -> Option<AttachmentGroup> {
         let state = self.state.read(cx);
         if state.attachments.is_empty() && state.reads.is_empty() {
             return None;
@@ -1433,7 +1522,7 @@ impl Composer {
             (
                 item.id,
                 &item.preview,
-                state.remote.as_ref().filter(|_| by_path(&item.attachment)),
+                remote.filter(|_| by_path(&item.attachment)),
             )
         });
         let reads = state
@@ -1553,7 +1642,7 @@ impl Composer {
             .flex_shrink_0()
             .gap(space::SIBLING)
             .children(self.render_quotes(cx))
-            .children(self.render_attachments(cx));
+            .children(self.render_attachments(self.state.read(cx).remote.as_ref(), cx));
         match fit {
             Added::Whole => Some(added),
             Added::Scrolls(most) => Some(
@@ -1601,13 +1690,15 @@ impl Composer {
 
     /// Why the last attachment or send was refused, with a button to
     /// dismiss it, unless it goes by itself.
-    fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
+    fn render_refusal(&self, composition: Composition, cx: &App) -> Option<impl IntoElement> {
+        let editable = composition == Composition::Editable;
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
         let warning = composer.delivery.map(|known| known.warning().into());
-        let outdated = match warning {
-            Some(_) => None,
-            None => composer.update_warning(),
+        let outdated = if editable && warning.is_none() {
+            composer.update_warning()
+        } else {
+            None
         };
         let update = (self.machine.as_ref())
             .filter(|_| outdated.is_some())
@@ -1618,7 +1709,10 @@ impl Composer {
             return Some(div().id("composer-refusal").test_support().child(why));
         }
         // Closing it leaves a refusal beside a warning up.
-        let refusal = (self.refused.clone()).or_else(|| composer.refusal.clone());
+        let refusal = match composition {
+            Composition::Editable => self.refused.clone().or_else(|| composer.refusal.clone()),
+            Composition::ReadOnly => None,
+        };
         let why = match (delivery, refusal) {
             (Some(warning), Some(refusal)) => format!("{warning}\n{refusal}").into(),
             (warning, refusal) => warning.or(refusal)?,
@@ -1873,7 +1967,7 @@ impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (fits, fit) = self.fit(window, cx);
         let added = self.render_added(fit, cx);
-        let refusal = self.render_refusal(cx);
+        let refusal = self.render_refusal(Composition::Editable, cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
         let attach = self.render_attach(fit, cx).touch_area(window);
@@ -1985,8 +2079,7 @@ impl RenderOnce for Composer {
 
 /// The footer's leading `controls`, which take the room left in its row of
 /// `width`, unless the text is `inline` there. Never narrower than they are, up
-/// to their share of the row, which only a channel's long name takes: the
-/// trailing ones give way instead.
+/// to their share of the row: the trailing ones give way instead.
 fn lead<E>(controls: Option<AnyElement>, inline: Option<&E>, width: Pixels) -> impl IntoElement {
     let share = if inline.is_some() { 3. } else { 2. };
     h_flex()

@@ -1,0 +1,13 @@
+# https://github.com/orbiq-one/bot-mascot, crates/bot-mascot-render/src/flat.rs, rustfmt only, at commit
+# bc5cbdd322e0d9ac3672330e5dfdc04ad0d84832fde1377393d4bfeb186bfbe5
+# (a SHA-256 repository, which cargo can't fetch as a git dependency).
+[package]
+name = "bot-mascot-render"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+bot-mascot-core = { path = "../bot-mascot-core" }
+tiny-skia = "0.12"

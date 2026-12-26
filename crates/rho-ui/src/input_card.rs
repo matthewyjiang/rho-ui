@@ -74,6 +74,7 @@ use rho_ui_core::{
 };
 
 use crate::{
+    composer::Composition,
     design::{problem_line, space, touch_pad, Pill as _, Touch as _, TOOL},
     in_view::InView,
     keys,
@@ -256,6 +257,7 @@ pub(crate) struct InputCard {
     /// For an answer half typed.
     _waits: Waits,
     shape: Shape,
+    composition: Composition,
     /// What the header of [`Shape::Alone`] names.
     mode: Option<PermissionMode>,
     _subscriptions: Vec<Subscription>,
@@ -350,13 +352,12 @@ impl InputCard {
             }
             Form::Unsupported => Body::Unsupported,
         };
-        let prose = prose(&request).map(|prose| cx.new(|cx| TextViewState::markdown(prose, cx)));
         let mut card = Self {
             folder: folder(&request, home),
+            prose: prose(&request).map(|text| cx.new(|cx| TextViewState::markdown(text, cx))),
             request,
             queue,
             body,
-            prose,
             links,
             machine,
             middle: InView::default(),
@@ -372,6 +373,7 @@ impl InputCard {
             held: false,
             _waits: waits_while(cx, Self::is_typed_in),
             shape: Shape::default(),
+            composition: Composition::Editable,
             mode: None,
             _subscriptions: subscriptions,
             tick: None,
@@ -464,7 +466,13 @@ impl InputCard {
 
     /// Gives the card its shape and the session's mode, for the view that is
     /// drawing it.
-    pub(crate) fn show_as(&mut self, shape: Shape, mode: Option<PermissionMode>) {
+    pub(crate) fn show_as(
+        &mut self,
+        shape: Shape,
+        mode: Option<PermissionMode>,
+        composition: Composition,
+    ) {
+        self.composition = composition;
         self.take_shape(shape);
         self.mode = mode;
     }
@@ -913,6 +921,7 @@ impl InputCard {
                 // A finger's size is more than the header's: it lies over its
                 // edges and the gap to its words, and leaves what is asked its
                 // room.
+                Shape::Alone if self.composition == Composition::ReadOnly => header,
                 Shape::Alone => header.child(
                     h_flex()
                         .flex_shrink_0()

@@ -32,6 +32,7 @@ use rho_protocol::methods::{
 use rho_protocol::{ErrorCode, ModelRef, RpcError, SessionEvent};
 
 use super::{FakeDaemon, FakeSession, State, UiSessionId};
+use crate::HookTrust;
 
 /// Whether the fake daemon serves `rho/session/report`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -168,7 +169,17 @@ impl State {
         }
         let session = self.session(&params.session)?;
         session.between_turns()?;
-        let project = project_file(&session.cwd);
+        let cwd = session.cwd.clone();
+        let trust = session.hook_trust.unwrap_or(HookTrust::Untrusted);
+        let missing = self.hooks_files.missing(&cwd, trust);
+        // As rho: the session may still run the hook the file lost.
+        if let Some(wrong) = missing.iter().find(|it| it.may_block) {
+            let reason = format!("{}: {}", wrong.path.display(), wrong.error);
+            let refused = HooksReloadOutcome::Refused { reason };
+            return Ok(SessionHooksReloadResponse::new(refused));
+        }
+        self.session(&params.session)?.missing_hooks = missing;
+        let project = project_file(&cwd);
         let hooks = self
             .reports
             .hooks
@@ -379,7 +390,7 @@ fn hooks(session: &FakeSession, files: FakeHooks) -> SessionHooksReport {
         files: vec![user, project.clone()],
         skipped_untrusted: None,
         invalid: None,
-        missing: Vec::new(),
+        missing: session.missing_hooks.clone(),
         hooks: Vec::new(),
         recent_activity: activity(),
     };
