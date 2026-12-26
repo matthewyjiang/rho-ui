@@ -1424,11 +1424,17 @@ impl Composer {
     }
 
     /// The parts of a returned message that still apply without a text box.
-    pub(crate) fn read_only(&self, actions: Div, window: &Window, cx: &App) -> AnyElement {
+    pub(crate) fn read_only(
+        &self,
+        actions: Div,
+        request_alone: bool,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let actions = actions
             .flex_shrink_0()
             .when(self.mode.stops(), |row| row.child(self.render_action(cx)));
-        if window_fit::is_low(window) && self.page_share < PAGE_SHARE {
+        if request_alone {
             return actions.into_any_element();
         }
         let state = self.state.read(cx);

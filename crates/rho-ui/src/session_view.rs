@@ -4071,8 +4071,18 @@ impl SessionView {
         }
         wrap(
             inner
-                .when(!alone || !self.in_channel(), |bar| {
-                    bar.children(self.render_error(cx))
+                .when_some(self.render_error(cx), |bar, error| {
+                    if alone && self.in_channel() {
+                        bar.child(
+                            div()
+                                .id("channel-error")
+                                .max_h(window.line_height() * 2.)
+                                .overflow_y_scroll()
+                                .child(error),
+                        )
+                    } else {
+                        bar.child(error)
+                    }
                 })
                 .children(self.render_history_notice(cx))
                 .children(self.sign_in_card(cx))
@@ -4106,12 +4116,17 @@ impl SessionView {
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
                 .when(!alone || self.in_channel(), |this| {
-                    this.child(self.render_message_bar(window, cx))
+                    this.child(self.render_message_bar(alone, window, cx))
                 }),
         )
     }
 
-    fn render_message_bar(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+    fn render_message_bar(
+        &self,
+        alone: bool,
+        window: &Window,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
         let send_view = cx.entity().downgrade();
         let stop_view = send_view.clone();
         let stop = move |window: &mut Window, cx: &mut App| {
@@ -4153,7 +4168,7 @@ impl SessionView {
                             }),
                     )
                 });
-            return composer.read_only(actions, window, cx);
+            return composer.read_only(actions, alone, window, cx);
         }
         let settings = self.settings.clone();
         composer
