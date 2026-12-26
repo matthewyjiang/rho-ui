@@ -95,6 +95,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     alert::Alert,
     button::{Button, ButtonVariants as _},
+    clipboard::Clipboard,
     empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle},
     h_flex,
     input::{Copy, InputEvent, TextareaState},
@@ -4116,7 +4117,9 @@ impl SessionView {
         };
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let mode = self.composer_mode();
+            let draft = self.composer.read(cx).input().read(cx).value();
             return h_flex()
+                .flex_wrap()
                 .justify_center()
                 .gap(space::SIBLING)
                 .when(*over, |row| {
@@ -4125,6 +4128,13 @@ impl SessionView {
                             .id("channel-over")
                             .test_support()
                             .child("This session is over"),
+                    )
+                })
+                .when(!draft.is_empty(), |row| {
+                    row.child(
+                        Clipboard::new("copy-channel-draft")
+                            .label("Copy draft")
+                            .value(draft),
                     )
                 })
                 .when_some(url.clone(), |row, url| {

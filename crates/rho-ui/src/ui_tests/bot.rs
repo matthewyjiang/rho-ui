@@ -284,6 +284,9 @@ fn a_channels_session_opens_and_is_over_once_another_takes_its_place() {
     ui.act(|window, _| assert!(window.try_find(row.clone()).is_none()));
     ui.click("bot-local-status");
     ui.wait_for_session("the one that asks", |session| *session.id() == id);
+    click_label(&mut ui, "Decline");
+    ui.wait_for_session("the declined turn", |session| !session.state().is_busy());
+    ui.fake().pose(id.as_str(), Pose::Question("Try again?"));
     ui.wait_until("the question", |window, _, _| {
         !window.find_all_by_label("Decline").is_empty()
     });
@@ -444,7 +447,11 @@ fn a_late_channel_never_sends_the_draft() {
         ui.wait_until("the unsent message warning", |window, _, _| {
             is_visible(window, "session-error")
         });
-        assert_eq!(ui.composer_text(), "waiting\n\ntest");
+        ui.click("copy-channel-draft");
+        let copied = ui
+            .cx
+            .update(|cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("waiting\n\ntest"));
         assert_eq!(ui.fake().prompts("s1"), sent);
     }
 }
