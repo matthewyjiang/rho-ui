@@ -276,21 +276,27 @@ fn a_leads_draft_reads_for_no_project() {
         app.draft()
             .is_some_and(|draft| draft.read(cx).session_key().is_some())
     });
+    ui.wait_for_daemon("the draft's hooks", |fake| {
+        fake.configured_reads()
+            .iter()
+            .any(|read| read.list == ConfiguredList::Hooks)
+    });
+    let before = ui.fake().configured_reads().len();
     open_settings(&mut ui);
     open_settings_page(&mut ui, "MCP & hooks");
     ui.wait_until("the MCP servers", |window, _, _| {
         is_visible(window, "mcp-config-review/lint")
     });
-    let workspaces: Vec<_> = ui
-        .fake()
-        .configured_reads()
-        .into_iter()
-        .map(|read| read.workspace)
-        .collect();
-    assert_eq!(
-        workspaces,
-        [None, None, None],
-        "the draft's hooks, then the page"
+    let reads = ui.fake().configured_reads();
+    for list in [ConfiguredList::Mcp, ConfiguredList::Hooks] {
+        assert!(
+            reads[before..].iter().any(|read| read.list == list),
+            "{reads:?}"
+        );
+    }
+    assert!(
+        reads.iter().all(|read| read.workspace.is_none()),
+        "{reads:?}"
     );
 }
 
