@@ -739,6 +739,22 @@ def test_a_phones_keyboard_types_and_corrects_in_the_agents_browser(page, daemon
 
 
 @on_a_phone
+def test_a_keyboard_leaves_the_setting_it_came_for_in_view(page):
+    page.tap("toggle-sidebar")
+    page.tap("open-settings")
+    page.tap("Rho")
+    field = lambda: page.find("Shell timeout", lambda e: "number-input" in e["path"][-1])
+    # Kit's list draws no row much further down, which then can't ask.
+    keyboard = 120
+    above = page.tab.viewport_size["height"] - keyboard
+    assert page.wait_still("the setting", field)["box"][1] > above, "the keyboard wouldn't cover it"
+    page.tab.touchscreen.tap(*middle(field()["box"]))
+    page.wait("the keyboard", page.keyboard_is_up)
+    page.cover(keyboard)
+    page.wait("the setting above the keyboard", lambda: (shown := field()) and shown["box"][3] <= above)
+
+
+@on_a_phone
 def test_a_word_an_iphone_goes_on_composing_stays_in_its_field(page, daemon):
     open_session_on_a_phone(page)
     page.tap("input-state")

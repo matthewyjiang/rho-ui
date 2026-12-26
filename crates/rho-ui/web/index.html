@@ -138,12 +138,26 @@
       // once the keyboard is gone (WebKit bug 329518). Not while zoomed in,
       // when what shows is a part of the page as well.
       const shown = globalThis.visualViewport;
+      // GPUI brings the field in use into view once per change of what shows.
+      // It reads that on every frame, but has the canvas's new size only from
+      // its ResizeObserver, which draws too. A frame between the two would fit
+      // the field to the old size, so frames wait for the one after. Delete this
+      // once `gpui_platform_web`'s `sample_viewport` reads both together.
+      let resizing = false;
+      const nextFrame = requestAnimationFrame.bind(globalThis);
+      globalThis.requestAnimationFrame = (draw) =>
+        nextFrame((now) => (resizing ? requestAnimationFrame(draw) : draw(now)));
       const fit = () => {
         const { style, clientHeight } = document.documentElement;
         const zoomed = Math.abs(shown.scale - 1) >= 0.001;
         const top = zoomed ? 0 : Math.max(shown.pageTop, 0);
         const height = zoomed ? clientHeight : Math.min(shown.height, clientHeight - top);
-        style.setProperty("--shown", height < clientHeight - 1 ? `${height}px` : "100%");
+        const size = height < clientHeight - 1 ? `${height}px` : "100%";
+        if (size !== (style.getPropertyValue("--shown") || "100%")) {
+          resizing = true;
+          nextFrame(() => setTimeout(() => { resizing = false; }));
+        }
+        style.setProperty("--shown", size);
         style.setProperty("--shown-top", `${top}px`);
       };
       if (shown) for (const changed of ["resize", "scroll"]) {
