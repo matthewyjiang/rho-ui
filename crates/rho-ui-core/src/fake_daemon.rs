@@ -1057,6 +1057,7 @@ impl FakeDaemon {
             restarted: tokio::sync::watch::Sender::new(0),
             closed: tokio::sync::watch::Sender::new(()),
             crashed: tokio::sync::watch::Sender::new(()),
+            sessions_changed: tokio::sync::watch::Sender::new(()),
         });
         let serving = Arc::clone(&service);
         runtime.spawn(async move {
@@ -1485,6 +1486,12 @@ impl FakeDaemon {
     /// page and each refusal one.
     pub fn detailed_lists(&self) -> usize {
         self.service.lock().detailed_lists
+    }
+
+    /// Tells the clients that follow the jobs that the saved sessions
+    /// changed (`rho/session/remote_changed`).
+    pub fn say_sessions_changed(&self) {
+        self.service.sessions_changed.send_replace(());
     }
 
     /// Lists `count` saved sessions a page from now on, for a test of what
