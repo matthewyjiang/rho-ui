@@ -384,7 +384,7 @@
 //! - Its triggers (`fake_daemon/triggers.rs`) are those a test puts there
 //!   ([`FakeDaemon::put_trigger`]), as the list shows them.
 //! - `rho/bot/*` keep a bot that signs in nowhere (`fake_daemon/bot.rs`),
-//!   if [`Script::bot`] is [`BotMethods::Served`].
+//!   for [`BotMethods::Served`], or a roster for [`BotMethods::Multiple`].
 //! - [`FakeDaemon::replaying`] serves sessions a real rho daemon sent, as
 //!   [`Recorder`] recorded them, in place of the sessions above, and
 //!   reports that daemon's version (`fake_daemon/recorded.rs`).
@@ -3172,6 +3172,8 @@ struct FakeSession {
     /// The machine that started it for an outside agent there
     /// ([`FakeDaemon::start_for`]).
     started_by_machine: Option<rho_protocol::MachineStarter>,
+    /// The owner of a multi-bot conversation, even after a channel rotates.
+    bot_id: Option<rho_protocol::BotId>,
     /// The channel it answers in as the bot, by its id.
     bot_channel: Option<String>,
     /// The actions clients sent on its surfaces.
@@ -3284,6 +3286,7 @@ impl FakeSession {
             parent: None,
             parent_address: None,
             started_by_machine: None,
+            bot_id: None,
             bot_channel: None,
             surface_actions: Vec::new(),
             model_handoffs: model_handoff::ModelHandoffs::default(),

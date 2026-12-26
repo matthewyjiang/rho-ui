@@ -3,10 +3,13 @@
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{App, Entity, SharedString, Window};
-use rho_ui_core::{BotChannelChange, BotPart, BotRemoval, Daemon};
+use rho_ui_core::{BotChannelChange, BotPart, BotRemoval};
 
 use crate::{
-    bot::Bots, confirm::ListedParts, failure, machines::MachineId, pull_requests::not_connected,
+    bot::{BotKey, Bots},
+    confirm::ListedParts,
+    failure,
+    pull_requests::not_connected,
     words::counted,
 };
 
@@ -26,7 +29,7 @@ pub(super) enum Part {
 /// asks before it does.
 pub(super) fn ask(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     part: Part,
     name: &str,
     window: &mut Window,
@@ -49,10 +52,11 @@ pub(super) fn ask(
         ),
     };
     let failed = format!("Couldn't {does} {name}");
-    let Some(daemon) = bots.read(cx).daemon(machine) else {
-        failure::tell(failed, not_connected(machine), window, cx);
+    let Some(daemon) = bots.read(cx).client(machine) else {
+        failure::tell(failed, not_connected(&machine.machine), window, cx);
         return;
     };
+    let revision = bots.read(cx).revision(machine);
     let title = SharedString::from(format!("{verb} {name}?"));
     let (bots, machine) = (bots.clone(), machine.clone());
     window
@@ -67,7 +71,7 @@ pub(super) fn ask(
                     confirm: verb.into(),
                 }
                 .ask(window, cx, move |window, cx| {
-                    delete(&bots, &machine, part, &daemon, failed, window, cx);
+                    delete(&bots, &machine, part, &revision, failed, window, cx);
                 }),
                 Err(error) => failure::tell(failed, error.to_string(), window, cx),
             });
@@ -75,23 +79,28 @@ pub(super) fn ask(
         .detach();
 }
 
-/// Deletes `part` of `machine`'s bot, of which `asked` said what goes. It may
-/// have connected again since, but not to another daemon.
+/// Deletes `part` of `machine`'s bot, of which `asked` said what goes. A reconnect
+/// invalidates the preview.
 fn delete(
     bots: &Entity<Bots>,
-    machine: &MachineId,
+    machine: &BotKey,
     part: Part,
-    asked: &Daemon,
+    revision: &std::rc::Weak<()>,
     failed: String,
     window: &mut Window,
     cx: &mut App,
 ) {
-    let is_asked = |daemon: &Daemon| {
-        let id = |daemon: &Daemon| Some(daemon.info().identity()?.id.clone());
-        daemon.is_same_connection(asked) || id(daemon).is_some_and(|now| id(asked) == Some(now))
-    };
-    let Some(daemon) = bots.read(cx).daemon(machine).filter(is_asked) else {
-        failure::tell(failed, not_connected(machine), window, cx);
+    let state = bots.read(cx);
+    let Some(daemon) = state
+        .client(machine)
+        .filter(|_| revision.upgrade().is_some())
+    else {
+        failure::tell(
+            failed,
+            "This bot changed. Check what will be deleted again.",
+            window,
+            cx,
+        );
         return;
     };
     if let Part::Channel(id) = part {

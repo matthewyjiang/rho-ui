@@ -29,7 +29,7 @@ use std::{
 };
 
 use crate::{
-    session_control::Whereabouts, visible::visible_line, Bot, BotFace, Child, DaemonId,
+    session_control::Whereabouts, visible::visible_line, Bot, BotFace, BotId, Child, DaemonId,
     InputRequest, JobActivity, Kind, LastTurn, MachineId, MachineStarter, Place, QueuePlace,
     RunEnd, Runtime, SessionAddress, SessionControl, SessionId, SessionKey, SessionMark,
     TurnInstant,
@@ -401,6 +401,8 @@ pub struct Row {
     /// The face of the machine's bot, on the row of its private chat, which
     /// heads the list. As of the last rebuild.
     pub bot: Option<BotFace>,
+    /// The private chat’s owner on a multi-bot machine.
+    pub bot_id: Option<BotId>,
     source: Source,
     /// What runs its turns, as its open view, the saved list or its job
     /// says; `None` when none does.
@@ -517,6 +519,7 @@ impl Row {
             kind: Kind::Session,
             in_channel: false,
             bot: None,
+            bot_id: None,
             source: Source::Session,
             runtime: None,
         }
@@ -935,8 +938,8 @@ pub struct SessionList {
     names: HashMap<DaemonId, Arc<str>>,
     /// Logical groups for moves, never part of the session rows.
     holders: HashMap<SessionKey, Row>,
-    /// Each machine's bot, as its daemon last said ([`Self::set_bot`]).
-    bots: BTreeMap<MachineId, Bot>,
+    /// Each machine's live bots ([`Self::set_bots`]).
+    bots: BTreeMap<MachineId, BTreeMap<Option<BotId>, Bot>>,
     /// The machines that haven't said yet what bot they have
     /// ([`Self::await_bots`]).
     bots_awaited: HashSet<MachineId>,
@@ -1690,10 +1693,15 @@ impl SessionList {
         let waits = |ix: usize| waiting.contains(&families.starter(ix).unwrap_or(ix));
         let mut items = Vec::with_capacity(self.drafts.len() + self.rows.len() + 2);
         // In the order of `bots`, as `merge_bots` found or made them.
-        let bots = self.bots.keys().filter_map(|machine| {
-            let of = |row: &Row| row.bot.is_some() && row.id.machine == *machine;
-            self.rows.iter().position(of)
-        });
+        let bots = self
+            .bots
+            .iter()
+            .flat_map(|(machine, roster)| {
+                roster
+                    .iter()
+                    .map(move |(id, bot)| bot::chat_key(machine, id.as_ref(), bot))
+            })
+            .filter_map(|chat| self.rows.iter().position(|row| row.id == chat));
         items.extend(
             bots.filter(|&ix| self.sift(&self.sifted(&self.rows[ix]), &named))
                 .map(Item::Session),
