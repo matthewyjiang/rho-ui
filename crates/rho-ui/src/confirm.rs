@@ -18,17 +18,17 @@ use gpui_kit::component::{
     dialog::{Dialog, DialogDescription, DialogEntrance, DialogFooter, DialogId},
     h_flex,
     scroll::ScrollableElement as _,
-    v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, Sizable as _,
-    ThemeStyled as _, WindowExt as _,
+    v_flex, window_paddings, ActiveTheme as _, FocusableExt as _, Icon, InteractiveElementExt as _,
+    Sizable as _, ThemeStyled as _, WindowExt as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, BoxShadow, Edges, FocusHandle, FontWeight, Global, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
-    Window,
+    div, rems, App, BoxShadow, Edges, Entity, FocusHandle, FontWeight, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Window,
 };
 
-use crate::{design::space, keys, view_focus::leave_field, window_fit};
+use crate::{design::space, in_view, keys, view_focus::leave_field, window_fit};
 
 /// A dialog with a list, 544 px at 100%: room for "Keeps branch
 /// rho/rho-ui-4c1be07a, with 4 commits found nowhere else" on a line.
@@ -95,6 +95,54 @@ fn keep_on_dialog(itself: FocusHandle, window: &Window, cx: &mut App) {
 )]
 pub(crate) fn holding<E: IntoElement>(dialog: Dialog, draw: impl Fn() -> E + 'static) -> Dialog {
     dialog.content(move |content, _, _| content.min_h_0().child(draw()))
+}
+
+/// Has `dialog` hold `form`, which `scroll` scrolls in a short window, to the
+/// field in use too once a phone's keyboard comes: the field asks for that,
+/// and only GPUI's lists listen. Kit's scroll area for a dialog's child
+/// doesn't, nor give out what scrolls it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "scrolls as Kit does a dialog's child, and follows the field"
+)]
+pub(crate) fn holding_form<V: Render>(
+    dialog: Dialog,
+    form: Entity<V>,
+    scroll: ScrollHandle,
+) -> Dialog {
+    dialog.content(move |mut content, _, _| {
+        let follows = scroll.clone();
+        let mut fields = v_flex()
+            .flex_none()
+            .py(in_view::RING_ROOM)
+            .on_children_prepainted(move |_, window, _| {
+                let field = window.take_autoscroll();
+                if field.is_some_and(|field| in_view::scroll_to(&follows, field)) {
+                    window.request_animation_frame();
+                }
+            })
+            .child(form.clone());
+        // The area clips, so Kit's side paddings move inside it, and the
+        // margin takes back `RING_ROOM`: a field's focus ring stays whole and
+        // the form where it was.
+        fields.style().padding.left = content.style().padding.left.take();
+        fields.style().padding.right = content.style().padding.right.take();
+        content.min_h_0().my(-in_view::RING_ROOM).child(
+            v_flex()
+                .relative()
+                .min_h_0()
+                .child(
+                    v_flex()
+                        .id("dialog-form")
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .lock_scroll_axis()
+                        .track_scroll(&scroll)
+                        .child(fields),
+                )
+                .vertical_scrollbar(&scroll),
+        )
+    })
 }
 
 /// Has `dialog`, opened over another, dim that one. GPUI Kit 1.1.0 draws a

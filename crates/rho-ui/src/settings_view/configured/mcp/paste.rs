@@ -16,7 +16,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Window,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Window,
 };
 use rho_ui_core::{paste_mcp_config, McpRuns, McpServerDraft, PasteError};
 
@@ -59,16 +59,16 @@ pub(super) fn open(target: Where, window: &mut Window, cx: &mut App) {
         }),
     });
     let initial_focus = Cell::new(true);
+    let scroll = ScrollHandle::new();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             text.focus_handle(cx).focus(window, cx);
         }
-        let content = view.clone();
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .title("Paste config")
-            .w(window.rem_size() * WIDTH_REMS)
-            .child(content)
+            .w(window.rem_size() * WIDTH_REMS);
+        crate::confirm::holding_form(dialog, view.clone(), scroll.clone())
     });
 }
 

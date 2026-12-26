@@ -21,7 +21,7 @@ use gpui_kit::component::{
 };
 use gpui_kit::{
     div, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Subscription, Task, Window,
+    ParentElement as _, Render, ScrollHandle, Styled as _, Subscription, Task, Window,
 };
 use rho_ui_core::{LoginPrompt, McpReturn};
 
@@ -168,19 +168,20 @@ pub(crate) fn open(
     let title = format!("Sign in to {identity}");
     let focus = view.read(cx).focus.clone();
     let initial_focus = Cell::new(true);
+    let scroll = ScrollHandle::new();
     crate::confirm::open_dialog(window, cx, move |dialog, window, cx| {
         if initial_focus.replace(false) {
             focus.focus(window, cx);
         }
         let (content, closing) = (view.clone(), view.downgrade());
-        dialog
+        let dialog = dialog
             .entrance(DialogEntrance::Fade)
             .title(title.clone())
             .w(window.rem_size() * WIDTH_REMS)
             .on_close(move |_, _, cx| {
                 let _ = closing.update(cx, McpSignIn::cancel);
-            })
-            .child(content)
+            });
+        crate::confirm::holding_form(dialog, content, scroll.clone())
     });
     // Subscribed first, so a sign-in refused at once still closes it.
     let back = match cx.try_global::<ReturnPage>() {
