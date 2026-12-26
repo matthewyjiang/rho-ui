@@ -4,7 +4,7 @@ title: Rho versions
 
 Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
-For Rho 3.1 to 3.15, see [Older Rho versions](./versions-older).
+[Older Rho versions (3.1–3.15)](./versions-older).
 
 | Rho | What it adds in Rho UI |
 | --- | --- |
