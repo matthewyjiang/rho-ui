@@ -29,7 +29,7 @@ pub(super) fn follows(ui: &mut Harness) -> bool {
     ui.cx.update(|cx| scroller.read(cx).is_following_tail())
 }
 
-pub(super) fn wheel(ui: &mut Harness, up: Pixels) {
+fn wheel(ui: &mut Harness, up: Pixels) {
     ui.act(|window, cx| {
         let position = window.find("transcript").bounds().center();
         let turn = ScrollEvent {

@@ -94,7 +94,7 @@ fn a_running_turn_is_followed_on_only_with_its_end_in_view() {
         let lines = "A line of the reply.\n\n".repeat(lines);
         ui.fake().stream(&id, Reply(&lines));
         ui.wait_for_session("the reply", |session| {
-            matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().ends_with(lines.trim_end()))
+            matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().contains(&lines))
         });
         ui.settle();
     };
