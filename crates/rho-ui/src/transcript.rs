@@ -1382,6 +1382,9 @@ impl Transcript {
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
+        // A tail replay can finish a post before the attach response arrives.
+        self.sending.clear();
+        self.arrivals.clear();
         match &mut self.followed_again {
             Some(attach) => *attach = (elapsed, now),
             None => self.clock.attached(elapsed, now),
