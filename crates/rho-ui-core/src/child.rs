@@ -187,12 +187,16 @@ impl Child {
         let agent = self.agent.as_deref()?;
         match self.role {
             ChildRole::Delegated => Some(agent),
-            ChildRole::Started => {
-                let plain = [Runtime::Rho, runtime.unwrap_or_default()];
-                (!plain.map(Runtime::session_agent).contains(&agent)).then_some(agent)
-            }
+            ChildRole::Started => runs_its_own_agent(agent, runtime).then_some(agent),
         }
     }
+}
+
+/// Whether a session on `runtime` that runs as `agent` runs neither rho's
+/// default agent nor its runtime's own.
+pub(crate) fn runs_its_own_agent(agent: &str, runtime: Option<Runtime>) -> bool {
+    let plain = [Runtime::Rho, runtime.unwrap_or_default()];
+    !plain.map(Runtime::session_agent).contains(&agent)
 }
 
 #[cfg(test)]

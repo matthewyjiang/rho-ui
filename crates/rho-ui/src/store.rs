@@ -178,6 +178,8 @@ pub(crate) enum Key {
     /// [`crate::sidebar::SidebarLayout`].
     SidebarWidth,
     /// `open` or `folded`; see [`crate::sidebar::SectionFolds`].
+    RoutinesFold,
+    /// `open` or `folded`; see [`crate::sidebar::SectionFolds`].
     LeadsFold,
     /// `open` or `folded`; see [`crate::sidebar::SectionFolds`].
     SessionsFold,
@@ -235,6 +237,7 @@ impl Key {
             Key::LostInUpdate => "lost-in-update",
             Key::SidebarLayout => "sidebar-layout",
             Key::SidebarWidth => "sidebar-width",
+            Key::RoutinesFold => "routines-fold",
             Key::LeadsFold => "leads-fold",
             Key::SessionsFold => "sessions-fold",
             Key::RightPanel => "right-panel",

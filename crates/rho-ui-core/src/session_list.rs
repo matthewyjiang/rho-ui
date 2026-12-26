@@ -395,6 +395,10 @@ pub struct Row {
     /// names only a started session's agent; one none of them says is
     /// taken for a plain session until one does.
     pub kind: Kind,
+    /// The agent it runs as, by id, as the saved list says.
+    agent: Option<String>,
+    /// As of the last rebuild.
+    role: Role,
     /// It answers in a Discord channel as the machine's bot. As of the last
     /// rebuild.
     pub in_channel: bool,
@@ -428,6 +432,16 @@ pub struct Row {
     /// MCP server token it called with. Such a row is no session: [`SessionList::rows`] and
     /// [`SessionList::row`] pass it by, and nothing of it reaches a daemon.
     holder: Option<Arc<str>>,
+}
+
+/// Whether a row's session leads a routine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Role {
+    Plain,
+    /// It is a main session that has a trigger, and runs an agent made for
+    /// it. The trigger alone doesn't say so, as any lead or session may add
+    /// one for a while.
+    Routine,
 }
 
 /// What a row was made of.
@@ -517,6 +531,8 @@ impl Row {
             family: Family::Top(FamilyMarks::default()),
             apart: None,
             kind: Kind::Session,
+            agent: None,
+            role: Role::Plain,
             in_channel: false,
             bot: None,
             bot_id: None,
@@ -572,6 +588,20 @@ impl Row {
         let alone = self.lists_by_itself() && matches!(self.family, Family::Top(_));
         let parent = self.parent.as_ref().filter(|_| !alone)?;
         parent.child.is_delegated().then_some(&parent.id)
+    }
+
+    /// Whether it leads the sessions under it: a [`Kind::Lead`], or a
+    /// session that leads a routine. It reads their results itself.
+    fn is_leading(&self) -> bool {
+        self.kind == Kind::Lead || self.role == Role::Routine
+    }
+
+    /// Whether it runs an agent of the user's or a plugin's, which isn't
+    /// rho's lead.
+    fn runs_a_routines_agent(&self) -> bool {
+        (self.agent.as_deref()).is_some_and(|agent| {
+            Kind::of(agent) != Kind::Lead && crate::child::runs_its_own_agent(agent, self.runtime)
+        })
     }
 
     /// Whether it is a subagent.
@@ -820,22 +850,26 @@ impl From<Shelf> for Part {
 }
 
 /// A part of the active shelf with a header of its own while there are
-/// active leads. Without any, the sessions have no header, and always show.
+/// active routines or leads. Without any, the sessions have no header, and
+/// always show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Section {
-    /// The active leads, which come first.
+    /// The active sessions that lead a routine, which come first.
+    Routines,
+    /// The active leads.
     Leads,
     /// The other active sessions.
     Sessions,
 }
 
 impl Section {
-    /// Both, in the list's order.
-    pub const ALL: [Self; 2] = [Self::Leads, Self::Sessions];
+    /// All of them, in the list's order.
+    pub const ALL: [Self; 3] = [Self::Routines, Self::Leads, Self::Sessions];
 
     /// What its header calls it.
     pub fn label(self) -> &'static str {
         match self {
+            Section::Routines => "Routines",
             Section::Leads => "Leads",
             Section::Sessions => "Sessions",
         }
@@ -904,9 +938,12 @@ pub struct SessionList {
     open: [bool; 4],
     /// The sections the user folded under their headers.
     folded: HashSet<Section>,
-    /// The active leads under their header, by row, drawn or folded, as of
-    /// the last rebuild.
+    /// The active leads and those of routines, by row, drawn or folded, as
+    /// of the last rebuild.
     leads: Vec<usize>,
+    /// The sessions that have a trigger, paused or not: see
+    /// [`Self::set_triggered`].
+    triggered: HashSet<SessionKey>,
     /// See [`Self::lead_left_out`]; the lead by row.
     left_out: HashMap<SessionKey, usize>,
     /// How many times each part's Show more was pressed since it opened.
@@ -1037,6 +1074,7 @@ impl SessionList {
                 placeholder: live.map_or(UNTITLED, |live| live.placeholder),
                 activity: self.activity(&session.id),
                 parent,
+                agent: session.agent,
                 cwd: session.cwd,
                 workspace: session.workspace,
                 // An open session's own word is the newer.
@@ -1272,6 +1310,19 @@ impl SessionList {
         turns: HashMap<SessionKey, LastTurn>,
     ) -> bool {
         self.seen.set(machine, turns)
+    }
+
+    /// Replaces the sessions of `machine` that have a trigger: one runs in
+    /// them, or they added it. A connection's end leaves them as they were,
+    /// so that no row moves for it. Returns whether they changed; the list
+    /// needs a rebuild after one.
+    pub fn set_triggered(&mut self, machine: &MachineId, sessions: HashSet<SessionKey>) -> bool {
+        let last: HashSet<_> = (self.triggered)
+            .extract_if(|id| id.machine == *machine)
+            .collect();
+        let changed = last != sessions;
+        self.triggered.extend(sessions);
+        changed
     }
 
     /// Notes the sessions that answer in a Discord channel as a machine's
@@ -1576,6 +1627,7 @@ impl SessionList {
         self.daemons.retain(|_, known| known != machine);
         self.seen.remove_machine(machine);
         self.bot_channels.retain(|id, _| id.machine != *machine);
+        self.triggered.retain(|id| id.machine != *machine);
         self.bots.remove(machine);
         self.rows.retain(|row| row.id.machine != *machine);
         self.listed.remove(machine);
@@ -1616,8 +1668,8 @@ impl SessionList {
         self.folded.contains(&section)
     }
 
-    /// The active leads under their header as of the last rebuild, folded
-    /// or not.
+    /// The active leads and those of routines as of the last rebuild,
+    /// folded or not.
     pub fn leads(&self) -> impl Iterator<Item = &Row> {
         self.leads.iter().map(|&ix| &self.rows[ix])
     }
@@ -1668,8 +1720,8 @@ impl SessionList {
     /// project folders, for the filter: a session matches by any project
     /// it works in. `watching` holds the sessions whose agent watches a
     /// pull request. A busy session is always active.
-    /// Each machine's bot comes first ([`bot`]), then the active leads, then
-    /// the other active sessions; in each, pinned sessions first, the latest
+    /// Each machine's bot comes first ([`bot`]), then the active sessions by
+    /// [`Section`]; in each, pinned sessions first, the latest
     /// pinned first, then the rest by `Attention`, newest first within each;
     /// a lead by its own, and by what under it wants the person ([`FamilyMarks`]). An open shelf
     /// shows its newest sessions up to its limit, then a Show more. A
@@ -1850,34 +1902,41 @@ impl SessionList {
             .collect()
     }
 
-    /// Pushes the active rows in rank order, the leads and then the others,
-    /// each section under its header when there are leads. A folded section
-    /// keeps the row whose family is on screen. Returns how many the others
-    /// are, folded or not: the active shelf counts only them.
+    /// Pushes the active rows in rank order, those that lead a routine, the
+    /// leads and then the others, each section under its header when there
+    /// are any of the first two. A folded section keeps the row whose family
+    /// is on screen. Returns how many the others are, folded or not: the
+    /// active shelf counts only them.
     fn push_active(
         &mut self,
         items: &mut Vec<Item>,
         families: &Families,
         shown: Vec<(usize, Rank)>,
     ) -> usize {
+        let (routines, shown): (Vec<_>, Vec<_>) =
+            (shown.into_iter()).partition(|&(ix, _)| self.rows[ix].role == Role::Routine);
         let (leads, sessions): (Vec<_>, Vec<_>) = shown.into_iter().partition(|&(ix, _)| {
             self.rows[ix].kind == Kind::Lead && matches!(self.rows[ix].family, Family::Top(_))
         });
         self.lead_trees.clear();
-        self.leads = leads.iter().map(|&(ix, _)| ix).collect();
+        self.leads = routines.iter().chain(&leads).map(|&(ix, _)| ix).collect();
         self.left_out.clear();
         if !self.query.is_empty() {
             for &(ix, _) in &sessions {
                 let top = families
                     .starter(ix)
-                    .filter(|top| self.rows[*top].kind == Kind::Lead && !self.leads.contains(top));
+                    .filter(|top| self.rows[*top].is_leading() && !self.leads.contains(top));
                 if let Some(top) = top {
                     self.left_out.insert(self.rows[ix].id.clone(), top);
                 }
             }
         }
-        let headed = !leads.is_empty();
-        for (section, rows) in [(Section::Leads, &leads), (Section::Sessions, &sessions)] {
+        let headed = !self.leads.is_empty();
+        for (section, rows) in [
+            (Section::Routines, &routines),
+            (Section::Leads, &leads),
+            (Section::Sessions, &sessions),
+        ] {
             let line = self.section_line(section, rows);
             if headed && !rows.is_empty() {
                 items.push(Item::Section(line));
@@ -1893,7 +1952,7 @@ impl SessionList {
                         let tree = self.tree_of(families, ix);
                         self.lead_trees.insert(ix, tree);
                     }
-                    Section::Sessions => items.push(Item::Session(ix)),
+                    Section::Routines | Section::Sessions => items.push(Item::Session(ix)),
                 }
             }
         }
@@ -1938,6 +1997,12 @@ impl SessionList {
         for (ix, row) in self.rows.iter_mut().enumerate() {
             row.watching = watching.contains(&row.id);
             row.apart = None;
+            let main = families.starter(ix).is_none();
+            row.role = if main && self.triggered.contains(&row.id) && row.runs_a_routines_agent() {
+                Role::Routine
+            } else {
+                Role::Plain
+            };
             if row.in_channel {
                 // Its turns end in Discord, not for the person.
                 row.last_turn = LastTurn::default();
@@ -3534,6 +3599,73 @@ mod tests {
         list.set_filter(filter);
         rebuild(&mut list, 10);
         assert_eq!(shown(&list), ["away"]);
+    }
+
+    /// A session leads a routine only if it has a trigger, runs an agent made
+    /// for it and is under no other: a lead or a worker may add a trigger for
+    /// a while, and stays where it was. As a lead's, its row isn't moved by
+    /// its own work, by what ends under it, or by its machine going away.
+    #[test]
+    fn a_routines_lead_stands_apart_by_its_trigger_and_its_agent() {
+        let runs = |text: &str, agent: &str, updated| SavedSession {
+            agent: Some(agent.to_owned()),
+            kind: Kind::of(agent),
+            ..saved(text, Some(text), updated)
+        };
+        let under = |parent: &str, session: SavedSession| SavedSession {
+            parent: Some(id(parent)),
+            ..session
+        };
+        let mut list = SessionList::default();
+        let sessions = vec![
+            runs("plain", "default", 9),
+            runs("claude", "claude-cli", 8),
+            runs("lead", "lead", 7),
+            under("lead", runs("worker", "pr-worker", 6)),
+            runs("untimed", "inbox-lead", 5),
+            runs("news", "news-lead", 4),
+            runs("mail", "inbox-lead", 3),
+            under("mail", runs("letter", "inbox-agent", 2)),
+        ];
+        let sessions = sessions.into_iter().map(|session| SavedSession {
+            runtime: (session.id == id("claude")).then_some(Runtime::ClaudeCode),
+            ..session
+        });
+        list.set_saved(&here(), sessions.collect());
+        let with_trigger = |names: &[&str]| names.iter().map(|name| id(name)).collect();
+        let all = [
+            "plain", "claude", "lead", "worker", "news", "mail", "letter",
+        ];
+        assert!(list.set_triggered(&here(), with_trigger(&all)));
+        assert!(!list.set_triggered(&here(), with_trigger(&all)));
+        let sections = "[Routines] news mail [Leads] lead [Sessions] plain claude untimed";
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list).join(" "), sections);
+        list.set_query("letter");
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["letter"], "under another");
+        list.set_query("");
+        rebuild(&mut list, 10);
+
+        let work = |name| job(name, JobActivity::Working, Some(60));
+        list.set_jobs(&here(), vec![work("letter")], TurnInstant::now(), 10);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list).join(" "), sections, "an item at work");
+        list.set_jobs(&here(), Vec::new(), TurnInstant::now(), 10);
+        list.set_last_turns(&here(), ended(&["letter"]));
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list).join(" "), sections, "it ended");
+        list.set_jobs(&here(), vec![work("mail")], TurnInstant::now(), 10);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list).join(" "), sections, "a lead at work");
+        list.jobs_lost(&here(), TurnInstant::now(), 10);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list).join(" "), sections, "its machine is gone");
+
+        list.set_triggered(&here(), with_trigger(&["lead"]));
+        rebuild(&mut list, 10);
+        let shown = shown(&list).join(" ");
+        assert!(!shown.contains("Routines"), "{shown}");
     }
 
     /// A subagent's session a client prompted is under the session that ran

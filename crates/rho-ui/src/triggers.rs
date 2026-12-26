@@ -7,7 +7,7 @@
 mod menu;
 mod words;
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{Daemon, DaemonError, ListedTrigger, TriggerRunAnswer, TriggerTarget};
@@ -101,6 +101,25 @@ impl Triggers {
         listed.filter(|listed| match &listed.trigger.target {
             TriggerTarget::Session { session: to } => to.as_str() == session.id.as_str(),
             _ => false,
+        })
+    }
+
+    /// The sessions that added each machine's triggers or that these run in,
+    /// for the machines whose triggers are known.
+    pub(crate) fn sessions(&self) -> impl Iterator<Item = (&MachineId, HashSet<SessionKey>)> {
+        self.machines.iter().filter_map(|entry| {
+            let Listing::Listed(triggers) = &entry.listing else {
+                return None;
+            };
+            let sessions = triggers.iter().flat_map(|listed| {
+                let runs_in = match &listed.trigger.target {
+                    TriggerTarget::Session { session } => Some(session),
+                    _ => None,
+                };
+                runs_in.into_iter().chain(&listed.added_by)
+            });
+            let keys = sessions.map(|id| SessionKey::new(entry.id.clone(), id.as_str().into()));
+            Some((&entry.id, keys.collect()))
         })
     }
 

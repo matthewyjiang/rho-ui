@@ -783,6 +783,7 @@ impl RhoApp {
         let unsaved_files =
             cx.new(|cx| UnsavedFiles::load(own.clone(), &workspaces, &app_update, cx));
         let bots = cx.new(|_| Bots::new(db.clone()));
+        let triggers = cx.new(|_| Triggers::default());
         let sidebar = cx.new(|cx| {
             let models = SidebarModels {
                 workspaces: workspaces.clone(),
@@ -792,6 +793,7 @@ impl RhoApp {
                 projects: projects.clone(),
                 prs: prs.clone(),
                 bots: bots.clone(),
+                triggers: triggers.clone(),
                 unsaved_files: unsaved_files.clone(),
             };
             SidebarView::new(models, sidebar, window, cx)
@@ -810,9 +812,7 @@ impl RhoApp {
             let (prs, sidebar) = (prs.clone(), sidebar.clone());
             RightPanel::new(spaces, unsaved, prs, sidebar, rho_settings.clone(), cx)
         });
-        let panel_subscription = cx.observe_in(&panel, window, |this, _, window, cx| {
-            this.resume_side_chat(window, cx);
-        });
+        let panel_subscription = Self::follow_panel(&panel, window, cx);
         let page = (launch.tab.clone()).map(|tab| page::Page::new(tab, app_update.clone()));
         let mut app = Self {
             launch,
@@ -826,7 +826,7 @@ impl RhoApp {
             told_unsaved: None,
             auths,
             worktrees: cx.new(|_| Worktrees::default()),
-            triggers: cx.new(|_| Triggers::default()),
+            triggers,
             bots,
             opening_bot: None,
             configured: cx.new(|_| Configured::default()),
@@ -911,6 +911,17 @@ impl RhoApp {
         if !self.reopen_draft(window, cx) {
             self.restore = restore::Pending::load(self, window, cx);
         }
+    }
+
+    /// Resumes the side chat the right panel shows.
+    fn follow_panel(
+        panel: &Entity<RightPanel>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Subscription {
+        cx.observe_in(panel, window, |this, _, window, cx| {
+            this.resume_side_chat(window, cx);
+        })
     }
 
     /// Connects to a machine whose rho was installed or updated.
