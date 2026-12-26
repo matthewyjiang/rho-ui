@@ -2,7 +2,8 @@
 //! [`crate::bot`]), how it stands, and the channels it answers in, each
 //! with what every account may do there and the folders the bot may read
 //! for it. A click on a channel's name opens the session that answers
-//! there. The daemon pushes every change, so there is nothing to refresh.
+//! there. The daemon pushes every change but a channel's lead, which is read
+//! again as its channel changes ([`Bots::follow_leads`]).
 
 mod add;
 mod channel;
@@ -59,7 +60,8 @@ pub(crate) type OpenBot = Rc<dyn Fn(&BotKey, Option<&str>, &mut Window, &mut App
 /// What the page reads.
 pub(super) struct BotFields {
     bots: Entity<Bots>,
-    /// The listed sessions: the leads whose folders the bot may read.
+    /// The listed sessions: the leads whose notes the bot may read, or that
+    /// may get its work.
     sidebar: Entity<SidebarView>,
     /// The machines' home folders.
     workspaces: Entity<Workspaces>,

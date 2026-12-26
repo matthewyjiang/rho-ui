@@ -42,7 +42,7 @@ use crate::{
 /// How wide the level's column is: "Can start work" and its caret.
 const LEVEL_WIDTH: Rems = rems(9.);
 
-/// How wide the names of the two parts are beside them.
+/// How wide the names of the parts are beside them.
 const PART_WIDTH: Rems = rems(5.5);
 
 /// The levels an account can be given, with what each lets it do.
