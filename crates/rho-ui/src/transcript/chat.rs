@@ -673,7 +673,9 @@ impl Transcript {
         let bubble = Bubble::new()
             .with_variant(BubbleVariant::Outline)
             .child(body);
-        Message::new().content(MessageContent::new().bubble(bubble))
+        // Size the bubble across first. In a column its height can be set
+        // before it shrinks to the longest line, making the reply wrap again.
+        Message::new().content(MessageContent::new().flex_row().bubble(bubble))
     }
 
     /// Under the last row of `turn`: that it failed, stopped or sent nothing.
