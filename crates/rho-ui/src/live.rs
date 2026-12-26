@@ -31,7 +31,7 @@ use rho_ui_core::{
 };
 use web_time::Instant;
 
-use crate::bot_face::{self, face};
+use crate::bot_face::{self, Look};
 use crate::design::{self, space, tabular};
 use crate::session_view::SessionView;
 use crate::transcript::Foot;
@@ -492,6 +492,15 @@ fn delay_text(delay: Delay) -> String {
 }
 
 fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
+    /// One rise and fall of the face and each dot's pulse.
+    const CYCLE: Duration = Duration::from_millis(1200);
+    /// Dot diameter in rems. The face rises by one radius.
+    const DOT: f32 = 0.375;
+    /// Fractions of the cycle behind the face, left to right.
+    const PHASES: [f32; 3] = [0., 0.15, 0.3];
+    /// Keep all three dots visible even at the bottom of the pulse.
+    const DIM: f32 = 0.35;
+
     let color = cx.theme().muted_foreground;
     let line = h_flex()
         .id("live-line")
@@ -502,12 +511,17 @@ fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
         .gap(space::SIBLING);
     let still = cx.reduce_motion();
     let draw = move |line: gpui_kit::Div, phase: f32| {
-        let pulse = |offset: f32| (1. - ((phase - offset) * std::f32::consts::TAU).cos()) / 2.;
+        let look = if bot.typing {
+            Look::TYPING
+        } else {
+            Look::working(phase)
+        };
+        let pulse = |offset: f32| (1. - ((phase * 3. - offset) * std::f32::consts::TAU).cos()) / 2.;
         line.child(
             div()
                 .relative()
-                .top(rems(-0.1875 * pulse(0.)))
-                .child(face(bot.face, bot_face::BESIDE)),
+                .top(rems(-DOT / 2. * pulse(0.)))
+                .child(bot_face::active(bot.face, look)),
         )
         .when(bot.typing, |line| {
             line.child(
@@ -515,17 +529,13 @@ fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
                     .id("bot-typing")
                     .test_support()
                     .gap(space::PART)
-                    .children([0., 0.15, 0.3].map(|offset| {
+                    .children(PHASES.map(|offset| {
                         let lit = if still {
                             1.
                         } else {
-                            0.35 + 0.65 * pulse(offset)
+                            DIM + (1. - DIM) * pulse(offset)
                         };
-                        div()
-                            .size(rems(0.375))
-                            .rounded_full()
-                            .bg(color)
-                            .opacity(lit)
+                        div().size(rems(DOT)).rounded_full().bg(color).opacity(lit)
                     })),
             )
         })
@@ -535,15 +545,11 @@ fn bot_line(bot: BotActivity, cx: &App) -> AnyElement {
             .child(draw(h_flex().gap(space::SIBLING), 0.))
             .into_any_element();
     }
-    line.child(
-        h_flex().gap(space::SIBLING).with_animation(
-            "bot-working",
-            Animation::new(Duration::from_millis(1200))
-                .repeat()
-                .with_max_fps(30.),
-            draw,
-        ),
-    )
+    line.child(h_flex().gap(space::SIBLING).with_animation(
+        "bot-working",
+        Animation::new(CYCLE * 3).repeat().with_max_fps(30.),
+        draw,
+    ))
     .into_any_element()
 }
 

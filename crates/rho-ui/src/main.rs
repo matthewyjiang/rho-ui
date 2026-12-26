@@ -592,6 +592,9 @@ impl AssetSource for Assets {
         {
             return Ok(Some(Cow::Borrowed(bundled)));
         }
+        if let Some(body) = bot_face::body(path) {
+            return Ok(Some(Cow::Owned(body)));
+        }
         match ExtraIcons.load(path)? {
             Some(icon) => Ok(Some(icon)),
             None => KitIcons.load(path),

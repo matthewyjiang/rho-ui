@@ -690,6 +690,8 @@ fn the_private_chat_shows_only_what_was_said() {
     });
 }
 
+/// Dots end with the post, not the turn. Only a new live delivery moves,
+/// never an update to an old reply or one restored from history.
 #[test]
 fn bot_activity() {
     use rho_ui_core::ToolStatus as Status;
