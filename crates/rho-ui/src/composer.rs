@@ -1246,6 +1246,11 @@ const LABELED_LEAST: Rems = Rems(403. / 16.);
 /// the controls: some ten letters.
 const LEAST_TEXT: Rems = Rems(8.);
 
+/// What the context ring and the model keep of a row without a text box
+/// before they take one of their own: a finger's ring, the model's mark and
+/// caret, and a few letters of its name.
+const LEAST_SETTINGS: Rems = Rems(8.);
+
 /// How quotes and attachments show.
 #[derive(Clone, Copy, Debug)]
 enum Added {
@@ -1429,9 +1434,10 @@ impl Composer {
             .on_click(move |_, window, cx| on_send(window, cx))
     }
 
-    /// The parts of a returned message that still apply without a text box.
+    /// The session settings, and the parts of a returned message that still
+    /// apply without a text box.
     pub(crate) fn read_only(
-        &self,
+        mut self,
         actions: Div,
         request: crate::input_card::Shape,
         window: &Window,
@@ -1443,6 +1449,17 @@ impl Composer {
         if matches!(request, crate::input_card::Shape::Alone) {
             return actions.into_any_element();
         }
+        // Clipped as in the footer, so what has no room never lies under Stop.
+        let settings = h_flex()
+            .flex_1()
+            .min_w(LEAST_SETTINGS)
+            .overflow_hidden()
+            .p(FOCUS_RING)
+            .m(-FOCUS_RING)
+            .justify_end()
+            .gap(space::PART)
+            .children(self.usage.take())
+            .children(self.trailing.take());
         let state = self.state.read(cx);
         let text = state.input.read(cx).value();
         let draft = SharedString::from(with_quotes(
@@ -1502,7 +1519,8 @@ impl Composer {
                                 .label("Copy text")
                                 .value(draft),
                         )
-                    }),
+                    })
+                    .child(settings),
             )
             .into_any_element()
     }

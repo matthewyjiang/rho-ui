@@ -70,8 +70,8 @@ pub(crate) struct Chat {
 /// What a row of a chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChatRow {
-    /// Said in it, by whomever, a surface to use, or how what the bot asked
-    /// for ended.
+    /// Said in it, by whomever, a surface to use, how what the bot asked for
+    /// ended, or a handoff to another model.
     Said,
     /// What the bot wrote last in a turn that sent nothing: it shows in
     /// place of a message.
@@ -265,7 +265,8 @@ impl Transcript {
             Entry::User(message) if message.origin().is_some() && message.asked().is_none() => {
                 ChatRow::Detail
             }
-            Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
+            // A handoff may take a while, and offers Retry if it fails.
+            Entry::User(_) | Entry::Surface(_) | Entry::Handoff(_) => ChatRow::Said,
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
@@ -678,7 +679,17 @@ impl Transcript {
         Message::new().content(MessageContent::new().flex_row().bubble(bubble))
     }
 
-    /// Under the last row of `turn`: that it failed, stopped or sent nothing.
+    /// The row of `turn` that how it ended stands under: its last, but for a
+    /// handoff after it, which that would seem to be about.
+    pub(super) fn ending_row(&self, turn: usize, entries: &[Entry]) -> Option<usize> {
+        let rows = self.timeline.rows();
+        self.timeline.turn_rows(turn).rev().find(
+            |&row| !matches!(rows[row], Row::Message(ix) if matches!(entries[ix], Entry::Handoff(_))),
+        )
+    }
+
+    /// Under [`Self::ending_row`] of `turn`: that it failed, stopped or sent
+    /// nothing.
     pub(super) fn render_ending(
         &self,
         turn: usize,

@@ -11,7 +11,7 @@ use rho_ui_core::{
 use super::{active_key, confirm_switch, is_usable, is_visible, label_of, replied, Harness};
 
 /// The index and state of every handoff in `session`, oldest first.
-fn handoffs(session: &Session) -> Vec<(usize, HandoffState)> {
+pub(super) fn handoffs(session: &Session) -> Vec<(usize, HandoffState)> {
     let entries = session.entries().iter().enumerate();
     entries
         .filter_map(|(ix, entry)| match entry {
@@ -27,7 +27,7 @@ fn id(text: String) -> &'static str {
 }
 
 /// Whether `session` runs on fake model `model`.
-fn runs_on(session: &Session, model: &str) -> bool {
+pub(super) fn runs_on(session: &Session, model: &str) -> bool {
     session
         .options()
         .is_some_and(|options| options.model().current() == &ModelRef::new("fake", model))
@@ -35,7 +35,7 @@ fn runs_on(session: &Session, model: &str) -> bool {
 
 /// Switches the active session, which has a reply, to fake model `model`
 /// from the composer's model list.
-fn pick(ui: &mut Harness, model: &'static str) {
+pub(super) fn pick(ui: &mut Harness, model: &'static str) {
     ui.click("config-panel");
     ui.click(id(format!("model-fake/{model}")));
     confirm_switch(ui);

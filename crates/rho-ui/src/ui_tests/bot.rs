@@ -3,15 +3,15 @@
 
 use rho_ui_core::{
     fake_daemon::{
-        BotMethods, Delivered, MeshMethods, Pose, StreamPart, CARDS, REFUSED_BOT_TOKEN,
-        WORK_STARTED,
+        BotMethods, Delivered, MeshMethods, NextHandoff, Pose, StreamPart, CARDS,
+        REFUSED_BOT_TOKEN, WORK_STARTED,
     },
     Asked, Bot, BotAccount, BotChannel, BotDiscord, BotFace, BotFolder, BotLevel, BotServer,
-    DiscordMessage, Origin,
+    DiscordMessage, HandoffState, Origin,
 };
 use serde_json::json;
 
-use super::{history::tap, main_sessions::told, *};
+use super::{handoff, history::tap, main_sessions::told, *};
 use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
@@ -435,6 +435,101 @@ fn a_channel_opens_in_discord_instead_of_sending_to_the_bot() {
         fake.prompts(chat.as_str()) == 1
     });
     assert_eq!(ui.fake().prompts(channel.as_str()), 0);
+}
+
+/// The owner moves a channel off a model that can't answer: the session's
+/// own controls are there without the message box, and the handoff shows,
+/// also with details hidden, until it is done or offers Retry. Nothing
+/// typed there is sent. One that is over has no model to pick.
+#[test]
+fn a_channels_model_changes_without_a_message_box() {
+    let mut ui = open_bot("bot-channel-model", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_until("the bot's session", |window, _, _| {
+        window.try_find("settings-view").is_none() && is_visible(window, "title-bot")
+    });
+    let id = ui.session().id().clone();
+    let asked = [Delivered::Message(
+        from_discord("alex", &[("alex", "is it merged?", false)]),
+        "[Rho] Account 1 wrote:",
+    )];
+    ui.fake().deliver_messages(&id, &asked, "Yes.");
+    ui.wait_for_session("the reply", |session| {
+        !session.state().is_busy() && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    for (page, name) in [((390., 844.), "phone"), ((1200., 800.), "desktop")] {
+        scale_window(&mut ui, 100, page);
+        shots(&mut ui, name);
+        for control in ["open-in-discord", "composer-usage", "config-panel"] {
+            assert!(is_whole(&mut ui, control), "{control} on {name}");
+        }
+        ui.act(|window, _| {
+            for gone in ["composer", "composer-send", "config-mode"] {
+                assert!(window.try_find(gone).is_none(), "{gone} on {name}");
+            }
+        });
+    }
+
+    ui.fake().hand_off_model_changes(&id);
+    ui.fake().script_handoff(&id, NextHandoff::Holds);
+    handoff::pick(&mut ui, "large");
+    ui.wait_for_session("the handoff to run", |session| {
+        matches!(handoff::handoffs(session)[..], [(_, HandoffState::Running)])
+    });
+    let notice = |ui: &mut Harness| {
+        let (ix, _) = *handoff::handoffs(&ui.session()).last().expect("a handoff");
+        SharedString::from(format!("handoff-{ix}"))
+    };
+    let running = notice(&mut ui);
+    ui.wait_until("that it hands off", |window, _, _| {
+        is_visible(window, running.clone())
+    });
+    shots(&mut ui, "handing-off");
+    let ended = ui.bounds_of("ending-0");
+    ui.act(|window, _| {
+        let handoff = window.find(running.clone()).bounds();
+        assert!(ended.bottom() <= handoff.top(), "the turn ended before it");
+    });
+    ui.fake().finish_handoff(&id);
+    ui.wait_for_session("the new model", |session| {
+        handoff::runs_on(session, "large")
+    });
+
+    ui.fake().deliver_messages(&id, &asked, "Still yes.");
+    ui.wait_for_session("another reply", |session| {
+        !session.state().is_busy() && matches!(session.entries().last(), Some(Entry::Agent(_)))
+    });
+    let fails = NextHandoff::Fails("out of quota".to_owned());
+    ui.fake().script_handoff(&id, fails);
+    handoff::pick(&mut ui, "huge");
+    ui.wait_for_session("the handoff to fail", |session| {
+        matches!(
+            handoff::handoffs(session).last(),
+            Some((_, HandoffState::Failed(_)))
+        )
+    });
+    let retry = SharedString::from(format!("{}-retry", notice(&mut ui)));
+    ui.wait_until("Retry", |window, _, _| is_usable(window, retry.clone()));
+    shots(&mut ui, "failed");
+    ui.act(|window, cx| window.click(retry.clone(), cx));
+    ui.wait_for_session("the retried handoff", |session| {
+        handoff::runs_on(session, "huge")
+    });
+
+    ui.send("test");
+    ui.settle();
+    assert_eq!(ui.fake().prompts(id.as_str()), 0);
+
+    edit(ui.fake(), |bot| bot.channels[0].server.id.clear());
+    ui.wait_until("no link, and its model", |window, _, _| {
+        window.try_find("open-in-discord").is_none() && is_usable(window, "config-panel")
+    });
+    edit(ui.fake(), |bot| bot.channels[0].session = None);
+    ui.wait_until("it is over", |window, _, _| {
+        is_visible(window, "channel-over") && !is_usable(window, "config-panel")
+    });
+    shots(&mut ui, "over");
 }
 
 /// Rho can identify the channel after someone started a message, even
