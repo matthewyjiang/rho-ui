@@ -521,7 +521,8 @@ pub(crate) struct Transcript {
     retry: Option<(usize, ModelRef)>,
     /// How a bot's session looks; none for any other.
     chat: Option<Chat>,
-    typing: Vec<String>,
+    /// Live posts still sending, and whether their text started streaming.
+    sending: HashMap<String, bool>,
     arrivals: Vec<(String, Instant)>,
     /// The machines' bots, by name; see [`Self::set_bots`].
     bots: Vec<(SharedString, BotFace)>,
@@ -591,7 +592,7 @@ impl Transcript {
             latest_handoff: None,
             retry: None,
             chat: None,
-            typing: Vec::new(),
+            sending: HashMap::new(),
             arrivals: Vec::new(),
             bots: Vec::new(),
             reached: Vec::new(),
@@ -1132,7 +1133,7 @@ impl Transcript {
         self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
-        self.typing.clear();
+        self.sending.clear();
         self.arrivals.clear();
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);

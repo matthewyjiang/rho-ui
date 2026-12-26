@@ -462,7 +462,7 @@ impl super::FakeDaemon {
                     content: None,
                     locations: None,
                     display: None,
-                }))
+                }));
             }
             StreamPart::Tool => session.move_file(&format!("move-{turn}")),
             StreamPart::Surface(call, surface, messages) => session.ui(

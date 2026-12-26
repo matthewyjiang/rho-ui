@@ -731,8 +731,10 @@ fn bot_activity() {
         "{start:?}, {middle:?}, {end:?}"
     );
     assert_eq!(start.size, end.size);
+    ui.fake().stream(&id, StreamPart::Post(Status::Done, None));
     ui.fake().stream(&id, StreamPart::Done(""));
-    ui.wait_for_session("finished", |session| !session.state().is_busy());
+    ui.wait_until("finished", |w, _, _| !is_visible(w, "live-line"));
+    assert_eq!(ui.bounds_of("post-3"), end);
     ui.click("session-local-s1");
     ui.settle();
     ui.click("bot-local");
@@ -762,14 +764,17 @@ fn bot_activity() {
         .stream(&id, StreamPart::Post(Status::Pending, None));
     ui.wait_for_label("live-line", "Typing");
     ui.shot("reduced-typing");
+    let post = format!("post-{}", ui.session().entries().len() - 1);
     ui.fake()
         .stream(&id, StreamPart::Post(Status::Done, Some("It's fixed.")));
     ui.wait_until("reduced delivery", |w, _, _| {
         label_of(w, "live-line").as_deref() == Some("Working")
     });
     ui.shot("reduced");
+    let delivered = ui.bounds_of(post.clone());
     ui.settle();
     ui.shot("reduced-end");
+    assert_eq!(ui.bounds_of(post), delivered);
     ui.fake().stream(&id, StreamPart::Done(""));
     for status in [Status::Failed, Status::Cancelled] {
         ui.wait_for_session("idle", |session| !session.state().is_busy());

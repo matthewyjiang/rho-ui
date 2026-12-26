@@ -127,28 +127,30 @@ pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
 
 impl Transcript {
     pub(crate) fn typing(&self, entries: &[Entry]) -> bool {
-        self.typing.iter().any(|id| self.running(entries).iter().any(|entry| {
-            matches!(entry, Entry::Tool(tool) if tool.id() == id && matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running))
-        }))
+        !self.sending.is_empty() && self.running(entries).iter().any(|entry| {
+            matches!(entry, Entry::Tool(tool) if self.sending.get(tool.id()) == Some(&true))
+        })
     }
 
     /// Only live updates can start motion. A provider that sent no text
     /// preview goes straight to running, without a typing indication.
-    pub(crate) fn post_changed(&mut self, entry: &Entry, cx: &App) {
+    pub(crate) fn post_changed(&mut self, ix: usize, entry: &Entry, cx: &App) {
         let Entry::Tool(tool) = entry else { return };
         if self.chat.is_none() || tool.post().is_none() {
             return;
         }
         match tool.status() {
             ToolStatus::Pending => {
-                if !self.typing.iter().any(|id| id == tool.id()) {
-                    self.typing.push(tool.id().to_owned());
-                }
+                self.sending.insert(tool.id().to_owned(), true);
             }
-            ToolStatus::Running => {}
+            ToolStatus::Running => {
+                self.sending.entry(tool.id().to_owned()).or_insert(false);
+            }
             ToolStatus::Done | ToolStatus::Failed | ToolStatus::Cancelled => {
-                self.typing.retain(|id| id != tool.id());
-                if tool.status() == ToolStatus::Done && !cx.reduce_motion() {
+                // Before sync, a new call can arrive already complete. Updates
+                // to existing calls only arrive once, when they leave sending.
+                let new = self.sending.remove(tool.id()).is_some() || ix >= self.markdown.len();
+                if new && tool.status() == ToolStatus::Done && !cx.reduce_motion() {
                     let now = cx.background_executor().now();
                     self.arrivals.retain(|(_, at)| {
                         now.saturating_duration_since(*at)

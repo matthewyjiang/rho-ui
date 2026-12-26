@@ -1796,7 +1796,7 @@ impl SessionView {
         if building {
             if let Some(ix) = changed.filter(|_| !replay) {
                 self.transcript
-                    .post_changed(&self.session.entries()[ix], cx);
+                    .post_changed(ix, &self.session.entries()[ix], cx);
             }
             let mode = if !replay && self.session.state().is_busy() {
                 cx.global::<Settings>().streaming()
