@@ -158,14 +158,6 @@ fn the_hooks_notice_never_moves_the_conversation() {
     assert!(!stands(&mut ui), "it would move what is read");
     live_line::wheel(&mut ui, 300.);
     run_turn(&mut ui);
-    assert!(
-        !stands(&mut ui),
-        "a message scrolls nothing read further up"
-    );
-    ui.click("jump-to-latest");
-    ui.settle();
-
-    run_turn(&mut ui);
     assert!(stands(&mut ui), "it comes with the next message");
     let read = older::places(&mut ui);
     ui.click("hooks-notice-close");

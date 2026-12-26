@@ -179,6 +179,30 @@ fn a_scrolled_output_stays_as_its_turn_ends() {
     assert_eq!(place(&mut ui), was);
 }
 
+/// A message the person sends takes them to the end, which then stays in view
+/// as the answer comes.
+#[test]
+fn a_sent_message_goes_to_the_end_and_follows_it() {
+    let mut ui = working("send-to-end");
+    let id = SessionId::from(SESSION);
+    end(&mut ui, StreamPart::Done(""));
+    wheel(&mut ui, 600.);
+    assert!(is_seen(&mut ui, "jump-to-latest"), "scrolled up");
+    ui.send("stream");
+    ui.wait_for_session("the third turn", |session| session.state().is_busy());
+    ui.settle();
+    assert!(!is_seen(&mut ui, "jump-to-latest"), "sent");
+    ui.fake().stream(&id, StreamPart::Reply(&long("Third")));
+    ui.wait_for_session("the answer", |session| {
+        matches!(session.entries().last(), Some(Entry::Agent(reply)) if reply.text().contains("Third"))
+    });
+    ui.settle();
+    assert!(
+        !is_seen(&mut ui, "jump-to-latest"),
+        "the answer is followed"
+    );
+}
+
 /// Read above its end, a turn at work says so on the button that goes there,
 /// and that it is done until the person goes; one that failed doesn't.
 #[test]
