@@ -2673,16 +2673,14 @@ impl SessionView {
 
     fn return_channel_message(
         &mut self,
-        message: Unsent,
+        mut message: Unsent,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
-        let why = if message.unanswered {
-            "Couldn't confirm whether the message was sent. Check Discord before trying again."
-        } else {
-            CHANNEL_NOT_SENT
-        };
-        self.error = Some(why.to_owned());
+        if !message.unanswered {
+            self.error = Some(CHANNEL_NOT_SENT.to_owned());
+        }
+        message.prompt = self.with_held(message.prompt);
         self.give_back_unsent(message, window, cx);
         self.after_change(window, cx);
     }
@@ -4117,11 +4115,17 @@ impl SessionView {
         };
         if let Some(Seat::Channel { url, over, .. }) = self.bot_session().map(|bot| &bot.seat) {
             let mode = self.composer_mode();
-            let draft = self.composer.read(cx).input().read(cx).value();
+            let composer = self.composer.read(cx);
+            let draft = composer.input().read(cx).value();
             return h_flex()
                 .flex_wrap()
                 .justify_center()
                 .gap(space::SIBLING)
+                .when_some(composer.delivery_warning(), |row, warning| {
+                    row.child(
+                        Alert::warning("channel-delivery", SharedString::from(warning)).small(),
+                    )
+                })
                 .when(*over, |row| {
                     row.child(
                         div()

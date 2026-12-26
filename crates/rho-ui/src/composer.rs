@@ -584,6 +584,10 @@ impl ComposerState {
         cx.notify();
     }
 
+    pub(crate) fn delivery_warning(&self) -> Option<&'static str> {
+        self.delivery.map(Delivery::warning)
+    }
+
     /// Warns that the message just put back may have run.
     pub(crate) fn warn_maybe_sent(&mut self, cx: &mut Context<'_, Self>) {
         self.delivery = Some(Delivery::MaybeSent);
@@ -1611,7 +1615,7 @@ impl Composer {
     fn render_refusal(&self, cx: &App) -> Option<impl IntoElement> {
         let composer = self.state.read(cx);
         let alert = |why: SharedString| Alert::warning("composer-refusal-alert", why).small();
-        let warning = composer.delivery.map(|known| known.warning().into());
+        let warning = composer.delivery_warning().map(Into::into);
         let outdated = match warning {
             Some(_) => None,
             None => composer.update_warning(),
