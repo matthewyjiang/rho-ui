@@ -1,5 +1,5 @@
 [workspace]
-exclude = ["vendor/bot-mascot-core"]
+exclude = ["vendor/bot-mascot-core", "vendor/bot-mascot-render"]
 members = ["crates/rho-ui-core", "crates/rho-ui", "crates/rho-ui-media", "crates/rho-ui-widgets", "xtask"]
 resolver = "2"
 
