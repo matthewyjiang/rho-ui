@@ -43,6 +43,7 @@ jobs:
           esac
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
+      - run: python3 scripts/check-rho.py --release
       - uses: ./.github/actions/setup
       - &prepare
         name: Fetch locked dependencies and list cached Zig packages

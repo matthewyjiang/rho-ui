@@ -2755,6 +2755,8 @@ impl SessionView {
                             this.give_back_unsent(message, window, cx);
                         }
                     }
+                    // No failure: the turn's own events say it was stopped.
+                    Err(DaemonError::StoppedEarly) => this.give_back(prompt, window, cx),
                     Err(error) => {
                         // A turn another client began meanwhile is not
                         // what failed.
@@ -3732,7 +3734,7 @@ impl SessionView {
     }
 
     /// What shows in place of a transcript with no rows yet.
-    fn render_placeholder(&self, cx: &Context<'_, Self>) -> AnyElement {
+    fn render_placeholder(&self, window: &Window, cx: &Context<'_, Self>) -> AnyElement {
         let placeholder = Empty::new();
         match &self.loading {
             Loading::Attaching | Loading::Replaying { .. } => placeholder.header(
@@ -3741,11 +3743,23 @@ impl SessionView {
                     .description(EmptyDescription::new().child("Loading session…")),
             ),
             Loading::Failed(why) => placeholder.content(self.render_attach_error(why, cx)),
+            // Its padding alone would take the room of a request on a phone's
+            // short page.
+            Loading::Ready if window_fit::is_short(window) && self.card.is_some() => {
+                return div().flex_1().into_any_element();
+            }
             Loading::Ready => match &self.bot.session {
                 // Gives way to the message box in a low window.
                 Some(bot) => placeholder.min_h_0().overflow_hidden().header(
                     EmptyHeader::new()
-                        .media(EmptyMedia::new().child(face(bot.face, rems(4.5))))
+                        .media(
+                            EmptyMedia::new().child(
+                                div()
+                                    .id("empty-chat-face")
+                                    .test_support()
+                                    .child(face(bot.face, rems(4.5))),
+                            ),
+                        )
                         .title(EmptyTitle::new().children(bot.name.clone())),
                 ),
                 None => placeholder,
@@ -3800,7 +3814,7 @@ impl SessionView {
             .drawn(&self.session)
             .is_none_or(<[Entry]>::is_empty)
         {
-            return self.render_placeholder(cx);
+            return self.render_placeholder(window, cx);
         }
 
         let view = cx.entity().downgrade();
@@ -3982,12 +3996,16 @@ impl SessionView {
         shape
     }
 
+    /// Whether a request shows more than its header.
+    fn shows_request(&self, cx: &App) -> bool {
+        (self.card.as_ref()).is_some_and(|(card, _)| !card.read(cx).minimized())
+    }
+
     /// Errors, approvals and the composer, under the transcript. A
     /// subagent's session shows only how its run failed and its own
     /// running work.
     fn render_footer(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
         let shape = self.shape_card(window, cx);
-        let alone = matches!(shape, Shape::Alone);
         // The footer shrinks below its content when the window is too
         // short for it: the input card gives up the room, scrolling.
         let inner = v_flex()
@@ -4057,7 +4075,7 @@ impl SessionView {
                 .children(self.render_held(cx))
                 .children(self.render_not_restored(cx))
                 .children(self.render_hooks_notice(cx))
-                .when(!alone, |this| {
+                .when(!matches!(shape, Shape::Alone), |this| {
                     this.child(
                         Composer::new(
                             &self.composer,
@@ -4083,7 +4101,8 @@ impl SessionView {
                         )
                         .suggestion(self.suggestion())
                         .on_machine(&self.cwd.machine)
-                        .leading(self.leading()),
+                        .leading(self.leading())
+                        .when(self.shows_request(cx), Composer::under_request),
                     )
                 }),
         )
@@ -4782,6 +4801,29 @@ impl SessionView {
     /// What the composer holds, for UI tests.
     pub(crate) fn composer_text(&self, cx: &App) -> String {
         self.composer.read(cx).input().read(cx).value().to_string()
+    }
+
+    /// The composer's text box, and the caret in it, for UI tests.
+    pub(crate) fn composer_box(
+        &self,
+        cx: &App,
+    ) -> (gpui_kit::Bounds<Pixels>, Option<gpui_kit::Bounds<Pixels>>) {
+        let input = self.composer.read(cx).input().read(cx);
+        let caret = input.prepaint_caret_geometry();
+        (
+            input.input_bounds(),
+            caret.map(|caret| caret.cursor_bounds()),
+        )
+    }
+
+    /// Where byte `end` of the composer's text is drawn, for UI tests.
+    pub(crate) fn composer_text_end(
+        &self,
+        end: usize,
+        cx: &App,
+    ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+        let input = self.composer.read(cx).input().read(cx);
+        input.range_to_bounds(&(end..end))
     }
 
     /// The session state behind this view, for UI tests.

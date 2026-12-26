@@ -315,6 +315,10 @@ pub enum DaemonError {
     /// closes next. Holds the daemon's message.
     #[error("{0}")]
     Stopping(String),
+    /// The turn a prompt asked for was stopped before it began: it saved
+    /// nothing and ran nothing.
+    #[error("the turn was stopped before it began")]
+    StoppedEarly,
     /// A settings write found the settings changed since they were read,
     /// by another client or a hand edit of the file, and wrote nothing.
     /// Holds the daemon's message.
@@ -370,8 +374,10 @@ impl DaemonError {
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {
         // A prompt whose turn ended before it began says why in its outcome.
-        if let Some(TurnOutcome::Failed { error }) = error.turn_ended() {
-            return Self::Refused(error.message);
+        match error.turn_ended() {
+            Some(TurnOutcome::Failed { error }) => return Self::Refused(error.message),
+            Some(TurnOutcome::Cancelled) => return Self::StoppedEarly,
+            _ => {}
         }
         match error {
             // A line that is no JSON is one a dropped connection cut short.
@@ -1723,9 +1729,22 @@ impl Daemon {
     ///
     /// Fails if the daemon rejects the request or the connection is gone.
     pub async fn list_sessions(&self) -> Result<SessionListing, DaemonError> {
+        self.list_sessions_by_page(|_| {}).await
+    }
+
+    /// [`Self::list_sessions`], which hands `first` the first page as it
+    /// lands when more follow: a busy daemon takes seconds for those.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::list_sessions`], also once `first` had its page.
+    pub async fn list_sessions_by_page(
+        &self,
+        mut first: impl FnMut(&SessionListing),
+    ) -> Result<SessionListing, DaemonError> {
         if !self.plain_lists.load(Ordering::Relaxed) {
             let detailed = self
-                .list_pages::<methods::SessionListDetailed>(|page| {
+                .list_pages::<methods::SessionListDetailed>(&mut first, |page| {
                     let sessions = page.sessions.into_iter();
                     let listing = SessionListing {
                         sessions: sessions.map(SessionSummary::from_detailed).collect(),
@@ -1743,7 +1762,7 @@ impl Daemon {
             }
         }
         let listing = self
-            .list_pages::<methods::SessionList>(|page| {
+            .list_pages::<methods::SessionList>(&mut first, |page| {
                 let sessions = page.sessions.into_iter();
                 let listing = SessionListing {
                     sessions: sessions.map(SessionSummary::from_wire).collect(),
@@ -1761,9 +1780,10 @@ impl Daemon {
     /// newest first, each session once. A session saved while the pages are
     /// read moves ahead of the cursor, onto the first page, so no later page
     /// lists it: with more than one page, the first is read again, and its
-    /// rows win.
+    /// rows win. `first` is given it before the others are asked for.
     async fn list_pages<M>(
         &self,
+        first: &mut impl FnMut(&SessionListing),
         read: impl Fn(M::Result) -> (SessionListing, Option<String>),
     ) -> Result<SessionListing, ClientError>
     where
@@ -1781,6 +1801,7 @@ impl Daemon {
         if next.is_none() {
             return Ok(listing);
         }
+        first(&listing);
         let mut sessions = listing.sessions;
         while let Some(cursor) = next {
             let (more, after) = page(Some(cursor), Some(SESSIONS_PAGE)).await?;

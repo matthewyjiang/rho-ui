@@ -88,15 +88,8 @@ def test_views_open(page, daemon, end):
 # #738, #779 and #780 fit them.
 SMALL = {"upright": ((320, 568), (320, 228)), "on-its-side": ((667, 320), (667, 149))}
 
-# What is out of reach until #738 keeps the composer in the page, by the ids of
-# the controls. It takes out what it fixes, and nothing new goes in.
-COMPOSER = {"composer-attach", "config-mode", "composer-usage", "config-panel", "composer-send"}
-KNOWN = {
-    "upright": {
-        "long-message at 320 x 228": COMPOSER,
-    },
-    "on-its-side": {},
-}
+# What is out of reach, by view and the ids of its controls. Nothing new goes in.
+KNOWN = {"upright": {}, "on-its-side": {}}
 
 
 @pytest.mark.parametrize("computer", ["phone"], indirect=True)

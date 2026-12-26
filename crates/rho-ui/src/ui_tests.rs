@@ -10170,6 +10170,51 @@ fn a_message_refused_after_stop_goes_back_in_the_composer() {
     assert_eq!(ui.fake().prompts("s1"), 0);
 }
 
+/// Stopped before its turn began, a message never ran: it comes back whole,
+/// above the draft typed since, and the user's own stop shows as no failure.
+#[test]
+fn a_message_stopped_before_its_turn_began_comes_back_without_an_error() {
+    let mut ui = Harness::start("stopped-unbegun", Script::default());
+    ui.wait_until("saved sessions", |window, _, _| {
+        is_visible(window, "session-local-s1")
+    });
+    ui.click("session-local-s1");
+    ui.wait_for_session("the session", |session| !session.is_replaying());
+    let shown = ui.session().entries().len();
+    ui.fake().hold(Answers::PromptStarts);
+    ui.type_in("");
+    ui.paste(pasted_png(64, 36, RED));
+    ui.send("deploy it");
+    ui.wait_for_session("its turn", |session| session.state().is_busy());
+    ui.type_in("typed since");
+    ui.paste(pasted_png(64, 36, BLUE));
+    ui.click("composer-stop");
+    ui.wait_until("the stop", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| view.read(cx).session().state() == &RunState::Cancelled)
+    });
+    ui.fake().release(Answers::PromptStarts);
+    ui.wait_until("the answer", |_, cx, app| {
+        app.active_session()
+            .is_some_and(|view| !view.read(cx).awaits_answer())
+    });
+    shots(&mut ui, "back");
+    ui.act(|window, _| assert!(!shows_an_error(window)));
+    assert_eq!(ui.session().state(), &RunState::Cancelled);
+    assert_eq!(ui.session().entries().len(), shown);
+    // The cursor is still where the user types.
+    ui.act(|window, cx| window.input(", still", cx));
+    let app = ui.app.clone();
+    let prompt = ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("a session is open");
+        view.read(cx).composer_prompt(cx)
+    });
+    assert_eq!(prompt.text(), "deploy it\n\ntyped since, still");
+    let [red, blue] = [RED, BLUE].map(|colour| crate::attachments::png(64, 36, colour));
+    assert_eq!(image_bytes(prompt.attachments()), [red, blue]);
+    assert_eq!(ui.fake().prompts("s1"), 0);
+}
+
 const RED: [u8; 4] = [220, 60, 60, 255];
 const BLUE: [u8; 4] = [60, 110, 220, 255];
 const GREEN: [u8; 4] = [60, 170, 90, 255];

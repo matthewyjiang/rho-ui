@@ -392,6 +392,8 @@ gpui_kit::assets::icon_assets!(
         ArrowRightLeft,
         // Messages from a Discord channel, and its channels to add.
         Hash,
+        // The key that takes the suggested next message.
+        ArrowRightToLine,
         // Before a session goes on in Bypass.
         ShieldOff,
         // Settings → Plugins.

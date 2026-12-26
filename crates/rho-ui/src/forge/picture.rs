@@ -65,7 +65,7 @@ pub(crate) async fn avatar(
 /// `bytes` as the image they are, decoded once to tell that it draws: an
 /// image whose header alone reads would show as an empty disc, where one
 /// that fails shows its person's initials.
-fn drawn(bytes: Vec<u8>) -> Result<Arc<Image>, String> {
+pub(crate) fn drawn(bytes: Vec<u8>) -> Result<Arc<Image>, String> {
     let preview = ImagePreview::from_forge(bytes)?;
     let image = preview.image();
     #[expect(clippy::disallowed_methods, reason = "from_forge takes no WebP")]

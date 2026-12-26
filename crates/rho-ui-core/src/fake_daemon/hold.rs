@@ -108,6 +108,10 @@ pub enum Answers {
     /// `rho/session/prompt`, taken once released, as by a daemon slow to
     /// get to it: no turn starts meanwhile.
     Prompts,
+    /// `rho/session/prompt`, whose turn shows as running at once but begins,
+    /// saving its prompt, once released. A cancel before that ends the turn,
+    /// and the prompt is answered `TurnEnded` on release.
+    PromptStarts,
     /// `rho/session/prompt`, taken at once and answered once released, as
     /// over a slow link: its turn shows before the answer comes.
     PromptAnswers,

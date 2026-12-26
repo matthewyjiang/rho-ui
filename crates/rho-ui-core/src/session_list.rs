@@ -971,14 +971,19 @@ impl SessionList {
         let is_open = |id: &SessionKey| self.live.iter().any(|open| open.live.id == *id);
         let has_job = |id: &SessionKey| self.jobs.contains_key(id);
         self.rows.retain(|row| {
-            if row.id.machine != *machine {
-                return true;
-            }
-            if row.saved || saved.iter().any(|session| session.id == row.id) {
-                return false;
-            }
-            is_open(&row.id) || has_job(&row.id)
+            row.id.machine != *machine || !row.saved && (is_open(&row.id) || has_job(&row.id))
         });
+        self.add_saved(saved);
+        self.listed.insert(machine.clone());
+    }
+
+    /// Adds `saved`, part of the list a daemon is still answering, or puts
+    /// them in place of their own rows. It says nothing of the sessions it
+    /// lacks, so it drops none, and those waiting for their starters
+    /// ([`Self::waiting_for_starters`]) go on waiting.
+    pub fn add_saved(&mut self, saved: Vec<SavedSession>) {
+        self.rows
+            .retain(|row| !saved.iter().any(|session| session.id == row.id));
         // Keep the unsaved rows on top.
         self.rows.sort_by_key(|row| row.saved);
         let unsaved = self.rows.iter().take_while(|row| !row.saved).count();
@@ -1022,7 +1027,11 @@ impl SessionList {
                 .cmp(&a.updated)
                 .then_with(|| a.id.machine.cmp(&b.id.machine))
         });
-        self.listed.insert(machine.clone());
+    }
+
+    /// Whether it has any session `machine`'s daemon listed.
+    pub fn has_saved(&self, machine: &MachineId) -> bool {
+        (self.rows.iter()).any(|row| row.saved && row.id.machine == *machine)
     }
 
     /// Whether `machine`'s jobs have a session at work that its saved list
@@ -2426,6 +2435,29 @@ mod tests {
         let title = |text: &str| list.row(&id(text)).map(Row::title);
         assert_eq!(title("a").as_deref(), Some("job a"));
         assert_eq!(title("b").as_deref(), Some("job b"));
+    }
+
+    /// The first page of a list drops no session it lacks, and one whose
+    /// starter it lacks goes on waiting: only the whole list says that
+    /// either is gone.
+    #[test]
+    fn a_page_of_a_list_drops_and_places_nothing_it_lacks() {
+        let now = TurnInstant::now();
+        let waits = JobSession {
+            parent: Some(id("later")),
+            ..job("waits", JobActivity::Working, None)
+        };
+        let done = job("done", JobActivity::Working, None);
+        let mut list = SessionList::default();
+        list.set_jobs(&here(), vec![done, waits.clone()], now, 0);
+        list.set_last_turns(&here(), ended(&["done"]));
+        list.set_jobs(&here(), vec![waits], now, 0);
+        list.add_saved(vec![saved("a", Some("a"), 9)]);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["a", "job done"]);
+        list.set_saved(&here(), vec![saved("a", Some("a"), 9)]);
+        rebuild(&mut list, 10);
+        assert_eq!(shown(&list), ["a", "job waits"]);
     }
 
     /// A session only its job names, whose starter no row holds, waits

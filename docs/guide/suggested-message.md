@@ -2,7 +2,7 @@
 title: Suggested next message
 ---
 
-After a reply, the empty message box can show in gray what you are likely to type next. <kbd>Tab</kbd>, or **Use** on a phone, puts it in the box to edit or send. Nothing is ever sent for you.
+After a reply, the empty message box can show in gray what you are likely to type next. <kbd>Tab</kbd>, or the arrow after it on a phone, puts it in the box to edit or send. Nothing is ever sent for you.
 
 It is off by default. **Suggest next message**, with Rho's agent settings, turns it on for one machine.
 

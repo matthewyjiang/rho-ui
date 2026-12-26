@@ -552,6 +552,14 @@ pub(crate) struct SidebarView {
     _outage_tick: Task<()>,
 }
 
+/// How much of a daemon's list of its sessions a listing has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Extent {
+    Whole,
+    /// The newest, and more follow.
+    FirstPage,
+}
+
 /// The app's models the sidebar reads.
 pub(crate) struct SidebarModels {
     pub(crate) workspaces: Entity<Workspaces>,
@@ -697,11 +705,13 @@ impl SidebarView {
     /// Replaces `machine`'s saved sessions, and the sessions they and its
     /// outside agents started on other machines, with a fresh
     /// `list_sessions` result, which may be from before the user renamed or
-    /// marked those in `changed` and deleted those in `deleted`.
+    /// marked those in `changed` and deleted those in `deleted`. Of a list's
+    /// first page, it only adds the sessions.
     pub(crate) fn set_saved(
         &mut self,
         machine: &MachineId,
         listing: SessionListing,
+        extent: Extent,
         changed: &HashSet<SessionKey>,
         deleted: &HashSet<SessionKey>,
         cx: &mut Context<'_, Self>,
@@ -782,7 +792,10 @@ impl SidebarView {
             (saved, remote)
         });
         self.list.keep_changed(changed, deleted, &mut saved);
-        self.list.set_saved(machine, saved);
+        match extent {
+            Extent::Whole => self.list.set_saved(machine, saved),
+            Extent::FirstPage => self.list.add_saved(saved),
+        }
         self.list.set_remote(machine, remote);
         self.rebuild(cx);
     }

@@ -133,7 +133,7 @@ use crate::{
     settings_view::{self, AddForge},
     shared_setup::SharedSetup,
     sidebar::{
-        ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
+        Extent, ResizeSidebar, Retry, SidebarEvent, SidebarModels, SidebarState, SidebarView, Sight,
     },
     title_bar::top_row_height,
     transcript::Beside,
@@ -2443,14 +2443,22 @@ impl RhoApp {
             }
             // On the executor's clock, which tests move.
             let mut began = cx.background_executor().now();
-            let mut result = daemon.list_sessions().await;
+            let mut result = daemon
+                .list_sessions_by_page(|page| {
+                    let _ = this.update(cx, |this, cx| this.show_first_page(&id, page, cx));
+                })
+                .await;
             if !matches!(result, Ok(_) | Err(DaemonError::Closed)) {
                 cx.background_executor().timer(SESSIONS_RETRY).await;
                 if this.update(cx, |this, _| this.sessions_asked(&id)).is_err() {
                     return;
                 }
                 began = cx.background_executor().now();
-                result = daemon.list_sessions().await;
+                result = daemon
+                    .list_sessions_by_page(|page| {
+                        let _ = this.update(cx, |this, cx| this.show_first_page(&id, page, cx));
+                    })
+                    .await;
             }
             let took = cx.background_executor().now() - began;
             let pending = this.update(cx, |this, _| {
@@ -2505,6 +2513,21 @@ impl RhoApp {
         }
     }
 
+    /// Shows the first page of `machine`'s list while the rest is read,
+    /// unless it has sessions from a list already: those the page lacks
+    /// would stay as they were beside it, and the whole list says it all at
+    /// once. Nothing else learns of it, as a session it lacks isn't gone.
+    fn show_first_page(
+        &mut self,
+        machine: &MachineId,
+        page: &SessionListing,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if !self.sidebar.read(cx).list().has_saved(machine) {
+            self.set_saved(machine, page.clone(), Extent::FirstPage, cx);
+        }
+    }
+
     /// Shows `machine`'s sessions as its daemon listed them, unless the
     /// sidebar does already: most lists read again say nothing new.
     fn show_sessions(
@@ -2520,11 +2543,23 @@ impl RhoApp {
             connection.listed = Some(listing.clone());
         }
         self.listed_for_unsent(machine, &listing, cx);
+        self.set_saved(machine, listing, Extent::Whole, cx);
+    }
+
+    /// Gives the sidebar `listing`, under what the user changed since it
+    /// was asked for.
+    fn set_saved(
+        &mut self,
+        machine: &MachineId,
+        listing: SessionListing,
+        extent: Extent,
+        cx: &mut Context<'_, Self>,
+    ) {
         let connection = self.connection_mut(machine);
         let (changed, deleted) =
             connection.map_or_default(|it| (it.changed.clone(), it.deleted.clone()));
         self.sidebar.update(cx, |sidebar, cx| {
-            sidebar.set_saved(machine, listing, &changed, &deleted, cx);
+            sidebar.set_saved(machine, listing, extent, &changed, &deleted, cx);
         });
     }
 

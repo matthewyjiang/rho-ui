@@ -88,6 +88,27 @@ use crate::{
 /// multi-paragraph prompt without pushing the transcript off a laptop screen.
 const MAX_ROWS: usize = 8;
 
+/// The share of a phone's page the box takes at most, so the reply and a
+/// request keep some of what a keyboard leaves.
+const PAGE_SHARE: f32 = 0.5;
+
+/// The share it takes under an open request, whose answers would else push what
+/// they are about out of sight.
+const SHARE_UNDER_REQUEST: f32 = 1. / 3.;
+
+/// What a phone's page has around the text beside the row of buttons: the
+/// paddings of the box and the text, the gap and the border.
+const AROUND_TEXT: Rems = Rems(2.25);
+
+/// A line of the text, as Kit's text box draws it.
+const LINE: Rems = Rems(1.25);
+
+/// A row of attachments, with the room of its remove controls.
+const LEAST_ADDED: Rems = Rems(4.75);
+
+/// The fewest lines the text gets of a phone's page.
+const LEAST_ROWS: usize = 2;
+
 /// The completion menu's most height, where the window has it over the box.
 const MENU_MOST: Rems = Rems(18.);
 
@@ -765,6 +786,11 @@ impl ComposerState {
             && self.input.read(cx).value().is_empty()
     }
 
+    /// How many quotes and attachments the message has, with those still read.
+    fn added(&self) -> usize {
+        self.quotes.len() + self.attachments.len() + self.reads.len()
+    }
+
     /// Whether the text box has more lines than it shows.
     pub(crate) fn text_scrolls(&self, cx: &App) -> bool {
         self.input.read(cx).display_map().wrap_row_count() > self.rows
@@ -1219,6 +1245,16 @@ const LABELED_LEAST: Rems = Rems(403. / 16.);
 /// the controls: some ten letters.
 const LEAST_TEXT: Rems = Rems(8.);
 
+/// How quotes and attachments show.
+#[derive(Clone, Copy, Debug)]
+enum Added {
+    Whole,
+    /// They scroll past this height.
+    Scrolls(Pixels),
+    /// Attach counts them, so many.
+    Hidden(usize),
+}
+
 /// How much the footer's controls say, by its width. The model's name gives
 /// way in either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1264,6 +1300,8 @@ pub(crate) struct Composer {
     suggestion: Option<SharedString>,
     /// See [`Self::on_machine`].
     machine: Option<MachineId>,
+    /// The share of a phone's page the box takes at most.
+    page_share: f32,
     on_send: Handler,
     on_stop: Handler,
 }
@@ -1285,6 +1323,7 @@ impl Composer {
             refused: None,
             suggestion: None,
             machine: None,
+            page_share: PAGE_SHARE,
             on_send: Rc::new(on_send),
             on_stop: Rc::new(on_stop),
         }
@@ -1474,17 +1513,86 @@ impl Composer {
         Some(v_flex().gap(space::PART).children(rows))
     }
 
+    /// How many lines the text shows, and how quotes and attachments do. A phone
+    /// on its side has no room for them even without a keyboard, so there the box
+    /// gets taller for a row of them.
+    fn fit(&self, window: &Window, cx: &App) -> (usize, Added) {
+        if Room::of(window) != Room::Page {
+            return (MAX_ROWS, Added::Whole);
+        }
+        let [around, line, gap, least] = [AROUND_TEXT, LINE, space::SIBLING, LEAST_ADDED]
+            .map(|size| size.to_pixels(window.rem_size()));
+        let rows_in = |room: Pixels| {
+            let fits = (LEAST_ROWS..=MAX_ROWS)
+                .rev()
+                .find(|&rows| rows * line <= room);
+            fits.unwrap_or(LEAST_ROWS)
+        };
+        let most = window.viewport_size().height * self.page_share;
+        let room = most - touch_size(FOOTER_HEIGHT, window) - around;
+        let added = self.state.read(cx).added();
+        if added == 0 {
+            return (rows_in(room), Added::Whole);
+        }
+        let gives_way = window_fit::is_low(window) || self.page_share < PAGE_SHARE;
+        if gives_way && room < LEAST_ROWS * line + gap + least {
+            return (rows_in(room), Added::Hidden(added));
+        }
+        let scrolls = ((room - gap) / 2.).max(least);
+        (rows_in(room - gap - scrolls), Added::Scrolls(scrolls))
+    }
+
+    /// The quotes and attachments over the text.
+    fn render_added(&self, fit: Added, cx: &App) -> Option<impl IntoElement> {
+        if self.state.read(cx).added() == 0 {
+            return None;
+        }
+        let added = v_flex()
+            .id("composer-added")
+            .test_support()
+            .flex_shrink_0()
+            .gap(space::SIBLING)
+            .children(self.render_quotes(cx))
+            .children(self.render_attachments(cx));
+        match fit {
+            Added::Whole => Some(added),
+            Added::Scrolls(most) => Some(
+                added
+                    .max_h(most)
+                    .overflow_y_scroll()
+                    // What scrolls cuts off a focus ring at its edge.
+                    .p(FOCUS_RING)
+                    .m(-FOCUS_RING),
+            ),
+            Added::Hidden(_) => None,
+        }
+    }
+
+    /// An open request is over the box, which leaves it more of a phone's page.
+    pub(crate) fn under_request(mut self) -> Self {
+        self.page_share = SHARE_UNDER_REQUEST;
+        self
+    }
+
     /// The button that opens the desktop's or browser's file chooser, off while the
-    /// session is being created.
-    fn render_attach(&self, cx: &App) -> Button {
+    /// session is being created. It counts the quotes and attachments that are hidden.
+    fn render_attach(&self, fit: Added, cx: &App) -> Button {
         let state = self.state.clone();
         let refused = state.read(cx).attach_refused.clone();
+        let (count, label): (_, SharedString) = match fit {
+            Added::Hidden(count) => (
+                Some(count.to_string()),
+                format!("Attach files… ({count} added)").into(),
+            ),
+            Added::Whole | Added::Scrolls(_) => (None, "Attach files…".into()),
+        };
         Button::new("composer-attach")
             .custom(ghost_on_secondary(cx))
             .with_size(CHROME)
             .icon(Lucide::Paperclip)
-            .accessibility_label("Attach files…")
-            .tooltip(refused.clone().unwrap_or_else(|| "Attach files…".into()))
+            .when_some(count, Button::label)
+            .accessibility_label(label.clone())
+            .tooltip(refused.clone().unwrap_or(label))
             .disabled(!self.mode.takes_input() || refused.is_some())
             .on_click(move |_, _, cx| {
                 state.update(cx, |_, cx| ComposerState::choose_files(cx));
@@ -1547,7 +1655,7 @@ impl Composer {
         div()
             .relative()
             .child(self.render_text_box(suggestion.clone(), cx))
-            .children(suggestion.map(|text| self.render_take(text, cx)))
+            .children(suggestion.map(|text| self.render_take(text, window, cx)))
     }
 
     /// The text box. An open completion menu takes its keys before the box
@@ -1763,12 +1871,12 @@ fn offer_key(state: &Entity<ComposerState>, key: MenuKey, window: &mut Window, c
 
 impl RenderOnce for Composer {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let quotes = self.render_quotes(cx);
-        let attachments = self.render_attachments(cx);
+        let (fits, fit) = self.fit(window, cx);
+        let added = self.render_added(fit, cx);
         let refusal = self.render_refusal(cx);
         let menu = self.render_menu(window, cx);
         let takes_input = self.mode.takes_input();
-        let attach = self.render_attach(cx).touch_area(window);
+        let attach = self.render_attach(fit, cx).touch_area(window);
         let steer = self.render_steer(cx).map(|send| send.touch_area(window));
         let action = self.render_action(cx).touch_area(window);
         let labeled = labeled_from(steer.as_ref());
@@ -1781,7 +1889,7 @@ impl RenderOnce for Composer {
         // above and right of each card, in room the card keeps for it. When
         // the cards come first, that room is part of the box's 0.75 rem
         // padding.
-        let top = if quotes.is_none() && attachments.is_some() {
+        let top = if added.is_some() && self.state.read(cx).quotes.is_empty() {
             rems(0.375)
         } else if one_row {
             space::PART
@@ -1790,10 +1898,10 @@ impl RenderOnce for Composer {
         } else {
             rems(0.75)
         };
-        let rows = if one_row { 1 } else { MAX_ROWS };
+        let rows = if one_row { 1 } else { fits };
         let mut text_box = Some(self.render_text(rows, window, cx));
-        let (leading, trailing) = (self.leading, self.trailing);
-        let (status, usage) = (self.status, self.usage);
+        let (leading, trailing, status, usage) =
+            (self.leading, self.trailing, self.status, self.usage);
         let inline = text_box.take_if(|_| one_row);
         let footer = container_query(move |size, window, cx| {
             let labeled = labeled.to_pixels(window.rem_size());
@@ -1869,8 +1977,7 @@ impl RenderOnce for Composer {
                 }
             })
             .children(menu)
-            .children(quotes)
-            .children(attachments)
+            .children(added)
             .child(over_footer(text_box, footer, room));
         v_flex().w_full().gap_2().children(refusal).child(input_box)
     }

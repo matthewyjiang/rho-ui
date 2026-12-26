@@ -11,7 +11,8 @@ use rho_ui_core::{
 };
 use serde_json::json;
 
-use super::{main_sessions::told, *};
+use super::{history::tap, main_sessions::told, *};
+use crate::keys::AsPage;
 
 const TOKEN: &str = "a-token";
 
@@ -1179,6 +1180,92 @@ fn a_task_that_doesnt_fit_is_read_before_it_starts() {
     }
 }
 
+/// Where a phone's keyboard leaves little room, what the bot asks in a chat
+/// with nothing in it shows over the message, and opens to be answered.
+#[test]
+fn work_asked_in_an_empty_chat_shows_over_a_phones_keyboard() {
+    for page in [(667., 149.), (320., 228.)] {
+        let (mut ui, id) = open_chat("bot-low-work");
+        ui.cx.update(|cx| cx.set_global(AsPage));
+        ui.act(|window, _| window.activate_window());
+        scale_window(&mut ui, 100, (402., 731.));
+        ui.type_in("half a message");
+        scale_window(&mut ui, 100, page);
+        ui.fake().pose(id.as_str(), Pose::Work("Fix it."));
+        ui.wait_for_session("the request", |session| !session.inputs().is_empty());
+        ui.settle();
+        shots(&mut ui, &format!("{}-writing", page.0));
+        let (header, composer) = (ui.bounds_of("input-header"), ui.bounds_of("composer"));
+        assert!(
+            header.bottom() <= composer.top(),
+            "{composer:?} covers {header:?} at {page:?}"
+        );
+        for part in ["input-header", "composer", "composer-send"] {
+            assert!(is_whole(&mut ui, part), "{part} at {page:?}");
+        }
+
+        tap(&mut ui, &"input-header".into());
+        ui.settle();
+        shots(&mut ui, &format!("{}-asks", page.0));
+        let middle = ui.bounds_of("input-card-body").size.height;
+        assert!(middle >= px(24.), "{middle:?} is under a line at {page:?}");
+        ui.act(|window, _| assert!(!is_visible(window, "composer"), "at {page:?}"));
+    }
+}
+
+/// On a phone held on its side, its keyboard away, what the bot asks in a chat
+/// with nothing in it can be read to its end and answered. The bot's face is
+/// there until it asks.
+#[test]
+fn work_asked_in_an_empty_chat_is_read_on_a_phones_side() {
+    let (mut ui, id) = open_chat("bot-side-work");
+    ui.cx.update(|cx| cx.set_global(AsPage));
+    scale_window(&mut ui, 100, (667., 320.));
+    ui.type_in("half a message");
+    ui.settle();
+    ui.act(|window, _| assert!(is_visible(window, "empty-chat-face")));
+
+    let task = format!("{}Then stop.", "Look at one more page.\n".repeat(20));
+    ui.fake().pose(id.as_str(), Pose::Work(&task));
+    ui.wait_until("that there is more", |window, _, _| {
+        is_usable(window, "work-more")
+    });
+    ui.settle();
+    shots(&mut ui, "asks");
+    ui.act(|window, _| {
+        assert!(!is_visible(window, "empty-chat-face"));
+        assert!(!is_usable(window, "approval-allow-once"));
+    });
+    let (line, middle) = (ui.bounds_of("work-asker"), ui.bounds_of("input-card-body"));
+    let shown = middle.intersect(&line).size.height;
+    assert!(
+        shown >= line.size.height - px(1.),
+        "{shown:?} of {line:?} shows in {middle:?}"
+    );
+    let composer = ui.bounds_of("composer");
+    for part in ["work-more", "approval-allow-once", "approval-deny"] {
+        let at = ui.bounds_of(part);
+        assert!(
+            is_whole(&mut ui, part) && at.bottom() <= composer.top(),
+            "{part} at {at:?} over {composer:?}"
+        );
+    }
+
+    let mut pages = 0;
+    while ui.label("work-more").is_some() && pages < 60 {
+        ui.click("work-more");
+        ui.settle();
+        pages += 1;
+    }
+    shots(&mut ui, "read");
+    ui.act(|window, _| {
+        assert!(
+            is_usable(window, "approval-allow-once"),
+            "after {pages} pages"
+        );
+    });
+}
+
 /// The bot keeps one memory, which the person opens from any of its chats,
 /// with how full it is.
 #[test]
@@ -1255,4 +1342,105 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
         assert!(window.find_all_by_label("Show details").is_empty());
         assert!(window.find_all_by_label("Bot settings").is_empty());
     });
+}
+
+/// Server pictures that don't decode or fail to load fall back to global
+/// pictures. A resize reuses them, and reopening finds them in history.
+#[test]
+fn discord_avatars_follow_the_writer() {
+    use crate::transcript::AVATAR_RETRY;
+    const RECOVERED: [u8; 4] = [0, 255, 255, 255];
+    let mut ui = open_bot("discord-avatars", &["c-agents"]);
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel", |session| !session.is_replaying());
+    let id = ui.session().id().clone();
+    let read = [
+        ("Emma", "How did the tests go?", false),
+        ("Remy", "@Rho can you check?", false),
+        ("Andy", "Including the last change?", false),
+        ("Kai", "Thanks!", false),
+    ];
+    let Origin::Discord(mut asked) = from_discord("Kai", &read) else {
+        unreachable!()
+    };
+    let cdn = "https://cdn.discordapp.com";
+    let hash = "0123456789abcdef0123456789abcdef";
+    let server = |id| format!("{cdn}/guilds/50/users/{id}/avatars/a_{hash}.png");
+    let user = |id| format!("{cdn}/avatars/{id}/{hash}.png");
+    for (message, author) in asked.messages.iter_mut().zip([1, 2, 3]) {
+        message.member_avatar_url = Some(server(author));
+        message.avatar_url = Some(user(author));
+    }
+    ui.fake()
+        .serve_avatar(&server(1), crate::attachments::png(64, 64, GREEN));
+    ui.fake().serve_avatar(&server(2), b"not an image".to_vec());
+    ui.fake()
+        .serve_avatar(&user(2), crate::attachments::png(64, 64, BLUE));
+    ui.fake()
+        .serve_avatar(&user(3), crate::attachments::png(64, 64, RED));
+    ui.fake().deliver_messages(
+        &id,
+        &[
+            Delivered::Message(Origin::Discord(asked), "[Rho] Account 1 wrote:"),
+            Delivered::Post("Remy", "All tests passed.", Ok(())),
+        ],
+        "Told Remy.",
+    );
+    let pictures = |window: &Window, _: &App, _: &RhoApp| {
+        let texts = gpui_kit::base::test_support::texts(window);
+        let initial = |name: &str| texts.iter().any(|t| t.visible() && t.text() == name);
+        initial("KA") && !initial("EM") && !initial("RE") && !initial("AN")
+    };
+    for (size, step) in [((1200., 800.), "wide"), ((390., 844.), "phone")] {
+        scale_window(&mut ui, 100, size);
+        ui.wait_until("three pictures and Kai's initials", pictures);
+        ui.settle();
+        ui.shot(step);
+    }
+    let mut got = ui.fake().avatar_requests();
+    got.sort();
+    assert_eq!(got, [user(2), user(3), server(1), server(2), server(3)]);
+    ui.cx.advance_clock(AVATAR_RETRY);
+    ui.wait_for_daemon("the missing server picture retried", |fake| {
+        fake.avatar_requests().len() > got.len()
+    });
+    ui.settle();
+    ui.cx.advance_clock(2 * AVATAR_RETRY);
+    ui.settle();
+    assert_eq!(ui.fake().avatar_requests().len(), got.len() + 1);
+    let mut ui = ui.reopen("discord-avatars-history");
+    open_settings(&mut ui);
+    open_settings_page(&mut ui, "Bot");
+    ui.click("bot-channel-open-c-agents");
+    ui.settle();
+    ui.wait_for_session("the channel again", |session| {
+        session.id() == &id && !session.is_replaying()
+    });
+    ui.wait_until("pictures from history", pictures);
+    ui.settle();
+    ui.shot("reopened");
+    let before = ui.fake().avatar_requests();
+    ui.fake()
+        .serve_avatar(&server(3), crate::attachments::png(64, 64, RECOVERED));
+    ui.cx.advance_clock(AVATAR_RETRY);
+    ui.settle();
+    ui.poll(
+        WAIT,
+        "the recovered server picture",
+        |ui| {
+            ui.frame();
+            ui.cx
+                .capture_screenshot(ui.window)
+                .expect("offscreen channel")
+                .pixels()
+                .any(|pixel| pixel.0 == RECOVERED)
+        },
+        Harness::labels_seen,
+    );
+    let mut expected = before;
+    expected.push(server(3));
+    assert_eq!(ui.fake().avatar_requests(), expected);
+    ui.settle();
+    ui.shot("recovered");
 }

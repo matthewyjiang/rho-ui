@@ -128,6 +128,37 @@ pub(super) struct Fake {
 }
 
 impl Fake {
+    /// Shows a turn of `session` as running until [`Answers::PromptStarts`]
+    /// is released, if it is held.
+    async fn start_slowly(&self, session: &SessionId) -> Result<(), RpcError> {
+        let (wait, turn) = {
+            let mut state = self.lock();
+            let wait = state.answer_holds.of(Answers::PromptStarts).arrive();
+            if !wait.is_held() {
+                return Ok(());
+            }
+            let turn = state.next_turn();
+            let id = turn.id.clone();
+            let session = state.session(session)?;
+            if session.turn.is_some() {
+                return Err(busy());
+            }
+            session.turn = Some(turn);
+            session.state(JobState::Running);
+            (wait, id)
+        };
+        hold::released(wait).await?;
+        let mut state = self.lock();
+        let running = &mut state.session(session)?.turn;
+        if running.take_if(|running| running.id == turn).is_some() {
+            return Ok(());
+        }
+        let cancelled =
+            serde_json::to_value(TurnOutcome::Cancelled).expect("an outcome serializes");
+        let message = "the turn was cancelled before it started";
+        Err(RpcError::new(ErrorCode::TurnEnded, message).with_data(cancelled))
+    }
+
     pub(super) fn lock(&self) -> Locked<'_> {
         Locked {
             state: self
@@ -245,8 +276,6 @@ impl State {
     /// The page of saved sessions after `cursor` that `rho/session/list`
     /// and `list_detailed` answer.
     fn saved_page(&self, cursor: Option<&str>) -> Result<SavedPage<'_>, RpcError> {
-        /// Small, so two sessions already exercise the cursor.
-        const PAGE: usize = 2;
         let saved = self.saved();
         let start = match cursor.map(str::parse::<usize>) {
             None => 0,
@@ -255,8 +284,13 @@ impl State {
                 return Err(RpcError::new(ErrorCode::InvalidParams, "not a list cursor"));
             }
         };
-        let next_cursor = (start + PAGE < saved.len()).then(|| (start + PAGE).to_string());
-        let sessions = saved.into_iter().skip(start).take(PAGE).collect();
+        let end = start.saturating_add(self.sessions_page);
+        let next_cursor = (end < saved.len()).then(|| end.to_string());
+        let sessions = saved
+            .into_iter()
+            .skip(start)
+            .take(self.sessions_page)
+            .collect();
         Ok(SavedPage {
             sessions,
             next_cursor,
@@ -1562,6 +1596,7 @@ impl Service for Fake {
         }
         let wait = self.lock().answer_holds.of(Answers::Prompts).arrive();
         hold::released(wait).await?;
+        self.start_slowly(&params.session).await?;
         let (started, wait) = {
             // One lock from the key's check to its record, so two tries of one
             // prompt can't both start a turn.

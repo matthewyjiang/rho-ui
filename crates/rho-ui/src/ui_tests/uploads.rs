@@ -356,6 +356,30 @@ fn stop_takes_back_a_prompt_still_uploading() {
     assert_eq!(remote.prompts("s1"), 0);
 }
 
+/// Its files uploaded, a prompt stopped before its turn began comes back
+/// with no word of a failed send.
+#[test]
+fn an_uploaded_prompt_stopped_before_its_turn_began_comes_back_without_an_error() {
+    let remote = FakeDaemon::start(Script::default());
+    remote.enable_uploads();
+    remote.hold(Answers::PromptStarts);
+    let mut ui = workstation(&remote);
+    ui.click("session-workstation-s1");
+    ui.wait_for_session("ready", |s| s.state() == &RunState::Idle);
+    let dir = tempfile::tempdir().unwrap();
+    let (_, report) = notes_and_report(dir.path());
+    attach(&mut ui, &[report]);
+    ui.send("review this");
+    ui.wait_for_session("its turn", |s| s.state().is_busy());
+    ui.click("composer-stop");
+    ui.wait_for_session("the stop", |s| s.state() == &RunState::Cancelled);
+    remote.release(Answers::PromptStarts);
+    assert_eq!(returned(&mut ui, 1).text(), "review this");
+    assert_eq!(ui.composer_refusal(), None);
+    ui.act(|window, _| assert!(!shows_an_error(window)));
+    assert_eq!(remote.prompts("s1"), 0);
+}
+
 #[test]
 fn a_lost_answer_is_looked_up_without_sending_or_uploading_again() {
     let remote = FakeDaemon::start(Script {
