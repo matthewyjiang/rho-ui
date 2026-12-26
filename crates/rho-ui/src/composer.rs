@@ -1431,6 +1431,19 @@ impl Composer {
         v_flex()
             .gap(space::PART)
             .children(self.render_refusal(cx))
+            .when(!draft.is_empty(), |bar| {
+                bar.child(
+                    v_flex()
+                        .id("channel-draft")
+                        .test_support()
+                        .gap(space::PART)
+                        .text_sm()
+                        .max_h(rems(8.))
+                        .overflow_y_scroll()
+                        .children(self.render_quotes(cx))
+                        .when(!text.is_empty(), |preview| preview.child(text)),
+                )
+            })
             .when_some(self.render_attachments(None, cx), |bar, files| {
                 bar.child(
                     div()
