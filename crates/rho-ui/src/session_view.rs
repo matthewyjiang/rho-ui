@@ -162,7 +162,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{Owner, PanelRequest, Surface, Visibility},
-    session_list::{Activity, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
+    session_list::{Activity, BotSeat, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
         Turn,
@@ -1546,6 +1546,12 @@ impl SessionView {
         matches!(self.role, Role::Main)
     }
 
+    /// Whether the sidebar gives it a row of its own: not what stands in for
+    /// a bot's session, whose bot has one.
+    pub(crate) fn has_row(&self) -> bool {
+        self.is_listed() && BotSeat::of_awaited(self.session.id()).is_none()
+    }
+
     /// A restored conversation has no session controls until an explicit attach.
     fn awaiting_join(&self) -> bool {
         self.is_listed() && !self.holds()
@@ -2306,6 +2312,21 @@ impl SessionView {
     ) {
         self.composer
             .update(cx, |composer, cx| composer.give_back(message, window, cx));
+    }
+
+    /// Whether anything is typed or attached in the composer.
+    pub(crate) fn has_message(&self, cx: &App) -> bool {
+        !self.composer.read(cx).is_empty(cx)
+    }
+
+    /// Where the keyboard goes, if it is in this view, as `to` takes its
+    /// place: in the message if it was in this one's.
+    pub(crate) fn keyboard_in(&self, to: &Self, window: &Window, cx: &App) -> Option<FocusHandle> {
+        if self.composer_focus_handle(cx).is_focused(window) {
+            Some(to.composer_focus_handle(cx))
+        } else {
+            (self.focus.has_keyboard(window, cx)).then(|| to.focus_target(window, cx))
+        }
     }
 
     /// Puts `prompt` back in the composer, before anything typed or pasted

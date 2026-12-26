@@ -12,20 +12,22 @@ use std::{
 };
 
 use super::{Parent, Row, SessionList, Source};
-use crate::{Bot, BotId, Child, MachineId, SessionKey};
+use crate::{Bot, BotId, Child, MachineId, SessionId, SessionKey};
 
-/// The id of the row of a bot whose private chat was never opened. No
-/// session's: rho names one by a UUID, which holds no colon.
-const NO_CHAT: &str = "bot:";
+/// Begins the id of what stands in for a bot's session not known yet
+/// ([`BotSeat::awaited`]). No session's: rho names one by a UUID, which holds
+/// no colon.
+const AWAITED: &str = "bot:";
 
 pub(super) fn chat_key(machine: &MachineId, owner: Option<&BotId>, bot: &Bot) -> SessionKey {
-    let id = match &bot.chat {
-        Some(chat) => chat.clone().into(),
-        None => format!("{NO_CHAT}{}", owner.map_or("", BotId::as_str))
-            .as_str()
-            .into(),
-    };
-    SessionKey::new(machine.clone(), id)
+    match &bot.chat {
+        Some(chat) => SessionKey::new(machine.clone(), chat.clone().into()),
+        None => BotSeat {
+            owner: owner.cloned(),
+            channel: None,
+        }
+        .awaited(machine),
+    }
 }
 
 /// A destination on a machine, before Rho opens the session.
@@ -37,11 +39,38 @@ pub struct BotSeat {
     pub channel: Option<String>,
 }
 
+impl BotSeat {
+    /// Stands in for the session where `machine`'s bot speaks here, until its
+    /// daemon says which that is: no session has this key.
+    pub fn awaited(&self, machine: &MachineId) -> SessionKey {
+        let owner = self.owner.as_ref().map_or("", BotId::as_str);
+        let id = match &self.channel {
+            None => format!("{AWAITED}{owner}"),
+            Some(channel) => format!("{AWAITED}{owner}:{channel}"),
+        };
+        SessionKey::new(machine.clone(), id.as_str().into())
+    }
+
+    /// The seat whose session `id` stands in for ([`Self::awaited`]); `None`
+    /// for a session's own.
+    pub fn of_awaited(id: &SessionId) -> Option<Self> {
+        let seat = id.as_str().strip_prefix(AWAITED)?;
+        let (owner, channel) = match seat.split_once(':') {
+            Some((owner, channel)) => (owner, Some(channel.to_owned())),
+            None => (seat, None),
+        };
+        Some(Self {
+            owner: (!owner.is_empty()).then(|| BotId::new(owner)),
+            channel,
+        })
+    }
+}
+
 impl Row {
     /// Whether it is of a session: not of a bot's private chat before it was
     /// first opened.
     pub fn is_session(&self) -> bool {
-        !self.id.id.as_str().starts_with(NO_CHAT)
+        BotSeat::of_awaited(&self.id.id).is_none()
     }
 
     /// Where its machine's bot speaks in its session, if only what the

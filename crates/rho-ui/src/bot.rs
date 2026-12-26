@@ -12,8 +12,8 @@ use std::{
 
 use gpui_kit::{Context, SharedString, Window};
 use rho_ui_core::{
-    Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
-    DaemonError, DaemonId, WorkAsker,
+    session_list::BotSeat, Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel,
+    BotState, Daemon, DaemonError, DaemonId, WorkAsker,
 };
 
 use crate::{
@@ -332,6 +332,11 @@ impl Bots {
         channel: Option<&str>,
         was: Option<&BotSession>,
     ) -> Option<BotSession> {
+        let awaited = BotSeat::of_awaited(&session.id);
+        let channel = match &awaited {
+            Some(seat) => seat.channel.as_deref(),
+            None => channel,
+        };
         let known = matches!(
             self.listing(&session.machine),
             Some(Listing::Read(_) | Listing::TooOld)
@@ -347,18 +352,29 @@ impl Bots {
             });
         }
         let prior = was.and_then(|was| was.owner.as_ref());
-        let current = self.owner(session);
+        let current = match &awaited {
+            Some(seat) => Some(BotKey {
+                machine: session.machine.clone(),
+                id: seat.owner.clone(),
+            }),
+            None => self.owner(session),
+        };
         let owner = current
             .as_ref()
             .filter(|key| prior.is_none_or(|before| before.id.is_none() || before == *key));
         let bot = owner.and_then(|key| self.bot(key));
         let chat = bot.and_then(|bot| bot.chat.as_ref());
-        let is_chat = chat.is_some_and(|chat| chat.as_str() == session.id.as_str());
+        let is_chat = match &awaited {
+            Some(seat) => seat.channel.is_none(),
+            None => chat.is_some_and(|chat| chat.as_str() == session.id.as_str()),
+        };
         let now = bot.and_then(|bot| bot.discord.as_ref()).and_then(|on| {
-            on.channels.iter().find(|ch| {
-                ch.session
+            on.channels.iter().find(|ch| match &awaited {
+                Some(seat) => seat.channel.as_ref() == Some(&ch.id),
+                None => ch
+                    .session
                     .as_ref()
-                    .is_some_and(|id| id.as_str() == session.id.as_str())
+                    .is_some_and(|id| id.as_str() == session.id.as_str()),
             })
         });
         let id = channel.or_else(|| now.map(|channel| channel.id.as_str()));
@@ -416,6 +432,38 @@ impl Bots {
 
     fn entry_mut(&mut self, machine: &MachineId) -> Option<&mut MachineBot> {
         self.machines.iter_mut().find(|entry| entry.id == *machine)
+    }
+
+    /// The session where `bot` speaks, in `channel` or its private chat, as
+    /// its machine last said.
+    pub(crate) fn seated(&self, bot: &BotKey, channel: Option<&str>) -> Option<SessionKey> {
+        let session = match channel {
+            None => self.bot(bot)?.chat.as_ref(),
+            Some(id) => self.channel(bot, id)?.session.as_ref(),
+        };
+        Some(SessionKey::new(
+            bot.machine.clone(),
+            session?.clone().into(),
+        ))
+    }
+
+    /// Where a bot of its machine speaks in `session`, as the machine last
+    /// said, if one does.
+    pub(crate) fn seat_of(&self, session: &SessionKey) -> Option<BotSeat> {
+        if let Some(seat) = BotSeat::of_awaited(&session.id) {
+            return Some(seat);
+        }
+        let owner = self.owner(session)?;
+        let on = self.bot(&owner)?.discord.as_ref();
+        let mut channels = on.iter().flat_map(|on| &on.channels);
+        let channel = channels.find(|channel| {
+            let now = channel.session.as_ref();
+            now.is_some_and(|now| now.as_str() == session.id.as_str())
+        });
+        Some(BotSeat {
+            channel: channel.map(|channel| channel.id.clone()),
+            owner: owner.id,
+        })
     }
 
     /// What is known of `machine`'s bot, while it is connected.

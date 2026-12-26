@@ -228,7 +228,8 @@ impl State {
         session.bot_channel.is_some() && !channels.any(is_now)
     }
 
-    /// The session of the bot's private chat, saved now if there is none.
+    /// The session of the bot's private chat, saved now if there is none, or
+    /// it is gone.
     pub(super) fn open_bot_chat(&mut self) -> Result<BotOpenResponse, RpcError> {
         self.open_chat(None)
     }
@@ -250,7 +251,8 @@ impl State {
     fn open_chat(&mut self, target: Option<&BotId>) -> Result<BotOpenResponse, RpcError> {
         let mut bot = self.bot.bot(target)?;
         let folder = self.bot_folder(target)?;
-        if let Some(chat) = bot.chat {
+        let has = |chat: &SessionId| self.sessions.contains_key(chat.as_str());
+        if let Some(chat) = bot.chat.filter(has) {
             return Ok(BotOpenResponse::new(chat, folder));
         }
         let date = self.next_date();

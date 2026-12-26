@@ -140,6 +140,7 @@ fn a_channel_needs_one_matching_session_owner() {
     ui.wait_until("Finch answers", |window, _, _| {
         is_visible(window, "title-bot") && is_usable(window, "open-in-discord")
     });
+    ui.wait_for_session("its session", |session| !session.is_replaying());
     let channel = local
         .bot_by_id(&second)
         .unwrap()
