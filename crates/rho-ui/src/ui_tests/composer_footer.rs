@@ -55,6 +55,10 @@ pub(super) fn full_footer(name: &'static str) -> Harness {
         is_visible(window, "approval-allow-once")
     });
     ui.click("approval-allow-once");
+    // A gauge is in the ring's place until then, so its id says nothing.
+    ui.wait_for_session("the turn's end and its usage", |session| {
+        session.usage().is_some() && !session.state().is_busy()
+    });
     ui.wait_until("the context ring and the MCP mark", |window, _, _| {
         is_visible(window, "composer-usage") && is_visible(window, "mcp-status-button")
     });
