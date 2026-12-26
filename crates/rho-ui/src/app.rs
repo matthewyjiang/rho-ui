@@ -4574,7 +4574,7 @@ impl RhoApp {
                         .sidebar
                         .read(cx)
                         .row(id)
-                        .is_some_and(|row| row.only_heard()) =>
+                        .is_some_and(rho_ui_core::session_list::Row::only_heard) =>
             {
                 "It isn't in the session list: it may have been deleted."
             }
