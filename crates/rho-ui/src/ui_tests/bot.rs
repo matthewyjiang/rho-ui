@@ -783,6 +783,9 @@ fn bot_activity() {
         ui.fake()
             .stream(&id, StreamPart::Post(Status::Pending, None));
         ui.wait_for_label("live-line", "Typing");
+        if status == Status::Cancelled {
+            ui.fake().fall_behind(&id);
+        }
         ui.fake().stream(&id, StreamPart::Post(status, None));
         ui.wait_for_label("live-line", "Working");
         ui.fake().stream(&id, StreamPart::Done(""));

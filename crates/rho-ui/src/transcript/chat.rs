@@ -30,7 +30,7 @@ use super::{
     code_actions,
     find::{CardPart, Field},
     finished::Cut,
-    message_style, reason, small_text, Action, ActionHandler, Handlers, Place, Transcript,
+    message_style, reason, small_text, Action, ActionHandler, Feed, Handlers, Place, Transcript,
 };
 use crate::{
     bot::Details,
@@ -134,12 +134,13 @@ impl Transcript {
 
     /// Only live updates can start motion. A provider that sent no text
     /// preview goes straight to running, without a typing indication.
-    pub(crate) fn post_changed(&mut self, ix: usize, entry: &Entry, cx: &App) {
+    pub(crate) fn post_changed(&mut self, ix: usize, entry: &Entry, feed: Feed, cx: &App) {
         let Entry::Tool(tool) = entry else { return };
         if self.chat.is_none() || tool.post().is_none() {
             return;
         }
         match tool.status() {
+            ToolStatus::Pending | ToolStatus::Running if feed == Feed::Replay => {}
             ToolStatus::Pending => {
                 self.sending.insert(tool.id().to_owned(), true);
             }
@@ -150,7 +151,11 @@ impl Transcript {
                 // Before sync, a new call can arrive already complete. Updates
                 // to existing calls only arrive once, when they leave sending.
                 let new = self.sending.remove(tool.id()).is_some() || ix >= self.markdown.len();
-                if new && tool.status() == ToolStatus::Done && !cx.reduce_motion() {
+                if feed == Feed::Live
+                    && new
+                    && tool.status() == ToolStatus::Done
+                    && !cx.reduce_motion()
+                {
                     let now = cx.background_executor().now();
                     self.arrivals.retain(|(_, at)| {
                         now.saturating_duration_since(*at)
