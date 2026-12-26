@@ -65,7 +65,7 @@ use std::{
     time::Duration,
 };
 
-use web_time::Instant;
+use web_time::{Instant, SystemTime};
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::{text::CodeBlock, TestSupportExt as _};
@@ -1429,6 +1429,7 @@ impl Transcript {
     pub(crate) fn caught_up(
         &mut self,
         state: TurnState,
+        began: Option<SystemTime>,
         now: TurnInstant,
         entries: &[Entry],
         cx: &mut App,
@@ -1438,7 +1439,7 @@ impl Transcript {
             self.clock.attached(elapsed, at);
             ran
         });
-        let change = self.clock.caught_up(state, now);
+        let change = self.clock.caught_up(state, began, now);
         // It ended meanwhile, and so did those between it and the one that
         // runs now.
         let running = self.clock.running_turn();

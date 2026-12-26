@@ -97,6 +97,32 @@ fn texts(session: &Session) -> Vec<(&'static str, String)> {
         .collect()
 }
 
+/// A turn is as old as the daemon says it began, live: an answered question
+/// leaves that alone, and one found at an attach has no such time.
+#[test]
+fn a_turn_dates_from_the_state_that_began_it() {
+    let mut session = session();
+    session.attached(attach_response(JobState::Idle, 0));
+    let steps = [
+        ("running", "t1", 10_000, Some(10)),
+        ("waiting_for_input", "t1", 12_000, Some(10)),
+        ("running", "t1", 14_000, Some(10)),
+        ("completed", "t1", 20_000, None),
+        ("running", "t2", 25_000, Some(25)),
+        ("running", "t3", 30_000, Some(30)),
+    ];
+    for (state, turn, at, since) in steps {
+        session.apply(SessionUpdate {
+            at: Some(DateTime::from_timestamp_millis(at).expect("a time")),
+            ..update(json!({"type": "state", "state": state, "turn": turn}))
+        });
+        let since = since.map(|since| UNIX_EPOCH + Duration::from_secs(since));
+        assert_eq!(session.turn_since(), since, "{turn} {state}");
+    }
+    session.attached(attach_response(JobState::Running, 0));
+    assert_eq!(session.turn_since(), None, "found under way");
+}
+
 /// A real turn from a rho daemon built from `daemon-v3` (bf3af5b): prompt,
 /// one bash call, streamed reply.
 #[test]

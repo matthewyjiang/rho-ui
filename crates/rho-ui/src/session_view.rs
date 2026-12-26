@@ -2485,9 +2485,10 @@ impl SessionView {
     /// turn that began, runs on or ended.
     fn follow_turn(&mut self, state: TurnState, now: TurnInstant, cx: &mut Context<'_, Self>) {
         let unopened = self.transcript.began_in_older_history();
+        let began = self.session.turn_since();
         let change = self
             .transcript
-            .caught_up(state, now, self.session.entries(), cx);
+            .caught_up(state, began, now, self.session.entries(), cx);
         if self.transcript.running_since().is_none() {
             self.busy_since = None;
         }

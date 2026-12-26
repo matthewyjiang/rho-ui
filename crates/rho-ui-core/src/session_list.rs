@@ -230,6 +230,40 @@ impl JobSession {
             .is_none_or(|turn| waited <= turn + CLOCK_SLACK)
             .then_some(waited)
     }
+
+    /// When its turn under way began, listed at `now` and `now_unix`: `was`
+    /// is how its session stood in the machine's last listing, at `listed`,
+    /// if there was one since it connected. `None` where nothing says.
+    fn works_since(
+        &self,
+        was: Option<&JobClock>,
+        listed: Option<TurnInstant>,
+        now: TurnInstant,
+        now_unix: i64,
+    ) -> Option<TurnInstant> {
+        let worked = was.and_then(|was| match was.activity {
+            Activity::Working(since) => Some((since, was.updated)),
+            _ => None,
+        });
+        let earliest = match worked {
+            Some((Some(since), updated)) if updated == self.updated => return Some(since),
+            // Its state changed and it works again: another turn.
+            Some((Some(since), _)) => Some(since),
+            Some((None, _)) => None,
+            None => listed,
+        };
+        let Some(earliest) = earliest else {
+            return now.checked_sub(self.turn_elapsed?);
+        };
+        // A device that slept takes a listing late, and the turn's time in it
+        // is short by that: the turn is at least as old as the job's state,
+        // dated in whole seconds on the daemon's clock. That may be behind,
+        // but the turn began after `earliest`.
+        let state = u64::try_from(now_unix - self.updated - 1).unwrap_or(0);
+        let state = Duration::from_secs(state).min(now.saturating_duration_since(earliest));
+        let ran = self.turn_elapsed.unwrap_or_default().max(state);
+        now.checked_sub(ran).or(Some(now))
+    }
 }
 
 /// A new session's draft the user left with a message in its composer,
@@ -297,6 +331,7 @@ impl DraftRow {
 #[derive(Debug)]
 struct JobClock {
     activity: Activity,
+    updated: i64,
     waits_since: Option<i64>,
     parent: Option<SessionKey>,
     parent_address: Option<SessionAddress>,
@@ -884,7 +919,7 @@ pub struct SessionList {
     put_off: HashMap<SessionKey, PutOff>,
     /// The machines whose jobs it heard since they connected: work new in
     /// their next listing began since the last one.
-    heard: HashSet<MachineId>,
+    heard: HashMap<MachineId, TurnInstant>,
     /// The machines whose daemon went away and hasn't listed its jobs since:
     /// see [`Self::jobs_lost`].
     lost: HashSet<MachineId>,
@@ -1300,7 +1335,8 @@ impl SessionList {
         now: TurnInstant,
         now_unix: i64,
     ) {
-        let heard = !self.heard.insert(machine.clone());
+        let listed = self.heard.insert(machine.clone(), now);
+        let heard = listed.is_some();
         self.lost.remove(machine);
         let before: HashMap<_, _> = self
             .jobs
@@ -1328,26 +1364,21 @@ impl SessionList {
             let was = before.get(&job.id).filter(|was| {
                 heard || (was.waits_since.is_some() && was.waits_since == job.waits_since)
             });
-            match (job.activity, was.map(|was| was.activity)) {
-                (JobActivity::Working, Some(was @ Activity::Working(Some(_)))) => was,
-                (JobActivity::Working, was) => {
-                    let began = heard && !matches!(was, Some(Activity::Working(_)));
-                    Activity::Working(
-                        job.turn_elapsed
-                            .and_then(|elapsed| now.checked_sub(elapsed))
-                            .or(began.then_some(now)),
-                    )
+            match job.activity {
+                JobActivity::Working => {
+                    Activity::Working(job.works_since(was, listed, now, now_unix))
                 }
-                (JobActivity::Waiting, _) => Activity::Waiting(waits_since(job, was)),
-                (JobActivity::Asking, _) => Activity::Asking,
-                (JobActivity::Background, _) => Activity::Background,
-                (JobActivity::Queued(place), _) => Activity::Queued(place),
-                (JobActivity::Ended(end), _) => Activity::Ended(end),
+                JobActivity::Waiting => Activity::Waiting(waits_since(job, was)),
+                JobActivity::Asking => Activity::Asking,
+                JobActivity::Background => Activity::Background,
+                JobActivity::Queued(place) => Activity::Queued(place),
+                JobActivity::Ended(end) => Activity::Ended(end),
             }
         };
         self.jobs.extend(jobs.iter().map(|job| {
             let clock = JobClock {
                 activity: began(job),
+                updated: job.updated,
                 waits_since: job.waits_since,
                 parent: job.parent.clone(),
                 parent_address: job.parent_address.clone(),
@@ -1476,7 +1507,7 @@ impl SessionList {
     /// The row `put_off` names says so.
     pub fn set_put_off(&mut self, id: &SessionKey, put_off: PutOff) {
         // Jobs heard before a restart don't say what it does now.
-        let heard = self.heard.contains(&id.machine);
+        let heard = self.heard.contains_key(&id.machine);
         if heard && self.jobs.get(id).is_some_and(JobClock::is_under_way) {
             return;
         }
@@ -2915,6 +2946,61 @@ mod tests {
             list.set_jobs(&here(), vec![joined], now, UNIX);
             list.set_jobs(&here(), vec![job], now, UNIX);
             assert_eq!(since(&list), found, "{case}, joined by another");
+        }
+    }
+
+    /// A turn that began while the device slept runs from its own start,
+    /// though its listing comes only at waking: also when the turn before it
+    /// ended meanwhile, which no listing then shows. A daemon's clock that is
+    /// behind moves its start no earlier than the last listing.
+    #[test]
+    fn a_turn_begun_in_a_sleep_is_as_old_as_its_job_says() {
+        const UNIX: i64 = 1_000_000;
+        let slept = TurnInstant::now();
+        let second = Duration::from_secs(1);
+        let woke = slept.checked_add(120 * second).expect("two minutes on");
+        let works = |elapsed, updated| JobSession {
+            updated,
+            ..job("a", JobActivity::Working, elapsed)
+        };
+        let before = works(Some(600), UNIX - 600);
+        let cases = [
+            (
+                "timed as it is taken",
+                Some(&before),
+                works(Some(85), UNIX + 35),
+                85,
+            ),
+            (
+                "timed as it began",
+                Some(&before),
+                works(Some(0), UNIX + 35),
+                84,
+            ),
+            ("not timed", Some(&before), works(None, UNIX + 35), 84),
+            (
+                "the same turn",
+                Some(&before),
+                works(Some(600), UNIX - 600),
+                720,
+            ),
+            ("after a rest", None, works(Some(0), UNIX + 35), 84),
+            ("a daemon's clock behind", None, works(Some(0), 0), 120),
+        ];
+        for (case, before, job, ran) in cases {
+            let mut list = SessionList::default();
+            list.set_jobs(&here(), Vec::new(), slept, UNIX);
+            list.set_jobs(&here(), before.cloned().into_iter().collect(), slept, UNIX);
+            list.set_jobs(&here(), vec![job], woke, UNIX + 120);
+            let Some(Activity::Working(Some(since))) = list.row(&id("a")).map(|row| row.activity)
+            else {
+                panic!("{case}: it works since a known time");
+            };
+            assert_eq!(
+                woke.saturating_duration_since(since),
+                ran * second,
+                "{case}"
+            );
         }
     }
 

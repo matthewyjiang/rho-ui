@@ -98,6 +98,16 @@ impl TurnInstant {
         })
     }
 
+    /// When what a daemon dates `at` happened, heard at this moment: a
+    /// device that slept hears it late. Not before `earliest`, as the
+    /// daemon's clock may be behind, nor after this moment.
+    #[must_use]
+    pub(crate) fn dated(self, at: SystemTime, earliest: Self) -> Self {
+        let ago = self.wall.duration_since(at).unwrap_or_default();
+        self.checked_sub(ago.min(self.saturating_duration_since(earliest)))
+            .unwrap_or(self)
+    }
+
     /// Its reading on the wall clock, which counts a sleep but moves when
     /// the clock is set: for a clock still kept on the wall, or a date to
     /// show. To count down to it, use [`Self::remaining`].
@@ -117,6 +127,9 @@ pub struct TurnClock {
     /// When the turn under way at the attach began, until the session
     /// catches up ([`Self::caught_up`]).
     attach: Option<TurnInstant>,
+    /// The attach, or the start of the last turn that began since: the next
+    /// one began no earlier.
+    earliest: Option<TurnInstant>,
 }
 
 /// Whether a session runs a turn, as it reads once caught up with its
@@ -134,7 +147,7 @@ pub enum TurnState {
 /// What changed as the session caught up ([`TurnClock::caught_up`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TurnChange {
-    /// A turn began: the next one, timed from when the session caught up.
+    /// A turn began: the next one, timed from when the daemon says it did.
     Began,
     /// The turn under way at the attach runs on: the newest, by its index
     /// among the timeline's turns, timed from its start.
@@ -232,6 +245,7 @@ impl TurnClock {
     /// one, though its prompt's row comes only when the daemon echoes the
     /// prompt.
     pub fn expect(&mut self, since: TurnInstant) {
+        self.earliest = Some(since);
         self.running = Some(Running {
             turn: self.turns,
             since,
@@ -245,20 +259,33 @@ impl TurnClock {
     /// begun here runs already.
     pub fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
         self.attach = elapsed.and_then(|elapsed| now.checked_sub(elapsed));
+        self.earliest = Some(now);
     }
 
     /// The session is caught up with its daemon at `now`, in `state`: a
     /// turn began, the attach's runs on, the running one ended, or nothing
     /// changed (`None`). Call it on every change once the session has
     /// caught up. Only the first call after an attach may use the
-    /// attach's start; it drops it either way.
-    pub fn caught_up(&mut self, state: TurnState, now: TurnInstant) -> Option<TurnChange> {
+    /// attach's start; it drops it either way. A turn that began did so at
+    /// `began` on the daemon's clock, if it said ([`crate::Session::turn_since`]).
+    pub fn caught_up(
+        &mut self,
+        state: TurnState,
+        began: Option<SystemTime>,
+        now: TurnInstant,
+    ) -> Option<TurnChange> {
         let attach = self.attach.take();
         match (state, self.running.is_some()) {
             (TurnState::Running, false) if let Some(since) = attach => {
                 Some(TurnChange::Resumed(self.resume(since)))
             }
-            (TurnState::Running | TurnState::Sending, false) => {
+            (TurnState::Running, false) => {
+                let since = (began.zip(self.earliest))
+                    .map_or(now, |(began, earliest)| now.dated(began, earliest));
+                self.expect(since);
+                Some(TurnChange::Began)
+            }
+            (TurnState::Sending, false) => {
                 self.expect(now);
                 Some(TurnChange::Began)
             }
@@ -359,17 +386,17 @@ mod tests {
             (
                 "the attach's turn ended before the catch-up",
                 |clock, at| {
-                    assert_eq!(clock.caught_up(TurnState::Idle, at), None);
+                    assert_eq!(clock.caught_up(TurnState::Idle, None, at), None);
                 },
             ),
             (
                 "it caught up idle with a prompt from here waiting to go",
                 |clock, at| {
                     assert_eq!(
-                        clock.caught_up(TurnState::Sending, at),
+                        clock.caught_up(TurnState::Sending, None, at),
                         Some(TurnChange::Began)
                     );
-                    assert!(clock.caught_up(TurnState::Idle, at).is_some());
+                    assert!(clock.caught_up(TurnState::Idle, None, at).is_some());
                 },
             ),
             (
@@ -380,8 +407,8 @@ mod tests {
             ),
             ("a prompt sent here began a turn first", |clock, at| {
                 clock.expect(at);
-                assert_eq!(clock.caught_up(TurnState::Running, at), None);
-                assert!(clock.caught_up(TurnState::Idle, at).is_some());
+                assert_eq!(clock.caught_up(TurnState::Running, None, at), None);
+                assert!(clock.caught_up(TurnState::Idle, None, at).is_some());
             }),
         ];
         for (case, between) in cases {
@@ -393,7 +420,7 @@ mod tests {
             let turns = clock.turns();
             let began = later(attach, 60, 60);
             assert_eq!(
-                clock.caught_up(TurnState::Running, began),
+                clock.caught_up(TurnState::Running, None, began),
                 Some(TurnChange::Began),
                 "{case}"
             );
@@ -406,11 +433,58 @@ mod tests {
             );
             clock.extend(1);
             assert_eq!(
-                clock.caught_up(TurnState::Idle, began),
+                clock.caught_up(TurnState::Idle, None, began),
                 Some(TurnChange::Ended(Some(turns))),
                 "{case}"
             );
         }
+    }
+
+    /// A turn that began while the device slept runs from when the daemon
+    /// says, though it is heard of only at waking, after the end of another
+    /// too. A daemon's clock that is behind or ahead moves its start no
+    /// earlier than the attach, or the start of the turn before it, and no
+    /// later than now.
+    #[test]
+    fn a_turn_begun_in_a_sleep_runs_from_its_start() {
+        let attach = TurnInstant::now();
+        let woke = later(attach, 1, 90);
+        let cases = [
+            ("15 s into the sleep", Some(15), 75),
+            ("a daemon's clock behind", Some(-3600), 90),
+            ("a daemon's clock ahead", Some(3600), 0),
+            ("a daemon that doesn't say", None, 0),
+        ];
+        for (case, began, runs) in cases {
+            let began = began.map(|began| later(attach, 0, began).wall());
+            let mut clock = TurnClock::default();
+            clock.attached(None, attach);
+            clock.caught_up(TurnState::Idle, None, attach);
+            clock.caught_up(TurnState::Running, began, woke);
+            let since = clock.running_since().expect("a turn runs");
+            let ran = woke.saturating_duration_since(since);
+            assert_eq!(ran, Duration::from_secs(runs), "{case}");
+        }
+
+        let mut clock = TurnClock::default();
+        clock.attached(Some(10 * MINUTE), attach);
+        clock.caught_up(TurnState::Running, None, attach);
+        clock.caught_up(TurnState::Idle, None, woke);
+        let began = later(attach, 0, 20).wall();
+        clock.caught_up(TurnState::Running, Some(began), woke);
+        let since = clock.running_since().expect("the next turn runs");
+        let ran = woke.saturating_duration_since(since);
+        assert_eq!(ran, Duration::from_secs(70), "after another's end");
+
+        let mut clock = TurnClock::default();
+        clock.attached(None, attach);
+        clock.expect(later(attach, 1, 60));
+        clock.caught_up(TurnState::Idle, None, woke);
+        let behind = later(attach, 0, -3600).wall();
+        clock.caught_up(TurnState::Running, Some(behind), woke);
+        let since = clock.running_since().expect("the next turn runs");
+        let ran = woke.saturating_duration_since(since);
+        assert_eq!(ran, Duration::from_secs(30), "after one begun here");
     }
 
     /// A steer ends a turn whose prompt is in older history too, and keeps
@@ -420,7 +494,7 @@ mod tests {
         let attach = TurnInstant::now();
         let mut clock = TurnClock::default();
         clock.attached(Some(10 * MINUTE), attach);
-        clock.caught_up(TurnState::Running, attach);
+        clock.caught_up(TurnState::Running, None, attach);
         assert!(clock.began_in_older_history());
 
         let steered = later(attach, 60, 60);
@@ -432,7 +506,7 @@ mod tests {
         clock.prepend(2);
         assert!(clock.is_finished(1), "the steered turn ended");
         assert_eq!(
-            clock.caught_up(TurnState::Idle, steered),
+            clock.caught_up(TurnState::Idle, None, steered),
             Some(TurnChange::Ended(Some(2)))
         );
     }

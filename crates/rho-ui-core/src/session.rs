@@ -1462,6 +1462,8 @@ pub struct Session {
     /// recorded, as [`Self::early_steers`] holds those that applied.
     early_deliveries: Vec<SteerId>,
     running_turn: Option<TurnId>,
+    /// See [`Self::turn_since`].
+    turn_since: Option<DateTime<Utc>>,
     /// The turn that last ended, so [`Self::turn_began`] can tell an answer
     /// that arrives after its whole turn.
     ended_turn: Option<TurnId>,
@@ -1617,6 +1619,7 @@ impl Session {
             early_steers: Vec::new(),
             early_deliveries: Vec::new(),
             running_turn: None,
+            turn_since: None,
             ended_turn: None,
             answered: None,
             opening: TurnOpening::Opened,
@@ -1703,6 +1706,7 @@ impl Session {
         // after it marks its own, from the conversation's beginning or from
         // where the session left off.
         self.running_turn = response.turn.as_ref().map(TurnId::from_wire);
+        self.turn_since = None;
         self.settle(response.state);
         for request in response.inputs {
             self.open_input(InputRequest::from_wire(request));
@@ -1949,6 +1953,15 @@ impl Session {
         self.running_turn.as_ref().filter(|_| self.state.is_busy())
     }
 
+    /// When the turn under way began, on the daemon's clock, where it said so
+    /// live: a turn found under way at the attach has
+    /// [`Attached::turn_elapsed`] instead.
+    pub fn turn_since(&self) -> Option<SystemTime> {
+        let since = self.turn_since.filter(|_| self.state.is_busy())?;
+        let since = u64::try_from(since.timestamp_millis()).ok()?;
+        UNIX_EPOCH.checked_add(Duration::from_millis(since))
+    }
+
     /// Records that the daemon took a prompt and began `turn`. The turn's
     /// own events arrive on another path, before or after this: if none
     /// has yet, the session is running from now. Nothing changes if the
@@ -1959,6 +1972,7 @@ impl Session {
         let ended = self.ended_turn.as_ref();
         if ended == sent_after && ended != Some(turn) && !self.state.is_busy() {
             self.running_turn = Some(turn.clone());
+            self.turn_since = None;
             self.state = RunState::Running;
         }
     }
@@ -2625,7 +2639,7 @@ impl Session {
                 Some(joined.unwrap_or(pushed))
             }
             SessionEvent::State { state, turn } => {
-                self.change_state(state, turn.as_ref());
+                self.change_state(state, turn.as_ref(), arrival);
                 None
             }
             SessionEvent::TurnEnded { turn, outcome } => {
@@ -3001,8 +3015,16 @@ impl Session {
     }
 
     /// Applies the session's new state: a turn began or ended, or waits.
-    fn change_state(&mut self, state: JobState, turn: Option<&rho_protocol::TurnId>) {
-        self.running_turn = turn.map(TurnId::from_wire);
+    fn change_state(
+        &mut self,
+        state: JobState,
+        turn: Option<&rho_protocol::TurnId>,
+        arrival: Arrival,
+    ) {
+        let before = std::mem::replace(&mut self.running_turn, turn.map(TurnId::from_wire));
+        if state.in_progress() && (before != self.running_turn || !self.state.is_busy()) {
+            self.turn_since = arrival.live();
+        }
         if !state.in_progress() {
             // A turn the daemon's restart cut short ends here, with no
             // `turn_ended` before it.
