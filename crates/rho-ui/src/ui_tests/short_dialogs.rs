@@ -4,7 +4,7 @@
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::{point, ScrollDelta};
 
-use super::{configured, *};
+use super::{configured, prompts, *};
 use crate::confirm::{Confirmation, Stakes};
 
 /// As high as a phone held on its side, and as narrow as a phone's layout
@@ -136,4 +136,76 @@ fn a_form_scrolls_to_its_buttons_in_a_short_window() {
     }
     shots(&mut ui, "form-end");
     assert!(is_in_dialog(&mut ui, "hooks-save"));
+}
+
+/// A phone's keyboard that comes for a field low in a form leaves it in view.
+#[test]
+fn a_form_shows_the_field_a_keyboard_came_for() {
+    // Room for the whole form, so that a click reaches each field.
+    const TALL: (f32, f32) = (STRIP.0, 731.);
+    let mut ui = configured::open_with_s1("short-field", Script::default());
+    for field in ["hooks-command", "hooks-timeout"] {
+        scale_window(&mut ui, 100, TALL);
+        open_form(&mut ui, "hooks-add", field);
+        ui.click(field);
+        ui.settle();
+        scale_window(&mut ui, 100, STRIP);
+        shots(&mut ui, field);
+        assert!(is_in_dialog(&mut ui, field), "{field}");
+        scale_window(&mut ui, 100, TALL);
+        ui.click("hooks-cancel");
+        configured::wait_gone(&mut ui, "hooks-form");
+    }
+
+    // A taller box shows the line the user writes on.
+    let mut ui = prompts::open_prompts("short-field-text", Script::default());
+    ui.wait_until("the templates", |window, _, _| {
+        is_visible(window, "prompt-add")
+    });
+    scale_window(&mut ui, 100, TALL);
+    prompts::open_file(&mut ui, "prompt-add", "prompt-file");
+    ui.click("prompt-file-text");
+    ui.settle();
+    scale_window(&mut ui, 100, STRIP);
+    shots(&mut ui, "text");
+    let (text, dialog) = (ui.bounds_of("prompt-file-text"), top_dialog(&mut ui));
+    assert!(text.top() >= dialog.top(), "its first line is cut off");
+    assert!(text.top() + px(24.) <= dialog.bottom(), "no line shows");
+}
+
+/// One that leaves a form its room moves nothing in it.
+#[test]
+fn a_form_that_fits_over_a_keyboard_stays_as_it_is() {
+    let mut ui = configured::open_with_s1("fitting-form", Script::default());
+    scale_window(&mut ui, 100, (UPRIGHT.0, 731.));
+    open_form(&mut ui, "hooks-add", "hooks-timeout");
+    let laid = |ui: &mut Harness| {
+        let form = top_dialog(ui).top();
+        ["hooks-event", "hooks-command", "hooks-timeout"].map(|id| ui.bounds_of(id).top() - form)
+    };
+    let before = laid(&mut ui);
+    ui.click("hooks-timeout");
+    ui.settle();
+    scale_window(&mut ui, 100, UPRIGHT);
+    shots(&mut ui, "fits");
+    assert_eq!(laid(&mut ui), before);
+}
+
+/// Opens the form that `add` opens, up to its `field`.
+fn open_form(ui: &mut Harness, add: &'static str, field: &'static str) {
+    configured::reveal(ui, add);
+    ui.click(add);
+    ui.wait_until("the form", |window, _, _| window.try_find(field).is_some());
+    ui.settle();
+}
+
+fn top_dialog(ui: &mut Harness) -> Bounds<Pixels> {
+    let mut at = Bounds::default();
+    ui.act(|window, _| {
+        at = (window.elements().iter())
+            .rfind(|it| it.path().last() == Some(&"surface".into()))
+            .expect("a dialog")
+            .bounds();
+    });
+    at
 }
