@@ -8,7 +8,7 @@ use super::{
     *,
 };
 
-fn keeper() -> FakeDaemon {
+pub(super) fn keeper() -> FakeDaemon {
     FakeDaemon::start(Script {
         bot: BotMethods::Multiple,
         ..Script::default()
@@ -88,9 +88,9 @@ fn private_bots_are_peers() {
 }
 
 const APPROVAL: &str = "bot-channel-work-approval-c-agents-local-fake-1";
-const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
+pub(super) const FOLD: &str = "bot-channel-fold-c-agents-local-fake-1";
 
-fn approval_bot() -> rho_ui_core::Bot {
+pub(super) fn approval_bot() -> rho_ui_core::Bot {
     let mut bot = on_discord("Robin");
     let discord = bot.discord.as_mut().unwrap();
     let channel = &mut discord.channels[0];
@@ -192,6 +192,7 @@ fn a_relinked_channel_refuses_a_pending_opt_out() {
     ui.wait_until("no unsupported opt-out", |window, _, _| {
         is_usable(window, "bot-level-c-agents-u-john-local-fake-1")
             && window.try_find(APPROVAL).is_none()
+            && window.try_find(bot_lead::LEAD).is_none()
     });
 }
 

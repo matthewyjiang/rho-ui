@@ -11,7 +11,7 @@ use rho_ui_core::{BotFolder, Daemon, DaemonId, DaemonIdentity, Folders, Kind, Li
 impl ChannelRow {
     pub(super) fn can_read(&self, options: &RenderOptions, cx: &App) -> Div {
         let rows = self.channel.can_read.iter().map(|folder| {
-            let (icon, tag) = if folder.lead.is_some() { LEAD } else { FOLDER };
+            let (icon, tag) = if folder.lead.is_some() { NOTES } else { FOLDER };
             let on = folder.machine.as_ref();
             let (machine, tag_of) = self.machine_of(on, cx);
             let home = self.workspaces.read(cx).home(&machine);
@@ -48,8 +48,8 @@ impl ChannelRow {
                             pick::open(
                                 &row.bots,
                                 &row.key,
-                                "Search projects and leads",
-                                "No projects or leads to add",
+                                "Search projects and leads' notes",
+                                "No projects or notes to add",
                                 window,
                                 cx,
                                 async move |_, _| Ok(choices),
@@ -147,7 +147,7 @@ impl ChannelRow {
             path: row.cwd.clone(),
             name: row.display_title().to_string(),
             detail: None,
-            mark: LEAD,
+            mark: NOTES,
         });
         let roots = self.projects.read(cx).roots();
         let roots = roots.filter(|root| root.machine == *machine);
@@ -215,9 +215,10 @@ struct Offer {
     mark: Mark,
 }
 
-/// What shows a lead's folder from another.
+/// What shows a lead's folder from another: as its notes, since the lead
+/// that gets work is chosen apart ([`ChannelRow::lead`]).
 type Mark = (Lucide, Option<&'static str>);
-const LEAD: Mark = (Lucide::Network, Some("Lead"));
+const NOTES: Mark = (Lucide::NotebookText, Some("Notes"));
 const FOLDER: Mark = (Lucide::Folder, None);
 
 /// What tells `folder` from every other.

@@ -5,10 +5,11 @@
 use std::path::PathBuf;
 
 use rho_protocol::{
-    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLevelParams,
-    BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace, BotGetParams, BotId,
-    BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams, BotRemoveParams, BotSetParams,
-    BotState, BotVisibleChannel, DaemonFeature, DaemonId, SecretValue,
+    methods, BotAccount, BotAddParams, BotChannelCanReadParams, BotChannelLeadParams,
+    BotChannelLevelParams, BotChannelParams, BotChannelsParams, BotDiscordAddParams, BotFace,
+    BotGetParams, BotId, BotLevel, BotOpenParams, BotPart, BotRemoval, BotRemovalParams,
+    BotRemoveParams, BotSetParams, BotState, BotVisibleChannel, DaemonFeature, DaemonId,
+    SecretValue,
 };
 
 use super::{Daemon, DaemonError, DaemonInfo, SessionId};
@@ -53,6 +54,9 @@ pub enum BotChannelChange {
         /// Ask before starting a session or messaging the designated lead.
         required: bool,
     },
+    /// Have the bot hand work to this session, a lead of its own machine, or
+    /// to none. It cancels the requests that wait for the lead before.
+    Lead(Option<SessionId>),
     /// Whether the bot may read a folder for the channel.
     CanRead {
         /// The linked machine the folder is on, unless it is the bot's own.
@@ -250,15 +254,37 @@ impl BotClient {
         Ok(answer.session.into())
     }
 
+    /// The lead that gets the work of `channel`, if one is designated.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the bot doesn't answer there, Rho is older than designated
+    /// leads, or the connection is gone.
+    pub async fn bot_channel_lead(&self, channel: &str) -> Result<Option<SessionId>, DaemonError> {
+        let params = BotChannelLeadParams::Status {
+            bot_id: self.named()?,
+            channel: channel.to_owned(),
+        };
+        let client = &self.daemon.client;
+        let answer = client.request::<methods::BotChannelLead>(&params).await?;
+        Ok(answer.session.map(Into::into))
+    }
+
+    /// The bot's id, for a request that can't do without.
+    fn named(&self) -> Result<BotId, DaemonError> {
+        let missing = || DaemonError::Refused("Rho there is too old for this.".to_owned());
+        self.id.clone().ok_or_else(missing)
+    }
+
     /// Makes `change` to `channel`, by its id.
     ///
     /// # Errors
     ///
     /// Fails if the bot can't see the channel or doesn't answer there, the
-    /// daemon refuses the change, as of the owner's level or a folder of
-    /// Rho's own, or the connection is gone; also of a linked machine's
-    /// folder if [`DaemonInfo::shares_folders`] is false: that daemon would
-    /// drop the machine and take the same path on its own.
+    /// daemon refuses the change, as of the owner's level, a folder of
+    /// Rho's own or a busy lead, or the connection is gone; also of a
+    /// linked machine's folder if [`DaemonInfo::shares_folders`] is false:
+    /// that daemon would drop the machine and take the same path on its own.
     pub async fn change_bot_channel(
         &self,
         channel: &str,
@@ -281,11 +307,8 @@ impl BotClient {
                     .await?
             }
             BotChannelChange::WorkApproval { revision, required } => {
-                let id = self.id.clone().ok_or_else(|| {
-                    DaemonError::Refused("Choose a bot to change work approval.".into())
-                })?;
                 let params = rho_protocol::BotChannelWorkApprovalParams::new(
-                    id,
+                    self.named()?,
                     channel.to_owned(),
                     revision,
                     required,
@@ -293,6 +316,19 @@ impl BotClient {
                 client
                     .request::<methods::BotChannelSetWorkApproval>(&params)
                     .await?
+            }
+            BotChannelChange::Lead(session) => {
+                let (bot_id, channel) = (self.named()?, channel.to_owned());
+                let params = match session {
+                    Some(session) => BotChannelLeadParams::Set {
+                        bot_id,
+                        channel,
+                        session: session.to_wire(),
+                    },
+                    None => BotChannelLeadParams::Remove { bot_id, channel },
+                };
+                client.request::<methods::BotChannelLead>(&params).await?;
+                return Ok(());
             }
             BotChannelChange::CanRead {
                 machine,

@@ -23,6 +23,8 @@ Rho asks by default. Turning off **Require approval for work requests** skips in
 
 Who **Can start work**, project restrictions and operation approvals stay the same. New sessions run in Supervised mode. The lead keeps its own mode.
 
+A channel's **Lead** is the one session the bot can hand work to. It has to be on the bot's machine and run Rho's built-in lead. One that kept older instructions after an upgrade may be refused. Changing or removing the lead cancels requests waiting for it. Leads under **Folders** only share their notes: that hands them no work, and choosing a lead shares no files.
+
 ## Experimental
 
 **Settings → Experimental** switches on features still being tested: [Kiro](./kiro), [Devin](./devin) and [Sync settings](./sync-settings). Switching Kiro or Devin off hides it from the model picker and first-run setup. Whatever already uses it stays.

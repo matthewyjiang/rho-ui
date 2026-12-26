@@ -92,6 +92,7 @@ impl BotFields {
         let changes = cx.observe(&bots, |this, bots, cx| {
             // One just added comes in unfolded: who may use it is next.
             this.bot.unfolded.extend(bots.read(cx).channels_adding());
+            bots.update(cx, |bots, cx| bots.follow_leads(&this.bot.unfolded, cx));
             cx.notify();
         });
         Self {
@@ -317,6 +318,7 @@ impl SettingsView {
     fn toggle_channel(&mut self, machine: &BotKey, channel: &str, cx: &mut Context<'_, Self>) {
         let key = (machine.clone(), channel.to_owned());
         if !self.bot.unfolded.remove(&key) {
+            (self.bot.bots).update(cx, |bots, cx| bots.read_lead(machine, channel, cx));
             self.bot.unfolded.insert(key);
         }
         cx.notify();

@@ -6,14 +6,14 @@
 //! Markdown, and told apart by their ids.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     rc::{Rc, Weak},
 };
 
-use gpui_kit::{Context, SharedString, Window};
+use gpui_kit::{Context, SharedString, Task, Window};
 use rho_ui_core::{
     Bot, BotChannel, BotChannelChange, BotClient, BotFace, BotId, BotLevel, BotState, Daemon,
-    DaemonError, DaemonId, WorkAsker,
+    DaemonError, DaemonId, SessionId, WorkAsker,
 };
 
 use crate::{
@@ -142,6 +142,19 @@ struct MachineBot {
     ambiguous: BTreeSet<String>,
     /// The changes with no answer yet, each with its channel's id.
     asked: Vec<(Option<BotId>, String, BotChannelChange)>,
+    /// The leads read, each by its bot and channel.
+    leads: HashMap<(Option<BotId>, String), ChannelLead>,
+}
+
+/// A channel's designated lead, which its daemon tells only when asked.
+struct ChannelLead {
+    /// The channel's work approval revision as it was asked. Rho makes a new
+    /// one with every change of the lead, so another means to ask again.
+    revision: String,
+    /// The last answer, which stays while it is asked again.
+    read: Option<Result<Option<SessionId>, SharedString>>,
+    /// Only the last one asked for may answer.
+    _reading: Task<()>,
 }
 
 /// A bot as its machine last showed it.
@@ -546,6 +559,88 @@ impl Bots {
         })
     }
 
+    /// The lead asked for in `channel`, or that there be none, until its
+    /// answer comes.
+    pub(crate) fn asked_lead<'a>(
+        &'a self,
+        key: &BotKey,
+        channel: &'a str,
+    ) -> Option<&'a Option<SessionId>> {
+        self.asked_of(key, channel).find_map(|asked| match asked {
+            BotChannelChange::Lead(lead) => Some(lead),
+            _ => None,
+        })
+    }
+
+    /// The lead of `channel`, if it has one, or why that couldn't be read;
+    /// `None` until it is.
+    pub(crate) fn lead(
+        &self,
+        key: &BotKey,
+        channel: &str,
+    ) -> Option<&Result<Option<SessionId>, SharedString>> {
+        let leads = &self.entry(&key.machine)?.leads;
+        leads
+            .get(&(key.id.clone(), channel.to_owned()))?
+            .read
+            .as_ref()
+    }
+
+    /// Reads the lead of each of `channels` that may have changed since it
+    /// was read, or never was.
+    pub(crate) fn follow_leads(
+        &mut self,
+        channels: &HashSet<(BotKey, String)>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        for (key, channel) in channels {
+            let of = (key.id.clone(), channel.clone());
+            let asked = (self.entry(&key.machine)).and_then(|entry| entry.leads.get(&of));
+            let asked = asked.map(|lead| lead.revision.as_str());
+            if asked != self.lead_revision(key, channel) {
+                self.read_lead(key, channel, cx);
+            }
+        }
+    }
+
+    /// What changes with `channel`'s lead; `None` for a Rho without leads.
+    fn lead_revision(&self, key: &BotKey, channel: &str) -> Option<&str> {
+        let approval = self.channel(key, channel)?.work_approval.as_ref()?;
+        Some(&approval.revision)
+    }
+
+    /// Asks for the lead of `channel`.
+    pub(crate) fn read_lead(&mut self, key: &BotKey, channel: &str, cx: &mut Context<'_, Self>) {
+        let revision = self.lead_revision(key, channel).map(str::to_owned);
+        let (Some(revision), Some(client)) = (revision, self.client(key)) else {
+            return;
+        };
+        let (machine, channel) = (key.machine.clone(), channel.to_owned());
+        let of = (key.id.clone(), channel.clone());
+        let reading = cx.spawn({
+            let of = of.clone();
+            async move |this, cx| {
+                let read = client.bot_channel_lead(&channel).await;
+                let _ = this.update(cx, |this, cx| {
+                    let entry = this.entry_mut(&machine);
+                    if let Some(lead) = entry.and_then(|entry| entry.leads.get_mut(&of)) {
+                        lead.read = Some(read.map_err(|error| error.to_string().into()));
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        if let Some(entry) = self.entry_mut(&key.machine) {
+            let read = entry.leads.remove(&of).and_then(|lead| lead.read);
+            let lead = ChannelLead {
+                revision,
+                read,
+                _reading: reading,
+            };
+            entry.leads.insert(of, lead);
+        }
+    }
+
     /// The channels being added, by machine and id.
     pub(crate) fn channels_adding(&self) -> impl Iterator<Item = (BotKey, String)> + '_ {
         self.machines.iter().flat_map(|entry| {
@@ -601,6 +696,7 @@ impl Bots {
                 Listing::TooOld
             },
             asked: Vec::new(),
+            leads: HashMap::new(),
         });
         if keeps {
             let machine = machine.clone();
@@ -713,8 +809,15 @@ impl Bots {
                 entry
                     .asked
                     .retain(|(id, of, asked)| *id != owner || *of != channel || *asked != change);
-                if let Err(error) = answer {
-                    failure::tell(failed, error.to_string(), window, cx);
+                match (answer, change) {
+                    (Err(error), _) => failure::tell(failed, error.to_string(), window, cx),
+                    // Until the change is read, the lead before it would show.
+                    (Ok(()), BotChannelChange::Lead(now)) => {
+                        if let Some(lead) = entry.leads.get_mut(&(owner, channel)) {
+                            lead.read = Some(Ok(now));
+                        }
+                    }
+                    (Ok(()), _) => {}
                 }
                 cx.notify();
             });

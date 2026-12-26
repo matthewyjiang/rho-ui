@@ -1,6 +1,6 @@
 //! The palette that adds something to a bot: a channel to answer in, or an
-//! account or a folder to one of its channels. It opens at once and lists
-//! what it offers when the daemon has answered.
+//! account or a folder to one of its channels, or chooses a channel's lead.
+//! It opens at once and lists what it offers when the daemon has answered.
 
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::TestSupportExt as _;
@@ -131,12 +131,16 @@ impl Picker {
             failure::explain("This bot changed. Try again.", window, cx);
             return;
         }
+        let failed = match choice.change {
+            BotChannelChange::Lead(_) => format!("Couldn't make {} the lead", choice.label),
+            _ => format!("Couldn't add {}", choice.label),
+        };
         self.bots.update(cx, |bots, cx| {
             bots.change(
                 &self.key,
                 &choice.channel,
                 choice.change.clone(),
-                format!("Couldn't add {}", choice.label),
+                failed,
                 window,
                 cx,
             );

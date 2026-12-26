@@ -87,6 +87,7 @@ mod ask_first;
 mod back;
 mod bedrock;
 mod bot;
+mod bot_lead;
 mod bot_machines;
 mod bot_peers;
 mod bridge;
