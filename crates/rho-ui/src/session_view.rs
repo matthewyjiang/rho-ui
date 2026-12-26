@@ -4429,17 +4429,22 @@ impl SessionView {
         self.card.is_some() && window_fit::is_short(window)
     }
 
-    /// [`Self::render_background`] in what room an open request leaves it.
+    /// [`Self::render_background`] in what room an open request leaves it, or
+    /// the message a phone's keyboard is up for.
     fn work_beside_request(
         &self,
         window: &Window,
         cx: &mut Context<'_, Self>,
     ) -> Option<BackgroundList> {
         let list = self.render_background(cx)?;
-        if !self.is_crowded(window) {
-            return Some(list);
+        if self.is_crowded(window) {
+            return (!window_fit::is_strip(window)).then(|| list.one_row());
         }
-        (!window_fit::is_strip(window)).then(|| list.one_row())
+        Some(if window_fit::is_low(window) {
+            list.one_row()
+        } else {
+            list
+        })
     }
 
     /// What the rows of the session's background work read besides the
