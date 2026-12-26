@@ -519,7 +519,7 @@ pub use configured::{
 };
 pub use deferral::ToolOutputs;
 pub use devices::DeviceMethods;
-pub use forge::Acted;
+pub use forge::{Acted, FakeChanges};
 pub use global_files::{GlobalFiles, OtherWriter};
 pub use history::HistoryPages;
 use history::SavedStart;
@@ -1178,6 +1178,17 @@ impl FakeDaemon {
     /// What was done to pull requests, oldest first.
     pub fn pull_request_actions(&self) -> Vec<Acted> {
         self.service.lock().host.forge.acted.clone()
+    }
+
+    /// Makes `changes` what pull request `id` changes, read at the head its
+    /// detail has when a client asks. Until then reading them fails.
+    pub fn set_changes(&self, id: rho_protocol::PullRequestId, changes: FakeChanges) {
+        self.service.lock().host.forge.changes.insert(id, changes);
+    }
+
+    /// Each pull request whose changes clients asked for, oldest first.
+    pub fn changes_asked(&self) -> Vec<rho_protocol::PullRequestId> {
+        self.service.lock().host.forge.changes_asked.clone()
     }
 
     /// Whether auth profile `auth` has credentials.

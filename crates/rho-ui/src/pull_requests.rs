@@ -27,6 +27,7 @@ use rho_ui_core::{
 
 pub(crate) use self::avatars::every_post;
 use self::avatars::Avatars;
+pub(crate) use self::changes::OffersChanges;
 pub(crate) use self::link::{PrLink, PrPart};
 pub(crate) use self::reading::{link_trouble, site_name, Reading, Seen};
 
@@ -40,6 +41,7 @@ use crate::{
 };
 
 mod avatars;
+mod changes;
 mod link;
 mod reading;
 
@@ -408,6 +410,8 @@ struct MachinePrs {
     /// last: see [`Self::answered`].
     events: u64,
     last_event: HashMap<SessionId, u64>,
+    /// The reads of what its pull requests change.
+    changes: changes::Reads,
 }
 
 /// When a request went to a machine: on which of its connections, and
@@ -669,6 +673,7 @@ impl PullRequests {
                 left_out: HashMap::new(),
                 events: 0,
                 last_event: HashMap::new(),
+                changes: changes::Reads::default(),
             },
         );
         // What they did while it was away may show only now.
@@ -1004,20 +1009,41 @@ impl PullRequests {
     }
 
     /// The PR at `url`, if it is one of `tree`'s: a link to it opens in the
-    /// Pull request surface, and any other in the browser.
+    /// Pull request surface, and any other in the browser, as one to its
+    /// changes where its machine can't read them.
     pub(crate) fn at_url(&self, tree: &PrTree, url: &str) -> Option<PrLink> {
         let (page, part) = PrPart::split(url);
         let at = |other: &str| web_link::same_page(other, page);
-        self.of_tree(tree)
-            .into_iter()
-            .find(|pr| {
-                pr.link.is_some_and(|link| at(&link.url))
-                    || pr.summary.is_some_and(|summary| at(&summary.url))
-            })
-            .map(|pr| PrLink {
-                id: pr.id.clone(),
-                part,
-            })
+        let pr = self.of_tree(tree).into_iter().find(|pr| {
+            pr.link.is_some_and(|link| at(&link.url))
+                || pr.summary.is_some_and(|summary| at(&summary.url))
+        })?;
+        self.panel_link(&tree.members[pr.owner].id, pr.id, part)
+    }
+
+    /// Rail cards identify the PR even when its address differs from the
+    /// one the forge lists. The same parts can open here as for a web link.
+    pub(crate) fn at_card(&self, tree: &PrTree, id: &PullRequestId, url: &str) -> Option<PrLink> {
+        let owner = self.owner(tree, id)?;
+        let (_, part) = PrPart::split(url);
+        self.panel_link(owner, id, part)
+    }
+
+    fn panel_link(
+        &self,
+        owner: &SessionKey,
+        id: &PullRequestId,
+        part: Option<PrPart>,
+    ) -> Option<PrLink> {
+        if part == Some(PrPart::Changes)
+            && self.offers_changes(&owner.machine, &id.host) != Some(OffersChanges::Yes)
+        {
+            return None;
+        }
+        Some(PrLink {
+            id: id.clone(),
+            part,
+        })
     }
 
     /// The session of `tree` that PR `id` shows under, if it is one of the

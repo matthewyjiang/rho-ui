@@ -169,6 +169,9 @@ pub enum Answers {
     /// one that waits on a slow forge is: it says what was so when it was
     /// asked.
     ForgeLists,
+    /// `rho/forge/diff`, read as it is asked but answered once released, as a
+    /// slow read from the forge is.
+    ForgeDiffs,
     /// The writes of the global instructions, prompt templates and per-model
     /// prompts, made and answered once released, as over a slow link.
     GlobalFileWrites,

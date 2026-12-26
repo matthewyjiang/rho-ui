@@ -6,7 +6,7 @@ Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 
 [Older versions (3.1–3.15)](./versions-older).
 
-| Rho | What it adds in Rho UI |
+| Rho | New in Rho UI |
 | --- | --- |
 | 3.16 | [Handoffs](./switching-models#handoffs) when a session switches models. A Scoop install on Windows updates without a terminal. The agent asking you for a [secret](./secrets) its commands use. [Linked machines](./linked-machines), on both machines. Turning a machine's bridge on from **Pair device…**, on Windows from 3.19. |
 | 3.17 | [Switching a Rho session to another runtime](./switching-models#switching-to-claude-code-or-antigravity). Changing [what a linked machine may do](./machine-access) part by part. |
@@ -26,9 +26,9 @@ Rho UI needs Rho 3 or later. For missing features, [update Rho](./update-rho).
 | 3.32 | [Kiro](./kiro). It and Devin need [switching on](./settings#experimental). [Editing files](./files-and-changes). **Conflicts** and **Ready to merge** on [pull requests](./pull-requests). Turn ticks for every turn, right after Rho UI starts and in a session opened while it works. An edit's changed lines when you reopen a session, if Rho 3.32 or later ran it. |
 | 3.33 | [Sections in forms](./replies) that open in place. [Trusting projects' hooks](./project-trust#hooks). Live inheritance of [child session settings](./child-session-settings). Triggers, in a session's title bar and **Settings → Triggers**. Merging [multi-repository PRs](./pull-requests). PRs of [a folder's repositories](./pull-requests). [Multi-repository changes](./files-and-changes). [Sync settings](./sync-settings). Earlier turns' endings. |
 | 3.34 | [Automatic compaction](./settings#rho). [Suggested next message](./suggested-message). |
-| 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, also on Discord. [Guest page downloads](./guest-links). [Per-hook errors](./hooks). |
+| 3.35 | [AWS Bedrock](./providers). **Settings → Bot**, also on Discord. [Guest page downloads](./guest-links). [Pull request changes](./pull-requests). [Per-hook errors](./hooks). |
 | 3.36 | Discord channel avatars. |
 
 To [add linked machines](./adding-linked-machines) without a code, the first machine needs Rho 3.32. The others need 3.19.
 
-**Updates** lists older versions when updates are available.
+**Updates** lists older versions when available.

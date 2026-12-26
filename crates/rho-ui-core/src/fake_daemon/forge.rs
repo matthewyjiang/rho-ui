@@ -2,22 +2,28 @@
 //! a test says which forges it has ([`super::FakeDaemon::set_forges`]),
 //! to which it adds those of the `forges` table, which Settings writes,
 //! and reads back how often they were listed and what was done to which
-//! pull request. An action on a host with no forge fails, as rho's does.
+//! pull request. What a pull request changes is scripted too
+//! ([`super::FakeDaemon::set_changes`]), read at the head its detail has. An
+//! action on a host with no forge fails, as rho's does.
 //! Apart from scripted Discord avatars, a fetch reads a picture over plain HTTP from the tests'
 //! own server on this machine ([`TEST_SERVER`]), and refuses any other
 //! address, as rho refuses a host it doesn't fetch from. It follows no
 //! redirect and signs nothing; rho's own tests cover those.
 
+use std::collections::HashMap;
+
 use rho_protocol::{
-    Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeFetchParams,
-    ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse, ForgePullRequestAction,
-    ForgeService, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy, GhState, GhStatus,
-    HostPath, HostStreamWriter, ListedForge, PullRequestDetail, PullRequestId, RpcError,
+    Caller, ConfigTable, ErrorCode, ForgeActParams, ForgeActResponse, ForgeDiff, ForgeDiffParams,
+    ForgeFetchParams, ForgeFetchResponse, ForgeKind, ForgeListParams, ForgeListResponse,
+    ForgePullRequestAction, ForgeService, ForgeSource, ForgeState, ForgeStatusParams, GhFoundBy,
+    GhState, GhStatus, HostPath, HostStreamWriter, LeftOutFile, LeftOutWhy, ListedForge,
+    PullRequestDetail, PullRequestId, RpcError,
 };
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::{
     config_files::forge_program,
+    git::cut,
     hold::released,
     host::{failed, stream_out},
     service::Fake,
@@ -33,8 +39,31 @@ pub(super) struct FakeForge {
     pub(super) lists: usize,
     /// What was done to which pull request, oldest first.
     pub(super) acted: Vec<Acted>,
-    avatars: std::collections::HashMap<String, Vec<u8>>,
+    avatars: HashMap<String, Vec<u8>>,
     fetched: Vec<String>,
+    /// What each pull request changes, as a test scripts it.
+    pub(super) changes: HashMap<PullRequestId, FakeChanges>,
+    /// Each pull request whose changes were asked for, oldest first.
+    pub(super) changes_asked: Vec<PullRequestId>,
+}
+
+/// What a pull request changes ([`FakeDaemon::set_changes`]).
+#[derive(Clone, Debug)]
+pub enum FakeChanges {
+    /// `patch`, git's, of all its `files` but those `left_out` and those
+    /// neither names.
+    Patch {
+        /// How many files it changes.
+        files: u64,
+        /// The patch, which the call cuts to its limit.
+        patch: String,
+        /// The files left out, before those the limit does.
+        left_out: Vec<LeftOutFile>,
+    },
+    /// Its forge's adapter can't read them.
+    Unsupported,
+    /// Its forge fails, with these words.
+    Failed(String),
 }
 
 impl Default for FakeForge {
@@ -54,8 +83,10 @@ impl Default for FakeForge {
             )],
             lists: 0,
             acted: Vec::new(),
-            avatars: std::collections::HashMap::new(),
+            avatars: HashMap::new(),
             fetched: Vec::new(),
+            changes: HashMap::new(),
+            changes_asked: Vec::new(),
         }
     }
 }
@@ -282,6 +313,45 @@ impl ForgeService for Fake {
             seen,
         });
         Ok(ForgeActResponse::default())
+    }
+
+    async fn diff(&self, caller: Caller, params: ForgeDiffParams) -> Result<ForgeDiff, RpcError> {
+        let id = params.pull_request;
+        let (changes, head_oid, wait) = {
+            let mut state = self.lock();
+            state.host.forge.changes_asked.push(id.clone());
+            let head = state.pull_request_detail(&id);
+            let head = head.map_or_default(|detail| detail.summary.head_oid.clone());
+            let changes = state.host.forge.changes.get(&id).cloned();
+            let wait = state.answer_holds.of(Answers::ForgeDiffs).arrive();
+            (changes, head, wait)
+        };
+        released(wait).await?;
+        let (files, patch, mut left_out) = match changes {
+            Some(FakeChanges::Patch {
+                files,
+                patch,
+                left_out,
+            }) => (files, patch, left_out),
+            Some(FakeChanges::Unsupported) => return Ok(ForgeDiff::Unsupported),
+            Some(FakeChanges::Failed(why)) => return Err(failed(why)),
+            None => return Err(failed(format!("The fake daemon has no changes of {id}."))),
+        };
+        let limit = usize::try_from(params.limit).unwrap_or(usize::MAX);
+        let whole = patch.into_bytes();
+        let (bytes, truncated) = cut(whole.clone(), limit);
+        let past = String::from_utf8_lossy(&whole[bytes.len()..]).into_owned();
+        let past = past.lines().filter_map(|line| line.strip_prefix("+++ b/"));
+        left_out.extend(past.map(|path| LeftOutFile::new(path, 1, 1, LeftOutWhy::Limit)));
+        let writer = caller.open_stream()?;
+        let stream = writer.id().clone();
+        let end = if truncated {
+            HostStreamWriter::truncate
+        } else {
+            HostStreamWriter::finish
+        };
+        stream_out(writer, bytes, end);
+        Ok(ForgeDiff::patch(head_oid, files, left_out, stream))
     }
 
     async fn fetch(

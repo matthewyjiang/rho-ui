@@ -3,15 +3,18 @@
 //! Over two tabs it says what the PR is and what stops it ([`header`]).
 //! Overview has what to do next ([`actions`]), its checks ([`checks`]) and
 //! its description; Conversation has its threads on the code and what was
-//! said, with a box to comment in ([`conversation`]). The images in its
+//! said, with a box to comment in ([`conversation`]). Changes, where the
+//! machine can read them, has its files and their diff ([`changes`]). The
+//! images in its
 //! text show as a message's do ([`pictures`]), fetched from the web on the
 //! session's machine. It asks the daemon to keep reading the PR only while
 //! it shows; the session's turn ending reads it again, and so does Refresh.
 //! What it shows is [`PullRequests::reading`]'s to say; the surface draws
-//! it. Each tab scrolls under Kit's scrollbar, with a way back to its top
+//! it. The first two scroll under Kit's scrollbar, with a way back to its top
 //! ([`scroll`]).
 
 mod actions;
+mod changes;
 mod checks;
 mod conversation;
 mod diagrams;
@@ -23,6 +26,8 @@ mod rows;
 mod scroll;
 mod tree;
 
+#[cfg(test)]
+pub(crate) use self::changes::SeenChanges;
 pub(crate) use self::scroll::bind_pull_request_keys;
 
 use std::{
@@ -52,6 +57,7 @@ use rho_ui_core::{BranchPullRequest, PrKey, PullRequestDetail, PullRequestId, Pu
 
 use self::{
     actions::Acting,
+    changes::{About, Changes, CodePlace},
     conversation::Posting,
     diagrams::DiagramState,
     link::{link_button, LinkForm, Unlinking},
@@ -67,8 +73,8 @@ use crate::{
     machines::{MachineId, SessionKey},
     pictures::{self, LinkHandler, PictureRead, Pictures},
     pull_requests::{
-        self, every_post, PrLink, PrPart, PullRequests, Reading, Seen, Selection, SessionDeleted,
-        Shown, Which,
+        self, every_post, OffersChanges, PrLink, PrPart, PullRequests, Reading, Seen, Selection,
+        SessionDeleted, Shown, Which,
     },
     settings_view::AddForge,
     time,
@@ -129,6 +135,8 @@ struct PrState {
     /// How far down the user left each tab.
     overview_at: Pixels,
     conversation_at: Pixels,
+    /// What it changes, from the first time that shows.
+    changes: Option<Entity<Changes>>,
     /// The post a link leads to, until it is read.
     sought: Option<Sought>,
     /// What the user opened.
@@ -158,6 +166,7 @@ enum PrTab {
     #[default]
     Overview,
     Conversation,
+    Changes,
 }
 
 /// What of a PR shows as a line, or its first words, until it is opened.
@@ -176,11 +185,13 @@ enum Fold {
 }
 
 impl PrState {
-    /// How far down the user left `tab`.
-    fn at(&mut self, tab: PrTab) -> &mut Pixels {
+    /// How far down the user left `tab`; `None` for the changes, which keep
+    /// their place themselves.
+    fn at(&mut self, tab: PrTab) -> Option<&mut Pixels> {
         match tab {
-            PrTab::Overview => &mut self.overview_at,
-            PrTab::Conversation => &mut self.conversation_at,
+            PrTab::Overview => Some(&mut self.overview_at),
+            PrTab::Conversation => Some(&mut self.conversation_at),
+            PrTab::Changes => None,
         }
     }
 }
@@ -286,11 +297,13 @@ impl PullRequestSurface {
                 fragment: fragment.clone(),
                 asked: false,
             }),
-            Some(PrPart::Checks) | None => None,
+            Some(PrPart::Checks | PrPart::Changes) | None => None,
         };
         self.open(target, sought, cx);
-        if link.part == Some(PrPart::Checks) {
-            self.turn_to_top(PrTab::Overview, cx);
+        match link.part {
+            Some(PrPart::Checks) => self.turn_to_top(PrTab::Overview, cx),
+            Some(PrPart::Changes) => self.turn_to(PrTab::Changes, cx),
+            Some(PrPart::Post(_)) | None => {}
         }
     }
 
@@ -314,7 +327,9 @@ impl PullRequestSurface {
     fn keep_place(&mut self) {
         let offset = self.page.offset();
         if let Some(pr) = self.shown_mut() {
-            *pr.at(pr.tab) = offset;
+            if let Some(at) = pr.at(pr.tab) {
+                *at = offset;
+            }
         }
     }
 
@@ -327,7 +342,7 @@ impl PullRequestSurface {
         };
         pr.tab = tab;
         pr.sought = None;
-        let offset = *pr.at(tab);
+        let offset = pr.at(tab).map_or_default(|at| *at);
         self.page = PageScroll::at(offset, cx.entity_id(), cx);
         cx.notify();
     }
@@ -485,7 +500,9 @@ impl PullRequestSurface {
             self.link_form = None;
             self.keep_place();
             self.selected = target;
-            let offset = self.shown_mut().map_or_default(|pr| *pr.at(pr.tab));
+            let offset = self
+                .shown_mut()
+                .map_or_default(|pr| pr.at(pr.tab).map_or_default(|at| *at));
             self.page = PageScroll::at(offset, cx.entity_id(), cx);
         }
         self.watch(cx);
@@ -662,7 +679,7 @@ impl PullRequestSurface {
                 let tree = sidebar.read(cx).list().pr_tree(&session);
                 let linked = prs.read(cx).at_url(&tree, url);
                 let has = |part: &PrPart| match part {
-                    PrPart::Checks => true,
+                    PrPart::Checks | PrPart::Changes => true,
                     PrPart::Post(fragment) => shown
                         .as_ref()
                         .and_then(|shown| prs.read(cx).detail(&machine, shown))
@@ -738,6 +755,7 @@ impl PullRequestSurface {
         };
         let content = v_flex().gap_8();
         Some(match self.pr()?.tab {
+            PrTab::Changes => return None,
             PrTab::Overview => {
                 let description = self
                     .text(DESCRIPTION)
@@ -819,6 +837,91 @@ impl PullRequestSurface {
         // rather than the last answer.
         self.sync_pictures(cx);
         self.pictures.update(cx, Pictures::retry);
+        let changes = self.pr().filter(|pr| pr.tab == PrTab::Changes);
+        if let Some(changes) = changes.and_then(|pr| pr.changes.clone()) {
+            changes.update(cx, Changes::read);
+        }
+    }
+
+    /// Whether the machine of the PR on screen reads what it changes; `None`
+    /// while it isn't connected.
+    fn offers_changes(&self, cx: &App) -> Option<OffersChanges> {
+        let id = self.selected.as_ref()?.pr.id();
+        let prs = self.prs.read(cx);
+        prs.offers_changes(&self.at().machine, &id.host)
+    }
+
+    /// Whether the changes of the PR on screen can show here.
+    fn shows_changes(&self, cx: &App) -> bool {
+        self.offers_changes(cx) == Some(OffersChanges::Yes)
+    }
+
+    /// The Changes tab, if it is the one to show.
+    fn changes_tab(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Entity<Changes>> {
+        let is_gone = self.offers_changes(cx) == Some(OffersChanges::No);
+        let pr = self.shown_mut().filter(|pr| pr.tab == PrTab::Changes)?;
+        if is_gone {
+            // Its machine came back with an older rho.
+            pr.tab = PrTab::default();
+            return None;
+        }
+        self.changes(window, cx)
+    }
+
+    /// The Changes tab of the PR on screen, made and read the first time,
+    /// once the PR is found.
+    fn changes(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) -> Option<Entity<Changes>> {
+        let shown = self.shown()?;
+        let inset = self.inset(cx);
+        let machine = &shown.session.machine;
+        let prs = self.prs.read(cx);
+        let reading = prs.reading(&shown);
+        let Seen::Pr(summary) = reading.seen else {
+            return None;
+        };
+        let page = prs.changes_page(machine, summary, cx);
+        let about = About {
+            machine: machine.clone(),
+            is_stale: reading.trouble.is_some(),
+            head_oid: summary.head_oid.clone(),
+            page: page
+                .or_else(|| header::web_url(&summary.url))
+                .map(Into::into),
+            others: header::other_repositories(summary),
+            inset,
+        };
+        let id = summary.id.clone();
+        if let Some(changes) = &self.pr_mut(&id).changes {
+            changes.update(cx, |changes, cx| changes.set_about(about, cx));
+            return Some(changes.clone());
+        }
+        let prs = self.prs.clone();
+        let of = id.clone();
+        let changes = cx.new(|cx| Changes::new(prs, of, about, window, cx));
+        self.pr_mut(&id).changes = Some(changes.clone());
+        Some(changes)
+    }
+
+    /// What the Changes tab of the PR on screen shows, for UI tests.
+    #[cfg(test)]
+    pub(super) fn seen_changes(&self, cx: &App) -> Option<SeenChanges> {
+        Some(self.pr()?.changes.as_ref()?.read(cx).seen(cx))
+    }
+
+    /// Shows `place` in the changes of the PR on screen.
+    fn show_code(&mut self, place: CodePlace, window: &mut Window, cx: &mut Context<'_, Self>) {
+        self.turn_to(PrTab::Changes, cx);
+        if let Some(changes) = self.changes(window, cx) {
+            changes.update(cx, |changes, cx| changes.lead_to(place, cx));
+        }
     }
 }
 
@@ -846,6 +949,7 @@ impl Render for PullRequestSurface {
         };
         self.ensure_comment_box(window, cx);
         self.find_sought(cx);
+        let changes = self.changes_tab(window, cx);
         self.page.follow(self.extent(cx));
         let back_to_top = self.page.back_to_top(window, cx);
         let line = IconLine::of(rems(0.75), window, cx);
@@ -895,20 +999,36 @@ impl Render for PullRequestSurface {
             )),
             Seen::Pr(summary) => {
                 let detail = prs.detail(&self.at().machine, &summary.id);
-                head = Some(self.head(summary, detail, &tree, cx));
+                head = Some((self.identity(summary, detail, &tree, cx), self.tabs(cx)));
                 self.content(detail, reading.trouble.as_ref(), cx)
             }
         };
         let trouble = trouble.map(|why| self.trouble(&reading, &shown.which, why, cx));
         let is_short = window.viewport_size().height < SHORT.to_pixels(window.rem_size());
-        let (scrolled, pinned) = if is_short { (head, None) } else { (None, head) };
-        self.measured(v_flex(), cx)
+        let root = self
+            .measured(v_flex(), cx)
             .id("pull-request")
             .test_support()
             .size_full()
             .child(self.toolbar(&reading, &shown.which, &tree, line, cx))
-            .children(self.link_form(cx))
-            .children(pinned)
+            .children(self.link_form(cx));
+        let inset = self.inset(cx);
+        if let Some(changes) = changes.filter(|_| head.is_some()) {
+            let (identity, tabs) = head.unzip();
+            return root
+                // The diff scrolls by itself, and this can't scroll with it.
+                .children(identity.filter(|_| !is_short))
+                .children(tabs)
+                .children(
+                    trouble.map(|trouble| div().flex_shrink_0().px(inset).pt_4().child(trouble)),
+                )
+                .child(div().flex_1().min_h_0().child(changes))
+                .into_any_element();
+        }
+        let head =
+            head.map(|(identity, tabs)| v_flex().flex_shrink_0().child(identity).child(tabs));
+        let (scrolled, pinned) = if is_short { (head, None) } else { (None, head) };
+        root.children(pinned)
             .child(
                 v_flex()
                     .id("pull-request-body")
@@ -918,7 +1038,7 @@ impl Render for PullRequestSurface {
                         v_flex()
                             .flex_1()
                             .gap_4()
-                            .px(self.inset(cx))
+                            .px(inset)
                             .pt_4()
                             .pb_6()
                             .children(trouble)

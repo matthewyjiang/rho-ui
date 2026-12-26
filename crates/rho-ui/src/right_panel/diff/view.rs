@@ -1,5 +1,6 @@
 //! A list of changed files, drawn with Kit's diff view, for whoever has
-//! their patches ([`super::DiffSurface`]). It reads nothing itself: it
+//! their patches ([`super::DiffSurface`], and the Changes tab of a pull
+//! request). It reads nothing itself: it
 //! shows the files it is given ([`ChangesView::set_groups`]), and new ones
 //! with the line at the top of the view still there ([`Spot`]), the same
 //! files folded and the same lines selected.
@@ -10,6 +11,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::HashSet,
+    path::Path,
     rc::Rc,
 };
 
@@ -21,14 +23,16 @@ use gpui_kit::component::{
         DiffState,
     },
     h_flex,
+    menu::{PopupMenu, PopupMenuItem},
     tooltip::Tooltip,
     ActiveTheme as _, ElementExt as _, Icon, Sizable as _, StyledExt as _, ThemeStyled as _,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, rems, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle,
-    Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    div, rems, App, AppContext as _, Bounds, ClipboardItem, Context, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, Pixels, Rems, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window,
 };
 
 use super::group::{split, Group};
@@ -46,9 +50,60 @@ use crate::{
 /// the view starts in, as Kit pins its header there once it scrolls past.
 type TopHeader = Rc<RefCell<Option<(Pixels, SharedString)>>>;
 
+/// Where the files listed are.
+enum Files {
+    /// In the session's folder, whose links offer each its menu.
+    OnDisk(TabLinks),
+    /// In a pull request. Their names end as far from the panel's side as
+    /// the rest of its page.
+    InPullRequest { inset: Rems },
+}
+
+impl Files {
+    /// What a pull request's page keeps at the sides.
+    fn inset(&self) -> Option<Rems> {
+        match *self {
+            Self::OnDisk(_) => None,
+            Self::InPullRequest { inset } => Some(inset),
+        }
+    }
+
+    /// The menu of the file at `path` in the repository at `top`.
+    fn menu(
+        &self,
+        top: &Path,
+        path: &str,
+        menu: PopupMenu,
+        cx: &mut Context<'_, PopupMenu>,
+    ) -> PopupMenu {
+        match self {
+            Self::OnDisk(links) => links.file_menu(top, path, menu, cx),
+            Self::InPullRequest { .. } => {
+                let path = path.to_owned();
+                let copy = PopupMenuItem::new("Copy path").icon(Lucide::Copy);
+                menu.item(copy.on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path.clone()));
+                }))
+            }
+        }
+    }
+}
+
+/// The view starts in another file than it did, or went to this one, which
+/// near the end may show under others: it is the last told of until the view
+/// starts in yet another.
+pub(in crate::right_panel) struct AtFile(pub(in crate::right_panel) SharedString);
+
+impl EventEmitter<AtFile> for ChangesView {}
+
+/// The diff doesn't have the line it was to go to; it shows the line's file.
+pub(in crate::right_panel) struct LineGone;
+
+impl EventEmitter<LineGone> for ChangesView {}
+
 /// The list. With no files, it draws nothing but a menu still open.
-pub(super) struct ChangesView {
-    links: TabLinks,
+pub(in crate::right_panel) struct ChangesView {
+    files: Rc<Files>,
     /// The menu open on a file's header.
     menu: Entity<HeldMenu>,
     groups: Rc<[Group]>,
@@ -62,18 +117,106 @@ pub(super) struct ChangesView {
     /// how the state was last drawn, which may be several patches ago behind
     /// another tab.
     stale: bool,
+    /// The file last told of ([`AtFile`]).
+    at: Option<SharedString>,
+    /// The file to go to, and the line of it, once it is drawn.
+    sought: Option<(SharedString, Option<DiffLinePosition>)>,
+    /// How many draws are left until it is where it went: Kit makes the
+    /// header it pins before it places the rows, which near the end can't
+    /// go as far up as asked, so the first draw may start in the file it
+    /// went to and the second in one before.
+    landing: u8,
 }
 
 impl ChangesView {
-    pub(super) fn new(links: TabLinks, cx: &mut Context<'_, Self>) -> Self {
+    /// One of files in the session's folder.
+    pub(in crate::right_panel) fn new(links: TabLinks, cx: &mut Context<'_, Self>) -> Self {
+        Self::of(Files::OnDisk(links), cx)
+    }
+
+    /// One of the files a pull request changes, which needn't be on disk.
+    pub(in crate::right_panel) fn of_pull_request(inset: Rems, cx: &mut Context<'_, Self>) -> Self {
+        Self::of(Files::InPullRequest { inset }, cx)
+    }
+
+    fn of(files: Files, cx: &mut Context<'_, Self>) -> Self {
         Self {
-            links,
+            files: Rc::new(files),
             menu: cx.new(|_| HeldMenu::default()),
             groups: Rc::default(),
             folded: HashSet::new(),
             state: cx.new(|cx| DiffState::new([], cx)),
             top_header: TopHeader::default(),
             stale: false,
+            at: None,
+            sought: None,
+            landing: 0,
+        }
+    }
+
+    /// Keeps `inset` at the sides of the names of a pull request's files.
+    pub(in crate::right_panel) fn set_inset(&mut self, inset: Rems) {
+        if let Files::InPullRequest { .. } = *self.files {
+            self.files = Rc::new(Files::InPullRequest { inset });
+        }
+    }
+
+    /// Goes to the file at `path`, open, at `line` of it if given.
+    pub(in crate::right_panel) fn go_to(
+        &mut self,
+        path: SharedString,
+        line: Option<DiffLinePosition>,
+        cx: &mut Context<'_, Self>,
+    ) {
+        self.sought = Some((path, line));
+        cx.notify();
+    }
+
+    /// Gives it the keyboard, to scroll with.
+    pub(in crate::right_panel) fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.state.focus_handle(cx), cx);
+    }
+
+    /// Goes to what is sought, but only in a state drawn before: until it
+    /// is, Kit doesn't know the height of the header pinned over the line.
+    fn seek(&mut self, window: &Window, cx: &mut Context<'_, Self>) {
+        if self.at.is_none() {
+            let view = cx.entity_id();
+            window.on_next_frame(move |_, cx| cx.notify(view));
+            return;
+        }
+        let Some((path, line)) = self.sought.take() else {
+            return;
+        };
+        let is_gone = self.state.update(cx, |state, cx| {
+            state.set_file_collapsed(&path, false, cx);
+            let is_gone = line.as_ref().is_some_and(|line| !state.has_line(line));
+            match line.filter(|_| !is_gone) {
+                Some(line) => state.scroll_to_line(line, cx),
+                None => state.scroll_to_file(&path, cx),
+            }
+            is_gone
+        });
+        self.landing = 2;
+        cx.emit(AtFile(path));
+        if is_gone {
+            cx.emit(LineGone);
+        }
+    }
+
+    /// Tells of the file the view starts in, as it was just drawn.
+    fn drawn_at(&mut self, path: SharedString, cx: &mut Context<'_, Self>) {
+        let is_landing = self.landing > 0;
+        if is_landing {
+            self.landing -= 1;
+            cx.notify();
+        }
+        if self.at.as_ref() != Some(&path) {
+            self.at = Some(path.clone());
+            // Told as it went there.
+            if !is_landing {
+                cx.emit(AtFile(path));
+            }
         }
     }
 
@@ -81,14 +224,18 @@ impl ChangesView {
     /// reader is, drawn or behind another tab. It does so even for the same
     /// files, which highlights them anew: whoever has the patches compares
     /// them with the last ones, and leaves the view alone if nothing changed.
-    pub(super) fn set_groups(&mut self, groups: Vec<Group>, cx: &mut Context<'_, Self>) {
+    pub(in crate::right_panel) fn set_groups(
+        &mut self,
+        groups: Vec<Group>,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.groups = groups.into();
         self.stale = true;
         cx.notify();
     }
 
     /// The groups given last, drawn yet or not.
-    pub(super) fn groups(&self) -> &[Group] {
+    pub(in crate::right_panel) fn groups(&self) -> &[Group] {
         &self.groups
     }
 
@@ -131,6 +278,7 @@ impl ChangesView {
     /// by the header's height each time, while a new one puts it at the top.
     fn show(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.folded = self.folded(cx);
+        self.at = None;
         let files: Vec<DiffFile> = self
             .groups
             .iter()
@@ -178,7 +326,7 @@ impl ChangesView {
     /// The text at the top of the view: a line, or a file's path; and the
     /// files folded, for UI tests.
     #[cfg(test)]
-    pub(super) fn place(&self, cx: &App) -> (Option<String>, Vec<String>) {
+    pub(in crate::right_panel) fn place(&self, cx: &App) -> (Option<String>, Vec<String>) {
         let state = self.state.read(cx);
         let header = self.top_header.borrow();
         let top = match Spot::of(state, header.as_ref().map(|(_, path)| path)) {
@@ -309,7 +457,7 @@ fn follow_range(
 }
 
 /// Use the same order, spacing and colours for the patch and each file.
-pub(super) fn line_counts(
+pub(in crate::right_panel) fn line_counts(
     added: usize,
     deleted: usize,
     cx: &App,
@@ -332,7 +480,7 @@ struct Header {
     /// Whether the headers drawn now are the list's rows. The copy Kit pins
     /// over the list is drawn before them, as the list is laid out.
     rows: Rc<Cell<bool>>,
-    links: TabLinks,
+    files: Rc<Files>,
     menu: Entity<HeldMenu>,
     /// The keyboard's place in the changes, which scrolls them.
     changes: FocusHandle,
@@ -387,7 +535,9 @@ fn group_header(name: SharedString, group: &Group, header: &Header, cx: &App) ->
 }
 
 /// The lines `files` add and remove.
-pub(super) fn lines_changed<'a>(files: impl IntoIterator<Item = &'a DiffFile>) -> (usize, usize) {
+pub(in crate::right_panel) fn lines_changed<'a>(
+    files: impl IntoIterator<Item = &'a DiffFile>,
+) -> (usize, usize) {
     files.into_iter().fold((0, 0), |(added, deleted), file| {
         (added + file.additions(), deleted + file.deletions())
     })
@@ -444,9 +594,10 @@ fn file_header(
     let counted = file.additions() + file.deletions() > 0;
     let pinned_in = group.and_then(|group| group.name.clone().filter(|_| !header.rows.get()));
     let repository = group.map_or_default(|group| group.top.clone());
-    let links = header.links.clone();
+    let files = Rc::clone(&header.files);
     let changes = header.changes.clone();
     let menu_path = path.to_owned();
+    let inset = header.files.inset();
     let path = file.path();
     // A file git no longer tracks but that is still there is listed twice:
     // deleted, and added.
@@ -478,6 +629,8 @@ fn file_header(
         .on_prepaint(note_top(&header.topmost, path.clone()))
         .w_full()
         .min_w_0()
+        // Kit's own 12 px end the bar.
+        .when_some(inset, |this, inset| this.pr(rems(inset.0 - 0.75)).py_0p5())
         .gap(space::SIBLING)
         .children(pinned_in.map(|group| {
             let mut group = div()
@@ -517,7 +670,7 @@ fn file_header(
             this.child(line_counts(file.additions(), file.deletions(), cx))
         })
         .held_menu(&header.menu, move |menu, _, cx| {
-            links.file_menu(&repository, &menu_path, menu, cx)
+            files.menu(&repository, &menu_path, menu, cx)
         })
 }
 
@@ -531,14 +684,20 @@ impl Render for ChangesView {
         if self.groups.is_empty() {
             return view;
         }
-        let forget = Rc::clone(&self.top_header);
+        if self.sought.is_some() {
+            self.seek(window, cx);
+        }
+        let (forget, drawn) = (Rc::clone(&self.top_header), Rc::clone(&self.top_header));
+        let (at, this) = (self.at.clone(), cx.weak_entity());
+        let is_landing = self.landing > 0;
+        let is_on_disk = matches!(*self.files, Files::OnDisk(_));
         let rows = Rc::<Cell<bool>>::default();
         let laid_out = Rc::clone(&rows);
         let header = Rc::new(Header {
             topmost: Rc::clone(&self.top_header),
             groups: Rc::clone(&self.groups),
             rows,
-            links: self.links.clone(),
+            files: Rc::clone(&self.files),
             menu: self.menu.clone(),
             changes: self.state.focus_handle(cx),
         });
@@ -576,7 +735,17 @@ impl Render for ChangesView {
                         });
                         Some(div().children(note))
                     })
+                    .when(!is_on_disk, gpui_kit::Styled::border_0)
                     .size_full(),
             ))
+            // After the headers were placed.
+            .child(div().absolute().on_prepaint(move |_, _, cx| {
+                let top = drawn.borrow().as_ref().map(|(_, path)| path.clone());
+                if let Some(top) = top.filter(|top| is_landing || at.as_ref() != Some(top)) {
+                    cx.defer(move |cx| {
+                        let _ = this.update(cx, |this, cx| this.drawn_at(top, cx));
+                    });
+                }
+            }))
     }
 }

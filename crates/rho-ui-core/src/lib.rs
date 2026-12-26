@@ -118,8 +118,9 @@ pub use hook_draft::{
     suggested_id as suggested_hook_id, takes_tools, HookDraft, HookProblem, TimeUnit,
 };
 pub use host::{
-    file_digest, Files, ForgeFetchError, Host, HostError, HostFile, HostShell, HostWrite, Patch,
-    ShellControl, ShellEnded, ShellError, ShellInput, ShellOutput, Shells, WholeFile, MAX_SHELLS,
+    file_digest, Files, ForgeFetchError, Host, HostError, HostFile, HostShell, HostWrite,
+    OpenedChanges, Patch, PullRequestChanges, ShellControl, ShellEnded, ShellError, ShellInput,
+    ShellOutput, Shells, WholeFile, MAX_SHELLS,
 };
 pub use input::{
     Answer, ChoiceKind, Form, Holder, InputChoice, InputId, InputRequest, Question, QuestionChoice,
@@ -240,9 +241,9 @@ pub use rho_protocol::{
     PullRequestCheckStatus, PullRequestDetail, PullRequestId, PullRequestLinkOrigin,
     PullRequestMergeMethod, PullRequestMergeable, PullRequestPost, PullRequestRead,
     PullRequestReview, PullRequestRollup, PullRequestState, PullRequestSummary, PullRequestTarget,
-    PullRequestThread, PullRequestThreadState, PullRequestTrouble, PullRequestVerdict,
-    RepoPullRequest, SessionPullRequestLinkResponse, SessionPullRequestShowResponse,
-    SessionPullRequests,
+    PullRequestThread, PullRequestThreadSide, PullRequestThreadState, PullRequestTrouble,
+    PullRequestVerdict, RepoPullRequest, SessionPullRequestLinkResponse,
+    SessionPullRequestShowResponse, SessionPullRequests,
 };
 /// A session's browser, as [`Session::browser`] keeps it, a watch's frames
 /// and cursors, as [`BrowserWatch`] hands them on, and the element a
@@ -314,6 +315,9 @@ pub use rho_protocol::{
     JobState, ListedTrigger, Trigger, TriggerHold, TriggerRun, TriggerRunAnswer, TriggerTarget,
     TriggerTime,
 };
+/// A file whose change a forge's answer leaves out
+/// ([`PullRequestChanges::left_out`]), as rho-protocol has it.
+pub use rho_protocol::{LeftOutFile, LeftOutWhy};
 /// The readings in a [`ProviderLimit`] or [`ProxyQuota`].
 pub use rho_protocol::{
     LimitsFailure, LimitsOrigin, LimitsProxyKind, LimitsProxyProvider, LimitsProxyWindow,

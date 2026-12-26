@@ -5203,6 +5203,12 @@ impl RhoApp {
     pub(crate) fn diff_place(&self, cx: &App) -> Option<(Option<String>, Vec<String>)> {
         self.panel.read(cx).diff_place(cx)
     }
+    /// What the Changes tab of the pull request in the right panel shows,
+    /// for UI tests.
+    #[cfg(test)]
+    pub(crate) fn pr_changes(&self, cx: &App) -> Option<crate::right_panel::SeenChanges> {
+        self.panel.read(cx).pr_changes(cx)
+    }
     /// The first line the right panel's Files surface's preview draws whole,
     /// for UI tests.
     #[cfg(test)]

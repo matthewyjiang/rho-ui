@@ -156,7 +156,7 @@ use crate::{
     plan::PlanList,
     pr_mark::{pr_pill, Watched},
     projects::Projects,
-    pull_requests::{PrLink, PrPart, PullRequests},
+    pull_requests::{PrLink, PullRequests},
     rail,
     rho_settings::RhoSettings,
     right_panel::{Owner, PanelRequest, Surface, Visibility},
@@ -4427,18 +4427,17 @@ impl SessionView {
     /// a tab of the session's browser in the right panel, or a pull request
     /// in the right panel while the session or one under it has it, else in
     /// the system's browser, since the panel shows only theirs.
-    fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
+    pub(crate) fn open_link(&self, link: rail::Link, cx: &mut Context<'_, Self>) {
         let event = match link {
             rail::Link::PullRequest { id, url } => {
-                let linked = self
+                let Some(link) = self
                     .panel_pull_requests(cx)
-                    .is_some_and(|(prs, tree)| prs.owner(&tree, &id).is_some());
-                if !linked {
-                    cx.open_url(&url);
+                    .and_then(|(prs, tree)| prs.at_card(&tree, &id, &url))
+                else {
+                    crate::desktop::hand(crate::desktop::Handed::Page(url), cx);
                     return;
-                }
-                let (_, part) = PrPart::split(&url);
-                SessionEvent::Panel(PanelRequest::PullRequest(PrLink { id, part }))
+                };
+                SessionEvent::Panel(PanelRequest::PullRequest(link))
             }
             rail::Link::Session(id) => SessionEvent::GoToSession(id),
             rail::Link::SessionOn(on, id) => SessionEvent::GoToSessionOn(on, id),

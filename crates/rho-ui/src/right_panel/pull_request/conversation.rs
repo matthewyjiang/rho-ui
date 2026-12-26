@@ -7,6 +7,7 @@ use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::component::{
     avatar::Avatar,
     button::{Button, ButtonVariants as _},
+    diff::DiffSide,
     h_flex,
     input::{InputEvent, TextareaState},
     tooltip::Tooltip,
@@ -21,10 +22,12 @@ use gpui_kit::{
 
 use rho_ui_core::{
     PullRequestActionKind, PullRequestDetail, PullRequestPost, PullRequestThread,
-    PullRequestThreadState, PullRequestVerdict,
+    PullRequestThreadSide, PullRequestThreadState, PullRequestVerdict,
 };
 
-use super::{header::web_url, line, prose, quiet, section, Fold, PullRequestSurface};
+use super::{
+    changes::CodePlace, header::web_url, line, prose, quiet, section, Fold, PullRequestSurface,
+};
 use crate::design::{space, PROSE_WIDTH, TOOL};
 use crate::keys::mac_keys;
 use crate::typed::{textarea, OnRestart};
@@ -345,7 +348,7 @@ impl PullRequestSurface {
             .collect();
         let rows = |threads: Vec<&PullRequestThread>| {
             let rows = threads.into_iter();
-            v_flex().children(rows.map(|thread| self.thread(thread, site, now, cx)))
+            v_flex().children(rows.map(|thread| self.thread(thread, detail, site, now, cx)))
         };
         let resolved_line = (!resolved.is_empty()).then(|| {
             line(
@@ -381,11 +384,45 @@ impl PullRequestSurface {
         Some(section("On the code", aside, body.into_any_element(), cx).into_any_element())
     }
 
+    /// The place `at` which `thread` is, which leads to it in the changes
+    /// where they can show here.
+    fn code_link(
+        &self,
+        thread: &PullRequestThread,
+        detail: &PullRequestDetail,
+        at: String,
+        cx: &Context<'_, Self>,
+    ) -> AnyElement {
+        if !self.shows_changes(cx) {
+            return div().child(at).into_any_element();
+        }
+        let code = CodePlace {
+            path: thread.path.clone().into(),
+            line: side(thread).zip(thread.line),
+            head_oid: detail.summary.head_oid.clone(),
+            is_outdated: thread.state == PullRequestThreadState::Outdated,
+        };
+        Button::new(SharedString::from(format!(
+            "pull-request-code-{}",
+            thread.id
+        )))
+        .text()
+        .xsmall()
+        .label(at)
+        .on_click(cx.listener(move |this, _, window, cx| {
+            // Not a click on the thread around it.
+            cx.stop_propagation();
+            this.show_code(code.clone(), window, cx);
+        }))
+        .into_any_element()
+    }
+
     /// A thread: what it is about over the place it is on, which opens to its
     /// comments.
     fn thread(
         &self,
         thread: &PullRequestThread,
+        detail: &PullRequestDetail,
         site: &str,
         now: i64,
         cx: &Context<'_, Self>,
@@ -404,8 +441,10 @@ impl PullRequestSurface {
             })
             .unwrap_or_else(|| "A comment".to_owned())
             .into();
+        let at = at(thread);
         let place = place(thread);
-        let label = format!("{about} · {}", place.join(" · "));
+        let label = format!("{about} · {at} · {}", place.join(" · "));
+        let at = self.code_link(thread, detail, at, cx);
         let head = Button::new(SharedString::from(format!(
             "pull-request-thread-{}",
             thread.id
@@ -462,6 +501,7 @@ impl PullRequestSurface {
                                 .gap_x_2()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
+                                .child(at)
                                 .children(place),
                         ),
                 ),
@@ -486,14 +526,29 @@ impl PullRequestSurface {
     }
 }
 
-/// Where `thread` is, who started it, and what else to know of it.
-fn place(thread: &PullRequestThread) -> Vec<String> {
+/// The side of the diff that `thread`'s line counts in. A rho before 3.35
+/// doesn't say, and gives a comment on a whole file a line 1.
+fn side(thread: &PullRequestThread) -> Option<DiffSide> {
+    match thread.side? {
+        PullRequestThreadSide::Old => Some(DiffSide::Original),
+        PullRequestThreadSide::New => Some(DiffSide::Modified),
+        _ => None,
+    }
+}
+
+/// The file and the line `thread` is on.
+fn at(thread: &PullRequestThread) -> String {
     let file = thread.path.rsplit('/').next().unwrap_or(&thread.path);
-    let mut place = vec![match thread.line {
+    match thread.line {
         Some(line) => format!("{file}:{line}"),
         None => file.to_owned(),
-    }];
-    place.extend(thread.comments.first().map(|post| post.author.clone()));
+    }
+}
+
+/// Who started `thread`, and what else to know of it.
+fn place(thread: &PullRequestThread) -> Vec<String> {
+    let first = thread.comments.first();
+    let mut place: Vec<String> = first.map(|post| post.author.clone()).into_iter().collect();
     let count = u32::try_from(thread.comments.len())
         .unwrap_or(u32::MAX)
         .saturating_add(thread.more_comments);
