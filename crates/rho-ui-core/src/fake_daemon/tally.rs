@@ -10,8 +10,8 @@ use rho_protocol::{
 };
 
 use super::{
-    export::Exports, git::git, BotMethods, FakeChanges, FakeDaemon, McpConfigSeed, MeshMethods, Pose,
-    Script, SharedSettings,
+    export::Exports, git::git, BotMethods, FakeChanges, FakeDaemon, McpConfigSeed, MeshMethods,
+    Pose, Script, SharedSettings,
 };
 
 impl FakeDaemon {

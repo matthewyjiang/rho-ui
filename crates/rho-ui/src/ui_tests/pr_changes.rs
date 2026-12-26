@@ -263,6 +263,18 @@ fn a_pr_has_the_tab_only_where_its_changes_can_be_read() {
     ui.act(|window, _| {
         assert!(has_tab(window, "Conversation") && !has_tab(window, "Pull request changes"));
     });
+    // A rail card knows the PR by id, but its files still need the browser.
+    let url = "https://github.com/acme/widgets/pull/12/files".to_owned();
+    let link = crate::rail::Link::PullRequest {
+        id: id(),
+        url: url.clone(),
+    };
+    let app = ui.app.clone();
+    ui.cx.update(|cx| {
+        let view = app.read(cx).active_session().expect("the PR's session");
+        view.update(cx, |view, cx| view.open_link(link, cx));
+    });
+    assert_eq!(*ui.handed.borrow(), [crate::desktop::Handed::Page(url)]);
 
     let (mut ui, _) = open_pr_surface("pr-changes-cant", None);
     show_pr_tab(&mut ui, "Pull request changes");

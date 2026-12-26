@@ -1018,14 +1018,30 @@ impl PullRequests {
             pr.link.is_some_and(|link| at(&link.url))
                 || pr.summary.is_some_and(|summary| at(&summary.url))
         })?;
-        let machine = &tree.members[pr.owner].id.machine;
+        self.panel_link(&tree.members[pr.owner].id, pr.id, part)
+    }
+
+    /// Rail cards identify the PR even when its address differs from the
+    /// one the forge lists. The same parts can open here as for a web link.
+    pub(crate) fn at_card(&self, tree: &PrTree, id: &PullRequestId, url: &str) -> Option<PrLink> {
+        let owner = self.owner(tree, id)?;
+        let (_, part) = PrPart::split(url);
+        self.panel_link(owner, id, part)
+    }
+
+    fn panel_link(
+        &self,
+        owner: &SessionKey,
+        id: &PullRequestId,
+        part: Option<PrPart>,
+    ) -> Option<PrLink> {
         if part == Some(PrPart::Changes)
-            && self.offers_changes(machine, &pr.id.host) != Some(OffersChanges::Yes)
+            && self.offers_changes(&owner.machine, &id.host) != Some(OffersChanges::Yes)
         {
             return None;
         }
         Some(PrLink {
-            id: pr.id.clone(),
+            id: id.clone(),
             part,
         })
     }
