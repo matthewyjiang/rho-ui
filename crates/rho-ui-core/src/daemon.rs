@@ -315,6 +315,10 @@ pub enum DaemonError {
     /// closes next. Holds the daemon's message.
     #[error("{0}")]
     Stopping(String),
+    /// The turn a prompt asked for was stopped before it began: it saved
+    /// nothing and ran nothing.
+    #[error("the turn was stopped before it began")]
+    StoppedEarly,
     /// A settings write found the settings changed since they were read,
     /// by another client or a hand edit of the file, and wrote nothing.
     /// Holds the daemon's message.
@@ -370,8 +374,10 @@ impl DaemonError {
 impl From<ClientError> for DaemonError {
     fn from(error: ClientError) -> Self {
         // A prompt whose turn ended before it began says why in its outcome.
-        if let Some(TurnOutcome::Failed { error }) = error.turn_ended() {
-            return Self::Refused(error.message);
+        match error.turn_ended() {
+            Some(TurnOutcome::Failed { error }) => return Self::Refused(error.message),
+            Some(TurnOutcome::Cancelled) => return Self::StoppedEarly,
+            _ => {}
         }
         match error {
             // A line that is no JSON is one a dropped connection cut short.

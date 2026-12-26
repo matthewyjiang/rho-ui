@@ -92,6 +92,11 @@ struct Held {
 }
 
 impl Wait {
+    /// Whether the answer was held.
+    pub(crate) fn is_held(&self) -> bool {
+        self.0.is_some()
+    }
+
     /// Ends at the next wake, saying which it was.
     pub(crate) async fn woken(self) -> Wake {
         let Some(Held { mut wakes, seen }) = self.0 else {
