@@ -463,6 +463,50 @@ impl Unsent {
         }
     }
 
+    /// Takes out everything this run knows of on `machine`, the drafts in the
+    /// order they were made. What can't be read now stays.
+    pub(crate) fn take_machine(&mut self, machine: &MachineId) -> Vec<(Whose, Message)> {
+        let theirs = self.rows.iter();
+        let theirs = theirs.filter(|(_, row)| row.whose.machine() == machine);
+        let mut owners: Vec<Owner> = theirs.map(|(owner, _)| owner.clone()).collect();
+        owners.sort_by_cached_key(Owner::to_string);
+        let mut taken = Vec::new();
+        for owner in owners {
+            if let Owner::Session(key) = &owner {
+                if self
+                    .rows
+                    .get(&owner)
+                    .is_some_and(|row| row.message.is_none())
+                {
+                    self.session(key);
+                }
+            }
+            if let Some(row) = self.rows.get(&owner) {
+                let whose = row.whose.clone();
+                taken.extend(row.message.clone().map(|message| (whose, message)));
+            }
+            self.remove(&owner);
+        }
+        taken
+    }
+
+    /// Keeps again what [`Self::take_machine`] took, unless another app wrote
+    /// something there since. Returns the message that is kept now, if the
+    /// database takes one.
+    pub(crate) fn put_back(&mut self, whose: &Whose, message: &Message) -> Option<Message> {
+        let owner = whose.owner();
+        if let Some(there) = read(self.db.as_ref()?, &owner).ok()? {
+            self.rows.entry(owner).or_insert_with(|| Row {
+                whose: whose.clone(),
+                message: None,
+                asked: false,
+            });
+            return Some(there.message);
+        }
+        self.put(whose.clone(), message.clone());
+        self.rows.contains_key(&owner).then(|| message.clone())
+    }
+
     /// The sessions with a message here that `daemon`, which `machine`
     /// runs, had and doesn't list, as when another client deleted them.
     /// Each once a run: one may only be left out of the list

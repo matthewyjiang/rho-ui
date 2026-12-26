@@ -54,16 +54,6 @@ type Kept = Result<(), KeychainError>;
 /// Where each linked machine on the list is.
 type List = HashMap<MachineId, BridgeAddress>;
 
-/// What a blank settings file says to [`Linked::look`]. An editor may empty
-/// the file just before it writes it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Blank {
-    /// Nothing yet.
-    Passing,
-    /// That there are no machines.
-    NoMachines,
-}
-
 /// The linked machines, as the server reaches them for its pages.
 pub(super) struct Linked {
     shared: Arc<Shared>,
@@ -170,44 +160,40 @@ impl Linked {
     pub(super) async fn follow_list(self: Arc<Self>) {
         let mut look = tokio::time::interval(LOOK);
         look.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let mut blank = Blank::Passing;
         loop {
             look.tick().await;
             if self.list.receiver_count() > 0 {
-                blank = self.look(blank);
+                self.look(&[]);
             }
         }
     }
 
-    /// Reads the list again for the connections that follow it, with a blank
-    /// settings file taken as `blank`, and returns how the next look takes
-    /// one: as real if this one was blank too. A file that can't be read
-    /// changes nothing.
-    fn look(&self, blank: Blank) -> Blank {
-        let mut next = Blank::Passing;
+    /// Reads the list again for the connections that follow it. A file that
+    /// can't be read changes nothing, and one that isn't whole
+    /// ([`settings::is_whole`]) takes no machine off the list but those just
+    /// `removed` here.
+    fn look(&self, removed: &[MachineId]) {
         // Read under the list's lock, so an older one never replaces it.
         self.list.send_if_modified(|list| {
             let Ok(text) = self.text() else {
                 return false;
             };
-            if text.trim().is_empty() {
-                next = Blank::NoMachines;
-                if blank == Blank::Passing {
-                    return false;
-                }
-            }
             let machines = settings::machines(&text).into_iter();
-            let now: List = machines
+            let mut now: List = machines
                 .filter_map(|machine| match machine.reach {
                     Reach::Bridge { address, .. } => Some((machine.id, address)),
                     Reach::Ssh { .. } => None,
                 })
                 .collect();
+            if !settings::is_whole(&text) {
+                for (id, address) in list.iter().filter(|(id, _)| !removed.contains(id)) {
+                    now.entry(id.clone()).or_insert_with(|| address.clone());
+                }
+            }
             let changed = *list != now;
             *list = now;
             changed
         });
-        next
     }
 
     /// The settings file's text, or why it can't be read.
@@ -267,7 +253,7 @@ impl Linked {
     > {
         // Before the list is read: a removal from then on ends it.
         let mut list = self.list.subscribe();
-        self.look(Blank::Passing);
+        self.look(&[]);
         let (address, trusted) = self.machine(id)?;
         let account = id.token_account(&address);
         let key = self
@@ -835,12 +821,17 @@ impl Linked {
         change: impl FnOnce(&str) -> Option<(String, String)>,
     ) -> Result<(), LinkedProblem> {
         let path = self.shared.settings().ok_or(LinkedProblem::Unsaved)?;
+        let mut removed = Vec::new();
         settings::change(path, |file| match change(file) {
-            Some((was, now)) => with_changes(file, &was, &now),
+            Some((was, now)) => {
+                let ids = |lines| settings::machines(lines).into_iter().map(|it| it.id);
+                removed.extend(ids(&was).filter(|id| !ids(&now).any(|now| now == *id)));
+                with_changes(file, &was, &now)
+            }
             None => file.to_owned(),
         })
         .map_err(unsaved)?;
-        self.look(Blank::NoMachines);
+        self.look(&removed);
         Ok(())
     }
 }

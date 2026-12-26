@@ -320,8 +320,6 @@ async fn database(shared: Arc<Shared>) -> Option<Vec<u8>> {
 struct Heard {
     /// The settings file's text.
     settings: Option<String>,
-    /// Whether the settings file was blank at the last look.
-    blank: bool,
     /// The theme files' digests, but `None` is never told ([`Resumed::themes`]).
     themes: Option<Vec<u64>>,
     /// Whether the last theme sent has yet to arrive.
@@ -370,16 +368,14 @@ impl Heard {
     }
 
     /// The settings file's text, unless the page has it or it can't be read.
-    /// A blank one counts from the second look on: an editor may empty the
-    /// file just before it writes it, and a page would forget its machines,
-    /// with their projects.
-    fn changed_settings(&mut self, shared: &Shared) -> Option<String> {
+    /// A blank one says nothing: an editor may empty the file just before it
+    /// writes it, and rho-ui leaves none so.
+    fn changed_settings(&self, shared: &Shared) -> Option<String> {
         let SettingsFile::Text { text } = settings::read(shared.settings.as_ref()?) else {
             return None;
         };
-        let was_blank = std::mem::replace(&mut self.blank, text.trim().is_empty());
-        let counts = !self.blank || was_blank;
-        (counts && Some(&text) != self.settings.as_ref()).then_some(text)
+        let is_news = !text.trim().is_empty() && Some(&text) != self.settings.as_ref();
+        is_news.then_some(text)
     }
 
     /// Says the smallest custom theme the page lacks. The next follows once

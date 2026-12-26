@@ -929,6 +929,7 @@ impl RhoApp {
         if in_page && !cx.has_global::<ServerName>() {
             ServerName::set(None, cx);
         }
+        let elsewhere = crate::machines::token::gone_elsewhere(cx);
         let wanted = self.launch.machines(cx);
         let known = self.machines.read(cx);
         if known.iter().eq(wanted.iter()) {
@@ -954,47 +955,8 @@ impl RhoApp {
                 .push(kept.unwrap_or_else(|| Connection::new(machine.id.clone())));
         }
         for gone in old {
-            if self
-                .last_project
-                .as_ref()
-                .is_some_and(|project| project.machine == gone.machine)
-            {
-                self.last_project = None;
-            }
-            self.rho_settings
-                .update(cx, |settings, cx| settings.forget(&gone.machine, cx));
-            self.auths
-                .update(cx, |auths, cx| auths.forget(&gone.machine, cx));
-            self.worktrees
-                .update(cx, |worktrees, cx| worktrees.removed(&gone.machine, cx));
-            self.triggers
-                .update(cx, |triggers, cx| triggers.forget(&gone.machine, cx));
-            self.bots
-                .update(cx, |bots, cx| bots.removed(&gone.machine, cx));
-            self.configured.update(cx, |configured, cx| {
-                configured.forget(&gone.machine, cx);
-                configured.forget_lacking(&gone.machine);
-            });
-            self.prs.update(cx, |prs, cx| prs.forget(&gone.machine, cx));
-            self.forges
-                .update(cx, |forges, cx| forges.forget(&gone.machine, cx));
-            self.installs
-                .update(cx, |installs, cx| installs.forget(&gone.machine, cx));
-            crate::machines::JoinStore::forget(&gone.machine, cx);
-            crate::machines::Setups::forget(&gone.machine, cx);
-            SetupAgents::set(&gone.machine, None, cx);
-            self.workspaces
-                .update(cx, |spaces, _| spaces.forget(&gone.machine));
-            self.projects.update(cx, |projects, cx| {
-                projects.forget(&gone.machine);
-                cx.notify();
-            });
-            self.forget_sessions(&gone.machine, window, cx);
-            self.drop_drafts(&gone.machine, window, cx);
-            self.forget_unsent_on(&gone.machine, cx);
-            self.sidebar
-                .update(cx, |sidebar, cx| sidebar.remove_machine(&gone.machine, cx));
-            settings_view::Places::forget(&gone.machine, cx);
+            let left = elsewhere.iter().find(|left| left.id == gone.machine);
+            self.let_go(&gone.machine, left, window, cx);
         }
         // The daemons of machines gone from the settings, this run or
         // before it, are no longer theirs.
@@ -1025,6 +987,59 @@ impl RhoApp {
             self.connect(&machine, window, cx);
         }
         cx.notify();
+    }
+
+    /// Lets go of `machine`, which is gone from the settings: as `left` says
+    /// it was if nobody removed it here, and then what is unsent for it waits.
+    fn let_go(
+        &mut self,
+        machine: &MachineId,
+        left: Option<&RemoteMachine>,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if self
+            .last_project
+            .as_ref()
+            .is_some_and(|project| project.machine == *machine)
+        {
+            self.last_project = None;
+        }
+        self.rho_settings
+            .update(cx, |settings, cx| settings.forget(machine, cx));
+        self.auths.update(cx, |auths, cx| auths.forget(machine, cx));
+        self.worktrees
+            .update(cx, |worktrees, cx| worktrees.removed(machine, cx));
+        self.triggers
+            .update(cx, |triggers, cx| triggers.forget(machine, cx));
+        self.bots.update(cx, |bots, cx| bots.removed(machine, cx));
+        self.configured.update(cx, |configured, cx| {
+            configured.forget(machine, cx);
+            configured.forget_lacking(machine);
+        });
+        self.prs.update(cx, |prs, cx| prs.forget(machine, cx));
+        self.forges
+            .update(cx, |forges, cx| forges.forget(machine, cx));
+        self.installs
+            .update(cx, |installs, cx| installs.forget(machine, cx));
+        crate::machines::JoinStore::forget(machine, cx);
+        crate::machines::Setups::forget(machine, cx);
+        SetupAgents::set(machine, None, cx);
+        self.workspaces
+            .update(cx, |spaces, _| spaces.forget(machine));
+        let projects = self.projects.update(cx, |projects, cx| {
+            cx.notify();
+            projects.forget(machine)
+        });
+        self.forget_sessions(machine, window, cx);
+        self.drop_drafts(machine, window, cx);
+        match left {
+            Some(left) => self.set_unsent_aside(left, projects, cx),
+            None => self.forget_unsent_on(machine, cx),
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.remove_machine(machine, cx));
+        settings_view::Places::forget(machine, cx);
     }
 
     /// Records that `machine` runs `daemon`, as its hello named it, or
@@ -1259,6 +1274,8 @@ impl RhoApp {
         connection.restarted_older = false;
         connection.awaited = None;
         let epoch = connection.epoch;
+        let identity = info.identity().map(|daemon| &daemon.id);
+        self.bring_unsent_back(machine, identity, window, cx);
         self.reattach_all(machine, window, cx);
         // Its forges may have changed while it was away; list them afresh
         // when next asked.
@@ -3043,6 +3060,7 @@ impl RhoApp {
         for draft in &gone {
             if let Some(prompt) = draft.read(cx).recoverable(cx) {
                 self.recover_upload(prompt, Pick::NoProject(MachineId::local()), window, cx);
+                self.forget_unsent_draft(draft);
             }
         }
         self.drafts.retain(|open| !gone.contains(&open.view));

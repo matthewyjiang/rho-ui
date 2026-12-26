@@ -370,8 +370,21 @@ pub(crate) fn remove(machine: &RemoteMachine, told: KeyThere, cx: &mut App) -> T
     })
 }
 
-/// Another app took `machine` off the list, and this one with it: says so,
-/// unless this app is removing it too, and ends the keys held for it.
+/// The machines that left the list, though nobody removed them here, as they
+/// were, until the app takes note ([`gone_elsewhere`]).
+#[derive(Default)]
+struct GoneElsewhere(Vec<RemoteMachine>);
+impl Global for GoneElsewhere {}
+
+/// The machines that left the list since the last look, though nobody removed
+/// them here, as they were.
+pub(crate) fn gone_elsewhere(cx: &mut App) -> Vec<RemoteMachine> {
+    std::mem::take(&mut cx.default_global::<GoneElsewhere>().0)
+}
+
+/// The settings file no longer lists `machine`, nor does this app: another
+/// removed it, or the file is broken for a while. Notes that for the app,
+/// unless this one is removing it too, and ends the keys held for it.
 pub(crate) fn removed_elsewhere(machine: &RemoteMachine, cx: &mut App) {
     let id = &machine.id;
     if is_removing(id, cx) {
@@ -382,8 +395,7 @@ pub(crate) fn removed_elsewhere(machine: &RemoteMachine, cx: &mut App) {
         stay(id, cx);
     }
     end_held_for(id, cx);
-    let label = machine.shown_label();
-    crate::failure::note_app(format!("{label} was removed elsewhere"), None, cx);
+    cx.default_global::<GoneElsewhere>().0.push(machine.clone());
 }
 
 /// `machine` as the settings file has it, where another app may have moved

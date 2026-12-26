@@ -15,7 +15,7 @@ use crate::{
 
 /// The messages that make the surface "board": two questions, a thing to do,
 /// a note and a button that sends them all.
-fn board() -> Vec<Value> {
+pub(super) fn board() -> Vec<Value> {
     let item = |id: &str, title: &str| {
         json!({"id": id, "component": "Collapsible", "@catalogId": RHO_CATALOG,
             "title": title, "actions": [format!("{id}_choice")], "content": "more"})
@@ -46,7 +46,7 @@ fn board() -> Vec<Value> {
     ]
 }
 
-fn option(id: &str, ix: usize) -> SharedString {
+pub(super) fn option(id: &str, ix: usize) -> SharedString {
     element_id("board", Part::Option(&Target::new(id), ix))
 }
 
@@ -55,7 +55,7 @@ fn control(id: &str) -> SharedString {
 }
 
 /// Waits until "Later" is chosen for the merge, and nothing for the tag.
-fn wait_for_choice(ui: &mut Harness) {
+pub(super) fn wait_for_choice(ui: &mut Harness) {
     ui.wait_until("the choice", |window, _, _| {
         let chosen = |id| {
             let option = window.try_find(option(id, 1));

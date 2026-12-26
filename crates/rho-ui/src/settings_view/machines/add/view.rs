@@ -90,8 +90,8 @@ fn also_add(
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(
-                    "Each of them makes its own key for Rho UI. You can remove any of them later.",
-                ),
+                "Each of them makes its own token for Rho UI. You can remove any of them later.",
+            ),
         )
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, SettingsView::toggle_also_add);

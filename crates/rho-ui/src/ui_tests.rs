@@ -146,6 +146,7 @@ mod machine_grants;
 mod machine_graph;
 mod machine_links;
 mod machine_mcp;
+mod machine_returns;
 mod machines;
 mod machines_page;
 mod main_sessions;
