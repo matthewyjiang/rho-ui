@@ -28,7 +28,7 @@ Use GPUI Kit's components (`gpui_kit::component`, `gpui_kit::base`); don't build
 ## Rules
 
 - `rho-ui-core` has no GUI code. It talks to the rho daemon through `rho-protocol`, and draws the `ui` tool's surfaces with `rho-a2ui`, rho's A2UI core; it uses nothing else of rho's: never depend on `rho-sdk`. Its one Tokio runtime is for the daemon socket and the ssh connection that carries a remote one only, because `rho-protocol`'s client and russh need it. Keep everything else off it: the public API is plain futures that the UI awaits on GPUI's executors.
-- `rho-protocol` and `rho-a2ui` come from crates.io, released with rho. Don't work around something it lacks: say what is missing, so it can be added in rho.
+- Use crates.io for `rho-protocol` and `rho-a2ui`. For unreleased work, pin only what you need to a full SHA merged into Rho's `main`. Restore crates.io in the Rho UI release PR (see [Releases](docs/architecture.md#releases)). Don't work around something it lacks: say what is missing, so it can be added in rho.
 - Lints are set once in the root `Cargo.toml` (`[workspace.lints]`, from BeautifulRust's `lints.toml`) and `clippy.toml`. Every crate opts in with `[lints] workspace = true`. Fix a lint rather than silencing it. When one is wrong for an item, use `#[expect(clippy::name, reason = "...")]` on that item.
 - Nothing here is published to crates.io (`publish = false`).
 - rho-ui is released, but writes no migrations and keeps no compatibility code for old formats. Its state database keeps users' data across updates by growing additively (below).

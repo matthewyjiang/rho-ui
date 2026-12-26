@@ -314,6 +314,11 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # Compare a PR merge with its base.
+      - name: Check Rho dependencies
+        if: runner.os == 'Linux'
+        run: python3 scripts/check-rho.py
 
       # The install scripts run for real only once a release is published
       # (release.yml), so check them on each change.
