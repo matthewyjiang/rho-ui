@@ -70,8 +70,8 @@ pub(crate) struct Chat {
 /// What a row of a chat is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ChatRow {
-    /// Said in it, by whomever, a surface to use, or how what the bot asked
-    /// for ended.
+    /// Said in it, by whomever, a surface to use, how what the bot asked for
+    /// ended, or a handoff to another model.
     Said,
     /// What the bot wrote last in a turn that sent nothing: it shows in
     /// place of a message.
@@ -267,6 +267,8 @@ impl Transcript {
             }
             Entry::User(_) | Entry::Surface(_) => ChatRow::Said,
             Entry::Notice(notice) if notice.ends_bot_approval() => ChatRow::Said,
+            // It may take a while, and offers Retry if it fails.
+            Entry::Handoff(_) => ChatRow::Said,
             entry if sent(entry).is_some() => ChatRow::Said,
             entry if post(entry).is_some() => ChatRow::NotSent,
             Entry::Agent(_) => {

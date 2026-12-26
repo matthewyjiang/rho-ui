@@ -1204,6 +1204,7 @@ impl SessionView {
         let entries = self.loading.drawn(&self.session).unwrap_or_default();
         self.transcript.set_chat(chat, entries, cx);
         self.sync_kind(window, cx);
+        self.sync_settings(window, cx);
         self.forget_tree(cx);
         cx.notify();
     }
@@ -3545,11 +3546,14 @@ impl SessionView {
         } else {
             Turn::Idle
         };
+        // A channel's session starts none.
+        let started = self.session.started_session_defaults();
+        let started = started.filter(|_| !self.in_channel());
         self.settings.update(cx, |settings, cx| {
             settings.sync(self.session.options(), window, cx);
             settings.set_engine(self.session.engine(), window, cx);
             settings.set_agent(self.session.agent(), window, cx);
-            settings.sync_started(self.session.started_session_defaults(), window, cx);
+            settings.sync_started(started, window, cx);
             settings.sync_runtime_options(self.session.runtime_options(), window, cx);
             settings.set_allowed(allowed, window, cx);
             settings.set_turn(turn, window, cx);
@@ -4298,7 +4302,19 @@ impl SessionView {
                             }),
                     )
                 });
-            return composer.read_only(actions, shape, window, cx);
+            // It has no MCP servers, and may do less than any permission mode
+            // allows. Once it is over, nothing runs on its model.
+            return composer
+                .when(!*over, |composer| {
+                    composer
+                        .trailing(SessionSettings::render_panel_button(
+                            &self.settings,
+                            window,
+                            cx,
+                        ))
+                        .usage(Some(self.usage_ring(cx)))
+                })
+                .read_only(actions, shape, window, cx);
         }
         let settings = self.settings.clone();
         composer

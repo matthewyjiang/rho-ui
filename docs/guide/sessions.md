@@ -4,7 +4,7 @@ title: How sessions run
 
 Sessions belong to the Rho daemon on their machine, not to Rho UI.
 
-A bot’s private chat is separate from its Discord channels. You can read a channel session in Rho UI, but you write in Discord, where everyone in the channel can see the conversation.
+A bot’s private chat is separate from its Discord channels. You can read a channel session in Rho UI and change its model, but you write in Discord, where everyone in the channel can see the conversation.
 
 <!-- Old section anchors of this page, here and in the list below, kept so old links land near what they meant: keep them. -->
 <a id="things-to-know"></a>

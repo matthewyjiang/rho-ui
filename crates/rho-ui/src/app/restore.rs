@@ -290,16 +290,19 @@ impl RhoApp {
         else {
             return;
         };
+        let in_channel = self.sidebar.read(cx).list().bot_channel(&id).is_some();
         self.select_saved(
             id,
             row.cwd.clone(),
             (row.title.as_ref().map(super::SharedString::from), row.kind),
             // A tab goes on in it, as after a lost connection, even one the
             // browser dropped and opened again. The desktop app starts
-            // nothing by itself.
-            match self.launch.tab {
-                Some(_) => super::Selection::Join,
-                None => super::Selection::Replay,
+            // nothing by itself, but a bot answers in its channel anyway, and
+            // no message sent here would join it.
+            if self.launch.tab.is_some() || in_channel {
+                super::Selection::Join
+            } else {
+                super::Selection::Replay
             },
             window,
             cx,
