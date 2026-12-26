@@ -2220,15 +2220,15 @@ impl RhoApp {
         // it what its detach waited on.
         for open in &mut self.sessions {
             if open.id.machine == *machine && open.let_go.is_some() {
-                // One put off is tried again: its hooks may be right by now.
-                let put_off = std::mem::take(&mut open.put_off);
-                open.let_go = (!put_off).then(|| Task::ready(()));
+                open.let_go = Some(Task::ready(()));
             }
         }
+        // One put off is tried again: its hooks may be right by now.
         let open: Vec<SessionKey> = self
             .sessions
             .iter()
-            .filter(|open| open.id.machine == *machine && open.let_go.is_none())
+            .filter(|open| open.id.machine == *machine)
+            .filter(|open| open.let_go.is_none() || open.put_off)
             .map(|open| open.id.clone())
             .collect();
         for id in open {
@@ -2266,7 +2266,11 @@ impl RhoApp {
             return;
         }
         let detach = open.let_go.take();
-        open.put_off = false;
+        // One listed says itself what it does, once it is followed.
+        if std::mem::take(&mut open.put_off) && !open.view.read(cx).is_listed() {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(id, cx));
+        }
         if open.restored_from.is_some() {
             let shown = self.limits.is_none()
                 && matches!(&self.pane, Pane::Session(view) if *view == open.view);
@@ -2405,7 +2409,7 @@ impl RhoApp {
         }
         // It may be on screen by now.
         self.sync_following(window, cx);
-        if !is_listed || !daemon.says_missing_hooks() {
+        if !daemon.says_missing_hooks() {
             return;
         }
         let (daemon, cwd) = (daemon.clone(), view.read(cx).cwd().path.clone());
@@ -2418,10 +2422,11 @@ impl RhoApp {
                 return;
             }
             let _ = this.update(cx, |this, cx| {
-                let waits = |open: &OpenSession| open.put_off && Rc::ptr_eq(&open.follow, &token);
-                if this.opened(&id).is_some_and(waits) {
+                let waits = |open: &&OpenSession| open.put_off && Rc::ptr_eq(&open.follow, &token);
+                if let Some(open) = this.opened(&id).filter(waits) {
+                    let put_off = open.view.read(cx).waits_in(cx);
                     this.sidebar
-                        .update(cx, |sidebar, cx| sidebar.put_off(&id, cx));
+                        .update(cx, |sidebar, cx| sidebar.put_off(&id, put_off, cx));
                 }
             });
         })
@@ -3841,6 +3846,10 @@ impl RhoApp {
                 .into_iter()
                 .partition(|open| which(open, cx));
         self.sessions = kept;
+        for open in dropped.iter().filter(|open| open.put_off) {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.forget_live(&open.id, cx));
+        }
         let dropped: Vec<Entity<SessionView>> = dropped.into_iter().map(|open| open.view).collect();
         self.panel
             .update(cx, |panel, cx| panel.close_side_chats(&dropped, cx));
@@ -4084,6 +4093,31 @@ impl RhoApp {
         self.is_on_screen(view, cx)
             && (!view.read(cx).is_side()
                 || (PanelLayout::get(cx) && self.panel.read(cx).side_chat().as_ref() == Some(view)))
+    }
+
+    fn open_waiting_child(
+        &mut self,
+        id: &SessionKey,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        let Some(child) = self.opened(id).map(|open| open.view.clone()) else {
+            return;
+        };
+        if !child.read(cx).is_side() {
+            self.show(Pane::Session(child), window, cx);
+            return;
+        }
+        let Some(parent) = child.read(cx).parent() else {
+            return;
+        };
+        if !self.is_on_screen(&parent, cx) {
+            self.show(Pane::Session(parent), window, cx);
+        }
+        self.reveal_panel(window, cx);
+        self.panel
+            .update(cx, |panel, cx| panel.select_side_chat(&child, window, cx));
+        self.resume_side_chat(window, cx);
     }
 
     fn resume_side_chat(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
@@ -4740,6 +4774,10 @@ impl RhoApp {
                     if !view.read(cx).is_side() {
                         this.refresh_sessions(&view.read(cx).key().machine, cx);
                     }
+                }
+                SessionEvent::OpenWaiting(session) => {
+                    let id = SessionKey::new(view.read(cx).key().machine, session.clone());
+                    this.open_waiting_child(&id, window, cx);
                 }
                 SessionEvent::OpenSubagent { session, title } => {
                     this.open_own_subagent(view, session, title.clone(), window, cx);

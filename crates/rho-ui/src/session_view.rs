@@ -160,7 +160,7 @@ use crate::{
     rail,
     rho_settings::RhoSettings,
     right_panel::{Owner, PanelRequest, Surface, Visibility},
-    session_list::{Activity, LiveSession, Origin, PrTree, NEW_SESSION, UNTITLED},
+    session_list::{Activity, LiveSession, Origin, PrTree, PutOff, NEW_SESSION, UNTITLED},
     session_settings::{
         Asker, Availability, NeedsBypass, RefusedSwitch, Scope, SessionSettings, SettingsEvent,
         Turn,
@@ -200,6 +200,7 @@ pub(crate) enum SessionEvent {
     /// it may have missed some, such as a turn's end, which [`Self::Saved`]
     /// then never told.
     CaughtUp,
+    OpenWaiting(SessionId),
     /// Open the session of a subagent this one started, nested under it.
     OpenSubagent {
         session: SessionId,
@@ -428,6 +429,9 @@ struct Listed {
     origin: Option<Origin>,
     /// Where Back goes; see [`SessionView::back`].
     back: Option<Back>,
+    /// The children under it that wait for the person to open them, with
+    /// their titles.
+    put_off: Vec<(SessionId, String)>,
 }
 
 /// The machines' bots, one of which may speak in the session.
@@ -1223,6 +1227,7 @@ impl SessionView {
             children: list.children_of(&key).map(|row| row.id.clone()).collect(),
             origin: list.row(&key).and_then(|row| list.origin(row)),
             back: Back::from_list(list, &key, self.opened_from.as_ref()),
+            put_off: list.children_put_off(&key),
         };
         if listed != self.listed {
             self.listed = listed;
@@ -1494,6 +1499,18 @@ impl SessionView {
         match self.parent() {
             Some(parent) => parent.read(cx).root_id(cx),
             None => self.key(),
+        }
+    }
+
+    /// Where the session, put off, says that it needs the person.
+    pub(crate) fn waits_in(&self, cx: &App) -> PutOff {
+        PutOff {
+            row: self.root_id(cx),
+            child: match self.role {
+                Role::Main => None,
+                Role::Side(_) => Some(Surface::SideChat.label().to_owned()),
+                Role::Subagent(..) => Some(self.title()),
+            },
         }
     }
 
@@ -4332,6 +4349,7 @@ impl SessionView {
     fn render_background(&self, cx: &mut Context<'_, Self>) -> Option<BackgroundList> {
         let list = BackgroundList::new(
             self.session.background(),
+            &self.listed.put_off,
             &self.sources(cx),
             Self::open_handler(cx.entity().downgrade()),
         )?;
@@ -4525,6 +4543,7 @@ impl SessionView {
     fn open_handler(view: WeakEntity<Self>) -> OpenHandler {
         Rc::new(move |opens, _, cx| {
             let _ = view.update(cx, |this, cx| match opens {
+                Opens::Waiting(id) => cx.emit(SessionEvent::OpenWaiting(id.clone())),
                 Opens::Session { session, title } => cx.emit(SessionEvent::OpenSubagent {
                     session: session.clone(),
                     title: title.clone(),
