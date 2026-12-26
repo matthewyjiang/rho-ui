@@ -1,13 +1,14 @@
 //! A Discord writer's server picture, then their global picture, then initials.
 
-use std::{cell::RefCell, future::Future, rc::Rc, sync::Arc};
+use std::{cell::RefCell, collections::HashSet, future::Future, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::component::{avatar::Avatar, Sizable as _};
 use gpui_kit::{
     App, AppContext as _, Asset, Entity, Image, IntoElement, RenderOnce, SharedString, WeakEntity,
     Window,
 };
-use rho_ui_core::{DiscordMessage, Host};
+use rho_ui_core::{DiscordMessage, ForgeFetchError, Host};
+use web_time::Instant;
 
 use crate::{bot_face, forge::picture, machines::MachineId, workspaces::Workspaces};
 
@@ -16,7 +17,13 @@ use crate::{bot_face, forge::picture, machines::MachineId, workspaces::Workspace
 pub(in crate::transcript) struct Avatars {
     machine: MachineId,
     workspaces: Entity<Workspaces>,
-    connection: RefCell<Option<(u64, Entity<Host>)>>,
+    connection: RefCell<Option<Entity<Connection>>>,
+}
+
+struct Connection {
+    epoch: u64,
+    host: Host,
+    requested: RefCell<HashSet<String>>,
 }
 
 impl Avatars {
@@ -37,20 +44,33 @@ impl Avatars {
         }
     }
 
-    fn host(&self, cx: &mut App) -> Option<WeakEntity<Host>> {
+    fn connection(&self, cx: &mut App) -> Option<Entity<Connection>> {
         let workspaces = self.workspaces.read(cx);
         let epoch = workspaces.epoch(&self.machine)?;
-        let mut connection = self.connection.borrow_mut();
-        if let Some((old, host)) = &*connection {
-            if *old == epoch {
-                return Some(host.downgrade());
-            }
+        let mut current = self.connection.borrow_mut();
+        if let Some(connection) = current.as_ref().filter(|c| c.read(cx).epoch == epoch) {
+            return Some(connection.clone());
         }
         let host = workspaces.host(&self.machine).ok()?;
-        let host = cx.new(|_| host);
-        let weak = host.downgrade();
-        *connection = Some((epoch, host));
-        Some(weak)
+        let connection = cx.new(|cx| {
+            let owner = cx.weak_entity();
+            cx.on_release(move |this: &mut Connection, cx| {
+                for url in this.requested.get_mut().drain() {
+                    cx.remove_asset::<Picture>(&Picture {
+                        owner: owner.clone(),
+                        url,
+                    });
+                }
+            })
+            .detach();
+            Connection {
+                epoch,
+                host,
+                requested: RefCell::default(),
+            }
+        });
+        *current = Some(connection.clone());
+        Some(connection)
     }
 }
 
@@ -67,22 +87,33 @@ impl RenderOnce for Sender {
         let avatar = Avatar::new()
             .name(self.name)
             .with_size(bot_face::BESIDE.to_pixels(window.rem_size()));
-        let Some(host) = self.avatars.host(cx) else {
+        let Some(connection) = self.avatars.connection(cx) else {
             return avatar;
         };
+        let mut pending = false;
         for url in [self.member, self.user]
             .into_iter()
             .flatten()
             .filter(|url| canonical(url))
         {
+            // Don't request the global picture speculatively, but keep it
+            // on screen while retrying a failed server picture.
+            if pending && !connection.read(cx).requested.borrow().contains(&url) {
+                break;
+            }
             let picture = Picture {
-                host: host.clone(),
+                owner: connection.downgrade(),
                 url,
             };
             match window.use_asset::<Picture>(&picture, cx) {
-                Some(Some(image)) => return avatar.src(crate::decoded::source(&image)),
-                Some(None) => {}
-                None => break,
+                Some(Loaded::Image(image)) => return avatar.src(crate::decoded::source(&image)),
+                Some(Loaded::Retry(at)) if cx.background_executor().now() >= at => {
+                    cx.remove_asset::<Picture>(&picture);
+                    window.use_asset::<Picture>(&picture, cx);
+                    pending = true;
+                }
+                Some(Loaded::Retry(_) | Loaded::Unavailable) => {}
+                None => pending = true,
             }
         }
         avatar
@@ -92,28 +123,41 @@ impl RenderOnce for Sender {
 /// GPUI shares the request and its result across rows of this session.
 #[derive(Clone, Hash)]
 struct Picture {
-    host: WeakEntity<Host>,
+    owner: WeakEntity<Connection>,
     url: String,
+}
+
+#[derive(Clone)]
+enum Loaded {
+    Image(Arc<Image>),
+    Unavailable,
+    Retry(Instant),
 }
 
 impl Asset for Picture {
     type Source = Self;
-    type Output = Option<Arc<Image>>;
+    type Output = Loaded;
 
     fn load(source: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
-        let host = source.host.upgrade().map(|host| {
-            let key = source.clone();
-            cx.observe_release(&host, move |_, cx| cx.remove_asset::<Self>(&key))
-                .detach();
-            host.read(cx).clone()
-        });
+        let connection = source
+            .owner
+            .upgrade()
+            .expect("the sender holds its connection");
+        let connection = connection.read(cx);
+        connection.requested.borrow_mut().insert(source.url.clone());
+        let host = connection.host.clone();
+        let executor = cx.background_executor().clone();
         async move {
             // Older daemons refuse this host. New ones never sign or follow redirects for it.
-            let bytes = host?
-                .fetch(&source.url, "discord-avatar", None)
-                .await
-                .ok()?;
-            picture::drawn(bytes).ok()
+            match host.fetch(&source.url, "discord-avatar", None).await {
+                Ok(bytes) => picture::drawn(bytes).map_or(Loaded::Unavailable, Loaded::Image),
+                Err(ForgeFetchError::Refused(_)) => Loaded::Unavailable,
+                // Give the CDN a full forge request deadline before asking
+                // again, and only if the message is still being drawn.
+                Err(ForgeFetchError::Failed(_)) => {
+                    Loaded::Retry(executor.now() + Duration::from_secs(60))
+                }
+            }
         }
     }
 }

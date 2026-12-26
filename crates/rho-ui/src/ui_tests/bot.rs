@@ -1107,6 +1107,7 @@ fn a_rho_that_names_no_bot_shows_nothing_of_it() {
 /// pictures. A resize reuses them, and reopening finds them in history.
 #[test]
 fn discord_avatars_follow_the_writer() {
+    const RECOVERED: [u8; 4] = [0, 255, 255, 255];
     let mut ui = open_bot("discord-avatars", &["c-agents"]);
     ui.click("bot-channel-open-c-agents");
     ui.settle();
@@ -1169,4 +1170,27 @@ fn discord_avatars_follow_the_writer() {
     ui.wait_until("pictures from history", pictures);
     ui.settle();
     ui.shot("reopened");
+    let before = ui.fake().avatar_requests();
+    ui.fake()
+        .serve_avatar(&server(3), crate::attachments::png(64, 64, RECOVERED));
+    ui.cx.advance_clock(Duration::from_secs(60));
+    ui.settle();
+    ui.poll(
+        WAIT,
+        "the recovered server picture",
+        |ui| {
+            ui.frame();
+            ui.cx
+                .capture_screenshot(ui.window)
+                .expect("offscreen channel")
+                .pixels()
+                .any(|pixel| pixel.0 == RECOVERED)
+        },
+        Harness::labels_seen,
+    );
+    let mut expected = before;
+    expected.push(server(3));
+    assert_eq!(ui.fake().avatar_requests(), expected);
+    ui.settle();
+    ui.shot("recovered");
 }
