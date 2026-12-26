@@ -1878,6 +1878,9 @@ impl SessionView {
         self.after_change(window, cx);
         self.check_receipt(window, cx);
         if answered {
+            if !self.session.is_replaying() {
+                self.transcript.resume_posts(self.session.entries());
+            }
             self.send_waiting(window, cx);
             if join && self.join() {
                 cx.emit(SessionEvent::FollowAgain);

@@ -127,6 +127,7 @@ pub(super) fn folded(messages: &[DiscordMessage]) -> usize {
 impl Transcript {
     /// Reattach to unfinished posts without animating historical deliveries.
     pub(crate) fn resume_posts(&mut self, entries: &[Entry]) {
+        let prior = std::mem::take(&mut self.sending);
         if self.chat.is_none() {
             return;
         }
@@ -135,8 +136,9 @@ impl Transcript {
             if tool.post().is_some()
                 && matches!(tool.status(), ToolStatus::Pending | ToolStatus::Running)
             {
-                self.sending
-                    .insert(tool.id().to_owned(), tool.status() == ToolStatus::Pending);
+                let typing =
+                    tool.status() == ToolStatus::Pending || prior.get(tool.id()) == Some(&true);
+                self.sending.insert(tool.id().to_owned(), typing);
             }
         }
     }

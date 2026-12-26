@@ -1133,7 +1133,6 @@ impl Transcript {
         self.rail.turns_changed();
         // What comes in its place is the daemon's account again, not news.
         self.feed = Feed::Replay;
-        self.sending.clear();
         self.arrivals.clear();
         let turns = self.timeline.turns().len();
         self.steps.truncate(rows);
@@ -1382,8 +1381,7 @@ impl Transcript {
     /// The session was attached at `now`, with a turn that had run for
     /// `elapsed` if one was under way ([`TurnClock::attached`]).
     pub(crate) fn attached(&mut self, elapsed: Option<Duration>, now: TurnInstant) {
-        // A tail replay can finish a post before the attach response arrives.
-        self.sending.clear();
+        // Keep known previews until resume_posts reconciles the replayed turn.
         self.arrivals.clear();
         match &mut self.followed_again {
             Some(attach) => *attach = (elapsed, now),
