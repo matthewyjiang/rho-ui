@@ -16,7 +16,7 @@ fn agent_row(id: &str) -> String {
 }
 
 /// The labels of the session's ⋯ menu, which it opens and closes.
-fn header_menu(ui: &mut Harness) -> Vec<String> {
+pub(super) fn header_menu(ui: &mut Harness) -> Vec<String> {
     ui.click("session-menu");
     ui.wait_until("the menu", |window, _, _| !menu_labels(window).is_empty());
     let labels = ui
@@ -51,8 +51,8 @@ fn wait_for_rows(ui: &mut Harness, what: &str, ids: &[String]) {
 /// Code, each with what it runs in, and its ⋯ menu offers Agents, but not
 /// Background work for a subagent. A subagent whose run ends folds away
 /// behind "Finished · 1", and stays out of the panel's Background tab,
-/// which keeps only processes and workflows. Once the user closes Agents,
-/// it stays closed.
+/// until rho no longer lists its run. Once the user closes Agents, it stays
+/// closed.
 #[test]
 fn a_sessions_agents_open_with_its_first_agent() {
     let mut ui = Harness::start("agents-tab", Script::default());
@@ -121,6 +121,13 @@ fn a_sessions_agents_open_with_its_first_agent() {
             "its Background tab doesn't"
         );
     });
+
+    // Once rho no longer lists its run, Agents drops it, and its Background
+    // tab has it.
+    ui.fake().unlist_subagent("sub-1");
+    let ended = ["panel-ended-0".to_owned()];
+    wait_for_rows(&mut ui, "the subagent among the ended work", &ended);
+    assert_eq!(ui.label("panel-tab-agents").as_deref(), Some("Agents · 1"));
 
     // Closed, Agents stays closed as the sidebar changes and the user comes
     // back.

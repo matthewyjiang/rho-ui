@@ -2,7 +2,7 @@
 title: Subagents
 ---
 
-A subagent's session belongs to the session that ran it. It normally shows only in the parent's **Agents** list, and goes when Rho no longer lists its run. While a turn you started in it runs, **Filter sessions** finds it too, and it shows on its own if its parent isn't listed.
+A subagent's session belongs to the session that ran it. It normally shows only in the parent's **Agents** list. When Rho no longer lists its ended run, it moves to the parent's **Background work**. While a turn you started in it runs, **Filter sessions** finds it too, and it shows on its own if its parent isn't listed.
 
 - **It counts as part of the parent.** A working subagent keeps its parent's family active. One that asks you something ranks the family as if the parent asked: the parent's main session, the one listed directly in the sidebar, counts in the window title and notifies, and the question shows under **Needs you** in the parent's **Agents**.
 - **It's read-only while its run is under way.** Only the subagent writes to it, and you answer its questions in the parent's session.

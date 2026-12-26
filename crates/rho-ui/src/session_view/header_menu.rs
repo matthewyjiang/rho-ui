@@ -14,9 +14,9 @@ use gpui_kit::{
     SharedString, Styled as _, WeakEntity, Window,
 };
 
-use rho_ui_core::{BackgroundKind, BackgroundStatus, BackgroundWork, Kind};
+use rho_ui_core::{BackgroundStatus, Kind};
 
-use super::{listed_background, SessionEvent, SessionView};
+use super::{SessionEvent, SessionView};
 use crate::{
     added_dirs::AddedDirs,
     design::{Touch as _, CHROME},
@@ -67,25 +67,6 @@ impl SessionView {
             .into_any_element()
     }
 
-    /// Whether all the ended background work shows elsewhere too: its
-    /// subagents in Agents, which a lead has in its panel and not in the
-    /// menu, and the rest in the menu's Background work.
-    pub(super) fn ended_shows_elsewhere(&self) -> bool {
-        let ended = self.session.ended_background();
-        let is_subagent = |work: &BackgroundWork| work.kind() == BackgroundKind::Subagent;
-        let agents = self.menu_offers(Surface::Agents)
-            || self.own_kind() == Some(Kind::Lead) && self.listed.has_children;
-        (agents || !ended.iter().any(is_subagent))
-            && (self.menu_offers(Surface::Background) || ended.iter().all(is_subagent))
-    }
-
-    /// Whether the menu has `surface` to open.
-    fn menu_offers(&self, surface: Surface) -> bool {
-        self.menu_surfaces()
-            .iter()
-            .any(|(offered, _)| *offered == surface)
-    }
-
     /// The menu's surfaces that the session's runtime serves, each with
     /// what its item says ([`Self::menu_label`]).
     fn menu_surfaces(&self) -> Vec<(Surface, SharedString)> {
@@ -102,15 +83,17 @@ impl SessionView {
     /// ended (so ended work's details stay in reach), counting what runs.
     fn menu_label(&self, surface: Surface) -> Option<SharedString> {
         match surface {
-            Surface::Agents if !self.listed.has_children => None,
+            Surface::Agents if self.listed.children.is_empty() => None,
             Surface::Background => {
                 // What the surface lists: the work that runs, and what
                 // ended, which holds all that stopped running.
-                let running = listed_background(self.session.background())
+                let running = self
+                    .listed_background(self.session.background())
                     .filter(|work| work.status() == BackgroundStatus::Running)
                     .count();
                 if running == 0 {
-                    listed_background(self.session.ended_background()).next()?;
+                    self.listed_background(self.session.ended_background())
+                        .next()?;
                 }
                 Some(match running {
                     0 => surface.label().into(),
