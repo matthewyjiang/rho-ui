@@ -1104,6 +1104,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bot-mascot-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bstr"
 version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7816,6 +7824,7 @@ dependencies = [
  "async-process",
  "axum",
  "base64 0.22.1",
+ "bot-mascot-core",
  "chrono",
  "dunce",
  "embed-resource",
