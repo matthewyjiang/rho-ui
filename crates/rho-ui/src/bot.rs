@@ -130,11 +130,22 @@ pub(crate) enum Seat {
     /// To its person alone.
     Private,
     Channel {
+        id: SharedString,
         /// `#agents`, while it is known.
         name: Option<SharedString>,
+        url: Option<SharedString>,
         /// Another session answers there now, or none does.
         over: bool,
     },
+}
+
+fn channel_url(channel: &BotChannel) -> Option<SharedString> {
+    let server = &channel.server.id;
+    let id = &channel.id;
+    let valid =
+        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    (valid(server) && valid(id))
+        .then(|| format!("https://discord.com/channels/{server}/{id}").into())
 }
 
 impl Bots {
@@ -176,7 +187,11 @@ impl Bots {
             self.listing(&session.machine),
             Some(Listing::Read(_) | Listing::TooOld)
         );
-        if let Some(was) = was.filter(|_| !known) {
+        let previous = match was.map(|was| &was.seat) {
+            Some(Seat::Channel { id, .. }) => Some(id.as_ref()),
+            _ => None,
+        };
+        if let Some(was) = was.filter(|_| !known && (channel.is_none() || channel == previous)) {
             return Some(BotSession {
                 details: self.details,
                 ..was.clone()
@@ -192,14 +207,21 @@ impl Bots {
         // The list may say so later than the bot does.
         let discord = self.discord(&session.machine);
         let now = discord.and_then(|discord| discord.channels.iter().find(answers));
-        let seat = match channel.or(now.map(|channel| channel.id.as_str())) {
-            Some(id) => Seat::Channel {
-                name: (self.channel(&session.machine, id))
-                    .map(|channel| format!("#{}", channel.name).into()),
-                over: self.is_over(session),
-            },
-            None if is_chat => Seat::Private,
-            None => return None,
+        let id = channel.or_else(|| now.map(|channel| channel.id.as_str()));
+        let seat = if let Some(id) = id.or(previous.filter(|_| !is_chat)) {
+            let destination = self.channel(&session.machine, id);
+            Seat::Channel {
+                id: id.to_owned().into(),
+                name: destination.map(|channel| format!("#{}", channel.name).into()),
+                url: destination
+                    .filter(|_| now.is_none_or(|active| active.id == id))
+                    .and_then(channel_url),
+                over: known && now.is_none(),
+            }
+        } else if is_chat {
+            Seat::Private
+        } else {
+            return None;
         };
         Some(BotSession {
             name: bot.map(|bot| bot.name.clone().into()),
@@ -313,22 +335,6 @@ impl Bots {
         } else {
             format!("{name} ({id})")
         }
-    }
-
-    /// Whether `session`, which answered in a channel, no longer does:
-    /// another took its place, the channel or the bot was removed, or its Rho
-    /// keeps no bot. Not while that isn't known.
-    pub(crate) fn is_over(&self, session: &SessionKey) -> bool {
-        match self.listing(&session.machine) {
-            Some(Listing::Read(_) | Listing::TooOld) => {}
-            Some(Listing::Reading | Listing::Failed(_)) | None => return false,
-        }
-        let discord = self.discord(&session.machine);
-        let mut channels = discord.iter().flat_map(|discord| &discord.channels);
-        !channels.any(|channel| {
-            let now = channel.session.as_ref();
-            now.is_some_and(|now| now.as_str() == session.id.as_str())
-        })
     }
 
     /// The daemon of `machine`, while it is connected.
